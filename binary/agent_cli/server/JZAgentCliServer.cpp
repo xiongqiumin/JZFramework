@@ -4053,7 +4053,7 @@ bool JZAgentCliServer::startHttp(std::string &error)
     m_http->addRoute("/api/agents/restart", new ApiAgentActionHandler(this, "restart"));
 
     // 管理台页面资源: 全部来自 <exeDir>/server_web/
-    //   CMake 从 binary/agent_cli/webui(与 cli 自带网页同一份前端) + web/ui 拷过来
+    //   CMake 从 binary/agent_cli/server/webui + web/ui 拷过来
     //   /app.css /app.js   页面自己的样式与脚本
     //   /ui/*              共享视觉层(tokens/base/components/jz-ui.js)
     // 目录缺失时 `/` 会回 500 并说明"缺 server_web/", 不会静默给出空白页。
@@ -4069,6 +4069,8 @@ bool JZAgentCliServer::startHttp(std::string &error)
     m_http->addRoute("/ui/<path:path>", webFiles);
     // /vendor/*  第三方前端库(highlight.js 等), 全是本地文件 —— 不走 CDN
     m_http->addRoute("/vendor/<path:path>", webFiles);
+    // /test/*  本地自检页(如手机壳里的 mobile_test.html); 不加这条会被首页兜底吃掉
+    m_http->addRoute("/test/<path:path>", webFiles);
 
     // 页面: 桌面 index.html 是对话页, 手机 UA 由 servePage 改投 mobile.html。
     // /agent 是老 ?id= 书签的别名; /mobile.html 允许显式访问(真机调试/书签)。

@@ -11,17 +11,6 @@
 #include <cmath>
 #include <cstdio>
 
-// Win32 虚拟键码 (JZKeyEvent::key 即平台 VK_*)
-enum {
-    VK_LEFT_  = 0x25,
-    VK_UP_    = 0x26,
-    VK_RIGHT_ = 0x27,
-    VK_DOWN_  = 0x28,
-    VK_R       = 0x52,
-    VK_PLUS   = 0xBB,   // '='
-    VK_MINUS  = 0xBD,   // '-'
-};
-
 // ---------------------------------------------------------------- 纹理
 // 远景山: 256x200, 上半透明 —— 横向平铺无缝 (两端的山跨越接缝)。
 // 只铺一行 (drawTiledRow), 不铺满整屏: 一张 256x200 的图 4 次 drawPixmap 就够,
@@ -115,8 +104,8 @@ void ScrollGame::stepGame()
         m_playerX += m_speed;                    // 自动模式: 一直往右跑
     } else {
         double vx = 0.0;
-        if (isKeyDown(VK_LEFT_))  vx -= m_speed;
-        if (isKeyDown(VK_RIGHT_)) vx += m_speed;
+        if (isKeyDown(JZKey::Key_Left))  vx -= m_speed;
+        if (isKeyDown(JZKey::Key_Right)) vx += m_speed;
         m_playerX += vx;
     }
     if (m_playerX < 40.0)              m_playerX = 40.0;
@@ -293,11 +282,11 @@ void ScrollGame::renderHud(JZPainter* p)
 void ScrollGame::keyPressEvent(JZKeyEvent* event)
 {
     const uint32_t k = event->key();
-    if (k == VK_PLUS) {
+    if (k == JZKey::Key_OemPlus) {
         camera().setZoom(camera().zoom() * 1.25);    // 放大 -> 可见范围变小
-    } else if (k == VK_MINUS) {
+    } else if (k == JZKey::Key_OemMinus) {
         camera().setZoom(camera().zoom() / 1.25);
-    } else if (k == VK_R) {
+    } else if (k == JZKey::Key_R) {
         resetGame();
     }
     JZGameView2D::keyPressEvent(event);              // 交给基类登记按键/accept

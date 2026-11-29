@@ -66,6 +66,7 @@ public:
     // token 用量: 本地引擎算出来的数字, 由调用方带进来(解析器自己不数)
     struct Usage
     {
+        Usage() {}   // C++14: 类内默认实参用 Usage() 时, 需要显式构造函数(隐式那版要等类结束)
         int prompt_tokens = 0;
         int completion_tokens = 0;
     };

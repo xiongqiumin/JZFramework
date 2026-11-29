@@ -79,22 +79,30 @@ std::string bodyText(const JZHttpRequest& req)
     return std::string(b.data(), b.size());
 }
 
-// 名字 -> Win32 虚拟键码 (JZKeyEvent::key 就是 VK_*)。
+// 名字 -> JZKey 键码 (数值 = Win32 VK_*, 与 JZKeyEvent::key 同一套)。
 // ⚠ 名字表与 JZComputerUse::key (真桌面那条路) **保持同一套** —— 两条路给同一批名字,
 //   脚本才不用分叉。这里不能直接复用它: JZComputerUse 在 jz_virtual_process 那一层
 //   (它要 Win32 SendInput), 而本层属于 jz_virtual_device (方向只能 process -> device)。
 int vkFromName(const std::string& n)
 {
     static const std::map<std::string, int> m = {
-        {"Return", 0x0D}, {"Enter", 0x0D}, {"Tab", 0x09}, {"Escape", 0x1B}, {"Esc", 0x1B},
-        {"Backspace", 0x08}, {"Delete", 0x2E}, {"Space", 0x20}, {"Insert", 0x2D},
-        {"Home", 0x24}, {"End", 0x23}, {"PageUp", 0x21}, {"PageDown", 0x22},
-        {"Up", 0x26}, {"Down", 0x28}, {"Left", 0x25}, {"Right", 0x27},
-        {"LWin", 0x5B}, {"RWin", 0x5C}, {"Ctrl", 0x11}, {"Control", 0x11},
-        {"Shift", 0x10}, {"Alt", 0x12}, {"Menu", 0x12},
-        {"CapsLock", 0x14}, {"NumLock", 0x90}, {"ScrollLock", 0x91},
-        {"F1", 0x70}, {"F2", 0x71}, {"F3", 0x72}, {"F4", 0x73}, {"F5", 0x74}, {"F6", 0x75},
-        {"F7", 0x76}, {"F8", 0x77}, {"F9", 0x78}, {"F10", 0x79}, {"F11", 0x7A}, {"F12", 0x7B},
+        {"Return", JZKey::Key_Return}, {"Enter", JZKey::Key_Return},
+        {"Tab", JZKey::Key_Tab}, {"Escape", JZKey::Key_Escape}, {"Esc", JZKey::Key_Escape},
+        {"Backspace", JZKey::Key_Backspace}, {"Delete", JZKey::Key_Delete},
+        {"Space", JZKey::Key_Space}, {"Insert", JZKey::Key_Insert},
+        {"Home", JZKey::Key_Home}, {"End", JZKey::Key_End},
+        {"PageUp", JZKey::Key_PageUp}, {"PageDown", JZKey::Key_PageDown},
+        {"Up", JZKey::Key_Up}, {"Down", JZKey::Key_Down},
+        {"Left", JZKey::Key_Left}, {"Right", JZKey::Key_Right},
+        {"LWin", JZKey::Key_LWin}, {"RWin", JZKey::Key_RWin},
+        {"Ctrl", JZKey::Key_Control}, {"Control", JZKey::Key_Control},
+        {"Shift", JZKey::Key_Shift}, {"Alt", JZKey::Key_Alt}, {"Menu", JZKey::Key_Alt},
+        {"CapsLock", JZKey::Key_CapsLock}, {"NumLock", JZKey::Key_NumLock},
+        {"ScrollLock", JZKey::Key_ScrollLock},
+        {"F1", JZKey::Key_F1}, {"F2", JZKey::Key_F2}, {"F3", JZKey::Key_F3},
+        {"F4", JZKey::Key_F4}, {"F5", JZKey::Key_F5}, {"F6", JZKey::Key_F6},
+        {"F7", JZKey::Key_F7}, {"F8", JZKey::Key_F8}, {"F9", JZKey::Key_F9},
+        {"F10", JZKey::Key_F10}, {"F11", JZKey::Key_F11}, {"F12", JZKey::Key_F12},
     };
     auto it = m.find(n);
     if (it != m.end())

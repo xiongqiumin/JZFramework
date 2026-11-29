@@ -8,19 +8,6 @@
 #include <cstdio>
 #include <algorithm>
 
-// Win32 虚拟键码 (JZKeyEvent::key 即平台 VK_*)
-enum {
-    VK_LEFT_  = 0x25,
-    VK_UP_    = 0x26,
-    VK_RIGHT_ = 0x27,
-    VK_DOWN_  = 0x28,
-    VK_SPACE  = 0x20,
-    VK_RETURN = 0x0D,
-    VK_SHIFT_ = 0x10,
-    VK_A = 0x41, VK_D = 0x44, VK_W = 0x57, VK_S = 0x53,
-    VK_R = 0x52,
-};
-
 static constexpr double kPi = 3.14159265358979323846;
 
 // ---- 纹理生成: 离屏画进 JZImage, 再转成显示用 JZPixmap (预转 PARGB) ----
@@ -194,16 +181,16 @@ void DanmakuGame::stepGame()
 
     // ---- 玩家 ----
     const double spd = m_focus ? 2.4 : 5.5;   // 精准模式减速 (判定点更值钱)
-    if (isKeyDown(VK_LEFT_)  || isKeyDown(VK_A)) m_px -= spd;
-    if (isKeyDown(VK_RIGHT_) || isKeyDown(VK_D)) m_px += spd;
-    if (isKeyDown(VK_UP_)    || isKeyDown(VK_W)) m_my -= spd;
-    if (isKeyDown(VK_DOWN_)  || isKeyDown(VK_S)) m_my += spd;
+    if (isKeyDown(JZKey::Key_Left)  || isKeyDown(JZKey::Key_A)) m_px -= spd;
+    if (isKeyDown(JZKey::Key_Right) || isKeyDown(JZKey::Key_D)) m_px += spd;
+    if (isKeyDown(JZKey::Key_Up)    || isKeyDown(JZKey::Key_W)) m_my -= spd;
+    if (isKeyDown(JZKey::Key_Down)  || isKeyDown(JZKey::Key_S)) m_my += spd;
     m_px = std::max(20.0, std::min(w - 20.0, m_px));
     m_my = std::max(30.0, std::min(h - 20.0, m_my));
 
     if (m_invuln > 0) m_invuln--;
     if (m_fireCd > 0) m_fireCd--;
-    if (isKeyDown(VK_SPACE) && m_fireCd == 0) {
+    if (isKeyDown(JZKey::Key_Space) && m_fireCd == 0) {
         firePlayer();
         m_fireCd = 5;
     }
@@ -413,9 +400,9 @@ void DanmakuGame::keyPressEvent(JZKeyEvent* event)
 {
     JZGameView::keyPressEvent(event);
     const uint32_t k = event->key();
-    if (k == VK_SHIFT_)
+    if (k == JZKey::Key_Shift)
         m_focus = true;
-    if (k == VK_R || k == VK_RETURN) {
+    if (k == JZKey::Key_R || k == JZKey::Key_Return) {
         if (m_over || !logicActive()) {
             resetGame();
             restartLogic();
@@ -426,7 +413,7 @@ void DanmakuGame::keyPressEvent(JZKeyEvent* event)
 void DanmakuGame::keyReleaseEvent(JZKeyEvent* event)
 {
     JZGameView::keyReleaseEvent(event);
-    if (event->key() == VK_SHIFT_)
+    if (event->key() == JZKey::Key_Shift)
         m_focus = false;
 }
 

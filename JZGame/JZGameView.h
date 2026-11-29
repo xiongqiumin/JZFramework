@@ -58,8 +58,9 @@ public:
     // 逻辑落后过多停止后非空 (onFallBehind 的默认实现会设置); restartLogic 清空
     const std::string& errorMessage() const;
 
-    // ---- 键盘 (基类在 keyPress/keyRelease 里维护"当前按住"的虚拟键码集合) ----
-    bool isKeyDown(uint32_t vk) const;
+    // ---- 键盘 (基类在 keyPress/keyRelease 里维护"当前按住"的键码集合) ----
+    // 键码统一用 JZKey (数值 = Win32 VK_*), 如 isKeyDown(JZKey::Key_Space)。
+    bool isKeyDown(uint32_t key) const;
     const std::set<uint32_t>& keysDown() const;
 
     // ---- 动画时钟 (渲染驱动, 与逻辑步长解耦; 驱动旋转/缩放等矩阵变换) ----
@@ -95,7 +96,7 @@ private:
     int m_maxCatchUp = 30;     // 单次补帧上限 (窗口创建/首帧那段很容易掉 6~10 帧, 默认 5 会把自己停死)
     int m_renderMs = 0;        // 渲染间隔: 0 = 尽可能快
 
-    std::set<uint32_t> m_keys;   // 当前按下的虚拟键码 (JZKeyEvent::key 即平台 VK_*)
+    std::set<uint32_t> m_keys;   // 当前按下的 JZKey 键码 (数值 = Win32 VK_*)
     std::string m_errMsg;        // 非空 = 逻辑落后过多, 游戏已停止
 
     double m_animT = 0.0;        // 动画时钟 (渲染期推进)

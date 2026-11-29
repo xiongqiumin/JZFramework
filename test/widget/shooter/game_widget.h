@@ -100,7 +100,7 @@ private:
     std::vector<PowerUp> m_pwups;
     std::vector<Boom>    m_booms;
 
-    std::set<uint32_t>   m_keys;   // 当前按下的虚拟键码
+    std::set<uint32_t>   m_keys;   // 当前按下的 JZKey 键码 (数值 = Win32 VK_*)
 
     static constexpr int kLogicMs   = 16;   // 逻辑步长 (~60Hz), 仿真速度稳定
     // 通关线: 打到这个分数算通关(一架敌机 +10 ⇒ 30 架)。与 TS 版(test_jsshooter)的

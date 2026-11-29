@@ -472,7 +472,7 @@ protected:
     virtual void dragLeaveEvent(JZDragLeaveEvent* event);
     virtual void dropEvent(JZDropEvent* event);
 
-    // 键盘事件: key 为平台虚拟键码, text 为该键产生的可打印文本 (UTF-8)。
+    // 键盘事件: key 为 JZKey 键码 (数值 = Win32 VK_*), text 为该键产生的可打印文本 (UTF-8)。
     // IME 上屏的内容**不走**这里, 走 imeEvent() 的 ResultStr。
     virtual void keyPressEvent(JZKeyEvent* event);
     virtual void keyReleaseEvent(JZKeyEvent* event);

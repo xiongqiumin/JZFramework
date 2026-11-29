@@ -9,18 +9,6 @@
 #include <cstdio>
 #include <algorithm>
 
-// Win32 虚拟键码 (JZKeyEvent::key 即平台 VK_*)
-enum {
-    VK_LEFT_  = 0x25,
-    VK_UP_    = 0x26,
-    VK_RIGHT_ = 0x27,
-    VK_DOWN_  = 0x28,
-    VK_SPACE  = 0x20,
-    VK_RETURN = 0x0D,
-    VK_A = 0x41, VK_D = 0x44, VK_W = 0x57, VK_S = 0x53,
-    VK_R = 0x52,
-};
-
 static constexpr float kPi = 3.14159265f;
 
 GameWidget::GameWidget(JZWidget* parent)
@@ -183,16 +171,16 @@ void GameWidget::updateGame()
     if (m_invuln > 0) m_invuln--;
 
     // 玩家移动
-    if (m_keys.count(VK_LEFT_)  || m_keys.count(VK_A)) m_playerX -= kPlayerSpd;
-    if (m_keys.count(VK_RIGHT_) || m_keys.count(VK_D)) m_playerX += kPlayerSpd;
-    if (m_keys.count(VK_UP_)    || m_keys.count(VK_W)) m_playerY -= kPlayerSpd;
-    if (m_keys.count(VK_DOWN_)  || m_keys.count(VK_S)) m_playerY += kPlayerSpd;
+    if (m_keys.count(JZKey::Key_Left)  || m_keys.count(JZKey::Key_A)) m_playerX -= kPlayerSpd;
+    if (m_keys.count(JZKey::Key_Right) || m_keys.count(JZKey::Key_D)) m_playerX += kPlayerSpd;
+    if (m_keys.count(JZKey::Key_Up)    || m_keys.count(JZKey::Key_W)) m_playerY -= kPlayerSpd;
+    if (m_keys.count(JZKey::Key_Down)  || m_keys.count(JZKey::Key_S)) m_playerY += kPlayerSpd;
     m_playerX = std::max(16, std::min(w - 16, m_playerX));
     m_playerY = std::max(40, std::min(h - 20, m_playerY));
 
     // 开火
     if (m_playerCd > 0) m_playerCd--;
-    if (m_keys.count(VK_SPACE) && m_playerCd == 0) {
+    if (m_keys.count(JZKey::Key_Space) && m_playerCd == 0) {
         firePlayer();
         m_playerCd = 8;
     }
@@ -358,7 +346,7 @@ void GameWidget::keyPressEvent(JZKeyEvent* event)
 {
     uint32_t k = event->key();
     m_keys.insert(k);
-    if (k == VK_R || k == VK_RETURN) {
+    if (k == JZKey::Key_R || k == JZKey::Key_Return) {
         bool needRecover = m_over || (m_logicTimer && !m_logicTimer->isActive());
         if (needRecover) {
             reset();

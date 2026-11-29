@@ -78,9 +78,9 @@ const std::string& JZGameView::errorMessage() const
 }
 
 // ---- 键盘 ----
-bool JZGameView::isKeyDown(uint32_t vk) const
+bool JZGameView::isKeyDown(uint32_t key) const
 {
-    return m_keys.count(vk) > 0;
+    return m_keys.count(key) > 0;
 }
 
 const std::set<uint32_t>& JZGameView::keysDown() const

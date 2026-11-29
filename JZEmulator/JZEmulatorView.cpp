@@ -30,14 +30,8 @@ namespace
     //   就可能超过 5 帧，那会让游戏**直接停住**，看起来像挂了。
     const int kMaxCatchUp = 30;
 
-    // 键码 = Win32 VK_*（与 JZKeyEvent::key() 同一套）。
-    // 映射沿用 E:/work/simulator/host/demo/main.c 那一套，另补 GBA 的 L/R。
-    const int kVkReturn = 0x0D;
-    const int kVkShift  = 0x10;
-    const int kVkLeft   = 0x25;
-    const int kVkUp     = 0x26;
-    const int kVkRight  = 0x27;
-    const int kVkDown   = 0x28;
+    // 映射沿用 E:/work/simulator/host/demo/main.c 那一套，另补 GBA 的 L/R；
+    // 键码统一用 JZKey（数值 = Win32 VK_*）。
 }
 
 JZEmulatorView::JZEmulatorView(JZWidget* parent)
@@ -92,16 +86,16 @@ uint32_t JZEmulatorView::gbaKeyOf(int vk)
 {
     switch (vk)
     {
-    case kVkLeft:   return JZEmulatorCore::KeyLeft;
-    case kVkRight:  return JZEmulatorCore::KeyRight;
-    case kVkUp:     return JZEmulatorCore::KeyUp;
-    case kVkDown:   return JZEmulatorCore::KeyDown;
-    case 'Z':       return JZEmulatorCore::KeyA;
-    case 'X':       return JZEmulatorCore::KeyB;
-    case kVkReturn: return JZEmulatorCore::KeyStart;
-    case kVkShift:  return JZEmulatorCore::KeySelect;
-    case 'A':       return JZEmulatorCore::KeyL;
-    case 'S':       return JZEmulatorCore::KeyR;
+    case JZKey::Key_Left:   return JZEmulatorCore::KeyLeft;
+    case JZKey::Key_Right:  return JZEmulatorCore::KeyRight;
+    case JZKey::Key_Up:     return JZEmulatorCore::KeyUp;
+    case JZKey::Key_Down:   return JZEmulatorCore::KeyDown;
+    case JZKey::Key_Z:      return JZEmulatorCore::KeyA;
+    case JZKey::Key_X:      return JZEmulatorCore::KeyB;
+    case JZKey::Key_Return: return JZEmulatorCore::KeyStart;
+    case JZKey::Key_Shift:  return JZEmulatorCore::KeySelect;
+    case JZKey::Key_A:      return JZEmulatorCore::KeyL;
+    case JZKey::Key_S:      return JZEmulatorCore::KeyR;
     default:        return 0;
     }
 }

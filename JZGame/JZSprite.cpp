@@ -2,7 +2,17 @@
 #include "JZPainter.h"
 #include "JZPen.h"
 
+#include <algorithm>
+
 JZSprite::~JZSprite() = default;
+
+static const JZPixmap* activeTexture(const JZSprite& s)
+{
+    auto clip = s.animation();
+    if (clip && !clip->texture.isNull())
+        return &clip->texture;
+    return s.texture.isNull() ? nullptr : &s.texture;
+}
 
 void JZSprite::draw(JZPainter* p) const
 {
@@ -10,10 +20,15 @@ void JZSprite::draw(JZPainter* p) const
         return;
 
     double w = width, h = height;
-    const bool hasTex = !texture.isNull();
-    if (hasTex && (w <= 0 || h <= 0)) {
-        w = texture.width();
-        h = texture.height();
+    const JZRect src = currentSourceRect();
+    if ((w <= 0 || h <= 0)) {
+        if (!src.isEmpty()) {
+            w = src.width();
+            h = src.height();
+        } else if (const JZPixmap* tex = activeTexture(*this)) {
+            w = tex->width();
+            h = tex->height();
+        }
     }
     if (w <= 0 || h <= 0)
         return;
@@ -32,10 +47,15 @@ void JZSprite::draw(JZPainter* p) const
 void JZSprite::onDraw(JZPainter* p) const
 {
     double w = width, h = height;
-    const bool hasTex = !texture.isNull();
-    if (hasTex && (w <= 0 || h <= 0)) {
-        w = texture.width();
-        h = texture.height();
+    const JZRect src = currentSourceRect();
+    if ((w <= 0 || h <= 0)) {
+        if (!src.isEmpty()) {
+            w = src.width();
+            h = src.height();
+        } else if (const JZPixmap* tex = activeTexture(*this)) {
+            w = tex->width();
+            h = tex->height();
+        }
     }
     if (w <= 0 || h <= 0)
         return;
@@ -46,9 +66,13 @@ void JZSprite::onDraw(JZPainter* p) const
     const int iw = (int)w;
     const int ih = (int)h;
 
-    if (hasTex) {
-        // 纹理路径: 预转 PARGB, 零逐像素开销; 不支持逐次 alpha/染色
-        p->drawPixmap(texture, ox, oy, iw, ih);
+    // 贴图路径: 预转 PARGB, 零逐像素开销; 有活动动画时按当前帧从图集取块。
+    if (!src.isEmpty() && m_anim && !m_anim->texture.isNull()) {
+        p->drawPixmap(m_anim->texture, src, ox, oy, iw, ih);
+        return;
+    }
+    if (const JZPixmap* tex = activeTexture(*this)) {
+        p->drawPixmap(*tex, ox, oy, iw, ih);
         return;
     }
 
@@ -76,11 +100,86 @@ void JZSprite::onDraw(JZPainter* p) const
 JZBody JZSprite::body() const
 {
     double w = width, h = height;
-    if (!texture.isNull() && (w <= 0 || h <= 0)) {
-        w = texture.width();
-        h = texture.height();
+    const JZRect src = currentSourceRect();
+    if (w <= 0 || h <= 0) {
+        if (!src.isEmpty()) {
+            w = src.width();
+            h = src.height();
+        } else if (const JZPixmap* tex = activeTexture(*this)) {
+            w = tex->width();
+            h = tex->height();
+        }
     }
     const double sw = w * scaleX;
     const double sh = h * scaleY;
     return JZBody(x - anchorX * sw, y - anchorY * sh, sw, sh);
+}
+
+// ---- 序列动画 ----
+void JZSprite::setAnimation(std::shared_ptr<const JZAnimClip> clip, bool autoPlay)
+{
+    m_anim = std::move(clip);
+    m_animFrame = 0;
+    m_animTime = 0.0;
+    m_animFinished = false;
+    m_animPlaying = autoPlay && m_anim && !m_anim->isEmpty();
+}
+
+void JZSprite::play()
+{
+    if (!m_anim || m_anim->isEmpty())
+        return;
+    if (m_animFinished) {
+        m_animFrame = 0;
+        m_animTime = 0.0;
+    }
+    m_animFinished = false;
+    m_animPlaying = true;
+}
+
+void JZSprite::stop()
+{
+    m_animPlaying = false;
+}
+
+void JZSprite::setFrame(int index)
+{
+    if (!m_anim || m_anim->frames.empty())
+        return;
+    m_animFrame = std::max(0, std::min(index, (int)m_anim->frames.size() - 1));
+    m_animTime = 0.0;
+    m_animFinished = false;
+}
+
+void JZSprite::advance(double dt)
+{
+    if (!m_animPlaying || !m_anim || m_anim->frames.empty() || dt <= 0.0)
+        return;
+
+    m_animTime += dt * m_animSpeed;
+    // 限制单步最多切 1000 帧, 避免超大 dt 把逻辑卡死; 剩余时间直接丢弃。
+    for (int guard = 0; guard < 1000 && m_animPlaying; guard++) {
+        const double dur = m_anim->frames[m_animFrame].duration > 0
+                         ? m_anim->frames[m_animFrame].duration : 0.1;
+        if (m_animTime < dur)
+            break;
+        m_animTime -= dur;
+        if (m_animFrame + 1 < (int)m_anim->frames.size()) {
+            m_animFrame++;
+        } else if (m_anim->loop) {
+            m_animFrame = 0;
+        } else {
+            m_animFrame = (int)m_anim->frames.size() - 1;
+            m_animPlaying = false;
+            m_animFinished = true;
+        }
+    }
+}
+
+JZRect JZSprite::currentSourceRect() const
+{
+    if (m_anim && !m_anim->frames.empty() &&
+        m_animFrame >= 0 && m_animFrame < (int)m_anim->frames.size())
+        return m_anim->frames[m_animFrame].source;
+    return JZRect();
 }

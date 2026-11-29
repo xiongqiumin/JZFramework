@@ -433,6 +433,11 @@ void JZPainter::drawImage(const JZImage& img, int x, int y, int w, int h)
 
 void JZPainter::drawPixmap(const JZPixmap& pixmap, int x, int y, int w, int h)
 {
+    drawPixmap(pixmap, JZRect(), x, y, w, h);
+}
+
+void JZPainter::drawPixmap(const JZPixmap& pixmap, const JZRect& source, int x, int y, int w, int h)
+{
     if (pixmap.isNull())
         return;
     if (m_matrix.isIdentity() && isCulled(JZRect(m_ox + x, m_oy + y, w, h)))
@@ -440,6 +445,7 @@ void JZPainter::drawPixmap(const JZPixmap& pixmap, int x, int y, int w, int h)
 
     auto t = std::make_shared<JZPixmapTask>();
     t->pixmap = pixmap.data();
+    t->source = source;
     t->area = JZRect(x, y, w, h);   // 本地坐标, 缩放/旋转由后端世界变换施加
     m_layer->addTask(t);
 }

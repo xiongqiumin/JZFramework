@@ -3,9 +3,12 @@
 #pragma once
 
 #include "JZGameGlobal.h"   // JZGAME_API
+#include "JZAnimClip.h"
 #include "JZBody.h"
 #include "JZColor.h"
 #include "JZPixmap.h"
+
+#include <memory>
 
 class JZPainter;
 
@@ -79,6 +82,23 @@ public:
         return JZBody::fromCenter(x, y, w, h);
     }
 
+    // ---- 序列动画 ----
+    // clip 是共享数据 (shared_ptr), 多个精灵可共用; 播放状态在本对象上。
+    void setAnimation(std::shared_ptr<const JZAnimClip> clip, bool autoPlay = true);
+    std::shared_ptr<const JZAnimClip> animation() const { return m_anim; }
+    void play();
+    void stop();
+    void setAnimSpeed(double speed) { m_animSpeed = speed > 0 ? speed : 1.0; }
+    void setFrame(int index);
+    // 由逻辑步调用 (JZScene::update(dt) 会遍历调用); **不要**在 draw() 里推进,
+    // 否则动画速度会跟渲染帧率绑定, 暂停/慢放/固定步长回放都会坏。
+    void advance(double dt);
+    bool isAnimPlaying() const { return m_animPlaying; }
+    bool animationFinished() const { return m_animFinished; }
+    int currentFrame() const { return m_animFrame; }
+    // 当前帧在图集里的源矩形; 没有活动动画时返回空矩形 (表示整张 texture)。
+    JZRect currentSourceRect() const;
+
 protected:
     // 外观钩子 (虚): 默认实现 = 纹理/程序化图形 (见 .cpp)。
     // 进入时 painter 已完成 translate(x,y) -> rotate(rotation) -> scale(sx,sy),
@@ -86,6 +106,14 @@ protected:
     // 子类若用中心锚 (0.5,0.5), 直接以 (0,0) 为中心画即可。
     // 子类可继续 save/restore 叠加自己的变换 (如自转), 不必管外层状态。
     virtual void onDraw(JZPainter* painter) const;
+
+private:
+    std::shared_ptr<const JZAnimClip> m_anim;
+    int    m_animFrame = 0;
+    double m_animTime = 0.0;
+    double m_animSpeed = 1.0;
+    bool   m_animPlaying = false;
+    bool   m_animFinished = false;
 };
 
 #endif // !JZ_GAME_SPRITE_H_

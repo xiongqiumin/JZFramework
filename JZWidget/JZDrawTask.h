@@ -96,6 +96,8 @@ struct JZFRAMEWORK_API JZImageTask : JZDrawTask {
 struct JZFRAMEWORK_API JZPixmapTask : JZDrawTask {
     JZPixmapTask() : JZDrawTask(Pixmap) {}
     JZRect area;
+    // 图集中的源矩形; 空 = 整张贴图。精灵帧动画 / 瓦片地图都靠它从一张图集取块。
+    JZRect source;
     std::shared_ptr<JZPixmapData> pixmap;
 };
 

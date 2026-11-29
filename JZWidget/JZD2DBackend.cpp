@@ -681,9 +681,12 @@ void JZD2DBackend::replay(JZLayer* layer)
         case JZDrawTask::Pixmap: {
             auto* t = static_cast<JZPixmapTask*>(task.get());
             ID2D1Bitmap* bmp = d.bitmapFor(t->pixmap);
-            if (bmp)
+            if (bmp) {
+                D2D1_RECT_F src = toD2DRect(t->source);
                 rt->DrawBitmap(bmp, toD2DRect(t->area), 1.0f,
-                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                               t->source.isEmpty() ? nullptr : &src);
+            }
             break;
         }
         case JZDrawTask::Path: {

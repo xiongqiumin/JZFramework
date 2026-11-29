@@ -443,7 +443,9 @@ function(jz_add_resources TARGET_NAME)
     if(EXISTS "${_jz_res_key_stamp}")
         file(READ "${_jz_res_key_stamp}" _jz_res_key_old)
     endif()
-    if(NOT "${_jz_res_key_old}" STREQUAL "${JZ_RES_XOR_KEY}")
+    # 空 key 也要落一个 0 字节 stamp: 它列在 add_custom_command(DEPENDS) 里,
+    # 文件不存在时 MSBuild 每次都会判定资源生成过期(实测 JZWidget_emoji_resources 每建必编)。
+    if(NOT EXISTS "${_jz_res_key_stamp}" OR NOT "${_jz_res_key_old}" STREQUAL "${JZ_RES_XOR_KEY}")
         file(WRITE "${_jz_res_key_stamp}" "${JZ_RES_XOR_KEY}")
     endif()
 

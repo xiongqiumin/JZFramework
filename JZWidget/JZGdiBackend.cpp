@@ -132,7 +132,8 @@ static std::wstring utf8ToUtf16(const std::string& text)
 //     缓冲由 JZPixmap/shared_ptr 持有, 会活过整个绘制, 不存在悬垂; 位图本身是
 //     本作用的局部对象, 绝不跨帧缓存 (旧实现缓存了"指向临时缓冲的位图"才崩的);
 //   - 每帧的代价就是一次普通位图拷贝 (4K 实测 ~10ms)。
-static void jzDrawPixmap(Graphics& g, const std::shared_ptr<JZPixmapData>& pm, const RectF& dest)
+static void jzDrawPixmap(Graphics& g, const std::shared_ptr<JZPixmapData>& pm, const RectF& dest,
+                         const JZRect& source = JZRect())
 {
     if (!pm || !pm->pixels() || pm->width() <= 0 || pm->height() <= 0)
         return;
@@ -143,15 +144,18 @@ static void jzDrawPixmap(Graphics& g, const std::shared_ptr<JZPixmapData>& pm, c
     if (bmp.GetLastStatus() != Ok)
         return;
 
+    const bool whole = source.isEmpty();
+
     // ⚠ 源位图是**设备像素**分辨率 (合成图/窗口帧缓冲都是 "逻辑尺寸 × 缩放"), 而 dest 是
     //   世界坐标 —— 被世界变换放大后正好和源图一样大。这时必须按**设备坐标 1:1 直拷**:
     //   GDI+ 只看世界坐标下的 dest 与位图尺寸, 会以为"要把 800x600 画进 1000x750 的位图"
     //   而走插值路径。像素结果虽然一样 (整数对齐), 代价却是好几倍 —— 拖动时整屏重绘
     //   30ms 里绝大部分就是它 (实测 38ms → 8ms)。
     //   裁剪不受影响: GDI+ 的裁剪区在 SetClip 时就折算了设备坐标, 之后改变换不移动它。
+    //   图集取块 (source 非空) 不走这条快路径。
     Gdiplus::Matrix m;
     REAL mx[6] = { 1, 0, 0, 1, 0, 0 };      // m11, m12, m21, m22, dx, dy
-    if (g.GetTransform(&m) == Ok && m.GetElements(mx) == Ok &&
+    if (whole && g.GetTransform(&m) == Ok && m.GetElements(mx) == Ok &&
         mx[1] == 0.0f && mx[2] == 0.0f && mx[0] > 0.0f && mx[3] > 0.0f &&
         std::fabs(dest.Width * mx[0] - (REAL)w) <= 0.5f &&
         std::fabs(dest.Height * mx[3] - (REAL)h) <= 0.5f)
@@ -160,6 +164,12 @@ static void jzDrawPixmap(Graphics& g, const std::shared_ptr<JZPixmapData>& pm, c
         g.DrawImage(&bmp, Rect((INT)std::lround(dest.X * mx[0] + mx[4]),
                                (INT)std::lround(dest.Y * mx[3] + mx[5]), w, h));
         g.SetTransform(&m);
+        return;
+    }
+
+    if (!whole) {
+        g.DrawImage(&bmp, dest, (REAL)source.x(), (REAL)source.y(),
+                    (REAL)source.width(), (REAL)source.height(), UnitPixel);
         return;
     }
 
@@ -768,7 +778,7 @@ static void jzReplayLayer(Graphics& g, JZLayer* layer, float s,
         }
         case JZDrawTask::Pixmap: {
             auto* t = static_cast<JZPixmapTask*>(task.get());
-            jzDrawPixmap(g, t->pixmap, toGdiRect(t->area));
+            jzDrawPixmap(g, t->pixmap, toGdiRect(t->area), t->source);
             break;
         }
         case JZDrawTask::Path: {

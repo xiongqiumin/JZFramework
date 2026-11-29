@@ -81,9 +81,18 @@ public:
 
 protected:
     // 子类重写这三个 (renderGame 由本类实现, 不要再重写)
-    virtual void renderBackground(JZPainter* p) { (void)p; }
-    virtual void renderWorld(JZPainter* p) { (void)p; }
-    virtual void renderHud(JZPainter* p) { (void)p; }
+    virtual void renderBackground(JZPainter* p)
+    {
+        if (JZGameScene* s = currentScene()) s->renderBackground(p);
+    }
+    virtual void renderWorld(JZPainter* p)
+    {
+        if (JZGameScene* s = currentScene()) s->renderWorld(p);
+    }
+    virtual void renderHud(JZPainter* p)
+    {
+        if (JZGameScene* s = currentScene()) s->renderHud(p);
+    }
 
     // renderGame = renderBackground -> 施加相机 -> renderWorld -> 还原 -> renderHud
     void renderGame(JZPainter* p) override;

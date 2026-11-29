@@ -4,5 +4,5 @@
 # 框架的头/宏会一起带出); 运行期 JZGame.cmake 已把 JZGame[d].dll 拷到 test/bin/<配置>。
 add_subdirectory(shooter)
 add_subdirectory(danmaku)
-add_subdirectory(scroll)
+add_subdirectory(mario)
 add_subdirectory(bench)

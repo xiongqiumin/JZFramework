@@ -76,6 +76,9 @@ public:
     const JZSprite* operator[](size_t i) const { return m_sprites[i].get(); }
 
     // ---- 遍历 (逻辑更新用) ----
+    // 推进所有精灵的序列动画; 由玩法层在固定步 stepGame() 里调用。
+    void update(double dt) { for (auto& s : m_sprites) s->advance(dt); }
+
     template <class F>
     void forEach(F&& f) { for (auto& s : m_sprites) f(*s); }
     template <class F>

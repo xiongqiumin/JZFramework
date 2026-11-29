@@ -24,7 +24,12 @@ endif()
 
 set(JZGame_SOURCES
     JZGameGlobal.h
-    # 控件基类: 两个 timer + 键盘/fps
+    JZAnimClip.h          # 序列动画剪辑 (共享数据)
+    # 统一主循环: 固定步逻辑 + 可变帧率渲染 + 首帧延迟启动
+    JZGameLoop.h
+    JZGameLoop.cpp
+    JZGameScene.h      # 场景栈 (菜单/关卡/暂停)
+    # 控件基类: 画布 + 钩子, 主循环转发给 JZGameLoop
     JZGameView.h
     JZGameView.cpp
     # 滚屏: 相机 + 带相机的控件基类
@@ -32,6 +37,9 @@ set(JZGame_SOURCES
     JZCamera2D.cpp
     JZGameView2D.h
     JZGameView2D.cpp
+    # 瓦片地图: 图集取块 + 一层网格 + 实心标记 (绘制 / 碰撞查询)
+    JZTileMap.h
+    JZTileMap.cpp
     # 2D 三件套: 碰撞体(AABB) / 精灵 / 场景(绘制队列 + 重叠查询 + 剔除绘制)
     JZBody.h
     JZSprite.h

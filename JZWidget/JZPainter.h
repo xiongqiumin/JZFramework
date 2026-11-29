@@ -96,6 +96,8 @@ public:
     // 贴显示用位图 (JZPixmap): 同一张图反复绘制时用它 —— 转换已在 JZPixmap::fromImage
     // 时做完, 每次绘制不再有任何逐像素开销 (drawImage 路径会做同样的转换并缓存)。
     void drawPixmap(const JZPixmap& pixmap, int x, int y, int w, int h);
+    // 从图集中取 source 指定的一块贴到目标矩形 (source 为空 = 整张图)。
+    void drawPixmap(const JZPixmap& pixmap, const JZRect& source, int x, int y, int w, int h);
 
     // ---- 矢量路径 / 曲线 (坐标均为控件本地坐标, 会经过当前变换矩阵) ----
     // 描边 (用当前 pen) / 填充 (用当前 brush; 若 fillColor 指定则用它)。

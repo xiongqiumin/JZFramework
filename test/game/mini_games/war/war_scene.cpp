@@ -842,8 +842,11 @@ void WarScene::onUnitFinished(int id, const std::string& action)
     if (action != "die")
         return;
     Unit* u = findUnit(id);
-    if (u)
-        u->remove = true;
+    if (!u)
+        return;
+    u->remove = true;      // 下一帧 removeIf 会真的把精灵删掉
+    std::printf("[war] unit %d removed\n", id);
+    std::fflush(stdout);
 }
 
 WarScene::Unit* WarScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)

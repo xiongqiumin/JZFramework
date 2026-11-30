@@ -638,12 +638,14 @@ def build_manifest(unit_groups):
         for action, clip_name, loop in ACTIONS:
             n = len(unit_groups[key][action])
             per = FRAME_SECONDS[action]
+            # loop 必须**显式写全**: 资源管理器对缺失的 loop 键按 true 处理,
+            # 一旦 die/attack 少写这个键就会循环播放 —— die 永远播不完,
+            # 完成回调不触发, 死亡的兵永远不会被移除。
             clip = {'atlas': sheet,
                     'duration': per,
+                    'loop': bool(loop),
                     'frames': [{'name': '%s_%s_%d' % (key, action, i),
                                 'duration': per} for i in range(n)]}
-            if loop:
-                clip['loop'] = True
             man['clips']['%s_%s' % (key, clip_name)] = clip
             actions[clip_name] = {'clip': '%s_%s' % (key, clip_name)}
         actions['attack']['events'] = {

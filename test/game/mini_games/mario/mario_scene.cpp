@@ -1,0 +1,475 @@
+#include "mario_scene.h"
+
+#include "JZApplication.h"
+#include "JZBrush.h"
+#include "JZColor.h"
+#include "JZImage.h"
+#include "JZKeyEvent.h"
+#include "JZPainter.h"
+#include "JZPen.h"
+#include "JZWindow.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+MarioScene::MarioScene()
+    : JZGameScene()
+{
+    buildAtlas();
+    buildLevel();
+    setRenderInterval(16);
+    setMaxCatchUp(60);
+}
+
+void MarioScene::enter(JZGameView* view)
+{
+    JZGameScene::enter(view);
+    startLoop();
+}
+
+void MarioScene::enterAutoPlay()
+{
+    m_auto = true;
+    if (m_initialized)
+        startPlay();
+}
+
+void MarioScene::buildAtlas()
+{
+    // 8x4 张 32x32 帧: 1..5 瓦片, 8..10 玩家, 11..12 金币, 13..15 敌人。
+    JZImage img = JZImage::create(8 * kTile, 4 * kTile);
+    const auto X = [](int id) { return (id % 8) * 32; };
+    const auto Y = [](int id) { return (id / 8) * 32; };
+    {
+    JZPainter p(img);
+    p.fillRect(0, 0, 8 * kTile, 4 * kTile, JZColor(0, 0, 0, 0));
+
+    // 1: 地面砖
+    p.fillRect(X(1), Y(1), 32, 32, JZColor(104, 68, 36));
+    p.setPen(JZPen(JZColor(78, 48, 24), 2));
+    p.drawLine(X(1), Y(1) + 16, X(1) + 32, Y(1) + 16);
+    p.drawLine(X(1) + 16, Y(1), X(1) + 16, Y(1) + 16);
+    p.drawLine(X(1) + 8, Y(1) + 16, X(1) + 8, Y(1) + 32);
+    p.drawLine(X(1) + 24, Y(1) + 16, X(1) + 24, Y(1) + 32);
+
+    // 2: 问号砖
+    p.fillRect(X(2), Y(2), 32, 32, JZColor(232, 180, 48));
+    p.setPen(JZPen(JZColor(150, 100, 20), 2));
+    p.drawRect(X(2) + 2, Y(2) + 2, 28, 28);
+    p.fillRect(X(2) + 13, Y(2) + 7, 7, 6, JZColor(120, 70, 10));
+    p.fillRect(X(2) + 18, Y(2) + 12, 5, 6, JZColor(120, 70, 10));
+    p.fillRect(X(2) + 14, Y(2) + 18, 7, 5, JZColor(120, 70, 10));
+    p.fillRect(X(2) + 14, Y(2) + 25, 7, 4, JZColor(120, 70, 10));
+
+    // 3: 用过的砖
+    p.fillRect(X(3), Y(3), 32, 32, JZColor(132, 126, 112));
+    p.setPen(JZPen(JZColor(96, 90, 78), 2));
+    p.drawRect(X(3) + 2, Y(3) + 2, 28, 28);
+
+    // 4: 管道
+    p.fillRect(X(4), Y(4), 32, 32, JZColor(42, 148, 72));
+    p.fillRect(X(4) + 5, Y(4), 8, 32, JZColor(92, 202, 116));
+    p.setPen(JZPen(JZColor(20, 92, 40), 2));
+    p.drawRect(X(4) + 1, Y(4) + 1, 30, 30);
+
+    // 5: 悬空平台
+    p.fillRect(X(5), Y(5), 32, 32, JZColor(88, 158, 220));
+    p.setPen(JZPen(JZColor(52, 110, 166), 2));
+    p.drawLine(X(5), Y(5) + 4, X(5) + 32, Y(5) + 4);
+
+    // 8/9: 走路两帧; 10: 跳跃
+    const auto drawPlayer = [&](int id, bool stepLeft, bool jump) {
+        const int x = X(id), y = Y(id);
+        p.fillRect(x + 9, y + 2, 15, 6, JZColor(214, 58, 48));            // 帽
+        p.fillRect(x + 10, y + 9, 13, 8, JZColor(246, 198, 156));         // 脸
+        p.fillRect(x + 8, y + 17, 17, 8, JZColor(214, 58, 48));           // 上衣
+        p.fillRect(x + 9, y + 24, 15, 6, JZColor(38, 92, 182));           // 背带裤
+        if (jump) {
+            p.fillRect(x + 4, y + 14, 5, 6, JZColor(246, 198, 156));
+            p.fillRect(x + 24, y + 12, 5, 6, JZColor(246, 198, 156));
+            p.fillRect(x + 9, y + 29, 6, 3, JZColor(38, 60, 110));
+            p.fillRect(x + 18, y + 28, 6, 3, JZColor(38, 60, 110));
+        } else {
+            p.fillRect(x + (stepLeft ? 8 : 12), y + 29, 6, 3, JZColor(38, 60, 110));
+            p.fillRect(x + (stepLeft ? 19 : 16), y + 29, 6, 3, JZColor(38, 60, 110));
+        }
+        p.fillRect(x + 19, y + 12, 3, 3, JZColor(30, 30, 40));            // 眼
+    };
+    drawPlayer(8, false, false);
+    drawPlayer(9, true, false);
+    drawPlayer(10, false, true);
+
+    // 11/12: 金币两帧 (转动的宽窄变化)
+    p.fillEllipse(X(11) + 10, Y(11) + 4, 12, 24, JZColor(250, 210, 60));
+    p.fillEllipse(X(12) + 13, Y(12) + 4, 6, 24, JZColor(250, 220, 90));
+
+    // 13/14: 敌人两帧; 15: 被踩扁
+    const auto drawEnemy = [&](int id, int eyeDx) {
+        const int x = X(id), y = Y(id);
+        p.fillEllipse(x + 5, y + 6, 22, 18, JZColor(150, 86, 52));
+        p.fillRect(x + 7, y + 18, 18, 10, JZColor(232, 196, 156));
+        p.fillRect(x + 8 + eyeDx, y + 20, 4, 4, JZColor(30, 30, 40));
+        p.fillRect(x + 20 + eyeDx, y + 20, 4, 4, JZColor(30, 30, 40));
+    };
+    drawEnemy(13, 0);
+    drawEnemy(14, 1);
+    p.fillEllipse(X(15) + 3, Y(15) + 20, 26, 8, JZColor(150, 86, 52));
+    }   // painter 析构: 把绘制任务提交进 img, 之后才能 fromImage
+
+    m_atlas = JZPixmap::fromImage(img);
+
+    // 角色/金币/敌人都要缩放 (32 -> 20/26/28), LINEAR 采样会从源矩形边缘蹭到相邻帧
+    // (金币上方一格正好是灰色的"已用砖", 所以头顶会出现横线)。源矩形内缩 1px 即可,
+    // 这些帧四周本来就是透明留白, 不会削掉内容。
+    m_playerWalk = JZAnimClip::fromGrid(m_atlas, kTile, kTile, 2, 0.18);
+    m_playerWalk.frames[0].source = JZRect(X(8) + 1, Y(8) + 1, 30, 30);
+    m_playerWalk.frames[1].source = JZRect(X(9) + 1, Y(9) + 1, 30, 30);
+    m_playerJump = JZAnimClip::fromGrid(m_atlas, kTile, kTile, 1, 1.0);
+    m_playerJump.frames[0].source = JZRect(X(10) + 1, Y(10) + 1, 30, 30);
+    m_coinAnim = JZAnimClip::fromGrid(m_atlas, kTile, kTile, 2, 0.22);
+    m_coinAnim.frames[0].source = JZRect(X(11) + 1, Y(11) + 1, 30, 30);
+    m_coinAnim.frames[1].source = JZRect(X(12) + 1, Y(12) + 1, 30, 30);
+    m_enemyWalk = JZAnimClip::fromGrid(m_atlas, kTile, kTile, 2, 0.3);
+    m_enemyWalk.frames[0].source = JZRect(X(13) + 1, Y(13) + 1, 30, 30);
+    m_enemyWalk.frames[1].source = JZRect(X(14) + 1, Y(14) + 1, 30, 30);
+
+    m_walkClip = std::make_shared<JZAnimClip>(m_playerWalk);
+    m_jumpClip = std::make_shared<JZAnimClip>(m_playerJump);
+    m_coinClip = std::make_shared<JZAnimClip>(m_coinAnim);
+    m_enemyClip = std::make_shared<JZAnimClip>(m_enemyWalk);
+}
+
+void MarioScene::buildLevel()
+{
+    m_tileset = JZTileset(m_atlas, kTile, kTile);
+    m_map.setTileset(m_tileset);
+
+    std::vector<int> tiles((size_t)kMapCols * kMapRows, -1);
+    const auto put = [&](int c, int r, int id) {
+        if (c >= 0 && c < kMapCols && r >= 0 && r < kMapRows)
+            tiles[(size_t)r * kMapCols + c] = id;
+    };
+
+    for (int c = 0; c < kMapCols; c++)
+        for (int r = 14; r < kMapRows; r++)
+            put(c, r, 1);
+
+    // 一个缺口, 逼出"跳过坑"的动作
+    for (int c = 20; c <= 22; c++)
+        for (int r = 14; r < kMapRows; r++)
+            put(c, r, -1);
+
+    for (int c = 6; c <= 9; c++)   put(c, 11, 5);
+    for (int c = 12; c <= 14; c++) put(c, 9, 5);
+    for (int c = 28; c <= 31; c++) put(c, 10, 2);
+    put(29, 8, 2);
+    put(30, 8, 3);
+    for (int r = 12; r <= 13; r++)
+        for (int c = 38; c <= 39; c++)
+            put(c, r, 4);
+    for (int c = 48; c <= 52; c++) put(c, 11, 5);
+    for (int c = 58; c <= 61; c++) put(c, 10, 2);
+
+    m_map.setTiles(kMapCols, kMapRows, tiles);
+}
+
+void MarioScene::resetPlayer()
+{
+    m_player.x = 60;
+    m_player.y = 14 * kTile - 15;   // 站在地面上方 (角色中心)
+    m_player.width = 26;
+    m_player.height = 30;
+    m_player.anchorX = m_player.anchorY = 0.5;
+    m_player.z = 5;
+    m_player.setAnimation(m_walkClip, true);
+    m_player.vx = m_vy = 0;
+    m_onGround = true;
+    m_prevBottom = m_player.y + 15;
+}
+
+void MarioScene::startPlay()
+{
+    camera().setWorldSize(kMapCols * kTile, kMapRows * kTile);
+    camera().setZoom(1.0);
+    camera().setFollowRate(9.0);
+
+    m_coins.clear();
+    m_enemies.clear();
+    for (int i = 0; i < 26; i++) {
+        const int c = 4 + i * 3;
+        if (c >= kMapCols - 3)
+            break;
+        const int r = (i % 3 == 0) ? 12 : 10;
+        JZSprite& s = m_coins.create<JZSprite>();
+        s.x = c * kTile + 16;
+        s.y = r * kTile + 16;
+        s.width = s.height = 20;
+        s.anchorX = s.anchorY = 0.5;
+        s.z = 2;
+        s.setAnimation(m_coinClip, true);
+    }
+    const int enemyCols[] = { 17, 35, 46, 66, 72 };
+    for (int c : enemyCols) {
+        JZSprite& e = m_enemies.create<JZSprite>();
+        e.x = c * kTile + 16;
+        e.y = 14 * kTile - 14;
+        e.width = e.height = 28;
+        e.anchorX = e.anchorY = 0.5;
+        e.z = 4;
+        e.vx = 60;
+        e.setAnimation(m_enemyClip, true);
+    }
+
+    m_score = m_collected = 0;
+    m_lives = 3;
+    m_step = 0;
+    m_nextReport = 60;
+    m_done = false;
+    m_shotDone = false;
+    resetPlayer();
+    camera().snapTo(m_player.x + 140, m_player.y - 40);
+    report();
+}
+
+void MarioScene::loseLife()
+{
+    m_lives--;
+    if (m_lives <= 0) {
+        m_done = true;
+        std::printf("[mario] GAME OVER score=%d coins=%d\n", m_score, m_collected);
+        std::fflush(stdout);
+        if (JZWindow* w = window()) w->close();
+        else if (jzApp) jzApp->quit();
+        return;
+    }
+    resetPlayer();
+}
+
+void MarioScene::update(double dt)
+{
+    JZGameScene::update(dt);
+    if (!m_initialized) {
+        if (width() <= 0 || height() <= 0)
+            return;
+        m_initialized = true;
+        startPlay();
+    }
+    if (justPressed(JZKey::Key_R) && !m_done)
+        startPlay();
+
+    if (m_done)
+        return;
+
+    const double worldW = kMapCols * kTile;
+    m_step++;
+    m_prevBottom = m_player.y + 15;
+
+    // ---- 输入 / 水平移动 ----
+    int dir = 0;
+    if (m_auto) {
+        dir = 1;
+    } else {
+        if (isKeyDown(JZKey::Key_Left))  dir--;
+        if (isKeyDown(JZKey::Key_Right)) dir++;
+    }
+    m_player.vx = dir * 200.0;
+    m_player.x += m_player.vx * dt;
+
+    JZBody pb = m_player.centeredBody(22, 28);
+    bool hitWall = false;
+    m_map.forEachSolid(pb, [&](const JZBody& b, int) {
+        if (hitWall) return;
+        if (m_player.vx > 0)      m_player.x = b.x - 11;
+        else if (m_player.vx < 0) m_player.x = b.x + b.w + 11;
+        hitWall = true;
+    });
+    if (hitWall)
+        m_player.vx = 0;
+    m_player.x = std::max(16.0, std::min(worldW - 16.0, m_player.x));
+
+    // ---- 跳跃 (边沿触发, 自动模式按坑/墙决定是否跳) ----
+    bool jump = false;
+    if (m_auto) {
+        const int ahead = m_map.columnAtWorld(m_player.x + 34);
+        const int groundRow = 14;
+        const bool gapAhead = m_map.tileAt(ahead, groundRow) < 0 &&
+                              m_map.tileAt(ahead, groundRow + 1) < 0;
+        const int tc = m_map.columnAtWorld(m_player.x + 24);
+        const int tr = m_map.rowAtWorld(m_player.y);
+        const int tid = m_map.tileAt(tc, tr);
+        const bool wallAhead = tid >= 0 && m_map.isSolidId(tid);
+        bool enemyAhead = false;
+        for (size_t i = 0; i < m_enemies.size(); i++) {
+            JZSprite* e = m_enemies[i];
+            if (e->visible && e->x > m_player.x + 8 && e->x < m_player.x + 96 &&
+                std::fabs(e->y - m_player.y) < 64) {
+                enemyAhead = true;
+                break;
+            }
+        }
+        jump = m_onGround && (gapAhead || wallAhead || enemyAhead || m_step % 48 == 0);
+    } else {
+        jump = m_onGround && (justPressed(JZKey::Key_Space) || justPressed(JZKey::Key_Up));
+    }
+    if (jump && m_onGround) {
+        m_vy = -520;
+        m_onGround = false;
+        m_player.setAnimation(m_jumpClip, true);
+    }
+
+    // ---- 垂直移动 / 落地 ----
+    m_vy += 1500.0 * dt;
+    m_player.y += m_vy * dt;
+    pb = m_player.centeredBody(22, 28);
+    m_onGround = false;
+    m_map.forEachSolid(pb, [&](const JZBody& b, int) {
+        if (m_vy > 0) {
+            m_player.y = b.y - 14;
+            m_vy = 0;
+            m_onGround = true;
+        } else if (m_vy < 0) {
+            m_player.y = b.y + b.h + 14;
+            m_vy = 0;
+        }
+    });
+    if (m_onGround && m_player.animation().get() != m_walkClip.get())
+        m_player.setAnimation(m_walkClip, true);
+
+    // ---- 动画推进 (固定逻辑步) ----
+    m_coins.advanceAnimations(dt);
+    m_enemies.advanceAnimations(dt);
+    m_player.advance(dt);
+
+    // ---- 金币 ----
+    pb = m_player.centeredBody(22, 28);
+    for (size_t i = 0; i < m_coins.size(); i++) {
+        JZSprite* c = m_coins[i];
+        if (c->visible && c->body().intersects(pb)) {
+            c->visible = false;
+            m_collected++;
+            m_score += 100;
+        }
+    }
+
+    // ---- 敌人: 巡逻 + 踩踏/受伤 ----
+    for (size_t i = 0; i < m_enemies.size(); i++) {
+        JZSprite* e = m_enemies[i];
+        if (!e->visible)
+            continue;
+        const double nx = e->x + e->vx * dt;
+        const int c = m_map.columnAtWorld(nx + (e->vx > 0 ? 16 : -16));
+        const int r = m_map.rowAtWorld(e->y + 14);
+        const int tid = m_map.tileAt(c, r);
+        if (nx < 16 || nx > worldW - 16 || (tid >= 0 && m_map.isSolidId(tid)))
+            e->vx = -e->vx;
+        else
+            e->x = nx;
+
+        const JZBody eb = e->body();
+        if (pb.intersects(eb)) {
+            if (m_vy > 0 && m_prevBottom <= eb.y + 20) {
+                e->visible = false;
+                m_score += 200;
+                m_vy = -360;
+                m_onGround = false;
+            } else {
+                loseLife();
+                return;
+            }
+        }
+    }
+
+    if (m_player.y > kMapRows * kTile + 80) {
+        loseLife();
+        return;
+    }
+
+    followCamera(m_player.x + 140, m_player.y - 40);
+
+    if (m_step >= m_nextReport) {
+        report();
+        m_nextReport += 60;
+    }
+    if (!m_shotPath.empty() && !m_shotDone && m_step >= 120) {
+        JZImage img = grab();
+        const bool ok = !img.isNull() && img.save(m_shotPath);
+        std::printf("[mario] shot %s -> %s (%dx%d)\n", ok ? "ok" : "FAIL",
+                    m_shotPath.c_str(), img.width(), img.height());
+        std::fflush(stdout);
+        m_shotDone = true;
+    }
+    if (m_auto && m_player.x > kMapCols * kTile - 200)
+        finish();
+}
+
+void MarioScene::report()
+{
+    std::printf("[mario] step=%d x=%.0f y=%.0f coins=%d score=%d lives=%d %s\n",
+                m_step, m_player.x, m_player.y, m_collected, m_score, m_lives,
+                m_onGround ? "ground" : "air");
+    std::fflush(stdout);
+}
+
+void MarioScene::finish()
+{
+    m_done = true;
+    std::printf("[mario] DONE x=%.0f coins=%d score=%d lives=%d\n",
+                m_player.x, m_collected, m_score, m_lives);
+    std::fflush(stdout);
+    stopLogic();
+    if (JZWindow* w = window()) w->close();
+    else if (jzApp) jzApp->quit();
+}
+
+void MarioScene::renderBackground(JZPainter* p)
+{
+    p->fillRect(0, 0, width(), height(), JZColor(108, 176, 236));
+    // 远山: 视差 0.25, 程序化画几座椭圆山
+    const double off = std::fmod(camera().left() * 0.25, 320.0);
+    for (int i = -1; i < width() / 320 + 2; i++) {
+        const int x = (int)(i * 320 - off);
+        p->fillEllipse(x, 330, 260, 200, JZColor(120, 168, 118));
+        p->fillEllipse(x + 130, 370, 220, 160, JZColor(96, 146, 102));
+    }
+}
+
+void MarioScene::renderWorld(JZPainter* p)
+{
+    m_map.draw(p, visibleWorld());
+    m_coins.drawVisible(p, visibleWorld());
+    m_enemies.drawVisible(p, visibleWorld());
+
+    // 终点旗
+    const int fx = kMapCols * kTile - 120;
+    const int fy = 14 * kTile;
+    p->setPen(JZPen(JZColor(230, 230, 240), 4));
+    p->drawLine(fx, fy - 180, fx, fy);
+    p->setBrush(JZBrush(JZColor(240, 80, 80)));
+    p->fillRect(fx + 3, fy - 170, 60, 38, JZColor(240, 80, 80));
+
+    m_player.draw(p);
+}
+
+std::string MarioScene::debugText() const
+{
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "\nStep %d  %s", m_step, m_auto ? "AUTO" : "Manual");
+    return JZGameScene::debugText() + buf;
+}
+
+void MarioScene::renderHud(JZPainter* p)
+{
+    char buf[192];
+    std::snprintf(buf, sizeof(buf), "SCORE %06d   COINS %02d   LIVES %d", m_score, m_collected, m_lives);
+    p->setPen(JZPen(JZColor::White));
+    p->drawText(12, 14, buf);
+
+    p->setPen(JZPen(JZColor(20, 40, 60)));
+    p->drawText(12, 34, m_auto ? "AUTO" : "Left/Right move, Space/Up jump, R restart");
+
+    const int barX = 12, barY = 58, barW = 320, barH = 6;
+    p->fillRect(barX, barY, barW, barH, JZColor(30, 60, 90));
+    const double t = std::max(0.0, std::min(1.0, m_player.x / (kMapCols * kTile - 200.0)));
+    p->fillRect(barX, barY, (int)(barW * t), barH, JZColor(250, 210, 60));
+}

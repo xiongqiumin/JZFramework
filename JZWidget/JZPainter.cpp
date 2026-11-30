@@ -6,10 +6,94 @@
 #include "JZWidget.h"
 #include "JZWindow.h"
 #include "JZDisplayDevice.h"
-#include "JZGdiBackend.h"
+#include "JZRenderBackend.h"
 #include "JZTextEmoji.h"
 #include "JZEmojiImageMap.h"
 #include "JZFontMetrics.h"
+
+namespace {
+
+// 省略号 (U+2026)。用单字符而不是 "..." —— 只占一个字形宽, 截断更好算。
+const char* const kEllipsis = "\xE2\x80\xA6";
+
+// 把 UTF-8 串按码点切开 (代理对/组合字符按码点计, 与 JZFontMetrics 的计数口径一致)。
+std::vector<std::string> splitCodepoints(const std::string& s)
+{
+    std::vector<std::string> out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = (unsigned char)s[i];
+        size_t len = 1;
+        if (c >= 0xF0)      len = 4;
+        else if (c >= 0xE0) len = 3;
+        else if (c >= 0xC0) len = 2;
+        if (i + len > s.size())
+            len = 1;
+        out.push_back(s.substr(i, len));
+        i += len;
+    }
+    return out;
+}
+
+// 按像素宽度把单行文本截断并加省略号。mode: 1=末尾, 2=开头, 3=中间。
+// 放不下哪怕一个省略号时返回空串 (调用方据此不画)。
+std::string elideText(const std::string& text, const JZFont& font, int width, int mode)
+{
+    if (text.empty() || width <= 0)
+        return std::string();
+    if (JZFontMetrics::textWidth(text, font) <= width)
+        return text;
+
+    const std::string ell = kEllipsis;
+    const int ellW = JZFontMetrics::textWidth(ell, font);
+    if (ellW > width)
+        return std::string();
+
+    const std::vector<std::string> cps = splitCodepoints(text);
+    const int n = (int)cps.size();
+
+    // 二分: 保留 k 个码点时是否还放得下
+    auto build = [&](int k) -> std::string {
+        if (k <= 0)
+            return ell;
+        if (mode == 2) {                      // 开头省略: 保留尾部 k 个
+            std::string tail;
+            for (int i = n - k; i < n; ++i)
+                tail += cps[i];
+            return ell + tail;
+        }
+        if (mode == 3) {                      // 中间省略: 头 (k+1)/2 + 尾 k/2
+            const int head = (k + 1) / 2;
+            const int tail = k - head;
+            std::string out;
+            for (int i = 0; i < head; ++i)
+                out += cps[i];
+            out += ell;
+            for (int i = n - tail; i < n; ++i)
+                out += cps[i];
+            return out;
+        }
+        std::string out;                      // 末尾省略
+        for (int i = 0; i < k; ++i)
+            out += cps[i];
+        return out + ell;
+    };
+
+    int lo = 0, hi = n - 1, best = 0;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        if (JZFontMetrics::textWidth(build(mid), font) <= width) {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return build(best);
+}
+
+} // namespace
 
 JZPainter::JZPainter(JZWidget* widget)
 {
@@ -94,10 +178,9 @@ JZPainter::~JZPainter()
 void JZPainter::endDevice()
 {
     // 离屏模式: 把本 painter 的图层合成回目标 image 的像素缓冲。
+    // 走渲染后端统一入口 (D2D 离屏), 不再直接绑 GDI+。
     if (m_imageTarget) {
-        JZGdiBackend::ensureGdiplus();
-        JZGdiBackend::renderLayerToImage(*m_imageTarget, m_layer, m_scale);
-        JZGdiBackend::releaseGdiplus();
+        jzRenderLayerToImage(*m_imageTarget, m_layer, m_scale);
         m_imageTarget = nullptr;
     }
     // 离屏设备模式: 把本 painter 的任务回放到设备自己的帧缓冲 (原生布局, 零转换)。
@@ -118,6 +201,7 @@ void JZPainter::pushState()
     t->matrix = currentTaskMatrix();
     t->ox = m_ox;
     t->oy = m_oy;
+    t->smoothPixmap = m_smoothPixmap;
     m_layer->addTask(t);
     ++m_streamDepth;
 }
@@ -135,6 +219,16 @@ JZPen JZPainter::pen() const
     return m_pen;
 }
 
+void JZPainter::setOpacity(double o)
+{
+    // 只影响之后提交的任务 (与 pen/brush/font 一样是绘制流状态, 由 save/restore 进出栈)。
+    if (!(o > 0.0))
+        o = 0.0;
+    else if (o > 1.0)
+        o = 1.0;
+    m_opacityByte = (uint8_t)(o * 255.0 + 0.5);
+}
+
 void JZPainter::setBrush(const JZBrush& brush)
 {
     m_brush = brush;
@@ -146,6 +240,14 @@ void JZPainter::setBrush(const JZBrush& brush)
 JZBrush JZPainter::brush() const
 {
     return m_brush;
+}
+
+void JZPainter::setSmoothPixmapTransform(bool smooth)
+{
+    m_smoothPixmap = smooth;
+    auto t = std::make_shared<JZDrawChangeTask>();
+    t->smoothPixmap = JZOptional<bool>::Some(smooth);
+    m_layer->addTask(t);
 }
 
 void JZPainter::setFont(const JZFont& font)
@@ -178,7 +280,7 @@ void JZPainter::setClip(const JZRect& clip)
 void JZPainter::save()
 {
     // save 语义: 绘制流栈 +1 (Push 携带当前状态, 状态内容不变)。
-    m_stack.push_back({m_pen, m_brush, m_font, m_matrix});
+    m_stack.push_back({m_pen, m_brush, m_font, m_matrix, m_opacityByte, m_smoothPixmap});
     pushState();
 }
 
@@ -192,6 +294,8 @@ void JZPainter::restore()
     m_brush = s.brush;
     m_font = s.font;
     m_matrix = s.matrix;
+    m_opacityByte = s.opacity;
+    m_smoothPixmap = s.smoothPixmap;
     auto t = std::make_shared<JZDrawPopTask>();
     m_layer->addTask(t);
     --m_streamDepth;
@@ -287,6 +391,7 @@ void JZPainter::drawLine(int x1, int y1, int x2, int y2)
     auto t = std::make_shared<JZLineTask>();
     t->x1 = x1; t->y1 = y1;
     t->x2 = x2; t->y2 = y2;
+    t->opacity = m_opacityByte;
     m_layer->addTask(t);
 }
 
@@ -300,6 +405,7 @@ void JZPainter::drawRect(int x, int y, int w, int h)
     // 本地坐标提交; 旋转/缩放由后端世界变换统一施加 (描边内缩半笔宽在后端处理)。
     auto t = std::make_shared<JZBorderTask>();
     t->area = JZRect(x, y, w, h);
+    t->opacity = m_opacityByte;
     m_layer->addTask(t);
 }
 
@@ -316,10 +422,12 @@ void JZPainter::drawRoundRect(int x, int y, int w, int h, int radius)
     fill->area = JZRect(x, y, w, h);
     fill->color = m_brush.color();
     fill->radius = radius;
+    fill->opacity = m_opacityByte;
     m_layer->addTask(fill);
     auto border = std::make_shared<JZBorderTask>();
     border->area = JZRect(x, y, w, h);
     border->radius = radius;
+    border->opacity = m_opacityByte;
     m_layer->addTask(border);
 }
 
@@ -338,6 +446,7 @@ void JZPainter::fillRect(int x, int y, int w, int h, const JZColor& color)
     auto t = std::make_shared<JZFillRectTask>();
     t->area = JZRect(x, y, w, h);
     t->color = color;
+    t->opacity = m_opacityByte;
     m_layer->addTask(t);
 }
 
@@ -352,6 +461,41 @@ void JZPainter::fillRoundRect(int x, int y, int w, int h, int radius, const JZCo
     t->area = JZRect(x, y, w, h);
     t->color = color;
     t->radius = radius;
+    t->opacity = m_opacityByte;
+    m_layer->addTask(t);
+}
+
+void JZPainter::fillRect(const JZRect& rc, const JZBrush& brush)
+{
+    fillRect(rc.x(), rc.y(), rc.width(), rc.height(), brush);
+}
+
+void JZPainter::fillRect(int x, int y, int w, int h, const JZBrush& brush)
+{
+    if (m_matrix.isIdentity()) {
+        JZRect area(m_ox + x, m_oy + y, w, h);
+        if (isCulled(area))
+            return;
+    }
+    auto t = std::make_shared<JZFillRectTask>();
+    t->area = JZRect(x, y, w, h);
+    t->brush = JZOptional<JZBrush>::Some(brush);
+    t->opacity = m_opacityByte;
+    m_layer->addTask(t);
+}
+
+void JZPainter::fillRoundRect(int x, int y, int w, int h, int radius, const JZBrush& brush)
+{
+    if (m_matrix.isIdentity()) {
+        JZRect area(m_ox + x, m_oy + y, w, h);
+        if (isCulled(area))
+            return;
+    }
+    auto t = std::make_shared<JZFillRectTask>();
+    t->area = JZRect(x, y, w, h);
+    t->brush = JZOptional<JZBrush>::Some(brush);
+    t->radius = radius;
+    t->opacity = m_opacityByte;
     m_layer->addTask(t);
 }
 
@@ -373,6 +517,7 @@ void JZPainter::drawArc(int x, int y, int radius, int startAngle, int endAngle)
     t->arcStartAngle = startAngle * 10;
     t->arcEndAngle = endAngle * 10;
     t->arcRounded = true;
+    t->opacity = m_opacityByte;
     m_layer->addTask(t);
 }
 
@@ -415,9 +560,48 @@ void JZPainter::drawText(int x, int y, const char* text)
         auto t = std::make_shared<JZTextTask>();
         t->text = r.text;
         t->area = JZRect(cx, y, 1, 1);   // 本地坐标, top-left 对齐
+        t->opacity = m_opacityByte;
         m_layer->addTask(t);
         cx += r.width;
     }
+}
+
+void JZPainter::drawText(const JZRect& area, int flags, const char* text)
+{
+    if (!text || text[0] == '\0' || area.isEmpty())
+        return;
+
+    const bool wrap = (flags & JZTextFlag::WordWrap) != 0;
+    std::string s(text);
+
+    // 单行省略在 painter 侧算 (要按像素宽度二分截断, 三种模式都支持);
+    // 折行 + 省略交给后端排版引擎截断 —— DirectWrite 只能行尾省略。
+    if (!wrap) {
+        int mode = 0;
+        if (flags & JZTextFlag::ElideEnd)
+            mode = 1;
+        else if (flags & JZTextFlag::ElideStart)
+            mode = 2;
+        else if (flags & JZTextFlag::ElideMiddle)
+            mode = 3;
+        if (mode) {
+            s = elideText(s, m_font, area.width(), mode);
+            if (s.empty())
+                return;
+            flags &= ~(JZTextFlag::ElideEnd | JZTextFlag::ElideStart | JZTextFlag::ElideMiddle);
+        }
+    }
+
+    if (m_matrix.isIdentity() && isCulled(JZRect(m_ox + area.x(), m_oy + area.y(),
+                                                 area.width(), area.height())))
+        return;
+
+    auto t = std::make_shared<JZTextTask>();
+    t->area = area;
+    t->text = s;
+    t->flags = flags;
+    t->opacity = m_opacityByte;
+    m_layer->addTask(t);
 }
 
 void JZPainter::drawImage(const JZImage& img, int x, int y, int w, int h)
@@ -428,6 +612,8 @@ void JZPainter::drawImage(const JZImage& img, int x, int y, int w, int h)
     auto t = std::make_shared<JZImageTask>();
     t->image = img.data();
     t->area = JZRect(x, y, w, h);   // 本地坐标, 缩放/旋转由后端世界变换施加
+    t->opacity = m_opacityByte;
+    t->smooth = m_smoothPixmap;
     m_layer->addTask(t);
 }
 
@@ -447,6 +633,8 @@ void JZPainter::drawPixmap(const JZPixmap& pixmap, const JZRect& source, int x, 
     t->pixmap = pixmap.data();
     t->source = source;
     t->area = JZRect(x, y, w, h);   // 本地坐标, 缩放/旋转由后端世界变换施加
+    t->opacity = m_opacityByte;
+    t->smooth = m_smoothPixmap;
     m_layer->addTask(t);
 }
 
@@ -462,6 +650,7 @@ void JZPainter::addPathTask(const JZPainterPath& path, bool stroke, bool fill,
     t->stroke = stroke;
     t->fill = fill;
     t->fillColor = fillColor;
+    t->opacity = m_opacityByte;
     m_layer->addTask(t);
 }
 

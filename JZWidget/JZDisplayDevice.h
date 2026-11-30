@@ -12,6 +12,7 @@ class JZWidget;
 class JZRenderBackend;
 class JZImage;
 class JZPixmap;
+class JZPixmapData;
 class JZWindow;
 
 // 显示设备: 纯渲染调度器 (非控件, 不在控件树中)。
@@ -76,12 +77,17 @@ private:
                             const JZRect& ancClip);
 
     JZRenderBackend* m_backend = nullptr;
-    // 后端是否由 jzCreateRenderBackend 选出 (而非使用者 setRenderBackend 指定):
-    // 只有"工厂选的"才允许在 init 失败时自动换成 GDI。
+    // 后端是否由 jzCreateRenderBackend 选出 (而非使用者 setRenderBackend 指定)。
+    // GDI 后端已移除, 现在只用于诊断: 区分"框架默认后端"与"调用方指定的后端"。
     bool m_backendFromFactory = true;
     JZLayer m_layer;
     float m_scale = 1.0f;
     JZRect m_dirty;   // 本轮重绘脏区 (render 时更新)
+
+    // targetPixmap 的零拷贝位图: 同一块缓冲复用同一个 data 对象 (只 bump 版本号),
+    // 否则每帧新建对象会把后端的纹理缓存冲爆。
+    mutable std::shared_ptr<JZPixmapData> m_targetData;
+    mutable const uint8_t* m_targetBase = nullptr;
 };
 
 #endif

@@ -8,6 +8,7 @@
 class JZDisplayDevice;
 class JZLayer;
 class JZImage;
+struct ID2D1RenderTarget;
 
 // ============================================================================
 // JZD2DBackend: Direct2D 渲染后端 (GPU)
@@ -21,15 +22,13 @@ class JZImage;
 //
 // 目标:
 //   * target != nullptr (窗口): ID2D1HwndRenderTarget, 硬件加速 (D3D11/DXGI), EndDraw 提交;
-//   * target == nullptr (离屏): **不支持**, init 返回 false => JZDisplayDevice 自动回退
-//     GDI 后端 (离屏要的是 targetPixels 零拷贝取帧, 那是 CPU 缓冲的形状)。
+//   * target == nullptr (离屏): ID2D1WicBitmapRenderTarget 绑一张 WIC 位图 (32bppPBGRA),
+//     像素本来就在 CPU 内存里, targetPixels 加锁取指针即零拷贝。
 //
-// 与 GDI 后端的语义严格对齐: 同一份 JZLayer 任务列表, 两套后端画出来应当逐像素近似。
+// 绘制口径 (沿用旧 GDI+ 后端, 控件尺寸/视觉不变):
 //   世界变换 = Scale(dpi) * Translate(ox,oy) * matrix; 几何以控件本地坐标提交;
 //   裁剪 = **显示坐标**的轴对齐矩形 (在 identity 变换下 PushAxisAlignedClip);
 //   描边内缩半笔宽、圆角半径同步减半笔宽 (Qt/GDI+ 的 drawRect 语义)。
-//
-// 选择方式: 默认就是本后端; 环境变量 JZ_RENDER_BACKEND=gdi 可退回 GDI+ (对照/排障用)。
 // ============================================================================
 class JZFRAMEWORK_API JZD2DBackend : public JZRenderBackend
 {
@@ -42,19 +41,36 @@ public:
     void destroy() override;
 
     void render(JZLayer* layer) override;
+    void setClearOnRender(bool clear) override;
     void resizeSwapChain(unsigned physicalW, unsigned physicalH) override;
     void rebuildFonts() override;
 
-    // 取帧: GPU 目标没有可零拷贝读的 CPU 缓冲, 退化为 PrintWindow 抓客户区
-    // (与 JZWidget::grab 同一条路; ms 级, 只给快照/测试用, 不进渲染循环)。
+    // 取帧: 离屏目标直接从 WIC 位图拷 (逐像素一致的帧); 窗口目标没有 CPU 回读,
+    // 退化为 PrintWindow 抓客户区 (与 JZWidget::grab 同一条路; ms 级, 不进渲染循环)。
     bool snapshot(JZImage& out) override;
 
-    // 进程里 D2D 是否可用 (老系统/被策略禁用时 false, 工厂据此回退 GDI)
+    // 帧缓冲像素零拷贝视图: 仅离屏目标有 (BGRA 预乘, stride = w*4)。
+    // 像素缓冲由后端自己持有 (WIC FromMemory), 地址在 init 到 resize/destroy 之间**恒定**,
+    // 所以上层可以长期缓存这个指针 (虚拟桌面就是这么用的)。
+    const uint8_t* targetPixels(int& w, int& h, int& stride) const override;
+
+    // 合成到已有 JZImage (JZPainter(JZImage&) 的离屏路径): 内部开一个临时离屏后端,
+    // 按 image 尺寸建 DIB, 把 image 内容写进去 -> 回放 -> 反写回 image。
+    bool renderToImage(JZImage& image, JZLayer* layer, float scale) override;
+
+    // 进程里 D2D 是否可用 (老系统/被策略禁用时 false)
     static bool available();
+
+    // 字体度量引擎 (DirectWrite) 的进程级申请/释放, 与窗口无关、可独立调用。
+    // JZDriver 在任何 UI 构造之前调用 acquireFontEngine(), 否则首次布局会走
+    // JZFontMetrics 的字符宽度估算 (ASCII 仅 0.55em), 控件系统性偏窄。
+    static bool acquireFontEngine();
+    static void releaseFontEngine();
 
 private:
     struct Impl;
-    void replay(JZLayer* layer);     // 任务回放 (状态机 + 图元)
+    // 任务回放 (状态机 + 图元); rt 是窗口目标或离屏 DC 目标, 两者同属 ID2D1RenderTarget
+    void replay(JZLayer* layer, ID2D1RenderTarget* rt);
     std::unique_ptr<Impl> m_d;
 };
 

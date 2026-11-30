@@ -81,6 +81,16 @@ public:
     void setParentWidget(JZWidget* parent);
     JZWidget* parentWidget() const;
 
+    // ---- 叠放顺序 (对齐 Qt QWidget::raise / lower / stackUnder) ----
+    // 兄弟控件的顺序 = 叠放顺序: 在父的 children 里**越靠后 = 越上层**
+    // (绘制: JZDisplayDevice::collectFrontToBack 从后往前收集; 命中测试:
+    //  JZWindow::hitTestRec 也从后往前找, 于是 raise() 后点击也归它)。
+    // 三者都只改顺序, 不动几何、不改布局; 没有父控件 / 不是同一个父的兄弟时为空操作。
+    // 注: Qt 里对顶层窗口 raise() = 激活窗口, 这里只做兄弟叠放(控件树内)。
+    void raise();
+    void lower();
+    void stackUnder(JZWidget* w);   // 放到兄弟 w 的下面 (紧邻 w 之下)
+
     // 找到所属显示设备 (回溯到根控件, 由其提供渲染设备)
     class JZWindow* window() const;
 
@@ -94,6 +104,7 @@ public:
     // 尺寸
     JZSize size() const;
     virtual void resize(int w, int h);   // 虚: 显示设备重写以同步原生窗口尺寸
+    void releaseFocusToParent();         // 内部: 隐藏时把焦点交还给可见祖先 (Qt 语义)
     void resize(const JZSize& s);
     int width() const;
     int height() const;

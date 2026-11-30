@@ -41,14 +41,21 @@ public:
 
     // 引用一块**外部**像素缓冲 (不拷贝, stride = w*4, 布局同上)。
     // 用途: 把某个设备已经画好的帧缓冲直接当显示位图贴 (如虚拟桌面的合成图: 后端在
-    // 自己的 DIB 上画完, 显示控件零拷贝引用它)。调用方保证缓冲生命周期长于本对象。
+    // 自己的缓冲上画完, 显示控件零拷贝引用它)。调用方保证缓冲生命周期长于本对象。
     void setPixelsRef(int w, int h, const uint8_t* px);
+
+    // 内容版本号。setPixelsRef 引用的是**会变的**外部缓冲 (设备每帧重画同一块内存),
+    // 对象地址不变、内容变了 —— 有纹理缓存的后端 (D2D) 靠它判断要不要重新上传;
+    // 直接读像素的后端 (GDI BitBlt) 不需要。
+    uint64_t revision() const { return m_revision; }
+    void bumpRevision() { ++m_revision; }
 
 private:
     int m_w = 0;
     int m_h = 0;
     const uint8_t* m_ref = nullptr;   // 非空 = 引用外部缓冲 (不拥有)
     std::vector<uint8_t> m_pixels;
+    uint64_t m_revision = 0;
 };
 
 class JZFRAMEWORK_API JZPixmap

@@ -4,11 +4,15 @@
 
 #include "JZGameGlobal.h"   // JZGAME_API
 #include "JZAnimClip.h"
+#include "JZSpriteAction.h"
 #include "JZBody.h"
 #include "JZColor.h"
 #include "JZPixmap.h"
 
+#include <functional>
 #include <memory>
+#include <string>
+#include <vector>
 
 class JZPainter;
 
@@ -21,7 +25,7 @@ class JZPainter;
 //   * **onDraw() 虚钩子**: 默认实现 = 纹理(drawPixmap) / 程序化 Rect/Ellipse;
 //     子类重写即整体替换 (进入时局部原点已落在**锚点处**, 见 draw 注释)。
 //   * 代价: 多态基类不能按值存进 vector<JZSprite> (派生状态会被切片), 所以
-//     JZScene 持 unique_ptr。900 个指针的缓存未中在 GDI 后端 (每图元一次调用,
+//     JZGameScene 持 unique_ptr。900 个指针的缓存未中在 GDI 后端 (每图元一次调用,
 //     μs 级) 下可忽略; 将来上 GPU 批量后端再拆连续组件 (真 ECS) 不迟。
 //
 // 弹幕向设计 (不变的部分):
@@ -45,6 +49,9 @@ public:
     double scaleY = 1;
     double anchorX = 0.5;  // 锚点 0..1 (0.5,0.5 = 中心; 0,0 = 左上角)
     double anchorY = 0.5;
+    // 水平镜像 (等价 Cocos2d setFlippedX / Godot flip_h / Unity flipX):
+    // 与 scaleX 语义分开 —— 翻转只改朝向, 不改变缩放, 也不会把锚点一起翻过去。
+    bool flipX = false;
 
     // ---- 尺寸 (逻辑单位) ----
     // width/height == 0 且设了纹理 => 取纹理原始尺寸; 否则按本值。
@@ -61,7 +68,7 @@ public:
     JZColor color = JZColor::White;        // 程序化图形的填充色
     JZColor borderColor = JZColor::Black;  // 描边色 (borderWidth > 0 时生效)
     int borderWidth = 0;             // 0 = 不描边
-    double alpha = 1.0;              // 0..1 (仅程序化图形生效)
+    double alpha = 1.0;              // 0..1 整体不透明度: 贴图与程序化图形都生效 (经 painter->setOpacity)
     bool visible = true;
     int z = 0;                       // 绘制顺序 (大者后画 = 在上层; 同 z 保持加入顺序)
 
@@ -69,11 +76,12 @@ public:
     double vx = 0;
     double vy = 0;
 
-    // 绘制到 painter (通常由 JZScene::draw 批量调用; 也可单独画)。
+    // 绘制到 painter (通常由 JZGameScene::draw 批量调用; 也可单独画)。
     // **非虚**: 统一做 save/变换/restore 后调虚钩子 onDraw (模板方法模式)。
     void draw(JZPainter* painter) const;
 
     // 世界坐标 AABB (不计旋转的外接框; 旋转 45° 的方形请自行放大或换碰撞体)。
+    // 会考虑 flipX 与负 scale 的镜像方向, 与 draw() 画的矩形一致。
     JZBody body() const;
 
     // 以精灵当前位置为中心的碰撞体 (玩家判定点: 比贴图小一圈)
@@ -90,7 +98,7 @@ public:
     void stop();
     void setAnimSpeed(double speed) { m_animSpeed = speed > 0 ? speed : 1.0; }
     void setFrame(int index);
-    // 由逻辑步调用 (JZScene::update(dt) 会遍历调用); **不要**在 draw() 里推进,
+    // 由逻辑步调用 (JZGameScene::advanceAnimations(dt) 会遍历调用); **不要**在 draw() 里推进,
     // 否则动画速度会跟渲染帧率绑定, 暂停/慢放/固定步长回放都会坏。
     void advance(double dt);
     bool isAnimPlaying() const { return m_animPlaying; }
@@ -98,6 +106,21 @@ public:
     int currentFrame() const { return m_animFrame; }
     // 当前帧在图集里的源矩形; 没有活动动画时返回空矩形 (表示整张 texture)。
     JZRect currentSourceRect() const;
+    // 当前帧的完整元数据 (旋转/裁剪); 没有活动动画时 source 为空矩形。
+    JZAnimFrame currentFrameData() const;
+
+    // ---- 命名播放项 (动作层) ----
+    // 只负责"按名字播 clip + 帧事件 + 播完通知"; 何时切换/能否打断由玩法层决定。
+    void setActionSet(std::shared_ptr<const JZSpriteActionSet> set);
+    std::shared_ptr<const JZSpriteActionSet> actionSet() const { return m_actions; }
+    bool playAction(const std::string& name);   // 固定: 从头播; 找不到返回 false
+    const std::string& currentAction() const { return m_actionName; }
+    bool isActionFinished() const { return !m_actionName.empty() && m_animFinished; }
+
+    using ActionCallback = std::function<void(const std::string& action)>;
+    void setActionFinishedCallback(ActionCallback cb);
+    using EventCallback = std::function<void(const std::string& event, int frame)>;
+    void setActionEventCallback(EventCallback cb);
 
 protected:
     // 外观钩子 (虚): 默认实现 = 纹理/程序化图形 (见 .cpp)。
@@ -108,7 +131,17 @@ protected:
     virtual void onDraw(JZPainter* painter) const;
 
 private:
+    // 有效绘制尺寸: width/height > 0 直接用; 否则退到动画帧 sourceW/H、帧源矩形、贴图原始尺寸。
+    // draw()/onDraw()/body() 共用这一份, 避免三处各自推导后跑偏。
+    void effectiveSize(double& w, double& h) const;
+
     std::shared_ptr<const JZAnimClip> m_anim;
+    std::shared_ptr<const JZSpriteActionSet> m_actions;
+    std::string m_actionName;
+    ActionCallback m_actionFinishedCb;
+    EventCallback m_actionEventCb;
+    std::vector<char> m_firedEvents;
+    bool m_actionFinishedFired = false;
     int    m_animFrame = 0;
     double m_animTime = 0.0;
     double m_animSpeed = 1.0;

@@ -134,7 +134,7 @@ set(MODULE_DEPENDS_JZMcpServer "JZCore;JZJson;JZHttpServer;JZNet")
 set(MODULE_DEPENDS_JZWidget "JZCore;JZJson")
 # JZGame 是**共享模块**(单独 DLL, 见 JZGame/JZGame.cmake 与根 CMakeLists 的 JZ_SHARED_MODULES):
 # 这条依赖只用于"启用集合"的传递(HAS_JZWidget ⇒ JZGame 能查到), 不影响它自己的 target。
-set(MODULE_DEPENDS_JZGame "JZWidget")
+set(MODULE_DEPENDS_JZGame "JZWidget;JZXml;JZJson")
 set(MODULE_DEPENDS_JZSimulator "JZBle;JZHttpServer;JZJson;JZGpio")
 set(MODULE_DEPENDS_JZCamera "JZCore")
 set(MODULE_DEPENDS_JZCrashReport "JZCore;JZNet")

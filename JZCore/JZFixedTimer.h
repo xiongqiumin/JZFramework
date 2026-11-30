@@ -30,8 +30,12 @@ class JZFixedTimerThread;
 //   · 其它平台(嵌入式/Linux): 仍由框架定时器驱动(与改造前完全一致, 不引入线程),
 //     唤醒精度就是平台时钟粒度 —— 这些平台上 tick 本来就是天花板, 换机制不会更准。
 //
+// 补帧分批: 单次唤醒最多补 kMaxFramesPerWake(8) 帧就返回消息循环, 欠账没还清时立刻
+// 再排一次 —— 于是"补一批 -> 渲染一帧 / 收输入 -> 再补一批", 时间轴仍按墙钟对齐不漂移,
+// 不会像原来那样一口气连补 30 帧把窗口冻住。
+//
 // 防死亡螺旋: 若单次落后帧数超过 maxCatchUp, 认为系统已无法跟上, 立即 stop()
-// 并通过 sigError(落后帧数) 上报, 避免无限补帧拖垮系统。
+// 并通过 sigError(落后帧数) 上报, 避免无限补帧拖垮系统。(判据按**总欠账**算, 与分批无关)
 class JZFRAMEWORK_API JZFixedTimer : public JZObject
 {
 public:
@@ -50,6 +54,15 @@ public:
     // 单次最多补帧数(默认 5)。
     void setMaxCatchUp(int frames);
     int maxCatchUp() const;
+
+    // 单次唤醒最多补多少帧 —— 即"补帧分批"的每批大小(默认 4)。
+    //   * 一批补完就回消息循环: 渲染能画一帧、输入能被处理, 不会一口气连补 maxCatchUp 帧冻住 UI;
+    //   * 欠账没还清时立刻再排一次 tick, 追平速度不受影响, 时间轴仍按墙钟对齐。
+    //   * <=0 按 1 处理; 设成 >= maxCatchUp 等于不分批(退化成旧行为)。
+    //   * 默认 4 的取法: 一批不该吃掉一个显示帧(16ms)。单帧 update 通常 0.2~1ms, 4 帧约 1~4ms,
+    //     给同一次循环里的渲染留足时间; 重场景(2ms/帧)也只占 8ms。想更跟手给 2, 想少画中间态给 8。
+    void setMaxFramesPerWake(int frames);
+    int maxFramesPerWake() const { return m_maxFramesPerWake; }
 
     // 累计已发射的帧数(含补帧)。
     int64_t frameCount() const;
@@ -71,13 +84,16 @@ private:
 
     // 补帧。Windows 上由计时线程投回本对象所属线程后执行; 其它平台由 timerEvent 调。
     // 只读原子的 m_interval, 其余成员(m_elapsed/m_nextEmitNs/m_frameCount)只在本线程读写。
+    // 一次最多补 kMaxFramesPerWake 帧, 欠账没还清就 scheduleImmediateTick() 续下一批。
     void tick();
+    void scheduleImmediateTick();   // 立刻再排一次 tick (补帧分批, 中间留给渲染/输入)
 
 #if !defined(_WIN32)
     int m_timeId;                        // 框架定时器句柄(Windows 走共享计时线程, 无实例成员)
 #endif
     std::atomic<int> m_interval;         // 当前步长(ms); 0 = 未启动。计时线程也要读, 故用原子
-    int m_maxCatchUp;                    // 单次最多补帧数
+    int m_maxCatchUp;                    // 单次最多补帧数 (超过则报错停机)
+    int m_maxFramesPerWake = 4;          // 补帧分批的每批大小 (见 setMaxFramesPerWake)
     int64_t m_nextEmitNs;                // 下一次应发射的墙钟偏移(纳秒, 相对启动时刻), 不因补帧漂移
     int64_t m_frameCount;                // 已发射帧数
     JZElapsedTimer m_elapsed;

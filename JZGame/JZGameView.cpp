@@ -1,117 +1,310 @@
 #include "JZGameView.h"
-#include "JZDebug.h"
+#include "JZWindow.h"
+#include "JZPainter.h"
+#include "JZColor.h"
+#include "JZFont.h"
+#include "JZPen.h"
+
+#include <string>
+#include <vector>
+
+namespace {
+
+// View 级调试面板: 一个普通子控件, 靠 raise() 压在场景之上 (见 JZGameView::pushScene),
+// 位置交给 JZSelfLayout 的九宫格锚点 (父控件 resize 时自动跟随),
+// 半透明 + passThrough 免得挡住鼠标和身后的控件。
+class DebugPanel : public JZWidget
+{
+public:
+    DebugPanel(JZGameView* view, JZWidget* parent)
+        : JZWidget(parent), m_view(view)
+    {
+        setPassThrough(true);   // 不吃鼠标: 点击照常落到场景
+        setOpaque(0);           // 覆盖层: 不向身后的兄弟控件贡献"不透明覆盖"(否则会把场景剔除掉)
+        resize(kWidth, kPad * 2 + kLineH * 4);   // 自布局按"当前尺寸"摆放, 先给个初值
+        setSelfLayout(new JZSelfLayout(JZSelfLayout::TopRight, 12, 10));
+        setVisible(false);
+    }
+
+protected:
+    void paintEvent(JZPainterEvent*) override
+    {
+        JZGameScene* scene = m_view ? m_view->currentScene() : nullptr;
+        std::string text = scene ? scene->debugText() : std::string("no scene");
+        text += "\nView scenes " + std::to_string(m_view ? (int)m_view->sceneCount() : 0);
+
+        std::vector<std::string> lines;
+        std::string::size_type from = 0;
+        for (;;) {
+            const auto pos = text.find('\n', from);
+            lines.push_back(text.substr(from, pos == std::string::npos ? pos : pos - from));
+            if (pos == std::string::npos)
+                break;
+            from = pos + 1;
+        }
+
+        // 行数变了就改自身尺寸, 再按锚点重新贴边 (自布局只在**父**尺寸变化时被框架代劳)。
+        const int h = kPad * 2 + (int)lines.size() * kLineH;
+        if (width() != kWidth || height() != h) {
+            resize(kWidth, h);
+            if (JZSelfLayout* sl = selfLayout())
+                sl->update();
+        }
+
+        JZPainter p(this);
+        p.fillRect(0, 0, kWidth, h, JZColor(6, 10, 18, 190));
+        p.setPen(JZPen(JZColor(70, 110, 160), 1));
+        p.drawRect(0, 0, kWidth, h);
+        JZFont font(13);
+        p.setFont(font);
+        p.setPen(JZPen(JZColor(190, 225, 255)));
+        for (size_t i = 0; i < lines.size(); ++i)
+            p.drawText(kPad, kPad + (int)i * kLineH, lines[i].c_str());
+    }
+
+private:
+    static const int kWidth = 270;
+    static const int kPad = 10;
+    static const int kLineH = 18;
+
+    JZGameView* m_view = nullptr;
+};
+
+} // namespace
 
 JZGameView::JZGameView(JZWidget* parent)
-    : JZWidget(parent), m_loop(this)
+    : JZWidget(parent)
 {
-    // 主循环统一在 JZGameLoop; 这里只把三个时点接到玩法钩子。
-    m_loop.setStepCallback([this]() {
-        stepGame();
-        // 边界快照放在逻辑步末尾: 一步内连按/连放只产生一次边沿; 补帧时后续步不重复触发。
-        m_prevKeys = m_keys;
-    });
-    m_loop.setRenderCallback([this]() { update(); });
-    m_loop.setFallBehindCallback([this](int missed) { onFallBehind(missed); });
+    m_debugPanel = new DebugPanel(this, this);
 }
 
-JZGameView::~JZGameView() = default;
+JZGameView::~JZGameView()
+{
+    // 场景是控件树的子控件, 控件树析构时也会删; 但这里先走一遍 exit() 让场景收尾。
+    // 不用 deleteLater: 析构之后没有事件循环再派发它。
+    while (!m_scenes.empty()) {
+        JZGameScene* s = m_scenes.back();
+        m_scenes.pop_back();
+        s->pause();          // 停逻辑 + 渲染两个定时器
+        s->exit();
+        delete s;
+    }
+    m_debugPanel = nullptr;   // 随控件树一起回收
+}
 
-// ---- 主循环参数转发 ----
-void JZGameView::setLogicInterval(int ms) { m_loop.setLogicInterval(ms); }
-int  JZGameView::logicInterval() const { return m_loop.logicInterval(); }
-void JZGameView::setMaxCatchUp(int frames) { m_loop.setMaxCatchUp(frames); }
-int  JZGameView::maxCatchUp() const { return m_loop.maxCatchUp(); }
-void JZGameView::setRenderInterval(int ms) { m_loop.setRenderInterval(ms); }
-int  JZGameView::renderInterval() const { return m_loop.renderInterval(); }
+// ---- 转发到当前场景 ----
+void JZGameView::startLoop()
+{
+    if (JZGameScene* s = currentScene())
+        s->startLoop();
+}
+
+void JZGameView::setLogicInterval(int ms)
+{
+    if (JZGameScene* s = currentScene())
+        s->setLogicInterval(ms);
+}
+
+int JZGameView::logicInterval() const
+{
+    return currentScene() ? currentScene()->logicInterval() : 16;
+}
+
+void JZGameView::setMaxCatchUp(int frames)
+{
+    if (JZGameScene* s = currentScene())
+        s->setMaxCatchUp(frames);
+}
+
+int JZGameView::maxCatchUp() const
+{
+    return currentScene() ? currentScene()->maxCatchUp() : 30;
+}
+
+void JZGameView::setMaxFramesPerWake(int frames)
+{
+    if (JZGameScene* s = currentScene())
+        s->setMaxFramesPerWake(frames);
+}
+
+int JZGameView::maxFramesPerWake() const
+{
+    return currentScene() ? currentScene()->maxFramesPerWake() : 4;
+}
+
+void JZGameView::setRenderInterval(int ms)
+{
+    if (JZGameScene* s = currentScene())
+        s->setRenderInterval(ms);
+}
+
+int JZGameView::renderInterval() const
+{
+    return currentScene() ? currentScene()->renderInterval() : 0;
+}
 
 void JZGameView::restartLogic()
 {
-    m_errMsg.clear();
-    m_loop.restartLogic();
+    if (JZGameScene* s = currentScene())
+        s->restartLogic();
 }
 
 void JZGameView::stopLogic()
 {
-    m_loop.stopLogic();
+    if (JZGameScene* s = currentScene())
+        s->stopLogic();
 }
 
 bool JZGameView::logicActive() const
 {
-    return m_loop.logicActive();
+    JZGameScene* s = currentScene();
+    return s && s->logicActive();
 }
 
 const std::string& JZGameView::errorMessage() const
 {
-    return m_errMsg;
+    static const std::string empty;
+    JZGameScene* s = currentScene();
+    return s ? s->errorMessage() : empty;
+}
+
+double JZGameView::animTime() const
+{
+    return currentScene() ? currentScene()->animTime() : 0.0;
+}
+
+double JZGameView::animDelta() const
+{
+    return currentScene() ? currentScene()->animDelta() : 0.0;
+}
+
+float JZGameView::fps() const
+{
+    return currentScene() ? currentScene()->fps() : 0.0f;
+}
+
+float JZGameView::peakFps() const
+{
+    return currentScene() ? currentScene()->peakFps() : 0.0f;
+}
+
+// ---- Debug overlay ----
+void JZGameView::setDebugOverlayEnabled(bool on)
+{
+    if (!m_debugPanel)
+        return;
+    if (on)
+        m_debugPanel->raise();      // 面板必须压在场景之上 (新场景入栈后顺序会变)
+    m_debugPanel->setVisible(on);
+    m_debugPanel->update();
+}
+
+bool JZGameView::debugOverlayEnabled() const
+{
+    return m_debugPanel && m_debugPanel->isVisible();
+}
+
+void JZGameView::setDebugOverlayAnchor(JZSelfLayout::Anchor anchor, int dx, int dy)
+{
+    if (!m_debugPanel)
+        return;
+    if (JZSelfLayout* sl = m_debugPanel->selfLayout())
+        sl->setAnchor(anchor, dx, dy);   // 内部会 update() 立即重摆
 }
 
 // ---- 场景栈 ----
-void JZGameView::pushScene(std::shared_ptr<JZGameScene> scene)
+void JZGameView::pauseCurrent()
+{
+    if (m_scenes.empty())
+        return;
+    JZGameScene* top = m_scenes.back();
+    top->pause();             // 先停表: 隐藏的场景不该再 tick (也不会再抢 snapshotKeys)
+    top->exit();
+    top->setVisible(false);
+}
+
+void JZGameView::resumeCurrent()
+{
+    if (m_scenes.empty())
+        return;
+    JZGameScene* top = m_scenes.back();
+    top->setVisible(true);
+    top->enter(this);
+    top->resume();            // enter() 里已经 startLoop() 的场景不会被再重启一次
+}
+
+JZGameScene* JZGameView::detachTop()
+{
+    if (m_scenes.empty())
+        return nullptr;
+
+    JZGameScene* old = m_scenes.back();
+    m_scenes.pop_back();
+    old->pause();            // 停逻辑 + 渲染两个定时器
+    old->exit();
+    old->setVisible(false);
+    // 延迟删除: popScene() 常常就在该场景自己的 update()/定时器回调里被调用,
+    // 同步 delete 会把它脚下的 this 拆掉 (UAF)。留到事件循环末尾统一销毁。
+    old->deleteLater();
+    return old;
+}
+
+void JZGameView::pushScene(JZGameScene* scene)
 {
     if (!scene)
         return;
-    if (!m_scenes.empty())
-        m_scenes.back()->exit();
+
+    pauseCurrent();
+    if (scene->parentWidget() != this)
+        scene->setParentWidget(this);
+    scene->setGeometry(0, 0, width(), height());
+    scene->setVisible(true);
     m_scenes.push_back(scene);
-    scene->enter(this);
+    if (m_debugPanel)
+        m_debugPanel->raise();   // 新场景追加在末尾(最上层), 面板要重新提到它上面
+    scene->enter(this);          // 场景可在 enter() 里把焦点给自己的 HUD
+
+    // 兜底: 旧场景隐藏时焦点已交还父链 (JZWidget::setVisible), 但若整个窗口此刻没有
+    // 焦点控件, 就把键盘交给 View —— 否则场景收不到键。
+    if (JZWindow* w = window()) {
+        if (!w->focusWidget())
+            setFocus();
+    }
 }
 
 void JZGameView::popScene()
 {
-    if (m_scenes.empty())
+    if (!detachTop())
         return;
-    m_scenes.back()->exit();
-    m_scenes.pop_back();
-    if (!m_scenes.empty())
-        m_scenes.back()->enter(this);
+    resumeCurrent();
 }
 
-void JZGameView::replaceScene(std::shared_ptr<JZGameScene> scene)
+void JZGameView::replaceScene(JZGameScene* scene)
 {
     if (!scene)
         return;
-    while (!m_scenes.empty())
-        popScene();
+    if (!m_scenes.empty() && m_scenes.back() == scene)
+        return;   // 别把即将接管的指针先摘掉
+    while (detachTop()) {
+    }
     pushScene(scene);
 }
 
 void JZGameView::clearScenes()
 {
-    while (!m_scenes.empty())
-        popScene();
+    while (detachTop()) {
+    }
 }
 
 JZGameScene* JZGameView::currentScene() const
 {
-    return m_scenes.empty() ? nullptr : m_scenes.back().get();
+    return m_scenes.empty() ? nullptr : m_scenes.back();
 }
 
-void JZGameView::stepGame()
-{
-    if (JZGameScene* s = currentScene())
-        s->step(logicInterval() / 1000.0);
-}
-
-void JZGameView::renderGame(JZPainter* p)
-{
-    if (JZGameScene* s = currentScene())
-        s->render(p);
-}
-
-double JZGameView::animTime() const { return m_loop.animTime(); }
-double JZGameView::animDelta() const { return m_loop.animDelta(); }
-float JZGameView::fps() const { return m_loop.fps(); }
-float JZGameView::peakFps() const { return m_loop.peakFps(); }
-
-// ---- 键盘 ----
+// ---- 输入 ----
 bool JZGameView::isKeyDown(uint32_t key) const
 {
     return m_keys.count(key) > 0;
-}
-
-const std::set<uint32_t>& JZGameView::keysDown() const
-{
-    return m_keys;
 }
 
 bool JZGameView::justPressed(uint32_t key) const
@@ -130,18 +323,15 @@ void JZGameView::showEvent(JZShowEvent* event)
     JZWidget::showEvent(event);
     resetGame();          // 此时 width()/height() 已就绪
     setFocus();
-    m_loop.start();       // 首帧画完再真正启动 timer, 由 JZGameLoop 负责
+    // 循环由场景自己显式 startLoop() 启动。
 }
 
-void JZGameView::paintEvent(JZPainterEvent* event)
+void JZGameView::resizeEvent(JZResizeEvent* event)
 {
-    (void)event;
-    {
-        JZPainter painter(this);
-        renderGame(&painter);
-    }
-    // painter 析构后再通知: 首帧呈现的开销不会变成 JZFixedTimer 的"落后"。
-    m_loop.notifyPainted();
+    JZWidget::resizeEvent(event);
+    for (JZGameScene* s : m_scenes)
+        s->setGeometry(0, 0, width(), height());
+    update();
 }
 
 void JZGameView::keyPressEvent(JZKeyEvent* event)
@@ -158,18 +348,7 @@ void JZGameView::keyReleaseEvent(JZKeyEvent* event)
 
 void JZGameView::focusOutEvent(JZEvent* event)
 {
-    // 按住键切走窗口时收不到 keyRelease, 不清就会"卡住" (尤其方向键/跳)。
     m_keys.clear();
     m_prevKeys.clear();
     JZWidget::focusOutEvent(event);
-}
-
-// ---- 落后过多 ----
-void JZGameView::onFallBehind(int missed)
-{
-    jzWarning() << "JZGameView logic fell too far behind (" << missed
-                << " frames missed), stopping game";
-    stopLogic();
-    m_errMsg = "logic fell too far behind (" + std::to_string(missed) + " frames missed)";
-    update();
 }

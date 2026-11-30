@@ -23,6 +23,26 @@
 //   Change: 非栈语义, 直接修改当前状态 (仅 Some 的字段生效, 不影响 Push/Pop 配对);
 //   Pop:    无参数, 回退到匹配 Push 之前的状态。
 // 提交统一用 std::shared_ptr<JZDrawTask> (见 JZLayer::addTask)。
+
+// 文字布局标志: 水平/垂直对齐 + 换行 + 省略位置 (语义对齐 Qt 的
+// Qt::AlignmentFlag / Qt::TextWordWrap / Qt::TextElideMode)。
+// 未给对齐位时按 "左 + 上" 处理; 标志为 0 表示老接口 drawText(x,y,text) 的单点绘制。
+struct JZTextFlag
+{
+    enum {
+        AlignLeft    = 0x0001,
+        AlignRight   = 0x0002,
+        AlignHCenter = 0x0004,
+        AlignTop     = 0x0010,
+        AlignBottom  = 0x0020,
+        AlignVCenter = 0x0040,
+        WordWrap     = 0x0100,   // 超出宽度自动折行 (否则单行)
+        ElideEnd     = 0x0200,   // 放不下时省略末尾 "..."
+        ElideStart   = 0x0400,   // 省略开头 (仅单行)
+        ElideMiddle  = 0x0800    // 省略中间 (仅单行)
+    };
+};
+
 struct JZFRAMEWORK_API JZDrawTask
 {
     enum Type {
@@ -59,6 +79,8 @@ struct JZFRAMEWORK_API JZFillRectTask : JZDrawTask {
     JZRect area;
     JZColor color;        // 调用参数 (fillRect 显式传入, 不走状态机)
     int radius = 0;
+    // 非空 = 用这个画刷填充 (渐变/纹理), 忽略 color。fillRect(rect, brush) 重载用。
+    JZOptional<JZBrush> brush;
 };
 
 // ---- Border (描边) ----
@@ -83,6 +105,8 @@ struct JZFRAMEWORK_API JZTextTask : JZDrawTask {
     JZTextTask() : JZDrawTask(Text) {}
     JZRect area;
     std::string text;
+    // JZTextFlag 位或; 0 = 老语义 (area 只当左上角锚点, 单行不换行/不省略)。
+    int flags = 0;
 };
 
 // ---- Image ----
@@ -90,6 +114,7 @@ struct JZFRAMEWORK_API JZImageTask : JZDrawTask {
     JZImageTask() : JZDrawTask(Image) {}
     JZRect area;
     std::shared_ptr<JZImageData> image;
+    bool smooth = true;   // false = 最近邻 (放大像素图/像素风游戏要它)
 };
 
 // ---- Pixmap (已转成后端原生布局的显示用位图) ----
@@ -99,6 +124,7 @@ struct JZFRAMEWORK_API JZPixmapTask : JZDrawTask {
     // 图集中的源矩形; 空 = 整张贴图。精灵帧动画 / 瓦片地图都靠它从一张图集取块。
     JZRect source;
     std::shared_ptr<JZPixmapData> pixmap;
+    bool smooth = true;   // false = 最近邻
 };
 
 // ---- Push/Pop 状态机 ----
@@ -118,6 +144,8 @@ struct JZFRAMEWORK_API JZDrawPushTask : JZDrawTask {
     // 后端世界变换 = Scale(s) * Translate(ox,oy) * matrix。
     int ox = 0;
     int oy = 0;
+    // 位图采样是否是"平滑"(双线性): true = 线性插值, false = 最近邻。
+    bool smoothPixmap = true;
 };
 
 struct JZFRAMEWORK_API JZDrawPopTask : JZDrawTask {
@@ -143,6 +171,7 @@ struct JZFRAMEWORK_API JZDrawChangeTask : JZDrawTask {
     JZOptional<JZFont> font;
     JZOptional<JZRect> clip;
     JZOptional<JZMatrix2D> matrix;   // 非栈式修改当前本地变换 (setTransform/translate/rotate/scale)
+    JZOptional<bool> smoothPixmap;   // 非栈式修改位图采样 (setSmoothPixmapTransform)
 };
 
 #endif // JZ_DRAW_TASK_H_

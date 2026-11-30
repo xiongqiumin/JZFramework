@@ -42,8 +42,19 @@ public:
     void setPen(const JZPen& pen);
     JZPen pen() const;
 
+    // 全局不透明度 0..1 (默认 1): 乘到之后提交的每个图元上 (贴图/文字/矢量/矩形都吃它),
+    // 与 save()/restore() 一起进出栈。要"整体淡出/半透明残影"用它, 别把 alpha 混进颜色
+    // (颜色自带的 alpha 照常生效, 两者相乘)。
+    void setOpacity(double o);
+    double opacity() const { return (double)m_opacityByte / 255.0; }
+
     void setBrush(const JZBrush& brush);
     JZBrush brush() const;
+
+    // 位图采样方式: true (默认) = 双线性平滑; false = 最近邻 —— 像素风放大/瓦片地图
+    // 用它, 否则边缘被插值糊掉。属于绘制流状态 (随 save/restore 进出栈)。
+    void setSmoothPixmapTransform(bool smooth);
+    bool smoothPixmapTransform() const { return m_smoothPixmap; }
 
     void setFont(const JZFont& font);
     JZFont font() const;
@@ -88,9 +99,23 @@ public:
     // 真圆 = 正方形且 radius == 边长/2 (如单选钮内点)。
     void fillRoundRect(int x, int y, int w, int h, int radius, const JZColor& color);
 
+    // ---- 用画刷填充 (渐变/纹理): 形状与上面同参, 只是填充源换成 brush ----
+    // 渐变坐标/纹理原点都是控件本地坐标, 会随当前变换一起缩放旋转。
+    void fillRect(const JZRect& rc, const JZBrush& brush);
+    void fillRect(int x, int y, int w, int h, const JZBrush& brush);
+    void fillRoundRect(int x, int y, int w, int h, int radius, const JZBrush& brush);
+
     // 角度单位: 1/10 度 (与 LVGL 一致: 0=3点方向, 90=6点方向, 顺时针递增)
     void drawArc(int x, int y, int radius, int startAngle, int endAngle);
     void drawText(int x, int y, const char* text);
+
+    // 在 area 内按 flags (见 JZTextFlag) 排版绘制: 水平/垂直对齐 + 自动折行 + 省略号。
+    //   drawText(rect, JZTextFlag::AlignHCenter | JZTextFlag::AlignVCenter, s);   // 居中
+    //   drawText(rect, JZTextFlag::AlignLeft | JZTextFlag::ElideEnd, s);          // 尾部省略
+    // 单行 + 省略: 末尾/开头/中间三种都支持 (用字体度量按像素宽度二分截断);
+    // 折行 + 省略: 退化为"行尾省略", 由后端排版引擎截断。
+    // 注意: 本重载不做 emoji 图集分段 (整串走文字排版), 混排 emoji 请用 drawText(x,y,text)。
+    void drawText(const JZRect& area, int flags, const char* text);
 
     void drawImage(const JZImage& img, int x, int y, int w, int h);
     // 贴显示用位图 (JZPixmap): 同一张图反复绘制时用它 —— 转换已在 JZPixmap::fromImage
@@ -138,6 +163,8 @@ private:
         JZBrush brush;
         JZFont font;
         JZMatrix2D matrix;
+        uint8_t opacity = 255;
+        bool smoothPixmap = true;
     };
 
     JZLayer* m_layer = nullptr;
@@ -164,6 +191,8 @@ private:
     JZPen m_pen;
     JZBrush m_brush;
     JZFont m_font;
+    uint8_t m_opacityByte = 255;   // setOpacity 的 0..255 形态 (直接写进每个任务)
+    bool m_smoothPixmap = true;    // setSmoothPixmapTransform 的当前值 (写进每个贴图任务)
 };
 
 #endif

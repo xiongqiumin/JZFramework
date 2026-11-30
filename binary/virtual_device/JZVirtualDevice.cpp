@@ -1142,6 +1142,13 @@ void JZVirtualDevice::compose()
     }
 
     ++m_frameSerial;      // 合成图变了 (见 frameSerial)
+    // 内容变了: 重新取一次零拷贝位图。缓冲还是同一块 (地址不变), 只是版本号变了 ——
+    // 有纹理缓存的后端据此把新内容重新上传, 否则显示控件会一直贴第一帧。
+    {
+        JZPixmap pm;
+        if (m_canvas.targetPixmap(pm))
+            m_desktopPix = pm;
+    }
     m_lastComposeMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     m_lastDirtyRects = (int)rects.size();
     ++m_composeCount;

@@ -11,3 +11,8 @@ add_test(NAME widget.test_pixmap COMMAND test_pixmap)
 add_executable(test_jzprinter test_jzprinter.cpp)
 target_link_libraries(test_jzprinter JZFramework)
 add_test(NAME widget.test_jzprinter COMMAND test_jzprinter)
+
+# JZPainter 绘制能力: 渐变/纹理/虚线/最近邻/文字排版 (离屏逐像素校验)
+add_executable(test_painter test_painter.cpp)
+target_link_libraries(test_painter JZFramework)
+add_test(NAME widget.test_painter COMMAND test_painter)

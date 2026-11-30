@@ -3,35 +3,23 @@
 #pragma once
 
 #include "JZGameGlobal.h"
-#include "JZGameLoop.h"
-#include "JZGameScene.h"
 #include "JZWidget.h"
-#include "JZPainter.h"
 #include "JZKeyEvent.h"
 #include "JZShowEvent.h"
+#include "JZGameScene.h"
 
+#include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 // ============================================================================
-// JZGameView: 2D 游戏画布控件 (JZGame 模块的基类)。
+// JZGameView: 游戏宿主控件 —— 只负责场景栈切换与输入路由。
 //
-// 定位: **不带场景图/世界**; 只提供画布 + 钩子, 主循环由 JZGameLoop 统一管:
-//   * 固定步长逻辑 (JZFixedTimer, 落后补帧) -> stepGame()
-//   * 可变帧率渲染 (JZTimer) -> update() -> paintEvent -> renderGame()
-//   * 首帧资源初始化不记入逻辑时间轴; 落后超上限走 onFallBehind()
-// 子类只重写 resetGame/stepGame/renderGame, 不碰 timer, 也不再自己写首帧延迟启动。
-//
-// 用法:
-//   class MyGame : public JZGameView {
-//   protected:
-//       void resetGame() override { ... }
-//       void stepGame()  override { ... }              // 输入查 isKeyDown/justPressed
-//       void renderGame(JZPainter* p) override { ... }
-//   };
+// 主循环/相机/精灵层/玩法更新全在 JZGameScene 内 (每个场景自己管); 本类把循环参数
+// 与状态查询转发给当前场景, 方便调用方不持有场景指针也能操作。
+// 场景是 JZGameView 的子控件 (JZWidget 树拥有), 只有栈顶可见/收到输入。
 // ============================================================================
 class JZGAME_API JZGameView : public JZWidget
 {
@@ -39,61 +27,68 @@ public:
     explicit JZGameView(JZWidget* parent = nullptr);
     ~JZGameView() override;
 
-    // ---- 主循环参数 (转发给 JZGameLoop) ----
-    void setLogicInterval(int ms);      // 默认 16ms (~60Hz), 运行中改会重起逻辑 timer
-    int  logicInterval() const;
-    void setMaxCatchUp(int frames);     // 默认 30; 落后更多 -> onFallBehind
-    int  maxCatchUp() const;
-    void setRenderInterval(int ms);     // 默认 0 = 尽可能快, 用于压 FPS 上限
-    int  renderInterval() const;
+    JZ_DISABLE_COPY(JZGameView)
 
-    void restartLogic();                // 清掉 errorMessage 并重起逻辑 timer (子类按 R 重开用)
+    // ---- 转发到当前场景 ----
+    void startLoop();
+    void setLogicInterval(int ms);
+    int  logicInterval() const;
+    void setMaxCatchUp(int frames);
+    int  maxCatchUp() const;
+    void setMaxFramesPerWake(int frames);   // 补帧分批: 单次唤醒最多补几帧 (默认 4)
+    int  maxFramesPerWake() const;
+    void setRenderInterval(int ms);
+    int  renderInterval() const;
+    void restartLogic();
     void stopLogic();
     bool logicActive() const;
-
-    // 逻辑落后过多停止后非空 (onFallBehind 默认会设置); restartLogic 清空
     const std::string& errorMessage() const;
-
-    // ---- 场景栈 (只有栈顶收到 step/render) ----
-    void pushScene(std::shared_ptr<JZGameScene> scene);
-    void popScene();
-    void replaceScene(std::shared_ptr<JZGameScene> scene);
-    void clearScenes();
-    JZGameScene* currentScene() const;
-    size_t sceneCount() const { return m_scenes.size(); }
-
-    // ---- 键盘 (基类维护当前/上一逻辑步的按键集合) ----
-    bool isKeyDown(uint32_t key) const;
-    const std::set<uint32_t>& keysDown() const;
-    bool justPressed(uint32_t key) const;
-    bool justReleased(uint32_t key) const;
-
-    // ---- 动画时钟 / 帧率 (由 JZGameLoop 在渲染期推进) ----
     double animTime() const;
     double animDelta() const;
     float fps() const;
     float peakFps() const;
 
+    // ---- Debug overlay (一个子控件, 默认关闭) ----
+    // 文本来自当前场景 debugText()。面板是 View 的一个子控件, 靠 raise() 保持在
+    // 场景之上的叠放顺序 (见 pushScene), 位置用 JZSelfLayout 的九宫格锚点摆放,
+    // 父控件 resize 时自动跟随。
+    void setDebugOverlayEnabled(bool on);
+    bool debugOverlayEnabled() const;
+    // 面板位置 (九宫格锚点 + 向内缩进), 默认右上角 (12,10)。
+    void setDebugOverlayAnchor(JZSelfLayout::Anchor anchor, int dx = 12, int dy = 10);
+
+    // ---- 场景栈 (传入裸指针后挂为 View 子控件, 由控件树拥有) ----
+    void pushScene(JZGameScene* scene);
+    void popScene();
+    void replaceScene(JZGameScene* scene);
+    void clearScenes();
+    JZGameScene* currentScene() const;
+    size_t sceneCount() const { return m_scenes.size(); }
+
+    // ---- 输入 (本类持有键集合, 场景经 view() 查询) ----
+    bool isKeyDown(uint32_t key) const;
+    const std::set<uint32_t>& keysDown() const { return m_keys; }
+    bool justPressed(uint32_t key) const;
+    bool justReleased(uint32_t key) const;
+    void snapshotKeys() { m_prevKeys = m_keys; }   // 由场景在逻辑步末调用
+
 protected:
     virtual void resetGame() {}
-    // 默认实现把 step/render 转给当前场景; 子类仍可重写 (不使用场景时照旧)。
-    virtual void stepGame();
-    virtual void renderGame(JZPainter* p);
-    virtual void onFallBehind(int missed);
-
     void showEvent(JZShowEvent* event) override;
-    void paintEvent(JZPainterEvent* event) override;
+    void resizeEvent(JZResizeEvent* event) override;
     void keyPressEvent(JZKeyEvent* event) override;
     void keyReleaseEvent(JZKeyEvent* event) override;
     void focusOutEvent(JZEvent* event) override;   // 失焦清键, 避免按键卡住
 
 private:
-    JZGameLoop m_loop;
+    void pauseCurrent();             // 压栈: 停表 + exit + 隐藏栈顶
+    void resumeCurrent();            // 出栈: 显示 + enter + 恢复循环
+    JZGameScene* detachTop();        // 摘掉栈顶 (停表/exit/隐藏/延迟销毁), 不碰下层
 
     std::set<uint32_t> m_keys;      // 当前按下的 JZKey 键码 (数值 = Win32 VK_*)
     std::set<uint32_t> m_prevKeys;  // 上一个逻辑步的按键集合
-    std::string m_errMsg;
-    std::vector<std::shared_ptr<JZGameScene>> m_scenes;
+    std::vector<JZGameScene*> m_scenes;   // 由 JZWidget 控件树拥有, 这里只记栈序
+    JZWidget* m_debugPanel = nullptr;     // DebugPanel 子控件 (常保持最上层)
 };
 
 #endif // !JZ_GAME_VIEW_H_

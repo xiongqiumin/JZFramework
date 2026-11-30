@@ -6,6 +6,7 @@
 #include "JZPixmap.h"
 #include "JZRect.h"
 
+#include <algorithm>
 #include <vector>
 
 // ============================================================================
@@ -18,6 +19,12 @@ struct JZGAME_API JZAnimFrame
 {
     JZRect source;          // 图集中的源矩形
     double duration = 0.1;  // 秒; <=0 时按 0.1 处理
+
+    // plist 图集支持 (默认全 0/false = 未旋转、未裁剪, 老代码行为不变)
+    bool rotated = false;         // 图集里顺时针旋转了 90°, 绘制时要反向转回来
+    JZRect sourceColorRect;       // 裁剪前在原图中的有效矩形; 空 = 未裁剪
+    int sourceW = 0, sourceH = 0;  // 未裁剪的原图尺寸
+    double offsetX = 0, offsetY = 0;  // plist 的 offset (有效矩形中心 - 原图中心)
 };
 
 class JZGAME_API JZAnimClip
@@ -40,8 +47,11 @@ public:
         if (tex.isNull() || frameW <= 0 || frameH <= 0 || count <= 0)
             return c;
         const int cols = tex.width() / frameW;
-        if (cols <= 0)
+        const int rows = tex.height() / frameH;
+        if (cols <= 0 || rows <= 0)
             return c;
+        // count 超过图集容量时按容量截断, 不然帧矩形会指到图外 (取到空白/花边)。
+        count = std::min(count, cols * rows);
         c.frames.reserve(count);
         for (int i = 0; i < count; i++) {
             JZAnimFrame f;

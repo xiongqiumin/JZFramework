@@ -374,6 +374,73 @@ JZWidget* JZWidget::parentWidget() const
     return w;
 }
 
+// ==================== 叠放顺序 (Qt raise/lower/stackUnder) ====================
+// 只改父控件 m_childs 里的次序: 越靠后越上层 (绘制与命中测试都从后往前)。
+// 不走 addChild/removeChild —— 那两个会派发 ChildAdded/Removed, 且 addChild 带
+// "还不是我的孩子"断言, 对"同一个父内部换位置"这种操作既不合适也过不去。
+
+namespace {
+
+// 在 siblings 里找到 w 的下标, 找不到返回 -1
+int jzIndexOfChild(std::vector<JZObject*>& siblings, JZObject* w)
+{
+    const auto it = std::find(siblings.begin(), siblings.end(), w);
+    return it == siblings.end() ? -1 : (int)(it - siblings.begin());
+}
+
+} // namespace
+
+void JZWidget::raise()
+{
+    JZWidget* p = parentWidget();
+    if (!p)
+        return;
+    std::vector<JZObject*>& siblings = p->m_childs;
+    const int idx = jzIndexOfChild(siblings, this);
+    if (idx < 0 || idx == (int)siblings.size() - 1)
+        return;                     // 不在兄弟表里 / 已经在最上层
+    siblings.erase(siblings.begin() + idx);
+    siblings.push_back(this);
+    p->update();                    // 顺序变了: 整窗重绘 (设备本来就是全量重绘)
+}
+
+void JZWidget::lower()
+{
+    JZWidget* p = parentWidget();
+    if (!p)
+        return;
+    std::vector<JZObject*>& siblings = p->m_childs;
+    const int idx = jzIndexOfChild(siblings, this);
+    if (idx <= 0)
+        return;                     // 不在兄弟表里 / 已经在最下层
+    siblings.erase(siblings.begin() + idx);
+    siblings.insert(siblings.begin(), this);
+    p->update();
+}
+
+void JZWidget::stackUnder(JZWidget* w)
+{
+    if (!w || w == this)
+        return;
+    JZWidget* p = parentWidget();
+    if (!p || w->parentWidget() != p)
+        return;                     // Qt 语义: 只有同一个父的兄弟才谈"谁的下面"
+
+    std::vector<JZObject*>& siblings = p->m_childs;
+    const int me = jzIndexOfChild(siblings, this);
+    if (me < 0)
+        return;
+    siblings.erase(siblings.begin() + me);
+
+    const int under = jzIndexOfChild(siblings, w);   // 摘掉自己之后重算
+    if (under < 0) {
+        siblings.insert(siblings.begin() + me, this);   // w 不在表里: 原样放回
+        return;
+    }
+    siblings.insert(siblings.begin() + under, this);    // 插到 w 之前 = 在 w 下面
+    p->update();
+}
+
 class JZWindow* JZWidget::window() const
 {
     JZWidget* p = (JZWidget*)this;
@@ -711,10 +778,32 @@ void JZWidget::setVisible(bool visible)
         return;
 
     m_visible = visible;
+    // Qt 语义: 隐藏的控件不能持有焦点。否则焦点会留在一个看不见的控件上:
+    // JZWindow::dispatchKey 从它开始派发, 它把键 accept 掉, 后面的场景/游戏层
+    // 就永远收不到 (实测: 菜单隐藏后它的列表仍吃 Up/Down)。
+    if (!visible)
+        releaseFocusToParent();
     update();
     // 可见性改变会直接影响布局对空间的占用 (隐藏项被布局剔除), 需向上级联重排:
     // updateGeometry 经父控件布局对本控件所在 item 重新排布, 并继续向上传播。
     updateGeometry();
+}
+
+// 焦点若落在本控件(或它的子孙)上, 隐藏时沿父链收回到第一个可见且可用的祖先;
+// 都没有就交给窗口 (无焦点)。只在真正持有焦点时才动, 不影响别的控件。
+void JZWidget::releaseFocusToParent()
+{
+    JZWindow* win = window();
+    if (!win)
+        return;
+    JZWidget* f = win->focusWidget();
+    if (!f || (f != this && !hasChild(f)))
+        return;
+
+    JZWidget* p = parentWidget();
+    while (p && (!p->isVisible() || !p->isEnabled()))
+        p = p->parentWidget();
+    win->setFocusWidget(p);   // nullptr = 无焦点
 }
 
 void JZWidget::show()

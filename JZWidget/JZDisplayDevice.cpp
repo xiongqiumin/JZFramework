@@ -5,7 +5,6 @@
 #include "JZPainter.h"
 #include "JZPainterEvent.h"
 #include "JZWindow.h"
-#include "JZGdiBackend.h"
 #include "JZD2DBackend.h"
 #include "JZPixmap.h"
 #include "JZApplication.h"
@@ -16,26 +15,14 @@
 #include <cctype>
 
 // ==================== 渲染调度 ====================
-// 后端选择: 环境变量 JZ_RENDER_BACKEND=d2d|gdi，**默认 d2d**（2026-11-27 翻默认值）。
-//   * d2d：ID2D1HwndRenderTarget(GPU) + DirectWrite；窗口呈现走 D3D11/DXGI 交换链，
-//     实测 200% DPI 下弹幕类负载比 GDI+ 快 5~15 倍（见 test/game/bench 的重测数据）；
-//   * gdi：GDI+ 双缓冲，留作对照/兜底（老系统、怀疑 D2D 渲染差异时用）；
-//   * D2D 不可用（老 Windows/被策略禁用）或目标不是真窗口（离屏/虚拟桌面）时，
-//     JZD2DBackend::init 返回失败，JZDisplayDevice 自动换回 GDI —— 所以离屏那条路
-//     （targetPixels 零拷贝取帧）行为不变。
+// 唯一后端: Direct2D。
+//   * 窗口目标: ID2D1HwndRenderTarget(GPU) + DirectWrite, 呈现走 D3D11/DXGI 交换链;
+//   * 离屏目标: ID2D1WicBitmapRenderTarget 绑 WIC 位图 (32bppPBGRA, 就在 CPU 内存里),
+//     targetPixels 加读锁取指针即零拷贝, 同时支撑 renderToImage 合成。
+// GDI+ 后端已移除 (2026-11-30): 离屏与字体度量都由 D2D 侧完整实现。
 JZRenderBackend* jzCreateRenderBackend()
 {
-    std::string want = JZPlatform::getEnv("JZ_RENDER_BACKEND");
-    std::transform(want.begin(), want.end(), want.begin(),
-                   [](unsigned char c) { return (char)std::tolower(c); });
-
-    // 显式要求 GDI+ 才退回去；其余（未设置/拼错/d2d/gpu）都优先 GPU。
-    if (want == "gdi" || want == "gdiplus")
-        return new JZGdiBackend();
-
-    if (JZD2DBackend::available())
-        return new JZD2DBackend();
-    return new JZGdiBackend();     // D2D 起不来: 静默兜底
+    return new JZD2DBackend();
 }
 
 JZDisplayDevice::JZDisplayDevice()
@@ -72,27 +59,14 @@ void JZDisplayDevice::init(void* hwnd, int width, int height)
 {
     if (!m_backend)
         return;
-    if (m_backend->init(this, hwnd, (unsigned)width, (unsigned)height))
-        return;
-    if (!m_backendFromFactory)
-        return;                     // 使用者显式换的后端: 失败就失败, 不越权改
-    // 工厂后端建不起来 (典型: D2D 被装到了离屏设备上): 换 GDI 再试一次
-    delete m_backend;
-    m_backend = new JZGdiBackend();
     m_backend->init(this, hwnd, (unsigned)width, (unsigned)height);
 }
 
-// 离屏: 不绑定窗口, 后端只建自己的帧缓冲 (target = nullptr), 取帧走 snapshot
+// 离屏: 不绑定窗口, 后端只建自己的 CPU 帧缓冲 (target = nullptr; D2D 用 WIC 位图),
 void JZDisplayDevice::initOffscreen(int width, int height)
 {
     if (!m_backend)
         return;
-    if (m_backend->init(this, nullptr, (unsigned)width, (unsigned)height))
-        return;
-    if (!m_backendFromFactory)
-        return;
-    delete m_backend;
-    m_backend = new JZGdiBackend();
     m_backend->init(this, nullptr, (unsigned)width, (unsigned)height);
 }
 
@@ -117,6 +91,8 @@ void JZDisplayDevice::renderLayer(JZLayer* layer)
 {
     if (!m_backend || !layer)
         return;
+    // 画布型离屏: 调用方按脏区增量合成, 帧缓冲必须保留上一帧 —— 清掉就只剩脏区有内容。
+    m_backend->setClearOnRender(false);
     m_backend->render(layer);
 }
 
@@ -132,9 +108,15 @@ bool JZDisplayDevice::targetPixmap(JZPixmap& out) const
     const uint8_t* px = m_backend->targetPixels(w, h, stride);
     if (!px || w <= 0 || h <= 0 || stride != w * 4)
         return false;                 // 不支持的布局: 调用方退回 snapshot + JZPixmap::fromImage
-    std::shared_ptr<JZPixmapData> d = std::make_shared<JZPixmapData>();
-    d->setPixelsRef(w, h, px);
-    out = JZPixmap::fromData(d);
+    // 同一块缓冲复用同一个 data 对象: 对象地址稳定, 内容可变 -> 靠 revision 让后端重传纹理。
+    if (!m_targetData || m_targetBase != px ||
+        m_targetData->width() != w || m_targetData->height() != h) {
+        m_targetData = std::make_shared<JZPixmapData>();
+        m_targetData->setPixelsRef(w, h, px);
+        m_targetBase = px;
+    }
+    m_targetData->bumpRevision();
+    out = JZPixmap::fromData(m_targetData);
     return true;
 }
 
@@ -191,6 +173,7 @@ void JZDisplayDevice::render(JZWidget* root, const JZRect& rc)
         jzApp->sendEvent(w, &event);   // 同步派发, paint 同样过控件过滤器链 (同 Qt);
     }
 
+    m_backend->setClearOnRender(true);    // 全量重绘: 先清屏, 否则旧内容会留成残影
     m_backend->render(&m_layer);
 }
 

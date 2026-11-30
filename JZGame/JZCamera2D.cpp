@@ -16,6 +16,7 @@ void JZCamera2D::setViewportSize(double w, double h)
 
 void JZCamera2D::setPosition(double x, double y)
 {
+    m_explicitPos = true;
     m_x = x;
     m_y = y;
     clamp();
@@ -23,6 +24,7 @@ void JZCamera2D::setPosition(double x, double y)
 
 void JZCamera2D::move(double dx, double dy)
 {
+    m_explicitPos = true;
     m_x += dx;
     m_y += dy;
     clamp();
@@ -87,6 +89,7 @@ void JZCamera2D::follow(double targetX, double targetY, double dtSeconds)
     }
 
     // 指数收敛: 与步长/帧率无关 (dt 加倍, 剩余误差平方级下降)
+    m_explicitPos = true;
     const double alpha = 1.0 - std::exp(-m_followRate * dtSeconds);
     m_x += (targetX - m_x) * alpha;
     m_y += (targetY - m_y) * alpha;
@@ -168,6 +171,18 @@ void JZCamera2D::applyTo(JZPainter* painter) const
 // ---------------------------------------------------------------- 钳制
 void JZCamera2D::clamp()
 {
+    // 还没显式定位过: 让视口对准"世界 (0,0)-(视口宽高)"这块 —— 也就是恒等变换,
+    // 世界坐标 == 屏幕坐标。只画固定画面/棋盘、不做滚屏的场景因此不用配任何东西。
+    if (!m_explicitPos) {
+        if (m_hasBounds) {
+            m_x = m_bounds.centerX();
+            m_y = m_bounds.centerY();
+        } else {
+            m_x = m_viewW * 0.5;
+            m_y = m_viewH * 0.5;
+        }
+    }
+
     if (!m_hasBounds)
         return;
 

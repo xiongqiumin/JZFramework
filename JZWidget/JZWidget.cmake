@@ -58,9 +58,7 @@ set(JZ_SOURCES
     JZDragEvent.h
     JZDragEvent.cpp
     JZRenderBackend.h
-    JZGdiBackend.h
-    JZGdiBackend.cpp
-    # Direct2D 渲染后端 (GPU, 窗口呈现): JZ_RENDER_BACKEND=d2d 启用
+    # Direct2D 渲染后端 (唯一): 窗口走 HwndRenderTarget, 离屏走 WicBitmapRenderTarget
     JZD2DBackend.h
     JZD2DBackend.cpp
     JZLayout.h
@@ -206,12 +204,14 @@ if(HAS_JZMcpServer)
 endif()
 
 if(WIN32)
-    # GDI+ 绘图后端 (默认) + Direct2D/DirectWrite 绘图后端 (JZ_RENDER_BACKEND=d2d)
-    #   d2d1   : D2D 工厂/渲染目标
-    #   dwrite : 文本 (D2D 不画字, 排版与字形由 DirectWrite 提供)
-    #   dxgi   : HwndRenderTarget 内部交换链 (老 SDK 不自动带, 显式链上更稳)
+    # Direct2D 绘图后端 (唯一): 窗口 HwndRenderTarget + 离屏 WicBitmapRenderTarget
+    #   d2d1         : D2D 工厂/渲染目标
+    #   dwrite       : 文本 (D2D 不画字, 排版与字形由 DirectWrite 提供)
+    #   dxgi         : HwndRenderTarget 内部交换链 (老 SDK 不自动带, 显式链上更稳)
+    #   windowscodecs: WIC 位图 (离屏目标靠它建 IWICBitmap; 需要 COM 初始化)
+    #   gdiplus      : 渲染已不用 (旧后端已删), 但图片编解码/缩放仍依赖, 暂留
     target_link_libraries(${JZ_MODULE_TARGET} PRIVATE
-        gdiplus imm32 shell32 comdlg32 ole32 d2d1 dwrite dxgi)
+        gdiplus imm32 shell32 comdlg32 ole32 d2d1 dwrite dxgi windowscodecs)
 else()
     # 非 Windows 平台暂无渲染后端, 控件树逻辑层可编译运行
     message(STATUS "[JZWidget] No render backend on this platform (logic only)")

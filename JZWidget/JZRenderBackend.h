@@ -11,8 +11,8 @@ class JZImage;
 //   - target 非空: 平台窗口 (Win32 即 HWND), 回放后提交上屏;
 //   - target 为空: **离屏** —— 只维护自己的帧缓冲, 不提交 (取帧走 snapshot)。
 //
-// 现有实现: JZGdiBackend (GDI+, 复用同一份任务回放逻辑)。
-// 后续 GPU / 纯软光栅 / 虚拟设备后端按同一接口接入 JZDisplayDevice 即可,
+// 现有实现: JZD2DBackend (窗口 HwndRenderTarget / 离屏 WicBitmapRenderTarget)。
+// 后续纯软光栅 / 虚拟设备后端按同一接口接入 JZDisplayDevice 即可,
 // 控件树、JZPainter、JZLayer 均不需改动 (绘制调用只产生任务, 不直接写屏)。
 class JZFRAMEWORK_API JZRenderBackend
 {
@@ -20,13 +20,17 @@ public:
     virtual ~JZRenderBackend() {}
 
     // 绑定目标 + 建帧缓冲 (尺寸为物理像素)。
-    // target == nullptr 表示离屏: 实现需自建与窗口无关的兼容 DC (如 CreateCompatibleDC(nullptr))。
+    // target == nullptr 表示离屏: 实现自建与窗口无关的 CPU 帧缓冲 (D2D 用 WIC 位图)。
     virtual bool init(JZDisplayDevice* device, void* target,
                       unsigned physicalW, unsigned physicalH) = 0;
     virtual void destroy() = 0;
 
     // 回放本帧绘制任务并提交; 结束后清空任务列表。
     virtual void render(JZLayer* layer) = 0;
+
+    // 离屏目标在每帧开始时是否清空: true = 全量重绘, false = 保留上一帧 (增量合成)。
+    // 窗口目标忽略本设置。默认 true。
+    virtual void setClearOnRender(bool clear) { (void)clear; }
 
     // 目标尺寸变化 (重建帧缓冲)。
     virtual void resizeSwapChain(unsigned physicalW, unsigned physicalH) = 0;
@@ -46,14 +50,24 @@ public:
         (void)w; (void)h; (void)stride;
         return nullptr;
     }
+
+    // 把绘制任务**合成**到调用方给的 JZImage 上 (保留其已有内容, SourceOver)。
+    // 语义对齐 QPainter 作用于 QImage: 坐标系为 image 像素 (scale 把逻辑单位换算成像素)。
+    // 用于 JZPainter(JZImage&) 的离屏绘制; 返回 false = 不支持或目标无效。
+    virtual bool renderToImage(JZImage& image, JZLayer* layer, float scale)
+    {
+        (void)image; (void)layer; (void)scale;
+        return false;
+    }
 };
 
-// 创建默认渲染后端。选型看环境变量 JZ_RENDER_BACKEND:
-//   "gdi" / "gdiplus"  -> JZGdiBackend (GDI+ 双缓冲, 对照/兜底用)
-//   其它 / 未设置        -> JZD2DBackend (Direct2D, GPU; **默认**)
-// D2D 不可用(老系统/策略禁用)时自动兜底 GDI。调用方接管所有权。
-// 离屏设备拿到 D2D 后端时 init 会失败, 设备据此换回 GDI (见 JZDisplayDevice::initOffscreen):
-// 离屏那条路要的是 targetPixels 零拷贝取帧, 只有 GDI 的 DIB 有。
+// 创建默认渲染后端 (JZD2DBackend)。窗口和离屏用同一个后端:
+// 窗口是 HwndRenderTarget (GPU), 离屏是 WicBitmapRenderTarget (CPU 位图, 零拷贝取帧)。
+// 调用方接管所有权; D2D 不可用时 init 失败, 由调用方自行决定如何降级。
 JZFRAMEWORK_API JZRenderBackend* jzCreateRenderBackend();
+
+// 把绘制任务合成到 image (JZPainter(JZImage&) 的离屏路径)。
+// 内部用离屏后端完成, 调用方不必关心具体后端。
+JZFRAMEWORK_API bool jzRenderLayerToImage(JZImage& image, JZLayer* layer, float scale);
 
 #endif // JZ_RENDER_BACKEND_H_

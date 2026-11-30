@@ -20,6 +20,11 @@ build*
 local.properties
 __pycache__
 
+# resource_action_test 的运行产物（写在工作目录根）
+ra_test*.plist
+ra_test*.png
+ra_test*.json
+
 # 生成产物: JS 包装层(tsc 编译输出, 含 index.js / index.d.ts / tsconfig.tsbuildinfo)
 **/dist/
 *.tsbuildinfo

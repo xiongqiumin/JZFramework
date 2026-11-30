@@ -5,6 +5,7 @@
 #include "JZPixmap.h"
 #include "JZImage.h"
 #include "JZScreen.h"
+#include "JZFontMetrics.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -13,13 +14,16 @@
 #define NOMINMAX          // 否则 windows.h 的 min/max 宏会把 std::min/std::max 顶掉
 #endif
 #include <windows.h>
+#include <objbase.h>      // CoInitializeEx / CoCreateInstance (WIC 工厂)
 #include <d2d1.h>
 #include <dwrite.h>
+#include <wincodec.h>     // IWICImagingFactory / IWICBitmap (离屏目标)
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -46,8 +50,10 @@ using Microsoft::WRL::ComPtr;
 // 4) 退化路径: 远程桌面/虚拟机里 D2D 自动落到 WARP (软件 D3D), 不需要另写后端;
 //    OpenGL 在 RDP 下常常直接是 1.1 软件实现甚至没有。
 //
-// 5) 与现有离屏/虚拟桌面不冲突: 那条路要 targetPixels 零拷贝取 CPU 帧, 是"CPU 缓冲"的
-//    形状 —— 本后端只负责窗口呈现, init(target==nullptr) 返回 false, 设备自动回退 GDI。
+// 5) 离屏/虚拟桌面: init(target==nullptr) 用 ID2D1WicBitmapRenderTarget 绑一张 WIC 位图,
+//    像素本来就在 CPU 侧 (32bppPBGRA), targetPixels 直接 Lock 取指针 => 零拷贝帧。
+//    这里**不用** ID2D1DCRenderTarget: 它是 GDI 兼容层, 经 HDC 间接写像素, 跨帧复用会丢
+//    绘制 (实测只有 Clear 生效), 只能每帧重建 target 换确定性, 代价是状态全丢 + GdiFlush。
 // ============================================================================
 
 namespace {
@@ -83,7 +89,7 @@ D2D1_MATRIX_3X2_F toD2DMatrix(const JZMatrix2D& m)
                             (float)m.at(0, 2), (float)m.at(1, 2));
 }
 
-// 绘制流状态 (与 JZGdiBackend 的 StreamState 一一对应)
+// 绘制流状态 (与前 GDI+ 后端的 StreamState 一一对应)
 struct StreamState {
     JZPen pen;
     JZBrush brush;
@@ -92,7 +98,42 @@ struct StreamState {
     JZMatrix2D transform;
     int ox = 0;
     int oy = 0;
+    bool smoothPixmap = true;
 };
+
+// ---- JZPen 样式 -> D2D 枚举 ----
+D2D1_CAP_STYLE toD2DCap(JZPen::Cap cap)
+{
+    switch (cap) {
+    case JZPen::SquareCap: return D2D1_CAP_STYLE_SQUARE;
+    case JZPen::RoundCap:  return D2D1_CAP_STYLE_ROUND;
+    case JZPen::FlatCap:
+    default:               return D2D1_CAP_STYLE_FLAT;
+    }
+}
+
+D2D1_LINE_JOIN toD2DJoin(JZPen::Join join)
+{
+    switch (join) {
+    case JZPen::BevelJoin: return D2D1_LINE_JOIN_BEVEL;
+    case JZPen::RoundJoin: return D2D1_LINE_JOIN_ROUND;
+    case JZPen::MiterJoin:
+    default:               return D2D1_LINE_JOIN_MITER;
+    }
+}
+
+D2D1_DASH_STYLE toD2DDash(JZPen::Style style)
+{
+    switch (style) {
+    case JZPen::Dash:       return D2D1_DASH_STYLE_DASH;
+    case JZPen::Dot:        return D2D1_DASH_STYLE_DOT;
+    case JZPen::DashDot:    return D2D1_DASH_STYLE_DASH_DOT;
+    case JZPen::DashDotDot: return D2D1_DASH_STYLE_DASH_DOT_DOT;
+    case JZPen::CustomDash: return D2D1_DASH_STYLE_CUSTOM;
+    case JZPen::Solid:
+    default:                return D2D1_DASH_STYLE_SOLID;
+    }
+}
 
 // JZPainterPath -> D2D 路径几何 (Move/Line/Cubic/Quad/Close)
 HRESULT buildGeometry(ID2D1Factory* factory, const JZPainterPath& src,
@@ -180,6 +221,206 @@ HRESULT buildGeometry(ID2D1Factory* factory, const JZPainterPath& src,
     return S_OK;
 }
 
+// ============================================================================
+// DirectWrite 字体度量引擎 (JZFontMetrics 的后端实现)
+//   GDI 后端原来承担这块; D2D 迁移后必须由本类提供, 否则控件排版退回估算兜底。
+//   口径对齐 GDI+ 的 GdiFontEngine: textHeight = 行高, ascent/descent 按 em 换算,
+//   internalLeading = 行高 - ascent - descent。
+// ============================================================================
+class D2DFontEngine : public JZFontEngine
+{
+public:
+    // 自己持一份 SHARED 工厂: 引擎可能比某个后端实例活得久 (多窗口/离屏),
+    // 不能借用后端的 dwrite 裸指针。
+    D2DFontEngine()
+    {
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                            reinterpret_cast<IUnknown**>(m_dwrite.GetAddressOf()));
+    }
+
+    bool ready() const { return m_dwrite != nullptr; }
+
+    int textWidth(const std::string& text, const JZFont& font) override
+    {
+        const std::wstring w = toWide(text);
+        if (w.empty())
+            return 0;
+        IDWriteTextFormat* fmt = formatFor(font);
+        if (!fmt)
+            return 0;
+        ComPtr<IDWriteTextLayout> layout;
+        if (FAILED(m_dwrite->CreateTextLayout(w.c_str(), (UINT32)w.size(), fmt,
+                                              1.0e6f, 1.0e6f, &layout)) || !layout)
+            return 0;
+        DWRITE_TEXT_METRICS m = {};
+        if (FAILED(layout->GetMetrics(&m)))
+            return 0;
+        return (int)(m.widthIncludingTrailingWhitespace + 0.5f);
+    }
+
+    int textHeight(const JZFont& font) override
+    {
+        const Metrics& m = metricsFor(font);
+        if (m.em == 0)
+            return font.size() > 0 ? font.size() : 12;
+        const int px = (int)((float)(m.ascent + m.descent + m.lineGap) * font.size() / m.em + 0.5f);
+        return px > 0 ? px : font.size();
+    }
+
+    int ascent(const JZFont& font) override
+    {
+        const Metrics& m = metricsFor(font);
+        if (m.em == 0)
+            return textHeight(font) * 4 / 5;
+        return (int)((float)m.ascent * font.size() / m.em + 0.5f);
+    }
+
+    int descent(const JZFont& font) override
+    {
+        const Metrics& m = metricsFor(font);
+        if (m.em == 0)
+            return textHeight(font) - ascent(font);
+        return (int)((float)m.descent * font.size() / m.em + 0.5f);
+    }
+
+    int internalLeading(const JZFont& font) override
+    {
+        const Metrics& m = metricsFor(font);
+        if (m.em == 0)
+            return 0;
+        return (int)((float)m.lineGap * font.size() / m.em + 0.5f);
+    }
+
+private:
+    struct Metrics {
+        UINT16 ascent = 0;
+        UINT16 descent = 0;
+        UINT16 lineGap = 0;
+        UINT16 em = 0;
+    };
+    struct FmtEntry {
+        std::string key;
+        ComPtr<IDWriteTextFormat> fmt;
+    };
+    struct MetricEntry {
+        std::wstring key;
+        Metrics m;
+    };
+
+    static const wchar_t* familyName(const JZFont& f, std::wstring& store)
+    {
+        store = toWide(f.family());
+        return store.empty() ? L"Microsoft YaHei" : store.c_str();
+    }
+
+    IDWriteTextFormat* formatFor(const JZFont& f)
+    {
+        char key[256];
+        _snprintf_s(key, sizeof(key), _TRUNCATE, "%s|%d|%d",
+                    f.family().empty() ? "" : f.family().c_str(), f.size(), f.style());
+        for (auto& e : m_formats)
+            if (e.key == key)
+                return e.fmt.Get();
+
+        std::wstring store;
+        const wchar_t* fam = familyName(f, store);
+        const DWRITE_FONT_WEIGHT weight =
+            f.bold() ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
+        const DWRITE_FONT_STYLE style =
+            f.italic() ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+        const float size = (float)(f.size() > 0 ? f.size() : 12);
+
+        ComPtr<IDWriteTextFormat> fmt;
+        if (FAILED(m_dwrite->CreateTextFormat(fam, nullptr, weight, style,
+                                              DWRITE_FONT_STRETCH_NORMAL, size, L"", &fmt)))
+            return nullptr;
+        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+        FmtEntry e;
+        e.key = key;
+        e.fmt = fmt;
+        m_formats.push_back(e);
+        return m_formats.back().fmt.Get();
+    }
+
+    const Metrics& metricsFor(const JZFont& f)
+    {
+        std::wstring store;
+        const wchar_t* fam = familyName(f, store);
+        const std::wstring key(fam);
+        for (auto& e : m_metrics)
+            if (e.key == key)
+                return e.m;
+
+        Metrics m;
+        ComPtr<IDWriteFontCollection> coll;
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        if (SUCCEEDED(m_dwrite->GetSystemFontCollection(&coll, FALSE)) && coll &&
+            SUCCEEDED(coll->FindFamilyName(fam, &index, &exists)) && exists) {
+            ComPtr<IDWriteFontFamily> famObj;
+            if (SUCCEEDED(coll->GetFontFamily(index, &famObj)) && famObj) {
+                ComPtr<IDWriteFont> fontObj;
+                if (SUCCEEDED(famObj->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL,
+                                                           DWRITE_FONT_STRETCH_NORMAL,
+                                                           DWRITE_FONT_STYLE_NORMAL,
+                                                           &fontObj)) && fontObj) {
+                    ComPtr<IDWriteFontFace> face;
+                    if (SUCCEEDED(fontObj->CreateFontFace(&face)) && face) {
+                        DWRITE_FONT_METRICS fm = {};
+                        face->GetMetrics(&fm);
+                        m.ascent = fm.ascent;
+                        m.descent = fm.descent;
+                        m.lineGap = fm.lineGap;
+                        m.em = fm.designUnitsPerEm;
+                    }
+                }
+            }
+        }
+
+        MetricEntry e;
+        e.key = key;
+        e.m = m;
+        m_metrics.push_back(e);
+        return m_metrics.back().m;
+    }
+
+    ComPtr<IDWriteFactory> m_dwrite;
+    std::vector<FmtEntry> m_formats;
+    std::vector<MetricEntry> m_metrics;
+};
+
+D2DFontEngine* g_fontEngine = nullptr;
+int g_fontEngineRefs = 0;
+
+bool ensureFontEngine()
+{
+    if (!g_fontEngine) {
+        D2DFontEngine* engine = new D2DFontEngine();
+        if (!engine->ready()) {
+            delete engine;
+            return false;
+        }
+        g_fontEngine = engine;
+        JZFontMetrics::setEngine(g_fontEngine);
+    }
+    ++g_fontEngineRefs;
+    return true;
+}
+
+void dropFontEngine()
+{
+    if (g_fontEngineRefs > 0)
+        --g_fontEngineRefs;
+    if (g_fontEngineRefs == 0 && g_fontEngine) {
+        JZFontMetrics::setEngine(nullptr);
+        delete g_fontEngine;
+        g_fontEngine = nullptr;
+    }
+}
+
 } // namespace
 
 // ============================================================================
@@ -189,7 +430,21 @@ struct JZD2DBackend::Impl
 {
     ComPtr<ID2D1Factory> factory;
     ComPtr<IDWriteFactory> dwrite;
-    ComPtr<ID2D1HwndRenderTarget> rt;
+    ComPtr<ID2D1HwndRenderTarget> rt;      // 窗口目标 (GPU)
+    // 离屏目标: WIC 位图 (CPU 侧 32bpp 预乘 BGRA) + 绑它的渲染目标。
+    // WIC 目标没有 GDI 状态, 可以长驻复用 (DC 目标做不到, 见文件头第 5 点)。
+    ComPtr<IWICImagingFactory> wicFactory;
+    // 像素由**我们自己**持有 (CreateBitmapFromMemory 只包一层, 不拷贝):
+    // 地址永久稳定 => targetPixels 的零拷贝指针可以跨帧复用 (虚拟桌面缓存的就是它)。
+    // 若改成 WIC 自己分配 + 每帧 Lock/Unlock, 指针会在下一次渲染前失效。
+    std::vector<uint8_t> wicBuffer;
+    ComPtr<IWICBitmap> wicBitmap;
+    ComPtr<ID2D1RenderTarget> wicRt;
+    HRESULT comInit = E_FAIL;              // 本次 CoInitializeEx 的结果 (成对 CoUninitialize)
+    bool offscreen = false;
+    bool fontEngineHeld = false;           // 本实例是否持有一份字体引擎引用
+    bool offscreenClear = true;            // 离屏 render 前是否清成透明 (合成到已有图时置 false)
+    float offscreenScale = 1.0f;           // 离屏时替代 device->scale() 的缩放
 
     HWND hwnd = nullptr;
     unsigned physW = 0;
@@ -203,8 +458,21 @@ struct JZD2DBackend::Impl
         std::string key;
         ComPtr<IDWriteTextFormat> fmt;
     };
+    // 描边样式 (虚线/端点/连接) 缓存: 同一支笔在整帧/整程序里只建一次。
+    // ⚠ 虚线的长度在 D2D 里是**线宽倍数**, 与线宽无关, 所以 key 里不含线宽。
+    struct StrokeEntry {
+        std::string key;
+        ComPtr<ID2D1StrokeStyle> ss;
+    };
+    std::vector<StrokeEntry> strokes;
+
+    // 省略号 trimming sign (排版省略用), 按 TextFormat 缓存一个。
+    ComPtr<IDWriteInlineObject> ellipsisSign;
+    IDWriteTextFormat* ellipsisFmt = nullptr;
+
     struct BitmapEntry {
         const JZPixmapData* key = nullptr;
+        uint64_t revision = 0;                // 上传时的内容版本 (变了就重新上传)
         std::shared_ptr<JZPixmapData> hold;   // 防止像素缓冲被回收
         ComPtr<ID2D1Bitmap> bmp;
     };
@@ -248,15 +516,97 @@ struct JZD2DBackend::Impl
         return texts.back().fmt.Get();
     }
 
-    ID2D1Bitmap* bitmapFor(const std::shared_ptr<JZPixmapData>& pm)
+    // 虚线/端点/连接样式。Solid 返回 nullptr (D2D 的默认描边即实线)。
+    ID2D1StrokeStyle* strokeStyleFor(const JZPen& pen)
+    {
+        if (pen.style() == JZPen::Solid || !factory)
+            return nullptr;
+
+        char buf[512];
+        _snprintf_s(buf, sizeof(buf), _TRUNCATE, "%d|%d|%d|%.2f",
+                    (int)pen.style(), (int)pen.capStyle(), (int)pen.joinStyle(), pen.miterLimit());
+        std::string key(buf);
+        for (double v : pen.dashPattern()) {
+            char seg[32];
+            _snprintf_s(seg, sizeof(seg), _TRUNCATE, ";%.2f", v > 0.0 ? v : 0.01);
+            key += seg;
+        }
+
+        for (auto& e : strokes)
+            if (e.key == key)
+                return e.ss.Get();
+
+        D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties();
+        props.startCap = props.endCap = props.dashCap = toD2DCap(pen.capStyle());
+        props.lineJoin = toD2DJoin(pen.joinStyle());
+        props.miterLimit = (float)(pen.miterLimit() > 0.0 ? pen.miterLimit() : 10.0);
+        props.dashStyle = toD2DDash(pen.style());
+
+        // 自定义模式: D2D 要求长度为正, 且要求成对 (实/空); 奇数个时补一个实长让图案闭合。
+        std::vector<float> dashes;
+        if (props.dashStyle == D2D1_DASH_STYLE_CUSTOM) {
+            dashes.reserve(pen.dashPattern().size() + 1);
+            for (double v : pen.dashPattern())
+                dashes.push_back((float)(v > 0.0 ? v : 0.01));
+            if (dashes.size() < 2) {
+                props.dashStyle = D2D1_DASH_STYLE_SOLID;
+                dashes.clear();
+            } else if (dashes.size() % 2) {
+                dashes.push_back(dashes.front());
+            }
+        }
+
+        ComPtr<ID2D1StrokeStyle> ss;
+        if (FAILED(factory->CreateStrokeStyle(props,
+                                              dashes.empty() ? nullptr : dashes.data(),
+                                              (UINT32)dashes.size(), &ss)))
+            return nullptr;
+
+        StrokeEntry e;
+        e.key = key;
+        e.ss = ss;
+        strokes.push_back(e);
+        if (strokes.size() > 64)
+            strokes.erase(strokes.begin(), strokes.begin() + 16);
+        return strokes.back().ss.Get();
+    }
+
+    // 省略号 trimming sign (排版 API 的行尾省略用), 跟着 TextFormat 走。
+    IDWriteInlineObject* ellipsisFor(IDWriteTextFormat* fmt)
+    {
+        if (!fmt || !dwrite)
+            return nullptr;
+        if (ellipsisSign && ellipsisFmt == fmt)
+            return ellipsisSign.Get();
+        ComPtr<IDWriteInlineObject> sign;
+        if (FAILED(dwrite->CreateEllipsisTrimmingSign(fmt, &sign)) || !sign)
+            return nullptr;
+        ellipsisSign = sign;
+        ellipsisFmt = fmt;
+        return ellipsisSign.Get();
+    }
+
+    ID2D1Bitmap* bitmapFor(const std::shared_ptr<JZPixmapData>& pm, ID2D1RenderTarget* target)
     {
         if (!pm || !pm->pixels() || pm->width() <= 0 || pm->height() <= 0)
             return nullptr;
 
+        const UINT32 rowBytes = (UINT32)(pm->width() * 4);
+        const D2D1_RECT_U full = D2D1::RectU(0, 0, (UINT32)pm->width(), (UINT32)pm->height());
+
         // 线性查找: 同时在用的位图通常只有几张 (图标/纹理), 比哈希表更省
         for (auto& e : bitmaps) {
-            if (e.key == pm.get() && e.hold.get() == pm.get())
-                return e.bmp.Get();
+            if (e.key == pm.get() && e.hold.get() == pm.get()) {
+                if (e.revision == pm->revision())
+                    return e.bmp.Get();
+                // 内容变了: 引用的是设备帧缓冲, 对象没换但内存被重画 (桌面每一帧都是)
+                // -> 原地更新纹理, 不重建 (重建会让缓存随帧数膨胀)。
+                if (e.bmp && SUCCEEDED(e.bmp->CopyFromMemory(&full, pm->pixels(), rowBytes))) {
+                    e.revision = pm->revision();
+                    return e.bmp.Get();
+                }
+                break;      // 更新失败: 走下面的重建
+            }
         }
 
         const D2D1_SIZE_U size = D2D1::SizeU((UINT32)pm->width(), (UINT32)pm->height());
@@ -265,11 +615,13 @@ struct JZD2DBackend::Impl
             96.0f, 96.0f);      // 位图 DPI 只影响 DrawBitmap 的"默认尺寸", 我们总是给目标矩形
 
         ComPtr<ID2D1Bitmap> bmp;
-        if (FAILED(rt->CreateBitmap(size, pm->pixels(), (UINT32)(pm->width() * 4), &props, &bmp)))
+        if (!target ||
+            FAILED(target->CreateBitmap(size, pm->pixels(), rowBytes, &props, &bmp)))
             return nullptr;
 
         BitmapEntry e;
         e.key = pm.get();
+        e.revision = pm->revision();
         e.hold = pm;
         e.bmp = bmp;
         bitmaps.push_back(e);
@@ -310,12 +662,87 @@ struct JZD2DBackend::Impl
         images.swap(keep);
     }
 
+    // ---- 离屏像素访问 ----
+    // 像素缓冲由本对象持有 (wicBuffer): 地址在 init 到 resize/destroy 之间恒定, 上层可长期缓存。
+    // 内容由 syncPixels() 在每次 EndDraw 之后从 WIC 位图同步一次。
+    uint8_t* pixels()
+    {
+        if (!offscreen || wicBuffer.empty())
+            return nullptr;
+        return wicBuffer.data();
+    }
+
+    // WIC 位图 -> wicBuffer。D2D 的 WIC 目标只写它自己的位图, 不碰调用方给的内存,
+    // 这一拷绕不开 (一次整屏 memcpy: 900x700 ≈ 2.5MB)。
+    void syncPixels()
+    {
+        if (!offscreen || !wicBitmap || wicBuffer.empty())
+            return;
+        WICRect rc = { 0, 0, (INT)physW, (INT)physH };
+        ComPtr<IWICBitmapLock> lk;
+        if (FAILED(wicBitmap->Lock(&rc, WICBitmapLockRead, &lk)))
+            return;
+        UINT cbSize = 0, stride = 0;
+        BYTE* src = nullptr;
+        if (FAILED(lk->GetDataPointer(&cbSize, &src)) || !src)
+            return;
+        if (FAILED(lk->GetStride(&stride)))
+            return;
+        const size_t rowBytes = (size_t)physW * 4;
+        if (stride == rowBytes) {
+            std::memcpy(wicBuffer.data(), src, rowBytes * physH);
+        } else {
+            for (unsigned y = 0; y < physH; ++y)
+                std::memcpy(wicBuffer.data() + (size_t)y * rowBytes,
+                            src + (size_t)y * stride, rowBytes);
+        }
+    }
+
+    // 懒建/重建离屏目标 (init 建一次; 只有 EndDraw 报 RECREATE_TARGET 才需要重建)
+    bool ensureOffscreenTarget()
+    {
+        if (wicRt)
+            return true;
+        if (!factory || !wicBitmap)
+            return false;
+        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f);
+        const HRESULT hr = factory->CreateWicBitmapRenderTarget(wicBitmap.Get(), props,
+                                                                wicRt.GetAddressOf());
+        if (FAILED(hr)) {
+            std::fprintf(stderr, "[d2d] CreateWicBitmapRenderTarget hr=0x%08lX\n", (unsigned long)hr);
+            return false;
+        }
+        dpi = -1.0f;    // 新 target 默认 96 DPI, 标记让下一帧重新 SetDpi
+        return true;
+    }
+
     void release()
     {
+        // 字体引擎引用 (与 init 的成功路径严格对称)
+        if (fontEngineHeld) {
+            fontEngineHeld = false;
+            dropFontEngine();
+        }
+
         texts.clear();
+        strokes.clear();
+        ellipsisSign.Reset();
+        ellipsisFmt = nullptr;
         bitmaps.clear();
         images.clear();
         rt.Reset();
+        wicRt.Reset();                 // 目标先松开位图
+        wicBitmap.Reset();             // 位图只是包着 wicBuffer 的壳
+        wicBuffer.clear();             // 像素最后释放
+        wicFactory.Reset();
+        if (comInit == S_OK) {         // 只有本实例真正初始化过 COM 才配对
+            CoUninitialize();
+        }
+        comInit = E_FAIL;
+        offscreen = false;
         dwrite.Reset();
         factory.Reset();
         ready = false;
@@ -350,15 +777,20 @@ bool JZD2DBackend::available()
     return cached == 1;
 }
 
+bool JZD2DBackend::acquireFontEngine()
+{
+    return ensureFontEngine();
+}
+
+void JZD2DBackend::releaseFontEngine()
+{
+    dropFontEngine();
+}
+
 bool JZD2DBackend::init(JZDisplayDevice* device, void* target,
                         unsigned physicalW, unsigned physicalH)
 {
-    if (!target || physicalW == 0 || physicalH == 0)
-        return false;      // 离屏: 不支持 (设备会回退 GDI, 那里有 targetPixels 零拷贝取帧)
-
-    // 必须是**真实** Win32 窗口: 虚拟桌面的窗口后端给的是自己的窗口对象 (不是 HWND),
-    // 拿它去建 HwndRenderTarget 只会在渲染期静默失败 —— 提前拒绝, 让设备回退 GDI。
-    if (!IsWindow((HWND)target))
+    if (physicalW == 0 || physicalH == 0)
         return false;
 
     Impl& d = *m_d;
@@ -370,9 +802,62 @@ bool JZD2DBackend::init(JZDisplayDevice* device, void* target,
         return false;
 
     d.device = device;
-    d.hwnd = (HWND)target;
     d.physW = physicalW;
     d.physH = physicalH;
+
+    // 字体度量引擎 (进程级, 引用计数); 失败分支统一走 d.release() 撤销。
+    if (!ensureFontEngine()) {
+        d.release();
+        return false;
+    }
+    d.fontEngineHeld = true;
+
+    // 离屏: WIC 位图 (32bppPBGRA, 预乘) + WIC 渲染目标。
+    // 位图内存就是 targetPixels 要的 PARGB 布局, 零转换; 目标直接写这块内存,
+    // 中间没有 HDC, 所以不存在 DC 目标那套"跨帧丢绘制"的问题。
+    if (!target) {
+        // WIC 工厂要走 COM。线程可能已被别处初始化(甚至按 MTA): RPC_E_CHANGED_MODE
+        // 表示 COM 可用、只是模式不同, 这种情况不能也没必要配对 CoUninitialize。
+        d.comInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if (FAILED(d.comInit) && d.comInit != RPC_E_CHANGED_MODE) {
+            d.comInit = E_FAIL;
+            d.release();
+            return false;
+        }
+
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(d.wicFactory.GetAddressOf())))) {
+            d.release();
+            return false;
+        }
+        // 位图内存由 WIC 分配 (CacheOnLoad), 我们只保留一份地址稳定的输出副本 wicBuffer。
+        // 为什么不 CreateBitmapFromMemory 让它零拷贝: 实测 D2D 渲染目标会写进 WIC 内部的
+        // 缓存副本, 传进去的缓冲始终是全 0 —— 省不掉同步, 就别留这个错觉。
+        if (FAILED(d.wicFactory->CreateBitmap(physicalW, physicalH,
+                                              GUID_WICPixelFormat32bppPBGRA,
+                                              WICBitmapCacheOnLoad,
+                                              d.wicBitmap.GetAddressOf()))) {
+            d.release();
+            return false;
+        }
+        d.wicBuffer.assign((size_t)physicalW * physicalH * 4, 0);
+        if (!d.ensureOffscreenTarget()) {
+            d.release();
+            return false;
+        }
+        d.offscreen = true;
+        d.ready = true;
+        return true;
+    }
+
+    // 必须是**真实** Win32 窗口: 虚拟桌面的窗口后端给的是自己的窗口对象 (不是 HWND),
+    // 拿它去建 HwndRenderTarget 只会在渲染期静默失败 —— 提前拒绝。
+    if (!IsWindow((HWND)target)) {
+        d.release();
+        return false;
+    }
+
+    d.hwnd = (HWND)target;
     d.ready = true;
     return true;
 }
@@ -388,12 +873,31 @@ void JZD2DBackend::resizeSwapChain(unsigned physicalW, unsigned physicalH)
     Impl& d = *m_d;
     if (!d.ready || physicalW == 0 || physicalH == 0)
         return;
+
+    // 离屏位图尺寸固定, 变了只能整体重建 (WIC 位图不可 resize)。
+    // ⚠ 尺寸没变必须直接返回: 上层 (虚拟桌面 compose) 每帧都会调 resize,
+    //   无条件 destroy/init 会反复重建 DIB 并打乱 D2D 目标状态, 绘制结果丢失。
+    if (d.offscreen) {
+        if (physicalW == d.physW && physicalH == d.physH)
+            return;
+        JZDisplayDevice* dev = d.device;
+        destroy();
+        init(dev, nullptr, physicalW, physicalH);
+        return;
+    }
+
     d.physW = physicalW;
     d.physH = physicalH;
     if (d.rt) {
         if (FAILED(d.rt->Resize(D2D1::SizeU(physicalW, physicalH))))
             d.rt.Reset();     // 设备丢了: 下一帧重建
     }
+}
+
+void JZD2DBackend::setClearOnRender(bool clear)
+{
+    if (m_d)
+        m_d->offscreenClear = clear;
 }
 
 void JZD2DBackend::rebuildFonts()
@@ -406,7 +910,35 @@ bool JZD2DBackend::snapshot(JZImage& out)
 {
     Impl& d = *m_d;
     out = JZImage();
-    if (!d.ready || !d.hwnd)
+    if (!d.ready)
+        return false;
+
+    // 离屏: 像素就在 WIC 位图的 CPU 内存里, 加读锁直接拷。
+    // 与 GDI 后端一样只做 R/B 交换 (位图是 BGRA 预乘, 目标是 RGBA8888)。
+    if (d.offscreen) {
+        const uint8_t* src = d.pixels();
+        if (!src)
+            return false;
+        const unsigned w = d.physW;
+        const unsigned h = d.physH;
+        const size_t sstride = (size_t)w * 4;
+        std::vector<unsigned char> rgba((size_t)w * h * 4);
+        uint32_t* dst32 = reinterpret_cast<uint32_t*>(rgba.data());
+        for (unsigned y = 0; y < h; ++y) {
+            const uint32_t* row = reinterpret_cast<const uint32_t*>(src + (size_t)y * sstride);
+            uint32_t* dst = dst32 + (size_t)y * w;
+            for (unsigned x = 0; x < w; ++x) {
+                const uint32_t v = row[x];
+                dst[x] = (v & 0xFF00FF00u)
+                       | ((v & 0x00FF0000u) >> 16)
+                       | ((v & 0x000000FFu) << 16);
+            }
+        }
+        out = JZImage::fromRGBA(rgba.data(), (int)w, (int)h);
+        return !out.isNull();
+    }
+
+    if (!d.hwnd)
         return false;
 
     // GPU 目标的像素在 D3D 的交换链里, D2D 的 HwndRenderTarget 不提供 CPU 回读
@@ -416,6 +948,108 @@ bool JZD2DBackend::snapshot(JZImage& out)
     // 被遮挡也能抓到。代价是一次合成往返 (ms 级), 所以只用于"取帧/快照", 不进渲染循环。
     out = JZScreen::grabWindow(d.hwnd);
     return !out.isNull();
+}
+
+const uint8_t* JZD2DBackend::targetPixels(int& w, int& h, int& stride) const
+{
+    // m_d 是 unique_ptr: const 方法里解引用仍拿到非 const 的 Impl。
+    Impl& d = *m_d;
+    const uint8_t* bits = d.pixels();
+    if (!bits) {
+        w = h = stride = 0;
+        return nullptr;
+    }
+    w = (int)d.physW;
+    h = (int)d.physH;
+    stride = (int)d.physW * 4;
+    return bits;
+}
+
+// 合成到已有 image (JZPainter(JZImage&) 的离屏路径)。用临时离屏后端, 不影响本实例窗口目标。
+bool JZD2DBackend::renderToImage(JZImage& image, JZLayer* layer, float scale)
+{
+    if (image.isNull() || !layer)
+        return false;
+    const int w = image.width();
+    const int h = image.height();
+    if (w <= 0 || h <= 0)
+        return false;
+
+    const auto data = image.data();
+    uint8_t* imgPixels = data ? data->pixels() : nullptr;
+    if (!imgPixels)
+        return false;
+
+    JZD2DBackend tmp;
+    if (!tmp.init(nullptr, nullptr, (unsigned)w, (unsigned)h) || !tmp.m_d)
+        return false;
+
+    Impl& d = *tmp.m_d;
+    if (!d.ensureOffscreenTarget())
+        return false;
+
+    // 把 image 现有内容写进 WIC 位图 (D2D 是在这张图上叠加, 不是叠加到我们的副本上),
+    // 写完立刻解锁 —— 渲染期间 D2D 要独占它。image 是 RGBA8888 非预乘, 位图要 BGRA 预乘。
+    {
+        WICRect rc = { 0, 0, w, h };
+        ComPtr<IWICBitmapLock> lock;
+        UINT cbSize = 0, wstride = 0;
+        BYTE* bits = nullptr;
+        if (FAILED(d.wicBitmap->Lock(&rc, WICBitmapLockWrite, &lock)) ||
+            FAILED(lock->GetDataPointer(&cbSize, &bits)) ||
+            FAILED(lock->GetStride(&wstride)))
+            return false;
+
+        for (int y = 0; y < h; ++y) {
+            uint8_t* dst = bits + (size_t)y * wstride;
+            const uint8_t* srcRow = imgPixels + (size_t)y * w * 4;
+            for (int x = 0; x < w; ++x) {
+                const uint8_t r = srcRow[x * 4 + 0];
+                const uint8_t g = srcRow[x * 4 + 1];
+                const uint8_t b = srcRow[x * 4 + 2];
+                const uint8_t a = srcRow[x * 4 + 3];
+                const float af = a / 255.0f;
+                dst[x * 4 + 0] = (uint8_t)(b * af + 0.5f);
+                dst[x * 4 + 1] = (uint8_t)(g * af + 0.5f);
+                dst[x * 4 + 2] = (uint8_t)(r * af + 0.5f);
+                dst[x * 4 + 3] = a;
+            }
+        }
+    }
+
+    // 保留 image 既有内容 (不清屏), 逻辑单位按 scale 换算
+    d.offscreenClear = false;
+    d.offscreenScale = (scale > 0.0f) ? scale : 1.0f;
+    d.dpi = -1.0f;                   // 强制首帧 SetDpi
+    tmp.render(layer);
+
+    // 缓冲预乘 BGRA -> image 非预乘 RGBA
+    const uint8_t* outBits = d.pixels();
+    if (!outBits)
+        return false;
+    const size_t rstride = (size_t)w * 4;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = outBits + (size_t)y * rstride;
+        uint8_t* dstRow = imgPixels + (size_t)y * w * 4;
+        for (int x = 0; x < w; ++x) {
+            const uint8_t b = row[x * 4 + 0];
+            const uint8_t g = row[x * 4 + 1];
+            const uint8_t r = row[x * 4 + 2];
+            const uint8_t a = row[x * 4 + 3];
+            uint8_t ro = 0, go = 0, bo = 0;
+            if (a > 0) {
+                const int half = a / 2;
+                ro = (uint8_t)std::min(255, (r * 255 + half) / a);
+                go = (uint8_t)std::min(255, (g * 255 + half) / a);
+                bo = (uint8_t)std::min(255, (b * 255 + half) / a);
+            }
+            dstRow[x * 4 + 0] = ro;
+            dstRow[x * 4 + 1] = go;
+            dstRow[x * 4 + 2] = bo;
+            dstRow[x * 4 + 3] = a;
+        }
+    }
+    return true;
 }
 
 // ============================================================================
@@ -431,70 +1065,171 @@ void JZD2DBackend::render(JZLayer* layer)
         return;
     }
 
-    // 设备目标懒创建 (init 后第一次 render / resize 后 / 设备丢失后)
-    if (!d.rt) {
-        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-            96.0f, 96.0f);
-        D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
-            d.hwnd, D2D1::SizeU(d.physW, d.physH), D2D1_PRESENT_OPTIONS_NONE);
-        if (FAILED(d.factory->CreateHwndRenderTarget(props, hwndProps, d.rt.GetAddressOf()))) {
+    ID2D1RenderTarget* rt = nullptr;
+    if (d.offscreen) {
+        if (!d.ensureOffscreenTarget()) {
             layer->clearTasks();
-            return;           // 创建失败: 本帧不画 (下一帧再试)
+            return;
         }
+        rt = d.wicRt.Get();
+    } else {
+        // 窗口目标懒创建 (init 后第一次 render / resize 后 / 设备丢失后)
+        if (!d.rt) {
+            D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+                D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.0f, 96.0f);
+            D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
+                d.hwnd, D2D1::SizeU(d.physW, d.physH), D2D1_PRESENT_OPTIONS_NONE);
+            if (FAILED(d.factory->CreateHwndRenderTarget(props, hwndProps, d.rt.GetAddressOf()))) {
+                layer->clearTasks();
+                return;           // 创建失败: 本帧不画 (下一帧再试)
+            }
+        }
+        rt = d.rt.Get();
+    }
+    if (!rt) {
+        layer->clearTasks();
+        return;
     }
 
     d.purgeImages();
 
     // DPI = 96 * 控件缩放: 于是"逻辑像素 == DIP", 变换里不再需要 Scale(s)。
     // 好处: 文本按物理分辨率栅格化 (不糊), 圆角/笔宽也按真实 DPI 计算。
-    const float s = d.device ? (float)d.device->scale() : 1.0f;
+    const float s = d.offscreen ? d.offscreenScale
+                                : (d.device ? (float)d.device->scale() : 1.0f);
     const float dpi = 96.0f * (s > 0.0f ? s : 1.0f);
     if (std::fabs(dpi - d.dpi) > 0.01f) {
-        d.rt->SetDpi(dpi, dpi);
+        rt->SetDpi(dpi, dpi);
         d.dpi = dpi;
     }
 
-    d.rt->BeginDraw();
-    d.rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    d.rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    d.rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    rt->BeginDraw();
+    // 离屏画布默认每帧从全透明开始; 合成到已有图时不清 (offscreenClear=false)。
+    if (d.offscreen && d.offscreenClear)
+        rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));   // 全透明 (注意 4 参才算 alpha)
+    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    rt->SetTransform(D2D1::Matrix3x2F::Identity());
 
-    replay(layer);
+    replay(layer, rt);
 
     if (d.clipPushed) {
-        d.rt->PopAxisAlignedClip();
+        rt->PopAxisAlignedClip();
         d.clipPushed = false;
     }
 
-    const HRESULT hr = d.rt->EndDraw();
+    const HRESULT hr = rt->EndDraw();
+    if (FAILED(hr) && d.offscreen)
+        std::fprintf(stderr, "[d2d] EndDraw(offscreen) hr=0x%08lX\n", (unsigned long)hr);
     if (hr == D2DERR_RECREATE_TARGET) {
-        d.rt.Reset();         // 下一帧重建
-        d.texts.clear();
+        if (d.offscreen) {
+            d.wicRt.Reset();      // 下一帧重建 (WIC 位图内容保留)
+        } else {
+            d.rt.Reset();         // 下一帧重建
+            d.texts.clear();
+        }
     }
+    // 离屏: 把 WIC 位图同步到地址稳定的输出缓冲 (targetPixels / snapshot 读的就是它)。
+    if (d.offscreen)
+        d.syncPixels();
 
     layer->clearTasks();
 }
 
-void JZD2DBackend::replay(JZLayer* layer)
+void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
 {
     Impl& d = *m_d;
-    ID2D1HwndRenderTarget* rt = d.rt.Get();
     ID2D1Factory* factory = d.factory.Get();
     if (!rt || !factory)
         return;
 
     std::vector<StreamState> stack;
     StreamState cur;
-    std::vector<ComPtr<ID2D1SolidColorBrush>> brushPool;   // 保持本帧刷子存活
+    // 本帧创建的刷子: 裸指针统一持有, replay 末尾统一 Release (整帧画完才放)。
+    // 用基类指针存, 纯色/渐变/纹理刷都能塞进来, 释放时靠虚析构dispatch 到具体类型。
+    std::vector<ID2D1Brush*> brushPool;
 
-    auto makeBrush = [&](const JZColor& c, uint8_t opacity) -> ID2D1SolidColorBrush* {
-        ComPtr<ID2D1SolidColorBrush> br;
-        if (FAILED(rt->CreateSolidColorBrush(toD2DColor(c, opacity), &br)))
+    auto solid = [&](const JZColor& c, uint8_t opacity) -> ID2D1Brush* {
+        ID2D1SolidColorBrush* br = nullptr;
+        if (FAILED(rt->CreateSolidColorBrush(toD2DColor(c, opacity), &br)) || !br)
             return nullptr;
         brushPool.push_back(br);
-        return br.Get();
+        return br;
+    };
+
+    // JZBrush (纯色 / 线性渐变 / 径向渐变 / 纹理) -> D2D 刷子。
+    // opacity 是任务级不透明度, 与画刷自身 opacity 相乘 (与纯色路径的 alpha 口径一致)。
+    auto makeBrush = [&](const JZBrush& b, uint8_t opacity) -> ID2D1Brush* {
+        const uint8_t opa = (uint8_t)(((int)opacity * (int)b.opacity() + 127) / 255);
+
+        if (b.style() == JZBrush::Texture) {
+            const JZPixmap pm = b.texture();
+            ID2D1Bitmap* bmp = d.bitmapFor(pm.data(), rt);
+            if (!bmp)
+                return solid(b.color(), opa);
+            // 平铺用 WRAP (CLAMP 会把边缘像素拉成一条); 采样跟当前插值状态。
+            const D2D1_BITMAP_BRUSH_PROPERTIES props = D2D1::BitmapBrushProperties(
+                D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP,
+                cur.smoothPixmap ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+                                 : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            ID2D1BitmapBrush* bb = nullptr;
+            if (FAILED(rt->CreateBitmapBrush(bmp, props,
+                                             D2D1::BrushProperties((float)opa / 255.0f), &bb)) || !bb)
+                return solid(b.color(), opa);
+            brushPool.push_back(bb);
+            return bb;
+        }
+
+        if (b.style() == JZBrush::Solid)
+            return solid(b.color(), opa);
+
+        // 渐变: 停靠点必须先按位置升序 (D2D 不接受乱序), alpha 乘上两级不透明度
+        std::vector<D2D1_GRADIENT_STOP> stops;
+        stops.reserve(b.gradientStops().size());
+        for (const auto& s : b.gradientStops()) {
+            D2D1_GRADIENT_STOP gs;
+            gs.position = (float)std::min(1.0, std::max(0.0, s.pos));
+            gs.color = toD2DColor(s.color, opa);
+            stops.push_back(gs);
+        }
+        std::stable_sort(stops.begin(), stops.end(),
+                         [](const D2D1_GRADIENT_STOP& a, const D2D1_GRADIENT_STOP& c) {
+                             return a.position < c.position;
+                         });
+        if (stops.size() < 2)
+            return solid(b.color(), opa);
+
+        ID2D1GradientStopCollection* coll = nullptr;
+        if (FAILED(rt->CreateGradientStopCollection(stops.data(), (UINT32)stops.size(),
+                                                    D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &coll)) ||
+            !coll)
+            return solid(b.color(), opa);
+
+        ID2D1Brush* out = nullptr;
+        if (b.style() == JZBrush::LinearGradient) {
+            ID2D1LinearGradientBrush* lg = nullptr;
+            const D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES p = D2D1::LinearGradientBrushProperties(
+                D2D1::Point2F((float)b.gradientFrom().x(), (float)b.gradientFrom().y()),
+                D2D1::Point2F((float)b.gradientTo().x(), (float)b.gradientTo().y()));
+            if (SUCCEEDED(rt->CreateLinearGradientBrush(p, coll, &lg)) && lg)
+                out = lg;
+        } else {
+            ID2D1RadialGradientBrush* rg = nullptr;
+            const D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES p = D2D1::RadialGradientBrushProperties(
+                D2D1::Point2F((float)b.gradientCenter().x(), (float)b.gradientCenter().y()),
+                D2D1::Point2F(0.0f, 0.0f),
+                (float)std::max(0.01, b.gradientRadiusX()),
+                (float)std::max(0.01, b.gradientRadiusY()));
+            if (SUCCEEDED(rt->CreateRadialGradientBrush(p, coll, &rg)) && rg)
+                out = rg;
+        }
+        coll->Release();      // 刷子已持有一份引用
+        if (!out)
+            return solid(b.color(), opa);
+        brushPool.push_back(out);
+        return out;
     };
 
     // 把当前状态施加到 rt: 世界变换 + 显示坐标裁剪。
@@ -534,17 +1269,18 @@ void JZD2DBackend::replay(JZLayer* layer)
             cur.transform = t->matrix;
             cur.ox = t->ox;
             cur.oy = t->oy;
+            cur.smoothPixmap = t->smoothPixmap;
             apply(cur);
             break;
         }
         case JZDrawTask::Pop: {
+            // 只回退真实存在的 Push; 多余的 Pop 必须忽略 —— 否则会重置当前状态
+            // 并多调一次 PopAxisAlignedClip, 让 D2D 的裁剪栈失配, 整帧绘制被丢弃。
             if (!stack.empty()) {
                 cur = stack.back();
                 stack.pop_back();
-            } else {
-                cur = StreamState();
+                apply(cur);
             }
-            apply(cur);
             break;
         }
         case JZDrawTask::Change: {
@@ -554,22 +1290,26 @@ void JZD2DBackend::replay(JZLayer* layer)
             if (t->font.isSome())   cur.font = t->font.value();
             if (t->clip.isSome())   cur.clip = t->clip.value();
             if (t->matrix.isSome()) cur.transform = t->matrix.value();
+            if (t->smoothPixmap.isSome()) cur.smoothPixmap = t->smoothPixmap.value();
             apply(cur);
             break;
         }
         case JZDrawTask::Line: {
             auto* t = static_cast<JZLineTask*>(task.get());
-            ID2D1SolidColorBrush* br = makeBrush(cur.pen.color(), t->opacity);
+            ID2D1Brush* br = solid(cur.pen.color(), t->opacity);
             if (!br)
                 break;
             const float w = (float)(cur.pen.width() > 0 ? cur.pen.width() : 1);
             rt->DrawLine(D2D1::Point2F((float)t->x1, (float)t->y1),
-                         D2D1::Point2F((float)t->x2, (float)t->y2), br, w);
+                         D2D1::Point2F((float)t->x2, (float)t->y2), br, w,
+                         d.strokeStyleFor(cur.pen));
             break;
         }
         case JZDrawTask::Rect: {
             auto* t = static_cast<JZFillRectTask*>(task.get());
-            ID2D1SolidColorBrush* br = makeBrush(t->color, t->opacity);
+            // 显式给了画刷 (渐变/纹理) 就用它, 否则用 fillRect 传入的纯色
+            ID2D1Brush* br = t->brush.isSome() ? makeBrush(t->brush.value(), t->opacity)
+                                               : solid(t->color, t->opacity);
             if (!br)
                 break;
             const D2D1_RECT_F rc = toD2DRect(t->area);
@@ -587,7 +1327,7 @@ void JZD2DBackend::replay(JZLayer* layer)
             float pw = (float)(cur.pen.width() > 0 ? cur.pen.width() : 1);
             if (pw <= 0.0f)
                 break;
-            ID2D1SolidColorBrush* br = makeBrush(cur.pen.color(), t->opacity);
+            ID2D1Brush* br = solid(cur.pen.color(), t->opacity);
             if (!br)
                 break;
 
@@ -598,11 +1338,12 @@ void JZD2DBackend::replay(JZLayer* layer)
                 (float)t->area.x() + half, (float)t->area.y() + half,
                 (float)(t->area.x() + t->area.width()) - half,
                 (float)(t->area.y() + t->area.height()) - half);
+            ID2D1StrokeStyle* ss = d.strokeStyleFor(cur.pen);
             if (t->radius > 0) {
                 const float r = std::max(0.0f, (float)t->radius - half);
-                rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, r, r), br, pw);
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, r, r), br, pw, ss);
             } else {
-                rt->DrawRectangle(rc, br, pw);
+                rt->DrawRectangle(rc, br, pw, ss);
             }
             break;
         }
@@ -614,14 +1355,15 @@ void JZD2DBackend::replay(JZLayer* layer)
                 sweep += 360.0f;
             if (sweep <= 0.0f)
                 break;
-            ID2D1SolidColorBrush* br = makeBrush(cur.pen.color(), t->opacity);
+            ID2D1Brush* br = solid(cur.pen.color(), t->opacity);
             if (!br)
                 break;
             const float w = (float)(cur.pen.width() > 0 ? cur.pen.width() : 1);
+            ID2D1StrokeStyle* ss = d.strokeStyleFor(cur.pen);
 
             if (sweep >= 359.5f) {
                 rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F((float)t->arcCx, (float)t->arcCy),
-                                              radius, radius), br, w);
+                                              radius, radius), br, w, ss);
                 break;
             }
 
@@ -646,7 +1388,7 @@ void JZD2DBackend::replay(JZLayer* layer)
                 sweep > 180.0f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
             sink->EndFigure(D2D1_FIGURE_END_OPEN);
             if (SUCCEEDED(sink->Close()))
-                rt->DrawGeometry(geo.Get(), br, w);
+                rt->DrawGeometry(geo.Get(), br, w, ss);
             break;
         }
         case JZDrawTask::Text: {
@@ -654,37 +1396,69 @@ void JZD2DBackend::replay(JZLayer* layer)
             if (t->text.empty())
                 break;
             IDWriteTextFormat* fmt = d.textFormat(cur.font);
-            ID2D1SolidColorBrush* br = makeBrush(cur.pen.color(), t->opacity);
+            ID2D1Brush* br = solid(cur.pen.color(), t->opacity);
             if (!fmt || !br)
                 break;
             const std::wstring w = toWide(t->text);
             if (w.empty())
                 break;
-            // 目标矩形给足空间: TextFormat 已是 NOWRAP + 左上对齐, 与原 DrawString 语义一致
-            const D2D1_RECT_F rc = D2D1::RectF((float)t->area.x(), (float)t->area.y(),
-                                               (float)t->area.x() + 8192.0f,
-                                               (float)t->area.y() + 8192.0f);
-            rt->DrawText(w.c_str(), (UINT32)w.size(), fmt, rc, br,
-                         D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+
+            // 老接口 (flags == 0): area 只当左上角锚点, 单行不换行 —— 给足空间直接 DrawText
+            if (t->flags == 0) {
+                const D2D1_RECT_F rc = D2D1::RectF((float)t->area.x(), (float)t->area.y(),
+                                                   (float)t->area.x() + 8192.0f,
+                                                   (float)t->area.y() + 8192.0f);
+                rt->DrawText(w.c_str(), (UINT32)w.size(), fmt, rc, br,
+                             D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                break;
+            }
+
+            // 排版接口: 布局框 = area, 对齐/折行/省略交给 DirectWrite
+            const float bw = (float)std::max(1, t->area.width());
+            const float bh = (float)std::max(1, t->area.height());
+            ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(d.dwrite->CreateTextLayout(w.c_str(), (UINT32)w.size(), fmt, bw, bh, &layout)) ||
+                !layout)
+                break;
+            const int f = t->flags;
+            layout->SetTextAlignment((f & JZTextFlag::AlignHCenter) ? DWRITE_TEXT_ALIGNMENT_CENTER
+                                   : (f & JZTextFlag::AlignRight)   ? DWRITE_TEXT_ALIGNMENT_TRAILING
+                                                                    : DWRITE_TEXT_ALIGNMENT_LEADING);
+            layout->SetParagraphAlignment(
+                (f & JZTextFlag::AlignVCenter) ? DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+              : (f & JZTextFlag::AlignBottom)  ? DWRITE_PARAGRAPH_ALIGNMENT_FAR
+                                               : DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            layout->SetWordWrapping((f & JZTextFlag::WordWrap) ? DWRITE_WORD_WRAPPING_WRAP
+                                                               : DWRITE_WORD_WRAPPING_NO_WRAP);
+            if (f & (JZTextFlag::ElideEnd | JZTextFlag::ElideStart | JZTextFlag::ElideMiddle)) {
+                // 走到这里说明是"折行 + 省略" (单行省略 painter 侧已经算完):
+                // DirectWrite 只能行尾省略, 所以开头/中间省略在折行时退化为行尾省略。
+                DWRITE_TRIMMING trim = { DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+                layout->SetTrimming(&trim, d.ellipsisFor(fmt));
+            }
+            rt->DrawTextLayout(D2D1::Point2F((float)t->area.x(), (float)t->area.y()),
+                               layout.Get(), br);
             break;
         }
         case JZDrawTask::Image: {
             auto* t = static_cast<JZImageTask*>(task.get());
             if (!t->image)
                 break;
-            ID2D1Bitmap* bmp = d.bitmapFor(d.imagePixmap(t->image));
+            ID2D1Bitmap* bmp = d.bitmapFor(d.imagePixmap(t->image), rt);
             if (bmp)
-                rt->DrawBitmap(bmp, toD2DRect(t->area), 1.0f,
-                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                rt->DrawBitmap(bmp, toD2DRect(t->area), (float)t->opacity / 255.0f,
+                               t->smooth ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+                                         : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
             break;
         }
         case JZDrawTask::Pixmap: {
             auto* t = static_cast<JZPixmapTask*>(task.get());
-            ID2D1Bitmap* bmp = d.bitmapFor(t->pixmap);
+            ID2D1Bitmap* bmp = d.bitmapFor(t->pixmap, rt);
             if (bmp) {
                 D2D1_RECT_F src = toD2DRect(t->source);
-                rt->DrawBitmap(bmp, toD2DRect(t->area), 1.0f,
-                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                rt->DrawBitmap(bmp, toD2DRect(t->area), (float)t->opacity / 255.0f,
+                               t->smooth ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+                                         : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                                t->source.isEmpty() ? nullptr : &src);
             }
             break;
@@ -700,16 +1474,18 @@ void JZD2DBackend::replay(JZLayer* layer)
                 break;
 
             if (t->fill) {
-                const JZColor fc = t->fillColor.isSome() ? t->fillColor.value() : cur.brush.color();
-                ID2D1SolidColorBrush* br = makeBrush(fc, t->opacity);
+                // 显式填充色优先; 否则用当前画刷 (于是渐变/纹理也能填路径)
+                ID2D1Brush* br = t->fillColor.isSome()
+                               ? solid(t->fillColor.value(), t->opacity)
+                               : makeBrush(cur.brush, t->opacity);
                 if (br)
                     rt->FillGeometry(geo.Get(), br);
             }
             if (t->stroke) {
-                ID2D1SolidColorBrush* br = makeBrush(cur.pen.color(), t->opacity);
+                ID2D1Brush* br = solid(cur.pen.color(), t->opacity);
                 if (br) {
                     const float w = (float)(cur.pen.width() > 0 ? cur.pen.width() : 1);
-                    rt->DrawGeometry(geo.Get(), br, w);
+                    rt->DrawGeometry(geo.Get(), br, w, d.strokeStyleFor(cur.pen));
                 }
             }
             break;
@@ -719,4 +1495,15 @@ void JZD2DBackend::replay(JZLayer* layer)
             break;
         }
     }
+
+    // 本帧的刷子统一释放 (画完才能放: D2D 的图元在 EndDraw 时才真正栅格化)
+    for (ID2D1Brush* b : brushPool)
+        b->Release();
+}
+
+// 离屏合成入口 (JZPainter(JZImage&) 的析构路径): 用一次性的 D2D 离屏后端完成。
+bool jzRenderLayerToImage(JZImage& image, JZLayer* layer, float scale)
+{
+    JZD2DBackend backend;
+    return backend.renderToImage(image, layer, scale);
 }

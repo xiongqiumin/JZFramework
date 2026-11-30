@@ -1,5 +1,6 @@
 #include "JZFixedTimer.h"
 #include "JZDebug.h"
+#include "JZTimer.h"      // 非 Windows 平台补帧分批时用 singleShot(0) 续拍
 
 #if defined(_WIN32)
 #  include "JZThread.h"
@@ -93,6 +94,22 @@ public:
             if (m_entries[i].timer.object() == timer)
             {
                 m_entries.erase(m_entries.begin() + i);
+                break;
+            }
+        }
+        wakeUpThread();
+    }
+
+    // 让某个已登记的定时器"立刻再醒一次" (只改到期时刻, 周期不变)。
+    // 补帧分批时用: 这一批补完还没还清欠账, 不等下一个周期, 马上再排一次。
+    void nudge(JZFixedTimer *timer)
+    {
+        JZMutexLocker lock(&m_mutex);
+        for (size_t i = 0; i < m_entries.size(); i++)
+        {
+            if (m_entries[i].timer.object() == timer)
+            {
+                m_entries[i].nextDueNs = JZPlatform::getTickCountNs();
                 break;
             }
         }
@@ -238,6 +255,11 @@ JZFixedTimerThread *JZFixedTimerThread::s_inst = nullptr;
 
 #endif // _WIN32
 
+// 补帧分批: 每批最多补 m_maxFramesPerWake(默认 4) 帧就返回消息循环, 欠账没还清时
+// 立刻再排一次 tick —— 于是"补几帧 -> 回消息循环(渲染一帧/收输入) -> 接着补"。
+// 原来一次 tick() 会把欠的帧全补完(最多 maxCatchUp 帧), 期间不回到消息循环, 表现是
+// 一帧冻住 30×update() 的时间。批大小见 setMaxFramesPerWake()。
+
 JZFixedTimer::JZFixedTimer(JZObject *parent)
     : JZObject(parent), sigTimeout(this), sigError(this)
 #if !defined(_WIN32)
@@ -333,6 +355,11 @@ void JZFixedTimer::setMaxCatchUp(int frames)
     m_maxCatchUp = frames;
 }
 
+void JZFixedTimer::setMaxFramesPerWake(int frames)
+{
+    m_maxFramesPerWake = frames > 0 ? frames : 1;
+}
+
 int JZFixedTimer::maxCatchUp() const
 {
     return m_maxCatchUp;
@@ -379,7 +406,10 @@ void JZFixedTimer::tick()
         return;
     }
 
-    for (int i = 0; i < frames; i++)
+    // 分批补: 这一批最多 m_maxFramesPerWake 帧, 补完先回消息循环 ——
+    // 渲染定时器这时能画一帧、输入也能被处理, 而不是在一个回调里连补 30 帧把窗口冻住。
+    const int batch = frames > m_maxFramesPerWake ? m_maxFramesPerWake : frames;
+    for (int i = 0; i < batch; i++)
     {
         sigTimeout.emit();
         m_frameCount++;
@@ -387,6 +417,20 @@ void JZFixedTimer::tick()
             return;
     }
 
-    // 对齐到墙钟而非简单累加, 避免补帧造成的漂移累积
-    m_nextEmitNs += (int64_t)frames * intervalNs;
+    // 对齐到墙钟而非简单累加, 避免补帧造成的漂移累积 (只推进本批真正发出去的帧数)
+    m_nextEmitNs += (int64_t)batch * intervalNs;
+
+    if (batch < frames)    // 还有欠账: 立刻再排一次, 下一轮消息循环接着补
+        scheduleImmediateTick();
+}
+
+void JZFixedTimer::scheduleImmediateTick()
+{
+#if defined(_WIN32)
+    // 共享计时线程里把本定时器的到期时刻改成"现在", 它会马上把 tick() 投回本线程。
+    JZFixedTimerThread::instance()->nudge(this);
+#else
+    // 其它平台没有共享计时线程: 借框架定时器在下一轮消息循环里补一拍。
+    JZTimer::singleShot(0, this, [this]() { tick(); });
+#endif
 }

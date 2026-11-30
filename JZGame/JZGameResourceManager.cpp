@@ -1,0 +1,544 @@
+#include "JZGameResourceManager.h"
+
+#include "JZFile.h"
+#include "JZImage.h"
+#include "JZJson.h"
+#include "JZResources.h"
+#include "JZXml.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+
+JZDomElement elementAfterKey(const JZDomNode& parent, const std::string& key)
+{
+    JZDomNodeList list = parent.childNodes();
+    for (int i = 0; i + 1 < list.count(); ++i) {
+        JZDomNode k = list.item(i);
+        if (!k.isElement() || k.toElement().tagName() != "key")
+            continue;
+        if (k.toElement().text() != key)
+            continue;
+        for (int j = i + 1; j < list.count(); ++j) {
+            JZDomNode v = list.item(j);
+            if (v.isElement())
+                return v.toElement();
+        }
+    }
+    return JZDomElement();
+}
+
+// plist 里的数字可能是整数 ("{48,64}") 也可能是浮点 ("{48.00,64.00}" / "{-1.50,2.00}",
+// TexturePacker 的 format 3 就这么写), 所以整条扫描必须交给 strtod:
+// 原来用 strtol 时 "{-1.50,2.00}" 会被切成 [-1, 50, 2, 0], offset/sourceSize 全错位。
+std::vector<double> parseNumbers(const std::string& s)
+{
+    std::vector<double> nums;
+    for (size_t i = 0; i < s.size();) {
+        const char c = s[i];
+        if (c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9')) {
+            char* end = nullptr;
+            const double v = std::strtod(s.c_str() + i, &end);
+            if (end == s.c_str() + i) { ++i; continue; }
+            nums.push_back(v);
+            i = (size_t)(end - s.c_str());
+        } else {
+            ++i;
+        }
+    }
+    return nums;
+}
+
+std::vector<int> parseInts(const std::string& s)
+{
+    std::vector<int> nums;
+    for (double v : parseNumbers(s))
+        nums.push_back((int)std::lround(v));
+    return nums;
+}
+
+JZRect parseCGRect(const std::string& s)
+{
+    const std::vector<int> nums = parseInts(s);
+    return nums.size() >= 4
+        ? JZRect(nums[0], nums[1], nums[2], nums[3]) : JZRect();
+}
+
+std::string jsonString(const Json::Value& v, const char* key,
+                       const std::string& def = std::string())
+{
+    return v.isMember(key) && v[key].isString() ? v[key].asString() : def;
+}
+
+} // namespace
+
+JZGameResourceManager* JZGameResourceManager::instance()
+{
+    // 函数内 static: 初始化线程安全 (C++11 magic static), 首次并发调用不会建出两份。
+    // 刻意不释放 (与旧实现一致): 清图集时可能还有控件持有 pixmap, 交给进程退出回收。
+    static JZGameResourceManager* inst = new JZGameResourceManager();
+    return inst;
+}
+
+void JZGameResourceManager::addSearchPath(const std::string& dir)
+{
+    if (!dir.empty())
+        m_paths.push_back(dir);
+}
+
+std::string JZGameResourceManager::resolve(const std::string& rel) const
+{
+    for (const std::string& dir : m_paths) {
+        const std::string path = dir + "/" + rel;
+        JZFile f;
+        if (f.open(path, "rb")) return path;
+    }
+    if (!m_baseDir.empty()) {
+        const std::string path = m_baseDir + "/" + rel;
+        JZFile f;
+        if (f.open(path, "rb")) return path;
+    }
+    return rel;
+}
+
+bool JZGameResourceManager::readFile(const std::string& rel, std::string& bytes) const
+{
+    if (JZResources::instance()) {
+        const JZResourceData* d = JZResources::instance()->find(rel);
+        if (d && d->data && d->size > 0) {
+            bytes.assign((const char*)d->data, (size_t)d->size);
+            return true;
+        }
+    }
+    JZFile f;
+    if (!f.open(resolve(rel), "rb"))
+        return false;
+    const JZByteArray data = f.readAll();
+    if (data.isEmpty())
+        return false;
+    bytes.assign(data.data(), (size_t)data.size());
+    return true;
+}
+
+JZPixmap JZGameResourceManager::loadPixmap(const PixDef& def)
+{
+    std::string bytes;
+    if (!readFile(def.file, bytes))
+        return JZPixmap();
+    JZImage img(bytes.data(), (int)bytes.size());
+    if (img.isNull())
+        return JZPixmap();
+    if (def.cutout) {
+        const auto data = img.data();
+        uint8_t* px = data->pixels();
+        if (px) {
+            const int n = img.width() * img.height();
+            for (int i = 0; i < n; ++i) {
+                uint8_t* p = px + (size_t)i * 4;
+                if (p[0] < def.cutR && p[1] < def.cutG && p[2] < def.cutB)
+                    p[3] = 0;
+            }
+        }
+    }
+    return JZPixmap::fromImage(img);
+}
+
+bool JZGameResourceManager::loadPlist(const std::string& rel,
+                                       const std::string& atlasKey, const PixDef& def)
+{
+    std::string text;
+    if (!readFile(rel, text))
+        return false;
+    JZDomDocument doc;
+    if (!doc.setContent(text))
+        return false;
+    JZDomElement root = doc.documentElement();
+    // 标准 plist 的根是 <plist>, 真正的 <dict> 在下一层。
+    if (root.tagName() != "dict") {
+        JZDomNodeList top = root.childNodes();
+        for (int i = 0; i < top.count(); ++i) {
+            JZDomNode n = top.item(i);
+            if (n.isElement() && n.toElement().tagName() == "dict") {
+                root = n.toElement();
+                break;
+            }
+        }
+    }
+
+    JZDomElement frames = elementAfterKey(root, "frames");
+    if (frames.isNull())
+        return false;
+    JZDomNodeList kids = frames.childNodes();
+    std::string name;
+    for (int i = 0; i < kids.count(); ++i) {
+        JZDomNode n = kids.item(i);
+        if (!n.isElement())
+            continue;
+        JZDomElement e = n.toElement();
+        if (e.tagName() == "key") {
+            name = e.text();
+        } else if (e.tagName() == "dict" && !name.empty()) {
+            JZAnimFrame f;
+            f.source = parseCGRect(elementAfterKey(e, "frame").text());
+
+            const JZDomElement rotated = elementAfterKey(e, "rotated");
+            f.rotated = !rotated.isNull() && rotated.tagName() == "true";
+
+            const std::vector<int> size = parseInts(elementAfterKey(e, "sourceSize").text());
+            if (size.size() >= 2) {
+                f.sourceW = size[0];
+                f.sourceH = size[1];
+            }
+            f.sourceColorRect = parseCGRect(elementAfterKey(e, "sourceColorRect").text());
+            const std::vector<int> offset = parseInts(elementAfterKey(e, "offset").text());
+            if (offset.size() >= 2) {
+                f.offsetX = offset[0];
+                f.offsetY = offset[1];
+            }
+            m_plistFrames[rel + "/" + name] = f;
+            name.clear();
+        }
+    }
+
+    JZDomElement meta = elementAfterKey(root, "metadata");
+    const std::string tex = elementAfterKey(meta, "textureFileName").text();
+    const std::string texKey = tex.empty() ? rel : tex;
+    if (!m_pixmaps.count(texKey))
+        m_pixmaps[texKey] = loadPixmap(def);
+    if (!m_pixmaps[texKey].isNull())
+        m_pixmaps[atlasKey] = m_pixmaps[texKey];
+    return !m_pixmaps[texKey].isNull();
+}
+
+bool JZGameResourceManager::loadManifest(const std::string& file)
+{
+    std::string text;
+    if (!readFile(file, text))
+        return false;
+    Json::Value root;
+    Json::Reader reader;
+    if (!reader.parse(text, root) || !root.isObject())
+        return false;
+
+    const Json::Value& textures = root["textures"];
+    for (const std::string& key : textures.getMemberNames()) {
+        const Json::Value& v = textures[key];
+        PixDef def;
+        def.file = jsonString(v, "file");
+        if (v.isMember("cutout") && v["cutout"].isArray() && v["cutout"].size() >= 3) {
+            def.cutout = true;
+            def.cutR = v["cutout"][0].asInt();
+            def.cutG = v["cutout"][1].asInt();
+            def.cutB = v["cutout"][2].asInt();
+        }
+        m_pixDefs[key] = def;
+    }
+
+    const Json::Value& atlases = root["atlases"];
+    for (const std::string& key : atlases.getMemberNames()) {
+        PixDef def;
+        def.file = jsonString(atlases[key], "texture");
+        if (atlases[key].isMember("cutout") && atlases[key]["cutout"].isArray() &&
+            atlases[key]["cutout"].size() >= 3) {
+            def.cutout = true;
+            def.cutR = atlases[key]["cutout"][0].asInt();
+            def.cutG = atlases[key]["cutout"][1].asInt();
+            def.cutB = atlases[key]["cutout"][2].asInt();
+        }
+        m_pixDefs[key] = def;
+        m_plistFiles[key] = jsonString(atlases[key], "plist");
+    }
+
+    const Json::Value& clips = root["clips"];
+    for (const std::string& key : clips.getMemberNames()) {
+        const Json::Value& v = clips[key];
+        ClipDef def;
+        def.texture = jsonString(v, "texture");
+        def.atlas = jsonString(v, "atlas");
+        def.duration = v.isMember("duration") && v["duration"].isNumeric()
+                     ? v["duration"].asDouble() : 0.1;
+        def.loop = !v.isMember("loop") || v["loop"].asBool();
+        if (v.isMember("grid") && v["grid"].isArray() && v["grid"].size() >= 3) {
+            def.frameW = v["grid"][0].asInt();
+            def.frameH = v["grid"][1].asInt();
+            def.count = v["grid"][2].asInt();
+            if (v["grid"].size() >= 4)
+                def.duration = v["grid"][3].asDouble();
+        }
+        if (v.isMember("frames") && v["frames"].isArray()) {
+            // 元素可以是帧名字符串, 或 {"name":"...", "duration":0.2} 逐帧指定间隔。
+            for (const Json::Value& f : v["frames"]) {
+                std::string name;
+                double frameDuration = 0.0;
+                if (f.isString()) {
+                    name = f.asString();
+                } else if (f.isObject()) {
+                    name = jsonString(f, "name");
+                    if (name.empty())
+                        name = jsonString(f, "frame");
+                    if (f.isMember("duration") && f["duration"].isNumeric())
+                        frameDuration = f["duration"].asDouble();
+                    else if (f.isMember("delay") && f["delay"].isNumeric())
+                        frameDuration = f["delay"].asDouble();
+                }
+                if (!name.empty()) {
+                    def.frames.push_back(name);
+                    def.frameDurations.push_back(frameDuration);
+                }
+            }
+        }
+        m_clipDefs[key] = def;
+    }
+
+    const Json::Value& sets = root["actionSets"];
+    for (const std::string& setName : sets.getMemberNames()) {
+        const Json::Value& v = sets[setName];
+        std::map<std::string, ActionDef> actions;
+        for (const std::string& actionName : v.getMemberNames()) {
+            const Json::Value& av = v[actionName];
+            ActionDef def;
+            def.clip = jsonString(av, "clip");
+            def.loopSpecified = av.isMember("loop");
+            def.loop = !def.loopSpecified || av["loop"].asBool();
+            def.speed = av.isMember("speed") && av["speed"].isNumeric()
+                      ? av["speed"].asDouble() : 1.0;
+            const Json::Value& ev = av["events"];
+            for (const std::string& frame : ev.getMemberNames())
+                def.events[std::atoi(frame.c_str())] = ev[frame].asString();
+            actions[actionName] = def;
+        }
+        m_actionDefs[setName] = actions;
+    }
+    return true;
+}
+
+JZPixmap JZGameResourceManager::pixmap(const std::string& key)
+{
+    auto it = m_pixmaps.find(key);
+    if (it != m_pixmaps.end())
+        return it->second;
+
+    const auto pit = m_pixDefs.find(key);
+    if (pit == m_pixDefs.end())
+        return JZPixmap();
+    if (m_plistFiles.count(key)) {
+        loadPlist(m_plistFiles[key], key, pit->second);
+        auto found = m_pixmaps.find(key);
+        return found == m_pixmaps.end() ? JZPixmap() : found->second;
+    }
+    JZPixmap p = loadPixmap(pit->second);
+    m_pixmaps[key] = p;
+    return p;
+}
+
+namespace {
+
+void rgbToHsv(float r, float g, float b, float& h, float& s, float& v)
+{
+    const float mx = std::max(r, std::max(g, b));
+    const float mn = std::min(r, std::min(g, b));
+    v = mx;
+    const float d = mx - mn;
+    s = mx <= 0.0f ? 0.0f : d / mx;
+    if (d <= 0.0f) {
+        h = 0.0f;
+        return;
+    }
+    if (mx == r)
+        h = (g - b) / d + (g < b ? 6.0f : 0.0f);
+    else if (mx == g)
+        h = (b - r) / d + 2.0f;
+    else
+        h = (r - g) / d + 4.0f;
+    h /= 6.0f;
+}
+
+void hsvToRgb(float h, float s, float v, float& r, float& g, float& b)
+{
+    const float i = std::floor(h * 6.0f);
+    const float f = h * 6.0f - i;
+    const float p = v * (1.0f - s);
+    const float q = v * (1.0f - f * s);
+    const float t = v * (1.0f - (1.0f - f) * s);
+    switch ((int)i % 6) {
+    case 0: r = v; g = t; b = p; break;
+    case 1: r = q; g = v; b = p; break;
+    case 2: r = p; g = v; b = t; break;
+    case 3: r = p; g = q; b = v; break;
+    case 4: r = t; g = p; b = v; break;
+    default: r = v; g = p; b = q; break;
+    }
+}
+
+} // namespace
+
+JZPixmap JZGameResourceManager::pixmapTinted(const std::string& key, double hueDeltaDeg,
+                                              double hueMinDeg, double hueMaxDeg)
+{
+    // 缓存键必须带上染色区间: 只按 (key, delta) 存会让"同一张图不同区间"互相串味。
+    const std::string cacheKey = key + "|tint|"
+        + std::to_string((int)std::lround(hueDeltaDeg)) + "|"
+        + std::to_string((int)std::lround(hueMinDeg)) + "|"
+        + std::to_string((int)std::lround(hueMaxDeg));
+    auto cached = m_pixmaps.find(cacheKey);
+    if (cached != m_pixmaps.end())
+        return cached->second;
+
+    // 源图取**缓存里的** pixmap (putPixmap 运行期注入的也认), 不再回读文件 ——
+    // 否则注入结果被忽略、抠图还要在这里重做一遍。
+    JZPixmap src = pixmap(key);
+    if (src.isNull())
+        return JZPixmap();
+    const auto data = src.data();
+    if (!data || !data->pixels())
+        return src;
+
+    const int w = data->width();
+    const int h = data->height();
+    std::vector<uint8_t> px((size_t)w * (size_t)h * 4);
+    std::memcpy(px.data(), data->pixels(), px.size());
+
+    for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; ++i) {
+        uint8_t* p = px.data() + i * 4;    // 32bppPARGB: B,G,R,A 且 RGB 已预乘 alpha
+        const float a = p[3] / 255.0f;
+        if (a <= 0.0f)
+            continue;
+        // 预乘色先还原成直通色再做色相旋转 (直接转预乘值会偏暗/偏色), 染完乘回去。
+        float r = std::min(p[2] / 255.0f / a, 1.0f);
+        float g = std::min(p[1] / 255.0f / a, 1.0f);
+        float b = std::min(p[0] / 255.0f / a, 1.0f);
+        float hue = 0, s = 0, v = 0;
+        rgbToHsv(r, g, b, hue, s, v);
+        const double hdeg = hue * 360.0;
+        // 只染目标色相区间且颜色足够鲜艳的像素, 皮肤/木/铁保持原样
+        if (s > 0.12f && hdeg >= hueMinDeg && hdeg <= hueMaxDeg) {
+            const double nh = std::fmod(hdeg + hueDeltaDeg + 360.0, 360.0);
+            hsvToRgb((float)(nh / 360.0), s, v, r, g, b);
+            p[0] = (uint8_t)std::lround(std::min(b * a, 1.0f) * 255.0f);
+            p[1] = (uint8_t)std::lround(std::min(g * a, 1.0f) * 255.0f);
+            p[2] = (uint8_t)std::lround(std::min(r * a, 1.0f) * 255.0f);
+        }
+    }
+
+    auto outData = std::make_shared<JZPixmapData>();
+    outData->setPixels(w, h, std::move(px));
+    JZPixmap out = JZPixmap::fromData(outData);
+    m_pixmaps[cacheKey] = out;
+    return out;
+}
+
+JZPixmap JZGameResourceManager::buildClipTexture(const ClipDef& def) const
+{
+    if (!def.atlas.empty())
+        return m_pixmaps.count(def.atlas) ? m_pixmaps.at(def.atlas) : JZPixmap();
+    return m_pixmaps.count(def.texture) ? m_pixmaps.at(def.texture) : JZPixmap();
+}
+
+std::shared_ptr<const JZAnimClip> JZGameResourceManager::clip(const std::string& key)
+{
+    auto it = m_clips.find(key);
+    if (it != m_clips.end())
+        return it->second;
+
+    const auto itDef = m_clipDefs.find(key);
+    if (itDef == m_clipDefs.end())
+        return nullptr;
+
+    ClipDef def = itDef->second;
+    if (!def.atlas.empty() && !m_plistFiles.count(def.atlas))
+        return nullptr;
+    if (!def.atlas.empty() && !m_pixmaps.count(def.atlas))
+        loadPlist(m_plistFiles[def.atlas], def.atlas, m_pixDefs[def.atlas]);
+    if (!def.atlas.empty() && !def.frames.empty() && !m_pixmaps.count(def.atlas))
+        return nullptr;
+    if (def.atlas.empty() && !m_pixmaps.count(def.texture))
+        pixmap(def.texture);
+
+    JZAnimClip c;
+    c.texture = buildClipTexture(def);
+    if (c.texture.isNull())
+        return nullptr;
+    c.loop = def.loop;
+
+    if (!def.atlas.empty()) {
+        for (size_t i = 0; i < def.frames.size(); ++i) {
+            const std::string key = m_plistFiles[def.atlas] + "/" + def.frames[i];
+            if (!m_plistFrames.count(key))
+                continue;
+            JZAnimFrame f = m_plistFrames[key];
+            const double fd = i < def.frameDurations.size() ? def.frameDurations[i] : 0.0;
+            f.duration = fd > 0 ? fd : def.duration;
+            c.frames.push_back(f);
+        }
+    } else if (def.frameW > 0 && def.frameH > 0 && def.count > 0) {
+        c = JZAnimClip::fromGrid(c.texture, def.frameW, def.frameH,
+                                 def.count, def.duration, def.loop);
+    }
+    if (c.isEmpty())
+        return nullptr;
+
+    std::shared_ptr<const JZAnimClip> out(new JZAnimClip(c));
+    m_clips[key] = out;
+    return out;
+}
+
+std::shared_ptr<const JZSpriteActionSet> JZGameResourceManager::actions(const std::string& key)
+{
+    auto it = m_actionSets.find(key);
+    if (it != m_actionSets.end())
+        return it->second;
+    const auto itDef = m_actionDefs.find(key);
+    if (itDef == m_actionDefs.end())
+        return nullptr;
+
+    JZSpriteActionSet set;
+    for (const auto& pair : itDef->second) {
+        const ActionDef& def = pair.second;
+        JZSpriteAction a;
+        a.name = pair.first;
+        a.clip = clip(def.clip);
+        a.loop = def.loopSpecified ? def.loop : (a.clip ? a.clip->loop : true);
+        a.speed = def.speed;
+        a.events = def.events;
+        if (!a.clip)
+            continue;
+        // loop/speed 是播放参数, 存到 clip 的副本上 (clip 本身是共享数据)。
+        if (a.loop != a.clip->loop || a.speed != 1.0) {
+            JZAnimClip adjusted = *a.clip;
+            adjusted.loop = a.loop;
+            a.clip.reset(new JZAnimClip(adjusted));
+        }
+        set.add(a);
+    }
+    std::shared_ptr<const JZSpriteActionSet> out(new JZSpriteActionSet(set));
+    m_actionSets[key] = out;
+    return out;
+}
+
+void JZGameResourceManager::putPixmap(const std::string& key, const JZPixmap& p)
+{
+    m_pixmaps[key] = p;
+}
+
+void JZGameResourceManager::reload(const std::string& key)
+{
+    m_pixmaps.erase(key);
+    if (m_plistFiles.count(key))
+        m_plistFrames.clear();
+    m_clips.erase(key);
+    m_actionSets.erase(key);
+    pixmap(key);
+    clip(key);
+    actions(key);
+}
+
+void JZGameResourceManager::clear()
+{
+    m_pixmaps.clear();
+    m_plistFrames.clear();
+    m_clips.clear();
+    m_actionSets.clear();
+}

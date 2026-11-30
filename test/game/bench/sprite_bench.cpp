@@ -1,4 +1,4 @@
-// sprite_bench: JZSprite/JZScene 容量基准 (无 ECS 现状实测)。
+// sprite_bench: JZSprite/JZSpriteLayer 容量基准 (无 ECS 现状实测)。
 // 测量四件事: 创建(堆分配) / 更新(forEach 遍历) / 碰撞查询(forEachOverlap) /
 // 绘制(离屏 image, 与窗口同一条 draw task 管线)。
 // 输出纯 ASCII (PowerShell 重定向读日志只认 ASCII)。
@@ -9,7 +9,8 @@
 //   --windowed: 真窗口 + 真后端 (GDI BitBlt / D2D EndDraw), 端到端一帧的成本,
 //              用来回答"换后端之后每帧能画多少个精灵"。
 //              用法: JZ_RENDER_BACKEND=d2d sprite_bench.exe --windowed --n 1000
-#include "JZScene.h"
+#include "JZGameScene.h"
+#include "JZSpriteLayer.h"
 #include "JZSprite.h"
 #include "JZImage.h"
 #include "JZPainter.h"
@@ -68,7 +69,7 @@ struct Row {
 // 每项测 reps 次取**最小值** (抗机器噪声: 发热/后台负载只会让数字变差, 取 min 逼近"干净"值)
 static void runBatch(int n, const JZPixmap& glow, int mode, Row& out)
 {
-    JZScene scene;
+    JZSpriteLayer scene;
     out.n = n;
 
     double t0 = nowMs();
@@ -147,7 +148,7 @@ class BenchView : public JZWidget
 {
 public:
     explicit BenchView(JZWidget* parent) : JZWidget(parent) {}
-    JZScene* scene = nullptr;
+    JZSpriteLayer* scene = nullptr;
 
 protected:
     void paintEvent(JZPainterEvent* event) override
@@ -159,7 +160,7 @@ protected:
     }
 };
 
-static void fillScene(JZScene& scene, const JZPixmap& glow, int n, int mode)
+static void fillScene(JZSpriteLayer& scene, const JZPixmap& glow, int n, int mode)
 {
     for (int i = 0; i < n; i++) {
         auto& s = scene.create<JZSprite>();
@@ -188,7 +189,7 @@ static int runWindowed(int n, int frames, int mode)
     JZApplication app;
     JZWindow win(800, 600, "sprite_bench (windowed)");
 
-    JZScene scene;
+    JZSpriteLayer scene;
     fillScene(scene, glow, n, mode);
 
     BenchView view(&win);

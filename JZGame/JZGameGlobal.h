@@ -13,8 +13,8 @@
 //   * 导出面只有本模块的类，不和核心库混在一张导出表里。
 //
 // 与 JZFRAMEWORK_API 的分工:
-//   * JZGame 自己的类 (JZGameView / JZGameView2D / JZCamera2D / JZSprite /
-//     JZScene / JZBody) 用 JZGAME_API —— 它们活在 JZGame.dll 里；
+//   * JZGame 自己的类 (JZGameView / JZCamera2D / JZGameScene /
+//     JZSprite / JZBody) 用 JZGAME_API —— 它们活在 JZGame.dll 里；
 //   * 用到的框架类型 (JZWidget / JZPainter / JZTimer ...) 仍是 JZFRAMEWORK_API ——
 //     它们活在 JZFramework.dll 里, 由 JZGame 去 import。
 //

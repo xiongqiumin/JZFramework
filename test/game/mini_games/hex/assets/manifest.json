@@ -1,0 +1,49 @@
+{
+  "textures": {
+    "castle_blue": { "file": "hex_assets/castle_blue.png", "cutout": [55,55,62] },
+    "unit_sword":  { "file": "hex_assets/unit_sword.png",  "cutout": [55,55,62] },
+    "unit_archer": { "file": "hex_assets/unit_archer.png", "cutout": [55,55,62] },
+    "unit_knight": { "file": "hex_assets/unit_knight.png", "cutout": [55,55,62] }
+  },
+  "atlases": {
+    "sword_sheet":  { "texture": "hex_assets/sword_atlas.png",  "plist": "hex_assets/sword.plist",  "cutout": [55,55,62] },
+    "archer_sheet": { "texture": "hex_assets/archer_atlas.png", "plist": "hex_assets/archer.plist", "cutout": [55,55,62] },
+    "knight_sheet": { "texture": "hex_assets/knight_atlas.png", "plist": "hex_assets/knight.plist", "cutout": [55,55,62] }
+  },
+  "clips": {
+    "sword_idle":   { "atlas": "sword_sheet", "frames": ["sword_walk_0"], "duration": 0.25, "loop": true },
+    "sword_move":   { "atlas": "sword_sheet", "frames": ["sword_walk_0", "sword_walk_1", "sword_walk_2", "sword_walk_3"], "duration": 0.12, "loop": true },
+    "sword_attack": { "atlas": "sword_sheet", "frames": ["sword_attack_0", "sword_attack_1", "sword_attack_2", "sword_attack_3"], "duration": 0.10, "loop": false },
+    "sword_die":    { "atlas": "sword_sheet", "frames": ["sword_die_0", "sword_die_1", "sword_die_2", "sword_die_3"], "duration": 0.18, "loop": false },
+
+    "archer_idle":   { "atlas": "archer_sheet", "frames": ["archer_walk_0"], "duration": 0.25, "loop": true },
+    "archer_move":   { "atlas": "archer_sheet", "frames": ["archer_walk_0", "archer_walk_1", "archer_walk_2", "archer_walk_3"], "duration": 0.12, "loop": true },
+    "archer_attack": { "atlas": "archer_sheet", "frames": ["archer_attack_0", "archer_attack_1", "archer_attack_2", "archer_attack_3"], "duration": 0.10, "loop": false },
+    "archer_die":    { "atlas": "archer_sheet", "frames": ["archer_die_0", "archer_die_1", "archer_die_2", "archer_die_3"], "duration": 0.18, "loop": false },
+
+    "knight_idle":   { "atlas": "knight_sheet", "frames": ["knight_walk_0"], "duration": 0.25, "loop": true },
+    "knight_move":   { "atlas": "knight_sheet", "frames": ["knight_walk_0", "knight_walk_1", "knight_walk_2", "knight_walk_3"], "duration": 0.12, "loop": true },
+    "knight_attack": { "atlas": "knight_sheet", "frames": ["knight_attack_0", "knight_attack_1", "knight_attack_2", "knight_attack_3"], "duration": 0.10, "loop": false },
+    "knight_die":    { "atlas": "knight_sheet", "frames": ["knight_die_0", "knight_die_1", "knight_die_2", "knight_die_3"], "duration": 0.18, "loop": false }
+  },
+  "actionSets": {
+    "sword": {
+      "idle":   { "clip": "sword_idle" },
+      "move":   { "clip": "sword_move" },
+      "attack": { "clip": "sword_attack", "events": { "2": "hit" } },
+      "die":    { "clip": "sword_die" }
+    },
+    "archer": {
+      "idle":   { "clip": "archer_idle" },
+      "move":   { "clip": "archer_move" },
+      "attack": { "clip": "archer_attack", "events": { "2": "hit" } },
+      "die":    { "clip": "archer_die" }
+    },
+    "knight": {
+      "idle":   { "clip": "knight_idle" },
+      "move":   { "clip": "knight_move" },
+      "attack": { "clip": "knight_attack", "events": { "2": "hit" } },
+      "die":    { "clip": "knight_die" }
+    }
+  }
+}

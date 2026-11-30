@@ -25,27 +25,39 @@ endif()
 set(JZGame_SOURCES
     JZGameGlobal.h
     JZAnimClip.h          # 序列动画剪辑 (共享数据)
-    # 统一主循环: 固定步逻辑 + 可变帧率渲染 + 首帧延迟启动
-    JZGameLoop.h
-    JZGameLoop.cpp
-    JZGameScene.h      # 场景栈 (菜单/关卡/暂停)
-    # 控件基类: 画布 + 钩子, 主循环转发给 JZGameLoop
+    # 场景(自带循环/相机/HUD) + 轻量精灵层
+    JZGameScene.h
+    JZGameScene.cpp
+    JZSceneMouseEvent.h   # 场景坐标的鼠标事件 (等价 QGraphicsSceneMouseEvent)
+    JZSpriteLayer.h
+    JZSpriteLayer.cpp
+    # 宿主控件: 直接继承 JZWidget, 主循环 + 场景栈都在类内 (菜单/关卡/暂停)
     JZGameView.h
     JZGameView.cpp
-    # 滚屏: 相机 + 带相机的控件基类
+    # 滚屏: 独立相机工具类 (由宿主自己喂视口 / applyTo)
     JZCamera2D.h
     JZCamera2D.cpp
-    JZGameView2D.h
-    JZGameView2D.cpp
     # 瓦片地图: 图集取块 + 一层网格 + 实心标记 (绘制 / 碰撞查询)
     JZTileMap.h
     JZTileMap.cpp
-    # 2D 三件套: 碰撞体(AABB) / 精灵 / 场景(绘制队列 + 重叠查询 + 剔除绘制)
+    # 逐格 A* 寻路 (矩形 4/8 向 / 六边形 6 向)
+    JZTilePathFinder.h
+    JZTilePathFinder.cpp
+    # 大地图自动分区 + 门户关键点 + 两级寻路
+    JZTileRegionGraph.h
+    JZTileRegionGraph.cpp
+    # 2D 基础: 碰撞体(AABB) / 精灵
     JZBody.h
     JZSprite.h
     JZSprite.cpp
-    JZScene.h
-    JZScene.cpp
+    JZSpriteAction.h
+    JZSpriteAction.cpp
+    # 资源管理器: manifest(JSON) + plist 图集 + 命名动作表
+    JZGameResourceManager.h
+    JZGameResourceManager.cpp
+    # 音频: 音效 + BGM (设备输出 + 混音线程 + WAV 解码)
+    JZGameAudio.h
+    JZGameAudio.cpp
 )
 convert_to_abs_paths(JZGame_SOURCES)
 

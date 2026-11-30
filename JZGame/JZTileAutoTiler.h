@@ -56,6 +56,17 @@ public:
     void setCornerMerge(bool on) { m_cornerMerge = on; }
     bool cornerMerge() const { return m_cornerMerge; }
 
+    // ---- 地图外(越界)怎么算 ----
+    //   Same      越界算同一地形 -> 边缘不描边: 海外面还是海, 草地外面还是草。
+    //             (= 边缘重复/clamp 补全, 2D 游戏里最常见的做法)
+    //   Different 越界算不同地形 -> 地图四周描一圈边界 (断崖/沙滩/围墙)。
+    // 另外两种常见策略没有做成开关, 需要的话在生成侧处理更合适:
+    //   Wrap   环绕 (左右/上下相接) —— 在取邻居时对坐标取模即可, 属地图数据层面;
+    //   Band   显式铺一圈边框地形 (比如整张图最外圈强制是海) —— 生成器一行的事。
+    enum class OutOfBounds { Same, Different };
+    void setOutOfBounds(OutOfBounds mode) { m_oob = mode; }
+    OutOfBounds outOfBounds() const { return m_oob; }
+
     // 长度 = 16 (Four) / 256 (Eight) / 64 (Hex); 可只填用到的项, 其余留 -1。
     void setTable(std::vector<int> tilesByMask) { m_table = std::move(tilesByMask); }
     const std::vector<int>& table() const { return m_table; }
@@ -110,6 +121,7 @@ private:
     int m_fallback = -1;
     bool m_cornerMerge = true;
     Neighbors m_neighbors = Neighbors::Four;
+    OutOfBounds m_oob = OutOfBounds::Different;
     std::vector<int> m_table;
     std::vector<int> m_variants;
     unsigned m_variantSeed = 0;

@@ -198,6 +198,7 @@ void WarScene::buildMap()
     grass.setNeighbors(JZTileAutoTiler::Neighbors::Four);
     grass.setOtherTile(warterrain::kGrassBase);
     grass.setVariantPool(grassPool);
+    grass.setOutOfBounds(JZTileAutoTiler::OutOfBounds::Same);
     // 道路: 4 邻 16 掩码, 朝向已在导出期烘焙好。
     JZTileAutoTiler road;
     road.setTerrainId(kSemRoad);
@@ -206,6 +207,7 @@ void WarScene::buildMap()
     road.setTable(std::vector<int>(warterrain::kRoadByMask,
                                    warterrain::kRoadByMask + 16));
     road.setFallback(warterrain::kRoadByMask[0xF]);
+    road.setOutOfBounds(JZTileAutoTiler::OutOfBounds::Same);
     // 海面: 八邻 + 角位归并 = blob47; 47 个掩码在导出期按象限合成好了岸线,
     // 台阶海岸也不会再落到"最近砖"上。
     JZTileAutoTiler sea;
@@ -216,6 +218,7 @@ void WarScene::buildMap()
     sea.setTable(std::vector<int>(warterrain::kSeaByMask,
                                   warterrain::kSeaByMask + 256));
     sea.setFallback(warterrain::kSeaWater);
+    sea.setOutOfBounds(JZTileAutoTiler::OutOfBounds::Same);
 
     for (JZTileMap* layer : {&m_map, &m_roadMap, &m_seaMap}) {
         layer->setTileset(m_tileset);

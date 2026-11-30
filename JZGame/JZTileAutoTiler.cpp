@@ -45,7 +45,8 @@ int JZTileAutoTiler::maskAt(const JZTileMap& terrain, int col, int row) const
         return 0;
 
     const bool eight = m_neighbors == Neighbors::Eight;
-    int mask = terrain.sameNeighborMask(col, row, eight);
+    int mask = terrain.sameNeighborMask(col, row, eight,
+                                        m_oob == OutOfBounds::Same);
 
     if (eight && m_cornerMerge) {
         // 47-blob 的角位归并: 斜角只有在**两条相邻边都连通**时才算连通,

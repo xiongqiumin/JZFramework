@@ -132,12 +132,16 @@ public:
     void diamondVertices(int col, int row, double v[4][2]) const;
 
     // ---- 邻接掩码 (autotile 用) ----
-    // 与 (col,row) **同 tile id** 的邻居位; 越界/不同 id 记 0。空格 (id<0) 恒返回 0。
+    // 与 (col,row) **同 tile id** 的邻居位; 不同 id 记 0。空格 (id<0) 恒返回 0。
+    // 越界怎么算由 outOfBoundsSame 决定:
+    //   false (默认) = 越界算"不同地形" -> 地图边缘描一圈边界 (断崖/沙滩);
+    //   true         = 越界算"同一地形" (边缘重复/clamp) -> 海外面还是海, 草地外面还是草。
     // 位序固定 (与 JZTileAutoTiler 的表一致):
     //   Rect 4 邻: bit0=N(0,-1) 1=E(1,0) 2=S(0,1) 3=W(-1,0)
     //   Rect 8 邻: bit0=N 1=NE 2=E 3=SE 4=S 5=SW 6=W 7=NW
     //   Hex     : bit d = hexNeighbor(dir=d), dir 顺序见上 (1,0)(1,-1)(0,-1)(-1,0)(-1,1)(0,1)
-    int sameNeighborMask(int col, int row, bool eightNeighbor = false) const;
+    int sameNeighborMask(int col, int row, bool eightNeighbor = false,
+                         bool outOfBoundsSame = false) const;
 
     // 绘制可见部分 (view 为世界坐标; 调用前 painter 已施加相机变换)。
     void draw(JZPainter* painter, const JZBody& view) const;

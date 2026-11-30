@@ -148,24 +148,38 @@ def frame_image(data, d, frame):
     return deffmt.frame_to_image(d['palette'], f)
 
 
-def fit_frame(img):
-    """裁掉透明边，等比缩放后居中放进 SOURCE_W x SOURCE_H 画布。"""
-    box = img.getbbox()
-    if box:
-        img = img.crop(box)
-    scale = min(BOX_W / img.width, BOX_H / img.height)
-    size = (max(1, int(img.width * scale)), max(1, int(img.height * scale)))
-    img = img.resize(size, Image.NEAREST)
-    canvas = Image.new('RGBA', (SOURCE_W, SOURCE_H), (0, 0, 0, 0))
-    canvas.paste(img, ((SOURCE_W - img.width) // 2,
-                       (SOURCE_H - img.height) // 2), img)
-    return canvas
-
-
-def group_frames(data, d, group_id):
-    """导出该组全部帧，不截断也不补空帧。"""
+def raw_group_frames(data, d, group_id):
+    """该组全部原始帧 (不裁不缩放), 保持 DEF 里的画布与偏移。"""
     g = next(g for g in d['groups'] if g['group_id'] == group_id)
-    return [fit_frame(frame_image(data, d, fr)) for fr in g['frames']]
+    return [frame_image(data, d, fr) for fr in g['frames']]
+
+
+def fit_frames(imgs):
+    """**整组帧共用**一个包围盒和缩放, 各帧按相对位置摆进去。
+
+    必须整组一起来: 逐帧各自裁透明边 + 居中会让同一只单位在待机/行走/攻击之间
+    尺寸跳变、身体左右滑动 (H3 的帧画布一样, 但可见内容宽高逐帧不同)。
+    """
+    boxes = [im.getbbox() for im in imgs]
+    boxes = [b for b in boxes if b]
+    if not boxes:
+        blank = Image.new('RGBA', (SOURCE_W, SOURCE_H), (0, 0, 0, 0))
+        return [blank.copy() for _ in imgs]
+    x0 = min(b[0] for b in boxes)
+    y0 = min(b[1] for b in boxes)
+    x1 = max(b[2] for b in boxes)
+    y1 = max(b[3] for b in boxes)
+    w, h = max(1, x1 - x0), max(1, y1 - y0)
+    scale = min(BOX_W / w, BOX_H / h)
+    size = (max(1, int(w * scale)), max(1, int(h * scale)))
+    origin = ((SOURCE_W - size[0]) // 2, (SOURCE_H - size[1]) // 2)
+    out = []
+    for im in imgs:
+        crop = im.crop((x0, y0, x1, y1)).resize(size, Image.NEAREST)
+        canvas = Image.new('RGBA', (SOURCE_W, SOURCE_H), (0, 0, 0, 0))
+        canvas.paste(crop, origin, crop)
+        out.append(canvas)
+    return out
 
 
 def green_ratio(img):
@@ -440,12 +454,17 @@ def collect_from_h3(lod):
 
     for key, def_name, idle_g, move_g, atk_g, die_g in UNITS:
         data, d = load_def(lod, def_name)
-        src['units'][key] = {
-            'idle': group_frames(data, d, idle_g),
-            'walk': group_frames(data, d, move_g),
-            'attack': group_frames(data, d, atk_g),
-            'die': group_frames(data, d, die_g),
+        raw = {
+            'idle': raw_group_frames(data, d, idle_g),
+            'walk': raw_group_frames(data, d, move_g),
+            'attack': raw_group_frames(data, d, atk_g),
+            'die': raw_group_frames(data, d, die_g),
         }
+        # 一只单位的**所有动作**共用同一个包围盒/缩放, 切换动作时尺寸才不会跳。
+        flat = [im for action, _, _ in ACTIONS for im in raw[action]]
+        fitted = iter(fit_frames(flat))
+        src['units'][key] = {action: [next(fitted) for _ in raw[action]]
+                             for action, _, _ in ACTIONS}
 
     data, d = load_def(lod, CASTLE_DEF)
     castle = frame_image(data, d, d['groups'][0]['frames'][0])

@@ -48,9 +48,13 @@ const int kCostKnight = 70;
 
 // ---- 电脑方 AI 参数 (行为树只在初始化时搭一次, 这里都是"调参") ----
 const double kAiInterval = 0.25;      // 决策间隔 (秒)
-const double kAiRetreatHp = 0.35;     // 血量比例低于此值撤回城堡
+const double kAiRetreatHp = 0.35;     // 血量比例低于此值开始撤退
+const double kAiRearmHp = 0.75;       // 回到这个比例才算养好, 才重新出战
 const double kAiMineRange = 12.0;     // 抢矿搜索半径 (格)
 const int kAiPushUnits = 4;           // 存活单位到这么多才主动攻城
+
+// 城堡范围内回血 (双方通用); 判定半径直接复用 nearCastle
+const double kHealRate = 9.0;         // 每秒回多少血 (剑士 120 血约 13s 满)
 
 JZColor teamColor(WarScene::Team team)
 {
@@ -574,6 +578,7 @@ void WarScene::attackCastle(Unit& u, int castleIndex)
 
 void WarScene::orderMove(Unit& u, Cell goal)
 {
+    u.hold = false;          // 主动指令 = 解除站桩
     u.order = Order::Move;
     u.moveTarget = goal;
     u.chaseId = -1;
@@ -586,6 +591,7 @@ void WarScene::orderMove(Unit& u, Cell goal)
 
 void WarScene::orderAttackUnit(Unit& u, int targetId)
 {
+    u.hold = false;          // 主动指令 = 解除站桩
     u.order = Order::AttackUnit;
     u.chaseId = targetId;
     u.targetCastle = -1;
@@ -597,6 +603,7 @@ void WarScene::orderAttackUnit(Unit& u, int targetId)
 
 void WarScene::orderAttackCastle(Unit& u, int castleIndex)
 {
+    u.hold = false;          // 主动指令 = 解除站桩
     u.order = Order::AttackCastle;
     u.targetCastle = castleIndex;
     u.chaseId = -1;
@@ -673,25 +680,44 @@ void WarScene::attachAi(Unit& u)
 
     JZBehaviorSelector* root = new JZBehaviorSelector("电脑方决策");
 
-    // 1) 撤退: 血少了且不在自己城堡旁 -> 先回家
+    // 1) 撤退疗伤: 血量低于阈值就回城堡待着, 养到 kAiRearmHp 才重新出战。
+    //    滞回靠黑板里的一位置位: 否则会卡在 35% 边缘来回撤/回。
     {
-        JZBehaviorSequence* seq = new JZBehaviorSequence("撤退");
-        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("撤退疗伤");
+        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree& tree) {
             Unit* u2 = selfOf();
-            if (!u2 || !aiIsHurt(*u2))
+            if (!u2)
                 return false;
-            return !nearCastle(*u2, m_castles[(int)u2->team]);
-        }, "血量低且不在家"));
-        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
+            const bool waiting = tree.blackboard().boolValue("retreating", false);
+            if (waiting && u2->hp >= u2->maxHp * kAiRearmHp) {
+                tree.blackboard().setBool("retreating", false);
+                return false;              // 养好了, 让下面的分支接手
+            }
+            return waiting || aiIsHurt(*u2);
+        }, "血量低 / 疗伤中"));
+        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree& tree, double) {
             Unit* u2 = selfOf();
             if (!u2)
                 return JZBehaviorStatus::Failure;
+            tree.blackboard().setBool("retreating", true);
             const Castle& own = m_castles[(int)u2->team];
+            if (nearCastle(*u2, own)) {
+                // 到家了: 原地站桩, 锁血别乱跑 (hold 会屏蔽自动警戒)
+                u2->hold = true;
+                if (u2->order != Order::Guard) {
+                    u2->order = Order::Guard;
+                    u2->path.clear();
+                    u2->pathIndex = 0;
+                    u2->pathGoal = Cell(-1, -1);
+                    u2->repathCd = 0;
+                }
+                return JZBehaviorStatus::Success;
+            }
             const Cell goal = castleApproach(own, *u2);
             if (u2->order != Order::Move || u2->moveTarget != goal)
-                orderMove(*u2, goal);
+                orderMove(*u2, goal);      // orderMove 会顺手清掉 hold
             return JZBehaviorStatus::Success;
-        }, "撤回城堡"));
+        }, "回城堡疗伤"));
         root->add(seq);
     }
 
@@ -764,6 +790,7 @@ void WarScene::attachAi(Unit& u)
         Unit* u2 = selfOf();
         if (!u2)
             return JZBehaviorStatus::Failure;
+        u2->hold = false;
         if (u2->cell == u2->guardCell) {
             if (u2->order != Order::Guard) {
                 u2->order = Order::Guard;
@@ -844,10 +871,40 @@ WarScene::Unit* WarScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
     u.setActionFinishedCallback([this, id](const std::string& action) {
         onUnitFinished(id, action);
     });
-    if (team == Team::Red)
-        attachAi(u);          // 电脑方单位各挂一棵行为树
+    if (team == Team::Red || m_autoPilot)
+        attachAi(u);          // 电脑方 / 托管中的蓝方: 各挂一棵行为树
     setAction(u, "idle");
     return &u;
+}
+
+void WarScene::setAutoPilot(bool on)
+{
+    if (m_autoPilot == on)
+        return;
+    m_autoPilot = on;
+    m_units.forEach([&](JZSprite& s) {
+        Unit& u = static_cast<Unit&>(s);
+        if (u.team != Team::Blue || u.dead)
+            return;
+        if (on) {
+            attachAi(u);                    // 交给行为树
+            return;
+        }
+        // 交还控制: 撤掉树, 清掉 AI 留下的站桩/指令, 回到守卫
+        u.ai.reset();
+        u.hold = false;
+        u.order = Order::Guard;
+        u.chaseId = -1;
+        u.targetCastle = -1;
+        u.path.clear();
+        u.pathIndex = 0;
+        u.pathGoal = Cell(-1, -1);
+        u.repathCd = 0;
+    });
+    if (on)
+        m_selectedId = -1;
+    std::printf("[war] autopilot %s\n", on ? "on" : "off");
+    std::fflush(stdout);
 }
 
 bool WarScene::recruit(Team team, UnitKind kind, bool free)
@@ -925,20 +982,39 @@ void WarScene::updateSpawning(double dt)
 {
     if (m_finished)
         return;
-    Castle& red = m_castles[(int)Team::Red];
-    red.spawnTimer += dt;
-    if (red.spawnTimer < kRedSpawnInterval)
-        return;
-    if (unitCount(Team::Red) >= 12)
-        return;
-    red.spawnTimer = 0;
 
-    UnitKind kind = UnitKind::Sword;
-    if (red.gold >= kCostKnight && ((int)(m_elapsed * 2.0) % 3 == 0))
-        kind = UnitKind::Knight;
-    else if (red.gold >= kCostArcher)
-        kind = UnitKind::Archer;
-    recruit(Team::Red, kind);
+    // 托管时蓝方也自动造兵, 否则只有小兵在动、家里不产兵, 托了个寂寞。
+    const int teams = m_autoPilot ? 2 : 1;
+    for (int t = 0; t < teams; ++t) {
+        const Team team = (t == 0) ? Team::Red : Team::Blue;
+        Castle& c = m_castles[(int)team];
+        c.spawnTimer += dt;
+        if (c.spawnTimer < kRedSpawnInterval)
+            continue;
+        if (unitCount(team) >= 12)
+            continue;
+        c.spawnTimer = 0;
+
+        UnitKind kind = UnitKind::Sword;
+        if (c.gold >= kCostKnight && ((int)(m_elapsed * 2.0) % 3 == 0))
+            kind = UnitKind::Knight;
+        else if (c.gold >= kCostArcher)
+            kind = UnitKind::Archer;
+        recruit(team, kind);
+    }
+}
+
+void WarScene::updateHealing(double dt)
+{
+    // 站在自家城堡范围内慢慢回血: 给"撤退"一个真正的意义
+    m_units.forEach([&](JZSprite& s) {
+        Unit& u = static_cast<Unit&>(s);
+        if (u.dead || u.hp >= u.maxHp)
+            return;
+        if (!nearCastle(u, m_castles[(int)u.team]))
+            return;
+        u.hp = std::min(u.maxHp, u.hp + kHealRate * dt);
+    });
 }
 
 void WarScene::updateUnits(double dt)
@@ -967,8 +1043,8 @@ void WarScene::updateUnits(double dt)
                 u.path.clear();
                 u.repathCd = 0;
             }
-        } else if (u.order != Order::AttackCastle) {
-            target = nearestEnemy(u, kAggro);
+        } else if (!u.hold && u.order != Order::AttackCastle) {
+            target = nearestEnemy(u, kAggro);   // hold = 站桩疗伤, 不回击
         }
 
         // 2) 目标在射程内 → 站定攻击
@@ -1052,6 +1128,7 @@ void WarScene::update(double dt)
     if (justPressed(JZKey::Key_1)) recruit(Team::Blue, UnitKind::Sword);
     if (justPressed(JZKey::Key_2)) recruit(Team::Blue, UnitKind::Archer);
     if (justPressed(JZKey::Key_3)) recruit(Team::Blue, UnitKind::Knight);
+    if (justPressed(JZKey::Key_T)) setAutoPilot(!m_autoPilot);
 
     m_elapsed += dt;
     m_units.advanceAnimations(dt);
@@ -1060,6 +1137,7 @@ void WarScene::update(double dt)
     if (!m_finished) {
         updateEconomy(dt);
         updateSpawning(dt);
+        updateHealing(dt);
         updateUnits(dt);
     }
 }
@@ -1152,6 +1230,12 @@ void WarScene::renderWorld(JZPainter* p)
         p->fillRect((int)(u.x - 18), (int)(u.y - 26),
                     (int)(36 * std::max(0.0, u.hp) / u.maxHp), 4, teamColor(u.team));
 
+        // 回血中: 头顶一个绿色小十字 (在自家城堡范围内且没满血)
+        if (u.hp < u.maxHp && nearCastle(u, m_castles[(int)u.team])) {
+            p->fillRect((int)u.x - 1, (int)u.y - 47, 3, 11, JZColor(90, 220, 120));
+            p->fillRect((int)u.x - 5, (int)u.y - 43, 11, 3, JZColor(90, 220, 120));
+        }
+
         if (u.id == m_selectedId) {
             p->setPen(JZPen(JZColor(255, 225, 120), 2));
             p->drawEllipse((int)(u.x - 22), (int)(u.y - 22), 44, 44);
@@ -1169,6 +1253,12 @@ void WarScene::renderWorld(JZPainter* p)
 JZRect WarScene::unitButtonRect(int index) const
 {
     return JZRect(24 + index * 212, height() - 84, 200, 68);
+}
+
+JZRect WarScene::autopilotRect() const
+{
+    // 贴在底部招募栏右侧, 和三个招募按钮同一高度
+    return JZRect(width() - 236, height() - 84, 212, 68);
 }
 
 JZRect WarScene::minimapRect() const
@@ -1315,8 +1405,9 @@ void WarScene::renderHud(JZPainter* p)
     // ---- 操作提示 ----
     p->setPen(JZPen(JZColor(150, 175, 210)));
     p->drawText(12, height() - 106,
-                "R new map   1/2/3 recruit   click own unit = select   click ground = move   "
-                "click enemy = attack   right click = cancel   WASD/arrows = pan");
+                "R new map   1/2/3 recruit   T autopilot   click own unit = select   "
+                "click ground = move   click enemy = attack   right click = cancel   "
+                "WASD/arrows = pan");
 
     // ---- 底部招募栏 ----
     p->fillRoundRect(16, height() - 94, width() - 32, 88, 10, JZColor(18, 24, 38));
@@ -1337,6 +1428,20 @@ void WarScene::renderHud(JZPainter* p)
         std::snprintf(tip, sizeof(tip), "%d gold   key %d", cost, i + 1);
         p->setPen(JZPen(afford ? JZColor(235, 205, 120) : JZColor(110, 110, 120)));
         p->drawText(r.x() + 64, r.y() + 40, tip);
+    }
+
+    // ---- 托管开关 (蓝方交给 AI, 和红方同一套行为树) ----
+    {
+        const JZRect r = autopilotRect();
+        p->fillRect(r.x(), r.y(), r.width(), r.height(),
+                    m_autoPilot ? JZColor(30, 84, 56) : JZColor(30, 38, 52));
+        p->setPen(JZPen(m_autoPilot ? JZColor(96, 220, 140) : JZColor(90, 100, 120), 1));
+        p->drawRect(r.x(), r.y(), r.width(), r.height());
+        p->setFont(small);
+        p->setPen(JZPen(m_autoPilot ? JZColor(150, 240, 180) : JZColor::White));
+        p->drawText(r.x() + 16, r.y() + 16, m_autoPilot ? "AUTOPILOT ON" : "AUTOPILOT OFF");
+        p->setPen(JZPen(JZColor(150, 170, 200)));
+        p->drawText(r.x() + 16, r.y() + 42, "delegate blue to AI   key T");
     }
 
     drawMinimap(p);
@@ -1382,6 +1487,16 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         }
     }
 
+    // 1.5) 托管开关
+    {
+        const JZRect r = autopilotRect();
+        if (sp.x() >= r.x() && sp.x() < r.x() + r.width() &&
+            sp.y() >= r.y() && sp.y() < r.y() + r.height()) {
+            setAutoPilot(!m_autoPilot);
+            return;
+        }
+    }
+
     // 2) 小地图: 点击/拖动跳转
     const JZRect mm = minimapRect();
     if (sp.x() >= mm.x() && sp.x() < mm.x() + mm.width() &&
@@ -1404,6 +1519,10 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         m_selectedId = -1;
         return;
     }
+
+    // 托管中: 蓝方的行动由行为树全权决定, 手动指令一律忽略 (仍可选中查看)
+    if (m_autoPilot && sel->team == Team::Blue)
+        return;
 
     // 4) 点敌人 → 攻击
     if (Unit* enemy = unitAt(wp.x(), wp.y(), (int)Team::Red)) {

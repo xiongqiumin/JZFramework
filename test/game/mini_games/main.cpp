@@ -169,7 +169,11 @@ public:
     {
         if (index == 0) return new DanmakuScene();
         if (index == 1) return new ShooterScene();
-        if (index == 3) return new WarScene();
+        if (index == 3) {
+            WarScene* war = new WarScene();
+            war->setAutoMode(autoMode);     // --auto: 蓝方一起交给托管
+            return war;
+        }
         MarioScene* mario = new MarioScene();
         mario->setAutoMode(autoMode);
         return mario;

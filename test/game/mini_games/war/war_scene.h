@@ -40,6 +40,9 @@ public:
 
     WarScene() = default;
 
+    // --auto 启动时自动开托管 (和 MarioScene::setAutoMode 同一个约定)
+    void setAutoMode(bool on) { m_autoPilot = on; }
+
     void enter(JZGameView* view) override;
     void update(double dt) override;
     void renderBackground(JZPainter* p) override;
@@ -77,6 +80,7 @@ private:
         Cell guardCell{0, 0};       // 驻守点 (打完回到这里)
         Cell moveTarget{0, 0};      // Order::Move 的目标
         int chaseId = -1;           // Order::AttackUnit 的目标
+        bool hold = false;          // 站桩: 不回击、不追人 (回城疗伤时用)
         // 电脑方: 每个红方单位自己一棵树 (节点里带 Running 记忆, 不能跨单位共享)
         std::unique_ptr<JZBehaviorTree> ai;
     };
@@ -141,6 +145,7 @@ private:
     // ---- 系统 ----
     void updateEconomy(double dt);
     void updateSpawning(double dt);
+    void updateHealing(double dt);      // 在自家城堡范围内回血
     void updateUnits(double dt);
     void updateCameraControl(double dt);
     bool recruit(Team team, UnitKind kind, bool free = false);
@@ -149,8 +154,13 @@ private:
     void onUnitEvent(int id, const std::string& event);
     void onUnitFinished(int id, const std::string& action);
 
+    // ---- 托管 (蓝方交给 AI) ----
+    void setAutoPilot(bool on);
+    bool autoPilot() const { return m_autoPilot; }
+
     // ---- HUD / 小地图 ----
     JZRect unitButtonRect(int index) const;
+    JZRect autopilotRect() const;
     JZRect minimapRect() const;
     JZPoint minimapToWorld(const JZPoint& screen) const;
     void drawMinimap(JZPainter* p);
@@ -183,6 +193,7 @@ private:
     std::vector<Castle> m_castles;
     std::vector<Mine> m_mines;
     int m_selectedId = -1;          // 选中的自己部队 (0 = 无)
+    bool m_autoPilot = false;       // 托管: 蓝方也交给行为树 (--auto 自动开)
     Team m_winner = Team::Blue;
     bool m_finished = false;
     int m_nextId = 1;

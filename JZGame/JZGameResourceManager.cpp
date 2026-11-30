@@ -246,7 +246,9 @@ bool JZGameResourceManager::loadManifest(const std::string& file)
         def.atlas = jsonString(v, "atlas");
         def.duration = v.isMember("duration") && v["duration"].isNumeric()
                      ? v["duration"].asDouble() : 0.1;
-        def.loop = !v.isMember("loop") || v["loop"].asBool();
+        // loop 缺省按 **false**: 忘了写就"播一次停住"比"无限循环"安全得多 ——
+        // 死亡/攻击/一次性特效循环起来, 完成回调永远不触发, 表现是"卡住"。
+        def.loop = v.isMember("loop") && v["loop"].asBool();
         if (v.isMember("grid") && v["grid"].isArray() && v["grid"].size() >= 3) {
             def.frameW = v["grid"][0].asInt();
             def.frameH = v["grid"][1].asInt();
@@ -288,7 +290,7 @@ bool JZGameResourceManager::loadManifest(const std::string& file)
             ActionDef def;
             def.clip = jsonString(av, "clip");
             def.loopSpecified = av.isMember("loop");
-            def.loop = !def.loopSpecified || av["loop"].asBool();
+            def.loop = def.loopSpecified && av["loop"].asBool();
             def.speed = av.isMember("speed") && av["speed"].isNumeric()
                       ? av["speed"].asDouble() : 1.0;
             const Json::Value& ev = av["events"];
@@ -486,7 +488,8 @@ std::shared_ptr<const JZSpriteActionSet> JZGameResourceManager::actions(const st
         JZSpriteAction a;
         a.name = pair.first;
         a.clip = clip(def.clip);
-        a.loop = def.loopSpecified ? def.loop : (a.clip ? a.clip->loop : true);
+        // 动作没写 loop 就跟随它引用的 clip; clip 也没有则按 false。
+        a.loop = def.loopSpecified ? def.loop : (a.clip ? a.clip->loop : false);
         a.speed = def.speed;
         a.events = def.events;
         if (!a.clip)

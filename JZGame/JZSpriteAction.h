@@ -16,7 +16,7 @@ struct JZGAME_API JZSpriteAction
 {
     std::string name;
     std::shared_ptr<const JZAnimClip> clip;
-    bool loop = true;
+    bool loop = false;   // 缺省不循环: 一次性动作忘了设 loop 会被当成循环, 永远播不完
     double speed = 1.0;
     std::map<int, std::string> events;   // 帧号 -> 事件名 (如攻击命中帧)
 };

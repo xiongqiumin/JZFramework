@@ -32,7 +32,9 @@ class JZGAME_API JZAnimClip
 public:
     JZPixmap texture;
     std::vector<JZAnimFrame> frames;
-    bool loop = true;
+    // 缺省不循环: 忘了设就"播一次停住", 比"无限循环"安全 (循环的一次性动作
+    // 永远不会触发完成回调)。要循环请显式给 true, 或用 fromGrid 的默认值。
+    bool loop = false;
 
     bool isEmpty() const { return texture.isNull() || frames.empty(); }
     int frameCount() const { return (int)frames.size(); }

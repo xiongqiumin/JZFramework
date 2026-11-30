@@ -57,11 +57,11 @@ private:
         std::vector<double> frameDurations;  // 与 frames 一一对应; <=0 表示用 duration
         int frameW = 0, frameH = 0, count = 0;
         double duration = 0.1;
-        bool loop = true;
+        bool loop = false;   // 缺省不循环, 见 JZAnimClip::loop
     };
     struct ActionDef {
         std::string clip;
-        bool loop = true;
+        bool loop = false;
         bool loopSpecified = false;   // 未写 loop 时沿用 clip 自己的 loop
         double speed = 1.0;
         std::map<int, std::string> events;

@@ -56,7 +56,7 @@ int JZTileAutoTiler::maskAt(const JZTileMap& terrain, int col, int row) const
     const bool eight = m_neighbors == Neighbors::Eight;
     int mask = 0;
     if (terrain.isHex()) {
-        // 六边形地形按 6 邻走 (与 JZTileMap::sameNeighborMask 的位序一致)
+        // 六边形地形按 6 邻走 (与 JZTileAutoTiler 的 hex 位序一致)
         for (int d = 0; d < 6; ++d) {
             int nc = col, nr = row;
             terrain.hexNeighbor(col, row, d, nc, nr);

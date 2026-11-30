@@ -440,42 +440,6 @@ void JZTileMap::hexFromAxial(int q, int r, int& col, int& row) const
     }
 }
 
-int JZTileMap::sameNeighborMask(int col, int row, bool eightNeighbor) const
-{
-    const int self = tileAt(col, row);
-    if (self < 0)
-        return 0;                        // 空格不参与拼接
-
-    int mask = 0;
-    if (isHex()) {
-        for (int d = 0; d < 6; ++d) {
-            int nc = col, nr = row;
-            hexNeighbor(col, row, d, nc, nr);
-            if (tileAt(nc, nr) == self)
-                mask |= 1 << d;
-        }
-        return mask;
-    }
-
-    if (eightNeighbor) {
-        static const int dx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-        static const int dy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
-        for (int d = 0; d < 8; ++d) {
-            if (tileAt(col + dx[d], row + dy[d]) == self)
-                mask |= 1 << d;
-        }
-        return mask;
-    }
-
-    static const int dx[4] = {0, 1, 0, -1};
-    static const int dy[4] = {-1, 0, 1, 0};
-    for (int d = 0; d < 4; ++d) {
-        if (tileAt(col + dx[d], row + dy[d]) == self)
-            mask |= 1 << d;
-    }
-    return mask;
-}
-
 void JZTileMap::hexNeighbor(int col, int row, int dir, int& nc, int& nr) const
 {
     nc = col;

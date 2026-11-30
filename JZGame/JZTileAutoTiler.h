@@ -20,7 +20,7 @@
 //   Eight (Rect 8 邻, 256 case, cornerMerge 后归并到 47 blob) —— 区域过渡 (草/水/沙)
 //   Hex   (六边形 6 邻, 64 case) —— 战棋/率土六边形地图
 //
-// 位序表 (与 JZTileMap::sameNeighborMask 一致):
+// 位序表:
 //   Four : bit0=N 1=E 2=S 3=W
 //   Eight: bit0=N 1=NE 2=E 3=SE 4=S 5=SW 6=W 7=NW
 //   Hex  : bit d = hexNeighbor(dir=d)

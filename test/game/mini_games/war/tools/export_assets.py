@@ -78,7 +78,7 @@ PLACEHOLDER_FRAMES = {'idle': 4, 'walk': 4, 'attack': 3, 'die': 2}
 # 掩码按边带实测得出 (不是肉眼猜):
 #   f0 0x6 拐角 / f6 0x7 丁字 / f10 0x5 竖直 / f12 0xA 水平 / f15 0x2 端点 / f16 0xF 十字
 #
-# 道路: 4 邻, bit0=N 1=E 2=S 3=W (与 JZTileMap::sameNeighborMask 的 Four 一致)
+# 道路: 4 邻, bit0=N 1=E 2=S 3=W (与 JZTileAutoTiler 的 Four 位序一致)
 ROAD_PIECES = [
     ('end',      15, 0x2),    # 只通 E
     ('straight', 10, 0x5),    # N + S

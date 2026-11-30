@@ -131,16 +131,6 @@ public:
     // 菱形 (Iso) 4 个顶点 (上/右/下/左, 世界坐标), 用途同上。
     void diamondVertices(int col, int row, double v[4][2]) const;
 
-    // ---- 邻接掩码 (autotile 用) ----
-    // 与 (col,row) **同 tile id** 的邻居位; 越界/不同 id 记 0。空格 (id<0) 恒返回 0。
-    // 越界一律算"不同" —— 这是**数据层**的语义; "地图边缘要不要描边"是渲染策略,
-    // 由 JZTileAutoTiler::setOutOfBounds 决定 (tiler 自己按策略算掩码)。
-    // 位序固定 (与 JZTileAutoTiler 的表一致):
-    //   Rect 4 邻: bit0=N(0,-1) 1=E(1,0) 2=S(0,1) 3=W(-1,0)
-    //   Rect 8 邻: bit0=N 1=NE 2=E 3=SE 4=S 5=SW 6=W 7=NW
-    //   Hex     : bit d = hexNeighbor(dir=d), dir 顺序见上 (1,0)(1,-1)(0,-1)(-1,0)(-1,1)(0,1)
-    int sameNeighborMask(int col, int row, bool eightNeighbor = false) const;
-
     // 绘制可见部分 (view 为世界坐标; 调用前 painter 已施加相机变换)。
     void draw(JZPainter* painter, const JZBody& view) const;
 

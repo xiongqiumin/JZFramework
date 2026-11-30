@@ -51,7 +51,8 @@ public:
     void setNeighbors(Neighbors n) { m_neighbors = n; }
     Neighbors neighbors() const { return m_neighbors; }
 
-    // 仅 8 邻有效: 相邻两条边都不通时清掉中间角位 (47-blob 语义, 美术只需画 47 张)。
+    // 仅 8 邻有效: 斜角只有在两条相邻边都连通时才算, 任一条边断就清掉该角位
+    // (47-blob 语义, 美术只需画 47 张; 与 blob47Index 的合法性判定同一条规则)。
     void setCornerMerge(bool on) { m_cornerMerge = on; }
     bool cornerMerge() const { return m_cornerMerge; }
 

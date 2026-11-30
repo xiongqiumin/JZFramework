@@ -48,15 +48,15 @@ int JZTileAutoTiler::maskAt(const JZTileMap& terrain, int col, int row) const
     int mask = terrain.sameNeighborMask(col, row, eight);
 
     if (eight && m_cornerMerge) {
-        // 47-blob 的角位归并: 相邻两条边都不连通时, 角也视为不连通。
-        // (否则会出现"上下左右都断、只有一个斜角连着"的碎片块, 美术要为此多画一堆)
-        if (!(mask & (1 << 0)) && !(mask & (1 << 2)))
+        // 47-blob 的角位归并: 斜角只有在**两条相邻边都连通**时才算连通,
+        // 任一条边断掉, 这个角位就不成立 (与 blob47Index 的合法性判定一致)。
+        if (!(mask & (1 << 0)) || !(mask & (1 << 2)))
             mask &= ~(1 << 1);
-        if (!(mask & (1 << 2)) && !(mask & (1 << 4)))
+        if (!(mask & (1 << 2)) || !(mask & (1 << 4)))
             mask &= ~(1 << 3);
-        if (!(mask & (1 << 4)) && !(mask & (1 << 6)))
+        if (!(mask & (1 << 4)) || !(mask & (1 << 6)))
             mask &= ~(1 << 5);
-        if (!(mask & (1 << 6)) && !(mask & (1 << 0)))
+        if (!(mask & (1 << 6)) || !(mask & (1 << 0)))
             mask &= ~(1 << 7);
     }
     return mask;

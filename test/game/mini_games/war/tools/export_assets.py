@@ -57,16 +57,21 @@ GOLD_MINE_FRAME = 6       # PrMinGld
 CASTLE_DEF = 'AVCCAST0.def'      # 冒险地图城堡 (不是城镇界面大图)
 
 # 名称, LOD 条目, idle组, move组, attack组, die组
-# 组号按 deffmt.CREATURE_GROUP_NAMES (VCMI): 0 站立 / 1 移动 / 4 攻击(射击) / 7 死亡
+# 组号**按素材实测**, 不要照抄 deffmt.CREATURE_GROUP_NAMES (那张表对这三个文件是错的):
+#   g0 = 移动 (迈步, 包围盒宽: 剑士 69x81)
+#   g1 = 站立 (静止, 又窄又高: 剑士 35x89)
+#   g4 = 攻击 (11 帧, 首末同姿势)
+#   g5 = 死亡 (6 帧, 末帧躺平: 43x37; 而 g7 是 2 帧又高又窄的姿势, 不是死亡)
 UNITS = [
-    ('sword',  'Csword.def',  0, 1, 4, 7),
-    ('archer', 'CLCBOW.def',  0, 1, 4, 7),
-    ('knight', 'CCAVLR.def',  0, 1, 4, 7),
+    ('sword',  'Csword.def',  1, 0, 4, 5),
+    ('archer', 'CLCBOW.def',  1, 0, 4, 5),
+    ('knight', 'CCAVLR.def',  1, 0, 4, 5),
 ]
 UNIT_KEYS = [u[0] for u in UNITS]
 # 每帧显示秒数 (绝对时间, 不随帧数缩放)。attack 控制在 0.08s,
 # 剑士 11 帧约 0.88s, 不会超过游戏里 0.9s 的攻击冷却被打断。
-FRAME_SECONDS = {'idle': 0.15, 'walk': 0.15, 'attack': 0.08, 'die': 0.40}
+# die 用 0.15: 死亡组是 6~8 帧, 0.4 会拖到 2s 以上
+FRAME_SECONDS = {'idle': 0.15, 'walk': 0.15, 'attack': 0.08, 'die': 0.15}
 # (图集里的动作名, manifest 里 clip/action 名, 是否循环)
 ACTIONS = (('idle', 'idle', True), ('walk', 'move', True),
            ('attack', 'attack', False), ('die', 'die', False))

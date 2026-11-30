@@ -38,6 +38,13 @@ public:
         : m_map(map), m_opt(std::move(opt)) {}
 
     const Options& options() const { return m_opt; }
+    // 复用实例时换查询参数 (walkable / 对角 / 半径), 工作缓冲保留不重建。
+    void setOptions(Options opt) { m_opt = std::move(opt); }
+
+    // 预分配工作缓冲 (g/parent/stamp)。地图尺寸定下来之后调一次即可,
+    // 之后 find() 不再分配; 不调也能用 —— 首次查询时惰性分配。
+    void prepare() const;
+
     bool walkable(int col, int row) const;
 
     // out = 起点到终点的格子序列 (含两端); 失败返回 false 且 out 不变。

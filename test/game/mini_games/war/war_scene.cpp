@@ -189,6 +189,10 @@ void WarScene::buildMap()
     m_terrain.setSolid(kSemSea, true);
     m_terrain.setTiles(kCols, kRows, gen.tiles);
 
+    // 寻路工作缓冲跟着地图走: 地图定了就分配一次, 之后每次重寻路只换 Options。
+    m_finder.reset(new JZTilePathFinder(m_terrain));
+    m_finder->prepare();
+
     // 草地只有一种地貌, 16 张是同质贴图 -> 走变体池, 按格子 hash 挑, 不参与掩码。
     std::vector<int> grassPool;
     for (int i = 0; i < warterrain::kGrassCount; ++i)
@@ -451,11 +455,13 @@ void WarScene::repathTo(Unit& u, Cell goal)
     JZTilePathFinder::Options opt;
     opt.rectDiagonal = true;        // H3 大地图是方格 8 向移动
     opt.walkable = [this](int c, int r, int) { return walkableAt(c, r); };
-    JZTilePathFinder finder(m_terrain, opt);
+    if (!m_finder)
+        return;
+    m_finder->setOptions(std::move(opt));
     std::vector<Cell> path;
     u.pathGoal = goal;
     u.repathCd = 0.7;
-    if (!finder.find(u.cell.first, u.cell.second, goal.first, goal.second, path)) {
+    if (!m_finder->find(u.cell.first, u.cell.second, goal.first, goal.second, path)) {
         u.path.clear();
         u.pathIndex = 0;
         u.repathCd = 0.9;      // 失败也别每帧重算

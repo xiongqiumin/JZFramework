@@ -87,6 +87,11 @@ void JZTilePathFinder::ensureBuffers() const
     }
 }
 
+void JZTilePathFinder::prepare() const
+{
+    ensureBuffers();
+}
+
 bool JZTilePathFinder::find(int sc, int sr, int tc, int tr,
                             std::vector<Cell>& out) const
 {

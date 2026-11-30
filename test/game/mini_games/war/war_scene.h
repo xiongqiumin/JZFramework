@@ -154,6 +154,9 @@ private:
     JZTileMap m_roadMap;            // 道路叠加层 (H3 dirtrd)
     JZTileMap m_seaMap;             // 海面层 (H3 Watrtl, 自带海岸过渡)
     JZTileMap m_terrain;            // 语义层: 0 草 / 1 路 / 2 河, 碰撞只查这层
+    // 寻路器整个场景复用一个: 工作缓冲跟着地图走 (buildMap 里重建 + prepare),
+    // 每帧重寻路只换 Options, 不再分配。
+    std::unique_ptr<JZTilePathFinder> m_finder;
     JZPixmap m_mineArt;             // H3 金矿
     uint32_t m_seed = 0;
     std::vector<Cell> m_blueGuards;

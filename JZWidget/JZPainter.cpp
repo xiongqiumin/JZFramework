@@ -280,7 +280,14 @@ void JZPainter::setClip(const JZRect& clip)
 void JZPainter::save()
 {
     // save 语义: 绘制流栈 +1 (Push 携带当前状态, 状态内容不变)。
-    m_stack.push_back({m_pen, m_brush, m_font, m_matrix, m_opacityByte, m_smoothPixmap});
+    State s;
+    s.pen = m_pen;
+    s.brush = m_brush;
+    s.font = m_font;
+    s.matrix = m_matrix;
+    s.opacity = m_opacityByte;
+    s.smoothPixmap = m_smoothPixmap;
+    m_stack.push_back(s);
     pushState();
 }
 

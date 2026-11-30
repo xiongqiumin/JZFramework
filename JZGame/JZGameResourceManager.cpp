@@ -106,8 +106,11 @@ std::string JZGameResourceManager::resolve(const std::string& rel) const
 
 bool JZGameResourceManager::readFile(const std::string& rel, std::string& bytes) const
 {
-    if (JZResources::instance()) {
-        const JZResourceData* d = JZResources::instance()->find(rel);
+    // find() 在资源不存在时会打 warning; 磁盘资源走这里只是探测, 先用静默的 contains()
+    // 判断, 命中后再 find(), 免得每次加载普通文件都刷一堆 "jzres_xxx_init()" 警告。
+    JZResources* res = JZResources::instance();
+    if (res && res->contains(rel)) {
+        const JZResourceData* d = res->find(rel);
         if (d && d->data && d->size > 0) {
             bytes.assign((const char*)d->data, (size_t)d->size);
             return true;
@@ -131,18 +134,6 @@ JZPixmap JZGameResourceManager::loadPixmap(const PixDef& def)
     JZImage img(bytes.data(), (int)bytes.size());
     if (img.isNull())
         return JZPixmap();
-    if (def.cutout) {
-        const auto data = img.data();
-        uint8_t* px = data->pixels();
-        if (px) {
-            const int n = img.width() * img.height();
-            for (int i = 0; i < n; ++i) {
-                uint8_t* p = px + (size_t)i * 4;
-                if (p[0] < def.cutR && p[1] < def.cutG && p[2] < def.cutB)
-                    p[3] = 0;
-            }
-        }
-    }
     return JZPixmap::fromImage(img);
 }
 
@@ -223,17 +214,19 @@ bool JZGameResourceManager::loadManifest(const std::string& file)
     if (!reader.parse(text, root) || !root.isObject())
         return false;
 
+    // 重新加载 manifest 时, 旧的定义和已缓存的位图/clip/动作都必须失效,
+    // 否则同名 key 会一直返回上一份 manifest 的资源。
+    clear();
+    m_pixDefs.clear();
+    m_clipDefs.clear();
+    m_actionDefs.clear();
+    m_plistFiles.clear();
+
     const Json::Value& textures = root["textures"];
     for (const std::string& key : textures.getMemberNames()) {
         const Json::Value& v = textures[key];
         PixDef def;
         def.file = jsonString(v, "file");
-        if (v.isMember("cutout") && v["cutout"].isArray() && v["cutout"].size() >= 3) {
-            def.cutout = true;
-            def.cutR = v["cutout"][0].asInt();
-            def.cutG = v["cutout"][1].asInt();
-            def.cutB = v["cutout"][2].asInt();
-        }
         m_pixDefs[key] = def;
     }
 
@@ -241,13 +234,6 @@ bool JZGameResourceManager::loadManifest(const std::string& file)
     for (const std::string& key : atlases.getMemberNames()) {
         PixDef def;
         def.file = jsonString(atlases[key], "texture");
-        if (atlases[key].isMember("cutout") && atlases[key]["cutout"].isArray() &&
-            atlases[key]["cutout"].size() >= 3) {
-            def.cutout = true;
-            def.cutR = atlases[key]["cutout"][0].asInt();
-            def.cutG = atlases[key]["cutout"][1].asInt();
-            def.cutB = atlases[key]["cutout"][2].asInt();
-        }
         m_pixDefs[key] = def;
         m_plistFiles[key] = jsonString(atlases[key], "plist");
     }
@@ -387,8 +373,8 @@ JZPixmap JZGameResourceManager::pixmapTinted(const std::string& key, double hueD
     if (cached != m_pixmaps.end())
         return cached->second;
 
-    // 源图取**缓存里的** pixmap (putPixmap 运行期注入的也认), 不再回读文件 ——
-    // 否则注入结果被忽略、抠图还要在这里重做一遍。
+    // 源图取**缓存里的** pixmap (putPixmap 运行期注入的也认), 不再回读文件,
+    // 否则运行期注入的位图会被忽略。
     JZPixmap src = pixmap(key);
     if (src.isNull())
         return JZPixmap();
@@ -525,14 +511,53 @@ void JZGameResourceManager::putPixmap(const std::string& key, const JZPixmap& p)
 
 void JZGameResourceManager::reload(const std::string& key)
 {
+    // pixmap / clip / action 的 key 是三套命名空间, 不能直接拿同一个 key 去 erase。
+    // 先找出所有引用这张纹理/图集的 clip, 再连带失效用到它们的 action。
     m_pixmaps.erase(key);
-    if (m_plistFiles.count(key))
-        m_plistFrames.clear();
-    m_clips.erase(key);
-    m_actionSets.erase(key);
+    for (auto it = m_pixmaps.begin(); it != m_pixmaps.end();) {
+        if (it->first.find(key + "|tint|") == 0)
+            it = m_pixmaps.erase(it);
+        else
+            ++it;
+    }
+    if (m_plistFiles.count(key)) {
+        const std::string prefix = m_plistFiles[key] + "/";
+        for (auto it = m_plistFrames.begin(); it != m_plistFrames.end();) {
+            if (it->first.compare(0, prefix.size(), prefix) == 0)
+                it = m_plistFrames.erase(it);
+            else
+                ++it;
+        }
+    }
+
+    std::vector<std::string> affectedClips;
+    for (const auto& pair : m_clipDefs) {
+        if (pair.second.atlas == key || pair.second.texture == key) {
+            affectedClips.push_back(pair.first);
+            m_clips.erase(pair.first);
+        }
+    }
+    for (auto it = m_actionSets.begin(); it != m_actionSets.end();) {
+        const auto found = m_actionDefs.find(it->first);
+        bool uses = false;
+        if (found != m_actionDefs.end()) {
+            for (const auto& action : found->second) {
+                if (std::find(affectedClips.begin(), affectedClips.end(),
+                              action.second.clip) != affectedClips.end()) {
+                    uses = true;
+                    break;
+                }
+            }
+        }
+        if (uses)
+            it = m_actionSets.erase(it);
+        else
+            ++it;
+    }
+
     pixmap(key);
-    clip(key);
-    actions(key);
+    for (const std::string& clipKey : affectedClips)
+        clip(clipKey);
 }
 
 void JZGameResourceManager::clear()

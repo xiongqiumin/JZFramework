@@ -60,6 +60,10 @@ public:
     // 与 run() 共享 processAndPaint 轮体; 可重入 (模态中再开模态独立栈帧)。
     int execModal(JZWindow* window, bool disableOwner = true);
 
+    // Windows 的 modal move/size loop 会暂时接管消息泵, 期间由 WndProc 借这条路
+    // 继续排空框架事件并提交脏区绘制 (等价于正常 pumpOnce 的轮首)。
+    void pumpFramework();
+
 private:
 
     static LRESULT CALLBACK msgWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

@@ -255,6 +255,36 @@ static bool jzHandleImeRequest(JZWindow* self, WPARAM request, LPARAM lpForm)
 //   "翻译消息"是平台的事, "事件怎么走"是框架的事。
 static LRESULT CALLBACK jzWindowWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    // WM_ENTERSIZEMOVE 后 DefWindowProc 会进入自己的 modal move/size 循环,
+    // 框架的 JZWin32Thread::pumpOnce() 这期间不会跑, runOnObject 投递的定时回调
+    // 全压在线程事件队列里 (拖完松手一算就落后几百帧), 脏区也没人提交所以画面不动。
+    // 和 Qt 的平台插件一样: modal 期间继续泵框架事件 + 绘制。除了借每次窗口消息,
+    // 再挂一个 16ms 的 WM_TIMER, 保证鼠标消息稀疏时也能持续推进。
+    static int s_modalMoveSize = 0;
+    static bool s_pumping = false;
+    const auto pump = [&]() {
+        if (s_modalMoveSize <= 0 || s_pumping)
+            return;
+        s_pumping = true;
+        auto* mt = static_cast<JZWin32Thread*>(jzApp->mainThread());
+        if (mt)
+            mt->pumpFramework();
+        s_pumping = false;
+    };
+    if (msg == WM_ENTERSIZEMOVE) {
+        ++s_modalMoveSize;
+        SetTimer(hwnd, 2, 16, nullptr);
+    } else if (msg == WM_EXITSIZEMOVE) {
+        if (s_modalMoveSize > 0)
+            --s_modalMoveSize;
+        if (s_modalMoveSize == 0)
+            KillTimer(hwnd, 2);
+    } else if (msg == WM_TIMER && wParam == 2) {
+        pump();
+        return 0;
+    }
+    pump();
+
     if (msg == WM_CREATE) {
         auto* cs = (CREATESTRUCTW*)lParam;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);

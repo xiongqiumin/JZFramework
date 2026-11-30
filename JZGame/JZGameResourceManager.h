@@ -49,8 +49,6 @@ private:
 
     struct PixDef {
         std::string file;
-        bool cutout = false;
-        int cutR = 55, cutG = 55, cutB = 62;
     };
     struct ClipDef {
         std::string texture;      // pixmap key 或 atlas key

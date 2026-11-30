@@ -160,8 +160,16 @@ bool JZTileRegionGraph::build()
         if (!m_map.isHex() && m_opt.rectDiagonal &&
             p.colA != p.colB && p.rowA != p.rowB)
             cost = std::sqrt(2.0);
-        m_adj[p.regionA].push_back({p.regionB, (int)pi, cost});
-        m_adj[p.regionB].push_back({p.regionA, (int)pi, cost});
+        Edge ab;
+        ab.to = p.regionB;
+        ab.portal = (int)pi;
+        ab.cost = cost;
+        m_adj[p.regionA].push_back(ab);
+        Edge ba;
+        ba.to = p.regionA;
+        ba.portal = (int)pi;
+        ba.cost = cost;
+        m_adj[p.regionB].push_back(ba);
     }
 
     m_built = true;

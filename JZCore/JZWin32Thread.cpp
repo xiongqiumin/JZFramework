@@ -150,6 +150,11 @@ void JZWin32Thread::processAndPaint()
     dealPaint();
 }
 
+void JZWin32Thread::pumpFramework()
+{
+    processAndPaint();
+}
+
 int JZWin32Thread::execLoop(JZEventLoop *loop)
 {
     while (loop->isRunning())

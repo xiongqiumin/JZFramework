@@ -206,11 +206,12 @@ void WarScene::buildMap()
     road.setTable(std::vector<int>(warterrain::kRoadByMask,
                                    warterrain::kRoadByMask + 16));
     road.setFallback(warterrain::kRoadByMask[0xF]);
-    // 海面: 八邻 256 掩码, 边/角/内角都有对应砖 (导出脚本旋转补齐)。
+    // 海面: 八邻 + 角位归并 = blob47; 47 个掩码在导出期按象限合成好了岸线,
+    // 台阶海岸也不会再落到"最近砖"上。
     JZTileAutoTiler sea;
     sea.setTerrainId(kSemSea);
     sea.setNeighbors(JZTileAutoTiler::Neighbors::Eight);
-    sea.setCornerMerge(false);
+    sea.setCornerMerge(true);
     sea.setOtherTile(-1);
     sea.setTable(std::vector<int>(warterrain::kSeaByMask,
                                   warterrain::kSeaByMask + 256));

@@ -11,13 +11,15 @@
 输出目录默认是同级的 assets/ (mini_games/war/assets), 可用 -o 或环境变量 HEX_ASSETS 覆盖。
 素材本身不入库 (见 assets/.gitignore), 换机器就用这个脚本重建。
 
-地形图集布局 (16 列 x 3 行, 每砖 64px):
+地形图集布局 (48 列 x 3 行, 每砖 64px):
     行 0 草地: 16 张平铺变体 (同掩码的可选砖, 引擎按格子 hash 挑)
-    行 1 道路: 4 邻 16 掩码, 每种掩码一张
-    行 2 海面: 8 邻, 边/角/内角 + 纯水
-H3 原素材不按掩码排 (dirtrd 只有 17 帧 8 向碎片, Watrtl 只有 6 种朝向), 所以这里
-用"规范件 + 导出期旋转"补齐全部掩码: 旋转在导出时烘焙进图集, 运行期只做
-mask -> tile id 查表 (JZTileAutoTiler 不做任何变换)。
+    行 1 道路: 4 邻 16 掩码, 每种掩码一张 (规范件 + 导出期旋转烘焙)
+    行 2 海面: blob47 的 47 个掩码, 每种一张 (按象限合成)
+H3 原素材不按掩码排: dirtrd 只有 17 帧 8 向碎片, Watrtl 只有"边 / 外角 / 内角 /
+纯水"四张规范件 (它的地图是手工画的, 海岸总是整边推进)。随机地图会走出一格一格的
+台阶海岸, 掩码里带"边 + 角位"混合的 47 种组合, H3 没有对应美术, 所以海面砖按
+掩码逐象限从前述规范件里取块拼出来 —— 岸线一定贴格边。
+所有朝向都在导出期烘焙/合成好, 运行期只做 mask -> tile id 查表。
 """
 import argparse
 import json
@@ -42,7 +44,7 @@ BOX_W, BOX_H = 210, 240
 ATLAS_COLS = 4
 
 TILE_SRC, TILE_DST = 32, 64
-TERRAIN_COLS = 16
+TERRAIN_COLS = 48       # 海面一行要放 blob47 的 47 张合成砖
 GRASS_VARIANTS = 16
 ROW_GRASS, ROW_ROAD, ROW_SEA = 0, 1, 2
 GRASS_BASE = ROW_GRASS * TERRAIN_COLS
@@ -86,21 +88,40 @@ ROAD_PIECES = [
     ('cross',    16, 0xF),    # 四向
 ]
 # 海面: 8 邻, bit0=N 1=NE 2=E 3=SE 4=S 5=SW 6=W 7=NW
-# 掩码记的是"水"的方向, 所以陆地方向及其相邻角位要清掉。
-SEA_PIECES = [
-    ('water',  20, 0xFF),      # 纯水 (Watrtl 的深海帧, 20 起 13 帧同形)
-    ('edge',    8, 0x7C),      # 陆地在 N  -> 水 E,SE,S,SW,W
-    ('corner',  0, 0x1C),      # 陆地在 N+W -> 水 E,SE,S
-    ('inner',  12, 0xF7),      # 只在 SE 角有陆地 -> 255-8 (f12 是唯一带角沙的帧)
-]
+# 掩码记的是"水"的方向。H3 只画了三种规范件 (边 / 外角 / 内角) + 纯水,
+# 因为它的地图是手工画的, 海岸线总是整边推进; 我们这种随机游走出来的海岸会
+# 出现"边 + 角位"混合的 47 种组合, H3 素材里没有 -> 这里按象限合成补齐。
+SEA_SOURCES = {
+    'water':  20,   # 纯水 (Watrtl 的深海帧, 20 起同形)
+    'edge':    8,   # 陆地在 N
+    'corner':  0,   # 陆地在 N+W
+    'inner':  12,   # 只在 SE 角有陆地
+}
 ROAD_DOT_SRC = 16         # 道路掩码 0 (孤立一格) 从十字件中心裁一块合成
 ROAD_DOT_CROP = 14
 
 # 占位素材的规范件 (名称, 掩码), 图像由程序画
 PH_ROAD_PIECES = [('end', 0x2), ('straight', 0x5), ('straight', 0xA),
                   ('corner', 0x6), ('tee', 0x7), ('cross', 0xF)]
-PH_SEA_PIECES = [('water', 0xFF), ('edge', 0x7C), ('corner', 0x1C),
-                 ('inner', 0xF7)]
+PH_SEA_MASKS = {'water': 0xFF, 'edge': 0x7C, 'corner': 0x1C, 'inner': 0xF7}
+
+
+def blob47_masks():
+    """cornerMerge 后合法的 47 个八邻掩码 (角位置 1 要求两条相邻边也为 1)。"""
+    out = []
+    for m in range(256):
+        ok = True
+        for corner, (ea, eb) in ((1, (0, 2)), (3, (2, 4)),
+                                 (5, (4, 6)), (7, (6, 0))):
+            if m >> corner & 1 and not ((m >> ea & 1) and (m >> eb & 1)):
+                ok = False
+                break
+        if ok:
+            out.append(m)
+    return out
+
+
+BLOB_MASKS = blob47_masks()
 
 # 占位素材配色
 PH_GRASS = (92, 126, 58)
@@ -211,6 +232,56 @@ def bake_pieces(sources, rot_mask):
                 continue
             seen.add(m)
             out.append((rot_cw(img, k), m, '%s/%d' % (name, k)))
+    return out
+
+
+# 象限按旋转顺序编号: 0=NW 1=NE 2=SE 3=SW
+# 每个象限贴着两条边 + 一个对角角位 (位号见 8 邻掩码定义)
+QUADS = (
+    # (左半?, 上半?, 边A, 边B, 对角角位)
+    (True,  True,  0, 6, 7),   # NW: N(0) W(6) NW(7)
+    (False, True,  0, 2, 1),   # NE: N(0) E(2) NE(1)
+    (False, False, 4, 2, 3),   # SE: S(4) E(2) SE(3)
+    (True,  False, 4, 6, 5),   # SW: S(4) W(6) SW(5)
+)
+
+
+def synth_sea_pieces(sources):
+    """按 blob47 的 47 个掩码合成海砖: 每个 1/4 象限单独挑源贴回去。
+
+    源只有四张 (纯水 / 陆地N的边 / 陆地NW的外角 / 陆地SE的内角), 旋转后取同一
+    象限即可覆盖"边、边+角位填充、外角、内角、纯水"全部组合, 岸线一定贴格边。
+    """
+    water = sources['water']
+    w, h = water.size
+    half = w // 2
+
+    def rect(q):
+        left = 0 if QUADS[q][0] else half
+        top = 0 if QUADS[q][1] else half
+        return (left, top, left + half, top + half)
+
+    out = []
+    for mask in BLOB_MASKS:
+        canvas = Image.new('RGBA', water.size, (0, 0, 0, 0))
+        for q in range(4):
+            _, _, sa, sb, corner = QUADS[q]
+            land_a = not (mask >> sa & 1)
+            land_b = not (mask >> sb & 1)
+            land_c = not (mask >> corner & 1)
+            if land_a and land_b:
+                src = rot_cw(sources['corner'], q)        # 外角
+            elif land_a:
+                src = rot_cw(sources['edge'], (sa // 2))  # 单边
+            elif land_b:
+                src = rot_cw(sources['edge'], (sb // 2))
+            elif land_c:
+                src = rot_cw(sources['inner'], (q + 2) % 4)   # 内角
+            else:
+                src = water
+            r = rect(q)
+            canvas.paste(src.crop(r), (r[0], r[1]))
+        out.append((canvas, mask, 'blob%02x' % mask))
     return out
 
 
@@ -365,7 +436,7 @@ def collect_from_h3(lod):
 
     data, d = load_def(lod, 'Watrtl.def')
     decoded = [frame_image(data, d, fr) for fr in d['groups'][0]['frames']]
-    src['sea'] = [(decoded[idx], mask, name) for name, idx, mask in SEA_PIECES]
+    src['sea'] = {key: decoded[idx] for key, idx in SEA_SOURCES.items()}
 
     for key, def_name, idle_g, move_g, atk_g, die_g in UNITS:
         data, d = load_def(lod, def_name)
@@ -397,7 +468,7 @@ def collect_placeholder():
            'grass': [ph_grass(i * 7919 + 13) for i in range(GRASS_VARIANTS)],
            'road': [(ph_road(mask), mask, name) for name, mask in PH_ROAD_PIECES]
                    + [(ph_road(0), 0, 'dot')],
-           'sea': [(ph_sea(mask), mask, name) for name, mask in PH_SEA_PIECES],
+           'sea': {key: ph_sea(mask) for key, mask in PH_SEA_MASKS.items()},
            'units': {}, 'castle': ph_castle(), 'mine': ph_mine()}
     for key in UNIT_KEYS:
         src['units'][key] = {
@@ -422,9 +493,11 @@ def export_terrain(src, out_dir):
         atlas.paste(img, (i * TILE_DST, ROW_GRASS * TILE_DST), img)
     print('terrain grass: %d 变体' % len(grass))
 
-    for key, row, rot, table_size in (('road', ROW_ROAD, rot_mask4, 16),
-                                      ('sea', ROW_SEA, rot_mask8, 256)):
-        baked = bake_pieces(src[key], rot)
+    # 道路: 4 邻 16 掩码, 规范件 + 旋转烘焙。
+    # 海面: blob47 的 47 个掩码, 按象限合成 (H3 素材只有边/外角/内角三族)。
+    jobs = (('road', ROW_ROAD, bake_pieces(src['road'], rot_mask4), 16),
+            ('sea', ROW_SEA, synth_sea_pieces(src['sea']), 256))
+    for key, row, baked, table_size in jobs:
         if len(baked) > TERRAIN_COLS:
             raise RuntimeError('%s 烘焙出 %d 张, 超过图集一行 %d 列'
                                % (key, len(baked), TERRAIN_COLS))

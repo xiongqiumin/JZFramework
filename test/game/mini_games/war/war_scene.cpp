@@ -46,6 +46,12 @@ const int kCostSword = 30;
 const int kCostArcher = 45;
 const int kCostKnight = 70;
 
+// ---- 电脑方 AI 参数 (行为树只在初始化时搭一次, 这里都是"调参") ----
+const double kAiInterval = 0.25;      // 决策间隔 (秒)
+const double kAiRetreatHp = 0.35;     // 血量比例低于此值撤回城堡
+const double kAiMineRange = 12.0;     // 抢矿搜索半径 (格)
+const int kAiPushUnits = 4;           // 存活单位到这么多才主动攻城
+
 JZColor teamColor(WarScene::Team team)
 {
     return team == WarScene::Team::Blue
@@ -600,6 +606,183 @@ void WarScene::orderAttackCastle(Unit& u, int castleIndex)
     u.repathCd = 0;
 }
 
+// ============================================================================
+// 电脑方 AI: 每个红方单位一棵行为树 (JZBehaviorTree)。
+// 节点里带 Running 位置记忆, 所以**不能跨单位共享同一个实例**; 结构统一由
+// attachAi 搭, 差异靠参数/黑板。树只负责"现在该干什么"(下发 order),
+// 怎么走/怎么打仍由 updateUnits 执行 —— 决策与执行分离。
+// ============================================================================
+bool WarScene::aiIsHurt(const Unit& u) const
+{
+    return u.maxHp > 0 && u.hp / u.maxHp < kAiRetreatHp;
+}
+
+const WarScene::Mine* WarScene::aiNearestFreeMine(const Unit& u,
+                                                  double maxDist) const
+{
+    const Mine* best = nullptr;
+    double bestD = maxDist * maxDist;
+    for (const Mine& m : m_mines) {
+        if (m.owner == (int)u.team)
+            continue;                       // 已经是自己的
+        double x = 0, y = 0;
+        m_map.tileCenter(m.cell.first, m.cell.second, x, y);
+        const double dx = x - u.x, dy = y - u.y;
+        const double d = dx * dx + dy * dy;
+        if (d < bestD) {
+            bestD = d;
+            best = &m;
+        }
+    }
+    return best;
+}
+
+WarScene::Cell WarScene::aiMineApproach(const Mine& m, const Unit& u) const
+{
+    // 占矿判定是"相邻 8 格", 找一个离自己最近的可走相邻格
+    Cell best{-1, -1};
+    double bestD = 1e100;
+    for (const auto& d : kRectNeighbors) {
+        const int nc = m.cell.first + d[0], nr = m.cell.second + d[1];
+        if (!walkableAt(nc, nr))
+            continue;
+        double x = 0, y = 0;
+        m_map.tileCenter(nc, nr, x, y);
+        const double dx = x - u.x, dy = y - u.y;
+        const double dd = dx * dx + dy * dy;
+        if (dd < bestD) {
+            bestD = dd;
+            best = {nc, nr};
+        }
+    }
+    return best;
+}
+
+void WarScene::attachAi(Unit& u)
+{
+    // 每个单位一棵树: 节点带 Running 记忆, 所以不能跨单位共享同一个实例。
+    // "怎么搭树" 只有这一个函数, 兵种/性格差异放参数里, 不放结构里。
+    const int uid = u.id;
+    JZBehaviorTree* tree = new JZBehaviorTree();
+    tree->setThinkInterval(kAiInterval);      // 有动作 Running 时仍每帧推进
+
+    const auto selfOf = [this, uid]() -> Unit* {
+        Unit* self = findUnit(uid);
+        return (self && !self->dead) ? self : nullptr;
+    };
+
+    JZBehaviorSelector* root = new JZBehaviorSelector("电脑方决策");
+
+    // 1) 撤退: 血少了且不在自己城堡旁 -> 先回家
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("撤退");
+        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
+            Unit* u2 = selfOf();
+            if (!u2 || !aiIsHurt(*u2))
+                return false;
+            return !nearCastle(*u2, m_castles[(int)u2->team]);
+        }, "血量低且不在家"));
+        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
+            Unit* u2 = selfOf();
+            if (!u2)
+                return JZBehaviorStatus::Failure;
+            const Castle& own = m_castles[(int)u2->team];
+            const Cell goal = castleApproach(own, *u2);
+            if (u2->order != Order::Move || u2->moveTarget != goal)
+                orderMove(*u2, goal);
+            return JZBehaviorStatus::Success;
+        }, "撤回城堡"));
+        root->add(seq);
+    }
+
+    // 2) 交战: 警戒范围内有敌人就点名追
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("交战");
+        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
+            Unit* u2 = selfOf();
+            return u2 && nearestEnemy(*u2, kAggro) != nullptr;
+        }, "警戒范围内有敌人"));
+        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
+            Unit* u2 = selfOf();
+            if (!u2)
+                return JZBehaviorStatus::Failure;
+            Unit* e = nearestEnemy(*u2, kAggro);
+            if (!e)
+                return JZBehaviorStatus::Failure;
+            if (u2->order != Order::AttackUnit || u2->chaseId != e->id)
+                orderAttackUnit(*u2, e->id);
+            return JZBehaviorStatus::Success;
+        }, "追最近的敌人"));
+        root->add(seq);
+    }
+
+    // 3) 抢矿: 附近还有中立/敌方矿就去占 (占矿靠站在相邻格)
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("抢矿");
+        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
+            Unit* u2 = selfOf();
+            return u2 && aiNearestFreeMine(*u2, kAiMineRange * kTile) != nullptr;
+        }, "附近有可占的矿"));
+        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
+            Unit* u2 = selfOf();
+            if (!u2)
+                return JZBehaviorStatus::Failure;
+            const Mine* m = aiNearestFreeMine(*u2, kAiMineRange * kTile);
+            if (!m)
+                return JZBehaviorStatus::Failure;
+            const Cell goal = aiMineApproach(*m, *u2);
+            if (goal.first < 0)
+                return JZBehaviorStatus::Failure;
+            if (u2->order != Order::Move || u2->moveTarget != goal)
+                orderMove(*u2, goal);
+            return JZBehaviorStatus::Success;
+        }, "去占金矿"));
+        root->add(seq);
+    }
+
+    // 4) 推进: 人够了去打敌方城堡
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("推进");
+        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
+            Unit* u2 = selfOf();
+            return u2 && unitCount(u2->team) >= kAiPushUnits;
+        }, "人数够推进"));
+        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
+            Unit* u2 = selfOf();
+            if (!u2)
+                return JZBehaviorStatus::Failure;
+            const int enemyCastle = (u2->team == Team::Blue) ? 1 : 0;
+            if (u2->order != Order::AttackCastle || u2->targetCastle != enemyCastle)
+                orderAttackCastle(*u2, enemyCastle);
+            return JZBehaviorStatus::Success;
+        }, "推敌方城堡"));
+        root->add(seq);
+    }
+
+    // 5) 兜底: 回守卫点, 到位后转回 Guard 等自动警戒
+    root->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
+        Unit* u2 = selfOf();
+        if (!u2)
+            return JZBehaviorStatus::Failure;
+        if (u2->cell == u2->guardCell) {
+            if (u2->order != Order::Guard) {
+                u2->order = Order::Guard;
+                u2->path.clear();
+                u2->pathIndex = 0;
+                u2->pathGoal = Cell(-1, -1);
+                u2->repathCd = 0;
+            }
+            return JZBehaviorStatus::Success;
+        }
+        if (u2->order != Order::Move || u2->moveTarget != u2->guardCell)
+            orderMove(*u2, u2->guardCell);
+        return JZBehaviorStatus::Success;
+    }, "回守卫点"));
+
+    tree->setRoot(root);
+    u.ai.reset(tree);
+}
+
 void WarScene::onUnitEvent(int id, const std::string& event)
 {
     if (event != "hit")
@@ -661,6 +844,8 @@ WarScene::Unit* WarScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
     u.setActionFinishedCallback([this, id](const std::string& action) {
         onUnitFinished(id, action);
     });
+    if (team == Team::Red)
+        attachAi(u);          // 电脑方单位各挂一棵行为树
     setAction(u, "idle");
     return &u;
 }
@@ -766,6 +951,10 @@ void WarScene::updateUnits(double dt)
         }
         u.atkCd -= dt;
         u.repathCd -= dt;
+
+        // 0) 电脑方: 每单位推进自己的行为树 (思考节流在树里), 只下发 order
+        if (u.ai)
+            u.ai->tick(dt);
 
         // 1) 目标: 显式攻击目标优先; 驻守/移动时自动锁定警戒范围内的敌人
         Unit* target = nullptr;

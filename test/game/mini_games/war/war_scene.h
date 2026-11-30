@@ -6,6 +6,7 @@
 #include "JZAnimatedSprite.h"
 #include "JZSpriteLayer.h"
 #include "JZSpriteAction.h"
+#include "JZBehaviorTree.h"
 #include "JZTileMap.h"
 #include "JZTilePathFinder.h"
 #include "JZPixmap.h"
@@ -76,6 +77,8 @@ private:
         Cell guardCell{0, 0};       // 驻守点 (打完回到这里)
         Cell moveTarget{0, 0};      // Order::Move 的目标
         int chaseId = -1;           // Order::AttackUnit 的目标
+        // 电脑方: 每个红方单位自己一棵树 (节点里带 Running 记忆, 不能跨单位共享)
+        std::unique_ptr<JZBehaviorTree> ai;
     };
 
     struct Castle {
@@ -126,6 +129,14 @@ private:
     void orderMove(Unit& u, Cell goal);
     void orderAttackUnit(Unit& u, int targetId);
     void orderAttackCastle(Unit& u, int castleIndex);
+
+    // ---- 电脑方 AI (行为树) ----
+    // 一个单位一棵树: 节点里带 Running 位置记忆, 所以结构不能跨单位共享;
+    // 但"怎么搭"是同一个函数, 差异全在参数与黑板里。
+    void attachAi(Unit& u);
+    bool aiIsHurt(const Unit& u) const;
+    Cell aiMineApproach(const Mine& m, const Unit& u) const;
+    const Mine* aiNearestFreeMine(const Unit& u, double maxDist) const;
 
     // ---- 系统 ----
     void updateEconomy(double dt);

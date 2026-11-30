@@ -49,7 +49,11 @@ private:
 // 砖块玩法 (问号块/管道/机关由玩法层自己按 id 分支)。坐标单位与 tileWidth/Height 一致。
 // id < 0 = 空格。绘制只遍历 view 覆盖的格子, 不画屏幕外瓦片。
 //
-// 网格形状 (Grid): Rect 是默认值, 老调用方无需改动。两种六边形朝向都支持:
+// 网格形状 (Grid): Rect 是默认值, 老调用方无需改动。
+//   Iso      45° 俯视: 一格一个菱形 (tileW 宽, tileH 高, 2:1 时 tileH = tileW/2)。
+//            素材直接是菱形 PNG (四角透明), 引擎只算位置: 中心 = ((c-r)*w/2, (c+r)*h/2);
+//            draw() 按 c+r (屏幕纵深) 从后往前画, 否则相邻菱形会互相覆盖。
+// 两种六边形朝向都支持:
 //   HexFlat  平顶/"横着的" (上下是平边, 左右是尖角, 常见于策略/棋盘游戏);
 //   HexPointy 尖顶/"竖着的" (上下是尖角, 左右是平边)。
 //   数据仍用 offset 坐标 (col,row) 存, 内部按 axial 做邻居换算。
@@ -61,7 +65,8 @@ private:
 class JZGAME_API JZTileMap
 {
 public:
-    enum class Grid { Rect, HexPointy, HexFlat };
+    // Iso = 45° 俯视 (等距菱形): 素材本身就是菱形, 引擎只做排列, 不做旋转/缩放。
+    enum class Grid { Rect, HexPointy, HexFlat, Iso };
     // Odd = 奇数行(尖顶)/列(平顶)右移/下移半格; Even = 偶数行/列。
     enum class HexOffset { Odd, Even };
 
@@ -86,7 +91,8 @@ public:
     void setGrid(Grid grid, HexOffset offset = HexOffset::Odd);
     Grid grid() const { return m_grid; }
     HexOffset hexOffset() const { return m_hexOffset; }
-    bool isHex() const { return m_grid != Grid::Rect; }
+    bool isHex() const { return m_grid == Grid::HexPointy || m_grid == Grid::HexFlat; }
+    bool isIso() const { return m_grid == Grid::Iso; }
 
     // 格子在世界坐标里的 AABB (六边形 = 外接矩形)。
     JZBody tileBody(int col, int row) const;
@@ -122,6 +128,16 @@ public:
     void hexNeighbor(int col, int row, int dir, int& nc, int& nr) const;
     // 六边形 6 个顶点 (世界坐标, 顺时针), 供调用方画选中框/调试网格。
     void hexVertices(int col, int row, double v[6][2]) const;
+    // 菱形 (Iso) 4 个顶点 (上/右/下/左, 世界坐标), 用途同上。
+    void diamondVertices(int col, int row, double v[4][2]) const;
+
+    // ---- 邻接掩码 (autotile 用) ----
+    // 与 (col,row) **同 tile id** 的邻居位; 越界/不同 id 记 0。空格 (id<0) 恒返回 0。
+    // 位序固定 (与 JZTileAutoTiler 的表一致):
+    //   Rect 4 邻: bit0=N(0,-1) 1=E(1,0) 2=S(0,1) 3=W(-1,0)
+    //   Rect 8 邻: bit0=N 1=NE 2=E 3=SE 4=S 5=SW 6=W 7=NW
+    //   Hex     : bit d = hexNeighbor(dir=d), dir 顺序见上 (1,0)(1,-1)(0,-1)(-1,0)(-1,1)(0,1)
+    int sameNeighborMask(int col, int row, bool eightNeighbor = false) const;
 
     // 绘制可见部分 (view 为世界坐标; 调用前 painter 已施加相机变换)。
     void draw(JZPainter* painter, const JZBody& view) const;
@@ -145,6 +161,8 @@ public:
                     continue;
                 if (isHex() && !hexOverlaps(c, r, area))
                     continue;
+                if (m_grid == Grid::Iso && !diamondOverlaps(c, r, area))
+                    continue;
                 f(b, id);
             }
         }
@@ -157,6 +175,9 @@ private:
     void hexCenter(int col, int row, double& cx, double& cy) const;
     bool hexContains(int col, int row, double x, double y) const;
     bool hexOverlaps(int col, int row, const JZBody& area) const;
+    // Iso: 菱形中心 = ((c-r)*tw/2 + tw/2, (c+r)*th/2 + th/2), (0,0) 的 AABB 落在原点。
+    void isoCenter(int col, int row, double& cx, double& cy) const;
+    bool diamondOverlaps(int col, int row, const JZBody& area) const;
     static int floorDiv2(int n) { return n >= 0 ? n / 2 : -((-n + 1) / 2); }
     static int ceilDiv2(int n) { return -floorDiv2(-n); }
 

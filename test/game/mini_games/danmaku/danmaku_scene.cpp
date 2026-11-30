@@ -2,6 +2,7 @@
 #include "JZKeyEvent.h"
 #include "JZImage.h"
 #include "JZFont.h"
+#include "JZSpriteItems.h"
 
 #include <cstdlib>
 #include <cmath>
@@ -31,13 +32,15 @@ static JZPixmap makeGlowTexture(const JZColor& core, const JZColor& halo, int si
     return JZPixmap::fromImage(img);
 }
 
+// 速度由场景侧的 JZMotionLayer 并行数组持有 (见 danmaku_scene.h), 精灵本身不带。
+
 // ============================================================================
 // StarBullet: 继承示范 —— 旋转星形玉。
 //   * 只重写虚钩子 onDraw 换外观 (save/变换/restore 仍归基类 draw 统一管);
 //   * 自带两个玩法字段 (spin/spinSpd): 这就是"继承带派生状态", 也是
 //     JZGameScene 必须持指针而不能按值存 vector<JZSprite> 的原因 (按值会切片)。
 // ============================================================================
-class StarBullet : public JZSprite
+class StarBullet : public JZEllipseSprite
 {
 public:
     double spin = 0;      // 自转角 (度; 玩法层每逻辑步推进)
@@ -66,6 +69,7 @@ DanmakuScene::DanmakuScene()
     : JZGameScene()
 {
     makeTextures();
+    buildBossTree();
     std::srand((unsigned)::time(nullptr));
 }
 
@@ -146,13 +150,13 @@ void DanmakuScene::resetGame()
     m_lives = 3;
     m_invuln = 0;
     m_fireCd = 0;
-    m_pattern = 0;
-    m_patTick = 200;
-    m_subCd = 0;
     m_spiralA = 0;
     m_bossT = 0;
     m_over = false;
     m_focus = false;
+    // AI: 清黑板 (血量/节拍/冷却) 并让下一帧从根重新决策
+    m_bossTree.blackboard().clear();
+    m_bossTree.interrupt();
     m_enemyBullets.clear();
     m_playerShots.clear();
     m_fx.clear();
@@ -188,15 +192,17 @@ void DanmakuScene::update(double dt)
     int w = width(), h = height();
 
     // ---- 特效 (game over 也继续放完) ----
-    m_fx.forEach([](JZSprite& s) {
-        s.x += s.vx;
-        s.y += s.vy;
-        s.vx *= 0.92;
-        s.vy *= 0.92;
-        s.scaleX += 0.10;
-        s.scaleY += 0.10;
-        s.alpha -= 0.055;
-    });
+    for (size_t i = 0; i < m_fx.size(); ++i) {
+        JZSprite* s = m_fx[i];
+        JZMotion& mo = m_fx.motion[i];
+        s->x += mo.vx;
+        s->y += mo.vy;
+        mo.vx *= 0.92;
+        mo.vy *= 0.92;
+        s->scaleX += 0.10;
+        s->scaleY += 0.10;
+        s->alpha -= 0.055;
+    }
     m_fx.removeIf([](const JZSprite& s) { return s.alpha <= 0.02; });
 
     if (m_over) {
@@ -225,36 +231,29 @@ void DanmakuScene::update(double dt)
     m_bx = w / 2.0 + std::sin(m_bossT * 0.012) * (w * 0.30);
     m_by = 90.0 + std::sin(m_bossT * 0.007) * 24.0;
 
-    // ---- 弹幕 pattern 轮换: 0=环形 1=瞄准 2=螺旋, 每个 ~200 tick ----
-    if (m_patTick > 0) m_patTick--;
-    if (m_patTick == 0) {
-        m_pattern = (m_pattern + 1) % 3;
-        m_patTick = 200;
-        m_subCd = 0;
-        m_spiralA = 0;
-    }
-    if (m_subCd > 0) m_subCd--;
-    if (m_subCd == 0) {
-        if (m_pattern == 0) { spawnRing(18, 2.3); m_subCd = 26; }
-        else if (m_pattern == 1) { spawnAimed(5, 3.0); m_subCd = 14; }
-        else { spawnSpiral(); m_subCd = 2; }
-    }
+    // ---- Boss 决策: 用 JZBehaviorUtility 挑一种弹幕打一轮 (见 buildBossTree) ----
+    // 血量比例与冷却都进黑板, 每个逻辑步推进一次; 一轮打满后自动重新评分。
+    m_bossTree.blackboard().setDouble(
+        "hp01", (double)m_bossHp / (double)(m_bossMaxHp > 0 ? m_bossMaxHp : 1));
+    tickPatternCooldowns();
+    m_bossTree.tick(dt);
 
-    // ---- 敌弹移动 + 出界清理 (vx/vy 由玩法层在生成时给, 引擎只负责存) ----
-    // 派生状态 (StarBullet::spin) 也在这里推进: dynamic_cast 是"继承 + 系统遍历"
-    // 的常见代价; 若它成为热点, 就把 spin 上移为基类字段或改组件化。
-    m_enemyBullets.forEach([&](JZSprite& s) {
-        s.x += s.vx;
-        s.y += s.vy;
-        if (StarBullet* st = dynamic_cast<StarBullet*>(&s))
+    // ---- 敌弹移动 + 出界清理 ----
+    // 速度在层的并行数组里 (m_enemyBullets.motion[i] 属于 m_enemyBullets[i])。
+    for (size_t i = 0; i < m_enemyBullets.size(); ++i) {
+        JZSprite* s = m_enemyBullets[i];
+        const JZMotion& mo = m_enemyBullets.motion[i];
+        s->x += mo.vx;
+        s->y += mo.vy;
+        if (StarBullet* st = dynamic_cast<StarBullet*>(s))
             st->spin += st->spinSpd;
-    });
+    }
     m_enemyBullets.removeIf([&](const JZSprite& s) {
         return s.alpha <= 0.0 || s.x < -40 || s.x > w + 40 || s.y < -40 || s.y > h + 40;
     });
 
     // ---- 玩家弹移动 ----
-    m_playerShots.forEach([](JZSprite& s) { s.y += s.vy; });
+    m_playerShots.step();
     m_playerShots.removeIf([](const JZSprite& s) { return s.alpha <= 0.0 || s.y < -30; });
 
     // ---- 碰撞: 玩家弹 vs Boss (AABB) ----
@@ -273,6 +272,7 @@ void DanmakuScene::update(double dt)
         m_bossHp = m_bossMaxHp;
         std::printf("[danmaku] BOSS DOWN level=%d score=%d\n", m_bossLevel, m_score);
         std::fflush(stdout);
+        m_bossTree.interrupt();          // 进入下一阶段: 立刻重新评估弹幕
     }
 
     // ---- 碰撞: 敌弹 vs 玩家 (小判定点; 无敌帧内只清弹不扣血) ----
@@ -294,20 +294,22 @@ void DanmakuScene::update(double dt)
 // ---------------------------------------------------------------------------
 void DanmakuScene::firePlayer()
 {
-    auto& s = m_playerShots.create<JZSprite>();
+    auto& s = m_playerShots.create<JZPixmapSprite>();
     s.texture = m_texShot;
     s.width = 6;
     s.height = 18;
+    s.hitRadius = 5.0;
     s.anchorX = 0.5;
     s.anchorY = 0.5;
     s.z = 1;
     s.x = m_px - 10;
     s.y = m_my - 16;
-    s.vy = -13;
+    m_playerShots.motion.back().vy = -13;
 
-    auto& s2 = m_playerShots.create<JZSprite>();
+    auto& s2 = m_playerShots.create<JZPixmapSprite>();
     s2 = s;                                 // 同一份配置, 只改 x
     s2.x = m_px + 10;
+    m_playerShots.motion.back().vy = -13;
 }
 
 // 环形弹: 从 Boss 中心整圈扩散 (纹理玉)
@@ -318,17 +320,19 @@ void DanmakuScene::spawnRing(int count, double speed)
     const double base = (double)(std::rand() % 3600) / 10.0;
     for (int i = 0; i < count; i++) {
         const double a = (base + 360.0 * i / count) * kPi / 180.0;
-        auto& s = m_enemyBullets.create<JZSprite>();
+        auto& s = m_enemyBullets.create<JZPixmapSprite>();
+        JZMotion& mo = m_enemyBullets.motion.back();
         s.texture = m_texGlow;
         s.width = 22;
         s.height = 22;
+        s.hitRadius = 10.0;     // 精确判定: 圆形弹 (AABB 只是粗筛)
         s.anchorX = 0.5;
         s.anchorY = 0.5;
         s.z = 0;
         s.x = m_bx + std::cos(a) * 30.0;
         s.y = m_by + std::sin(a) * 30.0;
-        s.vx = std::cos(a) * speed;
-        s.vy = std::sin(a) * speed;
+        mo.vx = std::cos(a) * speed;
+        mo.vy = std::sin(a) * speed;
     }
 }
 
@@ -340,10 +344,11 @@ void DanmakuScene::spawnAimed(int count, double speed)
     const double base = std::atan2(m_my - m_by, m_px - m_bx);
     for (int i = 0; i < count; i++) {
         const double a = base + (i - (count - 1) / 2.0) * 0.13;
-        auto& s = m_enemyBullets.create<JZSprite>();
-        s.shape = JZSprite::Ellipse;
+        auto& s = m_enemyBullets.create<JZEllipseSprite>();
+        JZMotion& mo = m_enemyBullets.motion.back();
         s.width = 14;
         s.height = 14;
+        s.hitRadius = 7.0;
         s.anchorX = 0.5;
         s.anchorY = 0.5;
         s.color = JZColor(255, 90, 180);
@@ -352,8 +357,8 @@ void DanmakuScene::spawnAimed(int count, double speed)
         s.z = 0;
         s.x = m_bx;
         s.y = m_by;
-        s.vx = std::cos(a) * speed;
-        s.vy = std::sin(a) * speed;
+        mo.vx = std::cos(a) * speed;
+        mo.vy = std::sin(a) * speed;
     }
 }
 
@@ -365,9 +370,10 @@ void DanmakuScene::spawnSpiral()
     for (int k = 0; k < 2; k++) {
         const double a = (m_spiralA + k * 180) * kPi / 180.0;
         auto& s = m_enemyBullets.create<StarBullet>();
-        s.shape = JZSprite::Ellipse;
+        JZMotion& mo = m_enemyBullets.motion.back();
         s.width = 18;
         s.height = 18;
+        s.hitRadius = 9.0;
         s.anchorX = 0.5;
         s.anchorY = 0.5;
         s.color = JZColor(140, 220, 255);
@@ -376,13 +382,104 @@ void DanmakuScene::spawnSpiral()
         s.z = 0;
         s.x = m_bx + std::cos(a) * 26.0;
         s.y = m_by + std::sin(a) * 26.0;
-        s.vx = std::cos(a) * 2.6;
-        s.vy = std::sin(a) * 2.6;
+        mo.vx = std::cos(a) * 2.6;
+        mo.vy = std::sin(a) * 2.6;
         s.spin = (double)m_spiralA;
         s.spinSpd = 7;
     }
     m_spiralA += 23;
     if (m_spiralA >= 360) m_spiralA -= 360;
+}
+
+// ---------------------------------------------------------------------------
+// Boss 决策: 用 JZBehaviorUtility 在三种弹幕里选一种, 打满 kPatternTicks 个逻辑步后
+// 重新评分。评分 = 基础分 + 残血加权 - 冷却惩罚 + 小幅随机:
+//   * 残血时螺旋/瞄准分高, 满血时环形略占优 ⇒ "阶段变化"不需要额外状态机;
+//   * 刚用过的模式有冷却, 避免连续重复 (等价于旧的固定轮换, 但不会死板);
+//   * 随机项只在小范围内扰动, 盖不过阶段加权。
+// 为什么不用决策树: 三支是平权的, Selector 只会固定轮换; utility 才能把
+// "血量/冷却"这些东西连续地折进同一个选择里。
+// ---------------------------------------------------------------------------
+const char* DanmakuScene::patternName(int pattern)
+{
+    static const char* const kNames[PatCount] = { "ring", "aimed", "spiral" };
+    return (pattern >= 0 && pattern < PatCount) ? kNames[pattern] : "?";
+}
+
+std::string DanmakuScene::cooldownKey(int pattern)
+{
+    return std::string("cd.") + patternName(pattern);
+}
+
+void DanmakuScene::buildBossTree()
+{
+    auto* plan = new JZBehaviorUtility("bossPattern");
+    plan->setMinScore(-1e9);       // 评分含冷却惩罚可能为负, 但永远得选出一个
+    for (int i = 0; i < PatCount; ++i) {
+        plan->add(patternName(i),
+                  [this, i](JZBehaviorTree& tree) { return scorePattern(tree, i); },
+                  [this, i](JZBehaviorTree& tree, double) { return tickPattern(tree, i); });
+    }
+    m_bossTree.setRoot(plan);
+}
+
+double DanmakuScene::scorePattern(JZBehaviorTree& tree, int pattern) const
+{
+    const JZBehaviorBoard& bb = tree.blackboard();
+    const double hp = bb.doubleValue("hp01", 1.0);     // 1 = 满血, 0 = 濒死
+    double score = 1.0;
+    if (pattern == PatRing)
+        score = 1.00 + 0.15 * hp;                     // 满血时的主力
+    else if (pattern == PatAimed)
+        score = 1.00 + 0.60 * (1.0 - hp);             // 越残血越想点名
+    else
+        score = 0.95 + 1.30 * (1.0 - hp);             // 螺旋: 后期最凶
+    score -= bb.doubleValue(cooldownKey(pattern), 0.0) * 0.01;
+    score += (std::rand() % 100) * 0.006;             // 0 ~ 0.6 的小扰动
+    return score;
+}
+
+// 打一轮当前弹幕。第一次进入本轮时清节拍 (utility 选中后连续调用本回调,
+// 靠黑板的 sessionOpen 分辨"新一轮"和"继续")。
+JZBehaviorStatus DanmakuScene::tickPattern(JZBehaviorTree& tree, int pattern)
+{
+    JZBehaviorBoard& bb = tree.blackboard();
+    if (!bb.boolValue("sessionOpen", false)) {
+        bb.setBool("sessionOpen", true);
+        bb.setInt("pattern", pattern);
+        bb.setDouble("patternTicks", 0.0);
+        bb.setDouble("fireCd", 0.0);
+        std::printf("[danmaku] boss pattern=%s\n", patternName(pattern));
+        std::fflush(stdout);
+    }
+
+    bb.addDouble("patternTicks", 1.0);
+    if (bb.doubleValue("fireCd", 0.0) > 0.0)
+        bb.addDouble("fireCd", -1.0);
+
+    if (bb.doubleValue("fireCd", 0.0) <= 0.0) {
+        if (pattern == PatRing) { spawnRing(18, 2.3); bb.setDouble("fireCd", 26.0); }
+        else if (pattern == PatAimed) { spawnAimed(5, 3.0); bb.setDouble("fireCd", 14.0); }
+        else { spawnSpiral(); bb.setDouble("fireCd", 2.0); }
+    }
+
+    if (bb.doubleValue("patternTicks", 0.0) >= (double)kPatternTicks) {
+        bb.setBool("sessionOpen", false);             // 本轮结束, 下次重开节拍
+        bb.setDouble(cooldownKey(pattern), (double)kPatternCooldown);
+        return JZBehaviorStatus::Success;                   // utility 下一帧重新评分
+    }
+    return JZBehaviorStatus::Running;                       // 还没打完, 下一帧继续
+}
+
+void DanmakuScene::tickPatternCooldowns()
+{
+    JZBehaviorBoard& bb = m_bossTree.blackboard();
+    for (int i = 0; i < PatCount; ++i) {
+        const std::string key = cooldownKey(i);
+        const double left = bb.doubleValue(key, 0.0);
+        if (left > 0.0)
+            bb.setDouble(key, left > 1.0 ? left - 1.0 : 0.0);
+    }
 }
 
 // 爆炸火花: 程序化椭圆, 扩散 + 淡出 (演示 alpha/scale 字段)
@@ -391,8 +488,8 @@ void DanmakuScene::explode(double x, double y, const JZColor& c, int n)
     for (int i = 0; i < n; i++) {
         const double a = 2.0 * kPi * std::rand() / RAND_MAX;
         const double v = 0.8 + (std::rand() % 30) / 10.0;
-        auto& s = m_fx.create<JZSprite>();
-        s.shape = JZSprite::Ellipse;
+        auto& s = m_fx.create<JZEllipseSprite>();
+        JZMotion& mo = m_fx.motion.back();
         s.x = x;
         s.y = y;
         s.width = 6 + std::rand() % 6;
@@ -402,8 +499,8 @@ void DanmakuScene::explode(double x, double y, const JZColor& c, int n)
         s.borderWidth = 1;
         s.alpha = 0.9;
         s.z = 2;
-        s.vx = std::cos(a) * v;
-        s.vy = std::sin(a) * v;
+        mo.vx = std::cos(a) * v;
+        mo.vy = std::sin(a) * v;
     }
 }
 
@@ -462,7 +559,7 @@ void DanmakuScene::render(JZPainter* p)
     // actors 每帧重建 (绘制队列用法): Boss + 玩家
     m_actors.clear();
     {
-        auto& boss = m_actors.create<JZSprite>();
+        auto& boss = m_actors.create<JZPixmapSprite>();
         boss.texture = m_texBoss;
         boss.width = 128;
         boss.height = 96;
@@ -473,7 +570,7 @@ void DanmakuScene::render(JZPainter* p)
         boss.z = 1;
     }
     if (!m_over) {
-        auto& pl = m_actors.create<JZSprite>();
+        auto& pl = m_actors.create<JZPixmapSprite>();
         pl.texture = m_texPlayer;
         pl.width = 48;
         pl.height = 48;
@@ -503,9 +600,11 @@ void DanmakuScene::render(JZPainter* p)
 
 std::string DanmakuScene::debugText() const
 {
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), "\nBullets %zu  Shots %zu  FX %zu",
-                  m_enemyBullets.size(), m_playerShots.size(), m_fx.size());
+    const int pat = (int)m_bossTree.blackboard().intValue("pattern", -1);
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "\nBullets %zu  Shots %zu  FX %zu  BossBT %s",
+                  m_enemyBullets.size(), m_playerShots.size(), m_fx.size(),
+                  pat >= 0 ? patternName(pat) : "-");
     return JZGameScene::debugText() + buf;
 }
 

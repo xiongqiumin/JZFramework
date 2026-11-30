@@ -148,6 +148,37 @@ bool JZTileMap::shifted(int index) const
     return (index & 1) == parity;
 }
 
+void JZTileMap::isoCenter(int col, int row, double& cx, double& cy) const
+{
+    // (c-r) 决定横向, (c+r) 决定纵向: 相邻格沿"右下 / 左下"两个方向铺开。
+    const double hw = 0.5 * m_tileset.tileWidth();
+    const double hh = 0.5 * m_tileset.tileHeight();
+    cx = (col - row) * hw + hw;
+    cy = (col + row) * hh + hh;
+}
+
+void JZTileMap::diamondVertices(int col, int row, double v[4][2]) const
+{
+    double cx = 0, cy = 0;
+    isoCenter(col, row, cx, cy);
+    const double hw = 0.5 * m_tileset.tileWidth();
+    const double hh = 0.5 * m_tileset.tileHeight();
+    v[0][0] = cx;      v[0][1] = cy - hh;   // 上
+    v[1][0] = cx + hw; v[1][1] = cy;        // 右
+    v[2][0] = cx;      v[2][1] = cy + hh;   // 下
+    v[3][0] = cx - hw; v[3][1] = cy;        // 左
+}
+
+bool JZTileMap::diamondOverlaps(int col, int row, const JZBody& area) const
+{
+    double v[4][2];
+    diamondVertices(col, row, v);
+    HexPt poly[4];
+    for (int i = 0; i < 4; ++i)
+        poly[i] = {v[i][0], v[i][1]};
+    return polyIntersectsBox(poly, 4, area);
+}
+
 void JZTileMap::hexCenter(int col, int row, double& cx, double& cy) const
 {
     const double tw = m_tileset.tileWidth();
@@ -171,7 +202,10 @@ JZBody JZTileMap::tileBody(int col, int row) const
     if (m_grid == Grid::Rect)
         return JZBody(col * tw, row * th, tw, th);
     double cx = 0, cy = 0;
-    hexCenter(col, row, cx, cy);
+    if (m_grid == Grid::Iso)
+        isoCenter(col, row, cx, cy);
+    else
+        hexCenter(col, row, cx, cy);
     return JZBody(cx - 0.5 * tw, cy - 0.5 * th, tw, th);
 }
 
@@ -180,6 +214,8 @@ void JZTileMap::tileCenter(int col, int row, double& cx, double& cy) const
     if (m_grid == Grid::Rect) {
         cx = col * (double)m_tileset.tileWidth() + 0.5 * m_tileset.tileWidth();
         cy = row * (double)m_tileset.tileHeight() + 0.5 * m_tileset.tileHeight();
+    } else if (m_grid == Grid::Iso) {
+        isoCenter(col, row, cx, cy);
     } else {
         hexCenter(col, row, cx, cy);
     }
@@ -246,6 +282,27 @@ void JZTileMap::queryCells(const JZBody& area, int& c0, int& c1,
         c1 = (int)std::ceil((area.x + area.w) / tw) + 1;
         r0 = (int)std::floor(area.y / th) - 1;
         r1 = (int)std::ceil((area.y + area.h) / th) + 1;
+    } else if (m_grid == Grid::Iso) {
+        // 视图四角反算到 (c,r) 空间, 取包围盒 (超集, 逐格再按 AABB 剔除)。
+        const double hw = 0.5 * tw;
+        const double hh = 0.5 * th;
+        const double xs[4] = {area.x, area.x + area.w, area.x, area.x + area.w};
+        const double ys[4] = {area.y, area.y, area.y + area.h, area.y + area.h};
+        double cmin = 1e30, cmax = -1e30, rmin = 1e30, rmax = -1e30;
+        for (int i = 0; i < 4; ++i) {
+            const double u = (xs[i] - hw) / hw;
+            const double v = (ys[i] - hh) / hh;
+            const double c = 0.5 * (u + v);
+            const double r = 0.5 * (v - u);
+            cmin = std::min(cmin, c);
+            cmax = std::max(cmax, c);
+            rmin = std::min(rmin, r);
+            rmax = std::max(rmax, r);
+        }
+        c0 = (int)std::floor(cmin) - 2;
+        c1 = (int)std::ceil(cmax) + 2;
+        r0 = (int)std::floor(rmin) - 2;
+        r1 = (int)std::ceil(rmax) + 2;
     } else if (m_grid == Grid::HexPointy) {
         const double stepY = 0.75 * th;
         c0 = (int)std::floor(area.x / tw) - 2;
@@ -289,6 +346,23 @@ bool JZTileMap::cellAtWorld(double x, double y, int& col, int& row) const
         const int r = (int)std::floor(y / th);
         if (c < 0 || r < 0 || c >= m_cols || r >= m_rows)
             return false;
+        col = c;
+        row = r;
+        return true;
+    }
+
+    if (m_grid == Grid::Iso) {
+        // 反算: u = (c-r), v = (c+r), 四舍五入到最近中心, 再判是否落在菱形内。
+        const double hw = 0.5 * tw;
+        const double hh = 0.5 * th;
+        const double u = (x - hw) / hw;
+        const double v = (y - hh) / hh;
+        const int c = (int)std::lround(0.5 * (u + v));
+        const int r = (int)std::lround(0.5 * (v - u));
+        if (c < 0 || r < 0 || c >= m_cols || r >= m_rows)
+            return false;
+        if (std::fabs(u - (c - r)) + std::fabs(v - (c + r)) > 1.0 + 1e-9)
+            return false;               // 落在 AABB 四角 (菱形外)
         col = c;
         row = r;
         return true;
@@ -366,6 +440,42 @@ void JZTileMap::hexFromAxial(int q, int r, int& col, int& row) const
     }
 }
 
+int JZTileMap::sameNeighborMask(int col, int row, bool eightNeighbor) const
+{
+    const int self = tileAt(col, row);
+    if (self < 0)
+        return 0;                        // 空格不参与拼接
+
+    int mask = 0;
+    if (isHex()) {
+        for (int d = 0; d < 6; ++d) {
+            int nc = col, nr = row;
+            hexNeighbor(col, row, d, nc, nr);
+            if (tileAt(nc, nr) == self)
+                mask |= 1 << d;
+        }
+        return mask;
+    }
+
+    if (eightNeighbor) {
+        static const int dx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+        static const int dy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+        for (int d = 0; d < 8; ++d) {
+            if (tileAt(col + dx[d], row + dy[d]) == self)
+                mask |= 1 << d;
+        }
+        return mask;
+    }
+
+    static const int dx[4] = {0, 1, 0, -1};
+    static const int dy[4] = {-1, 0, 1, 0};
+    for (int d = 0; d < 4; ++d) {
+        if (tileAt(col + dx[d], row + dy[d]) == self)
+            mask |= 1 << d;
+    }
+    return mask;
+}
+
 void JZTileMap::hexNeighbor(int col, int row, int dir, int& nc, int& nr) const
 {
     nc = col;
@@ -389,6 +499,32 @@ void JZTileMap::draw(JZPainter* painter, const JZBody& view) const
 
     int c0, c1, r0, r1;
     queryCells(view, c0, c1, r0, r1);
+
+    if (m_grid == Grid::Iso) {
+        // 等距必须按屏幕纵深 (c+r) 从后往前画: 行优先会把前排菱形盖到后排上。
+        const int dMin = c0 + r0;
+        const int dMax = c1 + r1;
+        for (int d = dMin; d <= dMax; ++d) {
+            const int cStart = std::max(c0, d - r1);
+            const int cEnd = std::min(c1, d - r0);
+            for (int c = cStart; c <= cEnd; ++c) {
+                const int r = d - c;
+                const int id = tileAt(c, r);
+                if (id < 0)
+                    continue;
+                const JZRect src = m_tileset.tileRect(id);
+                if (src.isEmpty())
+                    continue;
+                const JZBody b = tileBody(c, r);
+                if (!b.intersects(view))
+                    continue;
+                painter->drawPixmap(m_tileset.atlas(), src,
+                                    (int)std::round(b.x), (int)std::round(b.y),
+                                    tw, th);
+            }
+        }
+        return;
+    }
 
     for (int r = r0; r <= r1; r++) {
         for (int c = c0; c <= c1; c++) {

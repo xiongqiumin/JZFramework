@@ -40,16 +40,35 @@ set(JZGame_SOURCES
     # 瓦片地图: 图集取块 + 一层网格 + 实心标记 (绘制 / 碰撞查询)
     JZTileMap.h
     JZTileMap.cpp
+    # 邻接自动选砖: 语义图 -> 渲染 tile id (道路 16 / 区域过渡 8邻-47 / 六边形 64)
+    JZTileAutoTiler.h
+    JZTileAutoTiler.cpp
     # 逐格 A* 寻路 (矩形 4/8 向 / 六边形 6 向)
     JZTilePathFinder.h
     JZTilePathFinder.cpp
     # 大地图自动分区 + 门户关键点 + 两级寻路
     JZTileRegionGraph.h
     JZTileRegionGraph.cpp
-    # 2D 基础: 碰撞体(AABB) / 精灵
+    # 行为树: 黑板(世界认知) + 节点(Sequence/Selector/效用) + 执行器(思考节流)
+    JZBehaviorBoard.h
+    JZBehaviorBoard.cpp
+    JZBehaviorNode.h
+    JZBehaviorNode.cpp
+    JZBehaviorTree.h
+    JZBehaviorTree.cpp
+    # 2D 基础: 碰撞体(AABB) / 精确形状 / 图元族 / 动画播放器 / 带动画的精灵
+    #   图元族对齐 QGraphicsItem: 基类 + 形状基类 + Rect/Ellipse/Pixmap 三个叶子
     JZBody.h
+    JZShape2D.h
+    JZShape2D.cpp
     JZSprite.h
     JZSprite.cpp
+    JZSpriteItems.h       # 图元族: 形状基类 + Rect/Ellipse/Line/Pixmap/Text
+    JZSpriteItems.cpp
+    JZAnimPlayer.h
+    JZAnimPlayer.cpp
+    JZAnimatedSprite.h
+    JZAnimatedSprite.cpp
     JZSpriteAction.h
     JZSpriteAction.cpp
     # 资源管理器: manifest(JSON) + plist 图集 + 命名动作表

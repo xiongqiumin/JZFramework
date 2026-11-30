@@ -29,3 +29,15 @@ add_executable(resource_action_test resource_action_test.cpp)
 target_link_libraries(resource_action_test JZGame)
 add_test(NAME game.resource_action COMMAND resource_action_test)
 set_tests_properties(game.resource_action PROPERTIES TIMEOUT 60)
+
+# 精确碰撞自检: Rect/Circle/Capsule + 精灵两层判定 (body 粗筛 -> shapeWorld)。
+add_executable(shape_test shape_test.cpp)
+target_link_libraries(shape_test JZGame)
+add_test(NAME game.shape COMMAND shape_test)
+set_tests_properties(game.shape PROPERTIES TIMEOUT 60)
+
+# 行为树自检: Sequence/Selector 的 Running 记忆/条件重估/打断 + 效用选择 + 黑板。
+add_executable(behavior_test behavior_test.cpp)
+target_link_libraries(behavior_test JZGame)
+add_test(NAME game.behavior COMMAND behavior_test)
+set_tests_properties(game.behavior PROPERTIES TIMEOUT 60)

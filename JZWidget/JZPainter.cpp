@@ -673,9 +673,19 @@ void JZPainter::drawEllipse(int x, int y, int w, int h)
 
 void JZPainter::fillEllipse(int x, int y, int w, int h, const JZColor& color)
 {
-    JZPainterPath p;
-    p.addEllipse(x, y, w, h);
-    addPathTask(p, false, true, JZOptional<JZColor>::Some(color));
+    if (w <= 0 || h <= 0)
+        return;
+    if (m_matrix.isIdentity()) {
+        JZRect area(m_ox + x, m_oy + y, w, h);
+        if (isCulled(area))
+            return;
+    }
+    // 纯色椭圆直接交原生 FillEllipse (后端), 不再建 4 段贝塞尔的 path。
+    auto t = std::make_shared<JZFillEllipseTask>();
+    t->area = JZRect(x, y, w, h);
+    t->color = color;
+    t->opacity = m_opacityByte;
+    m_layer->addTask(t);
 }
 
 void JZPainter::drawCurve(const std::vector<JZPoint>& points)

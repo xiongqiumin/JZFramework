@@ -57,7 +57,10 @@ struct JZFRAMEWORK_API JZDrawTask
         Path,    // 矢量路径 (JZPainterPath), 可描边/填充
         Push,    // 状态压栈: 保存当前状态并应用携带的新状态 (pen/brush/font/clip)
         Change,  // 状态修改 (非栈): 设置当前状态中 Some 的字段
-        Pop      // 状态出栈: 回退到匹配 Push 之前的状态
+        Pop,     // 状态出栈: 回退到匹配 Push 之前的状态
+        // 纯色填充椭圆: 走后端原生 FillEllipse (不建 path geometry, 无 tessellation)。
+        // 追加在末尾是为了不动已有枚举值 (老 DLL/EXE 混用时类型号不串)。
+        FillEllipse
     };
 
     explicit JZDrawTask(Type t = None) : type(t) {}
@@ -159,6 +162,16 @@ struct JZFRAMEWORK_API JZPathTask : JZDrawTask {
     bool stroke = false;   // 用当前 pen 描边
     bool fill = false;     // 填充 (fillColor 有值取其色, 否则取当前 brush 色)
     JZOptional<JZColor> fillColor;  // 显式填充色 (如 fillRect 带色重载); 空=用 brush
+};
+
+// ---- FillEllipse (纯色填充椭圆) ----
+// 与 fillRect 同口径: area 是外接矩形, 中心/半径由后端算; 纯色, 不吃 brush。
+// 存在的理由: fillEllipse 以前绕 JZPainterPath (4 段贝塞尔 → path geometry →
+// tessellate), 小尺寸时固定开销比直接 DrawBitmap 还大。
+struct JZFRAMEWORK_API JZFillEllipseTask : JZDrawTask {
+    JZFillEllipseTask() : JZDrawTask(FillEllipse) {}
+    JZRect area;
+    JZColor color;
 };
 
 // ---- Change 状态修改 (非栈) ----

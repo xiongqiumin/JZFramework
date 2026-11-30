@@ -1391,6 +1391,21 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
                 rt->DrawGeometry(geo.Get(), br, w, ss);
             break;
         }
+        case JZDrawTask::FillEllipse: {
+            auto* t = static_cast<JZFillEllipseTask*>(task.get());
+            if (t->area.width() <= 0 || t->area.height() <= 0)
+                break;
+            ID2D1Brush* br = solid(t->color, t->opacity);
+            if (!br)
+                break;
+            // 原生 FillEllipse: 不建 ID2D1PathGeometry, 也没有 tessellation 的 CPU 开销
+            rt->FillEllipse(D2D1::Ellipse(
+                D2D1::Point2F((float)t->area.x() + (float)t->area.width() * 0.5f,
+                              (float)t->area.y() + (float)t->area.height() * 0.5f),
+                (float)t->area.width() * 0.5f,
+                (float)t->area.height() * 0.5f), br);
+            break;
+        }
         case JZDrawTask::Text: {
             auto* t = static_cast<JZTextTask*>(task.get());
             if (t->text.empty())

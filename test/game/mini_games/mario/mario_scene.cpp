@@ -13,6 +13,14 @@
 #include <cmath>
 #include <cstdio>
 
+namespace {
+// 敌人巡逻速度是玩法数据 (不进 JZSprite): 只放在 demo 的派生类上。
+struct MovingEnemy : JZAnimatedSprite
+{
+    double vx = 60;
+};
+} // namespace
+
 MarioScene::MarioScene()
     : JZGameScene()
 {
@@ -182,8 +190,8 @@ void MarioScene::resetPlayer()
     m_player.height = 30;
     m_player.anchorX = m_player.anchorY = 0.5;
     m_player.z = 5;
-    m_player.setAnimation(m_walkClip, true);
-    m_player.vx = m_vy = 0;
+    m_player.setAnimation(m_walkClip.get(), true);
+    m_vx = m_vy = 0;
     m_onGround = true;
     m_prevBottom = m_player.y + 15;
 }
@@ -201,24 +209,24 @@ void MarioScene::startPlay()
         if (c >= kMapCols - 3)
             break;
         const int r = (i % 3 == 0) ? 12 : 10;
-        JZSprite& s = m_coins.create<JZSprite>();
+        JZAnimatedSprite& s = m_coins.create<JZAnimatedSprite>();
         s.x = c * kTile + 16;
         s.y = r * kTile + 16;
         s.width = s.height = 20;
         s.anchorX = s.anchorY = 0.5;
         s.z = 2;
-        s.setAnimation(m_coinClip, true);
+        s.setAnimation(m_coinClip.get(), true);
     }
     const int enemyCols[] = { 17, 35, 46, 66, 72 };
     for (int c : enemyCols) {
-        JZSprite& e = m_enemies.create<JZSprite>();
+        MovingEnemy& e = m_enemies.create<MovingEnemy>();
         e.x = c * kTile + 16;
         e.y = 14 * kTile - 14;
         e.width = e.height = 28;
         e.anchorX = e.anchorY = 0.5;
         e.z = 4;
         e.vx = 60;
-        e.setAnimation(m_enemyClip, true);
+        e.setAnimation(m_enemyClip.get(), true);
     }
 
     m_score = m_collected = 0;
@@ -273,19 +281,19 @@ void MarioScene::update(double dt)
         if (isKeyDown(JZKey::Key_Left))  dir--;
         if (isKeyDown(JZKey::Key_Right)) dir++;
     }
-    m_player.vx = dir * 200.0;
-    m_player.x += m_player.vx * dt;
+    m_vx = dir * 200.0;
+    m_player.x += m_vx * dt;
 
     JZBody pb = m_player.centeredBody(22, 28);
     bool hitWall = false;
     m_map.forEachSolid(pb, [&](const JZBody& b, int) {
         if (hitWall) return;
-        if (m_player.vx > 0)      m_player.x = b.x - 11;
-        else if (m_player.vx < 0) m_player.x = b.x + b.w + 11;
+        if (m_vx > 0)      m_player.x = b.x - 11;
+        else if (m_vx < 0) m_player.x = b.x + b.w + 11;
         hitWall = true;
     });
     if (hitWall)
-        m_player.vx = 0;
+        m_vx = 0;
     m_player.x = std::max(16.0, std::min(worldW - 16.0, m_player.x));
 
     // ---- 跳跃 (边沿触发, 自动模式按坑/墙决定是否跳) ----
@@ -315,7 +323,7 @@ void MarioScene::update(double dt)
     if (jump && m_onGround) {
         m_vy = -520;
         m_onGround = false;
-        m_player.setAnimation(m_jumpClip, true);
+        m_player.setAnimation(m_jumpClip.get(), true);
     }
 
     // ---- 垂直移动 / 落地 ----
@@ -333,8 +341,8 @@ void MarioScene::update(double dt)
             m_vy = 0;
         }
     });
-    if (m_onGround && m_player.animation().get() != m_walkClip.get())
-        m_player.setAnimation(m_walkClip, true);
+    if (m_onGround && m_player.animation() != m_walkClip.get())
+        m_player.setAnimation(m_walkClip.get(), true);
 
     // ---- 动画推进 (固定逻辑步) ----
     m_coins.advanceAnimations(dt);
@@ -354,7 +362,7 @@ void MarioScene::update(double dt)
 
     // ---- 敌人: 巡逻 + 踩踏/受伤 ----
     for (size_t i = 0; i < m_enemies.size(); i++) {
-        JZSprite* e = m_enemies[i];
+        MovingEnemy* e = static_cast<MovingEnemy*>(m_enemies[i]);
         if (!e->visible)
             continue;
         const double nx = e->x + e->vx * dt;

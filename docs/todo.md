@@ -113,6 +113,59 @@ virtual const uint8_t* targetPixels(...) const;  // 保留：CpuRgba 的便捷�
 
 ---
 
+## T7 离屏绘制的固定开销 + 精灵命令数（性能）
+
+**现状**（2026-11-30，Debug，本机）
+
+- `sprite_bench` 新增的 `empty painter` 探针：只 `JZPainter p(img);`（一条绘制都不发）就要 **17.9ms**。
+- 根因：`jzRenderLayerToImage()` 每次都 `JZD2DBackend backend;` **新建一个后端**（D2D factory + WIC + 渲染目标），
+  见 `JZWidget/JZD2DBackend.cpp` 末尾。
+- 所以 bench 里所有 `us/call` 都被这 17.9ms 平摊污染（N=10000 时每个调用虚增 1.8µs）；
+  之前「每条 D2D 命令约 3µs」的结论**不成立**，是没扣固定开销算出来的。
+
+**校正后**（Debug，已扣固定开销；Release 会低一个量级，需重测）
+
+| 操作 | 实测 |
+|---|---|
+| `empty painter`（固定） | 17.9 ms / 次 |
+| `drawPixmap` | ≈1.5 µs |
+| `setTransform`（不同 / 相同矩阵） | ≈0.8 / ≈0.64 µs |
+| `save/restore` 一对（2 条命令 + 2 次状态拷贝 + 分配） | ≈7.9 µs |
+
+结论：**先修固定开销，再谈微优化**；且必须用 Release 基线——Debug 下 `JZFont`/`JZBrush` 拷贝 0.25~0.27µs，
+明显被 debug iterator 放大，据此做取舍会误导。
+
+**方案（按收益排序）**
+
+| 步 | 内容 | 预期 |
+|---|---|---|
+| ① | 复用离屏后端：`jzRenderLayerToImage` 用 `thread_local` 缓存一个 `JZD2DBackend`，只有尺寸/缩放/像素格式变化才 re-init | 17.9ms → 百 µs 级；**每帧多次 `JZPainter(JZImage)` 才有可能**（chunk 预合成的前提） |
+| ② | bench 输出增加「已扣固定开销」一列，并注明 Release 配置 | 数字可横向比较 |
+| ③ | 精灵压平变换：`JZSprite::draw` 在 `rotation==0 && scale==1 && !flipX && painter 矩阵轴对齐` 时走 `onDrawDirect(p, body())`，不产生 Push/Change/Pop | 每精灵 4 条命令 → 1 条 |
+| ④ | （最后）任务池化 / 轻量 Push（去掉 font/brush），只省 C++ 的 1~1.6µs | 收益最小 |
+
+**③ 的坑（必须一起处理）**
+
+- 相机矩阵：不能忽略 `p->transform()`；轴对齐时把矩形变换后再传，含旋转则回落；
+- `opacity` 是 painter 的跨调用残留状态，快路径必须显式 `setOpacity(alpha)`，否则会沿用上一个精灵的透明度；
+- 描边仍要 `setPen`（一条 Change），带描边的图元收益打折；
+- `JZAnimatedSprite`（帧在变）、`JZLineSprite`（端点不在 AABB 中心）、`JZTextSprite`（宽度是估算）不实现 direct。
+
+**验收**
+
+- `sprite_bench` 的 `empty painter` < 1ms；
+- 1000 个纹理精灵在 Release 下 `draw` < 3µs/sprite；
+- 三个小游戏行为不变（`danmaku` 掉血、`mario` 吃币、`hex` 交战）。
+
+**动哪里**：`JZWidget/JZD2DBackend.cpp`（`jzRenderLayerToImage`）、`JZGame/JZSprite.{h,cpp}`、
+`JZGame/JZSpriteItems.{h,cpp}`、`test/game/bench/sprite_bench.cpp`。
+
+**顺带修正 T5**：「离屏只能测 GDI-DIB」已过期——GDI+ 后端于 2026-11-30 移除，唯一后端 Direct2D
+（窗口 `HwndRenderTarget` / 离屏 WIC 位图）。窗口模式的数字受 vsync/DWM 影响（本机空帧就 7.4ms），
+不能用来做逐项归因。
+
+---
+
 ## 否决项（已有结论，别重复提）
 
 | 提案 | 否决理由 |

@@ -1,0 +1,133 @@
+// JZShape2D 精确碰撞自检: Rect/Circle/Capsule 的包含与相交,
+// 以及"精灵两层判定" (body 粗筛 -> shapeWorld 精确)。
+#include "JZShape2D.h"
+#include "JZSpriteItems.h"
+#include "JZSpriteLayer.h"
+
+#include <cstdio>
+
+namespace {
+
+int g_checks = 0;
+int g_failed = 0;
+
+void check(bool ok, const char* what)
+{
+    ++g_checks;
+    if (!ok) {
+        ++g_failed;
+        std::printf("FAIL: %s\n", what);
+    }
+}
+
+} // namespace
+
+int main()
+{
+    // ---- Rect: -50..50, -25..25 ----
+    const JZShape2D rc = JZShape2D::rect(0, 0, 50, 25);
+    check(rc.containsPoint(0, 0) && rc.containsPoint(50, 25) && !rc.containsPoint(51, 0),
+          "rect contains point");
+    check(rc.intersects(JZShape2D::rect(90, 0, 50, 25)), "rect overlaps rect");
+    check(!rc.intersects(JZShape2D::rect(101, 0, 50, 25)), "rect apart from rect");
+
+    // ---- Circle: 圆心在矩形右侧, 半径刚好碰到矩形右边缘 ----
+    const JZShape2D cNear = JZShape2D::circle(60, 0, 12);   // 到边 10 <= 12
+    check(cNear.intersects(rc), "circle near rect edge touches");
+    check(!JZShape2D::circle(70, 0, 12).intersects(rc), "circle too far from rect");
+    check(cNear.containsPoint(60, 11) && !cNear.containsPoint(60, 13), "circle contains radius");
+    check(JZShape2D::circle(0, 0, 5).intersects(JZShape2D::circle(9, 0, 5)), "circle-circle touch");
+    check(!JZShape2D::circle(0, 0, 5).intersects(JZShape2D::circle(11, 0, 5)), "circle-circle apart");
+
+    // ---- Capsule: 沿 x 轴 0..100, 半径 5 ----
+    const JZShape2D cap = JZShape2D::capsule(0, 0, 100, 0, 5);
+    check(cap.containsPoint(50, 0) && cap.containsPoint(0, 5) && !cap.containsPoint(50, 6),
+          "capsule contains point");
+    check(cap.intersects(JZShape2D::circle(50, 9, 4)), "capsule-circle touch (9 <= 5+4)");
+    check(!cap.intersects(JZShape2D::circle(50, 10, 4)), "capsule-circle apart");
+    check(cap.intersects(JZShape2D::capsule(50, 8, 150, 8, 4)), "capsule-capsule touch (8 <= 9)");
+    check(!cap.intersects(JZShape2D::capsule(50, 11, 150, 11, 4)), "capsule-capsule apart");
+    check(cap.intersects(JZShape2D::rect(JZBody(95, -2, 20, 4))), "capsule crosses rect");
+    check(!cap.intersects(JZShape2D::rect(JZBody(98, 8, 20, 4))), "capsule misses rect above radius");
+
+    // ---- 精灵: hitRadius 让精确形状小于 AABB ----
+    JZRectSprite s;
+    s.x = 100;
+    s.y = 100;
+    s.width = 40;
+    s.height = 40;
+    s.hitRadius = 5;
+    const JZBody sb = s.body();
+    check(sb.x == 80.0 && sb.w == 40.0, "body stays the 40px AABB");
+    check(s.hitTest(103, 100) && !s.hitTest(110, 100), "hitTest uses circle, not AABB");
+
+    s.scaleX = s.scaleY = 2.0;
+    check(s.shapeWorld().r == 10.0, "hitRadius follows scale");
+    s.scaleX = s.scaleY = 1.0;
+
+    // ---- Layer: AABB 命中但形状不命中 ⇒ 不回调 ----
+    JZSpriteLayer layer;
+    JZSprite& b = layer.create<JZRectSprite>();
+    b.x = 100;
+    b.y = 100;
+    b.width = 40;
+    b.height = 40;
+    b.hitRadius = 5;
+
+    int cornerHits = 0;
+    layer.forEachOverlap(JZShape2D::circle(119, 119, 1), [&](JZSprite&) { ++cornerHits; });
+    check(cornerHits == 0, "forEachOverlap rejects AABB-only overlap");
+
+    int preciseHits = 0;
+    layer.forEachOverlap(JZShape2D::circle(103, 100, 1), [&](JZSprite&) { ++preciseHits; });
+    check(preciseHits == 1, "forEachOverlap accepts precise overlap");
+
+    int bodyHits = 0;
+    layer.forEachOverlap(JZBody::fromCenter(100, 100, 10, 10), [&](JZSprite&) { ++bodyHits; });
+    check(bodyHits == 1, "JZBody overload still works");
+
+    // ---- 两个精灵之间的判定: 矩形 AABB 相交但圆不相交 ----
+    JZRectSprite bigA;
+    bigA.x = 0;
+    bigA.y = 0;
+    bigA.width = 40;
+    bigA.height = 40;
+    bigA.hitRadius = 4;
+    JZRectSprite bigB;
+    bigB.x = 30;      // AABB 相交 (A: -20..20, B: 10..50)
+    bigB.y = 30;
+    bigB.width = 40;
+    bigB.height = 40;
+    bigB.hitRadius = 4;
+    check(!bigA.collidesWith(bigB), "sprite collidesWith rejects circle miss inside AABB");
+    bigB.x = 5;
+    bigB.y = 5;
+    check(bigA.collidesWith(bigB), "sprite collidesWith accepts circle hit");
+
+    // ---- 线段: 局部端点, 精确形状 = capsule, 跟随 rotation ----
+    JZLineSprite ln;
+    ln.x1 = 0;
+    ln.y1 = 0;
+    ln.x2 = 100;
+    ln.y2 = 0;
+    ln.lineWidth = 2;                  // capsule 半径 = 1
+    check(ln.shapeWorld().intersects(JZShape2D::circle(50, 2, 1)), "line hits within half width");
+    check(!ln.shapeWorld().intersects(JZShape2D::circle(50, 3, 1)), "line misses beyond half width");
+    ln.x1 = -50;
+    ln.x2 = 50;
+    ln.rotation = 90;
+    check(ln.shapeWorld().intersects(JZShape2D::circle(0, 50, 1)), "rotated line follows transform");
+
+    // ---- 文字: 未显式给尺寸时按字体度量取 ----
+    JZTextSprite t;
+    t.text = "Hello";
+    t.font = JZFont(16);
+    const JZBody tb = t.body();
+    check(tb.w > 0 && tb.h > 0, "text auto size from font metrics");
+    t.text.clear();
+    const JZBody te = t.body();
+    check(te.w == 0 && te.h == 0, "empty text has no extent");
+
+    std::printf("shape_test: %d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}

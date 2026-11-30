@@ -162,6 +162,8 @@ public:
     size_t countVisible(const JZBody& v) const { return layer().countVisible(v); }
     template <class F>
     void forEachOverlap(const JZBody& b, F&& f) { layer().forEachOverlap(b, std::forward<F>(f)); }
+    template <class F>
+    void forEachOverlap(const JZShape2D& s, F&& f) { layer().forEachOverlap(s, std::forward<F>(f)); }
 
     // ---- 三层渲染钩子 ----
     virtual void renderBackground(JZPainter* p) { (void)p; }

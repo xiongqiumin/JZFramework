@@ -73,14 +73,25 @@ public:
     size_t countVisible(const JZBody& view) const;
 
     // 与 area 重叠的精灵 (跳过隐藏/全透明的: 死掉的子弹不该再参与碰撞判定)。
+    // 两层判定: body (boundingRect) 粗筛 → shapeWorld (精确形状)。
     template <class F>
-    void forEachOverlap(const JZBody& body, F&& f)
+    void forEachOverlap(const JZBody& area, F&& f)
     {
+        forEachOverlap(JZShape2D::rect(area), std::forward<F>(f));
+    }
+
+    template <class F>
+    void forEachOverlap(const JZShape2D& area, F&& f)
+    {
+        const JZBody box = area.bounds();
         for (auto& s : m_sprites) {
             if (!s->visible || s->alpha <= 0.0)
                 continue;
-            if (s->body().intersects(body))
-                f(*s);
+            if (!s->body().intersects(box))
+                continue;                       // boundingRect 粗筛
+            if (!s->shapeWorld().intersects(area))
+                continue;                       // shape 精确
+            f(*s);
         }
     }
 

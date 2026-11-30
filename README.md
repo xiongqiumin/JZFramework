@@ -86,7 +86,7 @@ exe 只有两个落点：
 
 | 模块 | 说明 |
 | --- | --- |
-| `JZWidget` | 控件树、布局、样式表、动画、IME、绘制任务流；渲染后端 `JZGdiBackend`（默认）/`JZD2DBackend` |
+| `JZWidget` | 控件树、布局、样式表、动画、IME、绘制任务流；渲染后端 `JZD2DBackend`（唯一：窗口 `ID2D1HwndRenderTarget` / 离屏 WIC 位图） |
 | `JZGame` | `JZGameView`（固定步长+渲染双定时器）、`JZGameView2D` + `JZCamera2D`（滚屏）、`JZSprite`/`JZScene`/`JZBody`；**独立 `JZGame.dll`** |
 
 **JS 与 Agent**
@@ -149,11 +149,11 @@ ctest --test-dir build -C Debug
 
 ```
 paintEvent ──► JZPainter ──► JZLayer(tasks) ──► JZRenderBackend
-                                               ├─ JZGdiBackend   (DIB + GDI+, 默认)
-                                               └─ JZD2DBackend   (ID2D1HwndRenderTarget + DirectWrite)
+                                               └─ JZD2DBackend   (HwndRenderTarget + DirectWrite
+                                                                  / 离屏 WIC 位图)
 ```
 
-两套后端语义对齐（同一份任务列表），像素布局同为 32bpp PARGB，贴图零转换；离屏/虚拟桌面走 GDI 的 `targetPixels` 零拷贝取帧。
+唯一后端 Direct2D：窗口目标是 GPU 渲染目标，离屏目标是 WIC 位图（CPU 软件光栅，`renderToImage` / `snapshot` 走它）。像素布局 32bpp PARGB，贴图零转换；离屏/虚拟桌面走 `targetPixels` 零拷贝取帧。
 
 **3. JS/TS**
 QuickJS-ng（仅 ESM），TS 包按固定 5 步部署（包目录、`builtinModules[]`、tsconfig references、types、运行时说明）；C++→JS 唯一入口 `callJs()`。

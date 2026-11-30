@@ -1,6 +1,8 @@
 // 资源管理器 + 命名播放项自检: manifest / plist(旋转+裁剪) / 帧事件 / 打断丢弃旧事件。
 #include "JZGameResourceManager.h"
 #include "JZSprite.h"
+#include "JZSpriteItems.h"
+#include "JZAnimatedSprite.h"
 #include "JZBrush.h"
 #include "JZColor.h"
 #include "JZImage.h"
@@ -140,10 +142,10 @@ int main()
     JZPixmap rotPix = JZPixmap::fromImage(JZImage(rotPng));
     JZAnimClip rotData = *rotClip;
     rotData.texture = rotPix;
-    JZSprite drawn;
+    JZAnimatedSprite drawn;
     drawn.width = drawn.height = 16;
     drawn.x = drawn.y = 32;
-    drawn.setAnimation(std::shared_ptr<JZAnimClip>(new JZAnimClip(rotData)), false);
+    drawn.setAnimation(&rotData, false);
     {
         JZImage canvas = JZImage::create(64, 64);
         {
@@ -160,10 +162,10 @@ int main()
         JZImage canvas = JZImage::create(64, 64);
         {
             JZPainter p(canvas);
-            JZSprite t;
+            JZAnimatedSprite t;
             t.width = t.height = 16;
             t.x = t.y = 32;
-            t.setAnimation(trimClip, false);
+            t.setAnimation(trimClip.get(), false);
             t.draw(&p);
         }
         const JZColor left = pixel(canvas, 27, 32);
@@ -183,11 +185,11 @@ int main()
         JZImage canvas = JZImage::create(64, 64);
         {
             JZPainter p(canvas);
-            JZSprite m;
+            JZAnimatedSprite m;
             m.width = m.height = 16;
             m.x = m.y = 32;
             m.flipX = true;
-            m.setAnimation(std::shared_ptr<JZAnimClip>(new JZAnimClip(mirrorClip)), false);
+            m.setAnimation(&mirrorClip, false);
             m.draw(&p);
         }
         const JZColor left = pixel(canvas, 27, 32);
@@ -195,7 +197,7 @@ int main()
         check(left.blue() > left.red() && right.red() > right.blue(),
               "flipX mirrors the sprite horizontally");
         const JZBody b = [] {
-            JZSprite m;
+            JZRectSprite m;
             m.width = m.height = 16;
             m.x = m.y = 32;
             m.flipX = true;
@@ -217,8 +219,8 @@ int main()
     check(actions && actions->find("attack") && actions->find("die"),
           "action set built from manifest");
 
-    JZSprite hero;
-    hero.setActionSet(actions);
+    JZAnimatedSprite hero;
+    hero.setActionSet(actions.get());
     check(hero.playAction("attack"), "playAction by name works");
     check(hero.currentAction() == "attack", "current action name tracks");
 
@@ -239,8 +241,8 @@ int main()
     check(finished == 1, "die completion fires once");
     check(hero.isActionFinished(), "action finished flag set");
 
-    JZSprite mixedSprite;
-    mixedSprite.setActionSet(actions);
+    JZAnimatedSprite mixedSprite;
+    mixedSprite.setActionSet(actions.get());
     int mixedFinished = 0;
     mixedSprite.setActionFinishedCallback([&](const std::string& name) {
         if (name == "mixed") ++mixedFinished;

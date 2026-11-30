@@ -3,6 +3,7 @@
 #include "JZGameView.h"
 #include "JZGameScene.h"
 #include "JZSprite.h"
+#include "JZAnimatedSprite.h"
 #include "JZSpriteLayer.h"
 #include "JZAnimClip.h"
 #include "JZTileMap.h"
@@ -63,8 +64,9 @@ private:
 
     JZSpriteLayer m_coins;
     JZSpriteLayer m_enemies;
-    JZSprite m_player;
+    JZAnimatedSprite m_player;
 
+    double m_vx = 0;    // 玩家水平速度 (玩法自管, 不进 JZSprite)
     double m_vy = 0;
     bool m_onGround = false;
     double m_prevBottom = 0;

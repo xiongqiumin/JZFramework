@@ -4,14 +4,16 @@
 // 输出纯 ASCII (PowerShell 重定向读日志只认 ASCII)。
 //
 // 两种模式:
-//   默认(离屏): JZPainter(JZImage) -> GDI+ 离屏合成, 只测"任务提交+回放"的 CPU 成本。
-//              ⚠ 离屏只有 GDI 后端支持, --windowed 才能测到 D2D。
-//   --windowed: 真窗口 + 真后端 (GDI BitBlt / D2D EndDraw), 端到端一帧的成本,
-//              用来回答"换后端之后每帧能画多少个精灵"。
-//              用法: JZ_RENDER_BACKEND=d2d sprite_bench.exe --windowed --n 1000
+//   默认(离屏): JZPainter(JZImage) -> D2D 的 WIC 位图渲染目标 (CPU 软件光栅),
+//              测"任务提交+回放"的 CPU 成本, 不代表窗口 GPU 路径。
+//   --windowed: 真窗口 + HwndRenderTarget (GPU), 端到端一帧的成本 —— 真实游戏路径。
+//              用法: sprite_bench.exe --windowed --n 1000 --mode 0|1|2
 #include "JZGameScene.h"
+#include "JZLayer.h"
+#include "JZDrawTask.h"
 #include "JZSpriteLayer.h"
 #include "JZSprite.h"
+#include "JZSpriteItems.h"
 #include "JZImage.h"
 #include "JZPainter.h"
 #include "JZPainterEvent.h"
@@ -27,6 +29,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -74,23 +77,23 @@ static void runBatch(int n, const JZPixmap& glow, int mode, Row& out)
 
     double t0 = nowMs();
     for (int i = 0; i < n; i++) {
-        auto& s = scene.create<JZSprite>();
+        const bool tex = (mode == 0) || (mode == 2 && i % 2 == 0);
+        JZSprite& s = tex
+            ? static_cast<JZSprite&>(scene.create<JZPixmapSprite>())
+            : static_cast<JZSprite&>(scene.create<JZEllipseSprite>());
         s.x = (i * 37) % 800;
         s.y = (i * 53) % 600;
-        s.vx = 1.0;
-        s.vy = 0.5;
-        const bool tex = (mode == 0) || (mode == 2 && i % 2 == 0);
         if (tex) {
-            s.texture = glow;   // shared_ptr 拷贝 = 引用计数 +1
+            static_cast<JZPixmapSprite&>(s).texture = glow;   // shared_ptr 拷贝 = 引用计数 +1
             s.width = 22;
             s.height = 22;
         } else {
-            s.shape = JZSprite::Ellipse;
             s.width = 14;
             s.height = 14;
-            s.color = JZColor(255, 90, 180);
-            s.borderColor = JZColor(255, 210, 245);
-            s.borderWidth = 1;
+            JZEllipseSprite& e = static_cast<JZEllipseSprite&>(s);
+            e.color = JZColor(255, 90, 180);
+            e.borderColor = JZColor(255, 210, 245);
+            e.borderWidth = 1;
         }
     }
     out.createMs = nowMs() - t0;
@@ -100,7 +103,7 @@ static void runBatch(int n, const JZPixmap& glow, int mode, Row& out)
         double best = 1e30;
         for (int r = 0; r < 5; r++) {
             t0 = nowMs();
-            scene.forEach([](JZSprite& s) { s.x += s.vx; s.y += s.vy; });
+            scene.forEach([](JZSprite& s) { s.x += 1.0; s.y += 0.5; });
             const double ms = nowMs() - t0;
             if (ms < best) best = ms;
         }
@@ -148,13 +151,32 @@ class BenchView : public JZWidget
 {
 public:
     explicit BenchView(JZWidget* parent) : JZWidget(parent) {}
+
     JZSpriteLayer* scene = nullptr;
+    JZPixmap glow;       // mode 1/3 用
+    int count = 0;
+    int mode = 2;        // 0=空 1=裸 painter 2=完整精灵层 3=仅变换
 
 protected:
     void paintEvent(JZPainterEvent* event) override
     {
         (void)event;
         JZPainter p(this);
+        if (mode == 0)
+            return;                       // 只测后端的 clear + Begin/End + Present
+        if (mode == 1) {
+            for (int i = 0; i < count; i++)
+                p.drawPixmap(glow, (i * 37) % 800, (i * 53) % 600, 22, 22);
+            return;
+        }
+        if (mode == 3) {
+            for (int i = 0; i < count; i++) {
+                p.save();
+                p.translate((i * 37) % 800, (i * 53) % 600);
+                p.restore();
+            }
+            return;
+        }
         if (scene)
             scene->draw(&p);
     }
@@ -163,21 +185,23 @@ protected:
 static void fillScene(JZSpriteLayer& scene, const JZPixmap& glow, int n, int mode)
 {
     for (int i = 0; i < n; i++) {
-        auto& s = scene.create<JZSprite>();
+        const bool tex = (mode == 0) || (mode == 2 && i % 2 == 0);
+        JZSprite& s = tex
+            ? static_cast<JZSprite&>(scene.create<JZPixmapSprite>())
+            : static_cast<JZSprite&>(scene.create<JZEllipseSprite>());
         s.x = (i * 37) % 800;
         s.y = (i * 53) % 600;
-        const bool tex = (mode == 0) || (mode == 2 && i % 2 == 0);
         if (tex) {
-            s.texture = glow;
+            static_cast<JZPixmapSprite&>(s).texture = glow;
             s.width = 22;
             s.height = 22;
         } else {
-            s.shape = JZSprite::Ellipse;
             s.width = 14;
             s.height = 14;
-            s.color = JZColor(255, 90, 180);
-            s.borderColor = JZColor(255, 210, 245);
-            s.borderWidth = 1;
+            JZEllipseSprite& e = static_cast<JZEllipseSprite&>(s);
+            e.color = JZColor(255, 90, 180);
+            e.borderColor = JZColor(255, 210, 245);
+            e.borderWidth = 1;
         }
     }
 }
@@ -233,14 +257,91 @@ static int runWindowed(int n, int frames, int mode)
     return 0;
 }
 
+// ==================== 消融: 后端固定开销 / D2D 本身 / 精灵封装 ====================
+// 同一窗口、同一批纹理, 分别测:
+//   empty  只 clear + Begin/End + Present
+//   xform  save/translate/restore (精灵 draw() 的状态机部分)
+//   raw    一次 drawPixmap 任务 + 一次 D2D DrawBitmap (无精灵/无排序)
+//   sprite JZSpriteLayer::draw (排序 + 每精灵保存变换 + 虚调用 + 绘制)
+static int runAblate(int n, int frames, int fillMode)
+{
+    const JZPixmap glow = makeGlowTexture(JZColor(220, 250, 255), JZColor(60, 140, 255), 22);
+
+    JZApplication app;
+    JZWindow win(800, 600, "sprite_bench (ablate)");
+
+    JZSpriteLayer scene;
+    fillScene(scene, glow, n, fillMode);
+
+    BenchView view(&win);
+    view.setGeometry(0, 0, 800, 600);
+    view.scene = &scene;
+    view.glow = glow;
+    view.count = n;
+    view.show();
+    win.show();
+    app.processEvents();
+
+    JZDisplayDevice* dev = win.device();
+    if (!dev) {
+        std::printf("[ablate] no device\n");
+        return 1;
+    }
+    const float scale = dev->scale();
+
+    auto measure = [&](int m) {
+        view.mode = m;
+        for (int i = 0; i < 10; i++)
+            dev->render(&win, win.rect());
+        std::vector<double> ms;
+        ms.reserve((size_t)frames);
+        for (int f = 0; f < frames; f++) {
+            const double t0 = nowMs();
+            dev->render(&win, win.rect());
+            ms.push_back(nowMs() - t0);
+        }
+        std::sort(ms.begin(), ms.end());
+        return ms.front();
+    };
+
+    const double empty = measure(0);
+    const double xform = measure(3);
+    const double raw = measure(1);
+    const double sprite = measure(2);
+
+    const double per = 1000.0 / (n > 0 ? n : 1);
+    const double rawPer = (raw - empty) * per;
+    const double xformPer = (xform - empty) * per;
+    const double wrapPer = (sprite - raw) * per;
+
+    std::printf("[ablate] dpi=%.2f n=%d frames=%d fill=mode%d\n", scale, n, frames, fillMode);
+    std::printf("  empty   (clear+present)        %8.2f ms\n", empty);
+    std::printf("  xform   (save/translate/restore) %8.2f ms   %7.3f us/call\n", xform, xformPer);
+    std::printf("  raw     (task + D2D DrawBitmap)  %8.2f ms   %7.3f us/call\n", raw, rawPer);
+    std::printf("  sprite  (full wrapper)           %8.2f ms   %7.3f us/sprite\n", sprite, sprite * per);
+    std::printf("  => per-call (raw - empty)   = %.3f us\n", rawPer);
+    std::printf("  => wrapper  (sprite - raw)  = %.3f us/sprite\n", wrapPer);
+    std::printf("  => fixed    (empty)         = %.3f ms/frame\n", empty);
+    std::printf("60fps budget: raw %.0f sprites, sprite %.0f sprites\n",
+                16700.0 / (rawPer > 0 ? rawPer : 1),
+                16700.0 / ((sprite * per) > 0 ? (sprite * per) : 1));
+    std::fflush(stdout);
+
+    win.close();
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     {
         int n = 1000, frames = 120, mode = 2;
         bool windowed = false;
+        bool ablate = false;
         for (int i = 1; i < argc; i++) {
             if (std::strcmp(argv[i], "--windowed") == 0)
                 windowed = true;
+            else if (std::strcmp(argv[i], "--ablate") == 0)
+                ablate = true;
             else if (std::strcmp(argv[i], "--n") == 0 && i + 1 < argc)
                 n = std::atoi(argv[++i]);
             else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
@@ -248,6 +349,8 @@ int main(int argc, char** argv)
             else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc)
                 mode = std::atoi(argv[++i]);
         }
+        if (ablate)
+            return runAblate(n > 0 ? n : 1000, frames > 0 ? frames : 120, mode);
         if (windowed)
             return runWindowed(n > 0 ? n : 1000, frames > 0 ? frames : 120, mode);
     }
@@ -275,7 +378,30 @@ int main(int argc, char** argv)
             const double ms = nowMs() - t0;
             if (ms < best) best = ms;
         }
-        std::printf("raw drawPixmap: %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+        // 空 painter: 只构造/析构 (含 renderToImage 的固定开销)。所有 per-call 数字都要减掉它。
+        best = 1e30;
+        for (int f = 0; f < 5; f++) {
+            const double t0 = nowMs();
+            {
+                JZPainter p(img);
+            }
+            const double ms = nowMs() - t0;
+            if (ms < best) best = ms;
+        }
+        std::printf("empty painter:   %8.3f ms  (fixed, subtract before dividing by N)\n", best);
+
+        best = 1e30;
+        for (int f = 0; f < 5; f++) {
+            const double t0 = nowMs();
+            {
+                JZPainter p(img);
+                for (int i = 0; i < N; i++)
+                    p.drawPixmap(glow, (i * 37) % 800, (i * 53) % 600, 22, 22);
+            }
+            const double ms = nowMs() - t0;
+            if (ms < best) best = ms;
+        }
+        std::printf("raw drawPixmap:  %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
 
         best = 1e30;
         for (int f = 0; f < 5; f++) {
@@ -305,6 +431,172 @@ int main(int argc, char** argv)
             if (ms < best) best = ms;
         }
         std::printf("save/restore : %8.2f ms  (%.3f us/pair)\n", best, best * 1000.0 / N);
+
+        // 单次变换切换: 1 个 Change 任务 + 1 次 apply (只做 SetTransform, 无绘制)。
+        best = 1e30;
+        for (int f = 0; f < 5; f++) {
+            const double t0 = nowMs();
+            {
+                JZPainter p(img);
+                for (int i = 0; i < N; i++) {
+                    JZMatrix2D m;
+                    m.translate((i * 37) % 800, (i * 53) % 600);
+                    p.setTransform(m);
+                }
+            }
+            const double ms = nowMs() - t0;
+            if (ms < best) best = ms;
+        }
+        std::printf("raw setTransform: %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+
+        // 同一个矩阵重复设: 若成本只是"内存拷贝", 应该和不同矩阵一样快;
+        // 若明显来自 D2D 的批处理刷新, 两者也会一样 —— 用来区分"矩阵值"与"调用次数"。
+        best = 1e30;
+        for (int f = 0; f < 5; f++) {
+            const double t0 = nowMs();
+            {
+                JZPainter p(img);
+                JZMatrix2D same;
+                same.translate(10, 10);
+                for (int i = 0; i < N; i++)
+                    p.setTransform(same);
+            }
+            const double ms = nowMs() - t0;
+            if (ms < best) best = ms;
+        }
+        std::printf("setTransform(same): %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+
+        // 状态结构体拷贝: backend 每次 Push/Pop 都整份拷 StreamState (≈ PushTask 的字段)。
+        std::uintptr_t sink = 0;
+        (void)sink;
+        best = 1e30;
+        for (int f = 0; f < 5; f++) {
+            JZDrawPushTask src;
+            const double t0 = nowMs();
+            for (int i = 0; i < N; i++) {
+                JZDrawPushTask c = src;
+                c.matrix.at(0, 2) = (double)i;
+                sink += (std::uintptr_t)&c;
+            }
+            const double ms = nowMs() - t0;
+            if (ms < best) best = ms;
+        }
+        std::printf("copy PushTask(336B): %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+
+        best = 1e30;
+        for (int f = 0; f < 5; f++) {
+            JZFont src;
+            const double t0 = nowMs();
+            for (int i = 0; i < N; i++) {
+                JZFont c = src;
+                sink += (std::uintptr_t)c.size();
+            }
+            const double ms = nowMs() - t0;
+            if (ms < best) best = ms;
+        }
+        std::printf("copy JZFont:         %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+
+        best = 1e30;
+        for (int f = 0; f < 5; f++) {
+            JZBrush src;
+            const double t0 = nowMs();
+            for (int i = 0; i < N; i++) {
+                JZBrush c = src;
+                sink += (std::uintptr_t)c.style();
+            }
+            const double ms = nowMs() - t0;
+            if (ms < best) best = ms;
+        }
+        std::printf("copy JZBrush:        %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+        std::fflush(stdout);
+    }
+
+    // ---- 任务对象探针: make_shared 与 addTask 的纯 C++ 成本 (不 render) ----
+    std::printf("--- task probes @10000 (alloc only, no render, min of 5) ---\n");
+    {
+        const int N = 10000;
+        std::uintptr_t sink = 0;
+        std::printf("sizeof: Push=%zu Change=%zu Pixmap=%zu Pop=%zu\n",
+                    sizeof(JZDrawPushTask), sizeof(JZDrawChangeTask),
+                    sizeof(JZPixmapTask), sizeof(JZDrawPopTask));
+
+        auto probe = [&](const char* name, auto fn) {
+            double best = 1e30;
+            for (int f = 0; f < 5; ++f) {
+                const double t0 = nowMs();
+                for (int i = 0; i < N; ++i) {
+                    auto p = fn();
+                    sink += (std::uintptr_t)p.get();
+                }
+                const double ms = nowMs() - t0;
+                if (ms < best) best = ms;
+            }
+            std::printf("%-24s %8.2f ms  %7.3f us/call\n", name, best, best * 1000.0 / N);
+        };
+
+        probe("make_shared<Push>", [] { return std::make_shared<JZDrawPushTask>(); });
+        probe("make_shared<Change>", [] { return std::make_shared<JZDrawChangeTask>(); });
+        probe("make_shared<Pixmap>", [] { return std::make_shared<JZPixmapTask>(); });
+        probe("make_unique<Pixmap>", [] { return std::make_unique<JZPixmapTask>(); });
+
+        // addTask 的纯 push 成本: 对象预先造好, 计时段只做 move + vector push_back。
+        {
+            JZLayer layer;
+            std::vector<std::shared_ptr<JZDrawTask>> pre;
+            pre.reserve((size_t)N);
+            for (int i = 0; i < N; ++i)
+                pre.push_back(std::make_shared<JZPixmapTask>());
+            double best = 1e30;
+            for (int f = 0; f < 5; ++f) {
+                layer.clearTasks();
+                const double t0 = nowMs();
+                for (int i = 0; i < N; ++i)
+                    layer.addTask(std::move(pre[(size_t)i]));
+                const double ms = nowMs() - t0;
+                if (ms < best) best = ms;
+                for (int i = 0; i < N; ++i)     // 计时之外重新填, 供下一轮
+                    pre[(size_t)i] = std::make_shared<JZPixmapTask>();
+            }
+            std::printf("%-24s %8.2f ms  %7.3f us/call\n", "addTask(move)", best, best * 1000.0 / N);
+            layer.clearTasks();
+        }
+        std::printf("(sink=%llu)\n", (unsigned long long)sink);
+        std::fflush(stdout);
+    }
+
+    // ---- push/pop 成本拆解: clip 栈 vs SetTransform vs Change ----
+    // Painter 构造时带控件 clip, apply() 对每个 Push/Pop/Change 都会
+    // PopClip -> SetIdentity -> PushClip -> SetWorld。把 clip 置空就能分离这部分。
+    std::printf("--- push/pop breakdown @10000 (min of 5) ---\n");
+    {
+        const int N = 10000;
+        JZImage img = JZImage::create(800, 600);
+
+        auto probe = [&](const char* name, bool clearClip, bool withTranslate) {
+            double best = 1e30;
+            for (int f = 0; f < 5; ++f) {
+                const double t0 = nowMs();
+                {
+                    JZPainter p(img);
+                    if (clearClip)
+                        p.setClip(JZRect());       // 空 clip: apply 不再 pop/push 裁剪栈
+                    for (int i = 0; i < N; ++i) {
+                        p.save();
+                        if (withTranslate)
+                            p.translate((i * 37) % 800, (i * 53) % 600);
+                        p.restore();
+                    }
+                }
+                const double ms = nowMs() - t0;
+                if (ms < best) best = ms;
+            }
+            std::printf("%-34s %8.2f ms  %7.3f us/call\n", name, best, best * 1000.0 / N);
+        };
+
+        probe("save+translate+restore (clip on)", false, true);
+        probe("save+translate+restore (clip off)", true, true);
+        probe("save+restore (clip on)", false, false);
+        probe("save+restore (clip off)", true, false);
         std::fflush(stdout);
     }
 

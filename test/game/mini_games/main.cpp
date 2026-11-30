@@ -88,7 +88,7 @@ public:
             "Danmaku     Arrow/WASD move, Space fire, Shift focus, R restart",
             "Shooter     Arrow/WASD move, Space fire, R restart",
             "Mario       Left/Right move, Space/Up jump, R restart",
-            "Hex War     1/2/3 pick unit, click bottom bar too, R restart, auto battle",
+            "Hex War     R new random map, 1/2/3 pick unit, click bottom bar, auto battle",
             "Auto        --auto danmaku|shooter|mario|hex enters a game directly",
             "Debug       F3 toggles the FPS / scene stats overlay",
         };
@@ -120,7 +120,7 @@ public:
         m_list->appendItem(new GameItem("Danmaku", "弹幕 / 序列动画 / AABB 碰撞", "01"));
         m_list->appendItem(new GameItem("Shooter", "纵版射击 / 道具 / 矩阵变换", "02"));
         m_list->appendItem(new GameItem("Mario", "平台跳跃 / TileMap / 序列动画", "03"));
-        m_list->appendItem(new GameItem("Hex War", "六边形战棋 / 双城堡 / 自动出兵战斗", "04"));
+        m_list->appendItem(new GameItem("Hex War", "六边形战棋 / 随机地图 / 双城堡 / 自动出兵战斗", "04"));
         m_list->appendItem(new GameItem("Help", "按键说明 / 本示例结构", "05"));
         m_list->appendItem(new GameItem("Exit", "退出小游戏合集", "x"));
         m_list->setCurrentIndex(0);

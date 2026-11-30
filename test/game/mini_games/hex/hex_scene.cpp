@@ -1,5 +1,9 @@
 #include "hex_scene.h"
 
+#include "JZTileAutoTiler.h"
+#include "rect_map_gen.h"
+#include "terrain_tiles.h"
+
 #include "JZApplication.h"
 #include "JZBrush.h"
 #include "JZColor.h"
@@ -19,35 +23,20 @@
 #include <string>
 
 namespace {
-// 把一套动作集里的 clip 纹理换成染色版 (动画帧矩形不变, 只是图集换了)。
-std::shared_ptr<const JZSpriteActionSet> tintActions(
-    const std::shared_ptr<const JZSpriteActionSet>& src, const JZPixmap& tex)
-{
-    if (!src || tex.isNull())
-        return src;
-    JZSpriteActionSet out;
-    for (const std::string& name : src->names()) {
-        const JZSpriteAction* a = src->find(name);
-        if (!a)
-            continue;
-        JZSpriteAction copy = *a;
-        if (copy.clip) {
-            JZAnimClip c = *copy.clip;
-            c.texture = tex;
-            copy.clip.reset(new JZAnimClip(c));
-        }
-        out.add(copy);
-    }
-    return std::shared_ptr<const JZSpriteActionSet>(new JZSpriteActionSet(out));
-}
-
-const int kTw = 38;
-const int kTh = 44;
-const int kCols = 40;          // 18 -> 40: 大地图 (需要相机滚动)
-const int kRows = 26;          // 12 -> 26
+const int kTile = 64;          // H3 原砖 32x32, 放大 2 倍
+const int kCols = 40;
+const int kRows = 26;
+// 语义: 0 草 / 1 路 / 2 海; 图集布局与掩码表全部来自 terrain_tiles.h (导出脚本生成)
+const int kSemGrass = rectmap::Grass;
+const int kSemRoad = rectmap::Road;
+const int kSemSea = rectmap::River;
+const int kRectNeighbors[8][2] = {
+    {1, 0}, {1, -1}, {0, -1}, {-1, -1},
+    {-1, 0}, {-1, 1}, {0, 1}, {1, 1}
+};
 const int kCastleHp = 300;
 const int kMaxUnits = 20;
-const double kAggro = 5.0 * kTw;      // 警戒半径 (世界像素)
+const double kAggro = 5.0 * kTile;     // 警戒半径 (世界像素)
 const double kBaseIncome = 4.0;       // 城堡基础收入 /秒
 const double kMineIncome = 2.5;       // 每座金矿 /秒
 const double kStartGold = 150.0;
@@ -126,9 +115,9 @@ double unitDamage(HexScene::UnitKind kind)
 double unitRange(HexScene::UnitKind kind)
 {
     switch (kind) {
-    case HexScene::UnitKind::Sword:  return kTw * 1.5;
-    case HexScene::UnitKind::Archer: return kTw * 3.4;
-    default:                         return kTw * 1.7;
+    case HexScene::UnitKind::Sword:  return kTile * 1.5;
+    case HexScene::UnitKind::Archer: return kTile * 3.4;
+    default:                         return kTile * 1.7;
     }
 }
 
@@ -151,59 +140,16 @@ void HexScene::enter(JZGameView* view)
 {
     JZGameScene::enter(view);
     setFocus();
-    buildAtlas();
-    buildMap();
     loadResources();
     camera().setWorldBounds(mapExtent());
     camera().setZoom(1.0);
-    resetBattle();
+    resetBattle();               // 内建 buildMap(): 每局重新随机地图
     startLoop();
-}
-
-void HexScene::buildAtlas()
-{
-    JZImage img = JZImage::create(kTw * 4, kTh);
-    {
-    JZPainter p(img);
-    p.fillRect(0, 0, kTw * 4, kTh, JZColor(0, 0, 0, 0));
-    for (int i = 0; i < 4; ++i) {
-        const bool pointy = i < 2;
-        const JZColor fill = (i % 2 == 0) ? JZColor(70, 152, 88) : JZColor(48, 110, 186);
-        const double ox = i * kTw + kTw * 0.5;
-        const double cy = kTh * 0.5;
-        const double hw = kTw * 0.5;
-        const double hh = kTh * 0.5;
-        JZPainterPath path;
-        if (pointy) {
-            path.moveTo(ox, cy - hh);
-            path.lineTo(ox + hw, cy - hh * 0.5);
-            path.lineTo(ox + hw, cy + hh * 0.5);
-            path.lineTo(ox, cy + hh);
-            path.lineTo(ox - hw, cy + hh * 0.5);
-            path.lineTo(ox - hw, cy - hh * 0.5);
-        } else {
-            path.moveTo(ox - hw, cy);
-            path.lineTo(ox - hw * 0.5, cy - hh);
-            path.lineTo(ox + hw * 0.5, cy - hh);
-            path.lineTo(ox + hw, cy);
-            path.lineTo(ox + hw * 0.5, cy + hh);
-            path.lineTo(ox - hw * 0.5, cy + hh);
-        }
-        path.closeSubpath();
-        p.setBrush(JZBrush(fill));
-        p.fillPath(path);
-        p.setPen(JZPen(JZColor(18, 36, 28), 1));
-        p.drawPath(path);
-    }
-    }
-    m_atlas = JZPixmap::fromImage(img);
-    m_tileset = JZTileset(m_atlas, kTw, kTh);
 }
 
 JZBody HexScene::mapExtent() const
 {
-    return JZBody(0, 0, kCols * kTw + kTw * 0.5,
-                  (kRows - 1) * 0.75 * kTh + kTh);
+    return JZBody(0, 0, kCols * kTile, kRows * kTile);
 }
 
 bool HexScene::inMap(int c, int r) const
@@ -226,58 +172,85 @@ std::vector<HexScene::Cell> HexScene::footprint(int anchorC, int anchorR) const
 
 void HexScene::buildMap()
 {
-    m_map.setTileset(m_tileset);
-    m_map.setGrid(JZTileMap::Grid::HexPointy, JZTileMap::HexOffset::Odd);
+    const rectmap::Result gen = rectmap::generate(kCols, kRows, rectmap::randomSeed());
+    m_seed = gen.seed;
+    m_bridgeRows = gen.bridgeRows;
+    m_riverCenter = gen.riverCenter;
+    m_riverWidth = gen.riverWidth;
+    m_blueGuards = gen.blueGuards;
+    m_redGuards = gen.redGuards;
 
-    std::vector<int> tiles((size_t)kCols * kRows, 0);
-    const auto put = [&](int c, int r, int id) {
-        if (inMap(c, r))
-            tiles[(size_t)r * kCols + c] = id;
-    };
+    // 语义层: 玩法碰撞只看这张图; 三张渲染层由自动选砖器从语义图生成。
+    m_terrain.setTileset(m_tileset);
+    m_terrain.setGrid(JZTileMap::Grid::Rect);
+    // setTileset 默认把所有 id 标成实心, 草地/道路必须显式解除。
+    m_terrain.setSolid(kSemGrass, false);
+    m_terrain.setSolid(kSemRoad, false);
+    m_terrain.setSolid(kSemSea, true);
+    m_terrain.setTiles(kCols, kRows, gen.tiles);
 
-    // 纵贯地图的河 (两列), 四座桥
-    for (int r = 0; r < kRows; ++r) {
-        put(19, r, 1);
-        put(20, r, 1);
+    // 草地只有一种地貌, 16 张是同质贴图 -> 走变体池, 按格子 hash 挑, 不参与掩码。
+    std::vector<int> grassPool;
+    for (int i = 0; i < hexterrain::kGrassCount; ++i)
+        grassPool.push_back(hexterrain::kGrassBase + i);
+    JZTileAutoTiler grass;
+    grass.setTerrainId(kSemGrass);
+    grass.setNeighbors(JZTileAutoTiler::Neighbors::Four);
+    grass.setOtherTile(hexterrain::kGrassBase);
+    grass.setVariantPool(grassPool);
+    // 道路: 4 邻 16 掩码, 朝向已在导出期烘焙好。
+    JZTileAutoTiler road;
+    road.setTerrainId(kSemRoad);
+    road.setNeighbors(JZTileAutoTiler::Neighbors::Four);
+    road.setOtherTile(-1);
+    road.setTable(std::vector<int>(hexterrain::kRoadByMask,
+                                   hexterrain::kRoadByMask + 16));
+    road.setFallback(hexterrain::kRoadByMask[0xF]);
+    // 海面: 八邻 256 掩码, 边/角/内角都有对应砖 (导出脚本旋转补齐)。
+    JZTileAutoTiler sea;
+    sea.setTerrainId(kSemSea);
+    sea.setNeighbors(JZTileAutoTiler::Neighbors::Eight);
+    sea.setCornerMerge(false);
+    sea.setOtherTile(-1);
+    sea.setTable(std::vector<int>(hexterrain::kSeaByMask,
+                                  hexterrain::kSeaByMask + 256));
+    sea.setFallback(hexterrain::kSeaWater);
+
+    for (JZTileMap* layer : {&m_map, &m_roadMap, &m_seaMap}) {
+        layer->setTileset(m_tileset);
+        layer->setGrid(JZTileMap::Grid::Rect);
     }
-    for (int r : {7, 8, 17, 18}) {
-        put(19, r, 0);
-        put(20, r, 0);
-    }
-    // 零散的水塘 (不可走的障碍)
-    for (const auto& c : {std::make_pair(6, 11), std::make_pair(7, 11),
-                          std::make_pair(6, 12), std::make_pair(33, 14),
-                          std::make_pair(34, 14), std::make_pair(34, 13)})
-        put(c.first, c.second, 1);
+    grass.apply(m_terrain, m_map);
+    road.apply(m_terrain, m_roadMap);
+    sea.apply(m_terrain, m_seaMap);
 
-    // 城堡 (各占 2x2 格)
+    // 城堡位置固定 (各占 2x2 格); 随机生成器已保证城堡及其外圈是草地。
     m_castles.clear();
     Castle blue;
     blue.team = Team::Blue;
-    blue.cells = footprint(2, kRows - 4);
+    blue.cells = rectmap::castleCells(kCols, kRows, 0);
     Castle red;
     red.team = Team::Red;
-    red.cells = footprint(kCols - 4, 2);
-    for (const Castle* c : {&blue, &red})
-        for (const Cell& cell : c->cells)
-            put(cell.first, cell.second, 0);
-    m_castles.push_back(blue);
-    m_castles.push_back(red);
+    red.cells = rectmap::castleCells(kCols, kRows, 1);
+    for (Castle* c : {&blue, &red}) {
+        c->art = m_castleArt[(int)c->team];
+        m_castles.push_back(*c);
+    }
 
-    // 金矿 (资源建筑): 四方各一座, 谁先派兵站到旁边归谁
+    // 金矿: 中心对称的 4 座, 谁先派兵站到旁边归谁。
     m_mines.clear();
-    for (const auto& mc : {std::make_pair(10, 6), std::make_pair(29, 19),
-                           std::make_pair(10, 19), std::make_pair(29, 6)}) {
+    for (const rectmap::Cell& mc : gen.mines) {
         Mine m;
         m.cell = mc;
         m.owner = -1;
         m.capture = 0;
-        put(mc.first, mc.second, 0);
         m_mines.push_back(m);
     }
 
-    m_map.setTiles(kCols, kRows, std::move(tiles));
-    m_map.setSolid(0, false);
+    std::printf("[hex] map seed %u  bridges %zu  mines %zu  guards %zu/%zu\n",
+                m_seed, m_bridgeRows.size(), m_mines.size(),
+                m_blueGuards.size(), m_redGuards.size());
+    std::fflush(stdout);
 }
 
 void HexScene::loadResources()
@@ -286,24 +259,24 @@ void HexScene::loadResources()
     res->setBaseDir(jzApp->applicationDirPath());
     res->loadManifest("hex_assets/manifest.json");
 
-    // 蓝色一套素材, 红队由色相旋转染色得到 (约 140°: 蓝 -> 红)
-    const double kRedHue = 140.0;
+    m_atlas = res->pixmap("terrain");
+    m_tileset = JZTileset(m_atlas, kTile, kTile);
+    m_mineArt = res->pixmap("gold_mine");
+
+    // 暂不做阵营染色: 双方共用同一套 H3 素材, 只靠血条/选中框/HUD 区分。
     m_castleArt[0] = res->pixmap("castle_blue");
-    m_castleArt[1] = res->pixmapTinted("castle_blue", kRedHue);
+    m_castleArt[1] = m_castleArt[0];
     for (int i = 0; i < 3; ++i) {
         const char* name = unitResName((UnitKind)i);
         m_unitIcons[i] = res->pixmap(std::string("unit_") + name);
-        auto blueActions = res->actions(name);
-        m_unitActions[0][i] = blueActions;
-        m_unitActions[1][i] = tintActions(
-            blueActions, res->pixmapTinted(std::string(name) + "_sheet", kRedHue));
+        m_unitActions[0][i] = res->actions(name);
+        m_unitActions[1][i] = m_unitActions[0][i];
     }
-    for (int i = 0; i < 2; ++i)
-        m_castles[i].art = m_castleArt[i];
 }
 
 void HexScene::resetBattle()
 {
+    buildMap();                  // R 键重开 = 换一张随机地图
     m_units.clear();
     m_selectedId = -1;
     m_nextId = 1;
@@ -348,8 +321,8 @@ bool HexScene::walkableAt(int col, int row) const
 {
     if (!inMap(col, row))
         return false;
-    const int id = m_map.tileAt(col, row);
-    return (id < 0 || !m_map.isSolidId(id)) &&
+    const int id = m_terrain.tileAt(col, row);
+    return (id < 0 || !m_terrain.isSolidId(id)) &&
            !castleOccupies(col, row) && !mineOccupies(col, row);
 }
 
@@ -358,9 +331,8 @@ HexScene::Cell HexScene::spawnCell(const Castle& c) const
     // 优先找一个"附近没有单位"的空格, 避免一群人叠在同一个出生点
     Cell fallback{-1, -1};
     for (const Cell& base : c.cells) {
-        for (int dir = 0; dir < 6; ++dir) {
-            int nc = 0, nr = 0;
-            m_map.hexNeighbor(base.first, base.second, dir, nc, nr);
+        for (const auto& d : kRectNeighbors) {
+            const int nc = base.first + d[0], nr = base.second + d[1];
             if (!walkableAt(nc, nr))
                 continue;
             if (fallback.first < 0)
@@ -385,9 +357,8 @@ HexScene::Cell HexScene::castleApproach(const Castle& c, const Unit& u) const
     Cell best{-1, -1};
     double bestD = 1e100;
     for (const Cell& base : c.cells) {
-        for (int dir = 0; dir < 6; ++dir) {
-            int nc = 0, nr = 0;
-            m_map.hexNeighbor(base.first, base.second, dir, nc, nr);
+        for (const auto& d : kRectNeighbors) {
+            const int nc = base.first + d[0], nr = base.second + d[1];
             if (!walkableAt(nc, nr))
                 continue;
             double x = 0, y = 0;
@@ -474,8 +445,9 @@ void HexScene::setAction(Unit& u, const std::string& name)
 void HexScene::repathTo(Unit& u, Cell goal)
 {
     JZTilePathFinder::Options opt;
+    opt.rectDiagonal = true;        // H3 大地图是方格 8 向移动
     opt.walkable = [this](int c, int r, int) { return walkableAt(c, r); };
-    JZTilePathFinder finder(m_map, opt);
+    JZTilePathFinder finder(m_terrain, opt);
     std::vector<Cell> path;
     u.pathGoal = goal;
     u.repathCd = 0.7;
@@ -556,7 +528,7 @@ bool HexScene::nearCastle(const Unit& u, const Castle& c) const
         double x = 0, y = 0;
         m_map.tileCenter(cell.first, cell.second, x, y);
         const double dx = x - u.x, dy = y - u.y;
-        if (dx * dx + dy * dy < (kTw * 1.7) * (kTw * 1.7))
+        if (dx * dx + dy * dy < (kTile * 1.7) * (kTile * 1.7))
             return true;
     }
     return false;
@@ -706,16 +678,14 @@ bool HexScene::recruit(Team team, UnitKind kind, bool free)
 
 void HexScene::spawnInitialGuards()
 {
-    // 中线两座桥头各放 2 个驻守单位 (免费): 不操作也能看到
+    // 每局随桥头生成守卫: 不操作也能看到
     // "原地驻守 -> 自动发现敌人 -> 追过去打 -> 打回守卫点" 的完整流程。
-    static const Cell kBlueGuards[2] = {{18, 8}, {18, 17}};
-    static const Cell kRedGuards[2] = {{21, 8}, {21, 17}};
-    for (const Cell& c : kBlueGuards) {
+    for (const Cell& c : m_blueGuards) {
         if (walkableAt(c.first, c.second))
             spawnUnitAt(Team::Blue, UnitKind::Sword, c);
     }
     // 红方用弓手: 和蓝方剑士对打时蓝方能活下来 → 打完走回守卫点, 演示"返回"
-    for (const Cell& c : kRedGuards) {
+    for (const Cell& c : m_redGuards) {
         if (walkableAt(c.first, c.second))
             spawnUnitAt(Team::Red, UnitKind::Archer, c);
     }
@@ -727,18 +697,15 @@ void HexScene::updateEconomy(double dt)
         c.gold += kBaseIncome * dt;
 
     for (Mine& m : m_mines) {
-        // 谁有单位站在相邻格 (六边形距离 <= 1), 就算谁在占领
+        // 谁有单位站在相邻格 (方格八邻), 就算谁在占领
         int t = -1;
         m_units.forEach([&](JZSprite& s) {
             const Unit& u = static_cast<const Unit&>(s);
             if (t >= 0 || u.dead)
                 return;
-            int q1 = 0, r1 = 0, q2 = 0, r2 = 0;
-            m_map.hexToAxial(m.cell.first, m.cell.second, q1, r1);
-            m_map.hexToAxial(u.cell.first, u.cell.second, q2, r2);
-            const int dq = q1 - q2, dr = r1 - r2;
-            const int dist = (std::abs(dq) + std::abs(dr) + std::abs(dq + dr)) / 2;
-            if (dist <= 1)
+            const int dc = std::abs(m.cell.first - u.cell.first);
+            const int dr = std::abs(m.cell.second - u.cell.second);
+            if (std::max(dc, dr) <= 1)
                 t = (int)u.team;
         });
 
@@ -910,15 +877,9 @@ void HexScene::renderBackground(JZPainter* p)
 void HexScene::outline(JZPainter* p, int col, int row,
                        const JZColor& color, int width) const
 {
-    double v[6][2];
-    m_map.hexVertices(col, row, v);
-    JZPainterPath path;
-    path.moveTo(v[0][0], v[0][1]);
-    for (int i = 1; i < 6; ++i)
-        path.lineTo(v[i][0], v[i][1]);
-    path.closeSubpath();
+    const JZBody b = m_map.tileBody(col, row);
     p->setPen(JZPen(color, width));
-    p->drawPath(path);
+    p->drawRect((int)b.x, (int)b.y, (int)b.w, (int)b.h);
 }
 
 void HexScene::drawCastle(JZPainter* p, const Castle& c) const
@@ -934,7 +895,7 @@ void HexScene::drawCastle(JZPainter* p, const Castle& c) const
     cx /= (double)c.cells.size();
     cy /= (double)c.cells.size();
     if (!c.art.isNull())
-        p->drawPixmap(c.art, (int)(cx - 44), (int)(cy - 50), 88, 88);
+        p->drawPixmap(c.art, (int)(cx - 48), (int)(cy - 58), 96, 75);
 
     const int bw = 96;
     p->fillRect((int)(cx - bw / 2), (int)(cy - 58), bw, 6, JZColor(18, 24, 36));
@@ -956,16 +917,11 @@ void HexScene::drawMine(JZPainter* p, const Mine& m) const
     outline(p, m.cell.first, m.cell.second,
             m.owner >= 0 ? teamColor((Team)m.owner) : JZColor(150, 150, 160), 1);
 
-    p->fillEllipse((int)(cx - 14), (int)(cy - 14), 28, 28, JZColor(120, 92, 40));
-    p->setPen(JZPen(JZColor(235, 200, 90), 2));
-    p->drawEllipse((int)(cx - 14), (int)(cy - 14), 28, 28);
-    JZFont f(13);
-    p->setFont(f);
-    p->setPen(JZPen(JZColor(255, 235, 150)));
-    p->drawText((int)(cx - 5), (int)(cy - 8), "G");
+    if (!m_mineArt.isNull())
+        p->drawPixmap(m_mineArt, (int)(cx - 24), (int)(cy - 30), 48, 38);
     if (m.owner >= 0) {
         p->setPen(JZPen(teamColor((Team)m.owner), 2));
-        p->drawEllipse((int)(cx - 19), (int)(cy - 19), 38, 38);
+        p->drawRect((int)(cx - 26), (int)(cy - 30), 52, 40);
     }
     if (m.capture > 0.01) {
         p->fillRect((int)(cx - 16), (int)(cy + 16), 32, 3, JZColor(20, 26, 36));
@@ -978,6 +934,8 @@ void HexScene::renderWorld(JZPainter* p)
 {
     const JZBody view = visibleWorld();
     m_map.draw(p, view);
+    m_roadMap.draw(p, view);
+    m_seaMap.draw(p, view);
     for (const Mine& m : m_mines)
         drawMine(p, m);
     for (const Castle& c : m_castles)
@@ -1051,14 +1009,22 @@ void HexScene::drawMinimap(JZPainter* p)
         my = iy + wy / ext.h * ih;
     };
 
-    // 河
-    {
-        double x0 = 19 * kTw, x1 = 21 * kTw;
-        double mx0 = 0, my0 = 0, mx1 = 0, my1 = 0;
-        toM(x0, 0, mx0, my0);
-        toM(x1, ext.h, mx1, my1);
-        p->fillRect((int)mx0, (int)my0, (int)(mx1 - mx0), (int)(my1 - my0),
-                    JZColor(44, 90, 140));
+    // 道路与河流: 逐格读语义层。格子尺寸必须按**小地图**尺寸算,
+    // 不是世界砖尺寸 (否则每格画 64px, 整块面板糊成一团色块)。
+    const double cellW = (double)iw / kCols;
+    const double cellH = (double)ih / kRows;
+    for (int r = 0; r < kRows; ++r) {
+        for (int c = 0; c < kCols; ++c) {
+            const int id = m_terrain.tileAt(c, r);
+            if (id != kSemRoad && id != kSemSea)
+                continue;
+            double wx = 0, wy = 0, mx = 0, my = 0;
+            m_map.tileCenter(c, r, wx, wy);
+            toM(wx, wy, mx, my);
+            p->fillRect((int)(mx - cellW * 0.4), (int)(my - cellH * 0.4),
+                        (int)(cellW * 0.8) + 1, (int)(cellH * 0.8) + 1,
+                        id == kSemSea ? JZColor(44, 90, 140) : JZColor(150, 120, 70));
+        }
     }
     // 金矿
     for (const Mine& m : m_mines) {
@@ -1120,7 +1086,9 @@ void HexScene::renderHud(JZPainter* p)
 
     p->setFont(title);
     p->setPen(JZPen(JZColor(232, 240, 255)));
-    p->drawText(26, 18, "Hex War - 率土-like sandbox");
+    char titleBuf[96];
+    std::snprintf(titleBuf, sizeof(titleBuf), "Hex War - random map  seed %u", m_seed);
+    p->drawText(26, 18, titleBuf);
 
     p->setFont(small);
     char buf[160];
@@ -1148,7 +1116,7 @@ void HexScene::renderHud(JZPainter* p)
     // ---- 操作提示 ----
     p->setPen(JZPen(JZColor(150, 175, 210)));
     p->drawText(12, height() - 106,
-                "1/2/3 recruit   click own unit = select   click ground = move   "
+                "R new map   1/2/3 recruit   click own unit = select   click ground = move   "
                 "click enemy = attack   right click = cancel   WASD/arrows = pan");
 
     // ---- 底部招募栏 ----
@@ -1277,13 +1245,15 @@ void HexScene::sceneMouseMoveEvent(JZSceneMouseEvent* event)
 
 std::string HexScene::debugText() const
 {
-    char buf[192];
+    int owned[2] = {0, 0};
+    for (const Mine& m : m_mines)
+        if (m.owner >= 0 && m.owner < 2)
+            ++owned[m.owner];
+    char buf[224];
     std::snprintf(buf, sizeof(buf),
-                  "\nUnits %zu  Castle %d/%d  Mine %d/%d  Cam %.0f,%.0f",
-                  m_units.size(), std::max(0, m_castles[1].hp),
-                  std::max(0, m_castles[0].hp),
-                  mineOwnerAt(10, 6) >= 0 ? 1 : 0,
-                  mineOwnerAt(29, 19) >= 0 ? 1 : 0,
-                  camera().x(), camera().y());
+                  "\nSeed %u  bridges %zu  Units %zu  Castle %d/%d  Mine %d/%d  Cam %.0f,%.0f",
+                  m_seed, m_bridgeRows.size(), m_units.size(),
+                  std::max(0, m_castles[1].hp), std::max(0, m_castles[0].hp),
+                  owned[0], owned[1], camera().x(), camera().y());
     return JZGameScene::debugText() + buf;
 }

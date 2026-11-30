@@ -69,6 +69,18 @@ int JZTileAutoTiler::tileFor(int mask) const
     return m_fallback;
 }
 
+int JZTileAutoTiler::tileFor(int mask, int col, int row) const
+{
+    if (!m_variants.empty()) {
+        unsigned h = (unsigned)col * 73856093u ^ (unsigned)row * 19349663u ^ m_variantSeed;
+        h ^= h >> 13;
+        h *= 2654435761u;
+        h ^= h >> 16;
+        return m_variants[(size_t)(h % m_variants.size())];
+    }
+    return tileFor(mask);
+}
+
 std::vector<int> JZTileAutoTiler::build(const JZTileMap& terrain) const
 {
     const int cols = terrain.columns();
@@ -80,9 +92,11 @@ std::vector<int> JZTileAutoTiler::build(const JZTileMap& terrain) const
     out.assign((size_t)cols * rows, m_otherTile);
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            if (terrain.tileAt(c, r) != m_terrainId)
+            const bool mine = terrain.tileAt(c, r) == m_terrainId;
+            if (!mine && m_variants.empty())
                 continue;               // 留给别的地形层 (otherTile)
-            out[(size_t)r * cols + c] = tileFor(maskAt(terrain, c, r));
+            out[(size_t)r * cols + c] =
+                tileFor(mine ? maskAt(terrain, c, r) : 0, c, r);
         }
     }
     return out;

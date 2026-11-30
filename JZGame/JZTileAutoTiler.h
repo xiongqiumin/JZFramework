@@ -69,6 +69,16 @@ public:
     void setFallback(int id) { m_fallback = id; }
     int fallback() const { return m_fallback; }
 
+    // 同质变体池: 非空时每格按 (col,row,seed) 的确定性 hash 从池里挑一张, 不看掩码,
+    // 也覆盖 otherTile。用于草地这种"只有一种地貌、却有 N 张平铺贴图"的情况
+    // (否则整片草地只会用同一张砖)。同一张语义图每次生成结果都一样, 不会每帧闪。
+    void setVariantPool(std::vector<int> ids, unsigned seed = 0)
+    {
+        m_variants = std::move(ids);
+        m_variantSeed = seed;
+    }
+    const std::vector<int>& variantPool() const { return m_variants; }
+
     // 该模式最多多少种掩码 (16 / 256 / 64), 便于校验表长度。
     int expectedTableSize() const
     {
@@ -84,6 +94,8 @@ public:
 
     // 掩码 -> tile id; 表里没定义就回落 fallback。
     int tileFor(int mask) const;
+    // 带坐标的版本: 变体池非空时按坐标挑, 否则等价于 tileFor(mask)。
+    int tileFor(int mask, int col, int row) const;
 
     // 生成渲染层的行优先数组 (长度 = cols*rows)。
     std::vector<int> build(const JZTileMap& terrain) const;
@@ -98,6 +110,8 @@ private:
     bool m_cornerMerge = true;
     Neighbors m_neighbors = Neighbors::Four;
     std::vector<int> m_table;
+    std::vector<int> m_variants;
+    unsigned m_variantSeed = 0;
 };
 
 #endif // !JZ_GAME_TILE_AUTOTILER_H_

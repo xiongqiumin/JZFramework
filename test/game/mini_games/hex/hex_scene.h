@@ -10,6 +10,7 @@
 #include "JZTilePathFinder.h"
 #include "JZPixmap.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -19,8 +20,9 @@ class JZMouseEvent;
 struct JZSceneMouseEvent;
 
 // ============================================================================
-// 六边形"率土-like"沙盘 (演示用最小闭环):
-//   * 40x26 大地图 + 相机滚动 (WASD/方向键) + 右上角小地图 (点击跳转)
+// 方格冒险沙盘 (H3 大地图形制, 演示用最小闭环):
+//   * 40x26 随机大地图 (河/桥/道路/金矿每局重生成, 城堡固定) + 相机滚动 + 小地图
+//   * 语义图 (草/路/河) 经 JZTileAutoTiler 按四邻掩码自动选砖; 素材取自 H3 DEF
 //   * 双方城堡 + 4 座金矿资源建筑 (相邻占领, 每秒产出)
 //   * 出兵要钱: 1/2/3 或点底部按钮招募 (扣金), 红方 AI 自动招募
 //   * 鼠标选中自己的部队后下发指令: 点地面=移动, 点敌人=攻击, 点敌城=攻城
@@ -93,7 +95,6 @@ private:
     };
 
     // ---- 初始化 ----
-    void buildAtlas();
     void buildMap();
     void loadResources();
     void resetBattle();
@@ -149,7 +150,17 @@ private:
 
     JZPixmap m_atlas;
     JZTileset m_tileset;
-    JZTileMap m_map;
+    JZTileMap m_map;                // 草地渲染层 (H3 GRASTL)
+    JZTileMap m_roadMap;            // 道路叠加层 (H3 dirtrd)
+    JZTileMap m_seaMap;             // 海面层 (H3 Watrtl, 自带海岸过渡)
+    JZTileMap m_terrain;            // 语义层: 0 草 / 1 路 / 2 河, 碰撞只查这层
+    JZPixmap m_mineArt;             // H3 金矿
+    uint32_t m_seed = 0;
+    std::vector<Cell> m_blueGuards;
+    std::vector<Cell> m_redGuards;
+    std::vector<int> m_bridgeRows;
+    int m_riverCenter = 0;
+    int m_riverWidth = 0;
     JZPixmap m_castleArt[2];
     JZPixmap m_unitIcons[3];
     std::shared_ptr<const JZSpriteActionSet> m_unitActions[2][3];

@@ -35,6 +35,4 @@ auto_code/**/runs/
 # cv 自检会写一张对照图(输出路径 = 运行时 cwd)，属运行产物
 JZJSEngine/js_wrapper/cv/selftest/*.png
 
-# hex mini game 的素材 (地形图集/兵种/城堡/金矿/manifest) 不入库:
-# 由 h3tool/export_hex_assets.py 从 H3 数据生成, 没有数据时生成占位素材
-test/game/mini_games/hex/assets/
+

@@ -1,0 +1,5 @@
+# 本目录的素材全由 h3tool/export_hex_assets.py 生成, 不入库。
+# 换机器/清空后先跑一遍 (没有 H3 数据会生成占位素材):
+#   python export_hex_assets.py <Heroes3 目录>  -o <本目录>
+*
+!.gitignore

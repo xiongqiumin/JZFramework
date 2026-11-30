@@ -440,26 +440,18 @@ void JZTileMap::hexFromAxial(int q, int r, int& col, int& row) const
     }
 }
 
-int JZTileMap::sameNeighborMask(int col, int row, bool eightNeighbor,
-                               bool outOfBoundsSame) const
+int JZTileMap::sameNeighborMask(int col, int row, bool eightNeighbor) const
 {
     const int self = tileAt(col, row);
     if (self < 0)
         return 0;                        // 空格不参与拼接
-
-    // 越界的那一格: 按策略算"同一地形"(边缘不描边) 或 "不同地形"(描一圈边界)。
-    const auto sameAt = [&](int c, int r) {
-        if (!containsCell(c, r))
-            return outOfBoundsSame;
-        return tileAt(c, r) == self;
-    };
 
     int mask = 0;
     if (isHex()) {
         for (int d = 0; d < 6; ++d) {
             int nc = col, nr = row;
             hexNeighbor(col, row, d, nc, nr);
-            if (sameAt(nc, nr))
+            if (tileAt(nc, nr) == self)
                 mask |= 1 << d;
         }
         return mask;
@@ -469,7 +461,7 @@ int JZTileMap::sameNeighborMask(int col, int row, bool eightNeighbor,
         static const int dx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
         static const int dy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
         for (int d = 0; d < 8; ++d) {
-            if (sameAt(col + dx[d], row + dy[d]))
+            if (tileAt(col + dx[d], row + dy[d]) == self)
                 mask |= 1 << d;
         }
         return mask;
@@ -478,7 +470,7 @@ int JZTileMap::sameNeighborMask(int col, int row, bool eightNeighbor,
     static const int dx[4] = {0, 1, 0, -1};
     static const int dy[4] = {-1, 0, 1, 0};
     for (int d = 0; d < 4; ++d) {
-        if (sameAt(col + dx[d], row + dy[d]))
+        if (tileAt(col + dx[d], row + dy[d]) == self)
             mask |= 1 << d;
     }
     return mask;

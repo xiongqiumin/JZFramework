@@ -44,9 +44,40 @@ int JZTileAutoTiler::maskAt(const JZTileMap& terrain, int col, int row) const
     if (terrain.tileAt(col, row) != m_terrainId)
         return 0;
 
+    // 掩码在 tiler 里自己算: "地图外算同类还是异类"是渲染策略, 不是地图数据的事实。
+    // 越界那格按策略处理, 其余按 tile id 是否相同。
+    const bool oobSame = m_oob == OutOfBounds::Same;
+    const auto sameAt = [&](int c, int r) {
+        if (!terrain.containsCell(c, r))
+            return oobSame;
+        return terrain.tileAt(c, r) == m_terrainId;
+    };
+
     const bool eight = m_neighbors == Neighbors::Eight;
-    int mask = terrain.sameNeighborMask(col, row, eight,
-                                        m_oob == OutOfBounds::Same);
+    int mask = 0;
+    if (terrain.isHex()) {
+        // 六边形地形按 6 邻走 (与 JZTileMap::sameNeighborMask 的位序一致)
+        for (int d = 0; d < 6; ++d) {
+            int nc = col, nr = row;
+            terrain.hexNeighbor(col, row, d, nc, nr);
+            if (sameAt(nc, nr))
+                mask |= 1 << d;
+        }
+    } else if (eight) {
+        static const int dx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+        static const int dy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+        for (int d = 0; d < 8; ++d) {
+            if (sameAt(col + dx[d], row + dy[d]))
+                mask |= 1 << d;
+        }
+    } else {
+        static const int dx[4] = {0, 1, 0, -1};
+        static const int dy[4] = {-1, 0, 1, 0};
+        for (int d = 0; d < 4; ++d) {
+            if (sameAt(col + dx[d], row + dy[d]))
+                mask |= 1 << d;
+        }
+    }
 
     if (eight && m_cornerMerge) {
         // 47-blob 的角位归并: 斜角只有在**两条相邻边都连通**时才算连通,

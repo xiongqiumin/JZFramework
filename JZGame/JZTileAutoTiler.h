@@ -101,7 +101,8 @@ public:
         }
     }
 
-    // 取某格的邻居掩码 (cornerMerge 已应用)。非本 terrain 的格子返回 0。
+    // 取某格的邻居掩码 (越界策略与 cornerMerge 都已应用)。非本 terrain 的格子返回 0。
+    // 掩码由本类自己按 terrain 的格子数据算 —— JZTileMap 只提供"越界即不同"的纯数据语义。
     int maskAt(const JZTileMap& terrain, int col, int row) const;
 
     // 掩码 -> tile id; 表里没定义就回落 fallback。

@@ -92,7 +92,7 @@ Result generate(int cols, int rows, uint32_t seed)
     };
 
     // 生成顺序: 1 大陆/海洋 -> 2 道路 -> 3 城堡/金矿 -> 4 连通校验
-    //           -> 5 图像优化 (由 JZTileAutoTiler 在渲染层完成, 见 HexScene::buildMap)
+    //           -> 5 图像优化 (由 JZTileAutoTiler 在渲染层完成, 见 WarScene::buildMap)
 
     // 1) 大陆与海洋: 中部海域宽 6~10 列, 每行中心与宽度都波动, 形成不规则海岸线。
     const int riverCenter = ri(cols * 2 / 5, cols * 3 / 5);

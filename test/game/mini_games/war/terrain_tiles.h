@@ -1,9 +1,9 @@
-// 由 h3tool/export_hex_assets.py 生成, 不要手改。
+// 由 war/tools/export_assets.py 生成, 不要手改。
 // 图集 16 列 x 3 行, 每格 64px: 行0 草地变体 / 行1 道路 4 邻 / 行2 海面 8 邻。
 // 道路/海面的朝向是导出期旋转烘焙好的, 运行期只查表。
 #pragma once
 
-namespace hexterrain {
+namespace warterrain {
 
 const int kCols = 16;
 const int kTileSize = 64;
@@ -39,4 +39,4 @@ const int kSeaByMask[256] = {
     34, 34, 41, 41, 41, 41, 41, 41, 44, 44, 32, 32, 44, 44, 32, 32,
 };
 
-} // namespace hexterrain
+} // namespace warterrain

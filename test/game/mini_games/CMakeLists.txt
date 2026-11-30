@@ -4,17 +4,17 @@ add_executable(test_game_mini_games
     danmaku/danmaku_scene.cpp
     shooter/shooter_scene.cpp
     mario/mario_scene.cpp
-    hex/hex_scene.cpp
-    hex/rect_map_gen.cpp
+    war/war_scene.cpp
+    war/rect_map_gen.cpp
 )
 target_link_libraries(test_game_mini_games JZGame)
 
-# 六边形战棋素材: 不入库, 由 h3tool/export_hex_assets.py 生成 (没有 H3 数据时生成占位素材)。
+# 随机地图战棋素材: 不入库, 由 h3tool/export_war_assets.py 生成 (没有 H3 数据时生成占位素材)。
 # 目录不存在就跳过拷贝, 不影响编译。
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hex/assets")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/war/assets")
 add_custom_command(TARGET test_game_mini_games POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:test_game_mini_games>/hex_assets"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:test_game_mini_games>/war_assets"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_CURRENT_SOURCE_DIR}/hex/assets"
-            "$<TARGET_FILE_DIR:test_game_mini_games>/hex_assets")
+            "${CMAKE_CURRENT_SOURCE_DIR}/war/assets"
+            "$<TARGET_FILE_DIR:test_game_mini_games>/war_assets")
 endif()

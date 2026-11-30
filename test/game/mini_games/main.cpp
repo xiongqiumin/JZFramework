@@ -17,13 +17,13 @@
 #include "danmaku/danmaku_scene.h"
 #include "shooter/shooter_scene.h"
 #include "mario/mario_scene.h"
-#include "hex/hex_scene.h"
+#include "war/war_scene.h"
 
 #include <cstring>
 #include <string>
 
 namespace {
-int g_autoGame = -1;   // -1 菜单, 0 danmaku, 1 shooter, 2 mario, 3 hex
+int g_autoGame = -1;   // -1 菜单, 0 danmaku, 1 shooter, 2 mario, 3 war
 }
 
 class GameItem : public JZListWidgetItem
@@ -88,8 +88,8 @@ public:
             "Danmaku     Arrow/WASD move, Space fire, Shift focus, R restart",
             "Shooter     Arrow/WASD move, Space fire, R restart",
             "Mario       Left/Right move, Space/Up jump, R restart",
-            "Hex War     R new random map, 1/2/3 pick unit, click bottom bar, auto battle",
-            "Auto        --auto danmaku|shooter|mario|hex enters a game directly",
+            "Tile War     R new random map, 1/2/3 pick unit, click bottom bar, auto battle",
+            "Auto        --auto danmaku|shooter|mario|war enters a game directly",
             "Debug       F3 toggles the FPS / scene stats overlay",
         };
         int y = 126;
@@ -120,7 +120,7 @@ public:
         m_list->appendItem(new GameItem("Danmaku", "弹幕 / 序列动画 / AABB 碰撞", "01"));
         m_list->appendItem(new GameItem("Shooter", "纵版射击 / 道具 / 矩阵变换", "02"));
         m_list->appendItem(new GameItem("Mario", "平台跳跃 / TileMap / 序列动画", "03"));
-        m_list->appendItem(new GameItem("Hex War", "六边形战棋 / 随机地图 / 双城堡 / 自动出兵战斗", "04"));
+        m_list->appendItem(new GameItem("Tile War", "方格战棋 / 随机地图 / 双城堡 / 自动出兵战斗", "04"));
         m_list->appendItem(new GameItem("Help", "按键说明 / 本示例结构", "05"));
         m_list->appendItem(new GameItem("Exit", "退出小游戏合集", "x"));
         m_list->setCurrentIndex(0);
@@ -169,7 +169,7 @@ public:
     {
         if (index == 0) return new DanmakuScene();
         if (index == 1) return new ShooterScene();
-        if (index == 3) return new HexScene();
+        if (index == 3) return new WarScene();
         MarioScene* mario = new MarioScene();
         mario->setAutoMode(autoMode);
         return mario;
@@ -233,7 +233,7 @@ int app_main(int argc, char* argv[])
             if (name == "danmaku") g_autoGame = 0;
             else if (name == "shooter") g_autoGame = 1;
             else if (name == "mario") g_autoGame = 2;
-            else if (name == "hex") g_autoGame = 3;
+            else if (name == "war") g_autoGame = 3;
         }
     }
 

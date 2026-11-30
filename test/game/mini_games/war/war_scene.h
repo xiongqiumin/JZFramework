@@ -1,5 +1,5 @@
-#ifndef HEX_SCENE_H_
-#define HEX_SCENE_H_
+#ifndef WAR_SCENE_H_
+#define WAR_SCENE_H_
 
 #include "JZGameScene.h"
 #include "JZSprite.h"
@@ -30,14 +30,14 @@ struct JZSceneMouseEvent;
 //   * 单位 = 逻辑实体 (id/hp/cell/path/order) + JZSprite 表现; 决策仍在 updateUnits
 // 注意: 这是"玩法示例", 逻辑实体结构写在本文件里, 不往 JZGame 加通用实体基类。
 // ============================================================================
-class HexScene : public JZGameScene
+class WarScene : public JZGameScene
 {
 public:
     enum class Team { Blue = 0, Red = 1 };
     enum class UnitKind { Sword, Archer, Knight, Count };
     enum class Order { Guard, Move, AttackUnit, AttackCastle };
 
-    HexScene() = default;
+    WarScene() = default;
 
     void enter(JZGameView* view) override;
     void update(double dt) override;
@@ -176,4 +176,4 @@ private:
     bool m_minimapDrag = false;
 };
 
-#endif // HEX_SCENE_H_
+#endif // WAR_SCENE_H_

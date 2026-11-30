@@ -1,4 +1,4 @@
-#include "hex_scene.h"
+#include "war_scene.h"
 
 #include "JZTileAutoTiler.h"
 #include "rect_map_gen.h"
@@ -46,97 +46,97 @@ const int kCostSword = 30;
 const int kCostArcher = 45;
 const int kCostKnight = 70;
 
-JZColor teamColor(HexScene::Team team)
+JZColor teamColor(WarScene::Team team)
 {
-    return team == HexScene::Team::Blue
+    return team == WarScene::Team::Blue
         ? JZColor(90, 170, 255) : JZColor(255, 110, 110);
 }
 
-const char* teamName(HexScene::Team team)
+const char* teamName(WarScene::Team team)
 {
-    return team == HexScene::Team::Blue ? "BLUE" : "RED";
+    return team == WarScene::Team::Blue ? "BLUE" : "RED";
 }
 
-const char* unitName(HexScene::UnitKind kind)
+const char* unitName(WarScene::UnitKind kind)
 {
     switch (kind) {
-    case HexScene::UnitKind::Sword:  return "Sword";
-    case HexScene::UnitKind::Archer: return "Archer";
+    case WarScene::UnitKind::Sword:  return "Sword";
+    case WarScene::UnitKind::Archer: return "Archer";
     default:                         return "Knight";
     }
 }
 
-const char* unitResName(HexScene::UnitKind kind)
+const char* unitResName(WarScene::UnitKind kind)
 {
     switch (kind) {
-    case HexScene::UnitKind::Sword:  return "sword";
-    case HexScene::UnitKind::Archer: return "archer";
+    case WarScene::UnitKind::Sword:  return "sword";
+    case WarScene::UnitKind::Archer: return "archer";
     default:                         return "knight";
     }
 }
 
-const char* orderName(HexScene::Order order)
+const char* orderName(WarScene::Order order)
 {
     switch (order) {
-    case HexScene::Order::Move:         return "Move";
-    case HexScene::Order::AttackUnit:   return "Attack";
-    case HexScene::Order::AttackCastle: return "Siege";
+    case WarScene::Order::Move:         return "Move";
+    case WarScene::Order::AttackUnit:   return "Attack";
+    case WarScene::Order::AttackCastle: return "Siege";
     default:                            return "Guard";
     }
 }
 
-int unitCost(HexScene::UnitKind kind)
+int unitCost(WarScene::UnitKind kind)
 {
     switch (kind) {
-    case HexScene::UnitKind::Sword:  return kCostSword;
-    case HexScene::UnitKind::Archer: return kCostArcher;
+    case WarScene::UnitKind::Sword:  return kCostSword;
+    case WarScene::UnitKind::Archer: return kCostArcher;
     default:                         return kCostKnight;
     }
 }
 
-double unitHp(HexScene::UnitKind kind)
+double unitHp(WarScene::UnitKind kind)
 {
     switch (kind) {
-    case HexScene::UnitKind::Sword:  return 120;
-    case HexScene::UnitKind::Archer: return 80;
+    case WarScene::UnitKind::Sword:  return 120;
+    case WarScene::UnitKind::Archer: return 80;
     default:                         return 180;
     }
 }
 
-double unitDamage(HexScene::UnitKind kind)
+double unitDamage(WarScene::UnitKind kind)
 {
     switch (kind) {
-    case HexScene::UnitKind::Sword:  return 16;
-    case HexScene::UnitKind::Archer: return 12;
+    case WarScene::UnitKind::Sword:  return 16;
+    case WarScene::UnitKind::Archer: return 12;
     default:                         return 22;
     }
 }
 
-double unitRange(HexScene::UnitKind kind)
+double unitRange(WarScene::UnitKind kind)
 {
     switch (kind) {
-    case HexScene::UnitKind::Sword:  return kTile * 1.5;
-    case HexScene::UnitKind::Archer: return kTile * 3.4;
+    case WarScene::UnitKind::Sword:  return kTile * 1.5;
+    case WarScene::UnitKind::Archer: return kTile * 3.4;
     default:                         return kTile * 1.7;
     }
 }
 
-double unitSpeed(HexScene::UnitKind kind)
+double unitSpeed(WarScene::UnitKind kind)
 {
     switch (kind) {
-    case HexScene::UnitKind::Sword:  return 58;
-    case HexScene::UnitKind::Archer: return 48;
+    case WarScene::UnitKind::Sword:  return 58;
+    case WarScene::UnitKind::Archer: return 48;
     default:                         return 74;
     }
 }
 
-int unitIndex(HexScene::UnitKind kind)
+int unitIndex(WarScene::UnitKind kind)
 {
     return (int)kind < 0 || (int)kind >= 3 ? 0 : (int)kind;
 }
 }
 
-void HexScene::enter(JZGameView* view)
+void WarScene::enter(JZGameView* view)
 {
     JZGameScene::enter(view);
     setFocus();
@@ -147,17 +147,17 @@ void HexScene::enter(JZGameView* view)
     startLoop();
 }
 
-JZBody HexScene::mapExtent() const
+JZBody WarScene::mapExtent() const
 {
     return JZBody(0, 0, kCols * kTile, kRows * kTile);
 }
 
-bool HexScene::inMap(int c, int r) const
+bool WarScene::inMap(int c, int r) const
 {
     return c >= 0 && r >= 0 && c < kCols && r < kRows;
 }
 
-std::vector<HexScene::Cell> HexScene::footprint(int anchorC, int anchorR) const
+std::vector<WarScene::Cell> WarScene::footprint(int anchorC, int anchorR) const
 {
     static const int kShape[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
     std::vector<Cell> out;
@@ -170,7 +170,7 @@ std::vector<HexScene::Cell> HexScene::footprint(int anchorC, int anchorR) const
     return out;
 }
 
-void HexScene::buildMap()
+void WarScene::buildMap()
 {
     const rectmap::Result gen = rectmap::generate(kCols, kRows, rectmap::randomSeed());
     m_seed = gen.seed;
@@ -191,30 +191,30 @@ void HexScene::buildMap()
 
     // 草地只有一种地貌, 16 张是同质贴图 -> 走变体池, 按格子 hash 挑, 不参与掩码。
     std::vector<int> grassPool;
-    for (int i = 0; i < hexterrain::kGrassCount; ++i)
-        grassPool.push_back(hexterrain::kGrassBase + i);
+    for (int i = 0; i < warterrain::kGrassCount; ++i)
+        grassPool.push_back(warterrain::kGrassBase + i);
     JZTileAutoTiler grass;
     grass.setTerrainId(kSemGrass);
     grass.setNeighbors(JZTileAutoTiler::Neighbors::Four);
-    grass.setOtherTile(hexterrain::kGrassBase);
+    grass.setOtherTile(warterrain::kGrassBase);
     grass.setVariantPool(grassPool);
     // 道路: 4 邻 16 掩码, 朝向已在导出期烘焙好。
     JZTileAutoTiler road;
     road.setTerrainId(kSemRoad);
     road.setNeighbors(JZTileAutoTiler::Neighbors::Four);
     road.setOtherTile(-1);
-    road.setTable(std::vector<int>(hexterrain::kRoadByMask,
-                                   hexterrain::kRoadByMask + 16));
-    road.setFallback(hexterrain::kRoadByMask[0xF]);
+    road.setTable(std::vector<int>(warterrain::kRoadByMask,
+                                   warterrain::kRoadByMask + 16));
+    road.setFallback(warterrain::kRoadByMask[0xF]);
     // 海面: 八邻 256 掩码, 边/角/内角都有对应砖 (导出脚本旋转补齐)。
     JZTileAutoTiler sea;
     sea.setTerrainId(kSemSea);
     sea.setNeighbors(JZTileAutoTiler::Neighbors::Eight);
     sea.setCornerMerge(false);
     sea.setOtherTile(-1);
-    sea.setTable(std::vector<int>(hexterrain::kSeaByMask,
-                                  hexterrain::kSeaByMask + 256));
-    sea.setFallback(hexterrain::kSeaWater);
+    sea.setTable(std::vector<int>(warterrain::kSeaByMask,
+                                  warterrain::kSeaByMask + 256));
+    sea.setFallback(warterrain::kSeaWater);
 
     for (JZTileMap* layer : {&m_map, &m_roadMap, &m_seaMap}) {
         layer->setTileset(m_tileset);
@@ -247,17 +247,17 @@ void HexScene::buildMap()
         m_mines.push_back(m);
     }
 
-    std::printf("[hex] map seed %u  bridges %zu  mines %zu  guards %zu/%zu\n",
+    std::printf("[war] map seed %u  bridges %zu  mines %zu  guards %zu/%zu\n",
                 m_seed, m_bridgeRows.size(), m_mines.size(),
                 m_blueGuards.size(), m_redGuards.size());
     std::fflush(stdout);
 }
 
-void HexScene::loadResources()
+void WarScene::loadResources()
 {
     JZGameResourceManager* res = JZGameResourceManager::instance();
     res->setBaseDir(jzApp->applicationDirPath());
-    res->loadManifest("hex_assets/manifest.json");
+    res->loadManifest("war_assets/manifest.json");
 
     m_atlas = res->pixmap("terrain");
     m_tileset = JZTileset(m_atlas, kTile, kTile);
@@ -274,7 +274,7 @@ void HexScene::loadResources()
     }
 }
 
-void HexScene::resetBattle()
+void WarScene::resetBattle()
 {
     buildMap();                  // R 键重开 = 换一张随机地图
     m_units.clear();
@@ -300,7 +300,7 @@ void HexScene::resetBattle()
     camera().setPosition(ext.w * 0.5, ext.h * 0.5);
 }
 
-bool HexScene::castleOccupies(int col, int row) const
+bool WarScene::castleOccupies(int col, int row) const
 {
     for (const Castle& c : m_castles)
         for (const Cell& cell : c.cells)
@@ -309,7 +309,7 @@ bool HexScene::castleOccupies(int col, int row) const
     return false;
 }
 
-bool HexScene::mineOccupies(int col, int row) const
+bool WarScene::mineOccupies(int col, int row) const
 {
     for (const Mine& m : m_mines)
         if (m.cell.first == col && m.cell.second == row)
@@ -317,7 +317,7 @@ bool HexScene::mineOccupies(int col, int row) const
     return false;
 }
 
-bool HexScene::walkableAt(int col, int row) const
+bool WarScene::walkableAt(int col, int row) const
 {
     if (!inMap(col, row))
         return false;
@@ -326,7 +326,7 @@ bool HexScene::walkableAt(int col, int row) const
            !castleOccupies(col, row) && !mineOccupies(col, row);
 }
 
-HexScene::Cell HexScene::spawnCell(const Castle& c) const
+WarScene::Cell WarScene::spawnCell(const Castle& c) const
 {
     // 优先找一个"附近没有单位"的空格, 避免一群人叠在同一个出生点
     Cell fallback{-1, -1};
@@ -352,7 +352,7 @@ HexScene::Cell HexScene::spawnCell(const Castle& c) const
     return c.cells.front();
 }
 
-HexScene::Cell HexScene::castleApproach(const Castle& c, const Unit& u) const
+WarScene::Cell WarScene::castleApproach(const Castle& c, const Unit& u) const
 {
     Cell best{-1, -1};
     double bestD = 1e100;
@@ -372,7 +372,7 @@ HexScene::Cell HexScene::castleApproach(const Castle& c, const Unit& u) const
     return best;
 }
 
-HexScene::Unit* HexScene::findUnit(int id)
+WarScene::Unit* WarScene::findUnit(int id)
 {
     Unit* found = nullptr;
     m_units.forEach([&](JZSprite& s) {
@@ -383,7 +383,7 @@ HexScene::Unit* HexScene::findUnit(int id)
     return found;
 }
 
-HexScene::Unit* HexScene::unitAt(double x, double y, int team)
+WarScene::Unit* WarScene::unitAt(double x, double y, int team)
 {
     Unit* best = nullptr;
     double bestD = 28.0 * 28.0;
@@ -400,7 +400,7 @@ HexScene::Unit* HexScene::unitAt(double x, double y, int team)
     return best;
 }
 
-HexScene::Unit* HexScene::nearestEnemy(const Unit& u, double maxDist)
+WarScene::Unit* WarScene::nearestEnemy(const Unit& u, double maxDist)
 {
     Unit* best = nullptr;
     double bestD = maxDist;
@@ -415,7 +415,7 @@ HexScene::Unit* HexScene::nearestEnemy(const Unit& u, double maxDist)
     return best;
 }
 
-int HexScene::unitCount(Team team) const
+int WarScene::unitCount(Team team) const
 {
     int n = 0;
     m_units.forEach([&](const JZSprite& s) {
@@ -426,7 +426,7 @@ int HexScene::unitCount(Team team) const
     return n;
 }
 
-int HexScene::mineOwnerAt(int c, int r) const
+int WarScene::mineOwnerAt(int c, int r) const
 {
     for (const Mine& m : m_mines)
         if (m.cell.first == c && m.cell.second == r)
@@ -434,7 +434,7 @@ int HexScene::mineOwnerAt(int c, int r) const
     return -1;
 }
 
-void HexScene::setAction(Unit& u, const std::string& name)
+void WarScene::setAction(Unit& u, const std::string& name)
 {
     if (u.action == name)
         return;
@@ -442,7 +442,7 @@ void HexScene::setAction(Unit& u, const std::string& name)
         u.action = name;
 }
 
-void HexScene::repathTo(Unit& u, Cell goal)
+void WarScene::repathTo(Unit& u, Cell goal)
 {
     JZTilePathFinder::Options opt;
     opt.rectDiagonal = true;        // H3 大地图是方格 8 向移动
@@ -461,14 +461,14 @@ void HexScene::repathTo(Unit& u, Cell goal)
     u.pathIndex = u.path.size() > 1 ? 1 : 0;
 }
 
-void HexScene::faceTo(Unit& u, double tx)
+void WarScene::faceTo(Unit& u, double tx)
 {
     if (std::abs(tx - u.x) > 1.0)
         u.faceLeft = tx < u.x;
     u.flipX = u.faceLeft;
 }
 
-bool HexScene::moveTo(Unit& u, Cell goal, double dt)
+bool WarScene::moveTo(Unit& u, Cell goal, double dt)
 {
     if (u.cell == goal)
         return true;
@@ -503,13 +503,13 @@ bool HexScene::moveTo(Unit& u, Cell goal, double dt)
     return false;
 }
 
-bool HexScene::inAttackRange(const Unit& u, const Unit& v) const
+bool WarScene::inAttackRange(const Unit& u, const Unit& v) const
 {
     const double dx = v.x - u.x, dy = v.y - u.y;
     return dx * dx + dy * dy <= unitRange(u.kind) * unitRange(u.kind);
 }
 
-void HexScene::attackUnit(Unit& u, Unit& v)
+void WarScene::attackUnit(Unit& u, Unit& v)
 {
     if (u.atkCd <= 0) {
         u.targetId = v.id;
@@ -522,7 +522,7 @@ void HexScene::attackUnit(Unit& u, Unit& v)
     }
 }
 
-bool HexScene::nearCastle(const Unit& u, const Castle& c) const
+bool WarScene::nearCastle(const Unit& u, const Castle& c) const
 {
     for (const Cell& cell : c.cells) {
         double x = 0, y = 0;
@@ -534,7 +534,7 @@ bool HexScene::nearCastle(const Unit& u, const Castle& c) const
     return false;
 }
 
-void HexScene::attackCastle(Unit& u, int castleIndex)
+void WarScene::attackCastle(Unit& u, int castleIndex)
 {
     Castle& c = m_castles[castleIndex];
     double ex = 0, ey = 0, n = 0;
@@ -556,7 +556,7 @@ void HexScene::attackCastle(Unit& u, int castleIndex)
     }
 }
 
-void HexScene::orderMove(Unit& u, Cell goal)
+void WarScene::orderMove(Unit& u, Cell goal)
 {
     u.order = Order::Move;
     u.moveTarget = goal;
@@ -568,7 +568,7 @@ void HexScene::orderMove(Unit& u, Cell goal)
     u.repathCd = 0;
 }
 
-void HexScene::orderAttackUnit(Unit& u, int targetId)
+void WarScene::orderAttackUnit(Unit& u, int targetId)
 {
     u.order = Order::AttackUnit;
     u.chaseId = targetId;
@@ -579,7 +579,7 @@ void HexScene::orderAttackUnit(Unit& u, int targetId)
     u.repathCd = 0;
 }
 
-void HexScene::orderAttackCastle(Unit& u, int castleIndex)
+void WarScene::orderAttackCastle(Unit& u, int castleIndex)
 {
     u.order = Order::AttackCastle;
     u.targetCastle = castleIndex;
@@ -590,7 +590,7 @@ void HexScene::orderAttackCastle(Unit& u, int castleIndex)
     u.repathCd = 0;
 }
 
-void HexScene::onUnitEvent(int id, const std::string& event)
+void WarScene::onUnitEvent(int id, const std::string& event)
 {
     if (event != "hit")
         return;
@@ -609,7 +609,7 @@ void HexScene::onUnitEvent(int id, const std::string& event)
             c.hp = 0;
             m_finished = true;
             m_winner = attacker->team;
-            std::printf("[hex] VICTORY %s\n", teamName(m_winner));
+            std::printf("[war] VICTORY %s\n", teamName(m_winner));
             std::fflush(stdout);
         }
     }
@@ -617,7 +617,7 @@ void HexScene::onUnitEvent(int id, const std::string& event)
     attacker->targetCastle = -1;
 }
 
-void HexScene::onUnitFinished(int id, const std::string& action)
+void WarScene::onUnitFinished(int id, const std::string& action)
 {
     if (action != "die")
         return;
@@ -626,7 +626,7 @@ void HexScene::onUnitFinished(int id, const std::string& action)
         u->remove = true;
 }
 
-HexScene::Unit* HexScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
+WarScene::Unit* WarScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
 {
     Unit& u = m_units.create<Unit>();
     u.id = m_nextId++;
@@ -655,7 +655,7 @@ HexScene::Unit* HexScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
     return &u;
 }
 
-bool HexScene::recruit(Team team, UnitKind kind, bool free)
+bool WarScene::recruit(Team team, UnitKind kind, bool free)
 {
     if (m_finished)
         return false;
@@ -670,13 +670,13 @@ bool HexScene::recruit(Team team, UnitKind kind, bool free)
     }
 
     spawnUnitAt(team, kind, spawnCell(c));
-    std::printf("[hex] recruit %s %s  gold=%.0f  units=%d\n",
+    std::printf("[war] recruit %s %s  gold=%.0f  units=%d\n",
                 teamName(team), unitName(kind), c.gold, unitCount(team));
     std::fflush(stdout);
     return true;
 }
 
-void HexScene::spawnInitialGuards()
+void WarScene::spawnInitialGuards()
 {
     // 每局随桥头生成守卫: 不操作也能看到
     // "原地驻守 -> 自动发现敌人 -> 追过去打 -> 打回守卫点" 的完整流程。
@@ -691,7 +691,7 @@ void HexScene::spawnInitialGuards()
     }
 }
 
-void HexScene::updateEconomy(double dt)
+void WarScene::updateEconomy(double dt)
 {
     for (Castle& c : m_castles)
         c.gold += kBaseIncome * dt;
@@ -714,7 +714,7 @@ void HexScene::updateEconomy(double dt)
             if (m.capture >= 1.0) {
                 m.owner = t;
                 m.capture = 0;
-                std::printf("[hex] mine (%d,%d) -> %s\n",
+                std::printf("[war] mine (%d,%d) -> %s\n",
                             m.cell.first, m.cell.second, teamName((Team)t));
                 std::fflush(stdout);
             }
@@ -726,7 +726,7 @@ void HexScene::updateEconomy(double dt)
     }
 }
 
-void HexScene::updateSpawning(double dt)
+void WarScene::updateSpawning(double dt)
 {
     if (m_finished)
         return;
@@ -746,7 +746,7 @@ void HexScene::updateSpawning(double dt)
     recruit(Team::Red, kind);
 }
 
-void HexScene::updateUnits(double dt)
+void WarScene::updateUnits(double dt)
 {
     m_units.forEach([&](JZSprite& s) {
         Unit& u = static_cast<Unit&>(s);
@@ -822,7 +822,7 @@ void HexScene::updateUnits(double dt)
             u.path.clear();
             u.action.clear();
             setAction(u, "die");
-            std::printf("[hex] unit %d (%s %s) down\n",
+            std::printf("[war] unit %d (%s %s) down\n",
                         u.id, teamName(u.team), unitName(u.kind));
             std::fflush(stdout);
         }
@@ -833,7 +833,7 @@ void HexScene::updateUnits(double dt)
         m_selectedId = -1;
 }
 
-void HexScene::updateCameraControl(double dt)
+void WarScene::updateCameraControl(double dt)
 {
     const double s = 760.0 * dt;
     double dx = 0, dy = 0;
@@ -845,7 +845,7 @@ void HexScene::updateCameraControl(double dt)
         camera().move(dx, dy);
 }
 
-void HexScene::update(double dt)
+void WarScene::update(double dt)
 {
     JZGameScene::update(dt);
     if (justPressed(JZKey::Key_R))
@@ -865,7 +865,7 @@ void HexScene::update(double dt)
     }
 }
 
-void HexScene::renderBackground(JZPainter* p)
+void WarScene::renderBackground(JZPainter* p)
 {
     p->fillRect(0, 0, width(), height(), JZColor(11, 15, 26));
     for (int y = 0; y < height(); y += 6) {
@@ -874,7 +874,7 @@ void HexScene::renderBackground(JZPainter* p)
     }
 }
 
-void HexScene::outline(JZPainter* p, int col, int row,
+void WarScene::outline(JZPainter* p, int col, int row,
                        const JZColor& color, int width) const
 {
     const JZBody b = m_map.tileBody(col, row);
@@ -882,7 +882,7 @@ void HexScene::outline(JZPainter* p, int col, int row,
     p->drawRect((int)b.x, (int)b.y, (int)b.w, (int)b.h);
 }
 
-void HexScene::drawCastle(JZPainter* p, const Castle& c) const
+void WarScene::drawCastle(JZPainter* p, const Castle& c) const
 {
     const JZColor tint = teamColor(c.team);
     double cx = 0, cy = 0;
@@ -910,7 +910,7 @@ void HexScene::drawCastle(JZPainter* p, const Castle& c) const
     p->drawText((int)(cx - bw / 2), (int)(cy - 76), buf);
 }
 
-void HexScene::drawMine(JZPainter* p, const Mine& m) const
+void WarScene::drawMine(JZPainter* p, const Mine& m) const
 {
     double cx = 0, cy = 0;
     m_map.tileCenter(m.cell.first, m.cell.second, cx, cy);
@@ -930,7 +930,7 @@ void HexScene::drawMine(JZPainter* p, const Mine& m) const
     }
 }
 
-void HexScene::renderWorld(JZPainter* p)
+void WarScene::renderWorld(JZPainter* p)
 {
     const JZBody view = visibleWorld();
     m_map.draw(p, view);
@@ -967,17 +967,17 @@ void HexScene::renderWorld(JZPainter* p)
     });
 }
 
-JZRect HexScene::unitButtonRect(int index) const
+JZRect WarScene::unitButtonRect(int index) const
 {
     return JZRect(24 + index * 212, height() - 84, 200, 68);
 }
 
-JZRect HexScene::minimapRect() const
+JZRect WarScene::minimapRect() const
 {
     return JZRect(width() - 236, 10, 226, 128);
 }
 
-JZPoint HexScene::minimapToWorld(const JZPoint& screen) const
+JZPoint WarScene::minimapToWorld(const JZPoint& screen) const
 {
     const JZRect r = minimapRect();
     const JZBody ext = mapExtent();
@@ -989,7 +989,7 @@ JZPoint HexScene::minimapToWorld(const JZPoint& screen) const
     return JZPoint((int)(nx * ext.w), (int)(ny * ext.h));
 }
 
-void HexScene::drawMinimap(JZPainter* p)
+void WarScene::drawMinimap(JZPainter* p)
 {
     const JZRect r = minimapRect();
     const JZBody ext = mapExtent();
@@ -1074,7 +1074,7 @@ void HexScene::drawMinimap(JZPainter* p)
     p->drawText(r.x() + 8, r.y() + 13, "MAP");
 }
 
-void HexScene::renderHud(JZPainter* p)
+void WarScene::renderHud(JZPainter* p)
 {
     JZFont small(14);
     JZFont title(18);
@@ -1087,7 +1087,7 @@ void HexScene::renderHud(JZPainter* p)
     p->setFont(title);
     p->setPen(JZPen(JZColor(232, 240, 255)));
     char titleBuf[96];
-    std::snprintf(titleBuf, sizeof(titleBuf), "Hex War - random map  seed %u", m_seed);
+    std::snprintf(titleBuf, sizeof(titleBuf), "Tile War - random map  seed %u", m_seed);
     p->drawText(26, 18, titleBuf);
 
     p->setFont(small);
@@ -1158,7 +1158,7 @@ void HexScene::renderHud(JZPainter* p)
     }
 }
 
-void HexScene::sceneMousePressEvent(JZSceneMouseEvent* event)
+void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
 {
     if (!event)
         return;
@@ -1230,7 +1230,7 @@ void HexScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         orderMove(*sel, {col, row});
 }
 
-void HexScene::sceneMouseMoveEvent(JZSceneMouseEvent* event)
+void WarScene::sceneMouseMoveEvent(JZSceneMouseEvent* event)
 {
     if (!event || !m_minimapDrag)
         return;
@@ -1243,7 +1243,7 @@ void HexScene::sceneMouseMoveEvent(JZSceneMouseEvent* event)
     camera().setPosition(w.x(), w.y());
 }
 
-std::string HexScene::debugText() const
+std::string WarScene::debugText() const
 {
     int owned[2] = {0, 0};
     for (const Mine& m : m_mines)

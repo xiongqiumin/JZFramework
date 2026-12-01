@@ -119,6 +119,7 @@ JZListWidget::JZListWidget(JZWidget* parent)
     : JZAbstractViewWidget(parent)
     , currentIndexChanged(this)
     , sigActivated(this)
+    , sigItemClicked(this)
     , sigDataChanged(this)
 {}
 
@@ -207,6 +208,8 @@ JZListWidgetItem* JZListWidget::takeItem(int index)
 
     JZListWidgetItem* raw = m_items[index].release();   // 交出所有权
     raw->m_widget = nullptr;                            // 不再属于本列表
+    if (m_pressedItem == raw)
+        m_pressedItem = nullptr;                        // 按下中的项被摘走: 取消点击判定
     m_items.erase(m_items.begin() + index);
 
     const bool hadCurrent = (m_current >= 0);
@@ -235,6 +238,7 @@ void JZListWidget::clear()
 {
     const bool hadCurrent = (m_current >= 0);
     m_items.clear();
+    m_pressedItem = nullptr;                            // 全部项销毁: 不能留悬垂的点击判定
     m_current = -1;
     m_layoutValid = false;
     m_dirtyFrom = 0;
@@ -704,6 +708,7 @@ void JZListWidget::mousePressEvent(JZMouseEvent* event)
         return;
     }
 
+    m_pressedItem = m_items[index].get();   // 点击判定: 同项释放才发 sigItemClicked
     JZRect rect;
     if (itemRect(index, rect) && m_items[index]->mousePress(rect, event)) {
         m_mouseItem = index;          // 后续 move/release 继续发给这一项
@@ -730,6 +735,19 @@ void JZListWidget::mouseMoveEvent(JZMouseEvent* event)
 
 void JZListWidget::mouseReleaseEvent(JZMouseEvent* event)
 {
+    JZListWidgetItem* clicked = nullptr;
+    if (m_pressedItem && event->button() == JZMouseEvent::LeftButton)
+    {
+        const JZPoint contentPos(event->localPos().x(), event->localPos().y() + scrollY());
+        const int index = indexAt(contentPos);
+        if (index >= 0 && m_items[index].get() == m_pressedItem)
+            clicked = m_pressedItem;
+    }
+    m_pressedItem = nullptr;   // 任何释放都结束本次点击判定
+
+    if (clicked)
+        sigItemClicked.emit(clicked);   // 先发: item 的 release 处理可能把项摘掉
+
     if (m_mouseItem >= 0)
     {
         const int i = m_mouseItem;

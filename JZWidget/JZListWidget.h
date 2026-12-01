@@ -191,6 +191,9 @@ jz_signals:
     // 摘除当前项后不会自动把选择挪到邻项(Qt 语义), 要保持选中由调用方自己 setCurrentIndex。
     JZSigInt currentIndexChanged;
     JZSigInt sigActivated;   // 激活 (点击项 / Enter), 下拉弹层收编用
+    // 左键点击项: 按下后在同一项上释放才发(与 BTEItemWidget::sigClicked / Qt 的 itemClicked 同口径)。
+    // 参数是借用指针, 只在槽里用; 项被 take/clear 后失效。sigActivated 仍是按下即发, 两者互不影响。
+    JZSignal<JZListWidgetItem*> sigItemClicked;
     JZSigVoid sigDataChanged;   // 数据(增删项/文本/图标/data)变化 —— 外部观察者(JS onDataChanged)用
 
 public:
@@ -245,6 +248,7 @@ protected:
     mutable int  m_dirtyFrom = 0;         // 从该项起高度失效 (0 = 全部)
     mutable bool m_layoutValid = false;
     int  m_mouseItem = -1;                // 正在被拖拽的项 (按下时认领)
+    JZListWidgetItem* m_pressedItem = nullptr;  // 点击判定: 左键按下认领, 同项释放才发 sigItemClicked
 
     JZColor m_bgColor = JZColor(0xFF, 0xFF, 0xFF);
     std::string m_emptyText;

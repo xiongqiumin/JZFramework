@@ -82,6 +82,8 @@ private:
         std::vector<std::pair<double, double>> localPath;
         size_t localIndex = 0;
         double localRepathCd = 0;
+        int localSide = 0;              // 上次让路选了哪边 (+1 右 / -1 左), 给下次当惯性
+        double localWait = 0;           // >0: 被彻底围住, 原地等一下再重算 (别硬顶)
         std::string action;
         bool faceLeft = false;
         bool dead = false;
@@ -166,6 +168,8 @@ private:
     // 局部寻路: 算法在 test/game/unit_local_path.cpp (与 test_game_path_cross 共用),
     // 这里只把 Unit 的情况翻译成它的输入, 结果写进 u.localPath。
     bool planLocal(Unit& u);
+    bool randomWalk(Unit& u);       // 顶死时随机挪一步 (打散对称僵局)
+    void makeLocalInput(const Unit& u, UnitLocalPath::Input& in);
     void collectBlockers(const Unit& u, std::vector<UnitLocalPath::Blocker>& out) const;
     bool anyUnitNear(const Unit& u, double radius) const;
     Cell approachCellFor(const Unit& u, const Unit& target) const;

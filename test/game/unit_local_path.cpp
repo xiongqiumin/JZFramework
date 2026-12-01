@@ -77,6 +77,55 @@ double nextRandom(std::uint32_t* state)
 
 } // namespace
 
+bool UnitLocalPath::randomStep(const Input& in, const Params& p, Result& out)
+{
+    out.path.clear();
+    out.picked = 0;
+    out.jitter = false;
+    out.outcome = Result::NoRoute;
+
+    double freeX = 0, freeY = 0;
+    bool hasFree = false;
+    for (int attempt = 0; attempt < std::max(1, p.jitterTries); ++attempt) {
+        const double ang = nextRandom(in.rng) * 6.283185307179586;
+        const double len = p.jitterMin +
+                          nextRandom(in.rng) * std::max(0.0, p.jitterMax - p.jitterMin);
+        const double x = in.x + std::cos(ang) * len;
+        const double y = in.y + std::sin(ang) * len;
+        if (in.terrainOk && !in.terrainOk(x, y))
+            continue;                    // 撞地形: 这个方向没用
+        if (!hasFree) {
+            hasFree = true;
+            freeX = x;
+            freeY = y;
+        }
+        // 优先挑不压到别人的落点 (压上去会被顶回来, 等于白挪)
+        bool overlap = false;
+        if (in.blockers) {
+            const std::vector<Blocker>& bs = *in.blockers;
+            for (size_t i = 0; i < bs.size() && !overlap; ++i) {
+                const double rr = in.radius + bs[i].r;
+                if (dist2(x, y, bs[i].x, bs[i].y) < rr * rr)
+                    overlap = true;
+            }
+        }
+        if (overlap)
+            continue;
+        out.path.push_back(std::make_pair(x, y));
+        out.jitter = true;
+        out.outcome = Result::Planned;
+        return true;
+    }
+    if (hasFree) {
+        // 到处都挤: 也先挪过去 (走到人身上会沿边滑开, 比原地不动强)
+        out.path.push_back(std::make_pair(freeX, freeY));
+        out.jitter = true;
+        out.outcome = Result::Planned;
+        return true;
+    }
+    return false;
+}
+
 bool UnitLocalPath::plan(const Input& in, const Params& p, Result& out)
 {
     out.path.clear();
@@ -125,10 +174,30 @@ bool UnitLocalPath::plan(const Input& in, const Params& p, Result& out)
 
     // 3) 拥挤度表: 每格把周围单位按距离平方衰减累加 (1 = 站在该格心上)
     const double clearance = p.clearance > 0.0 ? p.clearance : in.radius * 2.0 + 4.0;
+
+    // 只留窗口附近的单位: 否则每格、每个视线采样都要遍历全场单位 ——
+    // 100 个单位时一次规划能到十几 ms (实测), 而窗口只有 ±144px, 远处的人根本影响不到。
+    std::vector<Blocker> nearby;
+    if (in.blockers) {
+        const double x0 = (double)c0 * cell - clearance - in.radius;
+        const double x1 = (double)(c1 + 1) * cell + clearance + in.radius;
+        const double y0 = (double)r0 * cell - clearance - in.radius;
+        const double y1 = (double)(r1 + 1) * cell + clearance + in.radius;
+        nearby.reserve(in.blockers->size());
+        for (size_t k = 0; k < in.blockers->size(); ++k) {
+            const Blocker& b = (*in.blockers)[k];
+            if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1)
+                continue;
+            nearby.push_back(b);
+        }
+    }
+    Input lin = in;              // 下面一律只看 nearby
+    lin.blockers = &nearby;
+
     std::vector<double> cong((size_t)n, 0.0);
     bool crowded = false;
-    if (in.blockers) {
-        const std::vector<Blocker>& bs = *in.blockers;
+    {
+        const std::vector<Blocker>& bs = nearby;
         for (size_t k = 0; k < bs.size(); ++k) {
             for (int r = 0; r < hh; ++r) {
                 for (int c = 0; c < w; ++c) {
@@ -147,13 +216,16 @@ bool UnitLocalPath::plan(const Input& in, const Params& p, Result& out)
     if (!crowded)
         return false;      // 附近其实没人: 走全局路径即可
 
-    // 4) 逐格问一次"站得下吗": 细格 = 一个身位, 站在别人身上就是站不下,
-    //    所以有人格直接禁走 (只加价的话 A* 会挑"从对面身上穿过去"那条)。
-    //    两遍 A* 之后只查这张表, 也省掉每展开一个邻格就查一次地形的开销。
+    // 4) 逐格标"能走吗": **只有地形是禁走**, 别人只是"贵"(拥挤度进代价)。
+    //    一格装得下 5 个单位, 站不下 != 走不过; 把人当墙会让 A* 在密集时直接无路,
+    //    调用方只能原地等 —— 那是"旁边很空也不动"的来源。走不动的情况交给随机游走。
+    auto terrainOkAt = [&](double x, double y) {
+        return !in.terrainOk || in.terrainOk(x, y);
+    };
     std::vector<char> passable((size_t)n, 0);
     for (int r = 0; r < hh; ++r) {
         for (int c = 0; c < w; ++c) {
-            if (standable(in, centersX[(size_t)c], centersY[(size_t)r]))
+            if (terrainOkAt(centersX[(size_t)c], centersY[(size_t)r]))
                 passable[(size_t)(r * w + c)] = 1;
         }
     }
@@ -173,13 +245,78 @@ bool UnitLocalPath::plan(const Input& in, const Params& p, Result& out)
             gr = tr;
         }
     }
-    if (gc < 0)
+
+    // 5b) 上面那 3 个候选都不行时**不要立刻放弃**: 人一密集, 前面 1~2 格几乎一定被占,
+    //     以前这里直接 return false, 于是运动层只能朝正前方硬顶 —— 50v50 实测 98.8%
+    //     的规划都死在这一行, 最后全员顶成僵局。改成"窗口内沿朝向最远的可站格"。
+    if (gc < 0) {
+        double bestProj = -1e18;
+        for (int r = 0; r < hh; ++r) {
+            for (int c = 0; c < w; ++c) {
+                if (!passable[(size_t)(r * w + c)])
+                    continue;
+                const double dx = centersX[(size_t)c] - in.x;
+                const double dy = centersY[(size_t)r] - in.y;
+                const double proj = dx * hx + dy * hy;   // 沿朝向的投影
+                if (proj < cell * 0.5)                    // 至少往前一格, 别原地转
+                    continue;
+                if (proj > bestProj) {
+                    bestProj = proj;
+                    gc = c;
+                    gr = r;
+                }
+            }
+        }
+    }
+
+    // 5c) 连一个可站格都没有 (被完全围住): 随机抖一步, 只求离开这个僵局。
+    //     方向锁在"这一个目标点"上 (走过去要 ~0.2s), 不是每帧重掷, 所以不会抖成筛子。
+    if (gc < 0) {
+        const double jr = std::max(24.0, in.radius * 2.0);
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const double ang = nextRandom(in.rng) * 6.283185307179586;
+            const double jx = in.x + std::cos(ang) * jr;
+            const double jy = in.y + std::sin(ang) * jr;
+            if (!standable(lin, jx, jy))
+                continue;
+            out.path.clear();
+            out.path.push_back(std::make_pair(jx, jy));
+            out.outcome = Result::Planned;
+            out.jitter = true;
+            return true;
+        }
+        out.outcome = Result::NoRoute;   // 真挤死了: 让调用方原地等, 别再硬顶
         return false;
+    }
 
     const int start = (fr - r0) * w + (fc - c0);
+    if (start == gr * w + gc) {
+        // 目标就是脚下格 (贴着路点时常见): 拿"沿朝向最远可站格"当目标, 别放弃
+        double bestProj = -1e18;
+        int bc = -1, br = -1;
+        for (int r = 0; r < hh; ++r) {
+            for (int c = 0; c < w; ++c) {
+                if (!passable[(size_t)(r * w + c)])
+                    continue;
+                const double proj = (centersX[(size_t)c] - in.x) * hx +
+                                    (centersY[(size_t)r] - in.y) * hy;
+                if (proj < cell * 0.5)
+                    continue;
+                if (proj > bestProj) {
+                    bestProj = proj;
+                    bc = c;
+                    br = r;
+                }
+            }
+        }
+        if (bc < 0) {
+            out.outcome = Result::NoRoute;
+            return false;
+        }
+        gc = bc;
+        gr = br;
+    }
     const int goal = gr * w + gc;
-    if (start == goal)
-        return false;
 
     // 6) 同一张表上跑两遍 A*: side = +1 偏右手边, -1 偏左手边
     const double nx = -hy, ny = hx;          // 朝向的右手边
@@ -272,9 +409,14 @@ bool UnitLocalPath::plan(const Input& in, const Params& p, Result& out)
     //    先验 = 0 时两条等价就是纯 50/50; 调大就更倾向"各走各的右边"。
     int pick = -1;
     if (ok0 && ok1) {
-        const double w0 = (1.0 + p.sidePrior) /
-                          std::max(1e-6, cand[0].cost * cand[0].cost);
-        const double w1 = 1.0 / std::max(1e-6, cand[1].cost * cand[1].cost);
+        double w0 = (1.0 + p.sidePrior) /
+                    std::max(1e-6, cand[0].cost * cand[0].cost);
+        double w1 = 1.0 / std::max(1e-6, cand[1].cost * cand[1].cost);
+        // 惯性: 上次走哪边就继续给它加权, 免得密集时每 0.1s 重掷一次、原地上下抖
+        if (in.preferSide > 0)
+            w0 *= (1.0 + p.keepSideWeight);
+        else if (in.preferSide < 0)
+            w1 *= (1.0 + p.keepSideWeight);
         const double r = nextRandom(in.rng);
         pick = (r * (w0 + w1) < w0) ? 0 : 1;
     } else if (ok0) {
@@ -282,6 +424,7 @@ bool UnitLocalPath::plan(const Input& in, const Params& p, Result& out)
     } else if (ok1) {
         pick = 1;
     } else {
+        out.outcome = Result::NoRoute;   // 两遍 A* 都没路: 等一等再试
         return false;
     }
 
@@ -296,8 +439,10 @@ bool UnitLocalPath::plan(const Input& in, const Params& p, Result& out)
         pts.push_back(std::make_pair(centersX[(size_t)(k % w)],
                                      centersY[(size_t)(k / w)]));
     }
-    if (pts.size() < 2)
+    if (pts.size() < 2) {
+        out.outcome = Result::NoRoute;
         return false;
+    }
 
     // 9) 视线化简: 细格折线还有一格宽的台阶, 能直连就把中间点砍掉
     std::vector<Point> simplified;
@@ -305,7 +450,7 @@ bool UnitLocalPath::plan(const Input& in, const Params& p, Result& out)
     while (i + 1 < pts.size()) {
         size_t j = pts.size() - 1;
         for (; j > i + 1; --j) {
-            if (segmentClear(in, clearance, pts[i].first, pts[i].second,
+            if (segmentClear(lin, clearance, pts[i].first, pts[i].second,
                              pts[j].first, pts[j].second))
                 break;
         }
@@ -315,5 +460,7 @@ bool UnitLocalPath::plan(const Input& in, const Params& p, Result& out)
 
     out.path.swap(simplified);
     out.picked = pick;
+    out.outcome = Result::Planned;
+    out.jitter = false;
     return !out.path.empty();
 }

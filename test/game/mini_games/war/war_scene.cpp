@@ -78,6 +78,7 @@ const double kMoveEps = 1e-9;
 // 下面两个只管"什么时候跑":
 const double kLocalRepathTime = 0.12;          // 微路径复算间隔 (秒)
 const double kLocalNearRadius = kTile * 3.0;   // 附近没单位就不跑局部规划
+const double kLocalWaitTime = 0.12;            // 被彻底围住时原地等这么久再重算
 // 用共享实现的默认参数 (和 test_game_path_cross 完全一致)
 const UnitLocalPath::Params kLocalParams;
 
@@ -840,6 +841,13 @@ bool WarScene::moveTo(Unit& u, Cell goal, double dt)
 
     setAction(u, "move");
 
+    // 被彻底围住: 原地等 (别朝正前方硬顶, 顶只会把僵局顶得更死)
+    if (u.localWait > 0) {
+        u.localWait -= dt;
+        u.blocked = true;
+        return false;
+    }
+
     // 局部规划: 附近有人才跑 (空地上跟以前完全一致, 不多花销), 每 kLocalRepathTime 一次。
     if (u.localRepathCd > 0)
         u.localRepathCd -= dt;
@@ -918,11 +926,12 @@ bool WarScene::moveTo(Unit& u, Cell goal, double dt)
         u.blocked = true;
         u.stuckTimer += dt;
         if (u.stuckTimer >= kStuckDetourTime) {
-            // 顶住了: 丢掉当前微路径、立刻重跑局部规划 (换个绕法); 全局重算走自己的节流。
+            // 顶住了: 先随机挪一步 (对称僵局靠"再规划一次"是出不来的), 挪不了再等。
             u.stuckTimer = 0;
             u.localPath.clear();
             u.localIndex = 0;
             u.localRepathCd = 0;
+            randomWalk(u);
         }
     }
     return false;
@@ -1022,11 +1031,10 @@ void WarScene::collectBlockers(const Unit& u,
 
 // 局部寻路: 算法在 test/game/unit_local_path.cpp (与 test_game_path_cross 共用同一份)。
 // 细网格 (格子 = 一个身位) + 两遍 A* (偏左/偏右) 加权随机, 幅度是"一个身位"级别。
-bool WarScene::planLocal(Unit& u)
+void WarScene::makeLocalInput(const Unit& u, UnitLocalPath::Input& in)
 {
     collectBlockers(u, m_localBlockers);
 
-    UnitLocalPath::Input in;
     in.map = &m_map;
     in.x = u.x;
     in.y = u.y;
@@ -1036,15 +1044,43 @@ bool WarScene::planLocal(Unit& u)
     in.pathIndex = u.pathIndex;
     in.blockers = &m_localBlockers;
     in.rng = &m_rngState;
+    in.preferSide = u.localSide;
     in.terrainOk = [this, &u](double x, double y) { return canStandTerrain(u, x, y); };
+}
+
+bool WarScene::planLocal(Unit& u)
+{
+    UnitLocalPath::Input in;
+    makeLocalInput(u, in);
 
     UnitLocalPath::Result res;
-    if (!UnitLocalPath::plan(in, kLocalParams, res))
+    if (!UnitLocalPath::plan(in, kLocalParams, res)) {
+        // 彻底没路: 原地等一小会儿再试 (以前是继续朝正前方硬顶)
+        if (res.outcome == UnitLocalPath::Result::NoRoute)
+            u.localWait = kLocalWaitTime;
         return false;
+    }
 
     u.localPath = res.path;
     u.localIndex = 0;
+    u.localSide = res.picked == 0 ? 1 : -1;
     return !u.localPath.empty();
+}
+
+// 随机游走: 顶死了就随机挪一步 (打散对称僵局)
+bool WarScene::randomWalk(Unit& u)
+{
+    UnitLocalPath::Input in;
+    makeLocalInput(u, in);
+
+    UnitLocalPath::Result res;
+    if (!UnitLocalPath::randomStep(in, kLocalParams, res)) {
+        u.localWait = kLocalWaitTime;
+        return false;
+    }
+    u.localPath = res.path;
+    u.localIndex = 0;
+    return true;
 }
 
 WarScene::Cell WarScene::approachCellFor(const Unit& u, const Unit& target) const

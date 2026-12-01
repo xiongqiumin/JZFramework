@@ -16,8 +16,11 @@
 // 用法:
 //   test_game_path_cross                     窗口里跑 (R 重开, 自动判定)
 //   test_game_path_cross --auto               判定完自己关窗 (退出码 0/1)
+//   test_game_path_cross --per-side 50        每边人数 (默认 5)
+//   test_game_path_cross --max-per-col 10     每列最多几人 (默认 10) -> 50 人 = 5 列
 //   test_game_path_cross --stagger 24         红方起点纵向错开 24px (默认 0 = 正对)
 //   test_game_path_cross --seed 7             换随机种子 (同一 seed 轨迹完全一样)
+//   test_game_path_cross --timeout 40         超时秒数 (默认按人数算)
 //   test_game_path_cross --shot out.png --shot-time 3.1
 // ============================================================================
 #include "JZApplication.h"
@@ -56,8 +59,9 @@
 namespace {
 
 const int kTile = 64;
-const int kCols = 12;
-const int kRows = 7;
+// 场地大小可配 (--size 20x7): 人多了必须给成比例的面积, 否则不是算法问题而是没地方站。
+const int kDefaultCols = 12;
+const int kDefaultRows = 7;
 
 // war_scene.cpp 的移动参数
 const double kStuckDetourTime = 0.15;   // 这么久没"真前进"就算卡住
@@ -70,11 +74,12 @@ const double kMoveEps = 1e-9;      // 分轴滑动里"这个轴到底动没动"�
 // 这里只留"什么时候跑一次"和"要不要跑"这两个调度参数。
 const double kLocalRepathTime = 0.12;          // 微路径复算间隔 (秒)
 const double kLocalNearRadius = kTile * 3.0;   // 附近没单位就不跑局部规划
+const double kLocalWaitTime = 0.12;            // 被彻底围住时原地等这么久再重算
 
 // war 里剑士 58px/s; 这里放大到 120 (只影响"多久碰上", 不影响判定)
 const double kSpeed = 120.0;
 const double kHitRadius = 12.0;
-const double kTimeout = 20.0;      // 超时判死锁
+// 超时不算常量: 人越多越慢, 在 reset() 里按人数算 (--timeout 可覆盖)
 
 double dist2(double ax, double ay, double bx, double by)
 {
@@ -123,6 +128,16 @@ public:
     void setSidePrior(double v) { m_sidePrior = v; }
     // 每边几个人 (默认 5; 1 = 原来的一对一)
     void setPerSide(int n) { m_perSide = std::max(1, n); }
+    // 每列最多几个人 (默认 10): 50 人 = 5 列 x 10
+    void setMaxPerCol(int n) { m_maxPerCol = std::max(1, n); }
+    // 场地尺寸 (--size COLSxROWS); 世界坐标不变, 大场地整体画小
+    void setSize(int cols, int rows)
+    {
+        m_cols = std::max(4, cols);
+        m_rows = std::max(3, rows);
+    }
+    // 超时 (秒); <=0 = 按人数自动算
+    void setTimeout(double s) { m_timeoutOverride = s; }
     // 跑完一局自动重开, 连跑 n 局 (压力测试/复现偶发卡帧)
     void setLoops(int n) { m_loopLeft = std::max(0, n - 1); }
     void setBlockMs(int ms) { m_blockMs = ms; }
@@ -158,6 +173,9 @@ private:
         std::vector<std::pair<double, double>> localPath;
         size_t localIndex = 0;
         double localRepathCd = 0;
+        int localSide = 0;       // 上次让路选了哪边 (+1 右 / -1 左), 给下次当惯性
+        double localWait = 0;    // >0: 被彻底围住, 原地等一下再重算 (别硬顶)
+        int jitterCount = 0;     // 随机抖动触发了几次
         Cell goal{0, 0};
         bool arrived = false;
         int localPlans = 0;      // 局部规划跑了几次
@@ -173,11 +191,14 @@ private:
 
     void reset();
     void pushLog(const std::string& s);
+    void buildMap();
     bool walkableAt(int c, int r) const;
     bool canStand(const Mover& u, double x, double y) const;
     bool canStandTerrain(const Mover& u, double x, double y) const;
     // 局部寻路: 算法在 unit_local_path.cpp (与 war 共用), 这里只做适配
     bool planLocal(Mover& u);
+    bool randomWalk(Mover& u);
+    void makeLocalInput(const Mover& u, UnitLocalPath::Input& in);
     void collectBlockers(const Mover& u, std::vector<UnitLocalPath::Blocker>& out) const;
     bool anyUnitNear(const Mover& u, double radius) const;
     void repathTo(Mover& u, Cell goal);
@@ -207,7 +228,15 @@ private:
     bool m_auto = false;
     double m_stagger = 0;
     double m_sidePrior = 0;     // --prior
+    int m_cols = kDefaultCols;  // --size
+    int m_rows = kDefaultRows;
+    int m_mapCols = 0;          // 当前地图实际尺寸 (尺寸变了就重建)
+    int m_mapRows = 0;
+    double m_viewScale = 1.0;   // 大场地画小一点, 世界坐标不变
     int m_perSide = 5;          // --per-side
+    int m_maxPerCol = 10;       // --max-per-col
+    double m_timeout = 20.0;    // 按规模在 reset() 里算, --timeout 可覆盖
+    double m_timeoutOverride = 0.0;
     int m_loopLeft = 0;         // --loop
     int m_fallBehind = 0;       // 触发过几次"落后太多"
     int m_blockMs = 0;          // --block-ms: 人为堵一次 UI 线程 (复现用)
@@ -229,17 +258,7 @@ private:
 
 CrossScene::CrossScene()
 {
-    // 空地: 全部 id < 0 (空格)。tileset 必须有, 否则 tileCenter/tileBody 拿不到格宽。
-    JZTileset ts(JZPixmap::fromImage(JZImage::create(kTile, kTile)), kTile, kTile);
-    m_map.setTileset(ts);
-    m_map.setTiles(kCols, kRows, std::vector<int>((size_t)kCols * kRows, -1));
-    m_map.setGrid(JZTileMap::Grid::Rect);
-
-    JZTilePathFinder::Options opt;
-    opt.rectDiagonal = true;   // 与 war 一致: 大地图 8 向
-    opt.walkable = [this](int c, int r, int) { return walkableAt(c, r); };
-    m_finder.reset(new JZTilePathFinder(m_map, opt));
-    m_finder->prepare();
+    buildMap();
 
     // 场景出错 (逻辑落后太多) 时框架会切报错页 + 5 秒后关窗;
     // 这里只把现场数据留下, 并把退出码设成 2 (区别于"没走到终点"的 1)。
@@ -250,6 +269,25 @@ CrossScene::CrossScene()
                     m_maxGapMs, m_maxFrameMs, m_maxRenderMs);
         std::fflush(stdout);
     });
+}
+
+// 空地地图 + 寻路器; 尺寸变了 (--size) 就重建一次
+void CrossScene::buildMap()
+{
+    // 空地: 全部 id < 0 (空格)。tileset 必须有, 否则 tileCenter/tileBody 拿不到格宽。
+    JZTileset ts(JZPixmap::fromImage(JZImage::create(kTile, kTile)), kTile, kTile);
+    m_map.setTileset(ts);
+    m_map.setTiles(m_cols, m_rows, std::vector<int>((size_t)m_cols * m_rows, -1));
+    m_map.setGrid(JZTileMap::Grid::Rect);
+
+    JZTilePathFinder::Options opt;
+    opt.rectDiagonal = true;   // 与 war 一致: 大地图 8 向
+    opt.walkable = [this](int c, int r, int) { return walkableAt(c, r); };
+    m_finder.reset(new JZTilePathFinder(m_map, opt));
+    m_finder->prepare();
+
+    m_mapCols = m_cols;
+    m_mapRows = m_rows;
 }
 
 void CrossScene::reset()
@@ -264,30 +302,57 @@ void CrossScene::reset()
     m_finished = false;
     m_pass = false;
 
-    // 每边 m_perSide 人, 行号在 map 里均分; 蓝方 (0,row)->(kCols-1,row),
-    // 红方 (kCols-1,row)->(0,row) —— 同一行正面撞, 是最难的排队让路场景。
+    if (m_mapCols != m_cols || m_mapRows != m_rows)
+        buildMap();     // --size 改了: 重建地图与寻路器
+
+    // 每边 m_perSide 人, 按"列"排: 每列最多 m_maxPerCol 人, 列内沿 y 均分。
+    // (以前是"一人一个格心", 人一多就全挤在同一格里 —— 50 人只有 7 行, 根本铺不开。)
     const int n = std::max(1, m_perSide);
+    const int perCol = std::min(std::max(1, m_maxPerCol), n);
+    const int cols = (n + perCol - 1) / perCol;
+
+    const double mapW = (double)m_cols * kTile;
+    const double mapH = (double)m_rows * kTile;
+    const double marginX = 16.0;
+    const double marginY = 20.0;
+    // 两方各占这么多宽度, 中间留出来给"对穿"
+    double colStep = 44.0;
+    const double maxSpan = mapW * 0.30;
+    if (cols > 1 && (cols - 1) * colStep > maxSpan)
+        colStep = maxSpan / (cols - 1);
+    const double rowSpan = std::max(1.0, mapH - marginY * 2.0);
+
     for (int i = 0; i < n; ++i) {
-        const int row = (n == 1) ? kRows / 2 : kRows * (i + 1) / (n + 1);
+        const int col = i / perCol;
+        const int k = i % perCol;
+        const int countInCol = std::min(perCol, n - col * perCol);
+        // 列内均分, 不满一列时居中
+        const double slot = (k + 0.5) + (perCol - countInCol) * 0.5;
+        const double y = marginY + slot * rowSpan / (double)perCol;
+        const double xBlue = marginX + col * colStep;
+        const double xRed = mapW - marginX - col * colStep;
+
         Mover blue;
         blue.id = (int)m_movers.size() + 1;
         blue.side = Side::Blue;
-        blue.cell = Cell(0, row);
-        blue.goal = Cell(kCols - 1, row);
+        blue.x = xBlue;
+        blue.y = y;
         m_movers.push_back(blue);
 
         Mover red;
         red.id = (int)m_movers.size() + 1;
         red.side = Side::Red;
-        red.cell = Cell(kCols - 1, row);
-        red.goal = Cell(0, row);
+        red.x = xRed;
+        red.y = y + m_stagger;   // 错开起点, 覆盖"不是正对"的相遇
         m_movers.push_back(red);
     }
 
+    int cc = 0, cr = 0;
     for (Mover& u : m_movers) {
-        m_map.tileCenter(u.cell.first, u.cell.second, u.x, u.y);
-        if (u.side == Side::Red)
-            u.y += m_stagger;   // 错开起点, 覆盖"不是正对"的相遇
+        // 起点 -> 终点 = 对面同高度的那一格 (走的是"横穿整张图")
+        if (m_map.cellAtWorld(u.x, u.y, cc, cr))
+            u.cell = Cell(cc, cr);
+        u.goal = Cell(u.side == Side::Blue ? m_cols - 1 : 0, u.cell.second);
         u.trail.emplace_back(u.x, u.y);
         u.progressX = u.x;
         u.progressY = u.y;
@@ -297,8 +362,14 @@ void CrossScene::reset()
         m_map.tileCenter(u.goal.first, u.goal.second, u.endX, u.endY);
         u.baseline = std::sqrt(dist2(u.startX, u.startY, u.endX, u.endY));
     }
-    std::printf("[cross] 空地 %dx%d 格 / %dpx; 蓝 %d 人 (0,r)->(%d,r), 红 %d 人 (%d,r)->(0,r)\n",
-                kCols, kRows, kTile, n, kCols - 1, n, kCols - 1);
+
+    // 超时按规模放大: 50v50 挤过去比 5v5 慢得多
+    m_timeout = m_timeoutOverride > 0.0
+        ? m_timeoutOverride
+        : std::max(20.0, 10.0 + 0.5 * (double)n);
+
+    std::printf("[cross] 空地 %dx%d 格 / %dpx; 蓝 %d 人 x 红 %d 人 (每列最多 %d, 共 %d 列), 超时 %.0fs\n",
+                m_cols, m_rows, kTile, n, n, perCol, cols, m_timeout);
     std::fflush(stdout);
 }
 
@@ -313,7 +384,7 @@ void CrossScene::pushLog(const std::string& s)
 
 bool CrossScene::walkableAt(int c, int r) const
 {
-    if (c < 0 || r < 0 || c >= kCols || r >= kRows)
+    if (c < 0 || r < 0 || c >= m_cols || r >= m_rows)
         return false;
     const int id = m_map.tileAt(c, r);
     return id < 0 || !m_map.isSolidId(id);
@@ -322,7 +393,7 @@ bool CrossScene::walkableAt(int c, int r) const
 // 只查地形 (war 里还查城堡/金矿, 这里是空地所以省掉), 不含单位: 局部寻路的硬障碍口径
 bool CrossScene::canStandTerrain(const Mover& u, double x, double y) const
 {
-    if (x < 0 || y < 0 || x >= kCols * kTile || y >= kRows * kTile)
+    if (x < 0 || y < 0 || x >= m_cols * kTile || y >= m_rows * kTile)
         return false;
     const double r = u.hitRadius > 0 ? u.hitRadius : 12.0;
     const JZBody area = JZBody::fromCenter(x, y, r * 2.0, r * 2.0);
@@ -347,7 +418,8 @@ bool CrossScene::canStand(const Mover& u, double x, double y) const
 
     bool hitOther = false;
     for (const Mover& other : m_movers) {
-        if (other.id == u.id)
+        // 已经过河的单位离场, 不再挡后面的人 (人一多, 终点格会被"已到达"堵死)
+        if (other.id == u.id || other.arrived)
             continue;
         const double orad = other.hitRadius > 0 ? other.hitRadius : 12.0;
         if (JZShape2D::circle(other.x, other.y, orad).intersects(self))
@@ -399,6 +471,13 @@ bool CrossScene::moveTo(Mover& u, Cell goal, double dt)
         repathTo(u, goal);
         if (u.path.empty() || u.pathIndex >= u.path.size())
             return false;
+    }
+
+    // 被彻底围住: 原地等 (别朝正前方硬顶, 顶只会把僵局顶得更死)
+    if (u.localWait > 0) {
+        u.localWait -= dt;
+        u.blocked = true;
+        return false;
     }
 
     // 附近有人才跑局部规划 (空地上跟以前完全一致), 每 kLocalRepathTime 一次
@@ -482,7 +561,7 @@ bool CrossScene::moveTo(Mover& u, Cell goal, double dt)
         u.stuckTimer += dt;
     }
     if (u.stuckTimer >= kStuckDetourTime) {
-        // 顶住了: 丢掉当前微路径、立刻重跑局部规划 (全局重算走自己的节流)
+        // 顶住了: 先随机挪一步 (对称僵局靠"再规划一次"是出不来的), 挪不了再等。
         u.stuckTimer = 0;
         u.progressX = u.x;
         u.progressY = u.y;
@@ -490,6 +569,7 @@ bool CrossScene::moveTo(Mover& u, Cell goal, double dt)
         u.localIndex = 0;
         u.localRepathCd = 0;
         ++u.stuckCount;
+        randomWalk(u);
     }
     return false;
 }
@@ -497,7 +577,7 @@ bool CrossScene::moveTo(Mover& u, Cell goal, double dt)
 bool CrossScene::anyUnitNear(const Mover& u, double radius) const
 {
     for (const Mover& other : m_movers) {
-        if (other.id == u.id)
+        if (other.id == u.id || other.arrived)
             continue;
         if (dist2(u.x, u.y, other.x, other.y) < radius * radius)
             return true;
@@ -510,7 +590,7 @@ void CrossScene::collectBlockers(const Mover& u,
 {
     out.clear();
     for (const Mover& other : m_movers) {
-        if (other.id == u.id)
+        if (other.id == u.id || other.arrived)
             continue;
         UnitLocalPath::Blocker b;
         b.x = other.x;
@@ -522,14 +602,10 @@ void CrossScene::collectBlockers(const Mover& u,
 
 // 局部寻路: 实现在 test/game/unit_local_path.cpp (与 war_scene 共用同一份),
 // 这里只把 Mover 的情况翻译成它的输入。
-bool CrossScene::planLocal(Mover& u)
+void CrossScene::makeLocalInput(const Mover& u, UnitLocalPath::Input& in)
 {
-    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-    ++u.planCalls;
-
     collectBlockers(u, m_blockers);
 
-    UnitLocalPath::Input in;
     in.map = &m_map;
     in.x = u.x;
     in.y = u.y;
@@ -539,7 +615,17 @@ bool CrossScene::planLocal(Mover& u)
     in.pathIndex = u.pathIndex;
     in.blockers = &m_blockers;
     in.rng = &m_rng;
+    in.preferSide = u.localSide;
     in.terrainOk = [this, &u](double x, double y) { return canStandTerrain(u, x, y); };
+}
+
+bool CrossScene::planLocal(Mover& u)
+{
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ++u.planCalls;
+
+    UnitLocalPath::Input in;
+    makeLocalInput(u, in);
 
     UnitLocalPath::Params params;
     params.sidePrior = m_sidePrior;
@@ -548,15 +634,43 @@ bool CrossScene::planLocal(Mover& u)
     const bool ok = UnitLocalPath::plan(in, params, res);
     u.planMicros += std::chrono::duration<double, std::micro>(
         std::chrono::steady_clock::now() - t0).count();
-    if (!ok)
+    if (!ok) {
+        // 彻底没路: 原地等一小会儿再试 (以前是继续朝正前方硬顶 -> 全员僵死)
+        if (res.outcome == UnitLocalPath::Result::NoRoute)
+            u.localWait = kLocalWaitTime;
         return false;
+    }
 
     u.localPath = std::move(res.path);
     u.localIndex = 0;
+    u.localSide = res.picked == 0 ? 1 : -1;
     ++u.localPlans;
     if (res.picked == 1)
         ++u.altPicks;
+    if (res.jitter)
+        ++u.jitterCount;
     return !u.localPath.empty();
+}
+
+// 随机游走: 顶死了就随机挪一步 (打散对称僵局)。
+// 只靠"再规划一次"是出不来的 —— 两侧代价一样, 每次都会选同一个僵局。
+bool CrossScene::randomWalk(Mover& u)
+{
+    UnitLocalPath::Input in;
+    makeLocalInput(u, in);
+
+    UnitLocalPath::Params params;
+    params.sidePrior = m_sidePrior;
+
+    UnitLocalPath::Result res;
+    if (!UnitLocalPath::randomStep(in, params, res)) {
+        u.localWait = kLocalWaitTime;   // 附近连个能站的点都没有: 等一等
+        return false;
+    }
+    u.localPath = std::move(res.path);
+    u.localIndex = 0;
+    ++u.jitterCount;
+    return true;
 }
 
 void CrossScene::stepSim(double dt)
@@ -623,7 +737,7 @@ void CrossScene::stepSim(double dt)
         finish(true);
         return;
     }
-    if (m_time >= kTimeout) {
+    if (m_time >= m_timeout) {
         finish(false);
         return;
     }
@@ -635,12 +749,14 @@ void CrossScene::finish(bool pass)
         return;
 
     int arrivedBlue = 0, arrivedRed = 0, stuckTotal = 0, plansTotal = 0, callsTotal = 0;
+    int jitterTotal = 0;
     double devMax = 0, ratioMax = 0, ratioSum = 0, planUs = 0;
     for (const Mover& u : m_movers) {
         // 验收指标: 绕行率 = 实走距离 / 起终点直线距离; 侧偏峰值 = 轨迹到该直线的最大垂距
         const double ratio = u.baseline > 1.0 ? u.travelled / u.baseline : 1.0;
         if (u.arrived)
             (u.side == Side::Blue ? arrivedBlue : arrivedRed) += 1;
+        jitterTotal += u.jitterCount;
         stuckTotal += u.stuckCount;
         plansTotal += u.localPlans;
         callsTotal += u.planCalls;
@@ -657,20 +773,26 @@ void CrossScene::finish(bool pass)
     std::printf("[cross]   绕行率 平均 %.2fx / 最大 %.2fx;  侧偏峰值最大 %.0fpx\n",
                 m_movers.empty() ? 1.0 : ratioSum / (double)m_movers.size(),
                 ratioMax, devMax);
-    std::printf("[cross]   局部规划 %d 条 (调用 %d 次, %.0f us/次, Debug);  "
+    std::printf("[cross]   局部规划 %d 条 (调用 %d 次, %.0f us/条);  随机游走 %d 次;  "
                 "同帧被顶住峰值 %d 人;  最长僵住 %.2fs\n",
                 plansTotal, callsTotal,
                 plansTotal > 0 ? planUs / plansTotal : 0.0,
-                m_maxBlocked, m_stillTime);
+                jitterTotal, m_maxBlocked, m_stillTime);
     std::printf("[cross]   逻辑帧 平均 %.2fms / 最大 %.1fms (超 30ms 的 %d 帧);  "
                 "最大拍间隔 %.0fms;  渲染最大 %.1fms (超 30ms 的 %d 帧);  落后告警 %d 次\n",
                 m_frameCount > 0 ? m_frameSumMs / (double)m_frameCount : 0.0,
                 m_maxFrameMs, m_slowFrames, m_maxGapMs, m_maxRenderMs, m_slowRenders,
                 m_fallBehind);
     if (!pass) {
+        int shown = 0;
         for (const Mover& u : m_movers) {
             if (u.arrived)
                 continue;
+            if (shown++ >= 5) {      // 人多了别刷屏
+                std::printf("[cross]   未到达: ... (共 %d 人)\n",
+                            (int)(m_movers.size()) - arrivedBlue - arrivedRed);
+                break;
+            }
             std::printf("[cross]   未到达: %s %s\n", sideName(u.side), stateText(u).c_str());
         }
     }
@@ -815,33 +937,45 @@ void CrossScene::renderWorld(JZPainter* p)
         }
     } renderTimer{this, rt0};
 
-    const int mapW = kCols * kTile, mapH = kRows * kTile;
+    const int mapW = m_cols * kTile, mapH = m_rows * kTile;
+    // 缩放必须在"已经布局好"的时候算 (构造时 width() 还是 0), 所以放在渲染里
+    {
+        const double availW = std::max(120.0, (double)width() - kMapLeft * 2.0);
+        const double availH = std::max(120.0, (double)height() - 190.0);
+        m_viewScale = std::min(1.0, std::min(availW / (double)mapW,
+                                             availH / (double)mapH));
+    }
     p->save();
     p->translate(kMapLeft, kMapTop);   // 只是把场地摆到窗口中间, 世界坐标不变
+    if (m_viewScale < 0.999)
+        p->scale(m_viewScale, m_viewScale);   // 大场地整体画小 (world 坐标不变)
     p->fillRect(0, 0, mapW, mapH, JZColor(30, 38, 52));
 
     // 格线 + 列/行号
     JZFont tiny(10);
     p->setFont(tiny);
-    for (int c = 0; c <= kCols; ++c) {
+    for (int c = 0; c <= m_cols; ++c) {
         p->setPen(JZPen(JZColor(48, 60, 80), 1));
         p->drawLine(c * kTile, 0, c * kTile, mapH);
     }
-    for (int r = 0; r <= kRows; ++r) {
+    for (int r = 0; r <= m_rows; ++r) {
         p->setPen(JZPen(JZColor(48, 60, 80), 1));
         p->drawLine(0, r * kTile, mapW, r * kTile);
     }
     p->setPen(JZPen(JZColor(90, 105, 130)));
-    for (int c = 0; c < kCols; ++c)
+    for (int c = 0; c < m_cols; ++c)
         p->drawText(c * kTile + 4, 4, std::to_string(c).c_str());
-    for (int r = 0; r < kRows; ++r)
+    for (int r = 0; r < m_rows; ++r)
         p->drawText(4, r * kTile + 4, std::to_string(r).c_str());
 
     // 每个单位: 走过的轨迹 + 当前路径 + 位置
     for (const Mover& u : m_movers) {
+        // 已经过河的单位离场 (与碰撞口径一致), 不然 100 个人会糊成一片
+        if (u.arrived)
+            continue;
         const JZColor col = sideColor(u.side);
 
-        // 轨迹隔几个点画一段: 10 个人跑 8 秒就是几千个点, 逐点画 Debug 下能吃掉几十 ms
+        // 轨迹隔几个点画一段: 人一多就是几万个点, 逐点画能把渲染吃掉几十 ms
         // (渲染一慢, 逻辑拍就排队, 正是"固定定时器追不上"的来源之一)
         p->setPen(JZPen(JZColor(col.red(), col.green(), col.blue(), 90), 2));
         for (size_t i = 2; i < u.trail.size(); i += 2) {
@@ -900,7 +1034,7 @@ void CrossScene::renderWorld(JZPainter* p)
 
 void CrossScene::renderHud(JZPainter* p)
 {
-    const int top = kMapTop + kRows * kTile + 8;
+    const int top = kMapTop + (int)(m_rows * kTile * m_viewScale) + 8;
     JZFont head(14);
     p->setFont(head);
     p->setPen(JZPen(JZColor(220, 232, 250)));
@@ -945,6 +1079,10 @@ int main(int argc, char* argv[])
     double stagger = 0;
     double prior = 0;
     int perSide = 5;
+    int maxPerCol = 10;
+    int sizeCols = kDefaultCols;
+    int sizeRows = kDefaultRows;
+    double timeout = 0;     // <=0: 按人数自动算
     int loops = 1;
     int blockMs = 0;
     uint32_t seed = 12345u;
@@ -962,6 +1100,20 @@ int main(int argc, char* argv[])
             loops = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--per-side") == 0 && i + 1 < argc)
             perSide = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--max-per-col") == 0 && i + 1 < argc)
+            maxPerCol = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
+            const char* s = argv[++i];
+            const char* x = std::strchr(s, 'x');
+            if (!x)
+                x = std::strchr(s, 'X');
+            if (x) {
+                sizeCols = std::atoi(s);
+                sizeRows = std::atoi(x + 1);
+            }
+        }
+        else if (std::strcmp(argv[i], "--timeout") == 0 && i + 1 < argc)
+            timeout = std::atof(argv[++i]);
         else if (std::strcmp(argv[i], "--prior") == 0 && i + 1 < argc)
             prior = std::atof(argv[++i]);
         else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc)
@@ -998,12 +1150,15 @@ int main(int argc, char* argv[])
     view.setGeometry(0, 0, window.width(), window.height());
 
     CrossScene* scene = new CrossScene();
+    scene->setSize(sizeCols, sizeRows);
     scene->setShotPath(shot);
     scene->setShotTime(shotTime);
     scene->setStagger(stagger);
     scene->setSeed(seed);
     scene->setSidePrior(prior);
     scene->setPerSide(perSide);
+    scene->setMaxPerCol(maxPerCol);
+    scene->setTimeout(timeout);
     scene->setLoops(loops);
     scene->setBlockMs(blockMs);
     scene->setAuto(autoQuit);

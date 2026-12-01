@@ -918,7 +918,10 @@ private:
                 col = JZColor(0, 0, 0);
             double op = 1;
             parseNumber(prop(*c, "stop-opacity", "", &vars), op);
-            out.push_back({clamp01(pos), withAlpha(col, op)});
+            GradientStop stop;      // VS2015 不支持 push_back({...}) 聚合初始化
+            stop.pos = clamp01(pos);
+            stop.color = withAlpha(col, op);
+            out.push_back(stop);
         }
         std::stable_sort(out.begin(), out.end(),
                          [](const GradientStop& a, const GradientStop& b) { return a.pos < b.pos; });

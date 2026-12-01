@@ -53,6 +53,11 @@ public:
     float scale() const;                   // DPI 缩放 (逻辑 -> 物理像素)
     void setScale(float scale);            // DPI 变化 (重建字体)
 
+    // 窗口目标是否等垂直刷新。默认 true (60Hz 地板)。false 会重建窗口目标并使用
+    // D2D1_PRESENT_OPTIONS_IMMEDIATELY, 让主循环不被 EndDraw/Present 的刷新等待卡住;
+    // 可能有撕裂, 且 GPU 队列满时仍可能阻塞。离屏设备忽略。
+    void setVSyncEnabled(bool enabled);
+
     // 遍历渲染树 (含剔除) -> 各控件 paintEvent -> backend 渲染并 Present
     void render(JZWidget* root, const JZRect& rc);
 

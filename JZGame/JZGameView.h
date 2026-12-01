@@ -39,6 +39,8 @@ public:
     int  maxFramesPerWake() const;
     void setRenderInterval(int ms);
     int  renderInterval() const;
+    // false = 窗口目标 IMMEDIATELY, 主循环不再等 60Hz 刷新 (可能撕裂)。
+    void setVSyncEnabled(bool enabled);
     void restartLogic();
     void stopLogic();
     bool logicActive() const;

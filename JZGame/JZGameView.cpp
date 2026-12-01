@@ -1,5 +1,6 @@
 #include "JZGameView.h"
 #include "JZWindow.h"
+#include "JZDisplayDevice.h"
 #include "JZPainter.h"
 #include "JZColor.h"
 #include "JZFont.h"
@@ -145,6 +146,13 @@ void JZGameView::setRenderInterval(int ms)
 int JZGameView::renderInterval() const
 {
     return currentScene() ? currentScene()->renderInterval() : 0;
+}
+
+void JZGameView::setVSyncEnabled(bool enabled)
+{
+    if (JZWindow* w = window())
+        if (JZDisplayDevice* dev = w->device())
+            dev->setVSyncEnabled(enabled);
 }
 
 void JZGameView::restartLogic()

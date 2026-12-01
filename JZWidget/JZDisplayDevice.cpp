@@ -129,6 +129,12 @@ void JZDisplayDevice::setScale(float scale)
         m_backend->rebuildFonts();   // 字号随 DPI 缩放
 }
 
+void JZDisplayDevice::setVSyncEnabled(bool enabled)
+{
+    if (auto* d2d = dynamic_cast<JZD2DBackend*>(m_backend))
+        d2d->setVSyncEnabled(enabled);
+}
+
 void JZDisplayDevice::resize(int width, int height)
 {
     if (m_backend)

@@ -124,6 +124,23 @@ public:
     // 从图集中取 source 指定的一块贴到目标矩形 (source 为空 = 整张图)。
     void drawPixmap(const JZPixmap& pixmap, const JZRect& source, int x, int y, int w, int h);
 
+    // ---- 原始顶点批 (三角形列表) ----
+    // v1 顶点格式固定为 JZVertex; 内置 shader 隐式定义布局, 不传 layout。
+    // 坐标是控件本地坐标, 变换/裁剪由当前绘制流状态统一施加。
+    // 顶点色按重心插值; 当前 D2D1.0 后端没有逐顶点着色器, 走 CPU 软件光栅后合成,
+    // 因此这条路径适合验证/中小批量, 不代表 GPU 峰值。
+    // vertexCount 必须是 3 的倍数。
+    void drawVertices(const JZVertex* vertices, int vertexCount,
+                      JZShaderId shader = JZShaderSolid);
+    void drawVertices(const JZByteArray& vertex, int vertexCount,
+                      JZShaderId shader = JZShaderSolid);
+    // 1000 个三角形这种直接入口: vertexCount 必须是 3 的倍数。
+    void drawTriangles(const JZVertex* vertices, int vertexCount);
+
+    // 自定义 shader: 输入原样交给后端注册函数, 由函数用 D2D 直接画元素。
+    void drawShader(JZShaderId shader, const JZByteArray& input);
+    void drawShader(JZShaderId shader, const void* data, int size);
+
     // ---- 矢量路径 / 曲线 (坐标均为控件本地坐标, 会经过当前变换矩阵) ----
     // 描边 (用当前 pen) / 填充 (用当前 brush; 若 fillColor 指定则用它)。
     void drawPath(const JZPainterPath& path);   // 描边

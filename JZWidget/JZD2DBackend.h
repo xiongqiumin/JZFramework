@@ -2,6 +2,7 @@
 #define JZ_D2D_BACKEND_H_
 #include "JZGlobal.h"
 #include "JZRenderBackend.h"
+#include "JZDrawTask.h"
 
 #include <memory>
 
@@ -45,6 +46,23 @@ public:
     void resizeSwapChain(unsigned physicalW, unsigned physicalH) override;
     void rebuildFonts() override;
 
+    // 窗口目标是否等垂直刷新。false -> D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+    // EndDraw/Present 不再按 60Hz 等待 (可能撕裂; GPU 队列满时仍可能阻塞)。
+    // 必须在 render 之外调用; 会重建窗口目标。
+    //
+    // 垂直同步实测结论 (D2D1.0 / Windows):
+    //   * true (PRESENT_OPTIONS_NONE): EndDraw 在刷新点提交, 但**不是每次固定等
+    //     一个 vblank**; 只有提交速度快于刷新率、交换链队列满时才产生背压。
+    //   * false (IMMEDIATELY): 不等刷新, 可高于 60Hz, 可能撕裂; GPU 队列满时
+    //     EndDraw 仍可能阻塞, 并不是"绝不阻塞"。
+    //   * 实测 update -> sleep 100ms -> doPaint: vsync=1 时 doPaint p50 0.65ms,
+    //     相邻 doPaint 间隔 p50 105.7ms, 没有额外 +16.6ms; 只有紧循环空帧才会
+    //     被限到 ~16.6ms。10 窗口 + 5ms update: vsync=1 painter 间隔 p50 16.65ms,
+    //     no-vsync p50 4.98ms。
+    //   * 因此 vsync 是"生产快于刷新时的背压", 不是每帧固定延迟; 上层按 60Hz
+    //     限流即可, 不需要为等待 vsync 单独开渲染线程。
+    void setVSyncEnabled(bool enabled);
+
     // 取帧: 离屏目标直接从 WIC 位图拷 (逐像素一致的帧); 窗口目标没有 CPU 回读,
     // 退化为 PrintWindow 抓客户区 (与 JZWidget::grab 同一条路; ms 级, 不进渲染循环)。
     bool snapshot(JZImage& out) override;
@@ -57,6 +75,16 @@ public:
     // 合成到已有 JZImage (JZPainter(JZImage&) 的离屏路径): 内部开一个临时离屏后端,
     // 按 image 尺寸建 DIB, 把 image 内容写进去 -> 回放 -> 反写回 image。
     bool renderToImage(JZImage& image, JZLayer* layer, float scale) override;
+
+    // ---- 自定义 shader 注册 ----
+    // D2D1.0 没有 GPU 可编程管线: 这里注册的是 CPU 绘制回调, 收到当前
+    // ID2D1RenderTarget* 和原始输入字节, 由函数自己调用 FillEllipse /
+    // FillGeometry / FillRectangle 等 D2D 接口画元素。
+    // 当前绘制流的变换/裁剪已经施加; 输入布局由 shader 与调用方约定。
+    // id 必须 > JZShaderTexture; 内置 JZShaderSolid/JZShaderTexture 不可覆盖。
+    using JZShaderFunc = void (*)(ID2D1RenderTarget* rt, const char* input);
+    bool addShader(JZShaderId id, JZShaderFunc shader);
+    void removeShader(JZShaderId id);
 
     // 进程里 D2D 是否可用 (老系统/被策略禁用时 false)
     static bool available();

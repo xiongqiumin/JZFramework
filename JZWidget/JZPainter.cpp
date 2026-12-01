@@ -647,6 +647,68 @@ void JZPainter::drawPixmap(const JZPixmap& pixmap, const JZRect& source, int x, 
     m_layer->addTask(t);
 }
 
+void JZPainter::drawVertices(const JZVertex* vertices, int vertexCount,
+                             JZShaderId shader)
+{
+    if (!vertices || vertexCount <= 0 || (vertexCount % 3) != 0)
+        return;
+    const long long bytes = (long long)vertexCount * (long long)sizeof(JZVertex);
+    if (bytes <= 0 || bytes > 0x7fffffffLL)
+        return;
+
+    auto t = std::make_shared<JZVertexBatchTask>();
+    t->shader = shader;
+    t->vertexCount = vertexCount;
+    t->vertex.resize((int)bytes);
+    std::memcpy(t->vertex.data(), vertices, (size_t)bytes);
+    t->opacity = m_opacityByte;
+    m_layer->addTask(t);
+}
+
+void JZPainter::drawVertices(const JZByteArray& vertex, int vertexCount,
+                             JZShaderId shader)
+{
+    if (vertexCount <= 0 || vertex.isEmpty() || (vertexCount % 3) != 0)
+        return;
+    const long long bytes = (long long)vertexCount * (long long)sizeof(JZVertex);
+    if (bytes <= 0 || bytes > 0x7fffffffLL || (long long)vertex.size() < bytes)
+        return;
+
+    auto t = std::make_shared<JZVertexBatchTask>();
+    t->shader = shader;
+    t->vertexCount = vertexCount;
+    t->vertex = vertex;             // JZByteArray 深拷贝; 调用方可以立即释放源
+    t->opacity = m_opacityByte;
+    m_layer->addTask(t);
+}
+
+void JZPainter::drawTriangles(const JZVertex* vertices, int vertexCount)
+{
+    drawVertices(vertices, vertexCount, JZShaderSolid);
+}
+
+void JZPainter::drawShader(JZShaderId shader, const JZByteArray& input)
+{
+    if (input.isEmpty())
+        return;
+    auto t = std::make_shared<JZShaderTask>();
+    t->shader = shader;
+    t->input = input;
+    t->opacity = m_opacityByte;
+    m_layer->addTask(t);
+}
+
+void JZPainter::drawShader(JZShaderId shader, const void* data, int size)
+{
+    if (!data || size <= 0)
+        return;
+    auto t = std::make_shared<JZShaderTask>();
+    t->shader = shader;
+    t->input = JZByteArray((const char*)data, size);
+    t->opacity = m_opacityByte;
+    m_layer->addTask(t);
+}
+
 // ==================== 矢量路径 / 曲线 / 椭圆 ====================
 
 // 把路径 (本地坐标) 直接写入绘制流; stroke/fill 决定描边/填充。

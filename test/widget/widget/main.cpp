@@ -6,6 +6,11 @@
 #include "JZMcpCore.h"
 #endif
 
+#include <cstring>
+
+extern int runWindowTimerBench(int argc, char** argv);
+extern int runSleepBench(int argc, char** argv);
+
 int app_main(int argc, char* argv[])
 {
     JZApplication app;
@@ -31,5 +36,11 @@ int app_main(int argc, char* argv[])
 
 int main(int argc, char* argv[])
 {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--window-bench") == 0)
+            return runWindowTimerBench(argc, argv);
+        if (std::strcmp(argv[i], "--sleep-bench") == 0)
+            return runSleepBench(argc, argv);
+    }
     return app_main(argc, argv);
 }

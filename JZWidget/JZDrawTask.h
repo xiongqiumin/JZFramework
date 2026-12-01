@@ -10,6 +10,7 @@
 #include "JZOptional.h"
 #include "JZPainterPath.h"
 #include "JZMatrix2D.h"
+#include "JZByteArray.h"
 
 #include <cstdint>
 #include <string>
@@ -60,7 +61,11 @@ struct JZFRAMEWORK_API JZDrawTask
         Pop,     // 状态出栈: 回退到匹配 Push 之前的状态
         // 纯色填充椭圆: 走后端原生 FillEllipse (不建 path geometry, 无 tessellation)。
         // 追加在末尾是为了不动已有枚举值 (老 DLL/EXE 混用时类型号不串)。
-        FillEllipse
+        FillEllipse,
+        // 顶点批: JZByteArray 原始顶点 + 内置 shader。追加在末尾保持 ABI。
+        VertexBatch,
+        // 自定义 shader: 后端把 D2D target + 原始输入交给注册函数, 由它直接画元素。
+        Shader
     };
 
     explicit JZDrawTask(Type t = None) : type(t) {}
@@ -173,6 +178,40 @@ struct JZFRAMEWORK_API JZFillEllipseTask : JZDrawTask {
     JZFillEllipseTask() : JZDrawTask(FillEllipse) {}
     JZRect area;
     JZColor color;
+};
+
+// ---- VertexBatch (原始顶点 + 内置 shader) ----
+// v1 的顶点格式固定为 JZVertex; 内置 shader 隐式定义 stride/attribute 布局,
+// 不单独传 layout。JZByteArray 持有字节, 任务可安全跨帧。
+// 本任务固定是三角形列表 (每 3 个顶点一个三角形); 纹理精灵的 quad 以后单独加
+// JZQuadBatchTask, 不要再把两种图元塞进同一个 enum。
+// 内置 shader id。> JZShaderTexture 的 id 可由后端注册 (D2D1.0 是 CPU 顶点 shader)。
+using JZShaderId = uint32_t;
+constexpr JZShaderId JZShaderSolid = 0;    // 顶点色 * opacity, 无纹理
+constexpr JZShaderId JZShaderTexture = 1;  // 纹理 * 顶点色 * opacity (暂未实现)
+
+struct JZFRAMEWORK_API JZVertex
+{
+    JZPoint pos;              // 2D 本地坐标
+    JZPoint uv;               // 纹理像素坐标 (Solid 忽略)
+    JZColor color;            // 顶点色 (straight alpha)
+    uint8_t opacity = 255;    // 与 color.alpha / task.opacity 相乘
+};
+
+struct JZFRAMEWORK_API JZVertexBatchTask : JZDrawTask {
+    JZVertexBatchTask() : JZDrawTask(VertexBatch) {}
+    JZShaderId shader = JZShaderSolid;
+    JZByteArray vertex;       // sizeof(JZVertex) * vertexCount, 3n
+    int vertexCount = 0;
+};
+
+// 自定义绘制 shader: D2D1.0 没有 GPU 可编程管线, 注册函数收到
+// (ID2D1RenderTarget*, const char* input), 由函数自己调用 FillEllipse /
+// FillGeometry 等 D2D 接口画元素。当前变换/裁剪已经由回放状态施加。
+struct JZFRAMEWORK_API JZShaderTask : JZDrawTask {
+    JZShaderTask() : JZDrawTask(Shader) {}
+    JZShaderId shader = JZShaderSolid;
+    JZByteArray input;
 };
 
 // ---- Change 状态修改 (非栈) ----

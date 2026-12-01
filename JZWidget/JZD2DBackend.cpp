@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <list>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -456,6 +457,7 @@ struct JZD2DBackend::Impl
     bool fontEngineHeld = false;           // 本实例是否持有一份字体引擎引用
     bool offscreenClear = true;            // 离屏 render 前是否清成透明 (合成到已有图时置 false)
     float offscreenScale = 1.0f;           // 离屏时替代 device->scale() 的缩放
+    bool vsync = true;                     // 窗口目标等待垂直刷新; false = IMMEDIATELY
 
     HWND hwnd = nullptr;
     unsigned physW = 0;
@@ -477,6 +479,10 @@ struct JZD2DBackend::Impl
     };
     std::vector<StrokeEntry> strokes;
 
+    // 注册的 CPU 绘制 shader (D2D1.0 无 GPU 可编程管线; 只作用于 ShaderTask)
+    using ShaderFunc = void (*)(ID2D1RenderTarget*, const char*);
+    std::map<JZShaderId, ShaderFunc> shaders;
+
     // 省略号 trimming sign (排版省略用), 按 TextFormat 缓存一个。
     ComPtr<IDWriteInlineObject> ellipsisSign;
     IDWriteTextFormat* ellipsisFmt = nullptr;
@@ -494,6 +500,13 @@ struct JZD2DBackend::Impl
     std::vector<TextEntry> texts;
     std::vector<BitmapEntry> bitmaps;
     std::vector<ImageEntry> images;
+
+    // VertexBatch 的 CPU 光栅缓冲/纹理缓存 (同一目标/尺寸复用，避免每帧分配+建纹理)
+    std::vector<uint32_t> vertexBuffer;
+    ComPtr<ID2D1Bitmap> vertexBitmap;
+    ID2D1RenderTarget* vertexBitmapRt = nullptr;
+    unsigned vertexW = 0;
+    unsigned vertexH = 0;
 
     IDWriteTextFormat* textFormat(const JZFont& f)
     {
@@ -729,6 +742,8 @@ struct JZD2DBackend::Impl
             return false;
         }
         dpi = -1.0f;    // 新 target 默认 96 DPI, 标记让下一帧重新 SetDpi
+        vertexBitmap.Reset();
+        vertexBitmapRt = nullptr;
         return true;
     }
 
@@ -746,6 +761,10 @@ struct JZD2DBackend::Impl
         ellipsisFmt = nullptr;
         bitmaps.clear();
         images.clear();
+        vertexBuffer.clear();
+        vertexBitmap.Reset();
+        vertexBitmapRt = nullptr;
+        vertexW = vertexH = 0;
         rt.Reset();
         wicRt.Reset();                 // 目标先松开位图
         wicBitmap.Reset();             // 位图只是包着 wicBuffer 的壳
@@ -788,6 +807,20 @@ bool JZD2DBackend::available()
                                              reinterpret_cast<void**>(f.GetAddressOf()))) ? 1 : 0;
     }
     return cached == 1;
+}
+
+bool JZD2DBackend::addShader(JZShaderId id, JZShaderFunc shader)
+{
+    if (!m_d || !shader || id <= JZShaderTexture)
+        return false;
+    m_d->shaders[id] = shader;
+    return true;
+}
+
+void JZD2DBackend::removeShader(JZShaderId id)
+{
+    if (m_d)
+        m_d->shaders.erase(id);
 }
 
 bool JZD2DBackend::acquireFontEngine()
@@ -913,6 +946,21 @@ void JZD2DBackend::setClearOnRender(bool clear)
 {
     if (m_d)
         m_d->offscreenClear = clear;
+}
+
+void JZD2DBackend::setVSyncEnabled(bool enabled)
+{
+    if (!m_d || m_d->vsync == enabled)
+        return;
+    m_d->vsync = enabled;
+    // PRESENT_OPTIONS 只在 CreateHwndRenderTarget 时生效; 松开旧目标, 下一帧按新选项重建。
+    if (m_d->rt) {
+        m_d->rt.Reset();
+        m_d->dpi = -1.0f;
+        m_d->texts.clear();
+        m_d->vertexBitmap.Reset();
+        m_d->vertexBitmapRt = nullptr;
+    }
 }
 
 void JZD2DBackend::rebuildFonts()
@@ -1083,6 +1131,83 @@ bool JZD2DBackend::renderToImage(JZImage& image, JZLayer* layer, float scale)
 }
 
 // ============================================================================
+// CPU 三角形光栅 (D2D1.0 没有逐顶点颜色插值; Triangles 走这里后合成)
+// ============================================================================
+namespace {
+
+struct JZRasterVertex {
+    float x = 0, y = 0;
+    float r = 0, g = 0, b = 0, a = 0;
+};
+
+inline float jzEdge(float ax, float ay, float bx, float by, float px, float py)
+{
+    return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
+}
+
+// dst: 32bpp BGRA **预乘**; clipR/clipB 为开区间。
+void jzRasterTriangle(std::vector<uint32_t>& dst, int w, int h,
+                      int clipL, int clipT, int clipR, int clipB,
+                      const JZRasterVertex& v0, const JZRasterVertex& v1,
+                      const JZRasterVertex& v2)
+{
+    const float area = jzEdge(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y);
+    if (std::fabs(area) < 1e-6f)
+        return;
+    const float invArea = 1.0f / area;
+
+    const float minX = std::min(v0.x, std::min(v1.x, v2.x));
+    const float maxX = std::max(v0.x, std::max(v1.x, v2.x));
+    const float minY = std::min(v0.y, std::min(v1.y, v2.y));
+    const float maxY = std::max(v0.y, std::max(v1.y, v2.y));
+
+    int x0 = std::max(clipL, (int)std::floor(minX));
+    int x1 = std::min(clipR, (int)std::ceil(maxX));
+    int y0 = std::max(clipT, (int)std::floor(minY));
+    int y1 = std::min(clipB, (int)std::ceil(maxY));
+    if (x0 >= x1 || y0 >= y1)
+        return;
+
+    for (int y = y0; y < y1; ++y) {
+        const float py = (float)y + 0.5f;
+        for (int x = x0; x < x1; ++x) {
+            const float px = (float)x + 0.5f;
+            const float w0 = jzEdge(v1.x, v1.y, v2.x, v2.y, px, py) * invArea;
+            const float w1 = jzEdge(v2.x, v2.y, v0.x, v0.y, px, py) * invArea;
+            const float w2 = jzEdge(v0.x, v0.y, v1.x, v1.y, px, py) * invArea;
+            if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f)
+                continue;
+
+            const float a = w0 * v0.a + w1 * v1.a + w2 * v2.a;
+            if (a <= 0.0f)
+                continue;
+            const float r = w0 * v0.r + w1 * v1.r + w2 * v2.r;
+            const float g = w0 * v0.g + w1 * v1.g + w2 * v2.g;
+            const float b = w0 * v0.b + w1 * v1.b + w2 * v2.b;
+
+            uint32_t& d = dst[(size_t)y * w + x];
+            const float da = (float)((d >> 24) & 0xFFu) / 255.0f;
+            const float dr = (float)((d >> 16) & 0xFFu) / 255.0f;
+            const float dg = (float)((d >> 8) & 0xFFu) / 255.0f;
+            const float db = (float)(d & 0xFFu) / 255.0f;
+            const float invA = 1.0f - a;
+            const float outA = a + da * invA;
+            const float outR = r * a + dr * invA;
+            const float outG = g * a + dg * invA;
+            const float outB = b * a + db * invA;
+
+            const uint32_t R = (uint32_t)std::lround(std::min(1.0f, outR) * 255.0f);
+            const uint32_t G = (uint32_t)std::lround(std::min(1.0f, outG) * 255.0f);
+            const uint32_t B = (uint32_t)std::lround(std::min(1.0f, outB) * 255.0f);
+            const uint32_t A = (uint32_t)std::lround(std::min(1.0f, outA) * 255.0f);
+            d = B | (G << 8) | (R << 16) | (A << 24);
+        }
+    }
+}
+
+} // namespace
+
+// ============================================================================
 // 回放
 // ============================================================================
 void JZD2DBackend::render(JZLayer* layer)
@@ -1109,8 +1234,11 @@ void JZD2DBackend::render(JZLayer* layer)
                 D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
                 96.0f, 96.0f);
+            const D2D1_PRESENT_OPTIONS present = d.vsync
+                ? D2D1_PRESENT_OPTIONS_NONE
+                : D2D1_PRESENT_OPTIONS_IMMEDIATELY;
             D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
-                d.hwnd, D2D1::SizeU(d.physW, d.physH), D2D1_PRESENT_OPTIONS_NONE);
+                d.hwnd, D2D1::SizeU(d.physW, d.physH), present);
             if (FAILED(d.factory->CreateHwndRenderTarget(props, hwndProps, d.rt.GetAddressOf()))) {
                 layer->clearTasks();
                 return;           // 创建失败: 本帧不画 (下一帧再试)
@@ -1155,6 +1283,8 @@ void JZD2DBackend::render(JZLayer* layer)
         std::fprintf(stderr, "[d2d] EndDraw(offscreen) hr=0x%08lX\n", (unsigned long)hr);
     if (hr == D2DERR_RECREATE_TARGET) {
         d.dpi = -1.0f;            // 重建出来的 target 回到 96 DPI, 强制下一帧重设
+        d.vertexBitmap.Reset();   // 目标级资源随 target 一起失效
+        d.vertexBitmapRt = nullptr;
         if (d.offscreen) {
             d.wicRt.Reset();      // 下一帧重建 (WIC 位图内容保留)
         } else {
@@ -1283,6 +1413,106 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
             d.clipPushed = true;
         }
         rt->SetTransform(toD2DMatrix(world));
+    };
+
+    // 顶点批: v1 只实现 Solid (逐顶点色)。D2D1.0 没有逐顶点着色器,
+    // 这里 CPU 光栅到一张透明 BGRA 缓冲, 再按当前绘制流位置合成。
+    auto drawVertexBatch = [&](const JZVertexBatchTask* t, const StreamState& st) {
+        if (!t || t->shader != JZShaderSolid)
+            return;
+        if (t->vertexCount <= 0 || t->vertex.constData() == nullptr)
+            return;
+        if ((t->vertexCount % 3) != 0)
+            return;
+        const long long need = (long long)t->vertexCount * (long long)sizeof(JZVertex);
+        if (need <= 0 || (long long)t->vertex.size() < need)
+            return;
+
+        const int w = (int)d.physW;
+        const int h = (int)d.physH;
+        if (w <= 0 || h <= 0)
+            return;
+
+        const float s = (d.dpi > 1.0f) ? d.dpi / 96.0f : 1.0f;
+        const JZMatrix2D world = JZMatrix2D::translation(st.ox, st.oy).multiplied(st.transform);
+
+        int clipL = 0, clipT = 0, clipR = w, clipB = h;
+        if (!st.clip.isEmpty()) {
+            clipL = (int)std::floor((float)st.clip.x() * s);
+            clipT = (int)std::floor((float)st.clip.y() * s);
+            clipR = (int)std::ceil((float)(st.clip.x() + st.clip.width()) * s);
+            clipB = (int)std::ceil((float)(st.clip.y() + st.clip.height()) * s);
+            clipL = std::max(0, std::min(w, clipL));
+            clipT = std::max(0, std::min(h, clipT));
+            clipR = std::max(0, std::min(w, clipR));
+            clipB = std::max(0, std::min(h, clipB));
+        }
+        if (clipL >= clipR || clipT >= clipB)
+            return;
+
+        if (d.vertexBuffer.size() != (size_t)w * (size_t)h) {
+            d.vertexBuffer.assign((size_t)w * (size_t)h, 0);
+            d.vertexBitmap.Reset();
+            d.vertexBitmapRt = nullptr;
+            d.vertexW = d.vertexH = 0;
+        } else {
+            std::fill(d.vertexBuffer.begin(), d.vertexBuffer.end(), 0);
+        }
+        std::vector<uint32_t>& pixels = d.vertexBuffer;
+        auto load = [&](int idx, JZRasterVertex& out) {
+            JZVertex v;
+            std::memcpy(&v, t->vertex.constData() + (size_t)idx * sizeof(JZVertex),
+                        sizeof(JZVertex));
+            double dx = 0, dy = 0;
+            world.map((double)v.pos.x(), (double)v.pos.y(), dx, dy);
+            out.x = (float)(dx * s);
+            out.y = (float)(dy * s);
+            const float taskA = (float)t->opacity / 255.0f;
+            const float vertA = (float)v.opacity / 255.0f;
+            out.a = ((float)v.color.alpha() / 255.0f) * vertA * taskA;
+            out.r = (float)v.color.red() / 255.0f;
+            out.g = (float)v.color.green() / 255.0f;
+            out.b = (float)v.color.blue() / 255.0f;
+        };
+
+        for (int i = 0; i + 3 <= t->vertexCount; i += 3) {
+            JZRasterVertex v[3];
+            for (int k = 0; k < 3; ++k)
+                load(i + k, v[k]);
+            jzRasterTriangle(pixels, w, h, clipL, clipT, clipR, clipB, v[0], v[1], v[2]);
+        }
+
+        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f);
+        const bool needNewBitmap = !d.vertexBitmap || d.vertexBitmapRt != rt ||
+                                   d.vertexW != (unsigned)w || d.vertexH != (unsigned)h;
+        if (needNewBitmap) {
+            d.vertexBitmap.Reset();
+            if (FAILED(rt->CreateBitmap(D2D1::SizeU((UINT32)w, (UINT32)h), pixels.data(),
+                                        (UINT32)w * 4, &props, &d.vertexBitmap)) ||
+                !d.vertexBitmap)
+                return;
+            d.vertexBitmapRt = rt;
+            d.vertexW = (unsigned)w;
+            d.vertexH = (unsigned)h;
+        } else {
+            const D2D1_RECT_U full = D2D1::RectU(0, 0, (UINT32)w, (UINT32)h);
+            if (FAILED(d.vertexBitmap->CopyFromMemory(&full, pixels.data(), (UINT32)w * 4))) {
+                d.vertexBitmap.Reset();
+                d.vertexBitmapRt = nullptr;
+                return;
+            }
+        }
+
+        D2D1_MATRIX_3X2_F saved = D2D1::Matrix3x2F::Identity();
+        rt->GetTransform(&saved);
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        const float invS = (s > 0.0f) ? 1.0f / s : 1.0f;
+        rt->DrawBitmap(d.vertexBitmap.Get(),
+                       D2D1::RectF(0.0f, 0.0f, (float)w * invS, (float)h * invS),
+                       1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        rt->SetTransform(saved);
     };
 
     apply(cur);
@@ -1435,6 +1665,20 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
                               (float)t->area.y() + (float)t->area.height() * 0.5f),
                 (float)t->area.width() * 0.5f,
                 (float)t->area.height() * 0.5f), br);
+            break;
+        }
+        case JZDrawTask::VertexBatch: {
+            auto* t = static_cast<JZVertexBatchTask*>(task.get());
+            drawVertexBatch(t, cur);
+            break;
+        }
+        case JZDrawTask::Shader: {
+            auto* t = static_cast<JZShaderTask*>(task.get());
+            if (!t->input.isEmpty()) {
+                auto it = d.shaders.find(t->shader);
+                if (it != d.shaders.end() && it->second)
+                    it->second(rt, t->input.constData());
+            }
             break;
         }
         case JZDrawTask::Text: {

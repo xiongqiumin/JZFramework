@@ -7,7 +7,9 @@
 //   默认(离屏): JZPainter(JZImage) -> D2D 的 WIC 位图渲染目标 (CPU 软件光栅),
 //              测"任务提交+回放"的 CPU 成本, 不代表窗口 GPU 路径。
 //   --windowed: 真窗口 + HwndRenderTarget (GPU), 端到端一帧的成本 —— 真实游戏路径。
-//              用法: sprite_bench.exe --windowed --n 1000 --mode 0|1|2
+//              用法: sprite_bench.exe --windowed --n 1000 --mode 0|1|2|3|4
+//              mode 4 = 自定义 shader 批 (注册函数拿到 D2D target, 直接画 1000 个椭圆)
+//              --no-vsync = 窗口目标用 IMMEDIATELY, 不按 60Hz 等待 (对照用)
 #include "JZGameScene.h"
 #include "JZLayer.h"
 #include "JZDrawTask.h"
@@ -24,6 +26,8 @@
 #include "JZDisplayDevice.h"
 #include "JZRenderBackend.h"
 #include "JZD2DBackend.h"
+
+#include <d2d1.h>
 
 #include <algorithm>
 #include <chrono>
@@ -67,6 +71,64 @@ struct Row {
     double drawMs = 0;     // 一帧绘制 (离屏 800x600)
     double perSpriteUs = 0;
 };
+
+// 注册到 JZD2DBackend 的自定义 shader。
+// D2D1.0 没有 GPU 可编程管线, 所以这里拿到的是 D2D target + 原始输入;
+// 函数自己用 D2D 接口画元素 (这里是椭圆), 与普通图元走同一套变换/裁剪。
+static const JZShaderId kBenchVertexShader = 100;
+
+struct BenchEllipse
+{
+    JZRect area;
+    JZColor color;
+};
+
+static void benchVertexShader(ID2D1RenderTarget* rt, const char* in)
+{
+    if (!rt || !in)
+        return;
+
+    int count = 0;
+    std::memcpy(&count, in, sizeof(int));
+    const char* p = in + sizeof(int);
+
+    ID2D1SolidColorBrush* brush = nullptr;
+    if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &brush)) || !brush)
+        return;
+
+    for (int i = 0; i < count; ++i) {
+        BenchEllipse e;
+        std::memcpy(&e, p + (size_t)i * sizeof(BenchEllipse), sizeof(BenchEllipse));
+        const float a = (float)e.color.alpha() / 255.0f;
+        brush->SetColor(D2D1::ColorF(
+            (float)e.color.red() / 255.0f,
+            (float)e.color.green() / 255.0f,
+            (float)e.color.blue() / 255.0f, a));
+
+        const float cx = (float)e.area.x() + (float)e.area.width() * 0.5f;
+        const float cy = (float)e.area.y() + (float)e.area.height() * 0.5f;
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy),
+                                      (float)e.area.width() * 0.5f,
+                                      (float)e.area.height() * 0.5f), brush);
+    }
+    brush->Release();
+}
+
+static void fillShaderBatch(JZByteArray& out, int n)
+{
+    const int count = n;
+    out.resize((int)(sizeof(int) + (size_t)n * sizeof(BenchEllipse)));
+    std::memcpy(out.data(), &count, sizeof(int));
+    char* p = out.data() + sizeof(int);
+
+    for (int i = 0; i < n; ++i) {
+        BenchEllipse e;
+        e.area = JZRect((i * 37) % 780, (i * 53) % 570, 20, 20);
+        const unsigned t = (unsigned)((i * 29) & 255);
+        e.color = JZColor((uint8_t)t, (uint8_t)(255 - t), (uint8_t)((t * 3) & 255), 220);
+        std::memcpy(p + (size_t)i * sizeof(BenchEllipse), &e, sizeof(BenchEllipse));
+    }
+}
 
 // mode: 0=全纹理玉  1=全描边椭圆玉  2=混合(各半)
 // 每项测 reps 次取**最小值** (抗机器噪声: 发热/后台负载只会让数字变差, 取 min 逼近"干净"值)
@@ -155,7 +217,9 @@ public:
     JZSpriteLayer* scene = nullptr;
     JZPixmap glow;       // mode 1/3 用
     int count = 0;
-    int mode = 2;        // 0=空 1=裸 painter 2=完整精灵层 3=仅变换
+    int mode = 2;        // 0=空 1=裸 painter 2=完整精灵层 3=仅变换 4=shader 椭圆批
+    JZByteArray batchInput;
+    JZShaderId batchShader = JZShaderSolid;
 
 protected:
     void paintEvent(JZPainterEvent* event) override
@@ -175,6 +239,11 @@ protected:
                 p.translate((i * 37) % 800, (i * 53) % 600);
                 p.restore();
             }
+            return;
+        }
+        if (mode == 4) {
+            if (!batchInput.isEmpty())
+                p.drawShader(batchShader, batchInput);
             return;
         }
         if (scene)
@@ -206,7 +275,7 @@ static void fillScene(JZSpriteLayer& scene, const JZPixmap& glow, int n, int mod
     }
 }
 
-static int runWindowed(int n, int frames, int mode)
+static int runWindowed(int n, int frames, int mode, bool vsync)
 {
     const JZPixmap glow = makeGlowTexture(JZColor(220, 250, 255), JZColor(60, 140, 255), 22);
 
@@ -220,6 +289,8 @@ static int runWindowed(int n, int frames, int mode)
     view.setGeometry(0, 0, 800, 600);
     view.scene = &scene;
     view.mode = mode;        // 否则永远走默认的 2, --mode 0/1/3 不生效
+    fillShaderBatch(view.batchInput, n);
+    view.batchShader = kBenchVertexShader;
     view.show();
     win.show();
     app.processEvents();          // 建原生窗口 + 首帧
@@ -229,7 +300,13 @@ static int runWindowed(int n, int frames, int mode)
         std::printf("[windowed] no device\n");
         return 1;
     }
-    const bool d2d = dynamic_cast<JZD2DBackend*>(dev->renderBackend()) != nullptr;
+    dev->setVSyncEnabled(vsync);
+    auto* d2dBackend = dynamic_cast<JZD2DBackend*>(dev->renderBackend());
+    const bool d2d = d2dBackend != nullptr;
+    if (d2dBackend)
+        d2dBackend->addShader(kBenchVertexShader, benchVertexShader);
+    else
+        view.batchShader = JZShaderSolid;
     const float scale = dev->scale();
 
     // 预热 10 帧 (首次贴图/字体缓存建立), 再测。
@@ -264,7 +341,7 @@ static int runWindowed(int n, int frames, int mode)
 //   xform  save/translate/restore (精灵 draw() 的状态机部分)
 //   raw    一次 drawPixmap 任务 + 一次 D2D DrawBitmap (无精灵/无排序)
 //   sprite JZSpriteLayer::draw (排序 + 每精灵保存变换 + 虚调用 + 绘制)
-static int runAblate(int n, int frames, int fillMode)
+static int runAblate(int n, int frames, int fillMode, bool vsync)
 {
     const JZPixmap glow = makeGlowTexture(JZColor(220, 250, 255), JZColor(60, 140, 255), 22);
 
@@ -279,6 +356,8 @@ static int runAblate(int n, int frames, int fillMode)
     view.scene = &scene;
     view.glow = glow;
     view.count = n;
+    fillShaderBatch(view.batchInput, n);
+    view.batchShader = kBenchVertexShader;
     view.show();
     win.show();
     app.processEvents();
@@ -288,6 +367,11 @@ static int runAblate(int n, int frames, int fillMode)
         std::printf("[ablate] no device\n");
         return 1;
     }
+    dev->setVSyncEnabled(vsync);
+    if (auto* d2d = dynamic_cast<JZD2DBackend*>(dev->renderBackend()))
+        d2d->addShader(kBenchVertexShader, benchVertexShader);
+    else
+        view.batchShader = JZShaderSolid;
     const float scale = dev->scale();
 
     auto measure = [&](int m) {
@@ -309,6 +393,7 @@ static int runAblate(int n, int frames, int fillMode)
     const double xform = measure(3);
     const double raw = measure(1);
     const double sprite = measure(2);
+    const double batch = measure(4);
 
     const double per = 1000.0 / (n > 0 ? n : 1);
     const double rawPer = (raw - empty) * per;
@@ -320,6 +405,7 @@ static int runAblate(int n, int frames, int fillMode)
     std::printf("  xform   (save/translate/restore) %8.2f ms   %7.3f us/call\n", xform, xformPer);
     std::printf("  raw     (task + D2D DrawBitmap)  %8.2f ms   %7.3f us/call\n", raw, rawPer);
     std::printf("  sprite  (full wrapper)           %8.2f ms   %7.3f us/sprite\n", sprite, sprite * per);
+    std::printf("  batch   (shader 1000 ellipses)   %8.2f ms   %7.3f us/ellipse\n", batch, batch * per);
     std::printf("  => per-call (raw - empty)   = %.3f us\n", rawPer);
     std::printf("  => wrapper  (sprite - raw)  = %.3f us/sprite\n", wrapPer);
     std::printf("  => fixed    (empty)         = %.3f ms/frame\n", empty);
@@ -338,11 +424,14 @@ int main(int argc, char** argv)
         int n = 1000, frames = 120, mode = 2;
         bool windowed = false;
         bool ablate = false;
+        bool vsync = true;
         for (int i = 1; i < argc; i++) {
             if (std::strcmp(argv[i], "--windowed") == 0)
                 windowed = true;
             else if (std::strcmp(argv[i], "--ablate") == 0)
                 ablate = true;
+            else if (std::strcmp(argv[i], "--no-vsync") == 0)
+                vsync = false;
             else if (std::strcmp(argv[i], "--n") == 0 && i + 1 < argc)
                 n = std::atoi(argv[++i]);
             else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
@@ -351,9 +440,9 @@ int main(int argc, char** argv)
                 mode = std::atoi(argv[++i]);
         }
         if (ablate)
-            return runAblate(n > 0 ? n : 1000, frames > 0 ? frames : 120, mode);
+            return runAblate(n > 0 ? n : 1000, frames > 0 ? frames : 120, mode, vsync);
         if (windowed)
-            return runWindowed(n > 0 ? n : 1000, frames > 0 ? frames : 120, mode);
+            return runWindowed(n > 0 ? n : 1000, frames > 0 ? frames : 120, mode, vsync);
     }
 
     const JZPixmap glow = makeGlowTexture(JZColor(220, 250, 255), JZColor(60, 140, 255), 22);

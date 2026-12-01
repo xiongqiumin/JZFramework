@@ -285,6 +285,7 @@ void JZPainter::save()
     s.brush = m_brush;
     s.font = m_font;
     s.matrix = m_matrix;
+    s.clip = m_clip;
     s.opacity = m_opacityByte;
     s.smoothPixmap = m_smoothPixmap;
     m_stack.push_back(s);
@@ -301,6 +302,7 @@ void JZPainter::restore()
     m_brush = s.brush;
     m_font = s.font;
     m_matrix = s.matrix;
+    m_clip = s.clip;                // 后端 Pop 已恢复绘制流裁剪, 这里同步剔除口径
     m_opacityByte = s.opacity;
     m_smoothPixmap = s.smoothPixmap;
     auto t = std::make_shared<JZDrawPopTask>();

@@ -22,7 +22,7 @@ void check(bool ok, const char* what)
 
 } // namespace
 
-int main()
+int test_game_shape()
 {
     // ---- Rect: -50..50, -25..25 ----
     const JZShape2D rc = JZShape2D::rect(0, 0, 50, 25);

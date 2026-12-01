@@ -59,7 +59,7 @@ public:
     bool playMusic(const std::string& file, bool loop = true, int fadeMs = 0);
     void stopMusic(int fadeMs = 0);
     bool musicPlaying() const;
-    const std::string& musicFile() const;
+    std::string musicFile() const;   // 返回值: 混音线程会改路径, 不能借出内部引用
 
     // ---- 资源定位 ----
     // 和 JZGameResourceManager 同一套规则: JZResources 打包资源 -> addSearchPath 列表 -> baseDir。

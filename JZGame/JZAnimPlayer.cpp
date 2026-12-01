@@ -54,8 +54,10 @@ void JZAnimPlayer::advance(double dt, const FrameFn& onFrameEntered)
         return;
 
     m_time += dt * m_speed;
-    // 限制单步最多切 1000 帧, 避免超大 dt 把逻辑卡死; 剩余时间直接丢弃。
-    for (int guard = 0; guard < 1000 && m_playing; ++guard) {
+    // 逐帧补发: dt 大到一次跨过好几帧时, 中间帧事件不漏。
+    // 不设帧数上限: 时间债必须按 clip 时长走完, 否则结束时间会偏晚。
+    bool advanced = false;
+    while (m_playing) {
         const double dur = m_clip->frames[m_frame].duration > 0.0
                          ? m_clip->frames[m_frame].duration : 0.1;
         if (m_time < dur)
@@ -70,13 +72,14 @@ void JZAnimPlayer::advance(double dt, const FrameFn& onFrameEntered)
             m_playing = false;
             m_finished = true;
         }
-        // 一帧一帧补发: dt 大到一次跨过好几帧时, 中间那些帧不会漏。
+        advanced = true;
         if (onFrameEntered)
             onFrameEntered(m_frame);
     }
 
-    // 没有跨帧的那一拍也要通知当前帧 (首帧事件 / 单帧动作)。
-    if (onFrameEntered)
+    // 没有跨帧的那一拍才通知当前帧 (首帧事件 / 单帧动作); 跨帧时上面已逐帧发过,
+    // 再发一次会让同一帧的 hit/音效回调重复执行。
+    if (!advanced && onFrameEntered)
         onFrameEntered(m_frame);
 }
 

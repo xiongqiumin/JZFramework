@@ -326,7 +326,7 @@ JZImage JZScreen::grabScreen() const
     //     Debug 里 toImage 要 600~730ms, 会把这类小差别整个淹掉);
     //  ② 瓶颈就是**每次那一遍整屏 BitBlt**。想再往下(几 ms)只能上 DXGI Desktop Duplication
     //     —— 后台线程持续 AcquireNextFrame、只搬脏矩形到常驻帧缓冲, 取帧不再做整屏 blit
-    //     (参考归档 D:\已完成\2019\7500_tvn\...\tightvnc-2.8.11-gpl\desktop\Win8DeskDuplicationThread.cpp);
+    //     (参考归档 c:\a\b\c\d\tightvnc-2.8.11-gpl\desktop\Win8DeskDuplicationThread.cpp);
     //  ③ "缓存 DC/DIB 免得每次重建"那条路**没有收益**: getdc 0.0ms / createDib 0.1ms。
     //  ④ BitBlt 的成本**大头是固定值**: 320x240=15ms / 640x480=19 / 1280x720=24 / 1920x1080=28
     //     ⇒ ≈15ms 固定(每次调用的握手/读回) + ≈13ms 与面积相关 ⇒ **"只抓需要的那块"省不了多少**

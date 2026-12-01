@@ -85,7 +85,6 @@ struct Dog : public Animal
 int test_jsengine(int argc, char *argv[])
 {
     JZEventLoop loop;                // 事件循环: 可重入, 每次 exec() 都重新运行
-    jzco_init();                     // 初始化 jzco 协程调度器(主线程)
 
     JZJSEngine engine;
     // 日志 / 错误输出到控制台

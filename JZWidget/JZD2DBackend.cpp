@@ -24,6 +24,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <list>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -315,6 +317,7 @@ private:
 
     IDWriteTextFormat* formatFor(const JZFont& f)
     {
+        std::lock_guard<std::mutex> lock(m_cacheMutex);
         char key[256];
         _snprintf_s(key, sizeof(key), _TRUNCATE, "%s|%d|%d",
                     f.family().empty() ? "" : f.family().c_str(), f.size(), f.style());
@@ -347,6 +350,7 @@ private:
 
     const Metrics& metricsFor(const JZFont& f)
     {
+        std::lock_guard<std::mutex> lock(m_cacheMutex);
         std::wstring store;
         const wchar_t* fam = familyName(f, store);
         const std::wstring key(fam);
@@ -388,15 +392,19 @@ private:
     }
 
     ComPtr<IDWriteFactory> m_dwrite;
-    std::vector<FmtEntry> m_formats;
-    std::vector<MetricEntry> m_metrics;
+    // list: 返回的 format/metrics 指针/引用会被调用方继续用, vector 扩容会让它们悬垂。
+    std::list<FmtEntry> m_formats;
+    std::list<MetricEntry> m_metrics;
+    std::mutex m_cacheMutex;        // formatFor/metricsFor 的缓存可能被多线程字体度量同时访问
 };
 
 D2DFontEngine* g_fontEngine = nullptr;
 int g_fontEngineRefs = 0;
+std::mutex g_fontEngineLock;   // 虚拟桌面的窗口线程也会 create/destroy 后端
 
 bool ensureFontEngine()
 {
+    std::lock_guard<std::mutex> lock(g_fontEngineLock);
     if (!g_fontEngine) {
         D2DFontEngine* engine = new D2DFontEngine();
         if (!engine->ready()) {
@@ -412,6 +420,7 @@ bool ensureFontEngine()
 
 void dropFontEngine()
 {
+    std::lock_guard<std::mutex> lock(g_fontEngineLock);
     if (g_fontEngineRefs > 0)
         --g_fontEngineRefs;
     if (g_fontEngineRefs == 0 && g_fontEngine) {
@@ -552,7 +561,9 @@ struct JZD2DBackend::Impl
                 props.dashStyle = D2D1_DASH_STYLE_SOLID;
                 dashes.clear();
             } else if (dashes.size() % 2) {
-                dashes.push_back(dashes.front());
+                // 奇数段按 [实,空] 配对: 末尾补极短"空", 得到 [a,b,c,空] 的周期;
+                // 补 dashes.front() 会让 a 连画两次, 节奏错。
+                dashes.push_back(0.01f);
             }
         }
 
@@ -889,8 +900,10 @@ void JZD2DBackend::resizeSwapChain(unsigned physicalW, unsigned physicalH)
     d.physW = physicalW;
     d.physH = physicalH;
     if (d.rt) {
-        if (FAILED(d.rt->Resize(D2D1::SizeU(physicalW, physicalH))))
+        if (FAILED(d.rt->Resize(D2D1::SizeU(physicalW, physicalH)))) {
             d.rt.Reset();     // 设备丢了: 下一帧重建
+            d.dpi = -1.0f;    // 新 target 是默认 96 DPI, 必须重新 SetDpi
+        }
     }
 }
 
@@ -902,8 +915,12 @@ void JZD2DBackend::setClearOnRender(bool clear)
 
 void JZD2DBackend::rebuildFonts()
 {
-    if (m_d)
-        m_d->texts.clear();   // 字号是 DIP, 跟着 DPI 走; 这里只是清掉旧缓存
+    if (!m_d)
+        return;
+    m_d->texts.clear();       // 字号是 DIP, 跟着 DPI 走; 这里只是清掉旧缓存
+    // 省略号按 TextFormat 指针缓存; 旧 fmt 已释放, 新分配可能复用地址 ⇒ 必须一起失效。
+    m_d->ellipsisSign.Reset();
+    m_d->ellipsisFmt = nullptr;
 }
 
 bool JZD2DBackend::snapshot(JZImage& out)
@@ -914,7 +931,7 @@ bool JZD2DBackend::snapshot(JZImage& out)
         return false;
 
     // 离屏: 像素就在 WIC 位图的 CPU 内存里, 加读锁直接拷。
-    // 与 GDI 后端一样只做 R/B 交换 (位图是 BGRA 预乘, 目标是 RGBA8888)。
+    // BGRA 预乘 -> RGBA 直 alpha (与 renderToImage 同一口径; 只换 R/B 会让半透明边发黑)。
     if (d.offscreen) {
         const uint8_t* src = d.pixels();
         if (!src)
@@ -929,9 +946,20 @@ bool JZD2DBackend::snapshot(JZImage& out)
             uint32_t* dst = dst32 + (size_t)y * w;
             for (unsigned x = 0; x < w; ++x) {
                 const uint32_t v = row[x];
-                dst[x] = (v & 0xFF00FF00u)
-                       | ((v & 0x00FF0000u) >> 16)
-                       | ((v & 0x000000FFu) << 16);
+                const uint8_t b = (uint8_t)(v & 0xFFu);
+                const uint8_t g = (uint8_t)((v >> 8) & 0xFFu);
+                const uint8_t r = (uint8_t)((v >> 16) & 0xFFu);
+                const uint8_t a = (uint8_t)((v >> 24) & 0xFFu);
+                // D2D/WIC 是预乘 BGRA; snapshot 和 renderToImage 一样要反预乘回直 alpha。
+                uint8_t ro = 0, go = 0, bo = 0;
+                if (a > 0) {
+                    const int half = a / 2;
+                    ro = (uint8_t)std::min(255, (r * 255 + half) / a);
+                    go = (uint8_t)std::min(255, (g * 255 + half) / a);
+                    bo = (uint8_t)std::min(255, (b * 255 + half) / a);
+                }
+                dst[x] = (uint32_t)ro | ((uint32_t)go << 8) | ((uint32_t)bo << 16)
+                       | ((uint32_t)a << 24);
             }
         }
         out = JZImage::fromRGBA(rgba.data(), (int)w, (int)h);
@@ -1124,6 +1152,7 @@ void JZD2DBackend::render(JZLayer* layer)
     if (FAILED(hr) && d.offscreen)
         std::fprintf(stderr, "[d2d] EndDraw(offscreen) hr=0x%08lX\n", (unsigned long)hr);
     if (hr == D2DERR_RECREATE_TARGET) {
+        d.dpi = -1.0f;            // 重建出来的 target 回到 96 DPI, 强制下一帧重设
         if (d.offscreen) {
             d.wicRt.Reset();      // 下一帧重建 (WIC 位图内容保留)
         } else {

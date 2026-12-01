@@ -42,7 +42,7 @@ JZColor pixel(const JZImage& img, int x, int y)
 
 } // namespace
 
-int main()
+int test_game_resource_action()
 {
     const std::string dir = JZPlatform::applicationDirPath() + "/";
     const std::string atlas = dir + "ra_test_atlas.png";

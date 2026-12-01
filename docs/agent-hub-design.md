@@ -410,7 +410,7 @@ remote_ssh(host?, command, cwd?, timeout_ms?)
 返回是**一段文本**（不是 JSON），模型直接读：
 
 ```
-[node line1] run_id=line1:r1 exit=0 320ms  cwd=D:/line1
+[node line1] run_id=line1:r1 exit=0 320ms  cwd=c:/a/b/c/line1
 <stdout/stderr 合流输出>
 
 [node line1] 已启动 run_id=line1:r2 (后台运行, 不设超时); 用 action=query 查日志/状态, action=cancel 停掉
@@ -489,7 +489,7 @@ remote_ssh(host?, command, cwd?, timeout_ms?)
 {
   "nodeName": "line1", "mode": "link",
   "host": "0.0.0.0", "port": 7500, "token": "t-line1", "maxConcurrent": 1,
-  "rootDir": "D:/line1", "trustedDirs": [],
+  "rootDir": "c:/a/b/c/line1", "trustedDirs": [],
   "allowTerminal": true, "allowFileTools": true,
   "allowPackageManager": false, "allowNetwork": false, "unrestricted": false,
   "shellProgram": "", "maxSessions": 8, "recycleSec": 900, "logFile": ""
@@ -562,8 +562,8 @@ remote_ssh(host?, command, cwd?, timeout_ms?)
 
 ```
 可用节点:
-  - line1 (10.0.0.7:7500)  linux-x64 bash /home/line1 并发1 禁装包/禁联网
-  - line2 (10.0.0.8:7500)  win-x64  pwsh D:/line2   并发1
+  - line1 (10.0.0.7:7500)  linux-x64 bash c:/a/b/c/line1 并发1 禁装包/禁联网
+  - line2 (10.0.0.8:7500)  win-x64  pwsh c:/a/b/c/line2   并发1
   - line3 (10.0.0.9:7500)  [离线]
 ```
 

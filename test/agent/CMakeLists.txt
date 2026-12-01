@@ -37,20 +37,9 @@ target_link_libraries(test_agent_tools JZFramework agent_tool)
 # 自包含(临时工作区建在 exe 目录, 无网络 / 无窗口 / 无模型): 进 ctest。
 # 这两个工具的回包文案与"文本判定"都是**模型实际看到的行为**, 最容易悄悄回归(踩过: 16KB 采样
 # 边界把中文源码判成二进制 ⇒ read_file/modify_file/search_context 一起失效), 必须有自动回归。
-add_test(NAME agent.test_code_tools COMMAND test_agent_tools code_tools)
-set_tests_properties(agent.test_code_tools PROPERTIES TIMEOUT 120)
-
-add_test(NAME agent.test_omni COMMAND test_agent_tools omni)
-set_tests_properties(agent.test_omni PROPERTIES TIMEOUT 60)
-
-add_test(NAME agent.test_loopdetect COMMAND test_agent_tools loopdetect)
-set_tests_properties(agent.test_loopdetect PROPERTIES TIMEOUT 60)
-
-add_test(NAME agent.test_terminal_tools COMMAND test_agent_tools terminal_tools)
-set_tests_properties(agent.test_terminal_tools PROPERTIES TIMEOUT 120)
-
-add_test(NAME agent.test_agenttoolbridge COMMAND test_agent_tools agenttoolbridge)
-set_tests_properties(agent.test_agenttoolbridge PROPERTIES TIMEOUT 120)
+# ---- ctest: 一个区域一条, 进程内跑全部自包含用例 ----
+add_test(NAME agent.test_agent_tools COMMAND test_agent_tools)
+set_tests_properties(agent.test_agent_tools PROPERTIES TIMEOUT 600 LABELS "slow")
 
 # 上下文压缩(TokenCompress): 连真实 LLM(按当前设置 maxToken=150000), 每轮评审同一份
 # 固定的 ~1150 行源码(整份进 prompt, 每轮约涨 12k token), 靠 sigLLMHistory 抓"压缩发生"

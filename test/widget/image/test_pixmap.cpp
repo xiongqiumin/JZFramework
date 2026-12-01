@@ -44,7 +44,7 @@ bool pixelEquals(const std::shared_ptr<JZPixmapData>& d, int x, int y,
 
 } // namespace
 
-int main()
+int test_widget_pixmap()
 {
     // ---- 空图 ----
     {
@@ -117,4 +117,20 @@ int main()
 
     std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILED", g_failed);
     return g_failed == 0 ? 0 : 1;
+}
+
+extern int test_widget_printer();
+extern int test_widget_painter();
+
+int main()
+{
+    int failed = 0;
+    std::printf("\n===== [widget_image] pixmap =====\n");
+    failed += test_widget_pixmap();
+    std::printf("\n===== [widget_image] printer =====\n");
+    failed += test_widget_printer();
+    std::printf("\n===== [widget_image] painter =====\n");
+    failed += test_widget_painter();
+    std::printf("\n[widget_image] %s (%d case(s) failed)\n", failed ? "HAS FAIL" : "ALL PASS", failed);
+    return failed == 0 ? 0 : 1;
 }

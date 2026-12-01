@@ -219,6 +219,7 @@ static int runWindowed(int n, int frames, int mode)
     BenchView view(&win);
     view.setGeometry(0, 0, 800, 600);
     view.scene = &scene;
+    view.mode = mode;        // 否则永远走默认的 2, --mode 0/1/3 不生效
     view.show();
     win.show();
     app.processEvents();          // 建原生窗口 + 首帧

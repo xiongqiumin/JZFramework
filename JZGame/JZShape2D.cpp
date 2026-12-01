@@ -24,16 +24,27 @@ double dist2PointSegment(double px, double py,
     return dist2(px, py, ax + vx * t, ay + vy * t);
 }
 
-// 线段-线段最近距离 (平方): 三段点-线段距离取最小 (对 2D 足够精确)。
+// 线段-线段最近距离 (平方)。四个端点到对方线段的距离只是候选之一:
+// 两条线段交叉时最近距离是 0, 但端点可能都离对方线段很远, 必须单独判。
 double dist2SegmentSegment(double a1x, double a1y, double a2x, double a2y,
                            double b1x, double b1y, double b2x, double b2y)
 {
-    const double d = std::min(
+    const double ux = a2x - a1x, uy = a2y - a1y;
+    const double vx = b2x - b1x, vy = b2y - b1y;
+    const double wx = a1x - b1x, wy = a1y - b1y;
+    const double cross = ux * vy - uy * vx;
+    if (std::fabs(cross) > 1e-12) {
+        const double t = (wx * vy - wy * vx) / cross;
+        const double s = (wx * uy - wy * ux) / cross;
+        if (t >= 0.0 && t <= 1.0 && s >= 0.0 && s <= 1.0)
+            return 0.0;             // 严格相交 (含端点落在对方线上)
+    }
+
+    return std::min(
         std::min(dist2PointSegment(a1x, a1y, b1x, b1y, b2x, b2y),
                  dist2PointSegment(a2x, a2y, b1x, b1y, b2x, b2y)),
         std::min(dist2PointSegment(b1x, b1y, a1x, a1y, a2x, a2y),
                  dist2PointSegment(b2x, b2y, a1x, a1y, a2x, a2y)));
-    return d;
 }
 
 bool rectContains(const JZShape2D& s, double x, double y)

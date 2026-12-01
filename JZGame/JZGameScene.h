@@ -54,6 +54,10 @@ public:
     JZGameView* view() const { return m_view; }
     virtual void enter(JZGameView* view) { m_view = view; }
     virtual void exit() {}
+    // pop 时是否保留本页: false = 销毁 (下次 push 必须新建); true = 只 pause/hide,
+    // 状态留到 removeScene 或 JZGameView 析构。pop 之外的 switchTo/removeScene 语义不变。
+    void setRetainOnPop(bool on) { m_retainOnPop = on; }
+    bool retainOnPop() const { return m_retainOnPop; }
     // 固定步玩法回调。子类重写后若要保留精灵动画, 调 JZGameScene::update(dt)。
     virtual void update(double dt) { advanceAnimations(dt); }
     virtual void onFallBehind(int missed);
@@ -203,7 +207,9 @@ private:
 
     JZGameView* m_view = nullptr;
     JZCamera2D m_camera;
-    bool m_resumeOnShow = false;   // pause() 时在跑 => 出栈后 resume() 自动重启
+    bool m_resumeLogic = false;    // pause() 时逻辑/渲染各自在跑, 出栈后只恢复原本在跑的那部分
+    bool m_resumeRender = false;
+    bool m_retainOnPop = false;    // pop 时保留实例 (默认销毁重建)
 
     // 鼠标状态 (场景自己维护; 边沿按逻辑步比较, 与键盘同一套语义)
     JZPoint  m_mouseScene;         // 场景(世界)坐标

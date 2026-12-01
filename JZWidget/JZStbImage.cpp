@@ -3,8 +3,7 @@
 // 未来的 JZImageReader/Writer 实现等) 只 #include 头文件拿声明,
 // 避免宏重复定义与多份实现体。
 //
-// 头文件来源: E:\libs\stb (完整仓库), 仅拷贝用到的 3 个头 + LICENSE
-// 到 JZWidget/stb/。各自许可见 stb/LICENSE。
+// 本地头文件在 JZWidget/stb/。各自许可见 stb/LICENSE。
 //   - stb_image.h          图像解码 (JZImageReader)
 //   - stb_image_write.h    图像编码 PNG/BMP/TGA/JPEG (JZImageWriter)
 //   - stb_image_resize2.h  RGBA8888 像素平滑缩放 (JZImage::resize)

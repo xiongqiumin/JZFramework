@@ -71,6 +71,7 @@ private:
     JZPixmap loadPixmap(const PixDef& def);
     bool loadPlist(const std::string& rel, const std::string& atlasKey, const PixDef& def);
     JZPixmap buildClipTexture(const ClipDef& def) const;
+    std::vector<std::string> invalidateForTexture(const std::string& key);
 
     std::string m_baseDir;
     std::vector<std::string> m_paths;

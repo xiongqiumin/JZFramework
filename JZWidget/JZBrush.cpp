@@ -17,6 +17,8 @@ JZColor JZBrush::color() const
         if (!m_stops.empty())
             return m_stops.front().color;
     }
+    if (m_style == Texture)
+        return JZColor(255, 255, 255);   // 纹理画刷的兜底色按头注释固定为白色
     return m_color;
 }
 

@@ -87,9 +87,10 @@ public:
         for (auto& s : m_sprites) {
             if (!s->visible || s->alpha <= 0.0)
                 continue;
-            if (!s->body().intersects(box))
-                continue;                       // boundingRect 粗筛
-            if (!s->shapeWorld().intersects(area))
+            const JZShape2D shape = s->shapeWorld();
+            if (!shape.bounds().intersects(box))
+                continue;                       // 精确形状的外接框粗筛 (hitRadius/线段可能伸出 body())
+            if (!shape.intersects(area))
                 continue;                       // shape 精确
             f(*s);
         }

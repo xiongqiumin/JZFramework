@@ -289,11 +289,3 @@ void test_JZProcess(JZTest *test)
     test->addSuite(suite);
 }
 
-int main(int argc, char *argv[])
-{
-    JZApplication app;
-
-    JZTest test;
-    test_JZProcess(&test);
-    return test.run(argc, argv);
-}

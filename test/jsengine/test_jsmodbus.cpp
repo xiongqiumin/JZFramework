@@ -44,7 +44,6 @@ int test_jsmodbus(int argc, char *argv[])
 {
     STEP("enter main");
     JZEventLoop loop;
-    jzco_init();
 
     const int kPort = 15031;
 

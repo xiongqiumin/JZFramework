@@ -35,7 +35,7 @@ public:
     void setSpeed(double speed);
     double speed() const { return m_speed; }
 
-    // 推进 dt 秒; 单次最多切 1000 帧 (超大 dt 时丢弃剩余时间, 防卡死)。
+    // 推进 dt 秒; 逐帧补发进入事件, 不限制单次跨过的帧数。
     void advance(double dt, const FrameFn& onFrameEntered = FrameFn());
 
     bool playing() const { return m_playing; }

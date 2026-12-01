@@ -47,9 +47,13 @@ JZShape2D JZSprite::shapeWorld() const
 
 bool JZSprite::collidesWith(const JZSprite& other) const
 {
-    if (!body().intersects(other.body()))
-        return false;                       // boundingRect 粗筛
-    return shapeWorld().intersects(other.shapeWorld());
+    // 粗筛用精确形状的外接框, 不用 body(): hitRadius/线段端点的形状可能伸出
+    // 锚点中心 AABB, 用 body() 会把明明相交的两层判定直接滤掉。
+    const JZShape2D mine = shapeWorld();
+    const JZShape2D theirs = other.shapeWorld();
+    if (!mine.bounds().intersects(theirs.bounds()))
+        return false;
+    return mine.intersects(theirs);
 }
 
 JZBody JZSprite::body() const

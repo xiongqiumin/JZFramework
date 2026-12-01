@@ -79,7 +79,7 @@ jz_copy_asan_runtime(code_runtime)
 # 两个作用:
 #   ① 文档 —— 编译后 '--entry <build/那份 js>' 就能跑, 每条语句旁边写了"这行在干嘛/边界在哪";
 #   ② 回归 —— 每个例子自带自检(helper/assert.ts), 断言不成立就 throw =>
-#             code_runtime 退出码非 0 => 下表的 ctest 变红。
+#             统一由 run_all_examples.py 顺序跑, code_runtime 退出码非 0 => 那条 ctest 变红。
 #
 # 例子是 **TypeScript 工程**(src/*.ts + tsconfig.json, 与 bteserver / test_jswidget 同一套骨架):
 # 引擎只认 JS(quickjs 不做转译), 所以用例跑的是**编译产物** build/*.js —— 构建期由下面的
@@ -147,18 +147,28 @@ if(BUILD_TEST)
             VERBATIM)
         add_custom_target(jsapi_example_ts ALL DEPENDS ${JZ_JSAPI_EXAMPLE_OUTPUTS})
 
+        # ctest: 一个区域一条, run_all_examples.py 顺序拉起每个 code_runtime 子进程
+        set(JZ_JSAPI_EXAMPLE_JS_ALL)
         foreach(JZ_EXAMPLE ${JZ_JSAPI_EXAMPLES})
             if(JZ_EXAMPLE MATCHES "\\.d\\.ts$")   # globals.d.ts 是类型声明, 不是例子
                 continue()
             endif()
             get_filename_component(JZ_EXAMPLE_NAME "${JZ_EXAMPLE}" NAME_WE)
-            set(JZ_EXAMPLE_JS "${JZ_JSAPI_EXAMPLE_DIR}/build/${JZ_EXAMPLE_NAME}.js")
-            add_test(NAME jsapi_example.${JZ_EXAMPLE_NAME}
-                     COMMAND code_runtime --entry ${JZ_EXAMPLE_JS})
-            # REQUIRED_FILES: 没先构建 jsapi_example_ts 时给一条明确的失败, 而不是"跑了个不存在的入口"
-            set_tests_properties(jsapi_example.${JZ_EXAMPLE_NAME} PROPERTIES
-                                 TIMEOUT 60 REQUIRED_FILES "${JZ_EXAMPLE_JS}")
+            list(APPEND JZ_JSAPI_EXAMPLE_JS_ALL "${JZ_JSAPI_EXAMPLE_DIR}/build/${JZ_EXAMPLE_NAME}.js")
         endforeach()
+
+        set(JZ_JSAPI_EXAMPLE_ARGS)
+        foreach(_js IN LISTS JZ_JSAPI_EXAMPLE_JS_ALL)
+            list(APPEND JZ_JSAPI_EXAMPLE_ARGS --entry "${_js}")
+        endforeach()
+        add_test(NAME jsapi_example.test_jsapi_example
+                 COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_all_examples.py
+                         --runtime $<TARGET_FILE:code_runtime>
+                         ${JZ_JSAPI_EXAMPLE_ARGS})
+        # REQUIRED_FILES: 没先构建 jsapi_example_ts 时给一条明确的失败, 而不是"跑了个不存在的入口"
+        set_tests_properties(jsapi_example.test_jsapi_example PROPERTIES
+                             TIMEOUT 900 LABELS "slow"
+                             REQUIRED_FILES "${JZ_JSAPI_EXAMPLE_JS_ALL}")
     else()
         message(STATUS "jsapi_example: code_runtime.exe 旁没有 ts_compiler/tsc/tsc.exe "
                        "(按 binary/bin/<配置>/ts_compiler/tsc/ 找的), 跳过 TS 例子的编译与用例; "

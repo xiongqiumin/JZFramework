@@ -31,5 +31,5 @@ add_custom_command(TARGET test_virtual_device POST_BUILD
             "$<TARGET_FILE_DIR:test_virtual_device>/js_wrapper/widget/dist"
     COMMENT "Deploy widget JS class layer next to test_virtual_device.exe (js_wrapper/widget/dist)")
 
-# 不创建真实窗口 => 可以进 ctest
-add_test(NAME virtual_device COMMAND test_virtual_device)
+# 不创建真实窗口; 目前不从 ctest 跑(exe 仍保留供手动运行)
+

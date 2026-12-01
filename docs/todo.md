@@ -5,76 +5,24 @@
 
 ---
 
-## T1 渲染后端改成「原生表面」契约（GDI = CPU / D2D = GPU）
+## T2 D2D-only 的全量测试基线
 
-**现状**
-`JZRenderBackend` 只暴露 `targetPixels()`（CPU 零拷贝视图）。`ID2D1HwndRenderTarget` 给不出 CPU 指针，
-所以离屏设备（`initOffscreen`）拿 D2D 后端时 `init` 直接返回 false，`JZDisplayDevice` 回退 GDI。
+**现状**（2026-12-01）
 
-**结论**
-不该让 GPU 后端为了满足 CPU 契约去绑 DIB（`ID2D1DCRenderTarget`）——那是把 GPU 后端降级成软件光栅。
-后端应该交自己的原生表面：GDI 交 DIB，D2D 交 GPU texture。CPU 像素是**某个消费者的需求**，不是后端的义务。
-
-**方案**
-```cpp
-struct JZRenderSurface {
-    enum Kind { None, CpuRgba, D3D11Texture } kind = None;
-    void*          texture = nullptr;   // ID3D11Texture2D* / IDXGISurface*
-    const uint8_t* pixels  = nullptr;   // 仅 CpuRgba（GDI 的 DIB 就是它）
-    int width = 0, height = 0, stride = 0;
-    uint32_t format = 0;                // DXGI_FORMAT
-};
-virtual JZRenderSurface targetSurface() const;   // 新增
-virtual const uint8_t* targetPixels(...) const;  // 保留：CpuRgba 的便捷视图
-```
-消费方按 kind 分派：合成器优先贴同 kind 表面（GPU→GPU 零拷贝），跨 kind 才回读；
-截图 / OCR / ComputerUse 走显式 `readback()`（按需、可异步）。
-
-**分三步**
-
-| 步 | 内容 | 风险 |
-|---|---|---|
-| ① | 接口扩成 `targetSurface`；GDI 返回 `CpuRgba`、D2D-window 返回 `D3D11Texture`；合成器遇到 GPU 表面先走回读兼容（行为=今天） | 低，纯接口 + 兼容分支 |
-| ② | D2D 加 GPU 离屏（`ID2D1DeviceContext` + `D2D1Bitmap1`），虚拟窗口用它；虚拟桌面合成器加 GPU 分支 | 中：合成器要从 CPU 合成改成 D3D 合成 |
-| ③ | 截图 / OCR 改成显式 `readback()`（staging texture + 按需 map） | 低，但要把「帧随时可读」的假设全找出来改掉 |
-
-**约束（写进实现注释）**
-- 虚拟窗口在自己的线程渲染 ⇒ GPU 表面跨线程写入需要 keyed mutex / fence；CPU 缓冲天然安全。
-- `JZImage` / `JZPixmap` 在 UI、OCR、emoji、JS canvas 里到处都是 CPU 类型，不能让这一层变 GPU；
-  边界是「表面层用原生表面，图像层保持 CPU，桥接只有 readback」。
-
-**验收**
-`virtual_device` 用例在 `JZ_RENDER_BACKEND=d2d` 下也通过；`targetSurface()` 在虚拟窗口上返回 GPU 表面，
-且截图仍能拿到像素。
-
-**动哪里**：`JZWidget/JZRenderBackend.h`、`JZWidget/JZDisplayDevice.{h,cpp}`、`JZWidget/JZD2DBackend.{h,cpp}`、
-`binary/virtual_device/*`。
-
----
-
-## T2 全量测试复核（D2D 已改为默认）
-
-**现状**
-翻默认值后跑过一次全量：59 项里 58 通过，唯一失败是 `virtual_device`（`host.device()->snapshot()` 在 D2D 下恒 false）。
-已补 `JZD2DBackend::snapshot()`（PrintWindow + `PW_RENDERFULLCONTENT`）并单测通过；**其余 58 项没有重跑**。
+- GDI+ 后端已于 2026-11-30 删除，唯一后端是 Direct2D：窗口 `ID2D1HwndRenderTarget`，离屏 `ID2D1WicBitmapRenderTarget`。
+- 全量 `ctest --test-dir build -C Debug`：66/67，通过项含 `game.*` 7/7（含 `game.scene_stack` 35 checks）。
+- 唯一失败 `virtual_device` 的 2 条为已知基线遗留：
+  1. `scale=2.0` 时客户区合成位置；
+  2. 拖动中 `PrintWindow` 抓到旧帧。
+  两条用 `git stash` 验证过是 D2D 迁移前就存在的，不是新回归。
 
 **待办**
-1. `ctest --test-dir build -C Debug` 全量一次；
-2. `JZ_RENDER_BACKEND=gdi` 下再全量一次（确认老后端没被改坏）；
-3. 最好在**非 D2D 机器**（老 Windows / 无 GPU）上冒烟，验证自动回退 GDI。
 
-**验收**：两种后端各 59/59。
+1. 决定是修掉这 2 条，还是把断言标成 `expected failure` 并写原因；
+2. 每次改共享头类布局后，全量重编所有 test target，再跑一次全量；
+3. 日常至少跑 `game.*` + `widget.test_painter` + `core.test_core` + `audio.test_audio`。
 
----
-
-## T3 D2D 视觉基线
-
-**现状**：文本（DirectWrite vs GDI+）、圆角与描边的亚像素细节不完全一致；现有 UI 基线都是 GDI+ 口径。
-
-**待办**
-- 手工巡一遍 `test_widget.exe` 的主要控件（文本、按钮、表格、滚动区、输入框、菜单）；
-- 若有像素级截图基线，补一份 d2d 的，或引入容差；
-- 需要逐像素对齐的场合，用 `JZ_RENDER_BACKEND=gdi` 兜底。
+**验收**：全量 67/67，或明确只剩这两条有文档记录的基线失败。
 
 ---
 
@@ -84,32 +32,13 @@ virtual const uint8_t* targetPixels(...) const;  // 保留：CpuRgba 的便捷�
 但**还没有真实外部工程消费过**；上次 Release/install 验证被打断。
 
 **待办**
+
 1. `cmake --install build --config Release --prefix build/install`；
 2. 检查 `bin/JZGame.dll`、`lib/JZGame.lib`、`include/JZFramework/JZGame/**`；
 3. 拿 `build/agent_env/workspace/cli3/snake` 那类 `find_package` 工程链 `JZFramework::JZGame` 编一次，
    运行确认 DLL 在 exe 旁、`JZGAME_DYNAMIC`/`HAS_JZGame` 正确带出。
 
 **验收**：外部工程零改动即可链接；Debug/Release 后缀（`JZGame.dll` / `JZGamed.dll`）都对。
-
----
-
-## T5 `sprite_bench --windowed` 的用法边界
-
-**现状**：新增窗口模式（测真后端）。离屏模式只能测 GDI-DIB，测不到 D2D。
-
-**注意**
-- D2D 在 1000 精灵档被 vsync 锁住（p50 恰好 16.67ms），要测真实上限得用更大的 N 或关 vsync；
-- 若以后要长期跟踪后端性能，把它接进 benchmark 流程（**只报数、不设门限**，机器噪声太大）。
-
-**参考数据**（2026-11-27，Release，DPI 200%）：GDI 68~115 μs/精灵，D2D 7.3~15.5 μs/精灵。
-
----
-
-## T6（远期）虚拟桌面 GPU 合成
-
-依赖 T1 的 ②③。当前虚拟桌面是 CPU 合成（z 序 / 缩放 / OCR 标注都在 CPU 侧）。
-动手前先接受：目标帧不再「随时可读」，截图/OCR 全部改成按需异步回读。
-只有当「虚拟桌面里跑高频重绘」成为真实需求时才值得做。
 
 ---
 
@@ -155,14 +84,76 @@ virtual const uint8_t* targetPixels(...) const;  // 保留：CpuRgba 的便捷�
 
 - `sprite_bench` 的 `empty painter` < 1ms；
 - 1000 个纹理精灵在 Release 下 `draw` < 3µs/sprite；
-- 三个小游戏行为不变（`danmaku` 掉血、`mario` 吃币、`hex` 交战）。
+- 三个小游戏行为不变（`danmaku` 掉血、`mario` 吃币、`war` 交战）。
 
 **动哪里**：`JZWidget/JZD2DBackend.cpp`（`jzRenderLayerToImage`）、`JZGame/JZSprite.{h,cpp}`、
 `JZGame/JZSpriteItems.{h,cpp}`、`test/game/bench/sprite_bench.cpp`。
 
-**顺带修正 T5**：「离屏只能测 GDI-DIB」已过期——GDI+ 后端于 2026-11-30 移除，唯一后端 Direct2D
-（窗口 `HwndRenderTarget` / 离屏 WIC 位图）。窗口模式的数字受 vsync/DWM 影响（本机空帧就 7.4ms），
-不能用来做逐项归因。
+---
+
+## T8 随机地图 + 统一地形 + 多格 tile pattern
+
+**现状**（2026-12-01）
+
+- `JZTileMap` 是单格 id、等宽图集；`JZTileAutoTiler` 逐格掩码，已支持 4/8/Hex、blob47、变体池，**地形过渡本身已有**。
+- war 已分离语义层 `m_terrain` 与渲染层 `m_map`/`m_roadMap`/`m_seaMap`；但地形态配置仍硬编码在 `war_scene.cpp`/`terrain_tiles.h`。
+- `rect_map_gen` 是 war 专用生成器（0 草 / 1 路 / 2 河），不是通用随机地图。
+- 多格固定图（例如 2×1 草丛）**还没有**：`JZTileMap` 不支持“一格宽 2 格”的 tile，也不应该支持。
+
+**设计口径**
+
+- **多格图 = tile pattern（固定 w×h 的 tile id 排列），不是整张 sprite**；
+- 语义层永远一格一个 id；pattern 只改渲染层，不影响寻路/碰撞；
+- 默认 pattern 只放同地形内部，并要求 footprint 外扩 1 格也是同类地形（安全边），不碰过渡；
+- 只有 pattern 必须跨草地/水岸时才做边界变体（水在左/右/上/下），按邻居掩码选 pattern；
+- 顺序：语义地形 → 连通性/保护区修复 → autotile → pattern 覆盖 → 渲染；
+- pattern 原子放置：越界、地形不符、压保护区、与其它 pattern 重叠就整体跳过，不拆分；
+- 随机数由 seed 驱动，同 seed 生成完全一致；每格变体继续用现有 `(col,row,seed)` hash。
+
+**建议数据**
+
+```cpp
+struct JZTerrainDef {
+    int id;
+    bool walkable;
+    float moveCost;
+    JZTileAutoTiler::Neighbors neighbors;
+    std::vector<int> maskTable;   // 4/16/256/64 项
+    std::vector<int> variants;
+    int fallback;
+    JZTileAutoTiler::OutOfBounds oob;
+    std::string name;
+};
+
+struct JZTilePatternDef {
+    std::string id;
+    int w = 1, h = 1;
+    std::vector<int> tiles;       // 行优先；-1 = 保留底层
+    std::vector<int> allowTerrain;
+    int weight = 1;
+    bool allowFlipX = false;
+    bool allowRotate = false;
+};
+```
+
+**实施步骤**
+
+1. `JZTerrainDef` + `TerrainPalette`，把 war 的草/路/海抽成配置驱动；
+2. 新增 `JZGame/JZTilePattern.{h,cpp}`：`JZTilePatternDef` + `JZTilePatternPlacer`（`canPlace`/`place`/`apply`），用 `JZTileMap::setTile` 写渲染层；
+3. 导出脚本/`terrain_tiles.h` 增加 pattern 用的 tile id；war 先加 2×1 草丛，验证固定拼接；
+4. 生成器先做“全草 + 2×1 pattern”最小闭环，再加噪声/区域、河流/道路、保护区与连通性修复；
+5. 新增测试：pattern 不拆、不重叠、不越界、不改语义层、同 seed 可复现。
+
+**验收**
+
+- 2×1 草丛在随机地图上整块出现/整块消失，接缝固定；
+- pattern 不压水/路/城堡/资源点，不改 `walkable`；
+- 同 seed 重建地图逐格一致；
+- `game.*` 全过，war 可正常寻路/交战。
+
+**动哪里**：`JZGame/JZTilePattern.{h,cpp}`（新增）、`JZGame/JZTileMap.*`（原则上不改）、
+`test/game/mini_games/war/war_scene.cpp`、`rect_map_gen.*`、`tools/export_assets.py`、`terrain_tiles.h`、
+`test/game/`（新增 pattern 测试）。
 
 ---
 
@@ -170,7 +161,9 @@ virtual const uint8_t* targetPixels(...) const;  // 保留：CpuRgba 的便捷�
 
 | 提案 | 否决理由 |
 |---|---|
-| 给 D2D 后端实现 `ID2D1DCRenderTarget` + DIB，以支持离屏 | 那是让 GPU 后端走 WARP 软件光栅，方向错了；正确做法是 T1 的原生表面 |
+| 给 D2D 后端实现 `ID2D1DCRenderTarget` + DIB，以支持离屏 | 那是让 GPU 后端走 WARP 软件光栅，方向错了；当前已改用 WIC bitmap 离屏 |
+| 恢复 GDI/GDI+ 后端或做双后端回退 | 2026-11-30 已删除 GDI+，统一 D2D；只保留一套渲染路径 |
+| 虚拟桌面 GPU 合成 / D2D1.1 Effect 整链迁移 | 宿主窗口小，CPU 离屏 + 主线程合成已够；GPU 化要换 DXGI swap chain、跨线程纹理同步和异步回读，收益不抵成本 |
 | 窗口级控件引用（焦点/鼠标抓取/悬停/输入屏蔽）改成 `JZObjectPointer` 弱引用 | 弱引用失效点仍在 `~JZObject`，等于还靠析构钩子，却要多付出处处判空、类型转换与热路径开销；`JZObjectPointerGuard` 还会拿 `globalLock`（有自锁死风险）。裸指针 + 两个入口（`~JZWidget` / `setParentWidget`）清理是穷尽的 |
 | 给 `m_focusWidget` 等改成「焦点路径索引」 | 所有派发路径要重算、树变了要修，比现状更容易错 |
 | JZWidget 全面 Pimpl（消 C4251） | 交付前提改成「同工具集 + 同 CRT + 同配置重编」，不为此重构几百个导出类 |

@@ -8,7 +8,7 @@
 // ============================================================================
 // JZEmulatorCore —— mGBA 模拟器核心的宿主封装（动态加载 mgba_host.dll）
 // ============================================================================
-// 模拟器来自 E:/work/simulator 那套工程：mGBA 源码用 **MinGW-w64 (gcc 8.1)** 编成
+// 模拟器来自 外部 mGBA 宿主工程 那套工程：mGBA 源码用 **MinGW-w64 (gcc 8.1)** 编成
 // libmgba.a，再由它的 host/mgba_host.c 封成一个 **C ABI 的 mgba_host.dll**。
 // 本框架是 MSVC，于是两条路：
 //   (a) 用 MSVC 重编 mGBA —— 要处理它那份 52KB 的 CMake 与编译器差异，成本高；
@@ -80,7 +80,7 @@ public:
     const std::string& lastError() const { return m_error; }
 
 private:
-    // mgba_host.dll 的导出签名（见 E:/work/simulator/host/mgba_host.h）。
+    // mgba_host.dll 的导出签名（见 外部 mGBA 宿主工程/host/mgba_host.h）。
     // 这里用 typedef 而不是把 windows.h 拉进头文件（调用方不需要知道 HMODULE）。
     typedef void* (*FnCreate)();
     typedef void  (*FnDestroy)(void*);

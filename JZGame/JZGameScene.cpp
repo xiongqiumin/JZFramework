@@ -63,7 +63,7 @@ void JZGameScene::setRenderInterval(int ms)
 
 void JZGameScene::startLoop()
 {
-    m_resumeOnShow = false;   // 显式启动: 出栈再入栈时按"已在跑"处理, 不再重复恢复
+    m_resumeLogic = m_resumeRender = false;   // 显式启动: 出栈再入栈不重复恢复
     stopLoop();
     if (!m_logic || !m_render)
         return;
@@ -75,16 +75,27 @@ void JZGameScene::startLoop()
 
 void JZGameScene::pause()
 {
-    m_resumeOnShow = logicActive() || (m_render && m_render->isActive());
+    m_resumeLogic = logicActive();
+    m_resumeRender = m_render && m_render->isActive();
     stopLoop();
 }
 
 void JZGameScene::resume()
 {
-    if (!m_resumeOnShow)
+    const bool logic = m_resumeLogic;
+    const bool render = m_resumeRender;
+    m_resumeLogic = m_resumeRender = false;
+    if (!logic && !render)
         return;              // pause 时本来就没在跑: 不擅自开循环
-    m_resumeOnShow = false;
-    startLoop();
+    if (logic && render) {
+        startLoop();
+        return;
+    }
+    // 只恢复 pause() 前真正在跑的那一个: 用户 stopLogic()/落后停机不该被出栈复活。
+    if (logic && m_logic)
+        m_logic->start(logicInterval(), maxCatchUp());
+    if (render && m_render)
+        m_render->start(renderInterval());
 }
 
 void JZGameScene::stopLoop()

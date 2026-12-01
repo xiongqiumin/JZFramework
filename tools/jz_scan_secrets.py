@@ -42,6 +42,10 @@ DEFAULT_SKIP_DIRS = {
     "__pycache__", ".pytest_cache", ".mypy_cache", ".idea", ".vscode",
 }
 
+SKIP_FILENAMES = {
+    "sqlite3.h",  # 第三方 SQLite 文档里有大量 file:/home/... 示例
+}
+
 SKIP_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg",
     ".pdf", ".zip", ".gz", ".tar", ".bz2", ".xz", ".7z", ".rar",
@@ -56,6 +60,16 @@ SUSPICIOUS_FILENAMES = [
     "*.keystore", "*.kdbx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
     "*credential*", "*secret*", "*passwd*", "*password*",
 ]
+
+# 本机绝对路径: 不是凭据, 但会把机器用户名/目录结构带进仓库, 按 LOW 报。
+# 只抓 Windows 盘符路径和 /Users|/home 下的家目录路径, 避免把 /test/、/docs/ 这类文档路径全报出来。
+LOCAL_ABSOLUTE_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/]|/(?:Users|home)/)[^\r\n\"'<>|]+",
+    re.IGNORECASE)
+# 固定示例路径不算隐私: c:/temp 兜底目录、c:/a/b/c[/d] 这类纯占位路径。
+ALLOWED_ABSOLUTE_PATH_RE = re.compile(
+    r"(?i)^[A-Za-z]:[\\/]+(?:(?:temp|tmp)(?:[\\/]+|(?=[\\/\"'\\s]|$))"
+    r"|a[\\/]+b(?:[\\/]+c)?(?=[\\/\"'\\s]|$))")
 
 # 高置信规则: 命中即说明是某种凭据/密钥材料, 不依赖熵判断。
 PATTERNS = [
@@ -74,6 +88,7 @@ PATTERNS = [
         r"[^\s/@:]+:[^\s/@]+@"), "HIGH"),
     ("HTTP_BASIC_AUTH_URL", re.compile(
         r"(?i)\bhttps?://[^\s/@:]+:[^\s/@]+@"), "MEDIUM"),
+    ("LOCAL_ABSOLUTE_PATH", LOCAL_ABSOLUTE_PATH_RE, "LOW"),
 ]
 
 # 通用赋值: "token": "xxx", password = "xxx", API_KEY: xxx 等。
@@ -88,6 +103,10 @@ IPV4_RE = re.compile(
     r"(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
 IP_CONTEXT_RE = re.compile(
     r"(?i)\b(ip|host|server|addr|address|dns|url|bind|connect|peer|listen|remote|proxy)\b")
+# 公共 DNS 示例地址, 不是目标环境信息。
+ALLOWED_PUBLIC_IPS = {"8.8.8.8", "223.5.5.5"}
+# 代理 URL 语法说明, 不是凭据。
+ALLOWED_HTTP_AUTH_SYNTAX = "http://[user:pass@]host:port"
 
 TEST_HINTS = (
     "/test/", "/tests/", "test_", "_test.", "/docs/", "/doc/",
@@ -96,6 +115,8 @@ TEST_HINTS = (
 PLACEHOLDER_RE = re.compile(
     r"(?i)(placeholder|example|sample|dummy|fake|mock|changeme|your[_-]?"
     r"|todo|wrong|test|user:pass|sk-[*]{2,}|<[^>]+>|^\*{2,}$|^[xX._-]+$)")
+# 固定测试值, 不是真实凭据。
+ALLOWED_SECRET_VALUES = {"123456"}
 
 SEVERITY_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
 
@@ -227,8 +248,12 @@ def scan_file(rel, text, tracked, ignored, all_ips):
 
     for kind, pattern, base_sev in PATTERNS:
         for m in pattern.finditer(text):
+            if kind == "LOCAL_ABSOLUTE_PATH" and ALLOWED_ABSOLUTE_PATH_RE.match(m.group(0)):
+                continue
             line_no = line_number(text, m.start())
             line_text = line_at(text, line_no)
+            if kind == "HTTP_BASIC_AUTH_URL" and ALLOWED_HTTP_AUTH_SYNTAX in line_text:
+                continue
             sev = "LOW" if looks_placeholder(m.group(0)) or is_testish(rel, line_text) else base_sev
             findings.append(Finding(
                 sev, kind, rel, line_no,
@@ -236,6 +261,8 @@ def scan_file(rel, text, tracked, ignored, all_ips):
 
     for m in ASSIGN_RE.finditer(text):
         field, _quote, value = m.group(1), m.group(2), m.group(3)
+        if value in ALLOWED_SECRET_VALUES:
+            continue
         line_no = line_number(text, m.start())
         line_text = line_at(text, line_no)
         if looks_placeholder(value) or is_testish(rel, line_text):
@@ -250,6 +277,8 @@ def scan_file(rel, text, tracked, ignored, all_ips):
 
     for m in IPV4_RE.finditer(text):
         ip = m.group(0)
+        if ip in ALLOWED_PUBLIC_IPS:
+            continue
         try:
             parsed = ipaddress.ip_address(ip)
         except ValueError:
@@ -278,7 +307,7 @@ def walk(root, skip_dirs, max_bytes, all_ips, tracked, ignored, scan_ignored):
             and relpath(os.path.join(dirpath, d), root).replace(os.sep, "/") not in ignored_dirs
         ]
         for name in filenames:
-            if name == os.path.basename(__file__):
+            if name == os.path.basename(__file__) or name in SKIP_FILENAMES:
                 continue
             path = os.path.join(dirpath, name)
             if not os.path.isfile(path) or os.path.islink(path):
@@ -299,24 +328,18 @@ def walk(root, skip_dirs, max_bytes, all_ips, tracked, ignored, scan_ignored):
 
 
 def print_report(findings, skipped, root):
-    order = sorted(
-        findings,
-        key=lambda f: (-SEVERITY_RANK[f.severity], f.path, f.line, f.kind))
+    order = sorted(findings, key=lambda f: (f.path, f.line, f.kind))
     for f in order:
-        print("[{}] {}:{}  {}  git={}  {}".format(
-            f.severity, f.path, f.line, f.kind, f.git, f.detail))
+        print("{}:{}  {}  git={}  {}".format(
+            f.path, f.line, f.kind, f.git, f.detail))
     if skipped:
         print("\n跳过文件 {} 个(过大/二进制):".format(len(skipped)))
         for rel, err in skipped[:20]:
             print("  - {} ({})".format(rel, err))
         if len(skipped) > 20:
             print("  ... 其余 {} 个".format(len(skipped) - 20))
-    counts = {s: 0 for s in SEVERITY_RANK}
-    for f in findings:
-        counts[f.severity] += 1
     print("\n扫描目录: {}".format(root))
-    print("结果: 高 {} / 中 {} / 低 {}".format(
-        counts["HIGH"], counts["MEDIUM"], counts["LOW"]))
+    print("结果: {} 项".format(len(findings)))
 
 
 def main(argv=None):

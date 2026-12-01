@@ -16,7 +16,7 @@
 
 namespace
 {
-    // 宿主 DLL 的名字（与 E:/work/simulator/host/CMakeLists.txt 的 OUTPUT_NAME 一致）
+    // 宿主 DLL 的名字（与 外部 mGBA 宿主工程/host/CMakeLists.txt 的 OUTPUT_NAME 一致）
     const char* kDllName = "mgba_host.dll";
 
     // mGBA 的 GBA 视频缓冲固定 240x160（GB/GBC 更小）—— 当作上界用来校验回包
@@ -26,7 +26,7 @@ namespace
     // UTF-8 -> ANSI(CP_ACP)：宿主 DLL 是**窄字符/ANSI** 接口 —— 实测 `mgba_load_rom`
     // 收 UTF-8 路径直接返回 -2、收 mbcs(本机 GBK) 才成功；而框架里的字符串一律 UTF-8。
     // 所以在这一层做一次转换（中文 ROM 名这类 ACP 表示得了的走这条就够；ACP 表示不了的
-    // 名字要支持，得让宿主 DLL 改收宽字符 —— 那属于 E:/work/simulator 那侧的事）。
+    // 名字要支持，得让宿主 DLL 改收宽字符 —— 那属于 外部 mGBA 宿主工程 那侧的事）。
     // ⚠ 同理，`GetFileAttributesA` 也是 ANSI 口：不转换就会"文件明明在却说找不到"。
     std::string to_ansi(const std::string& utf8)
     {
@@ -79,7 +79,7 @@ bool JZEmulatorCore::load(const std::string& dir)
     std::string path = kDllName;
     if (!dir.empty())
     {
-        // ⚠ 分隔符必须**统一成反斜杠**：实测 `LoadLibraryExA("E:\\...\\Debug/mgba_host.dll",
+        // ⚠ 分隔符必须**统一成反斜杠**：实测 `LoadLibraryExA("C:\\a\\b\\c\\Debug\\mgba_host.dll",
         //   ..., LOAD_WITH_ALTERED_SEARCH_PATH)` 会以**错误码 126**（找不到模块）失败 ——
         //   混合分隔符下那个"改变后的搜索路径"算不对，于是它的依赖（libgcc_s_seh-1.dll）
         //   找不到；全用正斜杠或全用反斜杠都正常。调用方给的是自然的 Windows 路径

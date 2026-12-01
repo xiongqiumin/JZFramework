@@ -293,7 +293,7 @@ vv.addEventListener('resize', () => {
 手机页本身不依赖任何安卓工具链（纯 HTML/CSS/JS，由 `agent_cli` 或 `agent_cli_server` 托管）。
 下面这套环境**只是为了把 WebView 壳打成 APK、并在真机上验收**，与网页运行无关。
 
-### 11.1 下载清单（已落地 `E:\libs\android-min`）
+### 11.1 下载清单（已落地 `c:/a/b/c/android-min`）
 
 | 组件 | 版本 | 来源 | 用途 |
 |---|---|---|---|
@@ -303,7 +303,7 @@ vv.addEventListener('resize', () => {
 | JDK（含 javac） | Temurin 11.0.33 | `https://mirrors.tuna.tsinghua.edu.cn/Adoptium/11/jdk/x64/windows/OpenJDK11U-jdk_x64_windows_hotspot_11.0.33_10.zip` | 编译 Java 壳源码 |
 
 > 下载方式与速度：华为云镜像实测 ~6.4 MB/s、清华 Adoptium ~5.7 MB/s，直连即可。
-> 压缩包保留在 `E:\libs\_downloads`。
+> 压缩包保留在 `c:/a/b/c/_downloads`。
 
 ### 11.2 是不是「完整 SDK」
 
@@ -318,7 +318,7 @@ vv.addEventListener('resize', () => {
 
 ### 11.3 WebView 壳（Java 侧）现状
 
-壳在 `E:\libs\android-min\shell\`，`build.ps1` 走 `javac → jar → d8 → aapt2 link → 注入 dex → zipalign → apksigner`，
+壳在 `c:/a/b/c/android-min\shell\`，`build.ps1` 走 `javac → jar → d8 → aapt2 link → 注入 dex → zipalign → apksigner`，
 产物 `shell/jzwebview.apk`（v1/v2/v3 签名通过）。
 
 当前 `MainActivity.java` 是**最小可用壳**，已实现：
@@ -340,13 +340,13 @@ vv.addEventListener('resize', () => {
 
 ```bat
 :: 装壳（已签名，可覆盖）
-E:\libs\android-min\platform-tools\adb.exe install -r E:\libs\android-min\shell\jzwebview.apk
+c:/a/b/c/android-min\platform-tools\adb.exe install -r c:/a/b/c/android-min\shell\jzwebview.apk
 
 :: 调试用 mock（本机 8081 有假数据）：把手机 8081 转回 PC
-E:\libs\android-min\platform-tools\adb.exe reverse tcp:8081 tcp:8081
-E:\libs\android-min\platform-tools\adb.exe shell am start -n com.jz.webview/.MainActivity -e url http://127.0.0.1:8081/mobile.html
+c:/a/b/c/android-min\platform-tools\adb.exe reverse tcp:8081 tcp:8081
+c:/a/b/c/android-min\platform-tools\adb.exe shell am start -n com.jz.webview/.MainActivity -e url http://127.0.0.1:8081/mobile.html
 
 :: 真数据：需先重编 agent_cli 让 /api/* 生效，把手机 8080 转回 PC
-E:\libs\android-min\platform-tools\adb.exe reverse tcp:8080 tcp:8080
-E:\libs\android-min\platform-tools\adb.exe shell am start -n com.jz.webview/.MainActivity -e url http://127.0.0.1:8080/mobile.html
+c:/a/b/c/android-min\platform-tools\adb.exe reverse tcp:8080 tcp:8080
+c:/a/b/c/android-min\platform-tools\adb.exe shell am start -n com.jz.webview/.MainActivity -e url http://127.0.0.1:8080/mobile.html
 ```

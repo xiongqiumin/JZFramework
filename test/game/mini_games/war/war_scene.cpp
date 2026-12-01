@@ -56,6 +56,25 @@ const int kAiPushUnits = 4;           // 存活单位到这么多才主动攻城
 // 城堡范围内回血 (双方通用); 判定半径直接复用 nearCastle
 const double kHealRate = 9.0;         // 每秒回多少血 (剑士 120 血约 13s 满)
 
+// 箭矢: 出弦后按二次贝塞尔弧线飞; 目标在 kArrowHomingRange 内才持续修正瞄准点,
+// 离开范围就冻结 p2, 沿当前轨迹飞完; 落点不在目标判定内不结算伤害。
+const double kArrowSpeed = 300.0;          // 世界像素/秒
+const double kArrowArcHeight = 42.0;        // 弧线最高抬升 (屏幕 y 向上)
+const double kArrowHomingRange = kTile * 3.6;
+const double kArrowHomingRate = 5.0;        // 每秒向目标修正的比例
+const double kArrowHitRadius = 22.0;
+const double kArrowMinDuration = 0.25;
+
+// 单位移动: 寻路用 64px 大格, 实际占位只查 12px 小圆; 连续受阻超过阈值就插局部路点绕开。
+const double kStuckDetourTime = 0.10;
+const double kDetourCooldown = 0.45;
+
+double dist2(double ax, double ay, double bx, double by)
+{
+    const double dx = bx - ax, dy = by - ay;
+    return dx * dx + dy * dy;
+}
+
 JZColor teamColor(WarScene::Team team)
 {
     return team == WarScene::Team::Blue
@@ -296,6 +315,7 @@ void WarScene::resetBattle()
 {
     buildMap();                  // R 键重开 = 换一张随机地图
     m_units.clear();
+    m_arrows.clear();
     m_selectedId = -1;
     m_nextId = 1;
     m_elapsed = 0;
@@ -452,6 +472,21 @@ int WarScene::mineOwnerAt(int c, int r) const
     return -1;
 }
 
+void WarScene::castleCenter(const Castle& c, double& x, double& y) const
+{
+    x = y = 0;
+    if (c.cells.empty())
+        return;
+    for (const Cell& cell : c.cells) {
+        double cx = 0, cy = 0;
+        m_map.tileCenter(cell.first, cell.second, cx, cy);
+        x += cx;
+        y += cy;
+    }
+    x /= (double)c.cells.size();
+    y /= (double)c.cells.size();
+}
+
 void WarScene::setAction(Unit& u, const std::string& name)
 {
     if (u.action == name)
@@ -492,8 +527,12 @@ bool WarScene::moveTo(Unit& u, Cell goal, double dt)
 {
     if (u.cell == goal)
         return true;
-    if (u.repathCd <= 0 || u.path.empty() || u.pathGoal != goal ||
-        u.pathIndex >= u.path.size()) {
+    const bool goalChanged = u.pathGoal != goal;
+    // 绕路进行中别被定时重寻路冲掉; 目标变了才强制重算。
+    if (goalChanged || (u.detourCell.first < 0 &&
+        (u.repathCd <= 0 || u.path.empty() || u.pathIndex >= u.path.size()))) {
+        if (goalChanged)
+            u.detourCell = Cell(-1, -1);
         repathTo(u, goal);
         if (u.path.empty() || u.pathIndex >= u.path.size()) {
             setAction(u, "idle");
@@ -509,16 +548,50 @@ bool WarScene::moveTo(Unit& u, Cell goal, double dt)
     faceTo(u, tx);
     const double d = std::sqrt(dx * dx + dy * dy);
     const double step = unitSpeed(u.kind) * dt;
+
+    bool moved = false;
     if (d <= step + 2.0) {
-        u.x = tx;
-        u.y = ty;
-        u.cell = next;
-        ++u.pathIndex;
-        if (u.pathIndex >= u.path.size())
-            return true;
+        if (canStand(u, tx, ty)) {
+            u.x = tx;
+            u.y = ty;
+            u.cell = next;
+            ++u.pathIndex;
+            if (next == u.detourCell) {
+                u.detourCell = Cell(-1, -1);
+                u.detourCooldown = 0.15;
+            }
+            moved = true;
+            if (u.pathIndex >= u.path.size())
+                return true;
+        }
     } else {
-        u.x += dx / d * step;
-        u.y += dy / d * step;
+        const double nx = u.x + dx / d * step;
+        const double ny = u.y + dy / d * step;
+        if (canStand(u, nx, ny)) {
+            u.x = nx;
+            u.y = ny;
+            moved = true;
+        } else {
+            // 分轴滑动: 大格路径不丢, 只绕过障碍边缘。
+            if (canStand(u, nx, u.y)) {
+                u.x = nx;
+                moved = true;
+            }
+            if (canStand(u, u.x, ny)) {
+                u.y = ny;
+                moved = true;
+            }
+        }
+    }
+
+    if (moved) {
+        u.blocked = false;
+        u.stuckTimer = 0;
+    } else {
+        u.blocked = true;
+        u.stuckTimer += dt;
+        if (u.stuckTimer >= kStuckDetourTime)
+            startDetour(u);
     }
     return false;
 }
@@ -529,8 +602,123 @@ bool WarScene::inAttackRange(const Unit& u, const Unit& v) const
     return dx * dx + dy * dy <= unitRange(u.kind) * unitRange(u.kind);
 }
 
+bool WarScene::canStand(const Unit& u, double x, double y) const
+{
+    const double r = u.hitRadius > 0 ? u.hitRadius : 12.0;
+    const JZBody area = JZBody::fromCenter(x, y, r * 2.0, r * 2.0);
+    const JZShape2D self = JZShape2D::circle(x, y, r);
+
+    // 只查候选点附近: JZTileMap 已经把 area 覆盖的格子范围算好了。
+    bool blocked = false;
+    m_terrain.forEachSolid(area, [&](const JZBody& b, int) {
+        if (JZShape2D::rect(b).intersects(self))
+            blocked = true;
+    });
+    if (blocked)
+        return false;
+
+    const int c0 = std::max(0, std::min(kCols - 1, (int)std::floor(area.x / kTile)));
+    const int c1 = std::max(0, std::min(kCols - 1,
+                   (int)std::floor((area.x + area.w) / kTile)));
+    const int r0 = std::max(0, std::min(kRows - 1, (int)std::floor(area.y / kTile)));
+    const int r1 = std::max(0, std::min(kRows - 1,
+                   (int)std::floor((area.y + area.h) / kTile)));
+    for (int row = r0; row <= r1; ++row) {
+        for (int col = c0; col <= c1; ++col) {
+            if (!castleOccupies(col, row) && !mineOccupies(col, row))
+                continue;
+            if (JZShape2D::rect(m_map.tileBody(col, row)).intersects(self))
+                return false;
+        }
+    }
+
+    bool hitOther = false;
+    m_units.forEach([&](const JZSprite& sprite) {
+        if (hitOther)
+            return;
+        const Unit& other = static_cast<const Unit&>(sprite);
+        if (other.id == u.id || other.dead)
+            return;
+        const double orad = other.hitRadius > 0 ? other.hitRadius : 12.0;
+        if (JZShape2D::circle(other.x, other.y, orad).intersects(self))
+            hitOther = true;
+    });
+    return !hitOther;
+}
+
+WarScene::Cell WarScene::pickDetourCell(const Unit& u) const
+{
+    Cell goal = u.pathIndex < u.path.size() ? u.path[u.pathIndex] : u.pathGoal;
+    if (goal.first < 0 || goal.second < 0)
+        goal = u.guardCell;
+    double gx = 0, gy = 0;
+    m_map.tileCenter(goal.first, goal.second, gx, gy);
+
+    Cell best{-1, -1};
+    double bestScore = 1e100;
+    for (const auto& d : kRectNeighbors) {
+        const int c = u.cell.first + d[0], r = u.cell.second + d[1];
+        if (!walkableAt(c, r))
+            continue;
+        double cx = 0, cy = 0;
+        m_map.tileCenter(c, r, cx, cy);
+        if (!canStand(u, cx, cy))
+            continue;
+        const double score = dist2(cx, cy, gx, gy) + 0.01 * dist2(cx, cy, u.x, u.y);
+        if (score < bestScore) {
+            bestScore = score;
+            best = {c, r};
+        }
+    }
+    return best;
+}
+
+void WarScene::startDetour(Unit& u)
+{
+    if (u.detourCooldown > 0 || u.detourCell.first >= 0)
+        return;
+    const Cell d = pickDetourCell(u);
+    if (d.first < 0)
+        return;
+    u.path.insert(u.path.begin() + std::min(u.pathIndex, u.path.size()), d);
+    u.detourCell = d;
+    u.detourCooldown = kDetourCooldown;
+    u.blocked = false;
+    u.stuckTimer = 0;
+}
+
+WarScene::Cell WarScene::approachCellFor(const Unit& u, const Unit& target) const
+{
+    const double range = unitRange(u.kind);
+    Cell best{-1, -1};
+    double bestScore = 1e100;
+    // 优先找“能站、且在攻击射程内”的邻格; 没有就退回任意可站邻格。
+    for (int pass = 0; pass < 2 && best.first < 0; ++pass) {
+        for (const auto& d : kRectNeighbors) {
+            const int c = target.cell.first + d[0], r = target.cell.second + d[1];
+            if (!walkableAt(c, r))
+                continue;
+            double cx = 0, cy = 0;
+            m_map.tileCenter(c, r, cx, cy);
+            if (!canStand(u, cx, cy))
+                continue;
+            const double dTarget = std::sqrt(dist2(cx, cy, target.x, target.y));
+            if (pass == 0 && dTarget > range)
+                continue;
+            const double score = dist2(cx, cy, u.x, u.y) + dTarget * dTarget;
+            if (score < bestScore) {
+                bestScore = score;
+                best = {c, r};
+            }
+        }
+    }
+    return best.first >= 0 ? best : target.cell;
+}
+
 void WarScene::attackUnit(Unit& u, Unit& v)
 {
+    u.blocked = false;
+    u.stuckTimer = 0;
     if (u.atkCd <= 0) {
         u.targetId = v.id;
         u.targetCastle = -1;
@@ -556,6 +744,8 @@ bool WarScene::nearCastle(const Unit& u, const Castle& c) const
 
 void WarScene::attackCastle(Unit& u, int castleIndex)
 {
+    u.blocked = false;
+    u.stuckTimer = 0;
     Castle& c = m_castles[castleIndex];
     double ex = 0, ey = 0, n = 0;
     for (const Cell& cell : c.cells) {
@@ -679,6 +869,24 @@ void WarScene::attachAi(Unit& u)
     };
 
     JZBehaviorSelector* root = new JZBehaviorSelector("电脑方决策");
+
+    // 0) 小范围绕路: 移动执行层发现像素碰撞就插临时路点, 不改 order/target。
+    //    这样绕路结束后行为树继续执行原来的追击/占矿/回防决策。
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("小范围绕路");
+        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
+            Unit* u2 = selfOf();
+            return u2 && (u2->blocked || u2->stuckTimer > 0.01);
+        }, "移动受阻"));
+        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
+            Unit* u2 = selfOf();
+            if (!u2)
+                return JZBehaviorStatus::Failure;
+            startDetour(*u2);
+            return JZBehaviorStatus::Success;
+        }, "插局部绕路路点"));
+        root->add(seq);
+    }
 
     // 1) 撤退疗伤: 血量低于阈值就回城堡待着, 养到 kAiRearmHp 才重新出战。
     //    滞回靠黑板里的一位置位: 否则会卡在 35% 边缘来回撤/回。
@@ -817,24 +1025,145 @@ void WarScene::onUnitEvent(int id, const std::string& event)
     Unit* attacker = findUnit(id);
     if (!attacker)
         return;
-    if (attacker->targetId >= 0) {
+
+    if (attacker->kind == UnitKind::Archer) {
+        // 弓箭不在 hit 帧直接扣血: 发射箭矢, 由飞行结果决定是否结算。
+        spawnArrow(*attacker);
+    } else if (attacker->targetId >= 0) {
         Unit* victim = findUnit(attacker->targetId);
         if (victim && !victim->dead)
             victim->hp -= unitDamage(attacker->kind);
     } else if (attacker->targetCastle >= 0 &&
                attacker->targetCastle < (int)m_castles.size()) {
-        Castle& c = m_castles[attacker->targetCastle];
-        c.hp -= (int)unitDamage(attacker->kind);
-        if (c.hp <= 0) {
-            c.hp = 0;
-            m_finished = true;
-            m_winner = attacker->team;
-            std::printf("[war] VICTORY %s\n", teamName(m_winner));
-            std::fflush(stdout);
-        }
+        damageCastle(attacker->targetCastle, unitDamage(attacker->kind), attacker->team);
     }
     attacker->targetId = -1;
     attacker->targetCastle = -1;
+}
+
+void WarScene::damageCastle(int index, double amount, Team byTeam)
+{
+    if (index < 0 || index >= (int)m_castles.size())
+        return;
+    Castle& c = m_castles[index];
+    if (c.team == byTeam)
+        return;
+    c.hp -= (int)amount;
+    if (c.hp <= 0) {
+        c.hp = 0;
+        m_finished = true;
+        m_winner = byTeam;
+        std::printf("[war] VICTORY %s\n", teamName(byTeam));
+        std::fflush(stdout);
+    }
+}
+
+void WarScene::spawnArrow(Unit& u)
+{
+    double tx = 0, ty = 0;
+    if (u.targetId >= 0) {
+        Unit* v = findUnit(u.targetId);
+        if (!v || v->dead || v->team == u.team)
+            return;
+        tx = v->x;
+        ty = v->y;
+    } else if (u.targetCastle >= 0 && u.targetCastle < (int)m_castles.size()) {
+        const Castle& c = m_castles[u.targetCastle];
+        if (c.team == u.team)
+            return;
+        castleCenter(c, tx, ty);
+    } else {
+        return;
+    }
+
+    Arrow& a = m_arrows.create<Arrow>();
+    a.team = u.team;
+    a.damage = unitDamage(u.kind);
+    a.targetId = u.targetId;
+    a.targetCastle = u.targetCastle;
+    a.p0x = u.x;
+    a.p0y = u.y - 12;
+    a.p2x = tx;
+    a.p2y = ty;
+    a.p1x = (a.p0x + a.p2x) * 0.5;
+    a.p1y = (a.p0y + a.p2y) * 0.5 - kArrowArcHeight;
+    a.arcHeight = kArrowArcHeight;
+    a.duration = std::max(kArrowMinDuration,
+                          std::sqrt(dist2(a.p0x, a.p0y, a.p2x, a.p2y)) / kArrowSpeed);
+    a.progress = 0;
+    a.width = 20;
+    a.height = 8;
+    a.hitRadius = kArrowHitRadius;
+    a.z = 3;
+    a.x = a.p0x;
+    a.y = a.p0y;
+    a.rotation = std::atan2(a.p2y - a.p0y, a.p2x - a.p0x) * 180.0 / 3.14159265358979323846;
+}
+
+void WarScene::updateArrows(double dt)
+{
+    m_arrows.forEach([&](JZSprite& sprite) {
+        Arrow& a = static_cast<Arrow&>(sprite);
+        if (a.dead)
+            return;
+
+        // 只在目标仍处于追踪范围内时修正瞄准点; 超出后 p2 冻结, 沿当前轨迹飞完。
+        if (a.targetId >= 0 && a.progress < 1.0) {
+            Unit* v = findUnit(a.targetId);
+            if (v && !v->dead && v->team != a.team &&
+                dist2(a.x, a.y, v->x, v->y) <= kArrowHomingRange * kArrowHomingRange) {
+                const double k = std::min(1.0, dt * kArrowHomingRate);
+                a.p2x += (v->x - a.p2x) * k;
+                a.p2y += (v->y - a.p2y) * k;
+                a.p1x = (a.p0x + a.p2x) * 0.5;
+                a.p1y = (a.p0y + a.p2y) * 0.5 - a.arcHeight;
+            }
+        }
+
+        a.progress += dt / a.duration;
+        const double t = std::min(1.0, a.progress);
+        const double mt = 1.0 - t;
+        a.x = mt * mt * a.p0x + 2.0 * mt * t * a.p1x + t * t * a.p2x;
+        a.y = mt * mt * a.p0y + 2.0 * mt * t * a.p1y + t * t * a.p2y;
+
+        const double dx = 2.0 * mt * (a.p1x - a.p0x) + 2.0 * t * (a.p2x - a.p1x);
+        const double dy = 2.0 * mt * (a.p1y - a.p0y) + 2.0 * t * (a.p2y - a.p1y);
+        if (dist2(0, 0, dx, dy) > 1.0)
+            a.rotation = std::atan2(dy, dx) * 180.0 / 3.14159265358979323846;
+
+        if (a.progress >= 1.0) {
+            resolveArrowHit(a);
+            a.dead = true;
+        }
+    });
+    m_arrows.removeIf([](JZSprite& s) { return static_cast<Arrow&>(s).dead; });
+}
+
+void WarScene::resolveArrowHit(Arrow& a)
+{
+    if (a.targetId >= 0) {
+        Unit* v = findUnit(a.targetId);
+        if (!v || v->dead || v->team == a.team)
+            return;
+        if (dist2(a.x, a.y, v->x, v->y) <= kArrowHitRadius * kArrowHitRadius)
+            v->hp -= a.damage;
+        return;
+    }
+    if (a.targetCastle < 0 || a.targetCastle >= (int)m_castles.size())
+        return;
+    double cx = 0, cy = 0;
+    castleCenter(m_castles[a.targetCastle], cx, cy);
+    const double r = kArrowHitRadius + kTile * 0.5;
+    if (dist2(a.x, a.y, cx, cy) <= r * r)
+        damageCastle(a.targetCastle, a.damage, a.team);
+}
+
+void WarScene::Arrow::onDraw(JZPainter* p) const
+{
+    p->setPen(JZPen(teamColor(team), 2));
+    p->drawLine(-8, 0, 8, 0);
+    p->drawLine(8, 0, 2, -4);
+    p->drawLine(8, 0, 2, 4);
 }
 
 void WarScene::onUnitFinished(int id, const std::string& action)
@@ -1030,6 +1359,8 @@ void WarScene::updateUnits(double dt)
         }
         u.atkCd -= dt;
         u.repathCd -= dt;
+        if (u.detourCooldown > 0)
+            u.detourCooldown -= dt;
 
         // 0) 电脑方: 每单位推进自己的行为树 (思考节流在树里), 只下发 order
         if (u.ai)
@@ -1058,7 +1389,7 @@ void WarScene::updateUnits(double dt)
         }
         // 3) 有目标但不在射程 → 追过去
         if (target) {
-            moveTo(u, target->cell, dt);
+            moveTo(u, approachCellFor(u, *target), dt);
             return;
         }
         // 4) 攻城
@@ -1134,7 +1465,8 @@ void WarScene::update(double dt)
     if (justPressed(JZKey::Key_T)) setAutoPilot(!m_autoPilot);
 
     m_elapsed += dt;
-    m_units.advanceAnimations(dt);
+    m_units.advanceAnimations(dt);   // hit 帧事件在这里触发弓箭手发射
+    updateArrows(dt);
     updateCameraControl(dt);
 
     if (!m_finished) {
@@ -1251,6 +1583,7 @@ void WarScene::renderWorld(JZPainter* p)
             }
         }
     });
+    m_arrows.draw(p);   // 箭矢画在单位之上, 弧线飞行可见
 }
 
 JZRect WarScene::unitButtonRect(int index) const

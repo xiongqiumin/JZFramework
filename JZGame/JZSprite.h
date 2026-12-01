@@ -68,7 +68,8 @@ public:
 
     // 世界坐标 AABB (不计旋转的外接框; 旋转 45° 的方形请自行放大或换碰撞体)。
     // 会考虑 flipX 与负 scale 的镜像方向, 与 draw() 画的矩形一致。
-    JZBody body() const;
+    // 虚: 线段等精确形状与锚点中心 AABB 不一致的图元要自己覆盖, 否则粗筛会漏。
+    virtual JZBody body() const;
 
     // 以精灵当前位置为中心的碰撞体 (玩家判定点: 比贴图小一圈)
     JZBody centeredBody(double w, double h) const

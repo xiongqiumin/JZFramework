@@ -300,6 +300,7 @@ void JZFixedTimer::start(int intervalMs, int maxCatchUp)
         return;
     }
 
+    m_generation.fetch_add(1);   // 让正在跑的 tick() 批次知道时间基准已被重置
     m_maxCatchUp = maxCatchUp;
     m_frameCount = 0;
 
@@ -387,6 +388,7 @@ void JZFixedTimer::tick()
     // 用 ms 时"实际只差几百微秒"会被整数化算成"早于边界"从而跳过这一拍, 下一拍 behind≈一个
     // 步长再补两帧, 于是偏移在 {≈0, ≈一个步长} 之间跳 —— 5 秒统计下来均值正好是半个步长。
     const int64_t intervalNs = (int64_t)intervalMs * 1000000LL;
+    const uint64_t gen = m_generation.load();
 
     int64_t now = m_elapsed.nsecsElapsed();
     if (now < m_nextEmitNs)
@@ -414,6 +416,8 @@ void JZFixedTimer::tick()
         sigTimeout.emit();
         m_frameCount++;
         if (!isActive())   // 槽内调用了 stop()
+            return;
+        if (m_generation.load() != gen)   // 槽内 restart/start: 旧批次的时间基准已作废
             return;
     }
 

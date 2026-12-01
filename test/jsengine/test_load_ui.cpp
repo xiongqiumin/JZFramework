@@ -33,6 +33,7 @@ static string evalStr(JZJSEngine& engine, const string& code)
 int test_load_ui(int argc, char *argv[])
 {
     setbuf(stdout, NULL);   // 测试输出不缓冲: 崩溃/断言时也能看到已跑过的用例
+    g_fail = 0;             // 同一进程会跑三份 UI 数据, 各份独立计数
 
     if (argc < 2) {
         jzDebug() << "[FAIL] 用法: test_load_ui <ui_xml 路径>";

@@ -38,7 +38,7 @@ bool readWholeFile(const std::string& p, std::vector<unsigned char>& out)
 }
 } // namespace
 
-int main()
+int test_widget_printer()
 {
     // 1) 空 printer 保存应失败
     {

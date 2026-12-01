@@ -367,9 +367,12 @@ void MarioScene::update(double dt)
             continue;
         const double nx = e->x + e->vx * dt;
         const int c = m_map.columnAtWorld(nx + (e->vx > 0 ? 16 : -16));
-        const int r = m_map.rowAtWorld(e->y + 14);
-        const int tid = m_map.tileAt(c, r);
-        if (nx < 16 || nx > worldW - 16 || (tid >= 0 && m_map.isSolidId(tid)))
+        // 墙看身体中部, 地面看脚下: 原来探 e->y+14 正好落在 row14 的地面上,
+        // 把脚下的砖当成墙, 敌人每帧反向、原地不动。
+        const int tid = m_map.tileAt(c, m_map.rowAtWorld(e->y - 2));
+        const int gr = m_map.rowAtWorld(e->y + 14);
+        const bool gapAhead = m_map.tileAt(c, gr) < 0 && m_map.tileAt(c, gr + 1) < 0;
+        if (nx < 16 || nx > worldW - 16 || gapAhead || (tid >= 0 && m_map.isSolidId(tid)))
             e->vx = -e->vx;
         else
             e->x = nx;

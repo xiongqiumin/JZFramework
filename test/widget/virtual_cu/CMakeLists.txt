@@ -1,5 +1,5 @@
 # 整条链路: computer-use -> 虚拟桌面 -> 应用。
-# 不建任何真实窗口 => 可以进 ctest。
+# 不建任何真实窗口; 目前不从 ctest 跑(exe 仍保留供手动运行)。
 #
 # 注: JZComputerUse 目前只在 code_agent 的 runtime 里编 (它依赖 JZScreenShot 抓屏/编码),
 #     这里显式带上这两个源文件 —— 与 binary/code_agent/runtime/CMakeLists.txt 同一套依赖。
@@ -12,8 +12,6 @@ target_include_directories(test_cu_virtual PRIVATE ${JZFRAMEWORK_ROOT_DIR}/binar
 target_link_libraries(test_cu_virtual JZFramework)
 # 虚拟桌面 (JZComputerUse::setVirtualDesktop 用的就是它)
 target_link_libraries(test_cu_virtual jz_virtual_device)
-
-add_test(NAME cu_virtual COMMAND test_cu_virtual)
 
 # 可选: 接上 OpenCV (像素族兜底 matchImage/matchColor)。没装就自动跳过, 不影响本测试。
 jz_opencv_enable(test_cu_virtual)

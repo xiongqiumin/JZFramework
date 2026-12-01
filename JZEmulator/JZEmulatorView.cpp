@@ -30,7 +30,7 @@ namespace
     //   就可能超过 5 帧，那会让游戏**直接停住**，看起来像挂了。
     const int kMaxCatchUp = 30;
 
-    // 映射沿用 E:/work/simulator/host/demo/main.c 那一套，另补 GBA 的 L/R；
+    // 映射沿用外部 mGBA 宿主工程 demo/main.c 那一套，另补 GBA 的 L/R；
     // 键码统一用 JZKey（数值 = Win32 VK_*）。
 }
 

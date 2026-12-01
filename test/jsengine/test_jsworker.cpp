@@ -12,6 +12,7 @@
 //
 // 说明: worker 入口脚本写在临时目录里, 主引擎 workDir 指向该目录, worker 引擎继承同一 workDir。
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -31,6 +32,7 @@ using namespace std;
 
 static int g_fail = 0;
 static FILE* g_log = NULL;
+static std::atomic<bool> s_watchdogStop(false);
 
 // 测试日志: 直接写文件并 flush —— 即使进程最后被强杀也能拿到每一步结果
 static void logLine(const string& s)
@@ -72,8 +74,13 @@ int test_jsworker(int argc, char *argv[])
 
     // 看门狗: 线程/消息类测试一旦实现有问题很容易永久挂起, 这里兜底强退,
     // 免得 CI 上一直吊着(退出码 99 表示"卡死"而不是断言失败)。
+    // 合并到一个进程后必须在用例正常返回时停掉, 否则会误杀后续用例。
+    s_watchdogStop.store(false);
     std::thread([]() {
-        std::this_thread::sleep_for(std::chrono::seconds(120));
+        for (int i = 0; i < 1200 && !s_watchdogStop.load(); i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (s_watchdogStop.load())
+            return;
         logLine("[watchdog] TIMEOUT -> force exit");
         fflush(NULL);
         _Exit(99);   // <cstdlib>: 立即终止, 不做 flush/静态析构(看门狗语义)
@@ -446,6 +453,7 @@ int test_jsworker(int argc, char *argv[])
           + " root=" + root);
 
     STEP("done");
+    s_watchdogStop.store(true);
     jzDebug() << "[result] fail =" << g_fail;
     return g_fail;
 }

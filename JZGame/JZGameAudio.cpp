@@ -131,7 +131,7 @@ struct JZGameAudio::Impl
     };
 
     JZAudioOutput* output = nullptr;    // 懒创建: 单例可以先于 JZApplication 存在
-    bool ready = false;
+    std::atomic<bool> ready{false};     // play() 可能在别的线程读, shutdown() 在主线程写
     std::atomic<bool> running{false};
     std::thread thread;
 
@@ -555,8 +555,9 @@ bool JZGameAudio::musicPlaying() const
     return d->musicVoice != 0;
 }
 
-const std::string& JZGameAudio::musicFile() const
+std::string JZGameAudio::musicFile() const
 {
+    std::lock_guard<std::mutex> lock(d->mutex);
     return d->musicPath;
 }
 

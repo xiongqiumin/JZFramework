@@ -3,6 +3,7 @@
 #include "JZObject.h"
 #include "JZElapsedTimer.h"
 #include <atomic>
+#include <cstdint>
 
 #if defined(_WIN32)
 class JZFixedTimerThread;
@@ -92,6 +93,7 @@ private:
     int m_timeId;                        // 框架定时器句柄(Windows 走共享计时线程, 无实例成员)
 #endif
     std::atomic<int> m_interval;         // 当前步长(ms); 0 = 未启动。计时线程也要读, 故用原子
+    std::atomic<uint64_t> m_generation{0}; // 每次成功 start() +1; tick 内重启要中断当前补帧批次
     int m_maxCatchUp;                    // 单次最多补帧数 (超过则报错停机)
     int m_maxFramesPerWake = 4;          // 补帧分批的每批大小 (见 setMaxFramesPerWake)
     int64_t m_nextEmitNs;                // 下一次应发射的墙钟偏移(纳秒, 相对启动时刻), 不因补帧漂移

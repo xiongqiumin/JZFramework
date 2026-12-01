@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iomanip>
+#include <sstream>
 
 namespace {
 
@@ -196,7 +198,9 @@ bool JZGameResourceManager::loadPlist(const std::string& rel,
 
     JZDomElement meta = elementAfterKey(root, "metadata");
     const std::string tex = elementAfterKey(meta, "textureFileName").text();
-    const std::string texKey = tex.empty() ? rel : tex;
+    // textureFileName 是各 plist 自己写的名字, 可能重复或与 manifest key 撞名;
+    // 加 atlasKey 前缀隔离命名空间, 避免两张不同图串到同一张位图。
+    const std::string texKey = atlasKey + "|tex|" + (tex.empty() ? rel : tex);
     if (!m_pixmaps.count(texKey))
         m_pixmaps[texKey] = loadPixmap(def);
     if (!m_pixmaps[texKey].isNull())
@@ -366,11 +370,12 @@ void hsvToRgb(float h, float s, float v, float& r, float& g, float& b)
 JZPixmap JZGameResourceManager::pixmapTinted(const std::string& key, double hueDeltaDeg,
                                               double hueMinDeg, double hueMaxDeg)
 {
-    // 缓存键必须带上染色区间: 只按 (key, delta) 存会让"同一张图不同区间"互相串味。
-    const std::string cacheKey = key + "|tint|"
-        + std::to_string((int)std::lround(hueDeltaDeg)) + "|"
-        + std::to_string((int)std::lround(hueMinDeg)) + "|"
-        + std::to_string((int)std::lround(hueMaxDeg));
+    // 缓存键必须带上完整浮点参数: 只按 (key, delta) 存会串味, 四舍五入到整数
+    // 又会让相近但不同的区间共用同一张图。17 位精度保证 double 往返唯一。
+    std::ostringstream ss;
+    ss << key << "|tint|" << std::setprecision(17)
+       << hueDeltaDeg << '|' << hueMinDeg << '|' << hueMaxDeg;
+    const std::string cacheKey = ss.str();
     auto cached = m_pixmaps.find(cacheKey);
     if (cached != m_pixmaps.end())
         return cached->second;
@@ -507,32 +512,10 @@ std::shared_ptr<const JZSpriteActionSet> JZGameResourceManager::actions(const st
     return out;
 }
 
-void JZGameResourceManager::putPixmap(const std::string& key, const JZPixmap& p)
-{
-    m_pixmaps[key] = p;
-}
-
-void JZGameResourceManager::reload(const std::string& key)
+std::vector<std::string> JZGameResourceManager::invalidateForTexture(const std::string& key)
 {
     // pixmap / clip / action 的 key 是三套命名空间, 不能直接拿同一个 key 去 erase。
     // 先找出所有引用这张纹理/图集的 clip, 再连带失效用到它们的 action。
-    m_pixmaps.erase(key);
-    for (auto it = m_pixmaps.begin(); it != m_pixmaps.end();) {
-        if (it->first.find(key + "|tint|") == 0)
-            it = m_pixmaps.erase(it);
-        else
-            ++it;
-    }
-    if (m_plistFiles.count(key)) {
-        const std::string prefix = m_plistFiles[key] + "/";
-        for (auto it = m_plistFrames.begin(); it != m_plistFrames.end();) {
-            if (it->first.compare(0, prefix.size(), prefix) == 0)
-                it = m_plistFrames.erase(it);
-            else
-                ++it;
-        }
-    }
-
     std::vector<std::string> affectedClips;
     for (const auto& pair : m_clipDefs) {
         if (pair.second.atlas == key || pair.second.texture == key) {
@@ -557,7 +540,35 @@ void JZGameResourceManager::reload(const std::string& key)
         else
             ++it;
     }
+    return affectedClips;
+}
 
+void JZGameResourceManager::putPixmap(const std::string& key, const JZPixmap& p)
+{
+    m_pixmaps[key] = p;
+    invalidateForTexture(key);   // 运行期换纹理后, 旧 clip/action 缓存必须重建
+}
+
+void JZGameResourceManager::reload(const std::string& key)
+{
+    m_pixmaps.erase(key);
+    for (auto it = m_pixmaps.begin(); it != m_pixmaps.end();) {
+        if (it->first.find(key + "|tint|") == 0)
+            it = m_pixmaps.erase(it);
+        else
+            ++it;
+    }
+    if (m_plistFiles.count(key)) {
+        const std::string prefix = m_plistFiles[key] + "/";
+        for (auto it = m_plistFrames.begin(); it != m_plistFrames.end();) {
+            if (it->first.compare(0, prefix.size(), prefix) == 0)
+                it = m_plistFrames.erase(it);
+            else
+                ++it;
+        }
+    }
+
+    const std::vector<std::string> affectedClips = invalidateForTexture(key);
     pixmap(key);
     for (const std::string& clipKey : affectedClips)
         clip(clipKey);

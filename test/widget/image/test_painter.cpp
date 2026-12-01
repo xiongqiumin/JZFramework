@@ -84,7 +84,7 @@ int inkColumns(const JZImage& img, int y0, int y1, int x0, int x1)
 
 } // namespace
 
-int main()
+int test_widget_painter()
 {
     // ================= 线性渐变 =================
     {

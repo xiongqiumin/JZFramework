@@ -163,6 +163,7 @@ private:
         JZBrush brush;
         JZFont font;
         JZMatrix2D matrix;
+        JZRect clip;                // restore 要同时恢复 painter 侧剔除用的裁剪区
         uint8_t opacity = 255;
         bool smoothPixmap = true;
     };

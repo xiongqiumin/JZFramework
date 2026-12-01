@@ -38,7 +38,6 @@ int test_jssqlite(int argc, char *argv[])
 {
     STEP("enter main");
     JZEventLoop loop;
-    jzco_init();
 
     JZJSEngine engine;
     engine.init();

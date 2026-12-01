@@ -3,7 +3,7 @@
 # ============================================================================
 # 依赖:
 #   JZWidget          —— 控件/绘制/键盘/定时器（本模块就是一套控件）
-#   mgba_host.dll     —— **外部**宿主 DLL（C ABI），来自 E:/work/simulator 那套工程：
+#   mgba_host.dll     —— **外部**宿主 DLL（C ABI），来自外部 mGBA 宿主工程：
 #                        mGBA 源码用 MinGW-w64(gcc 8.1) 编成 libmgba.a，再由它的
 #                        host/mgba_host.c 封成 C ABI DLL。本框架是 MSVC，所以走
 #                        "跨 C ABI 动态加载"而不是链库（理由见 JZEmulatorCore.h）。
@@ -27,8 +27,8 @@ endif()
 set(JZEmulator_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
 if(NOT DEFINED JZ_MGBA_DIR)
-    # E:/work/simulator 那套工程 build 出来的地方（它的 host/CMakeLists.txt 输出目录）
-    set(JZ_MGBA_DIR "E:/work/simulator/host/build" CACHE PATH
+    # 外部 mGBA 宿主工程的 build 输出目录（host/CMakeLists.txt 决定）
+    set(JZ_MGBA_DIR "" CACHE PATH
         "mgba_host.dll 所在目录（含 libgcc_s_seh-1.dll 等 MinGW 运行库）")
 endif()
 
@@ -58,6 +58,10 @@ function(jz_emulator_enable target)
         return()
     endif()
 
+    if(NOT JZ_MGBA_DIR)
+        message(STATUS "[JZEmulator] ${target}: 未配置 JZ_MGBA_DIR，跳过拷贝宿主 DLL")
+        return()
+    endif()
     if(NOT EXISTS "${JZ_MGBA_DIR}/mgba_host.dll")
         message(STATUS "[JZEmulator] ${target}: 没找到 ${JZ_MGBA_DIR}/mgba_host.dll，"
                        "运行时会加载失败（用 -DJZ_MGBA_DIR=... 指定）")

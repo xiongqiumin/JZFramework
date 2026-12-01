@@ -4,7 +4,7 @@
     python export_assets.py [Heroes3 目录或 Data 目录] [-o 输出目录]
 
     Heroes3 目录可以给根目录也可以直接给 Data 目录 (里面要有 H3sprite.lod)。
-    不给时用环境变量 H3_DATA, 再不行用本机默认路径。
+    不给时用环境变量 H3_DATA; 没有就生成占位素材。
     目录/LOD 不存在 (或 --placeholder) 时**生成一套占位素材**: 纯色草地、程序画的
     道路/海岸、几何体兵种。占位素材只为让 mini game 能编能跑, 不追求好看。
 
@@ -35,7 +35,6 @@ sys.path.insert(0, BASE)
 import deffmt
 import lodfmt
 
-DEFAULT_H3_DATA = r'F:\xiong\游戏\Heroes3\Data'
 # 默认输出到脚本上一级的 assets/ (即 mini_games/war/assets), 跟着仓库走
 DEFAULT_OUT = os.path.join(os.path.dirname(BASE), 'assets')
 
@@ -69,15 +68,31 @@ UNITS = [
     ('knight', 'CCAVLR.def',  1, 0, 3, 5),
 ]
 UNIT_KEYS = [u[0] for u in UNITS]
-# 每帧显示秒数 (绝对时间, 不随帧数缩放)。attack 组是 6~8 帧, 0.12s 一帧约
-# 0.7~1.0s, 不会超过游戏里 0.9s 的攻击冷却被打断。
-# die 用 0.15: 死亡组是 6~8 帧, 0.4 会拖到 2s 以上
-FRAME_SECONDS = {'idle': 0.15, 'walk': 0.15, 'attack': 0.12, 'die': 0.15}
+# 非攻击动作每帧显示秒数 (绝对时间, 不随帧数缩放)。
+# die 用 0.15: 死亡组是 6~8 帧, 0.4 会拖到 2s 以上。
+FRAME_SECONDS = {'idle': 0.15, 'walk': 0.15, 'die': 0.15}
+# 攻击用固定总时长/hit时机, 不随真素材/占位素材帧数变化:
+# 第一帧铺到 hit 时刻, 其余平均铺满到总时长。hit 事件固定落在第 1 帧。
+ATTACK_TOTAL_SECONDS = 0.9
+ATTACK_HIT_SECONDS = 0.45
 # (图集里的动作名, manifest 里 clip/action 名, 是否循环)
 ACTIONS = (('idle', 'idle', True), ('walk', 'move', True),
            ('attack', 'attack', False), ('die', 'die', False))
 # 占位素材每组的帧数
 PLACEHOLDER_FRAMES = {'idle': 4, 'walk': 4, 'attack': 3, 'die': 2}
+
+
+def action_frame_seconds(action, n):
+    """生成一组逐帧时长: attack 固定总长/hit时刻, 其它动作按固定每帧时长。"""
+    if n <= 0:
+        return []
+    if action != 'attack':
+        return [FRAME_SECONDS[action]] * n
+    if n == 1:
+        return [ATTACK_TOTAL_SECONDS]
+    head = min(ATTACK_HIT_SECONDS, ATTACK_TOTAL_SECONDS)
+    tail = (ATTACK_TOTAL_SECONDS - head) / (n - 1)
+    return [head] + [tail] * (n - 1)
 
 # ---- 规范件表 -------------------------------------------------------------
 # 帧号 = 该 def 的 group 0 里的下标; mask = 该零件对应的掩码。
@@ -637,19 +652,21 @@ def build_manifest(unit_groups):
         actions = {}
         for action, clip_name, loop in ACTIONS:
             n = len(unit_groups[key][action])
-            per = FRAME_SECONDS[action]
+            durations = action_frame_seconds(action, n)
             # loop 必须**显式写全**: 资源管理器对缺失的 loop 键按 true 处理,
             # 一旦 die/attack 少写这个键就会循环播放 —— die 永远播不完,
             # 完成回调不触发, 死亡的兵永远不会被移除。
             clip = {'atlas': sheet,
-                    'duration': per,
+                    'duration': durations[0] if durations else 0.1,
                     'loop': bool(loop),
                     'frames': [{'name': '%s_%s_%d' % (key, action, i),
-                                'duration': per} for i in range(n)]}
+                                'duration': durations[i]} for i in range(n)]}
             man['clips']['%s_%s' % (key, clip_name)] = clip
             actions[clip_name] = {'clip': '%s_%s' % (key, clip_name)}
+        # hit 固定落在第 1 帧 (第一帧时长 = ATTACK_HIT_SECONDS), 与帧数无关。
+        attack_n = len(unit_groups[key]['attack'])
         actions['attack']['events'] = {
-            str(len(unit_groups[key]['attack']) // 2): 'hit'}
+            str(1 if attack_n > 1 else 0): 'hit'}
         man['actionSets'][key] = actions
     return man
 
@@ -669,8 +686,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description='导出 mini_games/war 的素材 (没有 H3 数据就生成占位素材)')
     parser.add_argument('h3_data', nargs='?',
-                        default=os.environ.get('H3_DATA', DEFAULT_H3_DATA),
-                        help='Heroes3 根目录或 Data 目录 (含 H3sprite.lod)')
+                        default=os.environ.get('H3_DATA'),
+                        help='Heroes3 根目录或 Data 目录 (含 H3sprite.lod); '
+                             '默认读环境变量 H3_DATA, 没有就生成占位素材')
     parser.add_argument('-o', '--out', default=os.environ.get('HEX_ASSETS',
                                                              DEFAULT_OUT),
                         help='输出目录 (默认 mini_games/war/assets)')

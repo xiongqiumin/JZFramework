@@ -146,7 +146,7 @@ using JZZipProgress = std::function<bool(int64_t current, int64_t total)>;
  * 用法（虚拟压缩）：
  *   JZZip z;
  *   z.addFile("config.json", memData);     // 内存数据
- *   z.addFile("bin/app.bin", "D:/x/app.bin");// 磁盘文件
+ *   z.addFile("bin/app.bin", "c:/a/b/c/app.bin");// 磁盘文件
  *   z.addFolder("assets");                 // 整目录
  *   z.zip("out.zip", 6);
  */
@@ -199,8 +199,8 @@ private:
  *   u.open("data.zip");
  *   auto entries = u.list();
  *   auto buf = u.extractToMemory("config.json");   // 单文件进内存
- *   u.extractToFile("bin/app.bin", "D:/out/app.bin");// 单文件落盘
- *   u.unzip("D:/out");                               // 整包解压到目录
+ *   u.extractToFile("bin/app.bin", "c:/a/b/c/app.bin");// 单文件落盘
+ *   u.unzip("c:/a/b/c/d");                               // 整包解压到目录
  */
 class JZFRAMEWORK_API JZUnZip
 {

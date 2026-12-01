@@ -201,7 +201,9 @@ public:
         if (m_started)
             return;
         m_started = true;
-        pushScene(new SelectScene());
+        JZGameScene* menu = new SelectScene();
+        addScene(menu);                       // 只注册, 不显示
+        pushScene(menu);                      // 显式打开菜单页
         if (g_autoGame >= 0)
             pushScene(SelectScene::createGame(g_autoGame, true));
     }
@@ -215,7 +217,7 @@ protected:
             return;
         }
         if (event->key() == JZKey::Key_Escape) {
-            if (sceneCount() > 1)
+            if (canPopScene())
                 popScene();
             else if (JZWindow* w = window())
                 w->close();

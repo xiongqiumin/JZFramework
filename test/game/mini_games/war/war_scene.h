@@ -69,6 +69,11 @@ private:
         size_t pathIndex = 0;
         double repathCd = 0;
         double atkCd = 0;
+        double hitRadius = 12;          // 小范围像素碰撞半径 (寻路仍用 64px 大格)
+        bool blocked = false;           // 本帧候选位置碰撞
+        double stuckTimer = 0;          // 连续受阻时间 -> 触发小范围绕路
+        Cell detourCell{-1, -1};        // 当前绕路临时路点
+        double detourCooldown = 0;
         std::string action;
         bool faceLeft = false;
         bool dead = false;
@@ -101,6 +106,24 @@ private:
         double capture = 0;         // 占领读条
     };
 
+    // 箭矢: 二次贝塞尔弧线 + 有限范围追踪。p0=出弦点, p2=瞄准点, p1=抬高的控制点。
+    // 目标离开追踪范围后停止更新 p2, 箭沿当前轨迹飞完; 落点不在目标判定内就不结算伤害。
+    struct Arrow : public JZSprite {
+        Team team = Team::Blue;
+        double damage = 0;
+        int targetId = -1;
+        int targetCastle = -1;
+        double p0x = 0, p0y = 0;
+        double p1x = 0, p1y = 0;
+        double p2x = 0, p2y = 0;
+        double arcHeight = 0;
+        double progress = 0;
+        double duration = 1;
+        bool dead = false;
+
+        void onDraw(JZPainter* painter) const override;
+    };
+
     // ---- 初始化 ----
     void buildMap();
     void loadResources();
@@ -120,6 +143,7 @@ private:
     Unit* nearestEnemy(const Unit& u, double maxDist);
     int unitCount(Team team) const;
     int mineOwnerAt(int c, int r) const;
+    void castleCenter(const Castle& c, double& x, double& y) const;
 
     // ---- 单位行为 ----
     void setAction(Unit& u, const std::string& name);
@@ -127,6 +151,10 @@ private:
     bool moveTo(Unit& u, Cell goal, double dt);     // true = 已到
     void faceTo(Unit& u, double tx);
     bool inAttackRange(const Unit& u, const Unit& v) const;
+    bool canStand(const Unit& u, double x, double y) const;
+    Cell pickDetourCell(const Unit& u) const;
+    void startDetour(Unit& u);
+    Cell approachCellFor(const Unit& u, const Unit& target) const;
     void attackUnit(Unit& u, Unit& v);
     void attackCastle(Unit& u, int castleIndex);
     bool nearCastle(const Unit& u, const Castle& c) const;
@@ -153,6 +181,10 @@ private:
     void spawnInitialGuards();
     void onUnitEvent(int id, const std::string& event);
     void onUnitFinished(int id, const std::string& action);
+    void damageCastle(int index, double amount, Team byTeam);
+    void spawnArrow(Unit& u);
+    void updateArrows(double dt);
+    void resolveArrowHit(Arrow& a);
 
     // ---- 托管 (蓝方交给 AI) ----
     void setAutoPilot(bool on);
@@ -190,6 +222,7 @@ private:
     std::shared_ptr<const JZSpriteActionSet> m_unitActions[2][3];
 
     JZSpriteLayer m_units;
+    JZSpriteLayer m_arrows;
     std::vector<Castle> m_castles;
     std::vector<Mine> m_mines;
     int m_selectedId = -1;          // 选中的自己部队 (0 = 无)

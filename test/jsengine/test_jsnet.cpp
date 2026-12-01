@@ -41,7 +41,6 @@ int test_jsnet(int argc, char *argv[])
     STEP("enter main");
     STEP("app created");
     JZEventLoop loop;
-    jzco_init();
 
     JZJSEngine engine;
     engine.init();

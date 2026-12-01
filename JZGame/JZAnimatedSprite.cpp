@@ -63,7 +63,13 @@ void JZAnimatedSprite::setAnimation(const JZAnimClip* clip, bool autoPlay)
 
 void JZAnimatedSprite::play()
 {
+    const bool wasFinished = m_player.finished();
     m_player.play();
+    if (wasFinished) {
+        // 播完后再 play() 是重播: 事件与完成通知要能再发一次。
+        std::fill(m_firedEvents.begin(), m_firedEvents.end(), 0);
+        m_actionFinishedFired = false;
+    }
 }
 
 void JZAnimatedSprite::stop()
@@ -74,6 +80,8 @@ void JZAnimatedSprite::stop()
 void JZAnimatedSprite::setFrame(int index)
 {
     m_player.setFrame(index);
+    std::fill(m_firedEvents.begin(), m_firedEvents.end(), 0);
+    m_actionFinishedFired = false;
 }
 
 void JZAnimatedSprite::setAnimSpeed(double speed)
@@ -101,6 +109,9 @@ void JZAnimatedSprite::fireFrame(int frame)
     const JZSpriteAction* action = m_actions->find(m_actionName);
     if (!action)
         return;
+    // 循环动画每绕回第 0 帧就是新一轮, 事件要能再发 (如每圈的脚步声/命中帧)。
+    if (frame == 0 && m_player.clip() && m_player.clip()->loop)
+        std::fill(m_firedEvents.begin(), m_firedEvents.end(), 0);
     if (frame < 0 || frame >= (int)m_firedEvents.size() || m_firedEvents[frame])
         return;
     const auto it = action->events.find(frame);

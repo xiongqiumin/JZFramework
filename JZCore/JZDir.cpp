@@ -332,7 +332,7 @@ bool JZDir::cdUp()
     if (pos == 0)
         setPath("/");                       // "/x" -> "/"
     else if (p[pos - 1] == ':')
-        setPath(p.substr(0, pos + 1));      // "C:/a" -> "C:/"(盘符根保留尾斜杠)
+        setPath(p.substr(0, pos + 1));      // "c:/a/b/c/d" -> "c:/"(盘符根保留尾斜杠)
     else
         setPath(p.substr(0, pos));
     return true;

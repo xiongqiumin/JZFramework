@@ -6,8 +6,8 @@
 #       备份(只复制, 不碰 git) + [loop-stop] 收工 + 收工后的外部复验。
 #       用例是质数筛: N 每轮随机取, 参考值由验证程序现场算 ⇒ 判定就是"两个整数相等",
 #       比"算圆周率再比字符串前缀"那种判定硬, 也没法把答案写死。
-#       因为慢且依赖本地模型, 单独挂 llm 标签(不混进快速回归):
-#           ctest -C Release -R agent_cli.loop_primes --output-on-failure
+#       因为慢且依赖本地模型, 聚合用例挂 llm 标签(不混进快速回归):
+#           ctest -C Debug -R agent_cli.test_agent_cli -L llm --output-on-failure
 #   模型配置**不在代码/脚本里写死**: 读 agent_cli.exe 同目录的 test_llm.json(见同目录的
 #   test_llm.json 模板, 构建时按"缺失才铺"拷到 exe 目录); 临时换端点用同名命令行参数
 #   (--model-url/--model-name/--model-token) 覆盖。
@@ -21,69 +21,15 @@
 #           ctest -C Release -R agent_cli.icon_find --output-on-failure
 #       缺 numpy/opencv 时返回 77 ⇒ 跳过(不算失败)。
 # ---------------------------------------------------------------------------
-add_test(NAME agent_cli.loop_primes
-         COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_loop_primes.py
-                 --agent-cli $<TARGET_FILE:agent_cli>)
-set_tests_properties(agent_cli.loop_primes PROPERTIES TIMEOUT 3600 LABELS "llm" RUN_SERIAL TRUE)
-
-add_test(NAME agent_cli.icon_find
-         COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_icon_find.py)
-set_tests_properties(agent_cli.icon_find PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
-
-#   test_remote_ssh_nodes.py —— 2 个 link 模式 agent_node + 1 个 agent_cli:
-#       模型只看到一个 remote_ssh 工具, 用它把 nodeA 的 secret.txt 搬到 nodeB 的 answer.txt。
-#       默认用内置的 **mock 模型**(OpenAI 兼容 + SSE, 固定回两次 tool_call + 一次收尾),
-#       所以不联网、秒级、可进快速回归; 断言是"逐字符相等"(内容随机), 且验证命令只读
-#       nodeB 的文件 ⇒ 必须真的经 remote_ssh 搬运。要验真模型: 加 --real-llm(慢)。
-#           ctest -C Release -R agent_cli.remote_ssh_nodes --output-on-failure
-add_test(NAME agent_cli.remote_ssh_nodes
-         COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_remote_ssh_nodes.py
-                 --agent-cli $<TARGET_FILE:agent_cli>
-                 --agent-node $<TARGET_FILE:agent_node>)
-set_tests_properties(agent_cli.remote_ssh_nodes PROPERTIES
-                     TIMEOUT 300 LABELS "agent_cli" RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
-
-#   test_hub_nodes.py —— server -> cli(managed) -> node 全链路:
-#       任务从 agent_cli_server 的 POST /api/tasks 提交, 经控制面(JZNet)下发给 cli,
-#       cli 再用 remote_ssh 把 nodeA 的 secret.txt 搬到 nodeB 的 answer.txt。
-#       顺带断言 managed 模式**不监听** http.port(与 standalone 互斥)。
-#           ctest -C Release -R agent_cli.hub_nodes --output-on-failure
-add_test(NAME agent_cli.hub_nodes
-         COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_hub_nodes.py
+# ---- ctest: 一个区域一条, 由 run_all.py 顺序拉起原 7 个子进程 ----
+# 子用例各自独立(临时目录/端口/退出码), 聚合只收 CTest 粒度; LLM 那条仍带 llm 标签。
+add_test(NAME agent_cli.test_agent_cli
+         COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_all.py
                  --agent-cli $<TARGET_FILE:agent_cli>
                  --agent-node $<TARGET_FILE:agent_node>
                  --agent-server $<TARGET_FILE:agent_cli_server>)
-set_tests_properties(agent_cli.hub_nodes PROPERTIES
-                     TIMEOUT 300 LABELS "agent_cli" RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
-
-#   test_task_queues.py —— 任务池并发上限(task.queues): 启动时不建任务对象, 每条提交按需
-#       新建(独立 JZAgent/工具/终端, 回包即销毁), 同时进行的最多 queues 条, 全忙进 FIFO 排队。
-#       mock 每个请求睡 1.5s, 用 /info.queues 的 busy 数与总耗时区分并发/串行。
-#           ctest -C Release -R agent_cli.task_queues --output-on-failure
-add_test(NAME agent_cli.task_queues
-         COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_task_queues.py
-                 --agent-cli $<TARGET_FILE:agent_cli>)
-set_tests_properties(agent_cli.task_queues PROPERTIES
-                     TIMEOUT 180 LABELS "agent_cli" RUN_SERIAL TRUE)
-
-# 取消/reset + 事件历史 + 真实 node 进程取消(本机 mock, 快速回归)
-add_test(NAME agent_cli.task_cancel
-         COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_task_cancel.py
-                 --agent-cli $<TARGET_FILE:agent_cli>
-                 --agent-node $<TARGET_FILE:agent_node>)
-set_tests_properties(agent_cli.task_cancel PROPERTIES
-                     TIMEOUT 120 LABELS "agent_cli" RUN_SERIAL TRUE)
-
-#   test_task_event_refresh.py —— fake LLM 连续发 60 轮 terminal_run, 让任务在 WORKING 态
-#       产生 >90 条事件, 列表页 30 条封顶后旧前端签名(events.length)会卡住。
-#       断言 eventSeq 继续增长而旧签名不变, 防止把 eventSeq 从 renderTask 签名里删掉。
-#           ctest -C Release -R agent_cli.task_event_refresh --output-on-failure
-add_test(NAME agent_cli.task_event_refresh
-         COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_task_event_refresh.py
-                 --agent-cli $<TARGET_FILE:agent_cli>
-                 --agent-server $<TARGET_FILE:agent_cli_server>)
-set_tests_properties(agent_cli.task_event_refresh PROPERTIES
-                     TIMEOUT 180 LABELS "agent_cli" RUN_SERIAL TRUE)
+set_tests_properties(agent_cli.test_agent_cli PROPERTIES
+                     TIMEOUT 4200 LABELS "llm;agent_cli" RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 
 # ⛔ 2026-11-13 移除两个 ctest 用例(脚本保留, 可手动跑): 断言停在旧模型, 全量重构后一直红。
 #   test_a2a_flow.py    —— 断言旧 webui 文案("Agent 台账")和已删除的 /new 页;

@@ -26,10 +26,8 @@ add_executable(test_http_sign
     test_http_sign.cpp)
 target_link_libraries(test_http_sign JZFramework)
 
-# ---- ctest: 一条用例一条, 名字沿用原来的 http_server.* ----
+# ---- ctest: 一个区域一条, 进程内跑全部用例 ----
 # (route / routing / compress 是合并后第一次跑起来的既有用例, 暴露的三个 bug 已修:
 #  路由 <id> 贪婪跨段、catch-all 参数名多带冒号、响应头含二进制 body 时 keep-alive 误判)
-foreach(_case static sse_echo compress cookie peer route routing https https_mtls)
-    add_test(NAME http_server.${_case} COMMAND test_http ${_case})
-    set_tests_properties(http_server.${_case} PROPERTIES TIMEOUT 120)
-endforeach()
+add_test(NAME http_server.test_http_server COMMAND test_http)
+set_tests_properties(http_server.test_http_server PROPERTIES TIMEOUT 600 LABELS "slow")

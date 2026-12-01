@@ -179,7 +179,7 @@ void testMaxCost()
 
 } // namespace
 
-int main()
+int test_game_tile_path()
 {
     testRectFour();
     testRectEight();

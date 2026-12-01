@@ -5,12 +5,13 @@
 #include "JZFont.h"
 #include "JZPen.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
 namespace {
 
-// View 级调试面板: 一个普通子控件, 靠 raise() 压在场景之上 (见 JZGameView::pushScene),
+// View 级调试面板: 一个普通子控件, 靠 raise() 压在场景之上 (见 JZGameView::showScene),
 // 位置交给 JZSelfLayout 的九宫格锚点 (父控件 resize 时自动跟随),
 // 半透明 + passThrough 免得挡住鼠标和身后的控件。
 class DebugPanel : public JZWidget
@@ -31,7 +32,8 @@ protected:
     {
         JZGameScene* scene = m_view ? m_view->currentScene() : nullptr;
         std::string text = scene ? scene->debugText() : std::string("no scene");
-        text += "\nView scenes " + std::to_string(m_view ? (int)m_view->sceneCount() : 0);
+        text += "\nView scenes " + std::to_string(m_view ? (int)m_view->sceneCount() : 0)
+              + " stack " + std::to_string(m_view ? (int)m_view->stackCount() : 0);
 
         std::vector<std::string> lines;
         std::string::size_type from = 0;
@@ -80,15 +82,17 @@ JZGameView::JZGameView(JZWidget* parent)
 
 JZGameView::~JZGameView()
 {
-    // 场景是控件树的子控件, 控件树析构时也会删; 但这里先走一遍 exit() 让场景收尾。
+    // 页面是控件树的子控件, 控件树析构时也会删; 但这里先走一遍 exit() 让场景收尾。
     // 不用 deleteLater: 析构之后没有事件循环再派发它。
-    while (!m_scenes.empty()) {
-        JZGameScene* s = m_scenes.back();
-        m_scenes.pop_back();
+    for (JZGameScene* s : m_scenes) {
         s->pause();          // 停逻辑 + 渲染两个定时器
         s->exit();
         delete s;
     }
+    m_scenes.clear();
+    m_stack.clear();
+    m_entered.clear();
+    m_current = -1;
     m_debugPanel = nullptr;   // 随控件树一起回收
 }
 
@@ -212,93 +216,314 @@ void JZGameView::setDebugOverlayAnchor(JZSelfLayout::Anchor anchor, int dx, int 
         sl->setAnchor(anchor, dx, dy);   // 内部会 update() 立即重摆
 }
 
-// ---- 场景栈 ----
-void JZGameView::pauseCurrent()
-{
-    if (m_scenes.empty())
-        return;
-    JZGameScene* top = m_scenes.back();
-    top->pause();             // 先停表: 隐藏的场景不该再 tick (也不会再抢 snapshotKeys)
-    top->exit();
-    top->setVisible(false);
-}
-
-void JZGameView::resumeCurrent()
-{
-    if (m_scenes.empty())
-        return;
-    JZGameScene* top = m_scenes.back();
-    top->setVisible(true);
-    top->enter(this);
-    top->resume();            // enter() 里已经 startLoop() 的场景不会被再重启一次
-}
-
-JZGameScene* JZGameView::detachTop()
-{
-    if (m_scenes.empty())
-        return nullptr;
-
-    JZGameScene* old = m_scenes.back();
-    m_scenes.pop_back();
-    old->pause();            // 停逻辑 + 渲染两个定时器
-    old->exit();
-    old->setVisible(false);
-    // 延迟删除: popScene() 常常就在该场景自己的 update()/定时器回调里被调用,
-    // 同步 delete 会把它脚下的 this 拆掉 (UAF)。留到事件循环末尾统一销毁。
-    old->deleteLater();
-    return old;
-}
-
-void JZGameView::pushScene(JZGameScene* scene)
+// ---- 场景页 ----
+void JZGameView::showScene(JZGameScene* scene, bool resumeExisting)
 {
     if (!scene)
         return;
-
-    pauseCurrent();
     if (scene->parentWidget() != this)
         scene->setParentWidget(this);
     scene->setGeometry(0, 0, width(), height());
     scene->setVisible(true);
-    m_scenes.push_back(scene);
-    if (m_debugPanel)
-        m_debugPanel->raise();   // 新场景追加在末尾(最上层), 面板要重新提到它上面
-    scene->enter(this);          // 场景可在 enter() 里把焦点给自己的 HUD
 
-    // 兜底: 旧场景隐藏时焦点已交还父链 (JZWidget::setVisible), 但若整个窗口此刻没有
-    // 焦点控件, 就把键盘交给 View —— 否则场景收不到键。
+    if (m_entered.insert(scene).second)
+        scene->enter(this);       // onCreate: 一个页面只进来一次
+    else if (resumeExisting)
+        scene->resume();          // onResume: 恢复 pause() 前的逻辑/渲染循环
+
+    if (m_debugPanel)
+        m_debugPanel->raise();    // 新页面可能盖住面板, 重新提上来
     if (JZWindow* w = window()) {
         if (!w->focusWidget())
             setFocus();
     }
 }
 
+void JZGameView::hideScene(JZGameScene* scene)
+{
+    if (!scene)
+        return;
+    scene->pause();               // onPause: 记住循环状态, 不 exit、不销毁
+    scene->setVisible(false);
+}
+
+void JZGameView::removeFromStack(JZGameScene* scene)
+{
+    m_stack.erase(std::remove(m_stack.begin(), m_stack.end(), scene), m_stack.end());
+}
+
+void JZGameView::addScene(JZGameScene* scene)
+{
+    if (!scene || indexOfScene(scene) >= 0)
+        return;                   // 空指针 / 重复注册: 失败, 不复制
+
+    if (scene->parentWidget() != this)
+        scene->setParentWidget(this);
+    scene->setGeometry(0, 0, width(), height());
+    scene->setVisible(false);     // 只登记, 不自动显示
+    m_scenes.push_back(scene);
+    update();
+}
+
+int JZGameView::stackIndexOf(JZGameScene* scene) const
+{
+    for (size_t i = 0; i < m_stack.size(); ++i) {
+        if (m_stack[i] == scene)
+            return (int)i;
+    }
+    return -1;
+}
+
+void JZGameView::dropStackTop(bool force)
+{
+    if (m_stack.empty() || (!force && m_stack.size() <= 1))
+        return;
+
+    JZGameScene* top = m_stack.back();
+    m_stack.pop_back();
+
+    if (top == currentScene()) {
+        hideScene(top);           // pause + hide
+        m_current = -1;
+    } else {
+        top->setVisible(false);
+    }
+
+    if (top->retainOnPop())
+        return;                   // 常驻: 留在页表, 等 removeScene/View 析构
+
+    const int index = indexOfScene(top);
+    if (index >= 0) {
+        m_scenes.erase(m_scenes.begin() + index);
+        if (m_current > index)
+            --m_current;
+    }
+    m_entered.erase(top);
+    top->pause();
+    top->exit();
+    top->deleteLater();
+}
+
+void JZGameView::pushScene(JZGameScene* scene)
+{
+    if (!scene)
+        return;
+    if (indexOfScene(scene) < 0)
+        addScene(scene);          // 先 new 后 push 也接住
+    if (indexOfScene(scene) < 0)
+        return;
+
+    // 已在返回栈里: 不允许 push (不复制、不重排); 用 switchTo 回到它。
+    if (stackIndexOf(scene) >= 0)
+        return;
+
+    m_stack.push_back(scene);
+
+    JZGameScene* cur = currentScene();
+    if (cur == scene) {           // 已注册但不在栈, 且刚好是当前页: 只补栈
+        if (m_debugPanel)
+            m_debugPanel->raise();
+        update();
+        return;
+    }
+
+    if (cur)
+        hideScene(cur);
+    m_current = indexOfScene(scene);
+    showScene(scene, true);
+    update();
+}
+
 void JZGameView::popScene()
 {
-    if (!detachTop())
+    if (m_stack.size() <= 1)
+        return;                   // 栈底: 没有上一页可回
+
+    dropStackTop(false);          // 按 retainOnPop 决定保留/销毁
+    while (!m_stack.empty() && indexOfScene(m_stack.back()) < 0)
+        m_stack.pop_back();       // 防御: 清掉页表里已不存在的残留
+
+    if (m_stack.empty()) {
+        m_current = -1;
+        update();
         return;
-    resumeCurrent();
+    }
+
+    JZGameScene* next = m_stack.back();
+    JZGameScene* cur = currentScene();
+    if (cur && cur != next)
+        hideScene(cur);
+    m_current = indexOfScene(next);
+    showScene(next, true);
+    update();
+}
+
+void JZGameView::switchTo(int index)
+{
+    if (index < 0 || index >= (int)m_scenes.size())
+        return;
+    switchTo(m_scenes[index]);
+}
+
+void JZGameView::switchTo(JZGameScene* scene)
+{
+    if (!scene)
+        return;
+    if (indexOfScene(scene) < 0)
+        addScene(scene);          // 不存在: 先登记, 后面再 push
+    if (indexOfScene(scene) < 0)
+        return;
+
+    const int stackIndex = stackIndexOf(scene);
+    if (stackIndex >= 0) {
+        // 已在返回栈: 连续 pop 到它 (中间页按 retainOnPop 规则处理)
+        while ((int)m_stack.size() > stackIndex + 1)
+            dropStackTop(true);
+
+        if (currentScene() != scene) {
+            JZGameScene* cur = currentScene();
+            if (cur)
+                hideScene(cur);
+            m_current = indexOfScene(scene);
+            showScene(scene, true);
+        }
+        update();
+        return;
+    }
+
+    // 不在返回栈: 先 pop 当前栈顶, 再 push 目标。
+    // 目标若刚好是当前页 (历史状态), 直接补栈, 不能先把它删掉。
+    if (currentScene() == scene) {
+        pushScene(scene);
+        return;
+    }
+    if (!m_stack.empty())
+        dropStackTop(true);       // switchTo 是替换语义, 栈底也要能弹
+    pushScene(scene);
+}
+
+void JZGameView::removeScene(JZGameScene* scene)
+{
+    const int index = indexOfScene(scene);
+    if (index >= 0)
+        removeScene(index);
+}
+
+void JZGameView::removeScene(int index)
+{
+    if (index < 0 || index >= (int)m_scenes.size())
+        return;
+
+    JZGameScene* old = m_scenes[index];
+    const bool wasCurrent = (index == m_current);
+
+    m_scenes.erase(m_scenes.begin() + index);
+    removeFromStack(old);
+    m_entered.erase(old);
+
+    if (wasCurrent) {
+        old->pause();
+        old->exit();
+        old->setVisible(false);
+
+        m_current = -1;
+        JZGameScene* next = nullptr;
+        // 返回栈顶可能已被删, 清掉残留后取最近的存活页
+        while (!m_stack.empty()) {
+            JZGameScene* top = m_stack.back();
+            if (indexOfScene(top) >= 0) {
+                next = top;
+                break;
+            }
+            m_stack.pop_back();
+        }
+        if (!next && !m_scenes.empty()) {
+            const int ni = std::min(index, (int)m_scenes.size() - 1);
+            next = m_scenes[ni];
+            m_stack.push_back(next);
+        }
+        if (next) {
+            m_current = indexOfScene(next);
+            showScene(next, true);
+        }
+    } else {
+        if (index < m_current)
+            --m_current;
+        old->pause();
+        old->exit();
+        old->setVisible(false);
+    }
+
+    // 延迟删除: removeScene 可能在场景自己的 update/定时器回调里被调用。
+    old->deleteLater();
+    update();
 }
 
 void JZGameView::replaceScene(JZGameScene* scene)
 {
-    if (!scene)
+    if (!scene || scene == currentScene())
         return;
-    if (!m_scenes.empty() && m_scenes.back() == scene)
-        return;   // 别把即将接管的指针先摘掉
-    while (detachTop()) {
+
+    addScene(scene);              // 已注册则忽略
+    if (indexOfScene(scene) < 0)
+        return;
+
+    JZGameScene* old = currentScene();
+
+    // 目标已经在返回栈里: 等价于 popTo(目标), 不重复压栈。
+    if (stackIndexOf(scene) >= 0) {
+        switchTo(scene);
+        // replace 语义要求旧当前页真正销毁 (常驻页可能只是被 switchTo 隐藏)。
+        if (old && old != scene && indexOfScene(old) >= 0)
+            removeScene(old);
+        return;
     }
+
+    if (!m_stack.empty())
+        dropStackTop(true);       // 替换当前页: 连栈底也允许弹
     pushScene(scene);
+
+    // old 若是常驻页, dropStackTop 只隐藏; replace 语义要求真正销毁它。
+    if (old && old != scene && indexOfScene(old) >= 0)
+        removeScene(old);
 }
 
 void JZGameView::clearScenes()
 {
-    while (detachTop()) {
+    for (JZGameScene* s : m_scenes) {
+        s->pause();
+        s->exit();
+        s->setVisible(false);
+        s->deleteLater();
     }
+    m_scenes.clear();
+    m_stack.clear();
+    m_entered.clear();
+    m_current = -1;
+    update();
 }
 
 JZGameScene* JZGameView::currentScene() const
 {
-    return m_scenes.empty() ? nullptr : m_scenes.back();
+    if (m_current < 0 || m_current >= (int)m_scenes.size())
+        return nullptr;
+    return m_scenes[m_current];
+}
+
+JZGameScene* JZGameView::scene(int index) const
+{
+    if (index < 0 || index >= (int)m_scenes.size())
+        return nullptr;
+    return m_scenes[index];
+}
+
+int JZGameView::indexOfScene(JZGameScene* scene) const
+{
+    for (size_t i = 0; i < m_scenes.size(); ++i) {
+        if (m_scenes[i] == scene)
+            return (int)i;
+    }
+    return -1;
 }
 
 // ---- 输入 ----

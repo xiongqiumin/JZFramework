@@ -54,10 +54,11 @@ static std::string evalStr(JZJSEngine& engine, const std::string& code)
     return engine.fromJSValue<std::string>(v.get());
 }
 
-int main()
+int test_jscu(int argc, char *argv[])
 {
+    (void)argc;
+    (void)argv;
     setvbuf(stdout, nullptr, _IONBF, 0);   // 无缓冲: 崩了也能看到走到哪一步
-    JZApplication app;
     JZEventLoop loop;
 
     // ---- 被测应用: 一个跑在虚拟桌面上的"电源面板" ----

@@ -272,6 +272,15 @@ void DanmakuScene::update(double dt)
         m_bossHp = m_bossMaxHp;
         std::printf("[danmaku] BOSS DOWN level=%d score=%d\n", m_bossLevel, m_score);
         std::fflush(stdout);
+        // interrupt() 只重置节点、不清黑板; 当前 pattern 的 session 必须在这里收掉,
+        // 否则下一阶段会继承旧 patternTicks/fireCd, 节拍与冷却都乱。
+        {
+            JZBehaviorBoard& bb = m_bossTree.blackboard();
+            bb.setBool("sessionOpen", false);
+            bb.setInt("pattern", -1);
+            bb.setDouble("patternTicks", 0.0);
+            bb.setDouble("fireCd", 0.0);
+        }
         m_bossTree.interrupt();          // 进入下一阶段: 立刻重新评估弹幕
     }
 

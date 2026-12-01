@@ -269,7 +269,7 @@ void testMisc()
 
 } // namespace
 
-int main()
+int test_game_behavior()
 {
     testSequence();
     testRunningMemory();

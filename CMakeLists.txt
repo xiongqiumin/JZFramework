@@ -44,7 +44,7 @@ option(JZ_ENABLE_ASAN "Enable AddressSanitizer (MSVC /fsanitize=address)" OFF)
 # ---------------------------------------------------------------------------
 # PDF 后端(jzpdf): 指向 PDFium 预编译包解压目录(内含 include/ 与 lib/)。
 # 留空则不构建 jzpdf —— JZDocument 的 docx/xlsx 照常可用, 只有 PDF 会报"找不到后端"。
-#   cmake -S . -B build -DJZ_PDFIUM_DIR=E:/libs/pdfium/win-x64
+#   cmake -S . -B build -DJZ_PDFIUM_DIR=c:/a/b/c/pdfium-win-x64
 # ---------------------------------------------------------------------------
 set(JZ_PDFIUM_DIR "" CACHE PATH "PDFium prebuilt package root (with include/ and lib/); empty = no PDF backend")
 
@@ -125,7 +125,7 @@ endif()
 # JZEmulator(GBA 画面控件) 要 JZWidget + 外部的宿主 DLL mgba_host.dll(见 JZEmulator/JZEmulator.cmake)。
 # 这里只做"那个 DLL 在不在"的粗判; 精细的探测/接线由 JZEmulator.cmake 与 jz_emulator_enable() 负责。
 # 注: 这里只能判 WIN32 —— HAS_JZWidget 要等进 jzframework_use_modules 之后才导出。
-set(JZ_MGBA_DIR "E:/work/simulator/host/build" CACHE PATH
+set(JZ_MGBA_DIR "" CACHE PATH
     "mgba_host.dll 所在目录(含它的 MinGW 运行库)")
 if(WIN32 AND EXISTS "${JZ_MGBA_DIR}/mgba_host.dll")
     list(APPEND JZ_SINGLE_MODULES JZEmulator)

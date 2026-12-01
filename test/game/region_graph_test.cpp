@@ -134,7 +134,7 @@ void testHex()
 
 } // namespace
 
-int main()
+int test_game_region_graph()
 {
     testBridge();
     testClosedGate();

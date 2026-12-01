@@ -1,12 +1,8 @@
 // ---------------------------------------------------------------------------
-// 合并后的 HTTP 测试入口: 一条用例一个进程
+// HTTP 测试入口: 一个区域一个 exe / 一条 ctest
 //
-//   用法: test_http <case>
-//         test_http            (列出用例)
-//
-// 为什么合并: 每个小测试原来各是一个 exe, 全量构建要重复链接 JZFramework 9 次,
-// 解决方案与 ctest 目标也各多一个。合并后仍然"一个用例一个进程"(ctest 粒度不变,
-// 崩溃/超时只影响那一条), 只是共享同一个可执行。
+//   用法: test_http            (顺序跑全部用例, ctest 走这条)
+//         test_http <case>     (单跑一个用例, 便于定位)
 //
 // 约定: 用例函数不要自己 new JZApplication —— 这里统一建一个再调用。
 // ---------------------------------------------------------------------------
@@ -46,15 +42,24 @@ static const JZHttpTestCase kCases[] = {
     { "https_mtls", test_https_mtls },
 };
 
+static int runAll()
+{
+    JZApplication app;
+    int failed = 0;
+    for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); i++)
+    {
+        printf("\n===== [http_server] %s =====\n", kCases[i].name);
+        fflush(stdout);
+        failed += kCases[i].fn();
+    }
+    printf("\n[http_server] %s (%d case(s) failed)\n", failed ? "HAS FAIL" : "ALL PASS", failed);
+    return failed == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 2)
-    {
-        printf("用法: %s <case>\n可用用例:\n", argv[0]);
-        for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); i++)
-            printf("  %s\n", kCases[i].name);
-        return 2;
-    }
+    if (argc < 2 || strcmp(argv[1], "all") == 0)
+        return runAll();
 
     for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); i++)
     {
@@ -65,6 +70,8 @@ int main(int argc, char **argv)
         return kCases[i].fn();
     }
 
-    printf("未知用例: %s\n", argv[1]);
+    printf("用法: %s [all|<case>]\n可用用例:\n", argv[0]);
+    for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); i++)
+        printf("  %s\n", kCases[i].name);
     return 2;
 }

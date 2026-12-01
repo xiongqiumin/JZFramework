@@ -13,6 +13,8 @@
 #include "test_thread.h"
 #include "test_mutexpointer.h"
 #include "test_rwlock.h"
+
+void test_JZProcess(JZTest* test);
 #include <cstdio>
 #include <cstring>
 #include "JZDebug.h"
@@ -926,5 +928,6 @@ int main(int argc,char *argv[])
     test_JZThread(&test);
     test_JZMutexPointer(&test);
     test_JZReadWriteLock(&test);
+    test_JZProcess(&test);
     return test.run(argc, argv);
 }

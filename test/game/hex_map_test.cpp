@@ -197,7 +197,7 @@ void testFlatEven()
 
 } // namespace
 
-int main()
+int test_game_hex_map()
 {
     testRect();
     testPointyOdd();

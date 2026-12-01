@@ -66,6 +66,7 @@ public:
     int lineWidth = 2;
 
     JZShape2D shapeWorld() const override;
+    JZBody body() const override;   // 端点胶囊的外接框 (锚点中心 AABB 会漏粗筛)
 
 protected:
     void onDraw(JZPainter* painter) const override;

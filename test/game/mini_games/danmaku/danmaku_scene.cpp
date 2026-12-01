@@ -3,6 +3,7 @@
 #include "JZImage.h"
 #include "JZFont.h"
 #include "JZSpriteItems.h"
+#include "../particle_art.h"
 
 #include <cstdlib>
 #include <cmath>
@@ -131,6 +132,11 @@ void DanmakuScene::makeTextures()
         }
         m_texBoss = JZPixmap::fromImage(img);
     }
+
+    // 粒子图集: 4x2 柔光圆点, 不同颜色由 frame 选择。
+    const MiniParticleArt& art = miniParticleArt();
+    m_fx.setTexture(art.atlas, art.frames);
+    m_fx.setCapacity(768);
 }
 
 // ---------------------------------------------------------------------------
@@ -192,18 +198,7 @@ void DanmakuScene::update(double dt)
     int w = width(), h = height();
 
     // ---- 特效 (game over 也继续放完) ----
-    for (size_t i = 0; i < m_fx.size(); ++i) {
-        JZSprite* s = m_fx[i];
-        JZMotion& mo = m_fx.motion[i];
-        s->x += mo.vx;
-        s->y += mo.vy;
-        mo.vx *= 0.92;
-        mo.vy *= 0.92;
-        s->scaleX += 0.10;
-        s->scaleY += 0.10;
-        s->alpha -= 0.055;
-    }
-    m_fx.removeIf([](const JZSprite& s) { return s.alpha <= 0.02; });
+    m_fx.update(dt);
 
     if (m_over) {
         reportState();
@@ -319,6 +314,20 @@ void DanmakuScene::firePlayer()
     s2 = s;                                 // 同一份配置, 只改 x
     s2.x = m_px + 10;
     m_playerShots.motion.back().vy = -13;
+
+    JZParticleDesc muzzle;
+    muzzle.frame = miniParticleArt().cyan;
+    muzzle.lifeMin = 0.08;
+    muzzle.lifeMax = 0.16;
+    muzzle.speedMin = 30;
+    muzzle.speedMax = 90;
+    muzzle.spread = 120;
+    muzzle.angle = -90;
+    muzzle.size0 = 4;
+    muzzle.size1 = 0;
+    muzzle.alpha0 = 220;
+    muzzle.alpha1 = 0;
+    m_fx.burst(3, m_px, m_my - 18, muzzle);
 }
 
 // 环形弹: 从 Boss 中心整圈扩散 (纹理玉)
@@ -491,26 +500,32 @@ void DanmakuScene::tickPatternCooldowns()
     }
 }
 
-// 爆炸火花: 程序化椭圆, 扩散 + 淡出 (演示 alpha/scale 字段)
+// 爆炸火花: 粒子池, 扩散 + 淡出 (不再逐火花建 JZSprite)
 void DanmakuScene::explode(double x, double y, const JZColor& c, int n)
 {
-    for (int i = 0; i < n; i++) {
-        const double a = 2.0 * kPi * std::rand() / RAND_MAX;
-        const double v = 0.8 + (std::rand() % 30) / 10.0;
-        auto& s = m_fx.create<JZEllipseSprite>();
-        JZMotion& mo = m_fx.motion.back();
-        s.x = x;
-        s.y = y;
-        s.width = 6 + std::rand() % 6;
-        s.height = s.width;
-        s.color = c;
-        s.borderColor = JZColor::White;
-        s.borderWidth = 1;
-        s.alpha = 0.9;
-        s.z = 2;
-        mo.vx = std::cos(a) * v;
-        mo.vy = std::sin(a) * v;
-    }
+    const MiniParticleArt& art = miniParticleArt();
+    int frame = art.orange;
+    if (c.blue() > 180 && c.red() < 180)
+        frame = art.cyan;
+    else if (c.red() > 220 && c.blue() > 160)
+        frame = art.magenta;
+    else if (c.red() > 220 && c.green() > 170)
+        frame = art.yellow;
+
+    JZParticleDesc d;
+    d.frame = frame;
+    d.lifeMin = 0.28;
+    d.lifeMax = 0.58;
+    d.speedMin = 40;
+    d.speedMax = 150;
+    d.spread = 360;
+    d.gravity = 40;
+    d.drag = 1.8;
+    d.size0 = 5;
+    d.size1 = 0;
+    d.alpha0 = 235;
+    d.alpha1 = 0;
+    m_fx.burst(n, x, y, d);
 }
 
 void DanmakuScene::hitPlayer()
@@ -593,7 +608,7 @@ void DanmakuScene::render(JZPainter* p)
     }
     m_actors.draw(p);
 
-    m_fx.draw(p);
+    m_fx.draw(p, JZBody(0, 0, w, h));
 
     // 判定点 (精准模式下显示: 弹幕游戏的"真正的你")
     if (m_focus && !m_over) {
@@ -612,7 +627,7 @@ std::string DanmakuScene::debugText() const
     const int pat = (int)m_bossTree.blackboard().intValue("pattern", -1);
     char buf[160];
     std::snprintf(buf, sizeof(buf), "\nBullets %zu  Shots %zu  FX %zu  BossBT %s",
-                  m_enemyBullets.size(), m_playerShots.size(), m_fx.size(),
+                  m_enemyBullets.size(), m_playerShots.size(), m_fx.activeCount(),
                   pat >= 0 ? patternName(pat) : "-");
     return JZGameScene::debugText() + buf;
 }

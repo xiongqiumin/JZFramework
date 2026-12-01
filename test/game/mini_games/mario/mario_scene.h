@@ -3,6 +3,7 @@
 #include "JZGameView.h"
 #include "JZGameScene.h"
 #include "JZSprite.h"
+#include "JZParticle.h"
 #include "JZAnimatedSprite.h"
 #include "JZSpriteLayer.h"
 #include "JZAnimClip.h"
@@ -47,6 +48,7 @@ private:
     void loseLife();
     void report();
     void finish();
+    void burstAt(double x, double y, int count, int frame, double size, double gravity);
 
     JZPixmap m_atlas;
     JZTileset m_tileset;
@@ -65,6 +67,7 @@ private:
     JZSpriteLayer m_coins;
     JZSpriteLayer m_enemies;
     JZAnimatedSprite m_player;
+    JZParticleSystem m_particles;
 
     double m_vx = 0;    // 玩家水平速度 (玩法自管, 不进 JZSprite)
     double m_vy = 0;

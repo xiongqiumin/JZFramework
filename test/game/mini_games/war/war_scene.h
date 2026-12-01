@@ -3,6 +3,7 @@
 
 #include "JZGameScene.h"
 #include "JZSprite.h"
+#include "JZParticle.h"
 #include "JZAnimatedSprite.h"
 #include "JZSpriteLayer.h"
 #include "JZSpriteAction.h"
@@ -186,6 +187,7 @@ private:
     void spawnArrow(Unit& u);
     void updateArrows(double dt);
     void resolveArrowHit(Arrow& a);
+    void burstAt(double x, double y, int count, int frame, double size, double gravity);
 
     // ---- 托管 (蓝方交给 AI) ----
     void setAutoPilot(bool on);
@@ -224,6 +226,7 @@ private:
 
     JZSpriteLayer m_units;
     JZSpriteLayer m_arrows;
+    JZParticleSystem m_particles;
     std::vector<Castle> m_castles;
     std::vector<Mine> m_mines;
     int m_selectedId = -1;          // 选中的自己部队 (0 = 无)

@@ -1,6 +1,7 @@
 #include "shooter_scene.h"
 #include "JZKeyEvent.h"
 #include "JZRect.h"
+#include "../particle_art.h"
 
 #include <cstdlib>
 #include <ctime>
@@ -13,6 +14,9 @@ static constexpr float kPi = 3.14159265f;
 ShooterScene::ShooterScene()
     : JZGameScene()
 {
+    const MiniParticleArt& art = miniParticleArt();
+    m_particles.setTexture(art.atlas, art.frames);
+    m_particles.setCapacity(512);
     std::srand((unsigned)::time(nullptr));
 }
 
@@ -42,7 +46,7 @@ void ShooterScene::resetGame()
     m_ebullets.clear();
     m_enemies.clear();
     m_pwups.clear();
-    m_booms.clear();
+    m_particles.clear();
 
     // 裁判输出的状态也一并复位 (R 重开后要能重新报 CLEAR / GAME OVER)
     m_lastReportScore = -1;
@@ -89,10 +93,8 @@ void ShooterScene::update(double dt)
     if (!m_over)
         updateGame();
 
-    // 爆炸特效即便 game over 也继续播放完
-    for (auto& b : m_booms) b.life--;
-    m_booms.erase(std::remove_if(m_booms.begin(), m_booms.end(),
-        [](const Boom& b) { return b.life <= 0; }), m_booms.end());
+    // 爆炸/火花即便 game over 也继续播放完
+    m_particles.update(dt);
 
     reportState();
 }
@@ -193,7 +195,7 @@ void ShooterScene::updateGame()
                 bt = m_bullets.erase(bt);
                 if (it->hp <= 0) {
                     m_score += 10;
-                    m_booms.push_back({ it->x, it->y, 18, 18 });
+                    burstAt(it->x, it->y, 14, miniParticleArt().orange, 6);
                     // 掉落道具 (约 22%)
                     if (std::rand() % 100 < 22) {
                         int t = std::rand() % 100;
@@ -217,6 +219,7 @@ void ShooterScene::updateGame()
             std::abs(it->y - m_playerY) < 18) {
             std::printf("[hit] enemy bullet x=%d y=%d vx=%d vy=%d meX=%d meY=%d\n",
                         it->x, it->y, it->vx, it->vy, m_playerX, m_playerY);
+            burstAt(it->x, it->y, 4, miniParticleArt().yellow, 4);
             hitPlayer();
             it = m_ebullets.erase(it);
         } else {
@@ -247,7 +250,7 @@ void ShooterScene::updateGame()
             if (it->type == 0)      m_multi = std::min(5, m_multi + 1);
             else if (it->type == 1) m_ring  = std::min(4, m_ring + 1);
             else                    m_lives = std::min(5, m_lives + 1);
-            m_booms.push_back({ it->x, it->y, 12, 12 });
+            burstAt(it->x, it->y, 8, miniParticleArt().yellow, 4);
             it = m_pwups.erase(it);
         } else {
             ++it;
@@ -301,7 +304,7 @@ void ShooterScene::hitPlayer()
 {
     m_lives--;
     m_invuln = 90;   // ~2.5s 无敌
-    m_booms.push_back({ m_playerX, m_playerY, 26, 26 });
+    burstAt(m_playerX, m_playerY, 22, miniParticleArt().cyan, 7);
     if (m_lives <= 0) { m_lives = 0; m_over = true; }
 }
 
@@ -316,7 +319,6 @@ void ShooterScene::render(JZPainter* p)
     m_frameDraws = 0;
 
     drawBackground(p);
-    drawExplosions(p);
 
     // 敌人
     for (auto& e : m_enemies)
@@ -330,6 +332,8 @@ void ShooterScene::render(JZPainter* p)
     bool blink = m_invuln > 0 && ((m_invuln / 5) % 2 == 0);
     if (!m_over && !blink)
         drawShip(p, m_playerX, m_playerY, JZColor(120, 220, 255), m_invuln > 0);
+
+    m_particles.draw(p, JZBody(0, 0, width(), height()));
 
     if (m_frameDraws > m_peakDraws) m_peakDraws = m_frameDraws;
 
@@ -451,17 +455,22 @@ void ShooterScene::drawPowerUps(JZPainter* p)
     }
 }
 
-void ShooterScene::drawExplosions(JZPainter* p)
+void ShooterScene::burstAt(double x, double y, int count, int frame, double size)
 {
-    m_frameDraws += 2 * (int)m_booms.size();   // 每个爆炸 2 段弧
-    for (auto& b : m_booms) {
-        int r = b.max - b.life + 4;
-        int a = (int)(200 * b.life / (float)b.max);
-        p->setPen(JZPen(JZColor(255, 180, 60, (uint8_t)a), 2));
-        p->drawArc(b.x, b.y, r, 0, 3600);
-        p->setPen(JZPen(JZColor(255, 240, 120, (uint8_t)(a * 0.6f)), 2));
-        p->drawArc(b.x, b.y, r * 2 / 3, 0, 3600);
-    }
+    JZParticleDesc d;
+    d.frame = frame;
+    d.lifeMin = 0.25;
+    d.lifeMax = 0.55;
+    d.speedMin = 45;
+    d.speedMax = 150;
+    d.spread = 360;
+    d.gravity = 55;
+    d.drag = 2.0;
+    d.size0 = size;
+    d.size1 = 0;
+    d.alpha0 = 235;
+    d.alpha1 = 0;
+    m_particles.burst(count, x, y, d);
 }
 
 std::string ShooterScene::debugText() const

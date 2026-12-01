@@ -8,6 +8,7 @@
 #include "JZPainter.h"
 #include "JZPen.h"
 #include "JZWindow.h"
+#include "../particle_art.h"
 
 #include <algorithm>
 #include <cmath>
@@ -127,6 +128,10 @@ void MarioScene::buildAtlas()
 
     m_atlas = JZPixmap::fromImage(img);
 
+    const MiniParticleArt& art = miniParticleArt();
+    m_particles.setTexture(art.atlas, art.frames);
+    m_particles.setCapacity(256);
+
     // 角色/金币/敌人都要缩放 (32 -> 20/26/28), LINEAR 采样会从源矩形边缘蹭到相邻帧
     // (金币上方一格正好是灰色的"已用砖", 所以头顶会出现横线)。源矩形内缩 1px 即可,
     // 这些帧四周本来就是透明留白, 不会削掉内容。
@@ -204,6 +209,7 @@ void MarioScene::startPlay()
 
     m_coins.clear();
     m_enemies.clear();
+    m_particles.clear();
     for (int i = 0; i < 26; i++) {
         const int c = 4 + i * 3;
         if (c >= kMapCols - 3)
@@ -240,9 +246,29 @@ void MarioScene::startPlay()
     report();
 }
 
+void MarioScene::burstAt(double x, double y, int count, int frame,
+                         double size, double gravity)
+{
+    JZParticleDesc d;
+    d.frame = frame;
+    d.lifeMin = 0.25;
+    d.lifeMax = 0.55;
+    d.speedMin = 35;
+    d.speedMax = 120;
+    d.spread = 360;
+    d.gravity = gravity;
+    d.drag = 1.8;
+    d.size0 = size;
+    d.size1 = 0;
+    d.alpha0 = 235;
+    d.alpha1 = 0;
+    m_particles.burst(count, x, y, d);
+}
+
 void MarioScene::loseLife()
 {
     m_lives--;
+    burstAt(m_player.x, m_player.y, 14, miniParticleArt().red, 7, -25);
     if (m_lives <= 0) {
         m_done = true;
         std::printf("[mario] GAME OVER score=%d coins=%d\n", m_score, m_collected);
@@ -348,6 +374,7 @@ void MarioScene::update(double dt)
     m_coins.advanceAnimations(dt);
     m_enemies.advanceAnimations(dt);
     m_player.advance(dt);
+    m_particles.update(dt);
 
     // ---- 金币 ----
     pb = m_player.centeredBody(22, 28);
@@ -355,6 +382,7 @@ void MarioScene::update(double dt)
         JZSprite* c = m_coins[i];
         if (c->visible && c->body().intersects(pb)) {
             c->visible = false;
+            burstAt(c->x, c->y, 8, miniParticleArt().yellow, 4, -40);
             m_collected++;
             m_score += 100;
         }
@@ -381,6 +409,7 @@ void MarioScene::update(double dt)
         if (pb.intersects(eb)) {
             if (m_vy > 0 && m_prevBottom <= eb.y + 20) {
                 e->visible = false;
+                burstAt(e->x, e->y, 8, miniParticleArt().gray, 5, 20);
                 m_score += 200;
                 m_vy = -360;
                 m_onGround = false;
@@ -460,6 +489,7 @@ void MarioScene::renderWorld(JZPainter* p)
     p->fillRect(fx + 3, fy - 170, 60, 38, JZColor(240, 80, 80));
 
     m_player.draw(p);
+    m_particles.draw(p, visibleWorld());
 }
 
 std::string MarioScene::debugText() const

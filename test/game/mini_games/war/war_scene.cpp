@@ -17,6 +17,7 @@
 #include "JZPen.h"
 #include "JZSceneMouseEvent.h"
 #include "JZSvg.h"
+#include "../particle_art.h"
 
 #include <algorithm>
 #include <cmath>
@@ -532,6 +533,10 @@ void WarScene::buildMap()
 
 void WarScene::loadResources()
 {
+    const MiniParticleArt& art = miniParticleArt();
+    m_particles.setTexture(art.atlas, art.frames);
+    m_particles.setCapacity(384);
+
     JZGameResourceManager* res = JZGameResourceManager::instance();
     res->setBaseDir(jzApp->applicationDirPath());
     const bool hasManifest = res->loadManifest("war_assets/manifest.json");
@@ -583,6 +588,7 @@ void WarScene::resetBattle()
     buildMap();                  // R 键重开 = 换一张随机地图
     m_units.clear();
     m_arrows.clear();
+    m_particles.clear();
     m_selectedId = -1;
     m_nextId = 1;
     m_elapsed = 0;
@@ -1315,9 +1321,13 @@ void WarScene::damageCastle(int index, double amount, Team byTeam)
     Castle& c = m_castles[index];
     if (c.team == byTeam)
         return;
+    double cx = 0, cy = 0;
+    castleCenter(c, cx, cy);
+    burstAt(cx, cy, 5, miniParticleArt().gray, 5, -15);
     c.hp -= (int)amount;
     if (c.hp <= 0) {
         c.hp = 0;
+        burstAt(cx, cy, 18, miniParticleArt().orange, 7, -20);
         m_finished = true;
         m_winner = byTeam;
         std::printf("[war] VICTORY %s\n", teamName(byTeam));
@@ -1406,14 +1416,35 @@ void WarScene::updateArrows(double dt)
     m_arrows.removeIf([](JZSprite& s) { return static_cast<Arrow&>(s).dead; });
 }
 
+void WarScene::burstAt(double x, double y, int count, int frame,
+                       double size, double gravity)
+{
+    JZParticleDesc d;
+    d.frame = frame;
+    d.lifeMin = 0.28;
+    d.lifeMax = 0.62;
+    d.speedMin = 35;
+    d.speedMax = 125;
+    d.spread = 360;
+    d.gravity = gravity;
+    d.drag = 1.8;
+    d.size0 = size;
+    d.size1 = 0;
+    d.alpha0 = 235;
+    d.alpha1 = 0;
+    m_particles.burst(count, x, y, d);
+}
+
 void WarScene::resolveArrowHit(Arrow& a)
 {
     if (a.targetId >= 0) {
         Unit* v = findUnit(a.targetId);
         if (!v || v->dead || v->team == a.team)
             return;
-        if (dist2(a.x, a.y, v->x, v->y) <= kArrowHitRadius * kArrowHitRadius)
+        if (dist2(a.x, a.y, v->x, v->y) <= kArrowHitRadius * kArrowHitRadius) {
+            burstAt(a.x, a.y, 6, miniParticleArt().gray, 4, 30);
             v->hp -= a.damage;
+        }
         return;
     }
     if (a.targetCastle < 0 || a.targetCastle >= (int)m_castles.size())
@@ -1421,8 +1452,10 @@ void WarScene::resolveArrowHit(Arrow& a)
     double cx = 0, cy = 0;
     castleCenter(m_castles[a.targetCastle], cx, cy);
     const double r = kArrowHitRadius + kTile * 0.5;
-    if (dist2(a.x, a.y, cx, cy) <= r * r)
+    if (dist2(a.x, a.y, cx, cy) <= r * r) {
+        burstAt(a.x, a.y, 8, miniParticleArt().orange, 5, 20);
         damageCastle(a.targetCastle, a.damage, a.team);
+    }
 }
 
 void WarScene::Arrow::onDraw(JZPainter* p) const
@@ -1440,6 +1473,8 @@ void WarScene::onUnitFinished(int id, const std::string& action)
     Unit* u = findUnit(id);
     if (!u)
         return;
+    burstAt(u->x, u->y, 12, u->team == Team::Blue
+            ? miniParticleArt().cyan : miniParticleArt().red, 6, 10);
     u->remove = true;      // 下一帧 removeIf 会真的把精灵删掉
     std::printf("[war] unit %d removed\n", id);
     std::fflush(stdout);
@@ -1742,6 +1777,7 @@ void WarScene::update(double dt)
         updateHealing(dt);
         updateUnits(dt);
     }
+    m_particles.update(dt);
 }
 
 void WarScene::renderBackground(JZPainter* p)
@@ -1851,6 +1887,7 @@ void WarScene::renderWorld(JZPainter* p)
         }
     });
     m_arrows.draw(p);   // 箭矢画在单位之上, 弧线飞行可见
+    m_particles.draw(p, view);
 }
 
 JZRect WarScene::unitButtonRect(int index) const

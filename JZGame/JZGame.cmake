@@ -71,6 +71,9 @@ set(JZGame_SOURCES
     JZAnimatedSprite.cpp
     JZSpriteAction.h
     JZSpriteAction.cpp
+    # 粒子池: POD 粒子 + 图集 + update/draw (表现层, 不参与碰撞)
+    JZParticle.h
+    JZParticle.cpp
     # 资源管理器: manifest(JSON) + plist 图集 + 命名动作表
     JZGameResourceManager.h
     JZGameResourceManager.cpp

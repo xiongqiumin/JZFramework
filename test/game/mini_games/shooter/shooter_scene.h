@@ -2,6 +2,7 @@
 
 #include "JZGameView.h"
 #include "JZGameScene.h"
+#include "JZParticle.h"
 #include "JZColor.h"
 #include "JZPainter.h"
 
@@ -28,6 +29,7 @@ private:
     void hitPlayer();
     void updateGame();
     void reportState();
+    void burstAt(double x, double y, int count, int frame, double size);
 
     void drawBackground(JZPainter* p);
     void drawShip(JZPainter* p, int cx, int cy, const JZColor& c, bool scalePulse);
@@ -35,7 +37,6 @@ private:
     void drawBullets(JZPainter* p);
     void drawEnemyBullets(JZPainter* p);
     void drawPowerUps(JZPainter* p);
-    void drawExplosions(JZPainter* p);
     void drawHud(JZPainter* p);
     void drawOverlay(JZPainter* p);
     void drawErrorOverlay(JZPainter* p);
@@ -45,7 +46,6 @@ private:
     struct EBullet { int x, y, vx, vy; };
     struct Enemy   { int x, y, w, h, hp, spd, type, fireCd; };
     struct PowerUp { int x, y, vy, type; };
-    struct Boom    { int x, y, life, max; };
 
     int m_playerX = 0, m_playerY = 0;
     int m_playerCd = 0, m_spawnCd = 0, m_invuln = 0;
@@ -66,7 +66,7 @@ private:
     std::vector<EBullet> m_ebullets;
     std::vector<Enemy>   m_enemies;
     std::vector<PowerUp> m_pwups;
-    std::vector<Boom>    m_booms;
+    JZParticleSystem     m_particles;
 
     static constexpr int kTargetScore = 300;
     static constexpr int kPlayerSpd = 6;

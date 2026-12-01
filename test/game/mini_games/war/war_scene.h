@@ -107,6 +107,7 @@ private:
         int maxHp = 300;
         double gold = 0;
         double spawnTimer = 0;
+        int spawnCount = 0;         // 已造兵数 (兵种轮换用, 见 updateSpawning)
         JZPixmap art;
     };
 
@@ -162,6 +163,8 @@ private:
     bool moveTo(Unit& u, Cell goal, double dt);     // true = 已到
     void faceTo(Unit& u, double tx);
     bool inAttackRange(const Unit& u, const Unit& v) const;
+    // 直接朝一个点走 (贴身追击): 与 moveTo 同一套碰撞/滑动/卡住处理, 不走格子路径
+    void stepToward(Unit& u, double tx, double ty, double dt);
     bool canStand(const Unit& u, double x, double y) const;
     // 只查地形 (瓦片 + 城堡/金矿)、不含单位: 局部寻路的"硬障碍"口径。
     bool canStandTerrain(const Unit& u, double x, double y) const;
@@ -232,6 +235,10 @@ private:
     JZPixmap m_mineArt;             // H3 金矿
     uint32_t m_seed = 0;
     uint32_t m_rngState = 1;                              // 局部寻路的确定性随机
+    int m_hitTotal = 0;                                   // 动画 hit 帧次数 (诊断近战)
+    int m_meleeHits = 0;                                  // 其中近战 (非弓箭) 的次数
+    int m_hitOrphan = 0;                                  // 其中目标已失效的次数
+    int m_swings = 0;                                     // 出手次数 (atkCd 到期的一次) (诊断)
     std::vector<UnitLocalPath::Blocker> m_localBlockers;   // 复用缓冲 (每次规划重填)
     std::vector<Cell> m_blueGuards;
     std::vector<Cell> m_redGuards;

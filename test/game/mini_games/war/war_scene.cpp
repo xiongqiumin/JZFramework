@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 namespace {
@@ -154,12 +155,14 @@ double unitDamage(WarScene::UnitKind kind)
     }
 }
 
+// 攻击距离: 近战就是"贴上就打", 别用 1.5 格那种隔空射程 —— 隔着 96px 互砍
+// 看起来像"根本没打人"。远程才需要真射程。
 double unitRange(WarScene::UnitKind kind)
 {
     switch (kind) {
-    case WarScene::UnitKind::Sword:  return kTile * 1.5;
-    case WarScene::UnitKind::Archer: return kTile * 3.4;
-    default:                         return kTile * 1.7;
+    case WarScene::UnitKind::Sword:  return 36.0;            // 2*r + 12, 贴脸
+    case WarScene::UnitKind::Archer: return kTile * 3.4;     // 217px, 真远程
+    default:                         return 44.0;            // 2*r + 20
     }
 }
 
@@ -540,9 +543,14 @@ void WarScene::buildMap()
         m_mines.push_back(m);
     }
 
-    std::printf("[war] map seed %u  bridges %zu  mines %zu  guards %zu/%zu\n",
-                m_seed, m_bridgeRows.size(), m_mines.size(),
-                m_blueGuards.size(), m_redGuards.size());
+    std::printf("[war] map seed %u  bridges %zu (", m_seed, m_bridgeRows.size());
+    for (size_t i = 0; i < m_bridgeRows.size(); ++i) {
+        // 堤道是 3 格宽 (中心行 ±1), 这里打出来方便核对
+        std::printf("%s%d-%d", i ? ", " : "",
+                    m_bridgeRows[i] - 1, m_bridgeRows[i] + 1);
+    }
+    std::printf(")  mines %zu  guards %zu/%zu\n",
+                m_mines.size(), m_blueGuards.size(), m_redGuards.size());
     std::fflush(stdout);
 }
 
@@ -943,6 +951,52 @@ bool WarScene::inAttackRange(const Unit& u, const Unit& v) const
     return dx * dx + dy * dy <= unitRange(u.kind) * unitRange(u.kind);
 }
 
+// 直接朝一个点走 (贴身追击用): 与 moveTo 同一套碰撞/滑动/卡住处理, 但不走格子路径。
+void WarScene::stepToward(Unit& u, double tx, double ty, double dt)
+{
+    setAction(u, "move");
+    faceTo(u, tx);
+    const double dx = tx - u.x, dy = ty - u.y;
+    const double d = std::sqrt(dx * dx + dy * dy);
+    const double step = unitSpeed(u.kind) * dt;
+
+    bool moved = false;
+    if (d > 1e-6) {
+        const double nx = u.x + dx / d * step;
+        const double ny = u.y + dy / d * step;
+        if (canStand(u, nx, ny)) {
+            u.x = nx;
+            u.y = ny;
+            moved = true;
+        } else {
+            // 分轴滑动: 贴着对方圆边时只走能走的那一轴
+            if (std::abs(nx - u.x) > kMoveEps && canStand(u, nx, u.y)) {
+                u.x = nx;
+                moved = true;
+            }
+            if (std::abs(ny - u.y) > kMoveEps && canStand(u, u.x, ny)) {
+                u.y = ny;
+                moved = true;
+            }
+        }
+    }
+
+    u.blocked = !moved;
+    if (moved) {
+        u.stuckTimer = 0;
+    } else {
+        u.stuckTimer += dt;
+        if (u.stuckTimer >= kStuckDetourTime) {
+            // 追不到 (被人挤住): 先随机挪一步, 别原地干瞪眼
+            u.stuckTimer = 0;
+            u.localPath.clear();
+            u.localIndex = 0;
+            u.localRepathCd = 0;
+            randomWalk(u);
+        }
+    }
+}
+
 bool WarScene::canStandTerrain(const Unit& u, double x, double y) const
 {
     const double r = u.hitRadius > 0 ? u.hitRadius : 12.0;
@@ -1118,6 +1172,12 @@ void WarScene::attackUnit(Unit& u, Unit& v)
     u.localPath.clear();
     u.localIndex = 0;
     if (u.atkCd <= 0) {
+        ++m_swings;
+        if (getenv("WAR_TRACE") && m_swings % 10 == 1)
+            std::printf("[war] swing#%d %s#%d(%s) -> #%d(%s) dist=%.0f\n",
+                        m_swings, teamName(u.team), u.id, unitName(u.kind),
+                        v.id, unitName(v.kind),
+                        std::sqrt(dist2(u.x, u.y, v.x, v.y)));
         u.targetId = v.id;
         u.targetCastle = -1;
         u.action.clear();          // 允许同一动作重播
@@ -1410,6 +1470,23 @@ void WarScene::onUnitEvent(int id, const std::string& event)
     Unit* attacker = findUnit(id);
     if (!attacker)
         return;
+
+    // 统计: 近战伤害只在动画的 hit 帧结算, 而结算要求 targetId 还挂着 ——
+    // 这条日志用来确认"hit 帧到了但目标已经丢了"是不是"不会打人"的原因。
+    ++m_hitTotal;
+    if (attacker->kind != UnitKind::Archer)
+        ++m_meleeHits;
+    if (attacker->kind != UnitKind::Archer && attacker->targetId < 0) {
+        ++m_hitOrphan;
+        if (m_hitOrphan <= 5)
+            std::printf("[war] !!! hit 帧到了但 targetId 已失效 (%s#%d)\n",
+                        teamName(attacker->team), attacker->id);
+    }
+    if (getenv("WAR_TRACE") && m_hitTotal % 40 == 0) {
+        std::printf("[war] hit 累计 %d (近战 %d, 目标已失效 %d)\n",
+                    m_hitTotal, m_meleeHits, m_hitOrphan);
+        std::fflush(stdout);
+    }
 
     if (attacker->kind == UnitKind::Archer) {
         // 弓箭不在 hit 帧直接扣血: 发射箭矢, 由飞行结果决定是否结算。
@@ -1741,11 +1818,21 @@ void WarScene::updateSpawning(double dt)
             continue;
         c.spawnTimer = 0;
 
+        // 兵种轮换: 以前只要 gold 够就永远造弓箭手, 场上全是远程, 近战几乎不出现 ——
+        // 看起来就像"小兵不打人"。现在按 近战/远程/近战/骑士 的固定顺序轮, 钱不够
+        // 就顺延到下一档 (永远造得起最便宜的那个)。
+        ++c.spawnCount;
+        static const UnitKind kPlan[4] = {
+            UnitKind::Sword, UnitKind::Archer, UnitKind::Sword, UnitKind::Knight
+        };
         UnitKind kind = UnitKind::Sword;
-        if (c.gold >= kCostKnight && ((int)(m_elapsed * 2.0) % 3 == 0))
-            kind = UnitKind::Knight;
-        else if (c.gold >= kCostArcher)
-            kind = UnitKind::Archer;
+        for (int i = 0; i < 4; ++i) {
+            const UnitKind k = kPlan[(c.spawnCount + (size_t)i) % 4];
+            if (c.gold >= (double)unitCost(k)) {
+                kind = k;
+                break;
+            }
+        }
         recruit(team, kind);
     }
 }
@@ -1801,7 +1888,13 @@ void WarScene::updateUnits(double dt)
         }
         // 3) 有目标但不在射程 → 追过去
         if (target) {
-            moveTo(u, approachCellFor(u, *target), dt);
+            // 贴身追击: 大格 A* 只适合远距离, "走到对方邻格格心"会让近战永远停在
+            // 64px 外, 而贴脸射程只有 36px —— 于是两人隔着一段距离互相干瞪眼。
+            const double chase2 = kTile * 2.5;
+            if (dist2(u.x, u.y, target->x, target->y) <= chase2 * chase2)
+                stepToward(u, target->x, target->y, dt);
+            else
+                moveTo(u, approachCellFor(u, *target), dt);
             return;
         }
         // 4) 攻城

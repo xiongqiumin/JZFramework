@@ -114,22 +114,35 @@ Result generate(int cols, int rows, uint32_t seed)
         }
     }
 
-    // 2) 道路 (a): 2~3 条跨海堤道, 整行海面改成道路。
+    // 2) 道路 (a): 2~3 条跨海堤道, 每条 3 格宽 (一格宽会把两队挤成一列,
+    //    相向而行谁也过不去), 整行海面改成道路。
+    const int kBridgeHalfRows = 1;      // 半宽 1 => 3 格宽
     std::vector<int> bridges;
     bridges.push_back(ri(4, rows / 2 - 2));
     bridges.push_back(ri(rows / 2 + 2, rows - 5));
     if (ri(0, 1)) {
         const int extra = ri(4, rows - 5);
-        if (std::all_of(bridges.begin(), bridges.end(), [extra](int b) {
-                return std::abs(b - extra) >= 5;
+        // VS2015 的 lambda 不能隐式捕获局部常量, 显式按值捕获
+        const int minGap = kBridgeHalfRows * 2 + 4;
+        if (std::all_of(bridges.begin(), bridges.end(), [extra, minGap](int b) {
+                return std::abs(b - extra) >= minGap;
             }))
             bridges.push_back(extra);
     }
     std::sort(bridges.begin(), bridges.end());
     for (int br : bridges) {
-        for (int c = riverCenter - riverWidth - 4;
-             c <= riverCenter + riverWidth + 4; ++c)
-            put(c, br, Road);
+        for (int dr = -kBridgeHalfRows; dr <= kBridgeHalfRows; ++dr) {
+            const int r = br + dr;
+            // 别压到城堡行 / 地图边
+            if (r < 3 || r >= rows - 3)
+                continue;
+            for (int c = riverCenter - riverWidth - 4;
+                 c <= riverCenter + riverWidth + 4; ++c) {
+                if (castleOccupies(c, r))
+                    continue;
+                put(c, r, Road);
+            }
+        }
     }
 
     // 2) 道路 (b): 城堡 -> 海岸 -> 堤道。城堡格子本身不铺路, 道路固定从城堡下方出来。

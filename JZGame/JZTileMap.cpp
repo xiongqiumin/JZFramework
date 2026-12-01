@@ -461,6 +461,14 @@ void JZTileMap::draw(JZPainter* painter, const JZBody& view) const
     const int tw = m_tileset.tileWidth();
     const int th = m_tileset.tileHeight();
 
+    // 瓦片图集是**紧密排布**的 (格与格之间没有 padding)。一旦画布把格子放大/缩小
+    // (典型: DPI 2 下 64px 砖铺到 128 设备像素), 双线性采样会在每格最外一列/行
+    // 混进图集里邻格的内容 —— 相邻格若是沙岸/道路, 就会在地面上出现一条条浅色
+    // 网格线。瓦片必须走最近邻, 这里强制关掉平滑, 画完恢复调用方原值。
+    const bool smooth = painter->smoothPixmapTransform();
+    if (smooth)
+        painter->setSmoothPixmapTransform(false);
+
     int c0, c1, r0, r1;
     queryCells(view, c0, c1, r0, r1);
 
@@ -487,6 +495,8 @@ void JZTileMap::draw(JZPainter* painter, const JZBody& view) const
                                     tw, th);
             }
         }
+        if (smooth)
+            painter->setSmoothPixmapTransform(true);
         return;
     }
 
@@ -504,4 +514,7 @@ void JZTileMap::draw(JZPainter* painter, const JZBody& view) const
                                 tw, th);
         }
     }
+
+    if (smooth)
+        painter->setSmoothPixmapTransform(true);
 }

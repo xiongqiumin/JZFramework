@@ -43,6 +43,8 @@ public:
 
     // --auto 启动时自动开托管 (和 MarioScene::setAutoMode 同一个约定)
     void setAutoMode(bool on) { m_autoPilot = on; }
+    // 冒烟验证: 跑到 ~2s 时抓一帧落盘 (与 mario/fruit 同一约定)
+    void setShotPath(const std::string& path) { m_shotPath = path; }
 
     void onShow() override;
     void update(double dt) override;
@@ -235,6 +237,8 @@ private:
     bool m_finished = false;
     int m_nextId = 1;
     double m_elapsed = 0;
+    std::string m_shotPath;
+    bool m_shotDone = false;
     bool m_minimapDrag = false;
 };
 

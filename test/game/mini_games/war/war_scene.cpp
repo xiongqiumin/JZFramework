@@ -1781,6 +1781,15 @@ void WarScene::update(double dt)
         updateUnits(dt);
     }
     m_particles.update(dt);
+
+    if (!m_shotPath.empty() && !m_shotDone && m_elapsed >= 2.0) {
+        JZImage img = grab();
+        const bool ok = !img.isNull() && img.save(m_shotPath);
+        std::printf("[war] shot %s -> %s (%dx%d)\n", ok ? "ok" : "FAIL",
+                    m_shotPath.c_str(), img.width(), img.height());
+        std::fflush(stdout);
+        m_shotDone = true;
+    }
 }
 
 void WarScene::renderBackground(JZPainter* p)

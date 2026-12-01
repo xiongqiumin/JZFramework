@@ -184,6 +184,8 @@ public:
         if (index == 3) {
             WarScene* war = new WarScene();
             war->setAutoMode(autoMode);     // --auto: 蓝方一起交给托管
+            if (!g_shotPath.empty())
+                war->setShotPath(g_shotPath);
             return war;
         }
         FruitScene* fruit = new FruitScene();

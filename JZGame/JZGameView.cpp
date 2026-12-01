@@ -1,5 +1,6 @@
 #include "JZGameView.h"
 #include "JZApplication.h"
+#include "JZDebug.h"
 #include "JZWindow.h"
 #include "JZDisplayDevice.h"
 #include "JZPainter.h"
@@ -403,6 +404,8 @@ void JZGameView::onSceneError(JZGameScene* scene, const std::string& msg)
         return;
     if (scene == m_errorScene)
         return;                   // 报错页自己出错: 不再套娃
+    // 静默切页很难排查 (现场就"卡住/超时"了): 至少留一条日志
+    jzWarning() << "JZGameView: scene error ->" << msg.c_str();
 
     if (!m_errorScene) {
         ErrorScene* page = new ErrorScene();

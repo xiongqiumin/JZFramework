@@ -20,6 +20,8 @@
 #include "war/war_scene.h"
 #include "fruit/fruit_scene.h"
 
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -139,7 +141,15 @@ public:
                 if (JZWindow* w = v->window())
                     w->close();
             } else {
-                v->pushScene(createGame(index, false));
+                // 菜单点进去时, 菜单自己的循环正跑着: 先把它停表, 免得创建场景
+                // 的那几百 ms 被当成"逻辑落后" (固定定时器容差只有 ~480ms)。
+                JZGameScene* cur = v->currentScene();
+                if (cur)
+                    cur->pause();
+                JZGameScene* next = createGame(index, false);
+                if (!next && cur)
+                    cur->resume();
+                v->pushScene(next);      // pushScene 内部会 hideScene(cur), 幂等
             }
         });
         relayout();
@@ -171,6 +181,19 @@ public:
     }
 
     static JZGameScene* createGame(int index, bool autoMode)
+    {
+        // 场景构造会加载素材 (war 是 SVG 现场生成, 几百 ms)。这段耗时如果发生在
+        // 别的场景的循环已经在跑的时候, 固定定时器会把它算成"逻辑落后" -> 报错页。
+        const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        JZGameScene* scene = createGameInner(index, autoMode);
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        std::printf("[mini] scene %d created in %.0fms\n", index, ms);
+        std::fflush(stdout);
+        return scene;
+    }
+
+    static JZGameScene* createGameInner(int index, bool autoMode)
     {
         if (index == 0) return new DanmakuScene();
         if (index == 1) return new ShooterScene();
@@ -211,17 +234,27 @@ class CollectionView : public JZGameView
 public:
     explicit CollectionView(JZWidget* parent = nullptr) : JZGameView(parent) {}
 
+    // 场景构造要加载素材 (war 是 SVG 现场生成, Debug 下 ~700ms)。这段时间绝不能
+    // 落在别的场景的循环里跑 —— 固定定时器的容差只有 maxCatchUp 拍 (~480ms),
+    // 超过就 stop() + sigError, 表现就是"偶发报超时/报错页"。
+    // 所以: 先把要进场的场景都构造好, 再 pushScene 让循环开始跑。
     void showEvent(JZShowEvent* event) override
     {
         JZGameView::showEvent(event);
         if (m_started)
             return;
         m_started = true;
+
         JZGameScene* menu = new SelectScene();
-        addScene(menu);                       // 只注册, 不显示
-        pushScene(menu);                      // 显式打开菜单页
-        if (g_autoGame >= 0)
-            pushScene(SelectScene::createGame(g_autoGame, true));
+        JZGameScene* autoGame = (g_autoGame >= 0)
+            ? SelectScene::createGame(g_autoGame, true) : nullptr;
+
+        addScene(menu);                       // 只注册, 不显示 (此时没有任何循环)
+        if (autoGame)
+            addScene(autoGame);
+        pushScene(menu);                      // 这里才开始跑第一个逻辑循环
+        if (autoGame)
+            pushScene(autoGame);
     }
 
 protected:

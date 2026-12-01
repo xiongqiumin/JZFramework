@@ -130,11 +130,14 @@ public:
     void setPerSide(int n) { m_perSide = std::max(1, n); }
     // 每列最多几个人 (默认 10): 50 人 = 5 列 x 10
     void setMaxPerCol(int n) { m_maxPerCol = std::max(1, n); }
-    // 场地尺寸 (--size COLSxROWS); 世界坐标不变, 大场地整体画小
+    // 场地尺寸 (--size COLSxROWS); 世界坐标不变, 大场地整体画小。
+    // 立刻重建地图/寻路器: 建大图 + prepare() 是"初始化耗时", 必须在 addScene/开始
+    // 跑循环之前做完 —— 拖到 onShow 里做会被固定定时器算成逻辑落后 (容差 ~480ms)。
     void setSize(int cols, int rows)
     {
         m_cols = std::max(4, cols);
         m_rows = std::max(3, rows);
+        buildMap();
     }
     // 超时 (秒); <=0 = 按人数自动算
     void setTimeout(double s) { m_timeoutOverride = s; }

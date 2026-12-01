@@ -20,3 +20,10 @@ add_executable(test_game
 target_link_libraries(test_game JZGame)
 add_test(NAME game.test_game COMMAND test_game)
 set_tests_properties(game.test_game PROPERTIES TIMEOUT 300)
+
+# 单位"局部绕路"复现台: 蓝方从左走到右, 红方从右走到左 (相向而行)。
+# 独立窗口程序, 不挂 ctest (看现象用; --auto 时判定完自己关窗)。
+#   test_game_path_cross --shot out.png --auto
+# unit_local_path.cpp 是局部寻路的共用实现, mini_games 的 war 场景也用同一份。
+add_executable(test_game_path_cross path_cross_demo.cpp unit_local_path.cpp)
+target_link_libraries(test_game_path_cross JZGame)

@@ -12,6 +12,8 @@
 #include "JZTilePathFinder.h"
 #include "JZPixmap.h"
 
+#include "unit_local_path.h"   // 局部寻路 (与 test_game_path_cross 共用同一份实现)
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -74,9 +76,12 @@ private:
         double atkCd = 0;
         double hitRadius = 12;          // 小范围像素碰撞半径 (寻路仍用 64px 大格)
         bool blocked = false;           // 本帧候选位置碰撞
-        double stuckTimer = 0;          // 连续受阻时间 -> 触发小范围绕路
-        Cell detourCell{-1, -1};        // 当前绕路临时路点
-        double detourCooldown = 0;
+        double stuckTimer = 0;          // 连续受阻时间 -> 重跑局部规划
+        // 局部绕路: planLocal() 算出的几格长微路径 (连续世界坐标点, 已贴边松弛)。
+        // 走完就丢掉、回到全局路径 —— 它的终点是"全局路径前面某格", 不会倒回。
+        std::vector<std::pair<double, double>> localPath;
+        size_t localIndex = 0;
+        double localRepathCd = 0;
         std::string action;
         bool faceLeft = false;
         bool dead = false;
@@ -156,8 +161,13 @@ private:
     void faceTo(Unit& u, double tx);
     bool inAttackRange(const Unit& u, const Unit& v) const;
     bool canStand(const Unit& u, double x, double y) const;
-    Cell pickDetourCell(const Unit& u) const;
-    void startDetour(Unit& u);
+    // 只查地形 (瓦片 + 城堡/金矿)、不含单位: 局部寻路的"硬障碍"口径。
+    bool canStandTerrain(const Unit& u, double x, double y) const;
+    // 局部寻路: 算法在 test/game/unit_local_path.cpp (与 test_game_path_cross 共用),
+    // 这里只把 Unit 的情况翻译成它的输入, 结果写进 u.localPath。
+    bool planLocal(Unit& u);
+    void collectBlockers(const Unit& u, std::vector<UnitLocalPath::Blocker>& out) const;
+    bool anyUnitNear(const Unit& u, double radius) const;
     Cell approachCellFor(const Unit& u, const Unit& target) const;
     void attackUnit(Unit& u, Unit& v);
     void attackCastle(Unit& u, int castleIndex);
@@ -217,6 +227,8 @@ private:
     std::unique_ptr<JZTilePathFinder> m_finder;
     JZPixmap m_mineArt;             // H3 金矿
     uint32_t m_seed = 0;
+    uint32_t m_rngState = 1;                              // 局部寻路的确定性随机
+    std::vector<UnitLocalPath::Blocker> m_localBlockers;   // 复用缓冲 (每次规划重填)
     std::vector<Cell> m_blueGuards;
     std::vector<Cell> m_redGuards;
     std::vector<int> m_bridgeRows;

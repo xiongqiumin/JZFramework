@@ -67,9 +67,19 @@ const double kArrowHomingRate = 5.0;        // 每秒向目标修正的比例
 const double kArrowHitRadius = 22.0;
 const double kArrowMinDuration = 0.25;
 
-// 单位移动: 寻路用 64px 大格, 实际占位只查 12px 小圆; 连续受阻超过阈值就插局部路点绕开。
+// 单位移动: 寻路用 64px 大格, 实际占位只查 12px 小圆; 连续受阻超过阈值就重跑局部规划。
 const double kStuckDetourTime = 0.10;
-const double kDetourCooldown = 0.45;
+// 分轴滑动里"这个轴到底动没动"的判定阈值 (见 moveTo)
+const double kMoveEps = 1e-9;
+
+// ---- 局部寻路 ----
+// 算法本体与参数在 test/game/unit_local_path.cpp / unit_local_path.h:
+// 细网格 (格子 = 一个身位) + 两遍 A* (偏左/偏右) 加权随机。测试台与这里共用同一份。
+// 下面两个只管"什么时候跑":
+const double kLocalRepathTime = 0.12;          // 微路径复算间隔 (秒)
+const double kLocalNearRadius = kTile * 3.0;   // 附近没单位就不跑局部规划
+// 用共享实现的默认参数 (和 test_game_path_cross 完全一致)
+const UnitLocalPath::Params kLocalParams;
 
 double dist2(double ax, double ay, double bx, double by)
 {
@@ -447,6 +457,7 @@ void WarScene::buildMap()
 {
     const rectmap::Result gen = rectmap::generate(kCols, kRows, rectmap::randomSeed());
     m_seed = gen.seed;
+    m_rngState = m_seed ? m_seed : 1u;   // 同一张地图 -> 同一串局部让路选择 (可复现)
     m_bridgeRows = gen.bridgeRows;
     m_riverCenter = gen.riverCenter;
     m_riverWidth = gen.riverWidth;
@@ -801,14 +812,25 @@ void WarScene::faceTo(Unit& u, double tx)
 
 bool WarScene::moveTo(Unit& u, Cell goal, double dt)
 {
-    if (u.cell == goal)
+    // 脚下格每帧同步: 走在两格之间时 u.cell 是"身后"那格, 拿它当起点/圆心会倒退。
+    int cc = 0, cr = 0;
+    if (m_map.cellAtWorld(u.x, u.y, cc, cr))
+        u.cell = Cell(cc, cr);
+
+    if (u.cell == goal) {
+        u.localPath.clear();
+        u.localIndex = 0;
         return true;
+    }
+
     const bool goalChanged = u.pathGoal != goal;
-    // 绕路进行中别被定时重寻路冲掉; 目标变了才强制重算。
-    if (goalChanged || (u.detourCell.first < 0 &&
-        (u.repathCd <= 0 || u.path.empty() || u.pathIndex >= u.path.size()))) {
-        if (goalChanged)
-            u.detourCell = Cell(-1, -1);
+    // 局部微路径不挡全局重算: 它只改"怎么走", 不改"去哪"。
+    if (goalChanged || u.path.empty() || u.pathIndex >= u.path.size() ||
+        u.repathCd <= 0) {
+        if (goalChanged) {
+            u.localPath.clear();
+            u.localIndex = 0;
+        }
         repathTo(u, goal);
         if (u.path.empty() || u.pathIndex >= u.path.size()) {
             setAction(u, "idle");
@@ -817,28 +839,54 @@ bool WarScene::moveTo(Unit& u, Cell goal, double dt)
     }
 
     setAction(u, "move");
-    const Cell next = u.path[u.pathIndex];
+
+    // 局部规划: 附近有人才跑 (空地上跟以前完全一致, 不多花销), 每 kLocalRepathTime 一次。
+    if (u.localRepathCd > 0)
+        u.localRepathCd -= dt;
+    if (u.localIndex >= u.localPath.size() && u.localRepathCd <= 0 &&
+        anyUnitNear(u, kLocalNearRadius)) {
+        u.localRepathCd = kLocalRepathTime;
+        if (!planLocal(u)) {
+            u.localPath.clear();
+            u.localIndex = 0;
+        }
+    }
+
+    const bool usingLocal = u.localIndex < u.localPath.size();
     double tx = 0, ty = 0;
-    m_map.tileCenter(next.first, next.second, tx, ty);
+    if (usingLocal) {
+        tx = u.localPath[u.localIndex].first;
+        ty = u.localPath[u.localIndex].second;
+    } else {
+        m_map.tileCenter(u.path[u.pathIndex].first, u.path[u.pathIndex].second, tx, ty);
+    }
+
     const double dx = tx - u.x, dy = ty - u.y;
     faceTo(u, tx);
     const double d = std::sqrt(dx * dx + dy * dy);
     const double step = unitSpeed(u.kind) * dt;
+    // 微路径的点是连续坐标, 到点判定收紧 (否则会在点附近抖)
+    const double snap = usingLocal ? 3.0 : step + 2.0;
 
     bool moved = false;
-    if (d <= step + 2.0) {
+    if (d <= step + snap) {
         if (canStand(u, tx, ty)) {
             u.x = tx;
             u.y = ty;
-            u.cell = next;
-            ++u.pathIndex;
-            if (next == u.detourCell) {
-                u.detourCell = Cell(-1, -1);
-                u.detourCooldown = 0.15;
-            }
             moved = true;
-            if (u.pathIndex >= u.path.size())
-                return true;
+            if (usingLocal) {
+                ++u.localIndex;
+                if (u.localIndex >= u.localPath.size()) {
+                    // 微路径走完: 人已经偏离原线, 剩下的全局路点作废 -> 立刻重算一次
+                    u.localPath.clear();
+                    u.localIndex = 0;
+                    u.repathCd = 0;
+                }
+            } else {
+                ++u.pathIndex;
+                if (u.pathIndex >= u.path.size())
+                    return true;
+            }
         }
     } else {
         const double nx = u.x + dx / d * step;
@@ -849,11 +897,14 @@ bool WarScene::moveTo(Unit& u, Cell goal, double dt)
             moved = true;
         } else {
             // 分轴滑动: 大格路径不丢, 只绕过障碍边缘。
-            if (canStand(u, nx, u.y)) {
+            // ⚠ 只有**真的产生位移**才算 moved: 目标同一行/列时 dy (或 dx) 恰好是 0,
+            //   canStand(u, u.x, ny) 测的就是自己当前位置、恒真 → 每帧报"动了"却一步没走,
+            //   blocked/stuckTimer 永远不涨 ⇒ 相向而行的两个单位永久卡死。
+            if (std::abs(nx - u.x) > kMoveEps && canStand(u, nx, u.y)) {
                 u.x = nx;
                 moved = true;
             }
-            if (canStand(u, u.x, ny)) {
+            if (std::abs(ny - u.y) > kMoveEps && canStand(u, u.x, ny)) {
                 u.y = ny;
                 moved = true;
             }
@@ -866,8 +917,13 @@ bool WarScene::moveTo(Unit& u, Cell goal, double dt)
     } else {
         u.blocked = true;
         u.stuckTimer += dt;
-        if (u.stuckTimer >= kStuckDetourTime)
-            startDetour(u);
+        if (u.stuckTimer >= kStuckDetourTime) {
+            // 顶住了: 丢掉当前微路径、立刻重跑局部规划 (换个绕法); 全局重算走自己的节流。
+            u.stuckTimer = 0;
+            u.localPath.clear();
+            u.localIndex = 0;
+            u.localRepathCd = 0;
+        }
     }
     return false;
 }
@@ -878,7 +934,7 @@ bool WarScene::inAttackRange(const Unit& u, const Unit& v) const
     return dx * dx + dy * dy <= unitRange(u.kind) * unitRange(u.kind);
 }
 
-bool WarScene::canStand(const Unit& u, double x, double y) const
+bool WarScene::canStandTerrain(const Unit& u, double x, double y) const
 {
     const double r = u.hitRadius > 0 ? u.hitRadius : 12.0;
     const JZBody area = JZBody::fromCenter(x, y, r * 2.0, r * 2.0);
@@ -907,6 +963,16 @@ bool WarScene::canStand(const Unit& u, double x, double y) const
                 return false;
         }
     }
+    return true;
+}
+
+bool WarScene::canStand(const Unit& u, double x, double y) const
+{
+    if (!canStandTerrain(u, x, y))
+        return false;
+
+    const double r = u.hitRadius > 0 ? u.hitRadius : 12.0;
+    const JZShape2D self = JZShape2D::circle(x, y, r);
 
     bool hitOther = false;
     m_units.forEach([&](const JZSprite& sprite) {
@@ -922,45 +988,63 @@ bool WarScene::canStand(const Unit& u, double x, double y) const
     return !hitOther;
 }
 
-WarScene::Cell WarScene::pickDetourCell(const Unit& u) const
+bool WarScene::anyUnitNear(const Unit& u, double radius) const
 {
-    Cell goal = u.pathIndex < u.path.size() ? u.path[u.pathIndex] : u.pathGoal;
-    if (goal.first < 0 || goal.second < 0)
-        goal = u.guardCell;
-    double gx = 0, gy = 0;
-    m_map.tileCenter(goal.first, goal.second, gx, gy);
-
-    Cell best{-1, -1};
-    double bestScore = 1e100;
-    for (const auto& d : kRectNeighbors) {
-        const int c = u.cell.first + d[0], r = u.cell.second + d[1];
-        if (!walkableAt(c, r))
-            continue;
-        double cx = 0, cy = 0;
-        m_map.tileCenter(c, r, cx, cy);
-        if (!canStand(u, cx, cy))
-            continue;
-        const double score = dist2(cx, cy, gx, gy) + 0.01 * dist2(cx, cy, u.x, u.y);
-        if (score < bestScore) {
-            bestScore = score;
-            best = {c, r};
-        }
-    }
-    return best;
+    // 只做"附近有没有人"的查询, 不涉及算法, 所以就在场景里直接数 (不分配)
+    bool near = false;
+    m_units.forEach([&](const JZSprite& sprite) {
+        if (near)
+            return;
+        const Unit& other = static_cast<const Unit&>(sprite);
+        if (other.id == u.id || other.dead || other.hp <= 0)
+            return;
+        if (dist2(u.x, u.y, other.x, other.y) < radius * radius)
+            near = true;
+    });
+    return near;
 }
 
-void WarScene::startDetour(Unit& u)
+void WarScene::collectBlockers(const Unit& u,
+                               std::vector<UnitLocalPath::Blocker>& out) const
 {
-    if (u.detourCooldown > 0 || u.detourCell.first >= 0)
-        return;
-    const Cell d = pickDetourCell(u);
-    if (d.first < 0)
-        return;
-    u.path.insert(u.path.begin() + std::min(u.pathIndex, u.path.size()), d);
-    u.detourCell = d;
-    u.detourCooldown = kDetourCooldown;
-    u.blocked = false;
-    u.stuckTimer = 0;
+    out.clear();
+    m_units.forEach([&](const JZSprite& sprite) {
+        const Unit& other = static_cast<const Unit&>(sprite);
+        if (other.id == u.id || other.dead || other.hp <= 0)
+            return;
+        UnitLocalPath::Blocker b;
+        b.x = other.x;
+        b.y = other.y;
+        b.r = other.hitRadius > 0 ? other.hitRadius : 12.0;
+        out.push_back(b);
+    });
+}
+
+// 局部寻路: 算法在 test/game/unit_local_path.cpp (与 test_game_path_cross 共用同一份)。
+// 细网格 (格子 = 一个身位) + 两遍 A* (偏左/偏右) 加权随机, 幅度是"一个身位"级别。
+bool WarScene::planLocal(Unit& u)
+{
+    collectBlockers(u, m_localBlockers);
+
+    UnitLocalPath::Input in;
+    in.map = &m_map;
+    in.x = u.x;
+    in.y = u.y;
+    in.radius = u.hitRadius > 0 ? u.hitRadius : 12.0;
+    in.goalCell = u.pathGoal;
+    in.path = &u.path;
+    in.pathIndex = u.pathIndex;
+    in.blockers = &m_localBlockers;
+    in.rng = &m_rngState;
+    in.terrainOk = [this, &u](double x, double y) { return canStandTerrain(u, x, y); };
+
+    UnitLocalPath::Result res;
+    if (!UnitLocalPath::plan(in, kLocalParams, res))
+        return false;
+
+    u.localPath = res.path;
+    u.localIndex = 0;
+    return !u.localPath.empty();
 }
 
 WarScene::Cell WarScene::approachCellFor(const Unit& u, const Unit& target) const
@@ -995,6 +1079,8 @@ void WarScene::attackUnit(Unit& u, Unit& v)
 {
     u.blocked = false;
     u.stuckTimer = 0;
+    u.localPath.clear();
+    u.localIndex = 0;
     if (u.atkCd <= 0) {
         u.targetId = v.id;
         u.targetCastle = -1;
@@ -1022,6 +1108,8 @@ void WarScene::attackCastle(Unit& u, int castleIndex)
 {
     u.blocked = false;
     u.stuckTimer = 0;
+    u.localPath.clear();
+    u.localIndex = 0;
     Castle& c = m_castles[castleIndex];
     double ex = 0, ey = 0, n = 0;
     for (const Cell& cell : c.cells) {
@@ -1146,23 +1234,8 @@ void WarScene::attachAi(Unit& u)
 
     JZBehaviorSelector* root = new JZBehaviorSelector("电脑方决策");
 
-    // 0) 小范围绕路: 移动执行层发现像素碰撞就插临时路点, 不改 order/target。
-    //    这样绕路结束后行为树继续执行原来的追击/占矿/回防决策。
-    {
-        JZBehaviorSequence* seq = new JZBehaviorSequence("小范围绕路");
-        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
-            Unit* u2 = selfOf();
-            return u2 && (u2->blocked || u2->stuckTimer > 0.01);
-        }, "移动受阻"));
-        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
-            Unit* u2 = selfOf();
-            if (!u2)
-                return JZBehaviorStatus::Failure;
-            startDetour(*u2);
-            return JZBehaviorStatus::Success;
-        }, "插局部绕路路点"));
-        root->add(seq);
-    }
+    // 注: 小范围绕路不再挂在这里 —— 它已经是移动层自己每帧做的事 (planLocal:
+    //     窗口内按拥挤度做小 A* + 贴边松弛), 树只管发 order, 不插手"怎么走"。
 
     // 1) 撤退疗伤: 血量低于阈值就回城堡待着, 养到 kAiRearmHp 才重新出战。
     //    滞回靠黑板里的一位置位: 否则会卡在 35% 边缘来回撤/回。
@@ -1664,8 +1737,6 @@ void WarScene::updateUnits(double dt)
         }
         u.atkCd -= dt;
         u.repathCd -= dt;
-        if (u.detourCooldown > 0)
-            u.detourCooldown -= dt;
 
         // 0) 电脑方: 每单位推进自己的行为树 (思考节流在树里), 只下发 order
         if (u.ai)

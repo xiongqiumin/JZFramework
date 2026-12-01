@@ -396,7 +396,9 @@ void JZPhysicsWorld::step(double dt)
             b->vy = 0.0;
     }
 
-    if (!onContact && !onTrigger)
+    // 注意: 位置分离是**无条件**的 —— 没设回调时两个动态体也必须被推开,
+    // 否则它们会直接互相穿过 (回调只是"顺便通知", 不是分离的开关)。
+    if (m_bodies.size() < 2)
         return;
 
     // 接触检测用移动后的位置重建一次宽相 (每步一次, O(n))。

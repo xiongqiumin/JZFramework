@@ -205,6 +205,21 @@ int test_game_physics()
         check(std::fabs(a.centerX() - b.centerX()) > 9.0, "overlapping pair separated");
     }
 
+    // ---- 7b. 没设回调时也要做位置分离 (回调不是分离的开关) ----
+    {
+        JZPhysicsWorld w;
+        JZPhysicsBody a;
+        a.setRect(0, 0, 10, 10);
+        JZPhysicsBody b;
+        b.setRect(4, 0, 10, 10);
+        w.addBody(&a);
+        w.addBody(&b);
+
+        w.step(1.0 / 60.0);
+        check(std::fabs(a.centerX() - b.centerX()) >= 19.0,
+              "dynamic bodies separate even without callbacks");
+    }
+
     // ---- 8. 空间索引 == 线性扫描 ----
     {
         JZSpriteLayer layer;

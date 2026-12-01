@@ -20,6 +20,17 @@ struct MovingEnemy : JZAnimatedSprite
 {
     double vx = 60;
 };
+
+// ---- 角色运动参数 (像素/秒, 按 32px 砖块缩放) ----
+// 原版马力欧的走法就是"加速度 + 摩擦滑行": 按住方向逐渐加速, 松手还会滑一段,
+// 反向时先急刹再反向。这属于**运动学/角色控制**(给 vx 做积分), 不是刚体物理:
+// 碰撞、贴地仍然由 JZPhysicsWorld 的扫掠负责, 这里只决定"速度怎么变"。
+const double kMaxRun = 300.0;       // 跑动最高速度
+const double kAccel = 900.0;        // 地面加速度 (0 -> 满速约 0.33s)
+const double kDecel = 1500.0;       // 松手摩擦 (满速 -> 停约 0.2s, 滑行约 30px)
+const double kTurnDecel = 2600.0;   // 反向急刹 (比松手更狠, 转身不拖泥带水)
+const double kAirControl = 0.6;     // 空中加速度系数 (跳起来后改向更难)
+const double kAirDrag = 0.15;       // 空中松手几乎不减速 (原版空中保持惯性)
 } // namespace
 
 MarioScene::MarioScene()
@@ -300,7 +311,7 @@ void MarioScene::update(double dt)
     m_step++;
     m_prevBottom = m_player.y + 15;
 
-    // ---- 输入 / 水平移动 ----
+    // ---- 输入 / 水平移动 (加速度 + 惯性) ----
     int dir = 0;
     if (m_auto) {
         dir = 1;
@@ -308,17 +319,36 @@ void MarioScene::update(double dt)
         if (isKeyDown(JZKey::Key_Left))  dir--;
         if (isKeyDown(JZKey::Key_Right)) dir++;
     }
-    m_vx = dir * 200.0;
+
+    // 速度不是"按键 → 立刻 200": 有输入就朝 ±kMaxRun 加速, 没输入靠摩擦滑停。
+    if (dir != 0) {
+        const double target = dir * kMaxRun;
+        const bool turning = (m_vx != 0.0) && ((m_vx > 0.0) != (dir > 0));
+        const double accel = (turning ? kTurnDecel : kAccel) * (m_onGround ? 1.0 : kAirControl);
+        if (m_vx < target)
+            m_vx = std::min(target, m_vx + accel * dt);
+        else
+            m_vx = std::max(target, m_vx - accel * dt);
+    } else {
+        const double dec = kDecel * (m_onGround ? 1.0 : kAirDrag) * dt;
+        if (std::fabs(m_vx) <= dec)
+            m_vx = 0.0;
+        else
+            m_vx += (m_vx > 0.0) ? -dec : dec;
+    }
+
     // 水平: 通用物理的轴分离扫掠, 撞墙自动停在墙外侧 (不会嵌进去)。
     const JZMoveResult mx = m_world.moveRect(m_player.x, m_player.y, 11.0, 14.0, m_vx * dt, 0.0);
     if (mx.blockedX)
-        m_vx = 0;
+        m_vx = 0;                       // 撞墙就是硬停, 惯性不会把你推穿墙
     m_player.x = std::max(16.0, std::min(worldW - 16.0, m_player.x));
 
     // ---- 跳跃 (边沿触发, 自动模式按坑/墙决定是否跳) ----
     bool jump = false;
     if (m_auto) {
-        const int ahead = m_map.columnAtWorld(m_player.x + 34);
+        // 提前量跟着速度走: 跑起来一帧更远, 固定 34px 会"看见坑时已经踩空"。
+        const double look = 24.0 + std::fabs(m_vx) * 0.06;      // 300px/s 时约 42px
+        const int ahead = m_map.columnAtWorld(m_player.x + look);
         const int groundRow = 14;
         const bool gapAhead = m_map.tileAt(ahead, groundRow) < 0 &&
                               m_map.tileAt(ahead, groundRow + 1) < 0;
@@ -326,10 +356,13 @@ void MarioScene::update(double dt)
         const int tr = m_map.rowAtWorld(m_player.y);
         const int tid = m_map.tileAt(tc, tr);
         const bool wallAhead = tid >= 0 && m_map.isSolidId(tid);
+        // 踩怪要求"落点正好压在怪身上": 起跳后滞空约 0.45s, 所以目标距离要
+        // 随速度放大, 否则跑快了会在最高点横撞过去 (掉血而不是踩死)。
+        const double stompReach = std::max(96.0, std::fabs(m_vx) * 0.45 + 20.0);
         bool enemyAhead = false;
         for (size_t i = 0; i < m_enemies.size(); i++) {
             JZSprite* e = m_enemies[i];
-            if (e->visible && e->x > m_player.x + 8 && e->x < m_player.x + 96 &&
+            if (e->visible && e->x > m_player.x + 8 && e->x < m_player.x + stompReach &&
                 std::fabs(e->y - m_player.y) < 64) {
                 enemyAhead = true;
                 break;

@@ -1,4 +1,5 @@
 #include "JZGameView.h"
+#include "JZApplication.h"
 #include "JZWindow.h"
 #include "JZDisplayDevice.h"
 #include "JZPainter.h"
@@ -7,6 +8,8 @@
 #include "JZPen.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -71,6 +74,110 @@ private:
     static const int kLineH = 18;
 
     JZGameView* m_view = nullptr;
+};
+
+// 内置报错页: 场景 sigError 时由 JZGameView 自动切过来。
+// 只做三件事: 显示原因 / 倒计时 / 到点关窗退出 (退出码交给宿主, 这里不碰 app)。
+// 用场景而不是普通控件, 是为了复用 JZGameScene 的循环与输入路由 (它自己会 startLoop)。
+class ErrorScene : public JZGameScene
+{
+public:
+    explicit ErrorScene(JZWidget* parent = nullptr) : JZGameScene(parent) {}
+
+    void setMessage(const std::string& msg) { m_msg = msg; }
+    void setTimeoutMs(int ms)
+    {
+        m_timeoutMs = ms > 0 ? ms : 1;
+        m_leftMs = m_timeoutMs;
+    }
+    void setExitCode(int code) { m_exitCode = code; }
+
+    void onShow() override
+    {
+        m_leftMs = m_timeoutMs;      // 每次显示重新计时 (switchTo 回来也一样)
+        m_quitting = false;
+        // 必须抢焦点: 否则按键从 JZGameView 开始冒泡, 宿主自己的 keyPressEvent
+        // (常见写法: Esc -> popScene) 会把 Esc 吃掉, 报错页永远看不到, 结果是
+        // "按 Esc 把报错页弹回去, 回到那个已经冻住的场景"。
+        setFocus();
+    }
+
+protected:
+    void keyPressEvent(JZKeyEvent* event) override
+    {
+        // Esc = 立即退出, 不等倒计时 (报错页上没有别的交互, 不用往上冒泡)
+        if (event->key() == JZKey::Key_Escape) {
+            event->accept();
+            quit();
+            return;
+        }
+        JZWidget::keyPressEvent(event);
+    }
+
+private:
+
+    void update(double dt) override
+    {
+        JZGameScene::update(dt);
+        if (m_quitting)
+            return;
+        m_leftMs -= (int)std::lround(dt * 1000.0);
+        if (m_leftMs <= 0)
+            quit();
+    }
+
+    void renderBackground(JZPainter* p) override
+    {
+        const int w = width(), h = height();
+        p->fillRect(0, 0, w, h, JZColor(18, 10, 12));
+        p->fillRect(0, h / 2 - 90, w, 180, JZColor(34, 16, 20));
+        p->setPen(JZPen(JZColor(150, 40, 40), 2));
+        p->drawRect(0, h / 2 - 90, w, 180);
+
+        JZFont title(30);
+        p->setFont(title);
+        p->setPen(JZPen(JZColor(255, 120, 110)));
+        p->drawText(40, h / 2 - 56, "游戏出错了 / Game Error");
+
+        JZFont body(16);
+        p->setFont(body);
+        p->setPen(JZPen(JZColor(235, 205, 205)));
+        p->drawText(40, h / 2 - 6, m_msg.c_str());
+
+        JZFont foot(15);
+        p->setFont(foot);
+        p->setPen(JZPen(JZColor(220, 180, 180)));
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "%.1f 秒后自动退出", (double)m_leftMs / 1000.0);
+        p->drawText(40, h / 2 + 40, buf);
+    }
+
+    std::string debugText() const override
+    {
+        return std::string("error: ") + m_msg;
+    }
+
+private:
+    void quit()
+    {
+        m_quitting = true;
+        m_leftMs = 0;
+        // "退出游戏" = 退 application: exec() 随即返回, 并把退出码带出去。
+        // 为什么不关窗: 场景可能被嵌在别的容器里 (虚拟设备/自定义宿主), window() 为空;
+        // 而且关窗对"进程退出码"没有表达力, 脚本分不清"跑完"和"出错"。
+        if (jzApp) {
+            jzApp->exit(m_exitCode);
+            return;
+        }
+        if (JZWindow* w = window())
+            w->close();               // 兜底: 没有 app (理论上不会)
+    }
+
+    std::string m_msg = "unknown";
+    int m_timeoutMs = 5000;
+    int m_leftMs = 5000;
+    int m_exitCode = 1;               // 非零 = 出错退出
+    bool m_quitting = false;
 };
 
 } // namespace
@@ -242,10 +349,10 @@ void JZGameView::showScene(JZGameScene* scene)
 
     if (m_debugPanel)
         m_debugPanel->raise();        // 新页面可能盖住面板, 重新提上来
-    if (JZWindow* w = window()) {
-        if (!w->focusWidget())
-            setFocus();
-    }
+    // 焦点跟着当前场景走: 按键事件先落到场景 (它自己记状态), 场景不处理的再冒泡回本 View。
+    // 切页时先把场景的按键状态清干净, 否则"按住某键切页"会在新页产生一个假的 justPressed。
+    scene->resetKeys();
+    scene->setFocus();
 }
 
 void JZGameView::hideScene(JZGameScene* scene)
@@ -274,7 +381,46 @@ void JZGameView::addScene(JZGameScene* scene)
     scene->setGeometry(0, 0, width(), height());
     scene->setVisible(false);     // 只登记, 不自动显示
     m_scenes.push_back(scene);
+
+    // 场景报错 -> 宿主接管 (切报错页)。注册即接线, 场景自己不用知道 View。
+    connect(&scene->sigError, this, [this, scene](const std::string& msg) {
+        onSceneError(scene, msg);
+    });
+
     update();
+}
+
+void JZGameView::setErrorSceneTimeout(int ms)
+{
+    m_errorSceneTimeoutMs = ms > 0 ? ms : 1;
+    if (m_errorScene)
+        static_cast<ErrorScene*>(m_errorScene)->setTimeoutMs(m_errorSceneTimeoutMs);
+}
+
+void JZGameView::onSceneError(JZGameScene* scene, const std::string& msg)
+{
+    if (!m_errorSceneEnabled || !scene)
+        return;
+    if (scene == m_errorScene)
+        return;                   // 报错页自己出错: 不再套娃
+
+    if (!m_errorScene) {
+        ErrorScene* page = new ErrorScene();
+        m_errorScene = page;
+        addScene(page);           // 归页表所有; 这里递归进 addScene 也只多连一次空信号
+    }
+    ErrorScene* page = static_cast<ErrorScene*>(m_errorScene);
+    page->setTimeoutMs(m_errorSceneTimeoutMs);
+    page->setExitCode(m_errorExitCode);
+    page->setMessage(msg);
+    // 压栈而不是 switchTo: 出错的场景原样留在栈里 (paused, 不弹不销毁), 现场还在,
+    // 报错页只是盖在上面。反正倒计时到点直接关窗, 不需要再回退到原页。
+    if (currentScene() == m_errorScene)
+        return;
+    if (stackIndexOf(m_errorScene) >= 0)
+        switchTo(m_errorScene);       // 已在栈里但没显示 (被别的页压住了): 只能切回去
+    else
+        pushScene(m_errorScene);
 }
 
 int JZGameView::stackIndexOf(JZGameScene* scene) const

@@ -9,7 +9,7 @@
 #include <cstdio>
 
 JZGameScene::JZGameScene(JZWidget* parent)
-    : JZWidget(parent)
+    : JZWidget(parent), sigError(this)
 {
     // 每个场景自己持有循环; timer 挂给场景控件, 析构只负责停表。
     m_logic = new JZFixedTimer(this);
@@ -158,7 +158,8 @@ void JZGameScene::onLogicTick()
         m_physics->step(dt);
         onPhysicsStep(dt);
     }
-    // 输入边沿在逻辑步末快照; 键集合由 JZGameView 路由维护, 鼠标状态由场景自己维护。
+    // 输入边沿在逻辑步末快照: 场景自己那份 (查询用) + View 的镜像 (宿主查询用)。
+    snapshotKeys();
     if (JZGameView* v = view())
         v->snapshotKeys();
     m_mousePrevButtons = m_mouseButtons;
@@ -194,8 +195,11 @@ void JZGameScene::onFallBehind(int missed)
     jzWarning() << "JZGameScene logic fell too far behind (" << missed
                 << " frames missed), stopping game";
     stopLogic();
-    m_errMsg = "logic fell too far behind (" + std::to_string(missed) + " frames missed)";
+    m_errMsg = "逻辑落后过多, 已停止 (落后 " + std::to_string(missed) + " 帧)";
     update();
+    // 上报给宿主 (JZGameView 默认压一个报错页到栈顶, 倒计时后退出)。
+    // 先停表再发: 槽里可能立刻显示别的页, 不能让这条已经跑崩的循环还活着。
+    sigError.emit(m_errMsg);
 }
 
 std::string JZGameScene::debugText() const
@@ -207,26 +211,33 @@ std::string JZGameScene::debugText() const
     return buf;
 }
 
-// ---- 输入 ----
+// ---- 输入 (键盘: 本场景自己记, 见头文件说明) ----
 bool JZGameScene::isKeyDown(uint32_t key) const
 {
-    return view() && view()->isKeyDown(key);
+    return m_keys.count(key) > 0;
 }
 
-const std::set<uint32_t>& JZGameScene::keysDown() const
+void JZGameScene::keyPressEvent(JZKeyEvent* event)
 {
-    static const std::set<uint32_t> empty;
-    return view() ? view()->keysDown() : empty;
+    m_keys.insert(event->key());
+    m_pressed.insert(event->key());      // 锁存: 下一步 update() 里 justPressed 必为真
+    JZWidget::keyPressEvent(event);      // 基类不 accept -> 继续冒泡给 View/宿主
 }
 
-bool JZGameScene::justPressed(uint32_t key) const
+void JZGameScene::keyReleaseEvent(JZKeyEvent* event)
 {
-    return view() && view()->justPressed(key);
+    m_keys.erase(event->key());
+    m_released.insert(event->key());
+    JZWidget::keyReleaseEvent(event);
 }
 
-bool JZGameScene::justReleased(uint32_t key) const
+void JZGameScene::focusOutEvent(JZEvent* event)
 {
-    return view() && view()->justReleased(key);
+    // 失焦 = 收不到松开事件, 不清就会永远显示"按着"
+    m_keys.clear();
+    m_pressed.clear();
+    m_released.clear();
+    JZWidget::focusOutEvent(event);
 }
 
 // ---- 精灵层 ----

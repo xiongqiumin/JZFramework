@@ -86,6 +86,22 @@ public:
     void replaceScene(JZGameScene* scene);
     void clearScenes();
 
+    // ---- 报错页 (内置) ----
+    // 任何已注册场景触发 JZGameScene::sigError (目前 = 逻辑落后太多) 时,
+    // 默认把内置报错页 **push** 到栈顶: 显示原因 + 倒计时, 到点关窗退出游戏
+    // (出错场景原样留在栈里, 不弹不销毁 —— 现场还在)。
+    // 关掉就退回旧行为 (出错场景只是停表, 界面停在最后一帧)。
+    void setErrorSceneEnabled(bool on) { m_errorSceneEnabled = on; }
+    bool errorSceneEnabled() const { return m_errorSceneEnabled; }
+    void setErrorSceneTimeout(int ms);          // 默认 5000ms
+    int  errorSceneTimeout() const { return m_errorSceneTimeoutMs; }
+    JZGameScene* errorScene() const { return m_errorScene; }   // 懒创建, 可能为 nullptr
+    // 报错页退出时交给 jzApp->exit(code) 的退出码 (默认 1: 非零 = 出错)。
+    // 用 jzApp->exit 而不是关窗: 场景可能没有顶层窗口 (嵌在自定义宿主/虚拟设备里),
+    // 而且退出码是脚本判断"跑完 vs 出错"的唯一可靠信号。
+    void setErrorExitCode(int code) { m_errorExitCode = code; }
+    int  errorExitCode() const { return m_errorExitCode; }
+
     JZGameScene* currentScene() const;
     int currentIndex() const { return m_current; }        // 页表下标, -1 = 无
     JZGameScene* scene(int index) const;
@@ -112,6 +128,8 @@ protected:
 private:
     void showScene(JZGameScene* scene);   // 显示 + onShow + (首次)启动循环 / (再次)resume
     void hideScene(JZGameScene* scene);   // 停表 + 隐藏 + onHide
+    // 场景 sigError 的接应: 建/复用报错页 -> 填原因 -> push 到栈顶 (已在栈里才 switchTo)。
+    void onSceneError(JZGameScene* scene, const std::string& msg);
     void removeFromStack(JZGameScene* scene);
     int stackIndexOf(JZGameScene* scene) const;
     // 弹掉返回栈顶 (不负责显示下一层): force=false 时栈底不弹;
@@ -125,6 +143,12 @@ private:
     std::set<JZGameScene*> m_shown;       // 显示过一次的页: 再次显示走 resume, 不重新启动循环
     int m_current = -1;                   // 当前显示页在 m_scenes 的下标
     JZWidget* m_debugPanel = nullptr;     // DebugPanel 子控件 (常保持最上层)
+
+    // 报错页: 懒创建, 归页表所有 (随 View 析构); 同一时刻只有它显示。
+    JZGameScene* m_errorScene = nullptr;
+    bool m_errorSceneEnabled = true;
+    int m_errorSceneTimeoutMs = 5000;
+    int m_errorExitCode = 1;
 };
 
 #endif // !JZ_GAME_VIEW_H_

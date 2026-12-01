@@ -12,6 +12,7 @@
 #include "JZColor.h"
 #include "JZPixmap.h"
 #include "JZRect.h"
+#include "JZSignal.h"
 
 #include <chrono>
 #include <cstddef>
@@ -71,6 +72,13 @@ public:
     virtual void update(double dt) { advanceAnimations(dt); }
     virtual void onFallBehind(int missed);
 
+    // 场景级致命错误: 参数是可读原因 (目前唯一来源是"逻辑落后太多", 见 onFallBehind)。
+    // JZGameView 默认接这个信号: 收到就把内置报错页 push 到栈顶 (本场景原样留在栈里),
+    // 报错页显示原因 + 倒计时, 5 秒后 jzApp->exit() 退出。
+    // 不想被接管 (例如自己弹错误界面) 就 JZGameView::setErrorSceneEnabled(false),
+    // 或者直接 override onFallBehind 自己处理。
+    JZSigString sigError;
+
     // ---- 自己的主循环 ----
     void setLogicInterval(int ms);
     int  logicInterval() const { return m_logicMs; }
@@ -92,11 +100,30 @@ public:
     bool logicActive() const;
     const std::string& errorMessage() const { return m_errMsg; }
 
-    // ---- 键盘 (由 JZGameView 路由, 查询转给宿主) ----
+    // ---- 键盘 ----
+    // 焦点在**当前场景**上 (JZGameView::showScene 切页时把焦点交给新场景), 所以按键事件
+    // 先到场景: 场景在这里自己记一份状态, 查询直接读它 —— 按键/边沿都"跟随场景":
+    //   · 切页时各场景互不污染 (新页从空集合开始);
+    //   · 按住某键切页, 新页不会凭空收到一个 justPressed;
+    //   · 场景没处理的键 (不 accept) 继续冒泡给 JZGameView, 它那份 m_keys 是镜像, 供宿主查询。
     bool isKeyDown(uint32_t key) const;
-    const std::set<uint32_t>& keysDown() const;
-    bool justPressed(uint32_t key) const;
-    bool justReleased(uint32_t key) const;
+    const std::set<uint32_t>& keysDown() const { return m_keys; }
+    // 边沿是**锁存**的: 两次逻辑步之间"按下过 / 松开过"就为真 —— 快速点一下也不丢
+    // (按帧差比较的话, 同一步内按下又松开会整个丢掉)。
+    bool justPressed(uint32_t key) const { return m_pressed.count(key) > 0; }
+    bool justReleased(uint32_t key) const { return m_released.count(key) > 0; }
+    // 逻辑步末清掉边沿锁存 (onLogicTick 里已调); 切页时由 View 调 resetKeys 清干净。
+    void snapshotKeys()
+    {
+        m_pressed.clear();
+        m_released.clear();
+    }
+    void resetKeys()
+    {
+        m_keys.clear();
+        m_pressed.clear();
+        m_released.clear();
+    }
 
     // ---- 鼠标 ----
     // 坐标有两套:
@@ -203,6 +230,10 @@ public:
 protected:
     void paintEvent(JZPainterEvent* event) override;
     void resizeEvent(JZResizeEvent* event) override;   // 同步相机视口 (鼠标换算要用)
+    // 键盘只记状态, **不 accept**: 没被场景处理掉的键继续冒泡给 JZGameView / 宿主。
+    void keyPressEvent(JZKeyEvent* event) override;
+    void keyReleaseEvent(JZKeyEvent* event) override;
+    void focusOutEvent(JZEvent* event) override;       // 失焦清键, 免得以为还按着
     void mousePressEvent(JZMouseEvent* event) override;
     void mouseMoveEvent(JZMouseEvent* event) override;
     void mouseReleaseEvent(JZMouseEvent* event) override;
@@ -237,6 +268,11 @@ private:
     bool m_resumeLogic = false;    // pause() 时逻辑/渲染各自在跑, 出栈后只恢复原本在跑的那部分
     bool m_resumeRender = false;
     bool m_retainOnPop = false;    // pop 时保留实例 (默认销毁重建)
+
+    // 键盘状态 (本场景自己的): 当前按下 + 本逻辑步内"按下过/松开过"的锁存
+    std::set<uint32_t> m_keys;
+    std::set<uint32_t> m_pressed;
+    std::set<uint32_t> m_released;
 
     // 鼠标状态 (场景自己维护; 边沿按逻辑步比较, 与键盘同一套语义)
     JZPoint  m_mouseScene;         // 场景(世界)坐标

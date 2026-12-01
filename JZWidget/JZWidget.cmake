@@ -83,6 +83,8 @@ set(JZ_SOURCES
     JZPixmap.cpp
     JZImageReader.h
     JZImageReader.cpp
+    JZSvg.h
+    JZSvg.cpp
     JZImageWriter.h
     JZImageWriter.cpp
     JZStbImage.cpp

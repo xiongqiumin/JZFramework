@@ -161,6 +161,7 @@ struct JZFRAMEWORK_API JZPathTask : JZDrawTask {
     JZPainterPath path;
     bool stroke = false;   // 用当前 pen 描边
     bool fill = false;     // 填充 (fillColor 有值取其色, 否则取当前 brush 色)
+    bool evenOdd = false;  // 填充规则: true=evenodd (SVG), false=nonzero (D2D 默认)
     JZOptional<JZColor> fillColor;  // 显式填充色 (如 fillRect 带色重载); 空=用 brush
 };
 

@@ -7,7 +7,8 @@
 #include "JZImage.h"
 
 // ==================== JZImageReader: 图像解码(读)门面 ====================
-// 把压缩图像数据 (PNG/JPEG/GIF/WebP/BMP/TGA/PSD/PNM 等, stb_image 支持集) 从
+// 把压缩图像数据 (PNG/JPEG/GIF/WebP/BMP/TGA/PSD/PNM 等, stb_image 支持集;
+// 另含本模块自解析的 SVG) 从
 // 文件或内存解成 RGBA8888 像素缓冲 (JZImageData), 供 JZImage / JZPainter 渲染
 // 链路消费 —— 像素只在 JZImage(JZImageData) 里以 RGBA8888 形式流转, 由
 // JZPixmap::fromImage 转成后端原生布局后才交给渲染后端贴图。
@@ -34,7 +35,8 @@ public:
         Gif,
         WebP,
         Tga,
-        Psd
+        Psd,
+        Svg          // 自解析 SVG Tiny 子集, 栅格化成 RGBA8888
     };
 
     // 纯静态门面, 不实例化。

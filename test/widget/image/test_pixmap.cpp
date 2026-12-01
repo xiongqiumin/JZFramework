@@ -121,6 +121,7 @@ int test_widget_pixmap()
 
 extern int test_widget_printer();
 extern int test_widget_painter();
+extern int test_widget_svg();
 
 int main()
 {
@@ -131,6 +132,8 @@ int main()
     failed += test_widget_printer();
     std::printf("\n===== [widget_image] painter =====\n");
     failed += test_widget_painter();
+    std::printf("\n===== [widget_image] svg =====\n");
+    failed += test_widget_svg();
     std::printf("\n[widget_image] %s (%d case(s) failed)\n", failed ? "HAS FAIL" : "ALL PASS", failed);
     return failed == 0 ? 0 : 1;
 }

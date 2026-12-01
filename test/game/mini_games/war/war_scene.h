@@ -127,6 +127,7 @@ private:
     // ---- 初始化 ----
     void buildMap();
     void loadResources();
+    void loadFallbackSvgResources();   // 无 manifest/素材时用 JZSvg 现场生成并染色
     void resetBattle();
 
     // ---- 查询 ----

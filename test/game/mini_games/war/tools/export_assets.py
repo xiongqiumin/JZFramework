@@ -4,9 +4,8 @@
     python export_assets.py [Heroes3 目录或 Data 目录] [-o 输出目录]
 
     Heroes3 目录可以给根目录也可以直接给 Data 目录 (里面要有 H3sprite.lod)。
-    不给时用环境变量 H3_DATA; 没有就生成占位素材。
-    目录/LOD 不存在 (或 --placeholder) 时**生成一套占位素材**: 纯色草地、程序画的
-    道路/海岸、几何体兵种。占位素材只为让 mini game 能编能跑, 不追求好看。
+    不给时用环境变量 H3_DATA; 找不到 H3 数据会直接报错退出。
+    运行时没有素材时由 war 场景用 JZSvg 现场生成占位图形, 本脚本只负责真素材导出。
 
 输出目录默认是同级的 assets/ (mini_games/war/assets), 可用 -o 或环境变量 HEX_ASSETS 覆盖。
 素材本身不入库 (见 assets/.gitignore), 换机器就用这个脚本重建。
@@ -25,10 +24,9 @@ import argparse
 import json
 import math
 import os
-import random
 import sys
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -71,15 +69,13 @@ UNIT_KEYS = [u[0] for u in UNITS]
 # 非攻击动作每帧显示秒数 (绝对时间, 不随帧数缩放)。
 # die 用 0.15: 死亡组是 6~8 帧, 0.4 会拖到 2s 以上。
 FRAME_SECONDS = {'idle': 0.15, 'walk': 0.15, 'die': 0.15}
-# 攻击用固定总时长/hit时机, 不随真素材/占位素材帧数变化:
+# 攻击用固定总时长/hit时机, 不随真素材帧数变化:
 # 第一帧铺到 hit 时刻, 其余平均铺满到总时长。hit 事件固定落在第 1 帧。
 ATTACK_TOTAL_SECONDS = 0.9
 ATTACK_HIT_SECONDS = 0.45
 # (图集里的动作名, manifest 里 clip/action 名, 是否循环)
 ACTIONS = (('idle', 'idle', True), ('walk', 'move', True),
            ('attack', 'attack', False), ('die', 'die', False))
-# 占位素材每组的帧数
-PLACEHOLDER_FRAMES = {'idle': 4, 'walk': 4, 'attack': 3, 'die': 2}
 
 
 def action_frame_seconds(action, n):
@@ -121,11 +117,6 @@ SEA_SOURCES = {
 ROAD_DOT_SRC = 16         # 道路掩码 0 (孤立一格) 从十字件中心裁一块合成
 ROAD_DOT_CROP = 14
 
-# 占位素材的规范件 (名称, 掩码), 图像由程序画
-PH_ROAD_PIECES = [('end', 0x2), ('straight', 0x5), ('straight', 0xA),
-                  ('corner', 0x6), ('tee', 0x7), ('cross', 0xF)]
-PH_SEA_MASKS = {'water': 0xFF, 'edge': 0x7C, 'corner': 0x1C, 'inner': 0xF7}
-
 
 def blob47_masks():
     """cornerMerge 后合法的 47 个八邻掩码 (角位置 1 要求两条相邻边也为 1)。"""
@@ -143,15 +134,6 @@ def blob47_masks():
 
 
 BLOB_MASKS = blob47_masks()
-
-# 占位素材配色
-PH_GRASS = (92, 126, 58)
-PH_ROAD = (150, 116, 72)
-PH_ROAD_EDGE = (108, 80, 50)
-PH_WATER = (36, 72, 120)
-PH_SAND = (198, 176, 120)
-PH_UNIT = {'sword': (110, 150, 210), 'archer': (110, 190, 140),
-           'knight': (190, 150, 110)}
 
 
 # ---- def/LOD 读取 ---------------------------------------------------------
@@ -339,122 +321,10 @@ def build_table(baked, table_size, base):
     return table
 
 
-# ---- 占位素材 (没有 H3 数据时) ---------------------------------------------
-def ph_grass(seed):
-    rnd = random.Random(seed)
-    s = TILE_SRC
-    img = Image.new('RGBA', (s, s))
-    px = img.load()
-    for y in range(s):
-        for x in range(s):
-            k = rnd.randint(-14, 14)
-            px[x, y] = (max(0, min(255, PH_GRASS[0] + k)),
-                        max(0, min(255, PH_GRASS[1] + k)),
-                        max(0, min(255, PH_GRASS[2] + k // 2)), 255)
-    return img
-
-
-def ph_road(mask):
-    """4 邻掩码 -> 一根从中心伸向各连通方向的粗线。"""
-    s = TILE_SRC
-    img = Image.new('RGBA', (s, s), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    c = s // 2
-    w = max(4, s // 5)
-    dirs = ((0, -1), (1, 0), (0, 1), (-1, 0))
-    if mask == 0:
-        d.ellipse((c - w, c - w, c + w, c + w), fill=PH_ROAD)
-        return img
-    for i, (dx, dy) in enumerate(dirs):
-        if mask >> i & 1:
-            d.line(((c, c), (c + dx * c, c + dy * c)), fill=PH_ROAD, width=w)
-    d.ellipse((c - w // 2, c - w // 2, c + w // 2, c + w // 2), fill=PH_ROAD)
-    return img
-
-
-def ph_sea(mask):
-    """8 邻掩码 (记录水的方向) -> 蓝色水面 + 陆地侧的沙边。"""
-    s = TILE_SRC
-    band = s * 3 // 8
-    img = Image.new('RGBA', (s, s), PH_WATER + (255,))
-    px = img.load()
-    rnd = random.Random(mask)
-    wob = [rnd.randint(-3, 3) for _ in range(s)]
-
-    def land_at(x, y):
-        dn, de, ds, dw = y, s - 1 - x, s - 1 - y, x
-        bn, be, bs, bw = band + wob[x], band + wob[y], band + wob[x], band + wob[y]
-        if not (mask >> 0) & 1 and dn < bn:
-            return True
-        if not (mask >> 2) & 1 and de < be:
-            return True
-        if not (mask >> 4) & 1 and ds < bs:
-            return True
-        if not (mask >> 6) & 1 and dw < bw:
-            return True
-        if not (mask >> 1) & 1 and dn < bn and de < be:
-            return True
-        if not (mask >> 3) & 1 and ds < bs and de < be:
-            return True
-        if not (mask >> 5) & 1 and ds < bs and dw < bw:
-            return True
-        if not (mask >> 7) & 1 and dn < bn and dw < bw:
-            return True
-        return False
-
-    for y in range(s):
-        for x in range(s):
-            if land_at(x, y):
-                k = rnd.randint(-10, 10)
-                px[x, y] = (max(0, PH_SAND[0] + k), max(0, PH_SAND[1] + k),
-                            max(0, PH_SAND[2] + k), 255)
-    return img
-
-
-def ph_unit_frame(color, action, i, n):
-    """占位兵种帧: 一个会上下浮动的小方块 + 头。"""
-    img = Image.new('RGBA', (SOURCE_W, SOURCE_H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    bob = int(4 * math.sin(i / max(1, n) * 2 * math.pi))
-    w, h = 76, 108
-    x0 = (SOURCE_W - w) // 2
-    y0 = SOURCE_H - h - 44 + bob
-    if action == 'die':
-        h = max(18, h // (i + 2))
-        y0 = SOURCE_H - h - 44
-    d.rectangle((x0, y0, x0 + w, y0 + h), fill=color + (255,))
-    d.rectangle((x0 + 6, y0 + 6, x0 + w - 6, y0 + 6 + 8),
-                fill=(255, 255, 255, 90))
-    r = 17
-    cy = y0 - r + 2
-    d.ellipse((SOURCE_W // 2 - r, cy - r, SOURCE_W // 2 + r, cy + r),
-              fill=color + (255,))
-    return img
-
-
-def ph_castle():
-    img = Image.new('RGBA', (96, 96), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rectangle((16, 34, 80, 92), fill=(150, 150, 165, 255))
-    for i in range(4):
-        d.rectangle((16 + i * 17, 22, 16 + i * 17 + 10, 34),
-                    fill=(170, 170, 185, 255))
-    d.rectangle((40, 58, 56, 92), fill=(70, 60, 60, 255))
-    return img
-
-
-def ph_mine():
-    img = Image.new('RGBA', (48, 48), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.polygon(((24, 4), (44, 20), (24, 44), (4, 20)), fill=(232, 200, 92, 255))
-    d.polygon(((24, 12), (36, 21), (24, 36), (12, 21)), fill=(255, 232, 150, 255))
-    return img
-
-
-# ---- 素材来源: H3 数据 或 占位 --------------------------------------------
+# ---- 素材来源: H3 数据 ----------------------------------------------------
 def collect_from_h3(lod):
     """读三套地形 def + 兵种 + 城堡 + 金矿。"""
-    src = {'kind': 'h3', 'grass': [], 'road': [], 'sea': [],
+    src = {'grass': [], 'road': [], 'sea': [],
            'units': {}, 'castle': None, 'mine': None}
 
     data, d = load_def(lod, 'GRASTL.def')
@@ -500,22 +370,6 @@ def collect_from_h3(lod):
     if box:
         mine = mine.crop(box)
     src['mine'] = mine.resize((mine.width * 2, mine.height * 2), Image.NEAREST)
-    return src
-
-
-def collect_placeholder():
-    src = {'kind': 'placeholder',
-           'grass': [ph_grass(i * 7919 + 13) for i in range(GRASS_VARIANTS)],
-           'road': [(ph_road(mask), mask, name) for name, mask in PH_ROAD_PIECES]
-                   + [(ph_road(0), 0, 'dot')],
-           'sea': {key: ph_sea(mask) for key, mask in PH_SEA_MASKS.items()},
-           'units': {}, 'castle': ph_castle(), 'mine': ph_mine()}
-    for key in UNIT_KEYS:
-        src['units'][key] = {
-            action: [ph_unit_frame(PH_UNIT[key], action, i, n)
-                     for i in range(n)]
-            for action, n in PLACEHOLDER_FRAMES.items()
-        }
     return src
 
 
@@ -684,25 +538,23 @@ def resolve_h3_data(arg):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description='导出 mini_games/war 的素材 (没有 H3 数据就生成占位素材)')
+        description='导出 mini_games/war 的素材 (必须有 H3 数据)')
     parser.add_argument('h3_data', nargs='?',
                         default=os.environ.get('H3_DATA'),
                         help='Heroes3 根目录或 Data 目录 (含 H3sprite.lod); '
-                             '默认读环境变量 H3_DATA, 没有就生成占位素材')
+                             '默认读环境变量 H3_DATA')
     parser.add_argument('-o', '--out', default=os.environ.get('HEX_ASSETS',
                                                              DEFAULT_OUT),
                         help='输出目录 (默认 mini_games/war/assets)')
-    parser.add_argument('--placeholder', action='store_true',
-                        help='强制生成占位素材, 不读 H3 数据')
     args = parser.parse_args(argv)
 
-    data_dir = None if args.placeholder else resolve_h3_data(args.h3_data)
-    if data_dir:
-        print('H3 数据:', data_dir)
-        src = collect_from_h3(lodfmt.read_lod(os.path.join(data_dir, 'H3sprite.lod')))
-    else:
-        print('没有找到 H3 数据 (%s), 生成占位素材' % args.h3_data)
-        src = collect_placeholder()
+    data_dir = resolve_h3_data(args.h3_data)
+    if not data_dir:
+        parser.error('找不到 H3 数据 (H3sprite.lod): %s\n'
+                     '运行时无素材会由 war 场景用 SVG 现场生成, 本脚本不再生成占位素材。'
+                     % (args.h3_data or '<未指定>'))
+    print('H3 数据:', data_dir)
+    src = collect_from_h3(lodfmt.read_lod(os.path.join(data_dir, 'H3sprite.lod')))
 
     out_dir = args.out
     os.makedirs(out_dir, exist_ok=True)
@@ -717,7 +569,7 @@ def main(argv=None):
                   ensure_ascii=False, indent=2)
         f.write('\n')
     print('manifest ->', manifest_path)
-    print('done (%s) -> %s' % (src['kind'], out_dir))
+    print('done -> %s' % out_dir)
 
 
 if __name__ == '__main__':

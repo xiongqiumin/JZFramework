@@ -1,5 +1,6 @@
 # 本目录的素材全由 war/tools/export_assets.py 生成, 不入库。
-# 换机器/清空后先跑一遍 (没有 H3 数据会生成占位素材):
+# 换机器/清空后有 H3 数据才跑一遍导出真素材:
 #   python ../tools/export_assets.py <Heroes3 目录>
+# 没有 H3 数据时不用跑, war 运行时会用 JZSvg 现场生成占位美术。
 *
 !.gitignore

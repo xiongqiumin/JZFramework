@@ -652,13 +652,14 @@ void JZPainter::drawPixmap(const JZPixmap& pixmap, const JZRect& source, int x, 
 // 把路径 (本地坐标) 直接写入绘制流; stroke/fill 决定描边/填充。
 // 变换/偏移由后端经世界变换统一施加, 不再在 painter 端烘焙进坐标。
 void JZPainter::addPathTask(const JZPainterPath& path, bool stroke, bool fill,
-                            const JZOptional<JZColor>& fillColor)
+                            const JZOptional<JZColor>& fillColor, bool evenOdd)
 {
     auto t = std::make_shared<JZPathTask>();
     t->path = path;
     t->stroke = stroke;
     t->fill = fill;
     t->fillColor = fillColor;
+    t->evenOdd = evenOdd;
     t->opacity = m_opacityByte;
     m_layer->addTask(t);
 }
@@ -668,9 +669,9 @@ void JZPainter::drawPath(const JZPainterPath& path)
     addPathTask(path, true, false);
 }
 
-void JZPainter::fillPath(const JZPainterPath& path)
+void JZPainter::fillPath(const JZPainterPath& path, bool evenOdd)
 {
-    addPathTask(path, false, true);
+    addPathTask(path, false, true, JZOptional<JZColor>(), evenOdd);
 }
 
 void JZPainter::drawEllipse(int x, int y, int w, int h)

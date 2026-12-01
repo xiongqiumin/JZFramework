@@ -8,6 +8,7 @@
 #include <string>
 
 #include "JZFile.h"
+#include "JZSvg.h"
 
 // 只拿声明; stb 实现体在 JZStbImage.cpp。
 #include "stb/stb_image.h"
@@ -108,6 +109,10 @@ JZImageReader::Format JZImageReader::detectFormat(const void* data, int len)
     if (!d || len <= 0)
         return Format::Unknown;
 
+    // SVG 是文本格式, 前导空白/XML 声明都允许, 先于二进制 magic 探测。
+    if (JZSvg::isSvgData(data, len))
+        return Format::Svg;
+
     static const char pngSig[8] = { (char)137, 'P', 'N', 'G', 13, 10, 26, 10 };
     if (matchSig(d, len, pngSig, 8))
         return Format::Png;
@@ -141,6 +146,7 @@ const char* JZImageReader::formatName(Format fmt)
     case Format::WebP: return "webp";
     case Format::Tga:  return "tga";
     case Format::Psd:  return "psd";
+    case Format::Svg:  return "svg";
     case Format::Unknown:
     default:           return "";
     }
@@ -163,6 +169,8 @@ JZImageReader::Format JZImageReader::formatFromExtension(const std::string& file
         return Format::Tga;
     if (ext == "psd")
         return Format::Psd;
+    if (ext == "svg")
+        return Format::Svg;
     return Format::Unknown;
 }
 
@@ -180,6 +188,20 @@ std::shared_ptr<JZImageData> JZImageReader::readData(const void* data, int len,
     if (fmt == Format::WebP) {
         setError(error, "暂不支持 webp 解码 (stb_image 未启用 webp)");
         return nullptr;
+    }
+    if (fmt == Format::Svg) {
+        JZSvg svg;
+        std::string svgError;
+        if (!svg.loadData(data, len, &svgError)) {
+            setError(error, "SVG 解析失败: " + svgError);
+            return nullptr;
+        }
+        const JZImage img = svg.toImage();
+        if (img.isNull()) {
+            setError(error, "SVG 栅格化失败");
+            return nullptr;
+        }
+        return img.data();
     }
 
     int w = 0, h = 0, comp = 0;

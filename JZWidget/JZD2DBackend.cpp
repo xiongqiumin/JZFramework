@@ -138,7 +138,7 @@ D2D1_DASH_STYLE toD2DDash(JZPen::Style style)
 }
 
 // JZPainterPath -> D2D 路径几何 (Move/Line/Cubic/Quad/Close)
-HRESULT buildGeometry(ID2D1Factory* factory, const JZPainterPath& src,
+HRESULT buildGeometry(ID2D1Factory* factory, const JZPainterPath& src, bool evenOdd,
                       ID2D1PathGeometry** out)
 {
     ComPtr<ID2D1PathGeometry> geo;
@@ -150,6 +150,8 @@ HRESULT buildGeometry(ID2D1Factory* factory, const JZPainterPath& src,
     hr = geo->Open(&sink);
     if (FAILED(hr))
         return hr;
+    // D2D 1.0 的接口名是 SetFillMode: ALTERNATE = SVG evenodd, WINDING = nonzero。
+    sink->SetFillMode(evenOdd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
 
     double curX = 0, curY = 0;
     bool open = false;
@@ -1514,7 +1516,7 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
 
             // 先平移 (ox,oy)? 不 —— 路径与其它图元一样是**本地坐标**, 由世界变换统一施加
             ComPtr<ID2D1PathGeometry> geo;
-            if (FAILED(buildGeometry(factory, t->path, geo.GetAddressOf())))
+            if (FAILED(buildGeometry(factory, t->path, t->evenOdd, geo.GetAddressOf())))
                 break;
 
             if (t->fill) {

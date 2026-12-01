@@ -3,6 +3,7 @@
 #endif
 
 #include "JZImage.h"
+#include "JZImageReader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,35 +19,16 @@
 namespace
 {
 
-// 解码内存图像 -> RGBA8888 (强制 4 通道); 失败返回空
+// 统一走 JZImageReader: stb 位图格式 + JZSvg 文本格式都在那里分流。
+// 这里保留两个薄包装, JZImage 的公开构造/解码语义不变。
 std::shared_ptr<JZImageData> decodePixelsFromMemory(const unsigned char* data, int len)
 {
-    if (!data || len <= 0)
-        return nullptr;
-
-    int w = 0, h = 0, comp = 0;
-    unsigned char* px = stbi_load_from_memory(data, len, &w, &h, &comp, 4);
-    if (!px)
-        return nullptr;
-
-    auto img = std::make_shared<JZImageData>();
-    img->setPixels(w, h, px);
-    stbi_image_free(px);
-    return img;
+    return JZImageReader::readData(data, len);
 }
 
-// 解码本地文件 -> RGBA8888; 失败返回空
 std::shared_ptr<JZImageData> decodePixelsFromFile(const std::string& file)
 {
-    int w = 0, h = 0, comp = 0;
-    unsigned char* px = stbi_load(file.c_str(), &w, &h, &comp, 4);
-    if (!px)
-        return nullptr;
-
-    auto img = std::make_shared<JZImageData>();
-    img->setPixels(w, h, px);
-    stbi_image_free(px);
-    return img;
+    return JZImageReader::readFile(file);
 }
 
 // 由扩展名推断可写格式; 无法识别返回 Unknown (忽略无扩展名/跨目录的 '.' )

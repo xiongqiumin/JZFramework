@@ -9,9 +9,9 @@ add_executable(test_game_mini_games
 )
 target_link_libraries(test_game_mini_games JZGame)
 
-# 随机地图战棋素材: 不入库, 由 h3tool/export_war_assets.py 生成 (没有 H3 数据时生成占位素材)。
-# 目录不存在就跳过拷贝, 不影响编译。
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/war/assets")
+# 随机地图战棋素材: 不入库, 由 war/tools/export_assets.py 从 H3 数据导出。
+# 只有 manifest.json 存在才拷贝; 现在默认走 war 场景的 JZSvg 现场生成, 不空拷目录。
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/war/assets/manifest.json")
 add_custom_command(TARGET test_game_mini_games POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:test_game_mini_games>/war_assets"
     COMMAND ${CMAKE_COMMAND} -E copy_directory

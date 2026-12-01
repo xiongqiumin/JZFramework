@@ -127,7 +127,8 @@ public:
     // ---- 矢量路径 / 曲线 (坐标均为控件本地坐标, 会经过当前变换矩阵) ----
     // 描边 (用当前 pen) / 填充 (用当前 brush; 若 fillColor 指定则用它)。
     void drawPath(const JZPainterPath& path);   // 描边
-    void fillPath(const JZPainterPath& path);   // 填充
+    // 填充。evenOdd=true 用 SVG evenodd 填充规则 (默认 D2D 的 nonzero)。
+    void fillPath(const JZPainterPath& path, bool evenOdd = false);
 
     // 椭圆 (圆为 w==h): 描边用当前 pen。
     void drawEllipse(int x, int y, int w, int h);
@@ -149,7 +150,8 @@ private:
     // 把本地坐标路径写入绘制流 (不再在 painter 端烘焙矩阵); stroke/fill 决定描边/填充,
     // fillColor 有值取其色, 否则取当前 brush 色。变换由后端经世界变换统一施加。
     void addPathTask(const JZPainterPath& path, bool stroke, bool fill,
-                     const JZOptional<JZColor>& fillColor = JZOptional<JZColor>());
+                     const JZOptional<JZColor>& fillColor = JZOptional<JZColor>(),
+                     bool evenOdd = false);
 
     // 把当前完整状态 (pen/brush/font/clip/matrix) 以 Push 任务写入绘制流。
     void pushState();

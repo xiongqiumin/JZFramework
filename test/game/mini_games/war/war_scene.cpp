@@ -16,6 +16,7 @@
 #include "JZPainterPath.h"
 #include "JZPen.h"
 #include "JZSceneMouseEvent.h"
+#include "JZSvg.h"
 
 #include <algorithm>
 #include <cmath>
@@ -163,6 +164,245 @@ int unitIndex(WarScene::UnitKind kind)
 {
     return (int)kind < 0 || (int)kind >= 3 ? 0 : (int)kind;
 }
+
+// ---- 无外部素材时的 SVG 占位美术 ----
+// 颜色不写死在 SVG 里, 统一用 var(--team); 同一份图形传蓝/红两种颜色得到两套素材。
+JZPixmap renderSvg(const std::string& svg, int w, int h,
+                   const JZColor* team = nullptr)
+{
+    JZSvg s;
+    if (!s.loadData(svg.data(), (int)svg.size()))
+        return JZPixmap();
+    if (team)
+        s.setColorOverride("team", *team);
+    return s.toPixmap(w, h);
+}
+
+// 47 个合法八邻掩码, 与 export_assets.py 的 BLOB_MASKS 同序; tile id = kSeaBase + 下标。
+std::vector<int> blob47Masks()
+{
+    static const int kCorners[4][3] = {
+        {1, 0, 2}, {3, 2, 4}, {5, 4, 6}, {7, 6, 0}
+    };
+    std::vector<int> out;
+    for (int m = 0; m < 256; ++m) {
+        bool ok = true;
+        for (const auto& c : kCorners) {
+            if ((m >> c[0] & 1) && !((m >> c[1] & 1) && (m >> c[2] & 1))) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) out.push_back(m);
+    }
+    return out;
+}
+
+JZPixmap svgTerrain()
+{
+    const int cols = warterrain::kCols;
+    const int tile = warterrain::kTileSize;
+    const int W = cols * tile, H = 3 * tile;
+    std::string svg = "<svg xmlns='http://www.w3.org/2000/svg' width='";
+    svg += std::to_string(W) + "' height='" + std::to_string(H) + "' viewBox='0 0 ";
+    svg += std::to_string(W) + " " + std::to_string(H) + "'>";
+
+    char buf[192];
+    auto rect = [&](int x, int y, int w, int h, const char* fill) {
+        std::snprintf(buf, sizeof(buf),
+                      "<rect x='%d' y='%d' width='%d' height='%d' fill='%s'/>",
+                      x, y, w, h, fill);
+        svg += buf;
+    };
+    static const char* kGrass[] = {"#4f8f3a", "#568f3f", "#47863a", "#5c9842"};
+    // 行0: 草地变体 (剩余列填同色, 图集尺寸必须与 terrain_tiles.h 一致)
+    for (int c = 0; c < cols; ++c)
+        rect(c * tile, 0, tile, tile, kGrass[c % 4]);
+
+    // 行1: 4 邻道路, 用 kRoadByMask 反查每个 tile 对应的邻接掩码。
+    for (int id = warterrain::kRoadBase; id < warterrain::kRoadBase + 16; ++id) {
+        int mask = -1;
+        for (int m = 0; m < 16; ++m)
+            if (warterrain::kRoadByMask[m] == id) { mask = m; break; }
+        const int x = (id - warterrain::kRoadBase) * tile, y = tile;
+        rect(x, y, tile, tile, "#a97950");
+        if (mask < 0) continue;
+        if (mask & 1) rect(x + 24, y, tile - 48, 26, "#c99463");
+        if (mask & 2) rect(x + tile - 26, y + 24, 26, tile - 48, "#c99463");
+        if (mask & 4) rect(x + 24, y + tile - 26, tile - 48, 26, "#c99463");
+        if (mask & 8) rect(x, y + 24, 26, tile - 48, "#c99463");
+        rect(x + 24, y + 24, tile - 48, tile - 48, "#c99463");
+    }
+    for (int c = 16; c < cols; ++c)
+        rect(c * tile, tile, tile, tile, "#a97950");
+
+    // 行2: 海面跟草地/道路一样走 autotile: 47 个掩码各生成一张砖。
+    // 沙边只画在"陆地边"上, 整条边铺满 (不再按相邻边收口), 这样跨 tile 连续;
+    // W 是 bit6(64), 不是 bit3。相邻砖的沙条在边界上首尾相接。
+    const std::vector<int> seaMasks = blob47Masks();
+    const int band = 6;
+    for (size_t i = 0; i < seaMasks.size() && i < (size_t)cols; ++i) {
+        const int mask = seaMasks[i];
+        const int x = (int)i * tile, y = 2 * tile;
+        rect(x, y, tile, tile, "#244878");
+        if (!(mask & (1 << 0))) rect(x, y, tile, band, "#c6b078");
+        if (!(mask & (1 << 4))) rect(x, y + tile - band, tile, band, "#c6b078");
+        if (!(mask & (1 << 6))) rect(x, y, band, tile, "#c6b078");
+        if (!(mask & (1 << 2))) rect(x + tile - band, y, band, tile, "#c6b078");
+        // 内角: 相邻两条边都是水, 但斜对角是草, 补一个小沙块。
+        const bool nSea = (mask & (1 << 0)) != 0;
+        const bool eSea = (mask & (1 << 2)) != 0;
+        const bool sSea = (mask & (1 << 4)) != 0;
+        const bool wSea = (mask & (1 << 6)) != 0;
+        if (nSea && wSea && !(mask & (1 << 7)))
+            rect(x, y, band, band, "#c6b078");
+        if (nSea && eSea && !(mask & (1 << 1)))
+            rect(x + tile - band, y, band, band, "#c6b078");
+        if (sSea && eSea && !(mask & (1 << 3)))
+            rect(x + tile - band, y + tile - band, band, band, "#c6b078");
+        if (sSea && wSea && !(mask & (1 << 5)))
+            rect(x, y + tile - band, band, band, "#c6b078");
+    }
+    for (size_t c = seaMasks.size(); c < (size_t)cols; ++c)
+        rect((int)c * tile, 2 * tile, tile, tile, "#244878");
+    svg += "</svg>";
+    return renderSvg(svg, W, H);
+}
+
+// 单帧人形 (224x256, 与 H3 素材同尺寸, 显示大小不用改)。
+std::string unitBodySvg(WarScene::UnitKind kind, const std::string& action, int frame)
+{
+    const bool moving = action == "move";
+    const bool dying = action == "die";
+    const int bob = moving ? (frame % 2 ? 6 : 0) : 0;
+    const int leg = moving ? (frame % 2 ? 18 : -18) : 0;
+    const int arm = action == "attack" ? (frame == 0 ? -50 : (frame == 1 ? 5 : 45)) : 0;
+    std::string s = "<g transform='translate(0," + std::to_string(bob) + ")'>";
+    if (dying) s += "<g transform='rotate(78 112 220)'>";
+    s += "<ellipse cx='112' cy='238' rx='52' ry='11' fill='#00000055'/>";
+    s += "<rect x='92' y='118' width='40' height='88' rx='12' fill='var(--team)'/>";
+    s += "<circle cx='112' cy='88' r='28' fill='#f2c48d'/>";
+    s += "<path d='M84 84 Q112 48 140 84 L132 72 Q112 54 92 72 Z' fill='#374151'/>";
+    s += "<rect x='94' y='198' width='16' height='46' fill='#374151' transform='rotate("
+        + std::to_string(leg) + " 102 198)'/>";
+    s += "<rect x='114' y='198' width='16' height='46' fill='#374151' transform='rotate("
+        + std::to_string(-leg) + " 122 198)'/>";
+    if (kind == WarScene::UnitKind::Archer) {
+        s += "<path d='M156 96 Q196 150 156 204' fill='none' stroke='#8b5a2b' stroke-width='8'/>";
+        s += "<path d='M156 96 L156 204' stroke='#e5e7eb' stroke-width='2'/>";
+    } else {
+        s += "<g transform='rotate(" + std::to_string(arm) + " 148 150)'>";
+        if (kind == WarScene::UnitKind::Knight)
+            s += "<rect x='144' y='80' width='8' height='112' fill='#d1d5db'/>";
+        else
+            s += "<rect x='145' y='98' width='7' height='78' fill='#d1d5db'/>";
+        s += "<rect x='136' y='172' width='24' height='8' fill='#6b7280'/></g>";
+    }
+    if (kind == WarScene::UnitKind::Knight)
+        s += "<ellipse cx='78' cy='158' rx='25' ry='32' fill='var(--team)' stroke='#e5e7eb' stroke-width='4'/>";
+    if (dying) s += "</g>";
+    s += "</g>";
+    return s;
+}
+
+std::string unitSheetSvg(WarScene::UnitKind kind, const std::string& action, int n)
+{
+    const int W = 224 * n;
+    std::string s = "<svg xmlns='http://www.w3.org/2000/svg' width='" + std::to_string(W)
+        + "' height='256' viewBox='0 0 " + std::to_string(W) + " 256'>";
+    for (int i = 0; i < n; ++i) {
+        s += "<g transform='translate(" + std::to_string(i * 224) + ",0)'>";
+        s += unitBodySvg(kind, action, i);
+        s += "</g>";
+    }
+    s += "</svg>";
+    return s;
+}
+
+std::shared_ptr<const JZSpriteActionSet> svgActions(WarScene::UnitKind kind,
+                                                     const JZColor& color)
+{
+    struct Spec {
+        const char* action;
+        int frames;
+        bool loop;
+        double firstDuration;
+        double duration;
+    };
+    static const Spec specs[] = {
+        {"idle", 2, true, 0.30, 0.30},
+        {"move", 4, true, 0.15, 0.15},
+        {"attack", 3, false, 0.45, 0.225},
+        {"die", 2, false, 0.20, 0.20}
+    };
+    auto set = std::make_shared<JZSpriteActionSet>();
+    for (const Spec& spec : specs) {
+        JZSvg svg;
+        const std::string sheet = unitSheetSvg(kind, spec.action, spec.frames);
+        if (!svg.loadData(sheet.data(), (int)sheet.size()))
+            continue;
+        svg.setColorOverride("team", color);
+        JZPixmap tex = svg.toPixmap(224 * spec.frames, 256);
+        if (tex.isNull()) continue;
+        JZAnimClip clip = JZAnimClip::fromGrid(tex, 224, 256, spec.frames, spec.duration,
+                                               spec.loop);
+        for (int i = 0; i < (int)clip.frames.size(); ++i)
+            clip.frames[i].duration = (i == 0 ? spec.firstDuration : spec.duration);
+        JZSpriteAction act;
+        act.name = spec.action;
+        act.clip = std::make_shared<JZAnimClip>(clip);
+        act.loop = spec.loop;
+        if (std::string(spec.action) == "attack" && spec.frames > 1)
+            act.events[1] = "hit";   // 与真素材口径一致: 第一帧出弦/命中
+        set->add(act);
+    }
+    return set;
+}
+
+JZPixmap svgCastle(const JZColor& color)
+{
+    static const char* kSvg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'>"
+        "<rect x='18' y='48' width='92' height='70' fill='#6b7280'/>"
+        "<rect x='30' y='26' width='68' height='38' fill='#9ca3af'/>"
+        "<rect x='22' y='18' width='16' height='22' fill='#9ca3af'/>"
+        "<rect x='90' y='18' width='16' height='22' fill='#9ca3af'/>"
+        "<rect x='54' y='82' width='20' height='36' fill='#374151'/>"
+        "<rect x='62' y='8' width='4' height='30' fill='#374151'/>"
+        "<path d='M64 10 L98 18 L64 27 Z' fill='var(--team)'/>"
+        "<path d='M24 26 L64 6 L104 26 Z' fill='var(--team)'/>"
+        "</svg>";
+    return renderSvg(kSvg, 128, 128, &color);
+}
+
+JZPixmap svgIcon(WarScene::UnitKind kind, const JZColor& color)
+{
+    std::string s =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'>"
+        "<circle cx='32' cy='32' r='29' fill='#111827'/>"
+        "<circle cx='32' cy='23' r='10' fill='#f2c48d'/>"
+        "<path d='M14 54 Q32 30 50 54 Z' fill='var(--team)'/>";
+    if (kind == WarScene::UnitKind::Archer)
+        s += "<path d='M46 14 Q58 32 46 50' fill='none' stroke='#d1d5db' stroke-width='4'/>";
+    else if (kind == WarScene::UnitKind::Knight)
+        s += "<rect x='44' y='12' width='4' height='40' fill='#d1d5db'/>";
+    else
+        s += "<rect x='45' y='14' width='4' height='32' fill='#d1d5db'/>";
+    s += "</svg>";
+    return renderSvg(s, 64, 64, &color);
+}
+
+JZPixmap svgMine()
+{
+    static const char* kSvg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'>"
+        "<ellipse cx='32' cy='54' rx='24' ry='7' fill='#00000055'/>"
+        "<path d='M8 48 L18 20 L34 12 L52 24 L58 48 Z' fill='#8d6e4a'/>"
+        "<circle cx='30' cy='34' r='9' fill='#facc15'/>"
+        "<circle cx='45' cy='42' r='6' fill='#fde047'/>"
+        "</svg>";
+    return renderSvg(kSvg, 64, 64);
+}
 }
 
 void WarScene::enter(JZGameView* view)
@@ -294,7 +534,14 @@ void WarScene::loadResources()
 {
     JZGameResourceManager* res = JZGameResourceManager::instance();
     res->setBaseDir(jzApp->applicationDirPath());
-    res->loadManifest("war_assets/manifest.json");
+    const bool hasManifest = res->loadManifest("war_assets/manifest.json");
+    if (!hasManifest)
+        res->clear();   // 无素材时别让上次残留的缓存混进来
+
+    if (!hasManifest || res->pixmap("terrain").isNull() || !res->actions("sword")) {
+        loadFallbackSvgResources();
+        return;
+    }
 
     m_atlas = res->pixmap("terrain");
     m_tileset = JZTileset(m_atlas, kTile, kTile);
@@ -309,6 +556,26 @@ void WarScene::loadResources()
         m_unitActions[0][i] = res->actions(name);
         m_unitActions[1][i] = m_unitActions[0][i];
     }
+}
+
+void WarScene::loadFallbackSvgResources()
+{
+    m_atlas = svgTerrain();
+    m_tileset = JZTileset(m_atlas, kTile, kTile);
+    m_mineArt = svgMine();
+
+    for (int t = 0; t < 2; ++t) {
+        const Team team = (Team)t;
+        const JZColor color = teamColor(team);
+        m_castleArt[t] = svgCastle(color);
+        for (int i = 0; i < 3; ++i)
+            m_unitActions[t][i] = svgActions((UnitKind)i, color);
+    }
+    for (int i = 0; i < 3; ++i)
+        m_unitIcons[i] = svgIcon((UnitKind)i, teamColor(Team::Blue));
+
+    std::printf("[war] no external assets: generated SVG fallback art (blue/red tinted)\n");
+    std::fflush(stdout);
 }
 
 void WarScene::resetBattle()
@@ -1646,9 +1913,18 @@ void WarScene::drawMinimap(JZPainter* p)
             double wx = 0, wy = 0, mx = 0, my = 0;
             m_map.tileCenter(c, r, wx, wy);
             toM(wx, wy, mx, my);
-            p->fillRect((int)(mx - cellW * 0.4), (int)(my - cellH * 0.4),
-                        (int)(cellW * 0.8) + 1, (int)(cellH * 0.8) + 1,
-                        id == kSemSea ? JZColor(44, 90, 140) : JZColor(150, 120, 70));
+            // 必须铺满整格并和邻格重叠 1px; 留 80% 会露出深绿背景, 就是绿色横竖线。
+            int x0 = (int)std::floor(mx - cellW * 0.5);
+            int y0 = (int)std::floor(my - cellH * 0.5);
+            int x1 = (int)std::ceil(mx + cellW * 0.5) + 1;
+            int y1 = (int)std::ceil(my + cellH * 0.5) + 1;
+            x0 = std::max(x0, ix);
+            y0 = std::max(y0, iy);
+            x1 = std::min(x1, ix + iw);
+            y1 = std::min(y1, iy + ih);
+            if (x1 > x0 && y1 > y0)
+                p->fillRect(x0, y0, x1 - x0, y1 - y0,
+                            id == kSemSea ? JZColor(44, 90, 140) : JZColor(150, 120, 70));
         }
     }
     // 金矿

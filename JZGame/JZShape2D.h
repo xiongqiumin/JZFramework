@@ -37,6 +37,9 @@ struct JZGAME_API JZShape2D
 
     bool containsPoint(double x, double y) const;
     bool intersects(const JZShape2D& other) const;
+
+    // 平移整个形状 (Capsule 两个端点一起移)。物理移动接口的基础操作。
+    void translate(double dx, double dy);
 };
 
 #endif // !JZ_GAME_SHAPE2D_H_

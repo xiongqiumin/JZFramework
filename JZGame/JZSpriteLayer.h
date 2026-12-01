@@ -5,6 +5,7 @@
 #include "JZGameGlobal.h"
 #include "JZSprite.h"
 #include "JZBody.h"
+#include "JZSpatialIndex.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -34,22 +35,28 @@ public:
     T& create(A&&... a)
     {
         m_sprites.emplace_back(new T(std::forward<A>(a)...));
+        m_indexDirty = true;
         return static_cast<T&>(*m_sprites.back());
     }
 
     void adopt(std::unique_ptr<JZSprite> s)
     {
-        if (s)
+        if (s) {
             m_sprites.push_back(std::move(s));
+            m_indexDirty = true;
+        }
     }
 
     void removeAt(size_t index);
     template <class Pred>
     void removeIf(Pred pred)
     {
+        const size_t before = m_sprites.size();
         m_sprites.erase(std::remove_if(m_sprites.begin(), m_sprites.end(),
             [&pred](const std::unique_ptr<JZSprite>& s) { return pred(*s); }),
             m_sprites.end());
+        if (m_sprites.size() != before)
+            m_indexDirty = true;
     }
     void clear();
 
@@ -96,9 +103,35 @@ public:
         }
     }
 
+    // ---- 宽相空间索引 (opt-in) ----
+    // forEachOverlap 保持"每次线性扫、结果永远正确"; 索引是给**批量查询**用的:
+    //   移动完一批精灵 -> markIndexDirty() (或 refreshIndex()) -> 反复 queryIndex。
+    // 结构变化 (create/adopt/removeIf/clear) 会自动置脏, 所以不会漏新增/删除。
+    // ⚠ 只改 x/y 不会自动置脏 (公共字段无法拦截): 移动后必须自己 markIndexDirty()。
+    void markIndexDirty() { m_indexDirty = true; }
+    bool indexDirty() const { return m_indexDirty; }
+    void setIndexCellSize(double size);
+    double indexCellSize() const { return m_index.cellSize(); }
+    // 脏了才重建。
+    void syncIndex() const;
+    // 无条件重建 (移动后想立刻查就用它)。
+    void rebuildIndex() const;
+    void refreshIndex()
+    {
+        m_indexDirty = true;
+        syncIndex();
+    }
+    // 与 forEachOverlap 同语义的候选查询 (仍是精确形状过滤), 结果 drop 进 out。
+    size_t queryIndex(const JZBody& area, std::vector<const JZSprite*>& out) const;
+    size_t indexCellCount() const { return m_index.cellCount(); }
+
 private:
     std::vector<std::unique_ptr<JZSprite>> m_sprites;
     mutable std::vector<const JZSprite*> m_drawList;
+
+    mutable JZSpatialIndex m_index;
+    mutable bool m_indexDirty = true;
+    mutable std::vector<const void*> m_indexHits;
 };
 
 #endif // !JZ_SPRITE_LAYER_H_

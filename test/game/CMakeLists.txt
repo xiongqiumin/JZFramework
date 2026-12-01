@@ -14,6 +14,7 @@ add_executable(test_game
     region_graph_test.cpp
     behavior_test.cpp
     shape_test.cpp
+    physics_test.cpp
     resource_action_test.cpp
     scene_stack_test.cpp)
 target_link_libraries(test_game JZGame)

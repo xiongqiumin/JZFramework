@@ -26,6 +26,7 @@ class JZFixedTimer;
 class JZTimer;
 class JZGameView;
 class JZPainter;
+class JZPhysicsWorld;
 
 // ============================================================================
 // JZGameScene: 一个可切换的游戏场景 = 自己的主循环 + 相机 + 精灵层 + HUD 控件。
@@ -130,6 +131,18 @@ public:
     JZBody visibleWorld() const;    // 相机当前覆盖的世界矩形 (可直接喂 drawVisible)
     bool isVisible(const JZBody& worldBody, double pad = 0.0) const;
 
+    // ---- 物理 (可选) ----
+    // 第一次 physics() 时惰性创建; 逻辑步里 update(dt) 之后自动 step(dt)。
+    // 场景不拥有物理体: 玩法自己持有 JZPhysicsBody 并 addBody, 销毁前 removeBody。
+    // 地形默认不绑定 —— 自己 physics()->setTileMap(&map)。
+    JZPhysicsWorld* physics();
+    const JZPhysicsWorld* physics() const { return m_physics.get(); }
+    // 关掉自动 step: 需要精确控制"先 step 再结算"的顺序时用。
+    void setPhysicsAutoStep(bool on) { m_physicsAuto = on; }
+    bool physicsAutoStep() const { return m_physicsAuto; }
+    // 自动 step 之后立刻回调: 在这里把精灵 x/y 从体同步回来 (否则渲染会慢一拍)。
+    virtual void onPhysicsStep(double dt) { (void)dt; }
+
     // ---- 精灵层 (index 越界退回默认层, 不崩) ----
     JZSpriteLayer& layer(size_t index = 0)
     {
@@ -207,6 +220,8 @@ private:
 
     JZGameView* m_view = nullptr;
     JZCamera2D m_camera;
+    std::unique_ptr<JZPhysicsWorld> m_physics;   // 惰性创建, 不用则为空
+    bool m_physicsAuto = true;
     bool m_resumeLogic = false;    // pause() 时逻辑/渲染各自在跑, 出栈后只恢复原本在跑的那部分
     bool m_resumeRender = false;
     bool m_retainOnPop = false;    // pop 时保留实例 (默认销毁重建)

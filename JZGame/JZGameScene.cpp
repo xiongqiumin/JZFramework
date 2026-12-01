@@ -1,6 +1,7 @@
 #include "JZGameScene.h"
 #include "JZGameView.h"
 #include "JZFixedTimer.h"
+#include "JZPhysics.h"
 #include "JZTimer.h"
 #include "JZPainter.h"
 #include "JZDebug.h"
@@ -124,9 +125,22 @@ bool JZGameScene::logicActive() const
     return m_logic && m_logic->isActive();
 }
 
+JZPhysicsWorld* JZGameScene::physics()
+{
+    if (!m_physics)
+        m_physics.reset(new JZPhysicsWorld());
+    return m_physics.get();
+}
+
 void JZGameScene::onLogicTick()
 {
-    update(logicInterval() / 1000.0);
+    const double dt = logicInterval() / 1000.0;
+    update(dt);
+    // 物理在玩法之后推进: 玩法在 update 里给速度/意图, 物理负责把它们变成位移。
+    if (m_physics && m_physicsAuto) {
+        m_physics->step(dt);
+        onPhysicsStep(dt);
+    }
     // 输入边沿在逻辑步末快照; 键集合由 JZGameView 路由维护, 鼠标状态由场景自己维护。
     if (JZGameView* v = view())
         v->snapshotKeys();

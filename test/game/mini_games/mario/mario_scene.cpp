@@ -27,6 +27,7 @@ MarioScene::MarioScene()
 {
     buildAtlas();
     buildLevel();
+    m_world.setTileMap(&m_map);
     setRenderInterval(16);
     setMaxCatchUp(60);
 }
@@ -308,17 +309,9 @@ void MarioScene::update(double dt)
         if (isKeyDown(JZKey::Key_Right)) dir++;
     }
     m_vx = dir * 200.0;
-    m_player.x += m_vx * dt;
-
-    JZBody pb = m_player.centeredBody(22, 28);
-    bool hitWall = false;
-    m_map.forEachSolid(pb, [&](const JZBody& b, int) {
-        if (hitWall) return;
-        if (m_vx > 0)      m_player.x = b.x - 11;
-        else if (m_vx < 0) m_player.x = b.x + b.w + 11;
-        hitWall = true;
-    });
-    if (hitWall)
+    // 水平: 通用物理的轴分离扫掠, 撞墙自动停在墙外侧 (不会嵌进去)。
+    const JZMoveResult mx = m_world.moveRect(m_player.x, m_player.y, 11.0, 14.0, m_vx * dt, 0.0);
+    if (mx.blockedX)
         m_vx = 0;
     m_player.x = std::max(16.0, std::min(worldW - 16.0, m_player.x));
 
@@ -354,19 +347,10 @@ void MarioScene::update(double dt)
 
     // ---- 垂直移动 / 落地 ----
     m_vy += 1500.0 * dt;
-    m_player.y += m_vy * dt;
-    pb = m_player.centeredBody(22, 28);
-    m_onGround = false;
-    m_map.forEachSolid(pb, [&](const JZBody& b, int) {
-        if (m_vy > 0) {
-            m_player.y = b.y - 14;
-            m_vy = 0;
-            m_onGround = true;
-        } else if (m_vy < 0) {
-            m_player.y = b.y + b.h + 14;
-            m_vy = 0;
-        }
-    });
+    const JZMoveResult my = m_world.moveRect(m_player.x, m_player.y, 11.0, 14.0, 0.0, m_vy * dt);
+    m_onGround = my.blockedY && m_vy > 0.0;
+    if (my.blockedY)
+        m_vy = 0;
     if (m_onGround && m_player.animation() != m_walkClip.get())
         m_player.setAnimation(m_walkClip.get(), true);
 
@@ -377,7 +361,7 @@ void MarioScene::update(double dt)
     m_particles.update(dt);
 
     // ---- 金币 ----
-    pb = m_player.centeredBody(22, 28);
+    const JZBody pb = m_player.centeredBody(22, 28);
     for (size_t i = 0; i < m_coins.size(); i++) {
         JZSprite* c = m_coins[i];
         if (c->visible && c->body().intersects(pb)) {

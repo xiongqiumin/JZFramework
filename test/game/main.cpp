@@ -9,6 +9,7 @@ extern int test_game_tile_path();
 extern int test_game_region_graph();
 extern int test_game_behavior();
 extern int test_game_shape();
+extern int test_game_physics();
 extern int test_game_resource_action();
 extern int test_game_scene_stack();
 
@@ -26,6 +27,7 @@ int main()
         { "region_graph", test_game_region_graph },
         { "behavior", test_game_behavior },
         { "shape", test_game_shape },
+        { "physics", test_game_physics },
         { "resource_action", test_game_resource_action },
         { "scene_stack", test_game_scene_stack },
     };

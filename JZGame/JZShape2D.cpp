@@ -146,6 +146,14 @@ JZBody JZShape2D::bounds() const
     }
 }
 
+void JZShape2D::translate(double dx, double dy)
+{
+    cx += dx;
+    cy += dy;
+    bx += dx;   // 只有 Capsule 用, Rect/Circle 上保持与 cx/cy 同步, 不会有副作用
+    by += dy;
+}
+
 bool JZShape2D::containsPoint(double x, double y) const
 {
     switch (kind) {

@@ -2,6 +2,7 @@
 
 #include "JZGameView.h"
 #include "JZGameScene.h"
+#include "JZPhysics.h"
 #include "JZSprite.h"
 #include "JZParticle.h"
 #include "JZAnimatedSprite.h"
@@ -53,6 +54,8 @@ private:
     JZPixmap m_atlas;
     JZTileset m_tileset;
     JZTileMap m_map;
+    // 玩家移动交给通用物理 (轴分离扫掠): 撞墙/贴地/不穿薄砖都由它保证。
+    JZPhysicsWorld m_world;
 
     JZAnimClip m_playerWalk;
     JZAnimClip m_playerJump;

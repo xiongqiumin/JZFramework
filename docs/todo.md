@@ -167,3 +167,4 @@ struct JZTilePatternDef {
 | 窗口级控件引用（焦点/鼠标抓取/悬停/输入屏蔽）改成 `JZObjectPointer` 弱引用 | 弱引用失效点仍在 `~JZObject`，等于还靠析构钩子，却要多付出处处判空、类型转换与热路径开销；`JZObjectPointerGuard` 还会拿 `globalLock`（有自锁死风险）。裸指针 + 两个入口（`~JZWidget` / `setParentWidget`）清理是穷尽的 |
 | 给 `m_focusWidget` 等改成「焦点路径索引」 | 所有派发路径要重算、树变了要修，比现状更容易错 |
 | JZWidget 全面 Pimpl（消 C4251） | 交付前提改成「同工具集 + 同 CRT + 同配置重编」，不为此重构几百个导出类 |
+| 在 JZGame 自研刚体物理（质量/冲量/摩擦/弹性/堆叠/关节/CCD/斜坡） | 已定档只做「运动学 + 碰撞查询」：`JZPhysicsWorld` 管重力积分、轴分离扫掠移动、射线、接触/触发；静态形状按外接框、无旋转动力学。真需要刚体就直接嵌 Box2D 写薄适配层，不自研约束求解器 |

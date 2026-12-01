@@ -61,6 +61,11 @@ set(JZGame_SOURCES
     JZBody.h
     JZShape2D.h
     JZShape2D.cpp
+    # 物理: 宽相空间索引 + 运动学移动(轴分离扫掠) + 射线 + 接触/触发
+    JZSpatialIndex.h
+    JZSpatialIndex.cpp
+    JZPhysics.h
+    JZPhysics.cpp
     JZSprite.h
     JZSprite.cpp
     JZSpriteItems.h       # 图元族: 形状基类 + Rect/Ellipse/Line/Pixmap/Text

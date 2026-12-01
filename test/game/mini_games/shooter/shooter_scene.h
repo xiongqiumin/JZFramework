@@ -15,7 +15,6 @@ class ShooterScene : public JZGameScene
 {
 public:
     ShooterScene();
-    void enter(JZGameView* view) override;
     void update(double dt) override;
     void render(JZPainter* p) override;
     std::string debugText() const override;

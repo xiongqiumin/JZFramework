@@ -65,6 +65,7 @@ void JZGameScene::setRenderInterval(int ms)
 void JZGameScene::startLoop()
 {
     m_resumeLogic = m_resumeRender = false;   // 显式启动: 出栈再入栈不重复恢复
+    m_paused = false;                          // 同上: 显式启动 = 已不在暂停态
     stopLoop();
     if (!m_logic || !m_render)
         return;
@@ -76,6 +77,9 @@ void JZGameScene::startLoop()
 
 void JZGameScene::pause()
 {
+    if (m_paused)
+        return;              // 同一页会被 pause 两次 (hideScene 一次 + dropStackTop 一次)
+    m_paused = true;
     m_resumeLogic = logicActive();
     m_resumeRender = m_render && m_render->isActive();
     stopLoop();
@@ -83,9 +87,15 @@ void JZGameScene::pause()
 
 void JZGameScene::resume()
 {
+    if (!m_paused)
+        return;              // 没被 pause 过 (例如 addScene 后直接显示)
+    m_paused = false;
+
     const bool logic = m_resumeLogic;
     const bool render = m_resumeRender;
     m_resumeLogic = m_resumeRender = false;
+    m_animTick = m_lastFpsTick = std::chrono::steady_clock::now();
+
     if (!logic && !render)
         return;              // pause 时本来就没在跑: 不擅自开循环
     if (logic && render) {
@@ -97,6 +107,13 @@ void JZGameScene::resume()
         m_logic->start(logicInterval(), maxCatchUp());
     if (render && m_render)
         m_render->start(renderInterval());
+}
+
+JZGameView* JZGameScene::view() const
+{
+    // 父控件就是宿主视图 (addScene/showScene 保证)。dynamic_cast 兜住"挂错地方"的误用,
+    // 返回 nullptr 而不是野指针。
+    return dynamic_cast<JZGameView*>(parentWidget());
 }
 
 void JZGameScene::stopLoop()
@@ -233,7 +250,7 @@ JZBody JZGameScene::visibleWorld() const
     return m_camera.visibleRect();
 }
 
-bool JZGameScene::isVisible(const JZBody& worldBody, double pad) const
+bool JZGameScene::isWorldVisible(const JZBody& worldBody, double pad) const
 {
     return m_camera.isVisible(worldBody, pad);
 }

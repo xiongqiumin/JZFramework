@@ -87,12 +87,11 @@ JZGameView::~JZGameView()
     // 不用 deleteLater: 析构之后没有事件循环再派发它。
     for (JZGameScene* s : m_scenes) {
         s->pause();          // 停逻辑 + 渲染两个定时器
-        s->exit();
         delete s;
     }
     m_scenes.clear();
     m_stack.clear();
-    m_entered.clear();
+    m_shown.clear();
     m_current = -1;
     m_debugPanel = nullptr;   // 随控件树一起回收
 }
@@ -225,22 +224,24 @@ void JZGameView::setDebugOverlayAnchor(JZSelfLayout::Anchor anchor, int dx, int 
 }
 
 // ---- 场景页 ----
-void JZGameView::showScene(JZGameScene* scene, bool resumeExisting)
+void JZGameView::showScene(JZGameScene* scene)
 {
     if (!scene)
         return;
     if (scene->parentWidget() != this)
-        scene->setParentWidget(this);
+        scene->setParentWidget(this);     // view() 就是从这里拿的
     scene->setGeometry(0, 0, width(), height());
     scene->setVisible(true);
 
-    if (m_entered.insert(scene).second)
-        scene->enter(this);       // onCreate: 一个页面只进来一次
-    else if (resumeExisting)
-        scene->resume();          // onResume: 恢复 pause() 前的逻辑/渲染循环
+    const bool first = m_shown.insert(scene).second;
+    scene->onShow();                  // 每次显示都通知 (先让场景准备, 再开表)
+    if (first)
+        scene->startLoop();           // 首次显示: 直接开跑
+    else
+        scene->resume();              // 再次显示: 恢复 pause 前的循环状态
 
     if (m_debugPanel)
-        m_debugPanel->raise();    // 新页面可能盖住面板, 重新提上来
+        m_debugPanel->raise();        // 新页面可能盖住面板, 重新提上来
     if (JZWindow* w = window()) {
         if (!w->focusWidget())
             setFocus();
@@ -251,8 +252,11 @@ void JZGameView::hideScene(JZGameScene* scene)
 {
     if (!scene)
         return;
-    scene->pause();               // onPause: 记住循环状态, 不 exit、不销毁
+    const bool wasVisible = scene->isVisible();
+    scene->pause();                   // 记住循环状态, 不销毁
     scene->setVisible(false);
+    if (wasVisible)
+        scene->onHide();              // 只在"可见 -> 隐藏"时通知, 重复 hide 不重发
 }
 
 void JZGameView::removeFromStack(JZGameScene* scene)
@@ -291,12 +295,13 @@ void JZGameView::dropStackTop(bool force)
     m_stack.pop_back();
 
     if (top == currentScene()) {
-        hideScene(top);           // pause + hide
+        hideScene(top);           // 停表 + 隐藏 + onHide
         m_current = -1;
-    } else {
-        top->setVisible(false);
+    } else if (top->isVisible()) {
+        hideScene(top);           // 防御: 不在显示位置却还可见, 也按正常隐藏处理
     }
 
+    top->pause();                 // 幂等: 保证被弹掉的页一定停表
     if (top->retainOnPop())
         return;                   // 常驻: 留在页表, 等 removeScene/View 析构
 
@@ -306,9 +311,7 @@ void JZGameView::dropStackTop(bool force)
         if (m_current > index)
             --m_current;
     }
-    m_entered.erase(top);
-    top->pause();
-    top->exit();
+    m_shown.erase(top);
     top->deleteLater();
 }
 
@@ -338,7 +341,7 @@ void JZGameView::pushScene(JZGameScene* scene)
     if (cur)
         hideScene(cur);
     m_current = indexOfScene(scene);
-    showScene(scene, true);
+    showScene(scene);
     update();
 }
 
@@ -362,7 +365,7 @@ void JZGameView::popScene()
     if (cur && cur != next)
         hideScene(cur);
     m_current = indexOfScene(next);
-    showScene(next, true);
+    showScene(next);
     update();
 }
 
@@ -393,7 +396,7 @@ void JZGameView::switchTo(JZGameScene* scene)
             if (cur)
                 hideScene(cur);
             m_current = indexOfScene(scene);
-            showScene(scene, true);
+            showScene(scene);
         }
         update();
         return;
@@ -427,13 +430,14 @@ void JZGameView::removeScene(int index)
 
     m_scenes.erase(m_scenes.begin() + index);
     removeFromStack(old);
-    m_entered.erase(old);
+    m_shown.erase(old);
+
+    if (old->isVisible())
+        old->onHide();
+    old->pause();
+    old->setVisible(false);
 
     if (wasCurrent) {
-        old->pause();
-        old->exit();
-        old->setVisible(false);
-
         m_current = -1;
         JZGameScene* next = nullptr;
         // 返回栈顶可能已被删, 清掉残留后取最近的存活页
@@ -452,14 +456,10 @@ void JZGameView::removeScene(int index)
         }
         if (next) {
             m_current = indexOfScene(next);
-            showScene(next, true);
+            showScene(next);
         }
-    } else {
-        if (index < m_current)
-            --m_current;
-        old->pause();
-        old->exit();
-        old->setVisible(false);
+    } else if (index < m_current) {
+        --m_current;
     }
 
     // 延迟删除: removeScene 可能在场景自己的 update/定时器回调里被调用。
@@ -499,14 +499,15 @@ void JZGameView::replaceScene(JZGameScene* scene)
 void JZGameView::clearScenes()
 {
     for (JZGameScene* s : m_scenes) {
+        if (s->isVisible())
+            s->onHide();
         s->pause();
-        s->exit();
         s->setVisible(false);
         s->deleteLater();
     }
     m_scenes.clear();
     m_stack.clear();
-    m_entered.clear();
+    m_shown.clear();
     m_current = -1;
     update();
 }

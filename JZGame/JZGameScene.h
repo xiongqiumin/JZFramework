@@ -52,9 +52,17 @@ public:
     using JZWidget::update;
 
     // ---- 场景生命周期 ----
-    JZGameView* view() const { return m_view; }
-    virtual void enter(JZGameView* view) { m_view = view; }
-    virtual void exit() {}
+    // 宿主视图 = 父控件: addScene/pushScene 时已经 setParentWidget, 所以不需要传参。
+    // 拿不到 (场景被挂在别的控件上) 时返回 nullptr。
+    JZGameView* view() const;
+
+    // 页面显示/隐藏钩子: **每次**显示/隐藏都会调 (首次和再次都有), 与循环是否在跑无关。
+    //   * 一次性初始化 (加载资源/建图集) 放构造函数;
+    //   * 清理放析构函数;
+    //   * "每局重开/复位"放 onShow()。
+    // 循环由框架管: 显示时首次 startLoop()/再次 resume(), 隐藏时先停表再调 onHide()。
+    virtual void onShow() {}
+    virtual void onHide() {}
     // pop 时是否保留本页: false = 销毁 (下次 push 必须新建); true = 只 pause/hide,
     // 状态留到 removeScene 或 JZGameView 析构。pop 之外的 switchTo/removeScene 语义不变。
     void setRetainOnPop(bool on) { m_retainOnPop = on; }
@@ -76,6 +84,7 @@ public:
     void startLoop();                   // 显式启动 (资源就绪后由调用方调用)
     // 场景栈挂起/恢复 (JZGameView 压栈/出栈时调用): pause 停表并记住之前是否在跑,
     // resume 按原参数重启。startLoop() 视为显式请求, 会清掉这个记忆。
+    // 钩子请用 onShow()/onHide() (页面可见性) —— 这两个是内部状态机, 不要重写。
     void pause();
     void resume();
     void restartLogic();
@@ -129,7 +138,10 @@ public:
     const JZCamera2D& camera() const { return m_camera; }
     void followCamera(double targetX, double targetY);
     JZBody visibleWorld() const;    // 相机当前覆盖的世界矩形 (可直接喂 drawVisible)
-    bool isVisible(const JZBody& worldBody, double pad = 0.0) const;
+    // 世界 AABB 是否落在相机可见区内 (剔除用)。
+    // ⚠ 名字不能叫 isVisible: 那会遮蔽 JZWidget::isVisible() (控件可见性),
+    //   于是 scene->isVisible() 就没法调了。
+    bool isWorldVisible(const JZBody& worldBody, double pad = 0.0) const;
 
     // ---- 物理 (可选) ----
     // 第一次 physics() 时惰性创建; 逻辑步里 update(dt) 之后自动 step(dt)。
@@ -218,10 +230,10 @@ private:
     std::chrono::steady_clock::time_point m_animTick;
     std::string m_errMsg;
 
-    JZGameView* m_view = nullptr;
     JZCamera2D m_camera;
     std::unique_ptr<JZPhysicsWorld> m_physics;   // 惰性创建, 不用则为空
     bool m_physicsAuto = true;
+    bool m_paused = false;       // pause() 幂等: dropStackTop 会对同一页 pause 两次
     bool m_resumeLogic = false;    // pause() 时逻辑/渲染各自在跑, 出栈后只恢复原本在跑的那部分
     bool m_resumeRender = false;
     bool m_retainOnPop = false;    // pop 时保留实例 (默认销毁重建)

@@ -5,6 +5,7 @@ add_executable(test_game_mini_games
     shooter/shooter_scene.cpp
     mario/mario_scene.cpp
     war/war_scene.cpp
+    fruit/fruit_scene.cpp
     war/rect_map_gen.cpp
 )
 target_link_libraries(test_game_mini_games JZGame)

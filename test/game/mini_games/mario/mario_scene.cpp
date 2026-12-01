@@ -43,12 +43,6 @@ MarioScene::MarioScene()
     setMaxCatchUp(60);
 }
 
-void MarioScene::enter(JZGameView* view)
-{
-    JZGameScene::enter(view);
-    startLoop();
-}
-
 void MarioScene::enterAutoPlay()
 {
     m_auto = true;

@@ -406,15 +406,18 @@ JZPixmap svgMine()
 }
 }
 
-void WarScene::enter(JZGameView* view)
+WarScene::WarScene()
 {
-    JZGameScene::enter(view);
+    loadResources();             // 一次性: 素材/图集不随进出页面重来
+}
+
+void WarScene::onShow()
+{
+    // 每次进入都开一局: 随机地图 + 清空单位。循环由框架自动启动, 这里只管状态。
     setFocus();
-    loadResources();
+    resetBattle();               // 内建 buildMap(): 每局重新随机地图
     camera().setWorldBounds(mapExtent());
     camera().setZoom(1.0);
-    resetBattle();               // 内建 buildMap(): 每局重新随机地图
-    startLoop();
 }
 
 JZBody WarScene::mapExtent() const
@@ -1861,7 +1864,7 @@ void WarScene::renderWorld(JZPainter* p)
         const Unit& u = static_cast<const Unit&>(s);
         if (u.dead)
             return;
-        if (!isVisible(u.body(), 40))
+        if (!isWorldVisible(u.body(), 40))
             return;
         // 血条
         p->fillRect((int)(u.x - 18), (int)(u.y - 26), 36, 4, JZColor(16, 20, 30));

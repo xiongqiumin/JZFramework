@@ -110,8 +110,8 @@ protected:
     void focusOutEvent(JZEvent* event) override;   // 失焦清键, 避免按键卡住
 
 private:
-    void showScene(JZGameScene* scene, bool resumeExisting);  // 显示 + 首次 enter / 之后 resume
-    void hideScene(JZGameScene* scene);                       // pause + 隐藏 (不 exit)
+    void showScene(JZGameScene* scene);   // 显示 + onShow + (首次)启动循环 / (再次)resume
+    void hideScene(JZGameScene* scene);   // 停表 + 隐藏 + onHide
     void removeFromStack(JZGameScene* scene);
     int stackIndexOf(JZGameScene* scene) const;
     // 弹掉返回栈顶 (不负责显示下一层): force=false 时栈底不弹;
@@ -122,7 +122,7 @@ private:
     std::set<uint32_t> m_prevKeys;  // 上一个逻辑步的按键集合
     std::vector<JZGameScene*> m_scenes;   // 页表: 顺序固定, 不因 push/pop 删除 (QStackedWidget pages)
     std::vector<JZGameScene*> m_stack;    // 返回栈: push/pop 只改这里; 页面实例复用 (Android back stack)
-    std::set<JZGameScene*> m_entered;     // enter() 只调一次, pop/switchTo 回来只 resume
+    std::set<JZGameScene*> m_shown;       // 显示过一次的页: 再次显示走 resume, 不重新启动循环
     int m_current = -1;                   // 当前显示页在 m_scenes 的下标
     JZWidget* m_debugPanel = nullptr;     // DebugPanel 子控件 (常保持最上层)
 };

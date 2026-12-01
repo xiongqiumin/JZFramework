@@ -74,12 +74,6 @@ DanmakuScene::DanmakuScene()
     std::srand((unsigned)::time(nullptr));
 }
 
-void DanmakuScene::enter(JZGameView* view)
-{
-    JZGameScene::enter(view);
-    startLoop();                          // 场景自己管循环
-}
-
 void DanmakuScene::makeTextures()
 {
     // 光弹: 青蓝柔光 + 白核 (环形弹共用 => 几百个精灵共享一张 pixmap)

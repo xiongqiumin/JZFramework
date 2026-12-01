@@ -39,12 +39,12 @@ public:
     enum class UnitKind { Sword, Archer, Knight, Count };
     enum class Order { Guard, Move, AttackUnit, AttackCastle };
 
-    WarScene() = default;
+    WarScene();     // 一次性加载素材 (不随进出页面重来)
 
     // --auto 启动时自动开托管 (和 MarioScene::setAutoMode 同一个约定)
     void setAutoMode(bool on) { m_autoPilot = on; }
 
-    void enter(JZGameView* view) override;
+    void onShow() override;
     void update(double dt) override;
     void renderBackground(JZPainter* p) override;
     void renderWorld(JZPainter* p) override;

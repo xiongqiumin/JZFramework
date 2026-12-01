@@ -18,12 +18,14 @@
 #include "shooter/shooter_scene.h"
 #include "mario/mario_scene.h"
 #include "war/war_scene.h"
+#include "fruit/fruit_scene.h"
 
 #include <cstring>
 #include <string>
 
 namespace {
-int g_autoGame = -1;   // -1 菜单, 0 danmaku, 1 shooter, 2 mario, 3 war
+int g_autoGame = -1;   // -1 菜单, 0 danmaku, 1 shooter, 2 mario, 3 war, 4 fruit
+std::string g_shotPath;   // --shot <png>: 自动模式下抓一帧落盘 (冒烟验证用)
 }
 
 class GameItem : public JZListWidgetItem
@@ -89,7 +91,8 @@ public:
             "Shooter     Arrow/WASD move, Space fire, R restart",
             "Mario       Left/Right move, Space/Up jump, R restart",
             "Tile War     R new random map, 1/2/3 pick unit, click bottom bar, auto battle",
-            "Auto        --auto danmaku|shooter|mario|war enters a game directly",
+            "Fruit       Hold left mouse and swipe across fruit, R restart",
+            "Auto        --auto danmaku|shooter|mario|war|fruit enters a game directly",
             "Debug       F3 toggles the FPS / scene stats overlay",
         };
         int y = 126;
@@ -109,9 +112,10 @@ public:
 class SelectScene : public JZGameScene
 {
 public:
-    void enter(JZGameView* view) override
+    void onShow() override
     {
-        JZGameScene::enter(view);
+        if (m_list)
+            return;                    // onShow 每次显示都会调, 控件只建一次
         m_list = new JZListWidget(this);
         m_list->setBackgroundColor(JZColor(24, 30, 44));
         m_list->setDynamicItemHeight(true);
@@ -121,16 +125,17 @@ public:
         m_list->appendItem(new GameItem("Shooter", "纵版射击 / 道具 / 矩阵变换", "02"));
         m_list->appendItem(new GameItem("Mario", "平台跳跃 / TileMap / 序列动画", "03"));
         m_list->appendItem(new GameItem("Tile War", "方格战棋 / 随机地图 / 双城堡 / 自动出兵战斗", "04"));
-        m_list->appendItem(new GameItem("Help", "按键说明 / 本示例结构", "05"));
+        m_list->appendItem(new GameItem("Fruit", "切水果 / 抛物运动学 / 刀线胶囊判定 / 半圆切口", "05"));
+        m_list->appendItem(new GameItem("Help", "按键说明 / 本示例结构", "06"));
         m_list->appendItem(new GameItem("Exit", "退出小游戏合集", "x"));
         m_list->setCurrentIndex(0);
-        connect(&m_list->sigActivated, this, [this, view](int index) {
-            JZGameView* v = view ? view : this->view();
+        connect(&m_list->sigActivated, this, [this](int index) {
+            JZGameView* v = view();
             if (!v)
                 return;
-            if (index == 4) {
+            if (index == 5) {
                 v->pushScene(new HelpScene());
-            } else if (index == 5) {
+            } else if (index == 6) {
                 if (JZWindow* w = v->window())
                     w->close();
             } else {
@@ -169,14 +174,23 @@ public:
     {
         if (index == 0) return new DanmakuScene();
         if (index == 1) return new ShooterScene();
+        if (index == 2) {
+            MarioScene* mario = new MarioScene();
+            mario->setAutoMode(autoMode);
+            if (!g_shotPath.empty())
+                mario->setShotPath(g_shotPath);
+            return mario;
+        }
         if (index == 3) {
             WarScene* war = new WarScene();
             war->setAutoMode(autoMode);     // --auto: 蓝方一起交给托管
             return war;
         }
-        MarioScene* mario = new MarioScene();
-        mario->setAutoMode(autoMode);
-        return mario;
+        FruitScene* fruit = new FruitScene();
+        fruit->setAutoMode(autoMode);
+        if (!g_shotPath.empty())
+            fruit->setShotPath(g_shotPath);
+        return fruit;
     }
 
 private:
@@ -240,6 +254,9 @@ int app_main(int argc, char* argv[])
             else if (name == "shooter") g_autoGame = 1;
             else if (name == "mario") g_autoGame = 2;
             else if (name == "war") g_autoGame = 3;
+            else if (name == "fruit") g_autoGame = 4;
+        } else if (!std::strcmp(argv[i], "--shot") && i + 1 < argc) {
+            g_shotPath = argv[++i];
         }
     }
 

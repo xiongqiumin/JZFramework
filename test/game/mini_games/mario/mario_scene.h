@@ -26,7 +26,6 @@ public:
     static constexpr int kMapRows = 17;
 
     MarioScene();
-    void enter(JZGameView* view) override;
     void update(double dt) override;
 
     void setAutoMode(bool on) { m_auto = on; }

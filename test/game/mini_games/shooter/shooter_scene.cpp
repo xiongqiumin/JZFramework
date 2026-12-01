@@ -20,12 +20,6 @@ ShooterScene::ShooterScene()
     std::srand((unsigned)::time(nullptr));
 }
 
-void ShooterScene::enter(JZGameView* view)
-{
-    JZGameScene::enter(view);
-    startLoop();
-}
-
 // ---------------------------------------------------------------------------
 // 钩子: 重新开始 (show 时基类调一次; 按 R 也从这里进)
 // ---------------------------------------------------------------------------

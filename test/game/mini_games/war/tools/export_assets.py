@@ -408,8 +408,9 @@ def export_terrain(src, out_dir):
             print('terrain %-5s -> row %d tile %2d  mask 0x%02x  %s' %
                   (key, row, i, mask, tag))
 
-    atlas.save(os.path.join(out_dir, 'terrain_atlas.png'))
-    src['mine'].save(os.path.join(out_dir, 'gold_mine.png'))
+    os.makedirs(os.path.join(out_dir, 'terrain'), exist_ok=True)
+    atlas.save(os.path.join(out_dir, 'terrain', 'terrain_atlas.png'))
+    src['mine'].save(os.path.join(out_dir, 'terrain', 'gold_mine.png'))
 
     header = os.path.join(os.path.dirname(os.path.abspath(out_dir)),
                           'terrain_tiles.h')
@@ -467,7 +468,9 @@ def write_plist(path, names, texture, rows):
 
 
 def export_unit(key, groups, out_dir):
-    groups['idle'][0].save(os.path.join(out_dir, 'unit_%s.png' % key))
+    units_dir = os.path.join(out_dir, 'units')
+    os.makedirs(units_dir, exist_ok=True)
+    groups['idle'][0].save(os.path.join(units_dir, 'unit_%s.png' % key))
 
     names, sheets = [], []
     for action, _, _ in ACTIONS:
@@ -482,8 +485,8 @@ def export_unit(key, groups, out_dir):
         atlas.paste(im, ((i % ATLAS_COLS) * SOURCE_W,
                          (i // ATLAS_COLS) * SOURCE_H), im)
     atlas_name = '%s_atlas.png' % key
-    atlas.save(os.path.join(out_dir, atlas_name))
-    write_plist(os.path.join(out_dir, '%s.plist' % key),
+    atlas.save(os.path.join(units_dir, atlas_name))
+    write_plist(os.path.join(units_dir, '%s.plist' % key),
                 names, atlas_name, rows)
     print('%s -> %s  idle=%d walk=%d attack=%d die=%d' %
           ((key, atlas_name) + tuple(len(groups[a]) for a, _, _ in ACTIONS)))
@@ -492,17 +495,18 @@ def export_unit(key, groups, out_dir):
 def build_manifest(unit_groups):
     """manifest 完全由本脚本生成 (以前是读旧文件改, 新环境没有就起不来)。"""
     man = {'textures': {}, 'atlases': {}, 'clips': {}, 'actionSets': {}}
-    files = {'castle_blue': 'castle_blue.png', 'gold_mine': 'gold_mine.png',
-             'terrain': 'terrain_atlas.png'}
+    files = {'castle_blue': 'castles/castle_blue.png',
+             'gold_mine': 'terrain/gold_mine.png',
+             'terrain': 'terrain/terrain_atlas.png'}
     for name, file_name in files.items():
         man['textures'][name] = {'file': 'war_assets/%s' % file_name}
     for key in UNIT_KEYS:
         man['textures']['unit_%s' % key] = {
-            'file': 'war_assets/unit_%s.png' % key}
+            'file': 'war_assets/units/unit_%s.png' % key}
         sheet = '%s_sheet' % key
         man['atlases'][sheet] = {
-            'texture': 'war_assets/%s_atlas.png' % key,
-            'plist': 'war_assets/%s.plist' % key}
+            'texture': 'war_assets/units/%s_atlas.png' % key,
+            'plist': 'war_assets/units/%s.plist' % key}
         actions = {}
         for action, clip_name, loop in ACTIONS:
             n = len(unit_groups[key][action])
@@ -558,7 +562,8 @@ def main(argv=None):
 
     out_dir = args.out
     os.makedirs(out_dir, exist_ok=True)
-    src['castle'].save(os.path.join(out_dir, 'castle_blue.png'))
+    os.makedirs(os.path.join(out_dir, 'castles'), exist_ok=True)
+    src['castle'].save(os.path.join(out_dir, 'castles', 'castle_blue.png'))
     export_terrain(src, out_dir)
     for key in UNIT_KEYS:
         export_unit(key, src['units'][key], out_dir)

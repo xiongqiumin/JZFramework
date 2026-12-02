@@ -16,8 +16,19 @@ add_executable(test_game
     shape_test.cpp
     physics_test.cpp
     resource_action_test.cpp
-    scene_stack_test.cpp)
+    scene_stack_test.cpp
+    timer_test.cpp
+    war_skills_test.cpp
+    war_stats_test.cpp
+    mini_games/war/war_skills.cpp
+    mini_games/war/war_stats.cpp)
+target_include_directories(test_game PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/mini_games/war
+                                              ${CMAKE_CURRENT_SOURCE_DIR}/mini_games)
 target_link_libraries(test_game JZGame)
+add_custom_command(TARGET test_game POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/mini_games/war/assets"
+            "$<TARGET_FILE_DIR:test_game>/war_assets")
 add_test(NAME game.test_game COMMAND test_game)
 set_tests_properties(game.test_game PROPERTIES TIMEOUT 300)
 

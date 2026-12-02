@@ -1,0 +1,21 @@
+# 基础技能库. 字段: id,trigger,interval,effects
+# 每个基础技能只负责一件事; 兵种在 units.csv 里挂多个, 拼成自己的组合。
+# 关键: 同一触发器的技能共享 ctx.value —— 修饰类(暴击)排在伤害类前面才能生效。
+#   trigger: onAttack / onHit / onTick
+#   interval: onTick 专用间隔(秒)
+#   effects: 效果 ID 列表, 分号分隔, 引用 skill_effects.csv
+id,trigger,interval,effects
+
+# --- 伤害类 (消费 ctx.value) ---
+base_melee,onHit,0,deal_damage
+base_arrow,onHit,0,multi_arrow;vfx_multishot
+
+# --- 修饰类 (改 ctx.value, 要排在伤害类前面) ---
+crit_mod,onHit,0,crit_roll;vfx_critical
+splash_mod,onHit,0,aoe_splash;vfx_aoe
+
+# --- 其它触发时机 ---
+charge_mod,onAttack,0,charge_buff
+heal_mod,onTick,1.5,heal_pulse;vfx_heal
+burn_mod,onHit,0,burn_buff;vfx_aoe
+regen_mod,onAttack,0,regen_buff;vfx_heal

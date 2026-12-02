@@ -35,6 +35,8 @@ public:
     int  logicInterval() const;
     void setMaxCatchUp(int frames);
     int  maxCatchUp() const;
+    void setLogicFastMode(bool on);   // 逻辑快跑 (dt 不变, 墙钟上跑得快)
+    bool logicFastMode() const;
     void setMaxFramesPerWake(int frames);   // 补帧分批: 单次唤醒最多补几帧 (默认 4)
     int  maxFramesPerWake() const;
     void setRenderInterval(int ms);

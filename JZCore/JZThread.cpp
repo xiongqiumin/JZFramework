@@ -448,6 +448,10 @@ void JZThread::processTimers()
 {
     JZTX_FUNC_TRACE
 
+    // 空定时器表直接返回: 避免每轮事件循环都取一次系统时间/建快照。
+    if (m_timerList.empty())
+        return;
+
     int64_t start_time = JZPlatform::getTickCountMs();
     // 只拷贝已到期的定时器(避免整表快照), 按 nextTrigger 升序排序后遍历:
     // 1) 一次调用对每个定时器只扫描一次 => 0 间隔也不会死循环;

@@ -4200,7 +4200,7 @@ static JSValue js_JZPainterEnd(JSContext* ctx, JSValueConst this_val, int argc, 
         return JS_ThrowTypeError(ctx, "JZPainter.end(): 这一份画笔已经结束了");
 
     JZPainter* painter = (JZPainter*)opaque;
-    painter->endDevice();
+    painter->endPaint();
 
     // 屏幕画笔: 归模块所有 -> 摘托管 + 这里回收(take 里已经把这份视图作废了)
     JZPainter* scoped = module ? module->takePaintScopedPainter(this_val) : nullptr;

@@ -2,6 +2,7 @@
 //   test_game_mini_games.exe                 主菜单, 点击/Enter 进入, Esc 返回/退出
 //   test_game_mini_games.exe --auto mario    直接进对应玩法 (自动验证入口)
 #include "JZApplication.h"
+#include "JZPlatform.h"   // JZ_GAME_FAST 环境变量
 #include "JZWindow.h"
 #include "JZGameView.h"
 #include "JZGameScene.h"
@@ -20,14 +21,19 @@
 #include "war/war_scene.h"
 #include "fruit/fruit_scene.h"
 
+#include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
 namespace {
 int g_autoGame = -1;   // -1 菜单, 0 danmaku, 1 shooter, 2 mario, 3 war, 4 fruit
 std::string g_shotPath;   // --shot <png>: 自动模式下抓一帧落盘 (冒烟验证用)
+bool g_warEnv = false;    // --war-env [port]: 直接进入 war 并启动 RL WebSocket 服务
+int g_warEnvPort = 8765;
+int g_warEnvWaitMs = 30000;  // 等 RL 客户端连接的超时时间
 }
 
 class GameItem : public JZListWidgetItem
@@ -189,7 +195,13 @@ public:
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
         std::printf("[mini] scene %d created in %.0fms\n", index, ms);
-        std::fflush(stdout);
+        // JZ_GAME_FAST=1: 逻辑快跑 (定时器全力跑, dt 仍按 16ms) —— 后台验证用。
+        // 必须 startLoop 前设: start() 时读 fast 标志决定是否自排第一拍。
+        if (scene && JZPlatform::getEnv("JZ_GAME_FAST") == "1") {
+            scene->setLogicFastMode(true);
+            std::printf("[mini] logic fast mode ON\n");
+            std::fflush(stdout);
+        }
         return scene;
     }
 
@@ -207,6 +219,8 @@ public:
         if (index == 3) {
             WarScene* war = new WarScene();
             war->setAutoMode(autoMode);     // --auto: 蓝方一起交给托管
+            if (g_warEnv)
+                war->setEnvServer(true, g_warEnvPort, g_warEnvWaitMs);  // RL: 等客户端连上才开局
             if (!g_shotPath.empty())
                 war->setShotPath(g_shotPath);
             return war;
@@ -247,7 +261,7 @@ public:
 
         JZGameScene* menu = new SelectScene();
         JZGameScene* autoGame = (g_autoGame >= 0)
-            ? SelectScene::createGame(g_autoGame, true) : nullptr;
+            ? SelectScene::createGame(g_autoGame, !g_warEnv) : nullptr;
 
         addScene(menu);                       // 只注册, 不显示 (此时没有任何循环)
         if (autoGame)
@@ -282,8 +296,19 @@ private:
 
 int app_main(int argc, char* argv[])
 {
+    const std::string waitEnv = JZPlatform::getEnv("WAR_RL_WAIT_MS");
+    if (!waitEnv.empty())
+        g_warEnvWaitMs = (int)std::strtol(waitEnv.c_str(), nullptr, 10);
+
     for (int i = 1; i < argc; i++) {
-        if (!std::strcmp(argv[i], "--auto") && i + 1 < argc) {
+        if (!std::strcmp(argv[i], "--war-env")) {
+            g_warEnv = true;
+            g_autoGame = 3;
+            if (i + 1 < argc && std::isdigit((unsigned char)argv[i + 1][0]))
+                g_warEnvPort = (int)std::strtol(argv[++i], nullptr, 10);
+        } else if (!std::strcmp(argv[i], "--rl-timeout") && i + 1 < argc) {
+            g_warEnvWaitMs = (int)std::strtol(argv[++i], nullptr, 10);
+        } else if (!std::strcmp(argv[i], "--auto") && i + 1 < argc) {
             const std::string name = argv[++i];
             if (name == "danmaku") g_autoGame = 0;
             else if (name == "shooter") g_autoGame = 1;
@@ -294,6 +319,8 @@ int app_main(int argc, char* argv[])
             g_shotPath = argv[++i];
         }
     }
+    if (g_warEnvWaitMs <= 0)
+        g_warEnvWaitMs = 30000;
 
     JZApplication app;
     JZWindow window(960, 600, "JZGame Mini Games");

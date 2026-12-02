@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <memory>
 #include "JZPainter.h"
+#include "JZDebug.h"
 #include "JZWidget.h"
 #include "JZWindow.h"
 #include "JZDisplayDevice.h"
@@ -123,6 +124,7 @@ JZPainter::JZPainter(JZWidget* widget)
 
     // 进入 JZPainter 时发 Push, 把起始状态 (pen/brush/font/clip) 写入绘制流。
     pushState();
+    m_baseDepth = m_streamDepth;
 }
 
 JZPainter::JZPainter(JZDisplayDevice* device, const JZRect& canvas)
@@ -139,6 +141,27 @@ JZPainter::JZPainter(JZDisplayDevice* device, const JZRect& canvas)
     m_screen = canvas;
     m_clip = canvas;
     pushState();
+    m_baseDepth = m_streamDepth;
+}
+
+JZPainter::JZPainter(JZRenderBackend* backend)
+{
+    // 立即模式: 和平时一样生成绘制任务到自持 layer, 不写窗口/设备图层。
+    // endPaint()/析构时一次性把整层交给 backend 的当前回放流。
+    m_layer = &m_ownLayer;
+    m_backend = backend;
+    m_widget = nullptr;
+    m_ox = 0;
+    m_oy = 0;
+    // 目标尺寸由 backend 提供（物理像素 / DPI 缩放 = 逻辑像素）；
+    // 后端尚未初始化时给一个足够大的画布，避免图元被粗剔除。
+    const JZSize sz = backend ? backend->targetSize() : JZSize();
+    m_screen = sz.isEmpty() ? JZRect(0, 0, 1 << 20, 1 << 20)
+                            : JZRect(0, 0, sz.width(), sz.height());
+    // 空 clip = 继承当前回放流的裁剪；不要在嵌套回放里弹掉外层 clip。
+    m_clip = JZRect();
+    pushState();
+    m_baseDepth = m_streamDepth;
 }
 
 JZPainter::JZPainter(JZImage& image, float scale)
@@ -161,23 +184,48 @@ JZPainter::JZPainter(JZImage& image, float scale)
 
     // 进入 JZPainter 时发 Push, 把起始状态 (pen/brush/font/clip) 写入绘制流。
     pushState();
+    m_baseDepth = m_streamDepth;
 }
 
 JZPainter::~JZPainter()
 {
-    // 平衡本 painter 发出的全部 Push (构造/状态 setter/save), 保证绘制流严格配对。
+    // 收尾(补齐 Pop)与提交都在 endPaint 里, 保证析构与显式调用同一条路径。
+    endPaint();
+}
+
+void JZPainter::closeStream()
+{
+    // 平衡本 painter 发出的全部 Push (构造/save), 保证绘制流严格配对。
     while (m_streamDepth > 0) {
         auto t = std::make_shared<JZDrawPopTask>();
         m_layer->addTask(t);
         --m_streamDepth;
     }
-
-    endDevice();
 }
 
-void JZPainter::endDevice()
+void JZPainter::endPaint()
 {
-    // 离屏模式: 把本 painter 的图层合成回目标 image 的像素缓冲。
+    // save()/restore() 不配对: 目标会收到不配对的状态流, 本次绘制直接放弃。
+    // (只补 Pop 保住绘制流状态配对, 不提交任何任务)
+    if (m_streamDepth > m_baseDepth) {
+        jzWarning("JZPainter::endPaint: %d 个 save() 没有对应 restore(), 本次绘制已放弃",
+                  m_streamDepth - m_baseDepth);
+        m_backend = nullptr;
+        m_imageTarget = nullptr;
+        m_deviceTarget = nullptr;
+        closeStream();
+        return;
+    }
+    closeStream();
+
+    // 立即模式 (JZDrawFunc 回调): 任务已生成在自持 layer, 回放到 backend 的当前回放流。
+    if (m_backend) {
+        if (!m_ownLayer.tasks().empty()) {
+            m_backend->replayLayerInCurrentStream(&m_ownLayer);
+            m_ownLayer.clearTasks();
+        }
+    }
+    // 离屏 image 模式: 把本 painter 的图层合成回目标 image 的像素缓冲。
     // 走渲染后端统一入口 (D2D 离屏), 不再直接绑 GDI+。
     if (m_imageTarget) {
         jzRenderLayerToImage(*m_imageTarget, m_layer, m_scale);
@@ -188,6 +236,11 @@ void JZPainter::endDevice()
         m_deviceTarget->renderLayer(m_layer);
         m_deviceTarget = nullptr;
     }
+
+    // 提交是一次性的: 目标指针全部置空, 重复 endPaint (析构再调/重复 end) 自然是空操作。
+    m_backend = nullptr;
+    m_imageTarget = nullptr;
+    m_deviceTarget = nullptr;
 }
 
 void JZPainter::pushState()
@@ -758,6 +811,11 @@ void JZPainter::fillEllipse(int x, int y, int w, int h, const JZColor& color)
     t->color = color;
     t->opacity = m_opacityByte;
     m_layer->addTask(t);
+}
+
+void JZPainter::fillEllipse(const JZRect& rc, const JZColor& color)
+{
+    fillEllipse(rc.x(), rc.y(), rc.width(), rc.height(), color);
 }
 
 void JZPainter::drawCurve(const std::vector<JZPoint>& points)

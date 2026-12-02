@@ -1,0 +1,6 @@
+# 升星表. 字段: star,xpRequired,hpBonus,damageBonus
+# star=1/2/3 星, xpRequired 为累计经验阈值, 后两列为该星属性加成比例。
+star,xpRequired,hpBonus,damageBonus
+1,40,0.20,0.15
+2,100,0.40,0.30
+3,180,0.60,0.45

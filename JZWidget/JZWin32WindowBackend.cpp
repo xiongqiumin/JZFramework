@@ -11,6 +11,7 @@
 #include "JZWindow.h"
 #include "JZDisplayDevice.h"
 #include "JZApplication.h"
+#include "JZPlatform.h"     // JZPlatform::getEnv: 后台模式环境变量
 #include "JZWin32Thread.h"
 #include "JZScreen.h"
 #include "JZPainter.h"
@@ -814,6 +815,9 @@ void JZWin32WindowBackend::show(JZWindow* w)
     (void)w;
     if (!m_hwnd)
         return;
+    // 后台模式: 窗口已 create (HWND/device 有效), 但不显示到屏幕 (见 .h 的 backgroundMode)。
+    if (backgroundMode())
+        return;
     ShowWindow((HWND)m_hwnd, SW_SHOW);
     // Popup 不再 SetCapture: 抓取是全局唯一的, 嵌套弹层(子菜单)会抢走抓取,
     // 父弹层从此收不到鼠标消息(悬停/选择失效)。"外部按下关闭"由消息泵在
@@ -911,21 +915,21 @@ void JZWin32WindowBackend::setTop(JZWindow* w, bool on)
 void JZWin32WindowBackend::showMinimized(JZWindow* w)
 {
     (void)w;
-    if (m_hwnd)
+    if (m_hwnd && !backgroundMode())
         ShowWindow((HWND)m_hwnd, SW_MINIMIZE);   // -> WM_SIZE (SIZE_MINIMIZED 被忽略)
 }
 
 void JZWin32WindowBackend::showMaximized(JZWindow* w)
 {
     (void)w;
-    if (m_hwnd)
+    if (m_hwnd && !backgroundMode())
         ShowWindow((HWND)m_hwnd, SW_MAXIMIZE);
 }
 
 void JZWin32WindowBackend::showNormal(JZWindow* w)
 {
     (void)w;
-    if (m_hwnd)
+    if (m_hwnd && !backgroundMode())
         ShowWindow((HWND)m_hwnd, SW_RESTORE);
 }
 
@@ -1028,6 +1032,23 @@ void jzSchedulePaintOnMainThread(JZWindow* w, const JZRect& rc)
 {
     auto* mt = static_cast<JZWin32Thread*>(jzApp->mainThread());
     mt->invalidate(w, rc);
+}
+
+// ---- 后台模式 (env JZ_GAME_BACKGROUND=1) ----
+// 窗口照常 create (HWND/device 有效, showEvent/场景循环照常触发), 但 show() 跳过
+// ShowWindow、这里丢掉所有脏区 ⇒ 不显示也不画, 逻辑 update(dt) 照常推进。
+// env 只在首次调用时读一次: OS 环境变量非线程安全, 约定启动后不改。
+bool JZWin32WindowBackend::backgroundMode()
+{
+    static const bool on = JZPlatform::getEnv("JZ_GAME_BACKGROUND") == "1";
+    return on;
+}
+
+void JZWin32WindowBackend::onInvalidate(JZWindow* w, const JZRect& rc)
+{
+    if (backgroundMode())
+        return;                          // 不排 paint task: doPaint/render/paintEvent 全不触发
+    jzSchedulePaintOnMainThread(w, rc);  // 正常态 = 基类默认实现
 }
 
 int JZWin32WindowBackend::execModal(JZWindow* w, bool disableOwner)

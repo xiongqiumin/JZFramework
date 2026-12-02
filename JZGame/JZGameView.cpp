@@ -233,6 +233,18 @@ int JZGameView::maxCatchUp() const
     return currentScene() ? currentScene()->maxCatchUp() : 30;
 }
 
+void JZGameView::setLogicFastMode(bool on)
+{
+    if (JZGameScene* s = currentScene())
+        s->setLogicFastMode(on);
+}
+
+bool JZGameView::logicFastMode() const
+{
+    JZGameScene* s = currentScene();
+    return s && s->logicFastMode();
+}
+
 void JZGameView::setMaxFramesPerWake(int frames)
 {
     if (JZGameScene* s = currentScene())

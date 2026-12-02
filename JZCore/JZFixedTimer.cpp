@@ -313,6 +313,8 @@ void JZFixedTimer::start(int intervalMs, int maxCatchUp)
 #else
     m_timeId = startTimer(intervalMs);
 #endif
+    if (m_fast)
+        scheduleImmediateTick();   // 快跑: 自排第一拍 (底层订阅只是兜底唤醒, tick 里不看墙钟)
 }
 
 void JZFixedTimer::stop()
@@ -380,15 +382,37 @@ void JZFixedTimer::timerEvent(JZTimerEvent *event)
 
 void JZFixedTimer::tick()
 {
+    // 不可重入: sigTimeout 槽里跑嵌套事件循环时, 同一 timer 可能被再投一次 tick()。
+    // 嵌套的那次直接丢弃 —— 墙钟基准不推进, 欠的帧由外层下一批自然补回。
+    // RAII 保证槽内 stop()/restart()/gen 变化等所有 return 路径都能复位。
+    if (m_emitting)
+        return;
+    m_emitting = true;
+    struct EmitGuard {
+        bool& flag;
+        ~EmitGuard() { flag = false; }
+    } guard{ m_emitting };
+
     const int intervalMs = m_interval.load();
     if (intervalMs <= 0)
         return;                     // 已停(启动前就投递过来的那一拍, 或槽里刚 stop)
+    const uint64_t gen = m_generation.load();
+
+    // 快跑模式: 每拍只发一帧, 不看墙钟/不补帧/不判落后, 立刻自排下一拍。
+    // 每拍之间回到消息循环 (singleShot(0) 是 postEvent), 输入与其它 timer 仍能处理。
+    if (m_fast) {
+        sigTimeout.emit();
+        m_frameCount++;
+        if (!isActive() || m_generation.load() != gen)
+            return;                 // 槽内 stop()/restart(): 不再续拍
+        scheduleImmediateTick();
+        return;
+    }
 
     // 时间基准用**纳秒**而不是毫秒(见 test/core/test_benchmark_io.cpp 的唤醒精度一档):
     // 用 ms 时"实际只差几百微秒"会被整数化算成"早于边界"从而跳过这一拍, 下一拍 behind≈一个
     // 步长再补两帧, 于是偏移在 {≈0, ≈一个步长} 之间跳 —— 5 秒统计下来均值正好是半个步长。
     const int64_t intervalNs = (int64_t)intervalMs * 1000000LL;
-    const uint64_t gen = m_generation.load();
 
     int64_t now = m_elapsed.nsecsElapsed();
     if (now < m_nextEmitNs)
@@ -430,6 +454,12 @@ void JZFixedTimer::tick()
 
 void JZFixedTimer::scheduleImmediateTick()
 {
+    // 快跑: 两平台统一用 singleShot(0) 投回本线程下一轮消息循环 ——
+    // Windows 的 nudge 是"按墙钟到点", 快跑不该走它。
+    if (m_fast) {
+        JZTimer::singleShot(0, this, [this]() { tick(); });
+        return;
+    }
 #if defined(_WIN32)
     // 共享计时线程里把本定时器的到期时刻改成"现在", 它会马上把 tick() 投回本线程。
     JZFixedTimerThread::instance()->nudge(this);

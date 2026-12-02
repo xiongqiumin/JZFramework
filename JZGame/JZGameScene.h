@@ -84,6 +84,10 @@ public:
     int  logicInterval() const { return m_logicMs; }
     void setMaxCatchUp(int frames);
     int  maxCatchUp() const { return m_maxCatchUp; }
+    // 逻辑快跑: 定时器每轮消息循环发一帧, 不按墙钟节流 (后台无渲染时用)。
+    // dt 仍按 logicInterval()/1000 算 (默认 16ms) —— 墙钟上跑得快, 玩法步长不变。
+    void setLogicFastMode(bool on);
+    bool logicFastMode() const;
     // 补帧分批: 单次唤醒最多补几帧 (默认 8; 设 >= maxCatchUp 等于不分批)。
     void setMaxFramesPerWake(int frames);
     int  maxFramesPerWake() const;

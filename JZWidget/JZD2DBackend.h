@@ -42,9 +42,11 @@ public:
     void destroy() override;
 
     void render(JZLayer* layer) override;
+    void replayLayerInCurrentStream(JZLayer* layer) override;
     void setClearOnRender(bool clear) override;
     void resizeSwapChain(unsigned physicalW, unsigned physicalH) override;
     void rebuildFonts() override;
+    JZSize targetSize() const override;
 
     // 窗口目标是否等垂直刷新。false -> D2D1_PRESENT_OPTIONS_IMMEDIATELY,
     // EndDraw/Present 不再按 60Hz 等待 (可能撕裂; GPU 队列满时仍可能阻塞)。
@@ -76,15 +78,9 @@ public:
     // 按 image 尺寸建 DIB, 把 image 内容写进去 -> 回放 -> 反写回 image。
     bool renderToImage(JZImage& image, JZLayer* layer, float scale) override;
 
-    // ---- 自定义 shader 注册 ----
-    // D2D1.0 没有 GPU 可编程管线: 这里注册的是 CPU 绘制回调, 收到当前
-    // ID2D1RenderTarget* 和原始输入字节, 由函数自己调用 FillEllipse /
-    // FillGeometry / FillRectangle 等 D2D 接口画元素。
-    // 当前绘制流的变换/裁剪已经施加; 输入布局由 shader 与调用方约定。
-    // id 必须 > JZShaderTexture; 内置 JZShaderSolid/JZShaderTexture 不可覆盖。
-    using JZShaderFunc = void (*)(ID2D1RenderTarget* rt, const char* input);
-    bool addShader(JZShaderId id, JZShaderFunc shader);
-    void removeShader(JZShaderId id);
+    // ---- 外部绘制回调注册（后端无关签名） ----
+    bool addDrawFunc(JZShaderId id, JZDrawFunc func) override;
+    void removeDrawFunc(JZShaderId id) override;
 
     // 进程里 D2D 是否可用 (老系统/被策略禁用时 false)
     static bool available();

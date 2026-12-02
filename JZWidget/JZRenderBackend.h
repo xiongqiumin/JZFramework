@@ -1,10 +1,17 @@
 #ifndef JZ_RENDER_BACKEND_H_
 #define JZ_RENDER_BACKEND_H_
 #include "JZGlobal.h"
+#include "JZDrawTask.h"
+#include "JZSize.h"
 
 class JZDisplayDevice;
 class JZLayer;
 class JZImage;
+class JZRenderBackend;
+
+// 自定义绘制回调: 拿到抽象后端 (可在其中构造 JZPainter(backend) 立即模式绘制),
+// 不接触任何原生 RT。替代旧的 JZShaderFunc(ID2D1RenderTarget*, ...)。
+using JZDrawFunc = void (*)(JZRenderBackend* backend, const void* input, int size);
 
 // ==================== 渲染后端接口 ====================
 // 只做一件事: 把 JZLayer 里的绘制任务回放到目标并提交。
@@ -19,6 +26,12 @@ class JZFRAMEWORK_API JZRenderBackend
 public:
     virtual ~JZRenderBackend() {}
 
+    // 外部绘制回调注册（替代旧 JZD2DBackend::addShader）。
+    // 回调拿到 JZRenderBackend*（不是原生 RT），可构造 JZPainter(backend) 立即模式绘制。
+    // id 必须 > JZShaderTexture；内置 shader 不可覆盖。
+    virtual bool addDrawFunc(JZShaderId id, JZDrawFunc func) = 0;
+    virtual void removeDrawFunc(JZShaderId id) = 0;
+
     // 绑定目标 + 建帧缓冲 (尺寸为物理像素)。
     // target == nullptr 表示离屏: 实现自建与窗口无关的 CPU 帧缓冲 (D2D 用 WIC 位图)。
     virtual bool init(JZDisplayDevice* device, void* target,
@@ -27,6 +40,10 @@ public:
 
     // 回放本帧绘制任务并提交; 结束后清空任务列表。
     virtual void render(JZLayer* layer) = 0;
+
+    // 把一份现成的绘制流回放到**当前**回放流（不 Begin/EndDraw、不重建状态）。
+    // 供 JZPainter(backend) 立即模式在 endPaint/析构时一次性提交。
+    virtual void replayLayerInCurrentStream(JZLayer* layer) = 0;
 
     // 离屏目标在每帧开始时是否清空: true = 全量重绘, false = 保留上一帧 (增量合成)。
     // 窗口目标忽略本设置。默认 true。
@@ -37,6 +54,9 @@ public:
 
     // DPI/字号变化钩子 (按任务即时创建字体的后端可为空实现)。
     virtual void rebuildFonts() = 0;
+
+    // 目标画布的逻辑尺寸（物理像素 / DPI 缩放）。立即模式 JZPainter 用它设 screen 做粗剔除。
+    virtual JZSize targetSize() const = 0;
 
     // 把当前帧缓冲拷成 JZImage (RGBA8888)。后端不支持时返回 false。
     virtual bool snapshot(JZImage& out) { (void)out; return false; }

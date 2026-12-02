@@ -1,0 +1,788 @@
+{
+  "data": {
+    "units": {
+      "file": "war_assets/data/units.csv"
+    },
+    "skill_effects": {
+      "file": "war_assets/data/skill_effects.csv"
+    },
+    "skills": {
+      "file": "war_assets/data/skills.csv"
+    },
+    "buffs": {
+      "file": "war_assets/data/buffs.csv"
+    },
+    "stars": {
+      "file": "war_assets/data/stars.csv"
+    },
+    "animations": {
+      "file": "war_assets/data/animations.csv"
+    },
+    "vfx": {
+      "file": "war_assets/data/effects.csv"
+    }
+  },
+  "textures": {
+    "terrain": {
+      "file": "war_assets/terrain/terrain.png"
+    },
+    "gold_mine": {
+      "file": "war_assets/terrain/gold_mine.png"
+    },
+    "castle_blue": {
+      "file": "war_assets/castles/castle_blue.png"
+    },
+    "castle_red": {
+      "file": "war_assets/castles/castle_red.png"
+    },
+    "unit_sword": {
+      "file": "war_assets/units/unit_sword.png"
+    },
+    "sword_blue_idle": {
+      "file": "war_assets/units/sword_blue_idle.png"
+    },
+    "sword_blue_move": {
+      "file": "war_assets/units/sword_blue_move.png"
+    },
+    "sword_blue_attack": {
+      "file": "war_assets/units/sword_blue_attack.png"
+    },
+    "sword_blue_die": {
+      "file": "war_assets/units/sword_blue_die.png"
+    },
+    "sword_red_idle": {
+      "file": "war_assets/units/sword_red_idle.png"
+    },
+    "sword_red_move": {
+      "file": "war_assets/units/sword_red_move.png"
+    },
+    "sword_red_attack": {
+      "file": "war_assets/units/sword_red_attack.png"
+    },
+    "sword_red_die": {
+      "file": "war_assets/units/sword_red_die.png"
+    },
+    "unit_archer": {
+      "file": "war_assets/units/unit_archer.png"
+    },
+    "archer_blue_idle": {
+      "file": "war_assets/units/archer_blue_idle.png"
+    },
+    "archer_blue_move": {
+      "file": "war_assets/units/archer_blue_move.png"
+    },
+    "archer_blue_attack": {
+      "file": "war_assets/units/archer_blue_attack.png"
+    },
+    "archer_blue_die": {
+      "file": "war_assets/units/archer_blue_die.png"
+    },
+    "archer_red_idle": {
+      "file": "war_assets/units/archer_red_idle.png"
+    },
+    "archer_red_move": {
+      "file": "war_assets/units/archer_red_move.png"
+    },
+    "archer_red_attack": {
+      "file": "war_assets/units/archer_red_attack.png"
+    },
+    "archer_red_die": {
+      "file": "war_assets/units/archer_red_die.png"
+    },
+    "unit_knight": {
+      "file": "war_assets/units/unit_knight.png"
+    },
+    "knight_blue_idle": {
+      "file": "war_assets/units/knight_blue_idle.png"
+    },
+    "knight_blue_move": {
+      "file": "war_assets/units/knight_blue_move.png"
+    },
+    "knight_blue_attack": {
+      "file": "war_assets/units/knight_blue_attack.png"
+    },
+    "knight_blue_die": {
+      "file": "war_assets/units/knight_blue_die.png"
+    },
+    "knight_red_idle": {
+      "file": "war_assets/units/knight_red_idle.png"
+    },
+    "knight_red_move": {
+      "file": "war_assets/units/knight_red_move.png"
+    },
+    "knight_red_attack": {
+      "file": "war_assets/units/knight_red_attack.png"
+    },
+    "knight_red_die": {
+      "file": "war_assets/units/knight_red_die.png"
+    },
+    "unit_mage": {
+      "file": "war_assets/units/unit_mage.png"
+    },
+    "mage_blue_idle": {
+      "file": "war_assets/units/mage_blue_idle.png"
+    },
+    "mage_blue_move": {
+      "file": "war_assets/units/mage_blue_move.png"
+    },
+    "mage_blue_attack": {
+      "file": "war_assets/units/mage_blue_attack.png"
+    },
+    "mage_blue_die": {
+      "file": "war_assets/units/mage_blue_die.png"
+    },
+    "mage_red_idle": {
+      "file": "war_assets/units/mage_red_idle.png"
+    },
+    "mage_red_move": {
+      "file": "war_assets/units/mage_red_move.png"
+    },
+    "mage_red_attack": {
+      "file": "war_assets/units/mage_red_attack.png"
+    },
+    "mage_red_die": {
+      "file": "war_assets/units/mage_red_die.png"
+    },
+    "unit_priest": {
+      "file": "war_assets/units/unit_priest.png"
+    },
+    "priest_blue_idle": {
+      "file": "war_assets/units/priest_blue_idle.png"
+    },
+    "priest_blue_move": {
+      "file": "war_assets/units/priest_blue_move.png"
+    },
+    "priest_blue_attack": {
+      "file": "war_assets/units/priest_blue_attack.png"
+    },
+    "priest_blue_die": {
+      "file": "war_assets/units/priest_blue_die.png"
+    },
+    "priest_red_idle": {
+      "file": "war_assets/units/priest_red_idle.png"
+    },
+    "priest_red_move": {
+      "file": "war_assets/units/priest_red_move.png"
+    },
+    "priest_red_attack": {
+      "file": "war_assets/units/priest_red_attack.png"
+    },
+    "priest_red_die": {
+      "file": "war_assets/units/priest_red_die.png"
+    }
+  },
+  "clips": {
+    "sword_blue_idle": {
+      "texture": "sword_blue_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "sword_blue_move": {
+      "texture": "sword_blue_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "sword_blue_attack": {
+      "texture": "sword_blue_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "sword_blue_die": {
+      "texture": "sword_blue_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    },
+    "sword_red_idle": {
+      "texture": "sword_red_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "sword_red_move": {
+      "texture": "sword_red_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "sword_red_attack": {
+      "texture": "sword_red_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "sword_red_die": {
+      "texture": "sword_red_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    },
+    "archer_blue_idle": {
+      "texture": "archer_blue_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "archer_blue_move": {
+      "texture": "archer_blue_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "archer_blue_attack": {
+      "texture": "archer_blue_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "archer_blue_die": {
+      "texture": "archer_blue_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    },
+    "archer_red_idle": {
+      "texture": "archer_red_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "archer_red_move": {
+      "texture": "archer_red_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "archer_red_attack": {
+      "texture": "archer_red_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "archer_red_die": {
+      "texture": "archer_red_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    },
+    "knight_blue_idle": {
+      "texture": "knight_blue_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "knight_blue_move": {
+      "texture": "knight_blue_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "knight_blue_attack": {
+      "texture": "knight_blue_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "knight_blue_die": {
+      "texture": "knight_blue_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    },
+    "knight_red_idle": {
+      "texture": "knight_red_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "knight_red_move": {
+      "texture": "knight_red_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "knight_red_attack": {
+      "texture": "knight_red_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "knight_red_die": {
+      "texture": "knight_red_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    },
+    "mage_blue_idle": {
+      "texture": "mage_blue_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "mage_blue_move": {
+      "texture": "mage_blue_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "mage_blue_attack": {
+      "texture": "mage_blue_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "mage_blue_die": {
+      "texture": "mage_blue_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    },
+    "mage_red_idle": {
+      "texture": "mage_red_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "mage_red_move": {
+      "texture": "mage_red_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "mage_red_attack": {
+      "texture": "mage_red_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "mage_red_die": {
+      "texture": "mage_red_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    },
+    "priest_blue_idle": {
+      "texture": "priest_blue_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "priest_blue_move": {
+      "texture": "priest_blue_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "priest_blue_attack": {
+      "texture": "priest_blue_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "priest_blue_die": {
+      "texture": "priest_blue_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    },
+    "priest_red_idle": {
+      "texture": "priest_red_idle",
+      "grid": [
+        224,
+        256,
+        2,
+        0.3
+      ],
+      "loop": true
+    },
+    "priest_red_move": {
+      "texture": "priest_red_move",
+      "grid": [
+        224,
+        256,
+        4,
+        0.15
+      ],
+      "loop": true
+    },
+    "priest_red_attack": {
+      "texture": "priest_red_attack",
+      "grid": [
+        224,
+        256,
+        3,
+        0.225
+      ],
+      "loop": false
+    },
+    "priest_red_die": {
+      "texture": "priest_red_die",
+      "grid": [
+        224,
+        256,
+        2,
+        0.2
+      ],
+      "loop": false
+    }
+  },
+  "actionSets": {
+    "sword_blue": {
+      "idle": {
+        "clip": "sword_blue_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "sword_blue_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "sword_blue_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "sword_blue_die",
+        "loop": false
+      }
+    },
+    "sword_red": {
+      "idle": {
+        "clip": "sword_red_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "sword_red_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "sword_red_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "sword_red_die",
+        "loop": false
+      }
+    },
+    "archer_blue": {
+      "idle": {
+        "clip": "archer_blue_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "archer_blue_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "archer_blue_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "archer_blue_die",
+        "loop": false
+      }
+    },
+    "archer_red": {
+      "idle": {
+        "clip": "archer_red_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "archer_red_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "archer_red_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "archer_red_die",
+        "loop": false
+      }
+    },
+    "knight_blue": {
+      "idle": {
+        "clip": "knight_blue_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "knight_blue_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "knight_blue_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "knight_blue_die",
+        "loop": false
+      }
+    },
+    "knight_red": {
+      "idle": {
+        "clip": "knight_red_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "knight_red_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "knight_red_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "knight_red_die",
+        "loop": false
+      }
+    },
+    "mage_blue": {
+      "idle": {
+        "clip": "mage_blue_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "mage_blue_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "mage_blue_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "mage_blue_die",
+        "loop": false
+      }
+    },
+    "mage_red": {
+      "idle": {
+        "clip": "mage_red_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "mage_red_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "mage_red_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "mage_red_die",
+        "loop": false
+      }
+    },
+    "priest_blue": {
+      "idle": {
+        "clip": "priest_blue_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "priest_blue_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "priest_blue_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "priest_blue_die",
+        "loop": false
+      }
+    },
+    "priest_red": {
+      "idle": {
+        "clip": "priest_red_idle",
+        "loop": true
+      },
+      "move": {
+        "clip": "priest_red_move",
+        "loop": true
+      },
+      "attack": {
+        "clip": "priest_red_attack",
+        "loop": false,
+        "events": {
+          "1": "hit"
+        }
+      },
+      "die": {
+        "clip": "priest_red_die",
+        "loop": false
+      }
+    }
+  }
+}

@@ -479,9 +479,13 @@ struct JZD2DBackend::Impl
     };
     std::vector<StrokeEntry> strokes;
 
-    // 注册的 CPU 绘制 shader (D2D1.0 无 GPU 可编程管线; 只作用于 ShaderTask)
-    using ShaderFunc = void (*)(ID2D1RenderTarget*, const char*);
-    std::map<JZShaderId, ShaderFunc> shaders;
+    // 注册的外部绘制回调 (backend-neutral; 只作用于 ShaderTask)
+    std::map<JZShaderId, JZDrawFunc> drawFuncs;
+
+    // 当前回放目标：仅在 replay 期间有效，原生 RT 留在 Impl 内部。
+    // 外部绘制回调（立即模式 JZPainter）靠它把嵌套绘制流回放到同一个目标上。
+    ID2D1RenderTarget* sinkRt = nullptr;
+    bool nestedReplay = false;
 
     // 省略号 trimming sign (排版省略用), 按 TextFormat 缓存一个。
     ComPtr<IDWriteInlineObject> ellipsisSign;
@@ -809,18 +813,18 @@ bool JZD2DBackend::available()
     return cached == 1;
 }
 
-bool JZD2DBackend::addShader(JZShaderId id, JZShaderFunc shader)
+bool JZD2DBackend::addDrawFunc(JZShaderId id, JZDrawFunc func)
 {
-    if (!m_d || !shader || id <= JZShaderTexture)
+    if (!m_d || !func || id <= JZShaderTexture)
         return false;
-    m_d->shaders[id] = shader;
+    m_d->drawFuncs[id] = func;
     return true;
 }
 
-void JZD2DBackend::removeShader(JZShaderId id)
+void JZD2DBackend::removeDrawFunc(JZShaderId id)
 {
     if (m_d)
-        m_d->shaders.erase(id);
+        m_d->drawFuncs.erase(id);
 }
 
 bool JZD2DBackend::acquireFontEngine()
@@ -971,6 +975,16 @@ void JZD2DBackend::rebuildFonts()
     // 省略号按 TextFormat 指针缓存; 旧 fmt 已释放, 新分配可能复用地址 ⇒ 必须一起失效。
     m_d->ellipsisSign.Reset();
     m_d->ellipsisFmt = nullptr;
+}
+
+JZSize JZD2DBackend::targetSize() const
+{
+    if (!m_d)
+        return JZSize();
+    const float s = (m_d->device && m_d->device->scale() > 0.0f)
+        ? m_d->device->scale() : 1.0f;
+    return JZSize((int)std::lround(m_d->physW / s),
+                  (int)std::lround(m_d->physH / s));
 }
 
 bool JZD2DBackend::snapshot(JZImage& out)
@@ -1299,6 +1313,22 @@ void JZD2DBackend::render(JZLayer* layer)
     layer->clearTasks();
 }
 
+void JZD2DBackend::replayLayerInCurrentStream(JZLayer* layer)
+{
+    Impl& d = *m_d;
+    if (!layer || !d.sinkRt || d.nestedReplay)
+        return;
+    d.nestedReplay = true;
+    D2D1_MATRIX_3X2_F savedTransform;
+    d.sinkRt->GetTransform(&savedTransform);
+    const bool savedClip = d.clipPushed;
+    replay(layer, d.sinkRt);
+    // 嵌套 painter 的 Push/Pop 会重设世界变换；外层变换必须保留。
+    d.sinkRt->SetTransform(savedTransform);
+    d.clipPushed = savedClip;
+    d.nestedReplay = false;
+}
+
 void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
 {
     Impl& d = *m_d;
@@ -1517,6 +1547,7 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
 
     apply(cur);
 
+    d.sinkRt = rt;
     for (auto& task : layer->tasks())
     {
         switch (task->type) {
@@ -1675,9 +1706,9 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
         case JZDrawTask::Shader: {
             auto* t = static_cast<JZShaderTask*>(task.get());
             if (!t->input.isEmpty()) {
-                auto it = d.shaders.find(t->shader);
-                if (it != d.shaders.end() && it->second)
-                    it->second(rt, t->input.constData());
+                auto it = d.drawFuncs.find(t->shader);
+                if (it != d.drawFuncs.end() && it->second)
+                    it->second(this, t->input.constData(), t->input.size());
             }
             break;
         }
@@ -1789,6 +1820,7 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
     // 本帧的刷子统一释放 (画完才能放: D2D 的图元在 EndDraw 时才真正栅格化)
     for (ID2D1Brush* b : brushPool)
         b->Release();
+    d.sinkRt = nullptr;
 }
 
 // 离屏合成入口 (JZPainter(JZImage&) 的析构路径): 用一次性的 D2D 离屏后端完成。

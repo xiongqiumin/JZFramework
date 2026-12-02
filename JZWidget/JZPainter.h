@@ -14,6 +14,7 @@
 
 class JZWidget;
 class JZDisplayDevice;
+class JZRenderBackend;
 
 // 绘制入口: 在 paintEvent 中由 JZDisplayDevice 创建并下发。
 // 所有绘制调用不直接写屏, 而是向当前图层追加 JZDrawTask (等价 LVGL 在 DRAW 事件回调里 lv_draw_xxx)。
@@ -35,9 +36,21 @@ public:
     //   - 坐标是**逻辑**的 (与窗口那条路同构), 由设备 DPI 缩放换算到物理像素;
     //   - canvas 为空表示"整块画布"(调用方通常传逻辑尺寸)。
     explicit JZPainter(JZDisplayDevice* device, const JZRect& canvas);
+
+    // 立即模式: 供 JZDrawFunc 回调使用。仍像普通 painter 一样生成 JZDrawTask,
+    // 只是目标不是窗口/离屏设备的 layer, 而是自持 layer; endPaint()/析构时一次性
+    // 调 backend->replayLayerInCurrentStream() 回放到当前回放流。
+    explicit JZPainter(JZRenderBackend* backend);
     ~JZPainter();   // 发 Pop 平衡构造时的 Push (未配对的 save 一并自动闭合)
 
-    void endDevice();
+    // 结束绘制并把本 painter 的任务提交到目标 (三种模式统一出口):
+    //   - 立即模式 (JZDrawFunc 回调): 一次性回放到 backend 的当前回放流;
+    //   - 离屏 image 模式: 合成回目标像素缓冲;
+    //   - 离屏设备模式: 回放到设备自己的帧缓冲;
+    //   - 窗口模式: 无事可做 (任务已直接追加到控件图层)。
+    // 一次性: 提交后目标指针全部置空, 重复调用 (析构再调/重复 end) 是空操作;
+    // 有 save() 没 restore() 时告警并放弃本次绘制 (不提交)。
+    void endPaint();
 
     void setPen(const JZPen& pen);
     JZPen pen() const;
@@ -149,7 +162,9 @@ public:
 
     // 椭圆 (圆为 w==h): 描边用当前 pen。
     void drawEllipse(int x, int y, int w, int h);
+    // 纯色填充椭圆; 区域语义与 JZRect 一致 [x..x+w-1]×[y..y+h-1]。
     void fillEllipse(int x, int y, int w, int h, const JZColor& color);
+    void fillEllipse(const JZRect& rc, const JZColor& color);
 
     // 经过 points 的平滑曲线 (Catmull-Rom 展开为三次贝塞尔, 等价 Qt 的 drawPolyline
     // 平滑版)。至少需要 2 个点。
@@ -171,6 +186,8 @@ private:
                      bool evenOdd = false);
 
     // 把当前完整状态 (pen/brush/font/clip/matrix) 以 Push 任务写入绘制流。
+    // 补齐未闭合的 Push, 保持绘制流状态配对 (endPaint 提交前调用)。
+    void closeStream();
     void pushState();
 
     // 祖先裁剪: 向上找到开启 setClipChildren() 的祖先控件 (如滚动区 viewport),
@@ -189,6 +206,7 @@ private:
 
     JZLayer* m_layer = nullptr;
     JZWidget* m_widget = nullptr;
+    JZRenderBackend* m_backend = nullptr;   // 非 null = 立即模式 (JZDrawFunc 回调内)
 
     // 离屏绘制 (JZPainter 作用于 JZImage) 时, 本 painter 自持一个图层, 析构时回写入 image。
     JZLayer m_ownLayer;
@@ -207,6 +225,7 @@ private:
     JZMatrix2D m_matrix;          // 当前变换矩阵: 控件本地坐标的累积变换 (每个控件绘制前为单位矩阵)
 
     int m_streamDepth = 0;      // 已写入绘制流、待析构 Pop 平衡的 Push 数
+    int m_baseDepth = 0;        // 构造自带的 Push 数 (构造后固定); 超过它 = 调用方有 save 未 restore
 
     JZPen m_pen;
     JZBrush m_brush;

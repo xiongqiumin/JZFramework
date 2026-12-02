@@ -6,6 +6,8 @@ set(JZDOCUMENT_SOURCES
     JZDocxReader.cpp
     JZXlsxReader.cpp
     JZPdfBackend.cpp
+    JZCsv.h
+    JZCsv.cpp
 )
 
 convert_to_abs_paths(JZDOCUMENT_SOURCES)

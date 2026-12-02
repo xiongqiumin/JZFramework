@@ -1,0 +1,10 @@
+# 特效表 (表现层): 技能触发时生成的粒子外观, 与技能规则表分离。
+# key 由 skills.csv 的 type 映射: critical/multishot/charge/aoe/heal, 另有 starup。
+# frame 对应 particle_art.h 的帧名: white/yellow/orange/red/cyan/magenta/green/gray
+key,frame,count,size,gravity
+critical,orange,6,4,-20
+multishot,gray,3,3,20
+charge,yellow,8,5,-15
+aoe,cyan,14,6,-20
+heal,green,6,4,-20
+starup,yellow,10,5,-30

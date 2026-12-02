@@ -54,6 +54,12 @@ public:
     void registerDragAndDrop(JZWindow* w) override;
     void revokeDragAndDrop(JZWindow* w) override;
 
+    // 后台模式: env JZ_GAME_BACKGROUND=1 时窗口照常 create (HWND/device 有效、
+    // showEvent/场景循环照常触发), 但不显示、且所有绘制请求丢弃 → 逻辑推进但不画。
+    // 实现与注释见 .cpp。
+    static bool backgroundMode();
+    void onInvalidate(JZWindow* w, const JZRect& rc) override;
+
     // 缓存的默认输入上下文 (IMC): 窗口创建后**始终保持关联**, 不随焦点断开关联 ——
     // 断开会让输入法把中/英状态重置成默认中文(见 updateImeContext 的说明)。
     void* imeContext() const { return m_imeContext; }

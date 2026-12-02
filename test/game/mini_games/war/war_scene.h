@@ -2,17 +2,23 @@
 #define WAR_SCENE_H_
 
 #include "JZGameScene.h"
+#include "JZCore/JZEvent.h"
+#include "JZCore/JZEventLoop.h"
+#include "JZJson/JZJson.h"
 #include "JZSprite.h"
 #include "JZParticle.h"
 #include "JZAnimatedSprite.h"
 #include "JZSpriteLayer.h"
 #include "JZSpriteAction.h"
 #include "JZBehaviorTree.h"
+#include "JZUtilityAI.h"
 #include "JZTileMap.h"
 #include "JZTilePathFinder.h"
 #include "JZPixmap.h"
 
 #include "unit_local_path.h"   // 局部寻路 (与 test_game_path_cross 共用同一份实现)
+#include "war_skills.h"
+#include "war_stats.h"        // 玩法数据: CSV 兵种/技能/升星 + Buff
 
 #include <cstdint>
 #include <memory>
@@ -22,6 +28,25 @@
 
 class JZMouseEvent;
 struct JZSceneMouseEvent;
+class WarEnvServer;
+
+// 网络线程 post 给 WarScene 的自定义事件 (type >= JZEvent_user 才进 customEvent)。
+// 只作跨线程传输载体: customEvent 里把内容拷到普通结构体, 框架随后 delete 事件对象。
+enum { WarEnvEvent_Type = JZEvent_user + 30 };
+
+class WarEnvEvent : public JZEvent
+{
+public:
+    enum Kind { Start, Reset, State, Policy, End };
+    WarEnvEvent(Kind kind, int seq, unsigned int seed = 0);
+    void setData(const Json::Value& d) { data = d; }
+
+    Kind kind;
+    int seq;
+    unsigned int seed;
+    Json::Value data;
+    Json::Value* result = nullptr;   // 游戏线程处理后填入 reply, 网络线程 postEventAndWait 后统一发出
+};
 
 // ============================================================================
 // 方格冒险沙盘 (H3 大地图形制, 演示用最小闭环):
@@ -38,7 +63,8 @@ class WarScene : public JZGameScene
 {
 public:
     enum class Team { Blue = 0, Red = 1 };
-    enum class UnitKind { Sword, Archer, Knight, Count };
+    // 顺序与 units.csv 一致 (Sword/Archer/Knight/Mage/Priest), Count = 数量。
+    enum class UnitKind { Sword, Archer, Knight, Mage, Priest, Count };
     enum class Order { Guard, Move, AttackUnit, AttackCastle };
 
     WarScene();     // 一次性加载素材 (不随进出页面重来)
@@ -47,6 +73,8 @@ public:
     void setAutoMode(bool on) { m_autoPilot = on; }
     // 冒烟验证: 跑到 ~2s 时抓一帧落盘 (与 mario/fruit 同一约定)
     void setShotPath(const std::string& path) { m_shotPath = path; }
+    // RL 环境服务: 启动后场景时间由 step 命令推进, 键盘输入不再生效。
+    void setEnvServer(bool on, int port = 8765, int waitMs = 30000);
 
     void onShow() override;
     void update(double dt) override;
@@ -58,8 +86,10 @@ public:
 protected:
     void sceneMousePressEvent(JZSceneMouseEvent* event) override;
     void sceneMouseMoveEvent(JZSceneMouseEvent* event) override;
+    void customEvent(JZEvent* event) override;   // RL: 游戏线程收网络命令
 
 private:
+    friend class WarEnvServer;
     using Cell = std::pair<int, int>;
 
     struct Unit : public JZAnimatedSprite {
@@ -96,6 +126,11 @@ private:
         Cell moveTarget{0, 0};      // Order::Move 的目标
         int chaseId = -1;           // Order::AttackUnit 的目标
         bool hold = false;          // 站桩: 不回击、不追人 (回城疗伤时用)
+        // 成长 / 技能 / Buff (组合式: 技能实例 + Buff 实例, 都引用数据表定义)
+        double xp = 0;              // 累计经验 (击杀 + 命中)
+        int star = 0;               // 星数 0..3 (见 stars.csv)
+        std::vector<WarSkillInstance> skills;
+        std::vector<WarBuffInstance> buffs;
         // 电脑方: 每个红方单位自己一棵树 (节点里带 Running 记忆, 不能跨单位共享)
         std::unique_ptr<JZBehaviorTree> ai;
     };
@@ -109,6 +144,10 @@ private:
         double spawnTimer = 0;
         int spawnCount = 0;         // 已造兵数 (兵种轮换用, 见 updateSpawning)
         JZPixmap art;
+        // 战略层: 城堡自己决定造什么兵/攒钱 (效用决策); 单位层行为树不受影响。
+        std::unique_ptr<JZUtilityAI> strategy;
+        std::string strategyChoice;  // 最近一次决策名 (HUD/调试)
+        double strategyScore = 0;
     };
 
     struct Mine {
@@ -119,9 +158,19 @@ private:
 
     // 箭矢: 二次贝塞尔弧线 + 有限范围追踪。p0=出弦点, p2=瞄准点, p1=抬高的控制点。
     // 目标离开追踪范围后停止更新 p2, 箭沿当前轨迹飞完; 落点不在目标判定内就不结算伤害。
+    // 效果执行上下文: 由触发器创建, 依次流过技能的每个效果。
+    struct WarEffectContext {
+        Unit* source = nullptr;     // 施法者
+        Unit* target = nullptr;     // 主目标 (可能空, 如 onAttack)
+        double value = 0;           // 伤害/治疗量, 可被 rollMul 等效果修改
+        double x = 0, y = 0;        // 效果焦点 (范围/特效用)
+    };
+
     struct Arrow : public JZSprite {
         Team team = Team::Blue;
         double damage = 0;
+        int ownerId = -1;           // 射手 id (经验归属)
+        UnitKind kind = UnitKind::Archer;  // 射手兵种: 命中时可再走效果链
         int targetId = -1;
         int targetCastle = -1;
         double p0x = 0, p0y = 0;
@@ -136,10 +185,10 @@ private:
     };
 
     // ---- 初始化 ----
-    void buildMap();
+    // seed=0 表示沿用旧的随机种子行为; RL 通过 reset(seed) 传入固定值。
+    void buildMap(uint32_t seed = 0);
     void loadResources();
-    void loadFallbackSvgResources();   // 无 manifest/素材时用 JZSvg 现场生成并染色
-    void resetBattle();
+    void resetBattle(uint32_t seed = 0);
 
     // ---- 查询 ----
     JZBody mapExtent() const;
@@ -183,6 +232,11 @@ private:
     void orderAttackUnit(Unit& u, int targetId);
     void orderAttackCastle(Unit& u, int castleIndex);
 
+    // ---- 战略层 (效用决策, 城堡级) ----
+    // 只决定"造什么兵/攒钱", 不下发单位指令 —— 单位层仍是各自的行为树。
+    void attachStrategy(Castle& c);
+    void updateStrategy(double dt);
+
     // ---- 电脑方 AI (行为树) ----
     // 一个单位一棵树: 节点里带 Running 位置记忆, 所以结构不能跨单位共享;
     // 但"怎么搭"是同一个函数, 差异全在参数与黑板里。
@@ -195,6 +249,7 @@ private:
     void updateEconomy(double dt);
     void updateSpawning(double dt);
     void updateHealing(double dt);      // 在自家城堡范围内回血
+    void updateBuffs(double dt);        // 技能 Buff 计时与周期效果 (牧师治疗)
     void updateUnits(double dt);
     void updateCameraControl(double dt);
     bool recruit(Team team, UnitKind kind, bool free = false);
@@ -202,11 +257,26 @@ private:
     void spawnInitialGuards();
     void onUnitEvent(int id, const std::string& event);
     void onUnitFinished(int id, const std::string& action);
+    void damageUnit(Unit& victim, double amount, Unit* attacker,
+                    const std::string& effect = "basic");  // 统一伤害结算 (经验/统计归属)
+    void addXp(Unit& u, double amount);
+    // 组合式效果执行: 一个效果按 type 分派, 修改 ctx (可被多个效果串起来)
+    void executeEffect(const WarSkillEffectDef& fx, WarEffectContext& ctx);
+    // 触发单位身上匹配 trigger 的所有技能, 依次执行其效果列表
+    void fireTriggers(Unit& u, WarTrigger trigger, WarEffectContext& ctx);
+    // Buff 修饰: 先加后乘两段式 (遍历单位 buffs 累加)
+    WarStatMod buffDamageMod(const Unit& u) const;
+    WarStatMod buffMoveMod(const Unit& u) const;
+    void applyBuff(Unit& u, const WarBuffDef& def, int applierId = -1);
+    void consumeHitBuffs(Unit& u);
+    void tickBuff(Unit& u, WarBuffInstance& b, double dt);
     void damageCastle(int index, double amount, Team byTeam);
-    void spawnArrow(Unit& u);
+    void spawnArrows(Unit& u, int shots, double spread, double scale, double baseDamage);
     void updateArrows(double dt);
     void resolveArrowHit(Arrow& a);
     void burstAt(double x, double y, int count, int frame, double size, double gravity);
+    // 按 effects.csv 的 key 生成粒子特效 (技能表现与规则分离)。
+    void effectBurst(const std::string& key, double x, double y);
 
     // ---- 托管 (蓝方交给 AI) ----
     void setAutoPilot(bool on);
@@ -246,8 +316,8 @@ private:
     int m_riverCenter = 0;
     int m_riverWidth = 0;
     JZPixmap m_castleArt[2];
-    JZPixmap m_unitIcons[3];
-    std::shared_ptr<const JZSpriteActionSet> m_unitActions[2][3];
+    JZPixmap m_unitIcons[(int)UnitKind::Count];
+    std::shared_ptr<const JZSpriteActionSet> m_unitActions[2][(int)UnitKind::Count];
 
     JZSpriteLayer m_units;
     JZSpriteLayer m_arrows;
@@ -262,7 +332,24 @@ private:
     double m_elapsed = 0;
     std::string m_shotPath;
     bool m_shotDone = false;
+    WarBattleStats m_stats;         // 调参统计: 队伍/兵种/效果三维聚合
     bool m_minimapDrag = false;
+
+    // ---- RL 环境: 回合逻辑与事件处理都在 WarScene, WarEnvServer 只做网络层 ----
+    std::unique_ptr<WarEnvServer> m_envServer;
+    bool m_envStarted = false;
+    JZEventLoop* m_envWaitLoop = nullptr;
+    int m_roundSeq = 0;
+    int m_envTick = 0;
+    bool beginRlRound();              // update 顶部调用: 发 round_begin / 等事件 / 分发
+    void doReset(unsigned int seed, bool starting);
+
+    double m_envDamageEnemyCastle = 0; // 自上一个 step 起累计的事件增量
+    double m_envDamageOwnCastle = 0;
+    int m_envKills = 0;
+    int m_envDeaths = 0;
+    int m_envMinesGained = 0;
+    int m_envMinesLost = 0;
 };
 
 #endif // WAR_SCENE_H_

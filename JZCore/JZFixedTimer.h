@@ -31,6 +31,11 @@ class JZFixedTimerThread;
 //   · 其它平台(嵌入式/Linux): 仍由框架定时器驱动(与改造前完全一致, 不引入线程),
 //     唤醒精度就是平台时钟粒度 —— 这些平台上 tick 本来就是天花板, 换机制不会更准。
 //
+// 快跑模式 (setFastMode(true)): "全力跑" —— 每轮消息循环发一帧 sigTimeout, 立刻自排下一拍,
+// 不做墙钟对齐 / 补帧 / 落后停机 (那些是固定步模式才有的概念)。interval() 仍是原步长,
+// 调用方 dt 照旧按 interval/1000 算 (见 JZGameScene::onLogicTick) —— 只是墙钟上跑得快。
+// 用 singleShot(0) 投递而非同一回调里死循环: 保证消息循环还能处理输入/其它事件。
+//
 // 补帧分批: 单次唤醒最多补 kMaxFramesPerWake(8) 帧就返回消息循环, 欠账没还清时立刻
 // 再排一次 —— 于是"补一批 -> 渲染一帧 / 收输入 -> 再补一批", 时间轴仍按墙钟对齐不漂移,
 // 不会像原来那样一口气连补 30 帧把窗口冻住。
@@ -51,6 +56,11 @@ public:
 
     bool isActive() const;
     int interval() const;
+
+    // 快跑模式: 忽略墙钟步长/补帧/落后停机, 每轮消息循环发一帧 (后台无渲染时用)。
+    // interval() 不变, 调用方 dt 仍按 interval/1000 算。可在 start 前/运行中切换。
+    void setFastMode(bool on) { m_fast = on; }
+    bool fastMode() const { return m_fast; }
 
     // 单次最多补帧数(默认 5)。
     void setMaxCatchUp(int frames);
@@ -94,7 +104,12 @@ private:
 #endif
     std::atomic<int> m_interval;         // 当前步长(ms); 0 = 未启动。计时线程也要读, 故用原子
     std::atomic<uint64_t> m_generation{0}; // 每次成功 start() +1; tick 内重启要中断当前补帧批次
+    // 不可重入: sigTimeout 槽里跑嵌套事件循环时, 同一对象可能被再投一次 tick()。
+    // 嵌套的那次直接丢弃 —— 墙钟基准 m_nextEmitNs 不变, 欠的帧由外层下一批自然补回。
+    // 只在对象所属线程读写 (Windows 计时线程只投递, 不碰本成员), 无需原子/锁。
+    bool m_emitting = false;
     int m_maxCatchUp;                    // 单次最多补帧数 (超过则报错停机)
+    bool m_fast = false;                 // 快跑模式 (见 setFastMode)
     int m_maxFramesPerWake = 4;          // 补帧分批的每批大小 (见 setMaxFramesPerWake)
     int64_t m_nextEmitNs;                // 下一次应发射的墙钟偏移(纳秒, 相对启动时刻), 不因补帧漂移
     int64_t m_frameCount;                // 已发射帧数

@@ -56,6 +56,9 @@ set(JZGame_SOURCES
     JZBehaviorNode.cpp
     JZBehaviorTree.h
     JZBehaviorTree.cpp
+    # 效用决策 (战略层): 独立考虑因素/响应曲线/惯性/冷却, 不依赖行为树
+    JZUtilityAI.h
+    JZUtilityAI.cpp
     # 2D 基础: 碰撞体(AABB) / 精确形状 / 图元族 / 动画播放器 / 带动画的精灵
     #   图元族对齐 QGraphicsItem: 基类 + 形状基类 + Rect/Ellipse/Pixmap 三个叶子
     JZBody.h

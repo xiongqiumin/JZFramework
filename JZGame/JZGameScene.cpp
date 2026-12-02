@@ -41,6 +41,17 @@ void JZGameScene::setMaxCatchUp(int frames)
     m_maxCatchUp = frames > 0 ? frames : 1;
 }
 
+void JZGameScene::setLogicFastMode(bool on)
+{
+    if (m_logic)
+        m_logic->setFastMode(on);
+}
+
+bool JZGameScene::logicFastMode() const
+{
+    return m_logic && m_logic->fastMode();
+}
+
 void JZGameScene::setMaxFramesPerWake(int frames)
 {
     if (m_logic)

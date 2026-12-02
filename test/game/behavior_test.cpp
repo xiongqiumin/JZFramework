@@ -3,6 +3,7 @@
 #include "JZBehaviorTree.h"
 #include "JZBehaviorNode.h"
 #include "JZBehaviorBoard.h"
+#include "JZUtilityAI.h"
 
 #include <cstdio>
 #include <functional>
@@ -267,6 +268,82 @@ void testMisc()
     check(empty.tick(0.016) == JZBehaviorStatus::Failure, "tree without a root reports failure");
 }
 
+// ---- 独立效用决策器 JZUtilityAI ----
+void testUtilityAI()
+{
+    check(jzUtilityCurveValue(JZUtilityCurve::Linear, 0.5) > 0.49 &&
+          jzUtilityCurveValue(JZUtilityCurve::Linear, 0.5) < 0.51,
+          "utility curve linear");
+    check(jzUtilityCurveValue(JZUtilityCurve::Sigmoid, 0.0) < 0.1 &&
+          jzUtilityCurveValue(JZUtilityCurve::Sigmoid, 1.0) > 0.9,
+          "utility curve sigmoid endpoints");
+    check(jzUtilityCurveValue(JZUtilityCurve::Step, 0.49) == 0.0 &&
+          jzUtilityCurveValue(JZUtilityCurve::Step, 0.5) == 1.0,
+          "utility curve step at 0.5");
+
+    // 几何平均: 任一因素为 0 → 整项 0, 不被其它高分掩盖。
+    double a = 0.0, b = 0.0;
+    JZUtilityAI ai;
+    ai.setThinkInterval(0.0);
+    ai.setInertia(0.0);
+    auto& farm = ai.addAction("farm", [&] { ++a; });
+    farm.add("food", [&] { return 0.0; });        // 0 分因素
+    farm.add("safe", [&] { return 1.0; });
+    check(farm.score() == 0.0, "utility action geometric mean with zero factor");
+
+    auto& war = ai.addAction("war", [&] { ++b; });
+    war.add("target", [&] { return 1.0; });
+    // gold 从 0.9 起: war 几何平均 = sqrt(1*0.9)=0.949 > farm 0 → 选 war
+    double gold = 0.9;
+    war.add("gold", [&] { return gold; });
+    ai.tick(0.016);
+    check(b == 1 && a == 0 && ai.chosenName() == "war",
+          "utility AI picks highest scoring action");
+
+    // gold 掉到 0.1: 用 minScore 门槛挡掉低分局 → war sqrt(1*0.1)=0.316 不够 → 无动作
+    gold = 0.1;
+    ai.setMinScore(0.5);
+    ai.tick(0.016);
+    check(b == 1 && ai.chosenIndex() == -1, "utility AI minScore rejects low score");
+
+    // 冷却: 执行后进冷却期间分恒 0, 冷却结束恢复。
+    JZUtilityAI cd;
+    cd.setThinkInterval(0.0);
+    cd.setInertia(0.0);
+    int runs = 0;
+    auto& hit = cd.addAction("hit", [&] { ++runs; }, 1.0, 1.0);
+    hit.add("always", [&] { return 1.0; });
+    cd.tick(0.016);                 // 执行, 进 1s 冷却
+    check(runs == 1 && hit.coolingDown(), "utility action enters cooldown");
+    cd.tick(0.5);
+    check(runs == 1 && hit.score() == 0.0, "cooldown keeps score at zero");
+    // tick(0.6) 会先推进冷却到 0, 再评分执行; 所以这一次就已经是第 2 次执行。
+    check(cd.tick(0.6) && runs == 2 && hit.coolingDown(),
+          "cooldown expires and action can run again");
+
+    // 惯性: 当前动作加分, 分数接近时不换。
+    // 先让 y 成为当前动作 (0.6 > 0.5), 再把 y 的分数降到 0.5:
+    // 此时 x=0.5, y=0.5+惯性0.3=0.8 → 仍选 y; interrupt 后惯性消失 → x 胜出。
+    JZUtilityAI iner;
+    iner.setThinkInterval(0.0);
+    iner.setInertia(0.3);
+    int xRuns = 0, yRuns = 0;
+    auto& x = iner.addAction("x", [&] { ++xRuns; });
+    x.add("v", [&] { return 0.5; });
+    double yv = 0.6;
+    auto& y = iner.addAction("y", [&] { ++yRuns; });
+    y.add("v", [&] { return yv; });
+    iner.tick(0.016);
+    check(yRuns == 1 && iner.chosenName() == "y", "utility AI picks higher initial action");
+    yv = 0.5;                         // 两者原始分相同, y 靠惯性保持
+    iner.tick(0.016);
+    check(yRuns == 2 && xRuns == 0 && iner.chosenName() == "y",
+          "utility AI inertia keeps current action");
+    iner.interrupt();                 // 清惯性, 下次重新评分 → x 胜出 (同分取先)
+    iner.tick(0.016);
+    check(xRuns == 1 && iner.chosenName() == "x", "utility AI interrupt drops inertia");
+}
+
 } // namespace
 
 int test_game_behavior()
@@ -279,6 +356,7 @@ int test_game_behavior()
     testInterrupt();
     testUtility();
     testUtilityRunning();
+    testUtilityAI();
     testBlackboard();
     testMisc();
     std::printf("behavior_test: %d checks, %d failed\n", g_checks, g_failed);

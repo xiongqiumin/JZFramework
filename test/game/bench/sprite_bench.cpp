@@ -8,7 +8,7 @@
 //              测"任务提交+回放"的 CPU 成本, 不代表窗口 GPU 路径。
 //   --windowed: 真窗口 + HwndRenderTarget (GPU), 端到端一帧的成本 —— 真实游戏路径。
 //              用法: sprite_bench.exe --windowed --n 1000 --mode 0|1|2|3|4
-//              mode 4 = 自定义 shader 批 (注册函数拿到 D2D target, 直接画 1000 个椭圆)
+//              mode 4 = 自定义绘制批 (注册函数用 JZPainter(backend) 立即模式, 画 1000 个椭圆)
 //              --no-vsync = 窗口目标用 IMMEDIATELY, 不按 60Hz 等待 (对照用)
 #include "JZGameScene.h"
 #include "JZLayer.h"
@@ -25,9 +25,6 @@
 #include "JZWidget.h"
 #include "JZDisplayDevice.h"
 #include "JZRenderBackend.h"
-#include "JZD2DBackend.h"
-
-#include <d2d1.h>
 
 #include <algorithm>
 #include <chrono>
@@ -72,9 +69,8 @@ struct Row {
     double perSpriteUs = 0;
 };
 
-// 注册到 JZD2DBackend 的自定义 shader。
-// D2D1.0 没有 GPU 可编程管线, 所以这里拿到的是 D2D target + 原始输入;
-// 函数自己用 D2D 接口画元素 (这里是椭圆), 与普通图元走同一套变换/裁剪。
+// 注册到 JZRenderBackend 的自定义绘制函数。
+// 回调拿到 JZRenderBackend*，用 JZPainter(backend) 立即模式绘制，不接触任何原生 RT。
 static const JZShaderId kBenchVertexShader = 100;
 
 struct BenchEllipse
@@ -83,35 +79,21 @@ struct BenchEllipse
     JZColor color;
 };
 
-static void benchVertexShader(ID2D1RenderTarget* rt, const char* in)
+static void benchDrawFunc(JZRenderBackend* backend, const void* in, int size)
 {
-    if (!rt || !in)
+    if (!backend || !in || size < (int)sizeof(int))
         return;
 
     int count = 0;
     std::memcpy(&count, in, sizeof(int));
-    const char* p = in + sizeof(int);
+    const char* p = (const char*)in + sizeof(int);
 
-    ID2D1SolidColorBrush* brush = nullptr;
-    if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &brush)) || !brush)
-        return;
-
+    JZPainter painter(backend);
     for (int i = 0; i < count; ++i) {
         BenchEllipse e;
-        std::memcpy(&e, p + (size_t)i * sizeof(BenchEllipse), sizeof(BenchEllipse));
-        const float a = (float)e.color.alpha() / 255.0f;
-        brush->SetColor(D2D1::ColorF(
-            (float)e.color.red() / 255.0f,
-            (float)e.color.green() / 255.0f,
-            (float)e.color.blue() / 255.0f, a));
-
-        const float cx = (float)e.area.x() + (float)e.area.width() * 0.5f;
-        const float cy = (float)e.area.y() + (float)e.area.height() * 0.5f;
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy),
-                                      (float)e.area.width() * 0.5f,
-                                      (float)e.area.height() * 0.5f), brush);
+        std::        memcpy(&e, p + (size_t)i * sizeof(BenchEllipse), sizeof(BenchEllipse));
+        painter.fillEllipse(e.area, e.color);
     }
-    brush->Release();
 }
 
 static void fillShaderBatch(JZByteArray& out, int n)
@@ -301,10 +283,9 @@ static int runWindowed(int n, int frames, int mode, bool vsync)
         return 1;
     }
     dev->setVSyncEnabled(vsync);
-    auto* d2dBackend = dynamic_cast<JZD2DBackend*>(dev->renderBackend());
-    const bool d2d = d2dBackend != nullptr;
-    if (d2dBackend)
-        d2dBackend->addShader(kBenchVertexShader, benchVertexShader);
+    const bool d2d = dev->renderBackend() != nullptr;
+    if (dev->renderBackend())
+        dev->renderBackend()->addDrawFunc(kBenchVertexShader, benchDrawFunc);
     else
         view.batchShader = JZShaderSolid;
     const float scale = dev->scale();
@@ -368,8 +349,8 @@ static int runAblate(int n, int frames, int fillMode, bool vsync)
         return 1;
     }
     dev->setVSyncEnabled(vsync);
-    if (auto* d2d = dynamic_cast<JZD2DBackend*>(dev->renderBackend()))
-        d2d->addShader(kBenchVertexShader, benchVertexShader);
+    if (auto* backend = dev->renderBackend())
+        backend->addDrawFunc(kBenchVertexShader, benchDrawFunc);
     else
         view.batchShader = JZShaderSolid;
     const float scale = dev->scale();

@@ -8,9 +8,30 @@
 #include "JZFixedTimer.h"
 #include "JZThread.h"
 #include "JZEventLoop.h"
+#include "JZSemaphore.h"
+#include "JZSignal.h"
 #include "JZCrypto.h"
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <queue>
+#include <thread>
 #include <vector>
+
+// 回调基准用的裸函数: 外部链接, 避免被编译器直接内联掉
+int64_t g_benchCallSink = 0;
+void benchBareFunction()
+{
+    ++g_benchCallSink;
+}
+
+class BenchSignalReceiver : public JZObject
+{
+public:
+    void onSlot() { ++g_benchCallSink; }
+};
 
 // 128k 测试数据
 static const int kIoTestSize = 128 * 1024;
@@ -349,11 +370,394 @@ static void benchmark_fixed_timer()
     printf("-----------------------------------------------------\n\n");
 }
 
+// 两个工作线程互相 post 的 ping-pong 基准。
+// 每跳只有一个在途事件(收到才回投), 量的是 "post -> 唤醒目标线程 -> 派发"
+// 整条链的延迟, 不是把队列塞满后的吞吐; runOnObject 底层就是 jzApp->postEvent。
+static void benchmark_thread_pingpong()
+{
+    printf("\n========== JZThread cross-post Benchmark ==========\n");
+
+    const int kRunMs = 5000;
+    const int64_t kWindowNs = (int64_t)kRunMs * 1000000LL;
+
+    JZThread threadA;
+    JZThread threadB;
+    JZObject *objA = new JZObject;
+    JZObject *objB = new JZObject;
+    JZObjectPointer guardA = objA->guardPointer();
+    JZObjectPointer guardB = objB->guardPointer();
+    objA->moveToThread(&threadA);
+    objB->moveToThread(&threadB);
+
+    std::atomic<int64_t> hops{0};
+    JZSemaphore done;
+    JZElapsedTimer el;
+
+    std::function<void()> pingA;
+    std::function<void()> pingB;
+    pingA = [&]() { runOnObject(objB, pingB); };
+    pingB = [&]() {
+        hops.fetch_add(1, std::memory_order_relaxed);
+        if (el.nsecsElapsed() >= kWindowNs)
+            done.release();
+        else
+            runOnObject(objA, pingA);
+    };
+
+    threadA.start();
+    threadB.start();
+
+    el.start();
+    runOnObject(objB, pingB);
+    done.acquire();
+    int64_t ns = el.nsecsElapsed();
+
+    // 对象归属 worker 线程, 必须让它们在自己的线程里 deleteLater 后再停线程。
+    // 串行 ping-pong 没有在途事件, 删除事件不会和回投事件交错。
+    objA->deleteLater();
+    objB->deleteLater();
+    while (guardA.object() || guardB.object())
+        JZThread::msleep(1);
+
+    threadA.quit();
+    threadB.quit();
+    threadA.wait();
+    threadB.wait();
+
+    int64_t n = hops.load(std::memory_order_relaxed);
+    printf("  [bench] ping-pong A<->B: target %d ms, %lld hops (1 在途)\n",
+           kRunMs, (long long)n);
+    printf("    total : %s\n", JZBenchmark::formatNs(ns).c_str());
+    printf("    avg   : %.2f us/hop (%.0f posts/s)\n",
+           n > 0 ? double(ns) / n / 1000.0 : 0.0,
+           ns > 0 ? double(n) * 1e9 / double(ns) : 0.0);
+    printf("-----------------------------------------------------\n\n");
+}
+
+// 对照基准: 不用框架的 JZThread/事件队列, 两个 std::thread + 各自 condition_variable
+// 互相当"令牌"唤醒, 测纯 OS 线程唤醒的 ping-pong 成本。
+static void benchmark_raw_thread_pingpong()
+{
+    printf("\n========== std::thread + cv ping-pong Benchmark ==========\n");
+
+    const int kRunMs = 5000;
+    const int64_t kWindowNs = (int64_t)kRunMs * 1000000LL;
+
+    std::mutex mtx;
+    std::condition_variable cvA;
+    std::condition_variable cvB;
+    bool tokenA = false;
+    bool tokenB = false;
+    bool stop = false;
+    std::atomic<int64_t> hops{0};
+    JZElapsedTimer el;
+    JZSemaphore done;
+
+    auto worker = [&](std::condition_variable &myCv, bool &myToken,
+                      std::condition_variable &peerCv, bool &peerToken) {
+        for (;;)
+        {
+            {
+                std::unique_lock<std::mutex> lock(mtx);
+                myCv.wait(lock, [&]() { return myToken || stop; });
+                if (stop)
+                    break;
+                myToken = false;
+            }
+
+            hops.fetch_add(1, std::memory_order_relaxed);
+            if (el.nsecsElapsed() >= kWindowNs)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    stop = true;
+                }
+                peerCv.notify_one();
+                done.release();
+                break;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                peerToken = true;
+            }
+            peerCv.notify_one();
+        }
+    };
+
+    std::thread ta([&]() { worker(cvA, tokenA, cvB, tokenB); });
+    std::thread tb([&]() { worker(cvB, tokenB, cvA, tokenA); });
+
+    el.start();
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        tokenB = true;
+    }
+    cvB.notify_one();
+
+    done.acquire();
+    int64_t ns = el.nsecsElapsed();
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        stop = true;
+    }
+    cvA.notify_one();
+    cvB.notify_one();
+    ta.join();
+    tb.join();
+
+    int64_t n = hops.load(std::memory_order_relaxed);
+    printf("  [bench] std::thread+cv ping-pong: target %d ms, %lld hops\n",
+           kRunMs, (long long)n);
+    printf("    total : %s\n", JZBenchmark::formatNs(ns).c_str());
+    printf("    avg   : %.2f us/hop (%.0f posts/s)\n",
+           n > 0 ? double(ns) / n / 1000.0 : 0.0,
+           ns > 0 ? double(n) * 1e9 / double(ns) : 0.0);
+    printf("-----------------------------------------------------\n\n");
+}
+
+// 再进一步: 给裸线程加上和 JZThread 同形的"每线程队列 + 堆事件 + std::function 回调"
+// (wait_for 也对齐 waitEvents 的 1s 超时), 用来拆开差距里有多少来自队列/分配。
+// 注意仍不含 Win32 的 message-only HWND / PostMessageW / GetMessage 消息泵。
+static void benchmark_raw_queue_pingpong()
+{
+    printf("\n========== std::thread + queue + heap event ping-pong ==========\n");
+
+    const int kRunMs = 5000;
+    const int64_t kWindowNs = (int64_t)kRunMs * 1000000LL;
+
+    struct Event
+    {
+        std::function<void()> *cb = nullptr;
+    };
+    struct Queue
+    {
+        std::mutex mtx;
+        std::condition_variable cv;
+        std::queue<Event*> q;
+        bool stop = false;
+    };
+
+    Queue qa;
+    Queue qb;
+    std::atomic<int64_t> hops{0};
+    JZElapsedTimer el;
+    JZSemaphore done;
+
+    auto post = [](Queue &q, const std::function<void()> &cb) {
+        Event *ev = new Event;
+        ev->cb = new std::function<void()>(cb); // 两次分配: 对齐 event + slot callback
+        {
+            std::lock_guard<std::mutex> lock(q.mtx);
+            q.q.push(ev);
+        }
+        q.cv.notify_one();
+    };
+
+    std::function<void()> pingA;
+    std::function<void()> pingB;
+    pingA = [&]() { post(qb, pingB); };
+    pingB = [&]() {
+        hops.fetch_add(1, std::memory_order_relaxed);
+        if (el.nsecsElapsed() >= kWindowNs)
+        {
+            {
+                std::lock_guard<std::mutex> lock(qa.mtx);
+                qa.stop = true;
+            }
+            {
+                std::lock_guard<std::mutex> lock(qb.mtx);
+                qb.stop = true;
+            }
+            qa.cv.notify_one();
+            qb.cv.notify_one();
+            done.release();
+            return;
+        }
+        post(qa, pingA);
+    };
+
+    auto worker = [&](Queue &my) {
+        for (;;)
+        {
+            Event *ev = nullptr;
+            {
+                std::unique_lock<std::mutex> lock(my.mtx);
+                my.cv.wait_for(lock, std::chrono::seconds(1),
+                               [&]() { return !my.q.empty() || my.stop; });
+                if (my.stop)
+                {
+                    while (!my.q.empty())
+                    {
+                        delete my.q.front()->cb;
+                        delete my.q.front();
+                        my.q.pop();
+                    }
+                    break;
+                }
+                ev = my.q.front();
+                my.q.pop();
+            }
+            (*ev->cb)();
+            delete ev->cb;
+            delete ev;
+        }
+    };
+
+    std::thread ta([&]() { worker(qa); });
+    std::thread tb([&]() { worker(qb); });
+
+    el.start();
+    post(qb, pingB);
+
+    done.acquire();
+    int64_t ns = el.nsecsElapsed();
+    ta.join();
+    tb.join();
+
+    int64_t n = hops.load(std::memory_order_relaxed);
+    printf("  [bench] thread+queue+event ping-pong: target %d ms, %lld hops\n",
+           kRunMs, (long long)n);
+    printf("    total : %s\n", JZBenchmark::formatNs(ns).c_str());
+    printf("    avg   : %.2f us/hop (%.0f posts/s)\n",
+           n > 0 ? double(ns) / n / 1000.0 : 0.0,
+           ns > 0 ? double(n) * 1e9 / double(ns) : 0.0);
+    printf("-----------------------------------------------------\n\n");
+}
+
+// 回调/信号槽派发基准: 裸函数 -> 函数指针 -> std::function -> 各种 connect 方式。
+// 除 queued 那项外都在主线程直接派发, 量的是调用链本身, 不含线程唤醒。
+static void benchmark_callback_dispatch()
+{
+    printf("\n========== Callback / Signal-slot Benchmark ==========\n");
+    JZBenchmark bm(/*targetMs=*/100);
+
+    auto fnPtr = &benchBareFunction;
+    auto bareLambda = []() { ++g_benchCallSink; };
+    std::function<void()> stdFn = benchBareFunction;
+
+    bm.runAndPrint("bare function call", []() { benchBareFunction(); });
+    bm.runAndPrint("function pointer call", [&]() { fnPtr(); });
+    bm.runAndPrint("bare lambda call", [&]() { bareLambda(); });
+    bm.runAndPrint("std::function call", [&]() { stdFn(); });
+
+    JZObject sender;
+    BenchSignalReceiver recv;
+
+    JZSigVoid sigEmpty{&sender};
+    bm.runAndPrint("emit(no slot)", [&]() { sigEmpty.emit(); });
+
+    JZSigVoid sigLambda{&sender};
+    connect(&sigLambda, []() { ++g_benchCallSink; });
+    bm.runAndPrint("connect(lambda) + emit", [&]() { sigLambda.emit(); });
+
+    JZSigVoid sigMember{&sender};
+    connect(&sigMember, &recv, &BenchSignalReceiver::onSlot);
+    bm.runAndPrint("connect(recv,member) + emit", [&]() { sigMember.emit(); });
+
+    JZSigVoid sigRecvLambda{&sender};
+    connect(&sigRecvLambda, &recv, []() { ++g_benchCallSink; });
+    bm.runAndPrint("connect(recv,lambda) + emit", [&]() { sigRecvLambda.emit(); });
+
+    JZSigVoid sigDirect{&sender};
+    connect(&sigDirect, &recv, &BenchSignalReceiver::onSlot, JZ::DirectConnection);
+    bm.runAndPrint("connect(recv,member,Direct) + emit", [&]() { sigDirect.emit(); });
+
+    JZSigVoid sigFwd{&sender};
+    JZSigVoid sigTarget{&sender};
+    connect(&sigTarget, []() { ++g_benchCallSink; });
+    connectSignal(&sigFwd, &recv, &sigTarget);
+    bm.runAndPrint("connectSignal(fwd) + emit", [&]() { sigFwd.emit(); });
+
+    // queued 走事件队列, 和 singleShot(0) 那组同样按"批量投递+排空"计。
+    {
+        JZSigVoid sigQueued{&sender};
+        connect(&sigQueued, &recv, &BenchSignalReceiver::onSlot, JZ::QueuedConnection);
+        const int n = 10000;
+        bm.runAndPrint("connect(recv,member,queued) x10000 + drain", [&]() {
+            int64_t before = g_benchCallSink;
+            for (int i = 0; i < n; ++i)
+                sigQueued.emit();
+            int guard = 0;
+            while (g_benchCallSink - before < n && guard++ < 100000)
+                jzApp->processEvents();
+            JZ_TEST_TRUE(g_benchCallSink - before == n);
+        });
+    }
+
+    printf("  [sink] %lld\n", (long long)g_benchCallSink);
+    printf("-----------------------------------------------------\n\n");
+}
+
+// 跨线程 connect: 信号在主线程, 接收者在 worker。
+// Queued/Auto 只投递不等待; BlockingQueued 每次 emit 都会 sendEvent 阻塞到槽执行完。
+static void benchmark_cross_thread_connect()
+{
+    printf("\n========== Cross-thread connect Benchmark ==========\n");
+
+    JZThread worker;
+    BenchSignalReceiver *recv = new BenchSignalReceiver;
+    JZObjectPointer guard = recv->guardPointer();
+    recv->moveToThread(&worker);
+    worker.start();
+
+    JZObject sender;
+    const int n = 10000;
+    JZBenchmark bm(/*targetMs=*/100);
+
+    {
+        JZSigVoid sig{&sender};
+        connect(&sig, recv, &BenchSignalReceiver::onSlot, JZ::AutoConnection);
+        bm.runAndPrint("cross Auto(->queued) x10000 + barrier", [&]() {
+            int64_t before = g_benchCallSink;
+            for (int i = 0; i < n; ++i)
+                sig.emit();
+            JZSemaphore barrier;
+            runOnObject(recv, [&]() { barrier.release(); });
+            barrier.acquire();
+            JZ_TEST_TRUE(g_benchCallSink - before == (int64_t)n);
+        });
+    }
+    {
+        JZSigVoid sig{&sender};
+        connect(&sig, recv, &BenchSignalReceiver::onSlot, JZ::QueuedConnection);
+        bm.runAndPrint("cross Queued x10000 + barrier", [&]() {
+            int64_t before = g_benchCallSink;
+            for (int i = 0; i < n; ++i)
+                sig.emit();
+            JZSemaphore barrier;
+            runOnObject(recv, [&]() { barrier.release(); });
+            barrier.acquire();
+            JZ_TEST_TRUE(g_benchCallSink - before == (int64_t)n);
+        });
+    }
+    {
+        JZSigVoid sig{&sender};
+        connect(&sig, recv, &BenchSignalReceiver::onSlot, JZ::BlockingQueuedConnection);
+        bm.runAndPrint("cross BlockingQueued x10000", [&]() {
+            for (int i = 0; i < n; ++i)
+                sig.emit();
+        });
+    }
+
+    recv->deleteLater();
+    while (guard.object())
+        JZThread::msleep(1);
+    worker.quit();
+    worker.wait();
+    printf("-----------------------------------------------------\n\n");
+}
+
 void test_benchmark_io()
 {
     benchmark_thread_sleep();
     benchmark_timer();
     benchmark_fixed_timer();
+    benchmark_thread_pingpong();
+    benchmark_raw_thread_pingpong();
+    benchmark_raw_queue_pingpong();
+    benchmark_callback_dispatch();
+    benchmark_cross_thread_connect();
     benchmark_file_open();
     benchmark_file_write();
     benchmark_file_read();

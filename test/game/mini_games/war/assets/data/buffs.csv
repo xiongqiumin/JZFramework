@@ -1,0 +1,12 @@
+# Buff 定义表. 字段: id,duration,damageAdd,damageMul,speedAdd,speedMul,consumeOnHit,tickInterval,onApply,onTick,vfx
+#   duration      持续时间(秒)
+#   damageAdd / speedAdd   属性加减 (flat, 先算)
+#   damageMul / speedMul   属性倍率 (后算) —— 最终值 = (基础 + 加减) * 倍率
+#   consumeOnHit  命中后立刻移除 (1/0) —— 冲锋的一次性增伤
+#   tickInterval  周期触发间隔(秒), 0 = 不周期触发
+#   onApply / onTick  效果 ID 列表(分号分隔), 引用 skill_effects.csv —— DOT/HoT 放 onTick
+#   vfx           挂上时播放的特效 key (可空)
+id,duration,damageAdd,damageMul,speedAdd,speedMul,consumeOnHit,tickInterval,onApply,onTick,vfx
+charge,0.6,0,1.8,0,1.4,1,0,,,charge
+burn,3.0,0,1,0,1,0,0.5,,dot_burn,critical
+regen,6.0,0,1,0,1,0,1.0,,hot_regen,heal

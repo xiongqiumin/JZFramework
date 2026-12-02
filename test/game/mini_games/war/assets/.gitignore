@@ -1,6 +1,6 @@
-# 本目录的素材全由 war/tools/export_assets.py 生成, 不入库。
-# 换机器/清空后有 H3 数据才跑一遍导出真素材:
-#   python ../tools/export_assets.py <Heroes3 目录>
-# 没有 H3 数据时不用跑, war 运行时会用 JZSvg 现场生成占位美术。
-*
+# 玩法数据表 (data/*.csv) 与 manifest.json 入库。
+# 图片由 war/tools/gen_placeholder_assets.py (占位) 或 export_assets.py (H3 真素材) 生成, 不入库:
+#   python ../tools/gen_placeholder_assets.py
+# clone 后先跑一次生成图片, 否则 war 启动缺 manifest 引用的贴图会报错。
+*.png
 !.gitignore

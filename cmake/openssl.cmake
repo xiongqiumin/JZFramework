@@ -4,6 +4,14 @@
 #   cmake -S . -B build -DOPENSSL_ROOT_DIR=<openssl安装目录>
 # 或通过 CMAKE_PREFIX_PATH 指定搜索前缀。
 
+# wasm/浏览器: 没有可直接链接的 libcrypto, 且 find_package 在 Emscripten sysroot 里也找不到
+# (会直接 FATAL_ERROR)。crypto/ 下用 EVP 的源文件已在 JZCore.cmake 的 EMSCRIPTEN 分支排除;
+# 等接入 wasm 版 libcrypto / 换内置实现后, 再把这里的 return() 去掉。
+if(EMSCRIPTEN)
+    message(STATUS "[openssl] EMSCRIPTEN: 跳过 OpenSSL (wasm 版 libcrypto 尚未接入)")
+    return()
+endif()
+
 find_package(OpenSSL REQUIRED)
 
 message(STATUS "OpenSSL found: ${OPENSSL_VERSION} (include=${OPENSSL_INCLUDE_DIR})")

@@ -12,8 +12,8 @@
 # ⚠ target 由**本文件**创建(而不是 jzframework_use_modules 统一创建): 只有这里才知道
 #   "依赖齐了没/能不能建", 提前 return 就不会留下一个空 DLL 目标。
 # ============================================================================
-if(NOT WIN32)
-    message(STATUS "[JZGame] 跳过: 仅 Windows 构建 (JZWidget 只有 Windows 实现)")
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+    message(STATUS "[JZGame] 跳过: 仅 Windows 与 WASM(Emscripten) 构建 (JZWidget 只有这两种实现)")
     return()
 endif()
 
@@ -89,9 +89,20 @@ set(JZGame_SOURCES
     JZGameAudio.h
     JZGameAudio.cpp
 )
+if(EMSCRIPTEN)
+    # 音频输出走 JZAudio 的设备层(混音线程 + 设备回调), wasm 侧还没接 WebAudio;
+    # 先摘掉, 等 JZAudio 有浏览器后端再打开。
+    list(REMOVE_ITEM JZGame_SOURCES JZGameAudio.cpp)
+endif()
+
 convert_to_abs_paths(JZGame_SOURCES)
 
-add_library(${JZ_MODULE_TARGET} SHARED ${JZGame_SOURCES})
+# WASM: 浏览器侧没有 DLL 那套, 编成静态库由宿主链进最终 .wasm/.js。
+if(EMSCRIPTEN)
+    add_library(${JZ_MODULE_TARGET} STATIC ${JZGame_SOURCES})
+else()
+    add_library(${JZ_MODULE_TARGET} SHARED ${JZGame_SOURCES})
+endif()
 add_library(JZFramework::JZGame ALIAS ${JZ_MODULE_TARGET})
 
 target_include_directories(${JZ_MODULE_TARGET} PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
@@ -110,12 +121,14 @@ set_target_properties(${JZ_MODULE_TARGET} PROPERTIES DEBUG_POSTFIX "d")
 # 运行期落点: 与 JZFramework 一样拷到两个 exe 目录 (Windows 没有 RPATH)。
 # ⚠ add_custom_command(TARGET ...) 必须在本 target 所在目录调用 —— 本文件就是在这里
 #   被 include 的(根 CMakeLists 作用域), 满足要求。
-foreach(_jzg_dir "${CMAKE_BINARY_DIR}/test/bin/$<CONFIG>"
-                 "${CMAKE_BINARY_DIR}/binary/bin/$<CONFIG>")
-    add_custom_command(TARGET ${JZ_MODULE_TARGET} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_jzg_dir}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:${JZ_MODULE_TARGET}>" "${_jzg_dir}"
-        COMMENT "Copy JZGame runtime into ${_jzg_dir}")
-endforeach()
-unset(_jzg_dir)
+if(WIN32)
+    foreach(_jzg_dir "${CMAKE_BINARY_DIR}/test/bin/$<CONFIG>"
+                     "${CMAKE_BINARY_DIR}/binary/bin/$<CONFIG>")
+        add_custom_command(TARGET ${JZ_MODULE_TARGET} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_jzg_dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:${JZ_MODULE_TARGET}>" "${_jzg_dir}"
+            COMMENT "Copy JZGame runtime into ${_jzg_dir}")
+    endforeach()
+    unset(_jzg_dir)
+endif()

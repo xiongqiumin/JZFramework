@@ -1,4 +1,5 @@
 ﻿#include <assert.h>
+#include <cstdlib>      // std::abort(): 致命日志直接终止进程
 #include <stdarg.h>
 #include "JZLog.h"
 #include "JZDateTime.h"
@@ -425,7 +426,7 @@ void JZLogManager::log(int module_id, int level, const std::string &message)
 
     if (isFatal) {
         m_fatalError = fatalMsg;
-        abort();  // 触发 SIGABRT，生成 tombstone 供后续分析
+        std::abort();  // 触发 SIGABRT，生成 tombstone 供后续分析
     }
 }
 

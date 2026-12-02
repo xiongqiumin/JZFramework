@@ -1,7 +1,9 @@
 #include "JZCanvas2DBackend.h"
 
 #include "JZDrawTask.h"
+#include "JZDisplayDevice.h"   // device->scale() 等: 不能用前置声明
 #include "JZImage.h"
+#include "JZLayer.h"           // JZLayer 的成员访问(层尺寸/裁剪) 同理
 #include "JZPixmap.h"
 
 #include <algorithm>
@@ -12,8 +14,9 @@
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>
+// typed_memory_view 现在由 val.h 提供; 旧版单独的头 <emscripten/typed_memory_view.h>
+// 在 emsdk 7.x 里已经不存在(照旧 include 会 fatal error: file not found)。
 #include <emscripten/val.h>
-#include <emscripten/typed_memory_view.h>
 
 using emscripten::val;
 
@@ -48,7 +51,9 @@ std::string fontCss(const JZFont& f)
     return s;
 }
 
-const char* capName(JZPen::Cap c)
+// 返回 std::string 而不是 const char*: embind 的 val::call 不接受隐式绑定裸指针
+// (wire.h: "Implicitly binding raw pointers is illegal")。
+std::string capName(JZPen::Cap c)
 {
     switch (c) {
     case JZPen::RoundCap:  return "round";
@@ -57,7 +62,7 @@ const char* capName(JZPen::Cap c)
     }
 }
 
-const char* joinName(JZPen::Join j)
+std::string joinName(JZPen::Join j)
 {
     switch (j) {
     case JZPen::RoundJoin: return "round";
@@ -132,7 +137,10 @@ val styleFromBrush(const JZBrush& b, double alphaScale = 1.0)
 
 int uploadRGBA(const uint8_t* px, int w, int h)
 {
-    val view = typed_memory_view((size_t)w * h * 4, const_cast<uint8_t*>(px));
+    // typed_memory_view 在 emscripten 命名空间里(不像 val 那样能靠 using 引进来);
+    // 新版 emsdk 没有独立的 typed_memory_view.h, 由 val.h 提供。
+    val view = emscripten::val(
+        emscripten::typed_memory_view((size_t)w * h * 4, const_cast<uint8_t*>(px)));
     return bridge().call<int>("uploadRGBA", view, w, h);
 }
 
@@ -354,18 +362,18 @@ void JZCanvas2DBackend::replayTask(const std::shared_ptr<JZDrawTask>& t)
     }
     case JZDrawTask::Rect: {
         auto* d = static_cast<const JZFillRectTask*>(t.get());
-        if (d->brush.isNone()) {
-            fillRect(d->area, d->color, d->radius);
+        bridge().call<void>("setFillStyle",
+                            d->brush.isNone() ? colorVal(d->color, 1.0)
+                                              : styleFromBrush(d->brush.value()));
+        if (d->radius > 0) {
+            // roundRectPath 只建路径(JS 桥里不 fill), 所以后面必须自己 fill。
+            bridge().call<void>("roundRectPath", (double)d->area.x(), (double)d->area.y(),
+                                (double)d->area.width(), (double)d->area.height(),
+                                (double)d->radius);
+            bridge().call<void>("fill");
         } else {
-            // 渐变/纹理刷不在 sink 原语里，留在回放侧处理。
-            bridge().call<void>("setFillStyle", styleFromBrush(d->brush.value()));
-            if (d->radius > 0)
-                bridge().call<void>("roundRectPath", (double)d->area.x(), (double)d->area.y(),
-                                    (double)d->area.width(), (double)d->area.height(),
-                                    (double)d->radius);
-            else
-                bridge().call<void>("fillRect", (double)d->area.x(), (double)d->area.y(),
-                                    (double)d->area.width(), (double)d->area.height());
+            bridge().call<void>("fillRect", (double)d->area.x(), (double)d->area.y(),
+                                (double)d->area.width(), (double)d->area.height());
         }
         break;
     }
@@ -485,7 +493,13 @@ void JZCanvas2DBackend::replayTask(const std::shared_ptr<JZDrawTask>& t)
         break;
     case JZDrawTask::FillEllipse: {
         auto* d = static_cast<const JZFillEllipseTask*>(t.get());
-        fillEllipse(d->area, d->color);
+        // JS 桥的 fillEllipse 自己 beginPath+fill, 但 fillStyle 要调用方先设好。
+        bridge().call<void>("setFillStyle", colorVal(d->color, 1.0));
+        bridge().call<void>("fillEllipse",
+                            (double)(d->area.x() + d->area.width() * 0.5),
+                            (double)(d->area.y() + d->area.height() * 0.5),
+                            (double)(d->area.width() * 0.5),
+                            (double)(d->area.height() * 0.5));
         break;
     }
     case JZDrawTask::VertexBatch: {

@@ -322,6 +322,10 @@ protected:
     // 平台后端要读窗口的"意图"(标题/类型/初始位置/DPI/置顶…)并写回句柄,
     // 它们是这个窗口的平台半边 ⇒ 直接放行(不额外开一堆 getter 把这套状态暴露成公开 API)。
     friend class JZWin32WindowBackend;
+#if defined(__EMSCRIPTEN__)
+    // 浏览器窗口后端和 Win32 后端是同一层的东西: 要 hitTest() 算光标下的控件
+    friend class JZBrowserWindowBackend;
+#endif
 
     JZDisplayDevice* m_device = nullptr;
     JZWindowBackend* m_backend = nullptr;   // 平台后端 (所有权在本窗口)

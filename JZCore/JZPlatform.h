@@ -31,6 +31,8 @@ public:
 	virtual int fclose(void *fp) = 0;
 	virtual size_t fread(void *buf, size_t size, void *fp) = 0;
 	virtual size_t fwrite(const void *buf, size_t size, void *fp) = 0;
+	// 刷盘: 句柄就是 FILE* 的平台不用重写(默认实现走标准 fflush)
+	virtual int fflush(void *fp);
 	virtual int fseek(void *fp, long pos, int origin) = 0;
 	virtual long ftell(void *fp) = 0;
 	virtual int feof(void *fp) = 0;

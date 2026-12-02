@@ -175,9 +175,16 @@ bool JZFile::open(std::string filepath, std::string mode)
 
 void JZFile::flush()
 {
-    // 平台实例的 fopen 返回的同样是 FILE*, 所以两边都能直接 fflush
-    if (m_fp)
-        fflush(m_fp);
+    if (!m_fp)
+        return;
+
+    // JZ_OS_NORMAL(Windows/Linux): m_fp 就是 FILE*, 直接 fflush。
+    // 其余平台(wasm/裸机): m_fp 是 void* 句柄, 交给平台包装(默认实现同样是 fflush)。
+#ifdef JZ_OS_NORMAL
+    fflush(m_fp);
+#else
+    JZPlatform::instance()->fflush(m_fp);
+#endif
 }
 
 void JZFile::close()

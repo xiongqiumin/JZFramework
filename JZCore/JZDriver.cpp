@@ -264,6 +264,10 @@ static void jzDriverDeinitAudio()
 static void jzDriverInitWidget()
 {
 #ifdef HAS_JZWidget
+#if defined(__EMSCRIPTEN__)
+    // 浏览器后端(Canvas2D)没有 D2D 字体引擎: 字形度量由浏览器在绘制时做,
+    // JZD2DBackend 整个不在 wasm 构建里, 这里什么都不申请。
+#else
     // 字体度量引擎必须早于任何 UI 构造/布局注册到 JZFontMetrics。
     // 窗口是惰性创建的 (首次 show() 才建 HWND -> JZD2DBackend::init -> setEngine),
     // 若等到那时才注册, 期间跑过的首次布局只能用 estimateWidth 估算
@@ -271,13 +275,16 @@ static void jzDriverInitWidget()
     // setEngine 本身不触发重排, 事后无法自动纠正。这里提前申请即消除该误差。
     JZD2DBackend::acquireFontEngine();
 #endif
+#endif
 }
 
 static void jzDriverDeinitWidget()
 {
 #ifdef HAS_JZWidget
+#if !defined(__EMSCRIPTEN__)
     // 与 jzDriverInitWidget 对称 (引用计数, 窗口仍存活时不会提前注销)。
     JZD2DBackend::releaseFontEngine();
+#endif
 #endif
 }
 

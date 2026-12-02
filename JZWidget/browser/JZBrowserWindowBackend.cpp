@@ -75,7 +75,9 @@ JZBrowserWindowBackend* backendOf(int handle)
     return (it == registry().end()) ? nullptr : it->second;
 }
 
-const char* cssCursorName(JZCursorShape shape)
+// 返回 std::string: embind 的 val::call 拒绝隐式绑定裸指针
+// (wire.h: "Implicitly binding raw pointers is illegal")。
+std::string cssCursorName(JZCursorShape shape)
 {
     switch (shape) {
     case JZCursorShape::IBeam:        return "text";

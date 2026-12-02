@@ -3,9 +3,12 @@
 #include "JZStd.h"
 #include "JZDebug.h"
 #include <cstdlib>
+#include <stdio.h>      // fflush: JZPlatformWrapper::fflush 的默认实现
 #include <stdlib.h>     // _dupenv_s / _putenv_s / getenv / setenv / unsetenv
 
-#ifdef JZ_OS_NORMAL
+#if defined(JZ_OS_NORMAL) || JZ_OS == JZ_OS_WASM
+// wasm 没有 JZ_OS_NORMAL(它不是 Windows/Linux), 但计时靠 libc++ 的 steady_clock
+// (底层是 emscripten_get_now), 定时器/超时全依赖它 —— 见下面 getTickCountMs/Ns。
 #include <chrono>
 #elif JZ_OS == JZ_OS_FREE_RTOS
 #include "JZCore/private/JZFreeRTOS.h"
@@ -27,6 +30,11 @@ void* JZPlatformWrapper::malloc(size_t size)
 void JZPlatformWrapper::free(void *ptr)
 {
     ::free(ptr);
+}
+
+int JZPlatformWrapper::fflush(void *fp)
+{
+    return ::fflush((FILE *)fp);
 }
 
 // === 环境变量的平台原始实现 ===
@@ -167,7 +175,18 @@ int64_t JZPlatform::getTickCountMs()
 #elif JZ_OS == JZ_OS_RT_THREAD
     constexpr double tick_ms = 1000.0 / RT_TICK_PER_SECOND;
     return (int64_t)(rt_tick_get() * tick_ms);
+#elif JZ_OS == JZ_OS_WASM
+    // 浏览器: 单调时钟(libc++ 的 steady_clock 走 emscripten_get_now)。
+    // ⚠ 这一支必须是"真时间": 定时器/网络 pump/超时都靠它, 返回常量的后果是
+    //   所有 startTimer 永不到期(之前 wasm 下就是掉进下面 return 0 的那一支)。
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 #else
+    // 未覆盖的平台: 编译期直接报错。
+    // 为什么不能静默 return 0: 定时器/超时/网络 pump 都靠 this 判到期, 返回常量会让
+    // 每个 startTimer 永远不到期 —— wasm 之前就掉进这里, 表现是 JZNetThread 的 8ms pump
+    // 一直不触发、请求发出去也收不到回调, 而且完全没有报错, 极难定位。
+    static_assert(false, "JZPlatform::getTickCountMs 未在此平台实现: 请在 JZPlatform.cpp 补分支");
     return 0;
 #endif
 }
@@ -190,7 +209,12 @@ int64_t JZPlatform::getTickCountNs()
 #elif JZ_OS == JZ_OS_RT_THREAD
     constexpr uint32_t tick_ns = 1000000000 / RT_TICK_PER_SECOND;
     return (int64_t)rt_tick_get() * tick_ns;
+#elif JZ_OS == JZ_OS_WASM
+    using namespace std::chrono;
+    return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
 #else
+    // 同 getTickCountMs: 宁可编译不过, 也不要静默返回 0
+    static_assert(false, "JZPlatform::getTickCountNs 未在此平台实现: 请在 JZPlatform.cpp 补分支");
     return 0;
 #endif
 }

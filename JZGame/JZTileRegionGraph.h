@@ -39,7 +39,10 @@ public:
         std::function<int(int col, int row, int id)> regionTag;
     };
 
-    explicit JZTileRegionGraph(const JZTileMap& map, Options opt = {})
+    // 同 JZTilePathFinder: 带 NSDMI 的 Options 不能当类内默认实参, 拆两个构造函数。
+    explicit JZTileRegionGraph(const JZTileMap& map)
+        : m_map(map) {}
+    JZTileRegionGraph(const JZTileMap& map, Options opt)
         : m_map(map), m_opt(std::move(opt)) {}
 
     bool build();

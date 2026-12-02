@@ -34,7 +34,12 @@ public:
         std::function<bool(int col, int row, int id)> walkable;
     };
 
-    explicit JZTilePathFinder(const JZTileMap& map, Options opt = {})
+    // 不能用 `Options opt = {}`: Options 带默认成员初始化器, clang/libc++ 在类内默认实参
+    // 里求值 NSDMI 会报 "default member initializer needed within definition of enclosing
+    // class", 所以拆成两个构造函数。
+    explicit JZTilePathFinder(const JZTileMap& map)
+        : m_map(map) {}
+    JZTilePathFinder(const JZTileMap& map, Options opt)
         : m_map(map), m_opt(std::move(opt)) {}
 
     const Options& options() const { return m_opt; }

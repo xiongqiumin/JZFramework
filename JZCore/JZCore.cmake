@@ -115,6 +115,18 @@ if(EMSCRIPTEN)
     # 与 JZWin32Thread 同构但从不阻塞(见 JZWebThread.h)。
     list(APPEND JZCORE_SOURCES JZWebThread.h)
     list(APPEND JZCORE_SOURCES JZWebThread.cpp)
+
+    # crypto/ 里这几个直接 #include <openssl/evp.h> + 调 EVP_*: wasm 侧没有可链接的
+    # libcrypto(Emscripten sysroot 不带 OpenSSL), 先整体排除。
+    # ⇒ 代价: JZCrypto.cpp / 调用方会缺 JZCrypto::sha256/aes/... 符号。
+    #    要补的话二选一: ①把 OpenSSL 编成 wasm(约 20~40 分钟); ②这几处换内置实现
+    #    (mbedtls / 手写 SHA256+AES+ChaCha20)。目前先让 JZCore 其余部分能编过。
+    list(REMOVE_ITEM JZCORE_SOURCES
+        crypto/JZSha256.cpp
+        crypto/JZHmac.cpp
+        crypto/JZAes.cpp
+        crypto/JZChaCha20.cpp
+        crypto/JZChaCha20Poly1305.cpp)
 endif()
 
 if(WIN32)
@@ -172,8 +184,10 @@ target_compile_definitions(${JZ_MODULE_TARGET} PRIVATE BASE64_STATIC_DEFINE _SCL
 # base64 SIMD 逐文件编译选项 (与原库 CMake 一致)
 # 仅 x86 平台启用 SIMD 编译选项；ARM 平台这些 .c 仅作空 stub 编译，不能带 x86 指令选项。
 # ESP32 平台由 generic 实现处理。
-if(NOT ESP_PLATFORM)
+if(NOT ESP_PLATFORM AND NOT EMSCRIPTEN)
     # x86 / x86_64 才加 SSE/AVX 选项；ARM(aarch32/aarch64) 跳过，避免非法指令选项
+    # WASM: config.h 走 #else 分支(HAVE_* 全 0) ⇒ arch/*/codec.c 都是空 stub, 但 emcc
+    #      不接受 -msse*/-mavx* (要求同时给 -msimd128), 所以这里整段跳过。
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|x86_64|i386|i686|AMD64)$")
         if(MSVC)
             set_source_files_properties(${BASE64_DIR}/lib/arch/avx/codec.c   PROPERTIES COMPILE_FLAGS "/arch:AVX")

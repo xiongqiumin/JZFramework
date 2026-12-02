@@ -3,6 +3,22 @@ project(JZFramework C CXX ASM)
 
 set(CMAKE_CXX_STANDARD 14)
 
+# ---------------------------------------------------------------------------
+# WASM / 浏览器(Emscripten) 构建: 显式开关, 不靠工具链自动判断。
+#
+#   emcmake cmake -S . -B build_wasm -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_WASM=ON
+#   cmake --build build_wasm
+#
+# 逻辑全在 cmake/wasm.cmake, 说明也在那里; 不开这个开关时这里是空操作。
+# ⚠ return() 必须写在**本文件**里: 在 include 进来的文件里 return() 只退出那个文件,
+#   根文件会继续往下建 tools/test/binary。
+# ---------------------------------------------------------------------------
+option(BUILD_WASM "只构建 wasm 能编的模块(JZCore/JZJson/JZXml/JZWidget + JZGame), 需要 Emscripten 工具链" OFF)
+if(BUILD_WASM)
+    include("${CMAKE_CURRENT_LIST_DIR}/cmake/wasm.cmake")
+    return()
+endif()
+
 if (MSVC)    
     add_compile_options(/execution-charset:utf-8)
     add_compile_options(/source-charset:utf-8)

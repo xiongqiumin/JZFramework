@@ -68,6 +68,14 @@ public:
     //   onPainted), 谁也不该在事件派发栈里替它画 (那是两套绘制时序漂移的来源)。
     virtual void onInvalidate(JZWindow* w, const JZRect& rc) { jzSchedulePaintOnMainThread(w, rc); }
 
+    // 唤醒本平台**主循环**(弹层隐藏后要立刻退出阻塞中的 execModal, 否则有迟滞)。
+    //   · 真窗口   = JZWin32Thread::wakeUp() (PostThreadMessage 踢一下 GetMessage);
+    //   · 浏览器   = 主循环是 rAF, 每帧都会跑, 无事可做(默认空实现);
+    //   · 虚拟桌面 = 唤醒虚拟进程自己的事件循环。
+    // ⚠ 放进后端而不是让 JZWindow 直接 cast 主线程类型: 那会把 JZWin32Thread 拉进
+    //   跨平台代码里(wasm 下根本没有这个类型)。
+    virtual void wakeUp(JZWindow* w) { (void)w; }
+
     // 画完一帧后的回调 (本窗口的线程上, 紧接在 render 之后)。
     // 真窗口无事可做(WM_PAINT 后系统自己上屏); 虚拟窗口在这里把新帧**推**给桌面
     // (拷贝 + 通知重合成) —— 于是"帧缓冲的读写都在窗口自己的线程上"。

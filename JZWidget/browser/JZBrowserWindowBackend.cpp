@@ -599,4 +599,13 @@ void JZBrowserWindowBackend::imeCancel(JZWindow*) {}
 void JZBrowserWindowBackend::imeUpdateUi(JZWindow*, bool) {}
 void JZBrowserWindowBackend::imeSetPosition(JZWindow*, const JZRect&, const JZPoint&) {}
 
+// 与 windows/JZWin32WindowBackend.cpp 末尾的工厂对称:
+// JZWindow 构造时经它拿到"当前平台的默认窗口后端"。
+// ⚠ 浏览器构建必须定义它, 否则未定义符号会在运行期变成 abort/表越界
+//   (createWindow 一调就崩, 表现为 "table index is out of bounds")。
+JZWindowBackend* jzCreateDefaultWindowBackend()
+{
+    return new JZBrowserWindowBackend();
+}
+
 #endif // __EMSCRIPTEN__

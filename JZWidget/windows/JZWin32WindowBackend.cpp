@@ -903,6 +903,14 @@ bool JZWin32WindowBackend::containsScreenPoint(JZWindow* w, int x, int y) const
 }
 
 // 置顶: 已创建的原生窗口立即生效 (未创建时由 create() 套用 m_top)
+void JZWin32WindowBackend::wakeUp(JZWindow* w)
+{
+    (void)w;
+    // 弹层(execModal)阻塞在主线程的 GetMessage 上; PostThreadMessage 踢一下让它醒。
+    if (auto* mt = static_cast<JZWin32Thread*>(jzApp->mainThread()))
+        mt->wakeUp();
+}
+
 void JZWin32WindowBackend::setTop(JZWindow* w, bool on)
 {
     (void)w;

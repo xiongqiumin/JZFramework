@@ -15,7 +15,9 @@
 #include "JZPainterEvent.h"
 #include "JZImeEvent.h"
 #include "JZApplication.h"
-#include "JZWin32Thread.h"   // 弹层唤醒用 (wakeUp 是 protected, 由主线程转发) + 键码定义
+// 注: 原来这里 include "JZWin32Thread.h" 是为了"弹层唤醒"和 VK_* 键码 ——
+// 唤醒已下放给 JZWindowBackend::wakeUp(), 键码用 JZKeyEvent.h 的 JZKey 枚举(跨平台),
+// 所以本文件不再依赖任何 Win32 头。
 
 #include <algorithm>
 #include <cmath>
@@ -284,12 +286,11 @@ bool JZWindow::filterPopupPress(int screenX, int screenY)
             closed = true;
         }
     }
-    // 弹层隐藏即退出 execModal, 但它正阻塞在 GetMessage 上; 立刻唤醒避免迟滞
-    if (closed)
-    {
-        if (auto* mt = static_cast<JZWin32Thread*>(jzApp->mainThread()))
-            mt->wakeUp();
-    }
+    // 弹层隐藏即退出 execModal, 而那边可能正阻塞在平台消息循环上; 由后端负责唤醒
+    // (Windows = PostThreadMessage 踢 GetMessage; 浏览器 = 主循环每帧跑, 无需唤醒)。
+    // 注: 本函数是 static(不依赖某个窗口), 所以借弹层自己的后端来唤醒同平台的主循环。
+    if (closed && popups[0]->windowBackend())
+        popups[0]->windowBackend()->wakeUp(popups[0]);
 
     // 按下点在所有弹层之外: 吞掉这次按下 (Qt 菜单语义: 外部点击只用于关闭)
     return !insideAny;
@@ -639,7 +640,7 @@ bool JZWindow::dispatchKey(JZKeyEvent* ev)
     // ---- 全屏蒙版输入屏蔽 (AI 操作期间) ----
     // 键盘整体丢弃 (焦点控件收不到), 仅 Esc = 取消: 交给蒙版自己处理。
     if (m_inputGate && m_inputGate->isVisible()) {
-        if (ev->isPress() && ev->key() == VK_ESCAPE) {
+        if (ev->isPress() && ev->key() == Key_Escape) {
             ev->ignore();
             jzApp->sendEvent(m_inputGate, ev);
             return ev->isAccepted();
@@ -1089,7 +1090,7 @@ int JZWindow::execModal(bool disableOwner)
 // Popup 型: Esc 隐藏 (模态循环退出); 其余交基类
 void JZWindow::keyPressEvent(JZKeyEvent* event)
 {
-    if (m_windowType == Popup && event->key() == VK_ESCAPE) {
+    if (m_windowType == Popup && event->key() == Key_Escape) {
         hide();
         event->accept();
         return;

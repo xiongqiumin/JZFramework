@@ -5,7 +5,11 @@
 #include "JZPainter.h"
 #include "JZPainterEvent.h"
 #include "JZWindow.h"
+#if defined(__EMSCRIPTEN__)
+#include "browser/JZCanvas2DBackend.h"   // 浏览器: 窗口与离屏都是 Canvas2D
+#else
 #include "windows/JZD2DBackend.h"
+#endif
 #include "JZPixmap.h"
 #include "JZApplication.h"
 #include "JZPlatform.h"
@@ -22,7 +26,12 @@
 // GDI+ 后端已移除 (2026-11-30): 离屏与字体度量都由 D2D 侧完整实现。
 JZRenderBackend* jzCreateRenderBackend()
 {
+#if defined(__EMSCRIPTEN__)
+    // 浏览器: Canvas2D(窗口 target = canvas id, 离屏 = OffscreenCanvas)
+    return new JZCanvas2DBackend();
+#else
     return new JZD2DBackend();
+#endif
 }
 
 JZDisplayDevice::JZDisplayDevice()
@@ -131,8 +140,13 @@ void JZDisplayDevice::setScale(float scale)
 
 void JZDisplayDevice::setVSyncEnabled(bool enabled)
 {
+#if defined(__EMSCRIPTEN__)
+    // 浏览器: 出帧时机由 rAF 决定, 没有显式的 vsync 开关
+    (void)enabled;
+#else
     if (auto* d2d = dynamic_cast<JZD2DBackend*>(m_backend))
         d2d->setVSyncEnabled(enabled);
+#endif
 }
 
 void JZDisplayDevice::resize(int width, int height)

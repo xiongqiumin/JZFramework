@@ -16,7 +16,8 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+
+#include "JZScreen.h"   // 弹层落点要避开屏幕边缘: 尺寸走跨平台屏幕抽象
 
 // ==================== 内部: 菜单内容绘制控件 ====================
 // JZMenuView 是弹层 (JZWindow::Popup) 内的唯一子控件, 负责把 JZMenu 的
@@ -551,9 +552,11 @@ void JZMenu::popup(JZWindow* owner, const JZRect& anchor, bool asSubmenu)
     m_view->setGeometry(0, 0, cw, ch);
     m_popup->resize(cw, ch);
 
-    float s = (owner && owner->device()) ? owner->device()->scale() : 1.0f;
-    int screenW = (int)(GetSystemMetrics(SM_CXSCREEN) / s);
-    int screenH = (int)(GetSystemMetrics(SM_CYSCREEN) / s);
+    // 屏幕尺寸走框架自己的屏幕抽象(JZScreen): Windows = 主屏 rcMonitor, 浏览器 = 视口。
+    // 原来这里直接 GetSystemMetrics(SM_CXSCREEN), 那是本文件最后一处 Win32 调用。
+    JZRect screenRect = JZScreen::primaryScreen().geometry();
+    int screenW = screenRect.width();
+    int screenH = screenRect.height();
 
     // 由锚点矩形推导落点 (一律用 left/top + width/height, 不用 right()/bottom():
     // JZRect 是 (x,y,w,h) 且 right/bottom 含 -1 的闭区间语义, 直接拿来做外边缘会偏)

@@ -19,6 +19,66 @@ if(EMSCRIPTEN)
     #    这样安排是为了让"每一步都能单独编过", 避免一次性大改。
     # 多线程(-pthread)时: 业务线程的后端是 JZMainThreadRenderBackend —— render() 里
     # 把 JZLayer 交给主线程的 JZCanvas2DBackend 回放并**同步等待**, 不做 drawList 序列化。
+    # 平台无关的那批(控件树/绘制任务/事件/布局/动画/窗口壳): 它们内部只调后端接口,
+    # 没有一处 Win32。仍带 Win32 实现的文件先不放进来(JZScreen 显示器枚举/抓屏、
+    # JZAbstractTextEdit 的 IMM、菜单/下拉弹出窗、系统对话框、打印、Direct2D 后端),
+    # 逐个处理完再加 —— 每加一批都要求"能编过"。
+    set(JZ_WASM_CORE_SOURCES
+        JZColor.h           JZColor.cpp
+        JZDrawTask.h        JZDrawTask.cpp
+        JZLayer.h           JZLayer.cpp
+        JZSize.h            JZSize.cpp
+        JZPoint.h           JZPoint.cpp
+        JZRect.h            JZRect.cpp
+        JZKeyEvent.h        JZKeyEvent.cpp
+        JZKeySequence.h     JZKeySequence.cpp
+        JZImeEvent.h        JZImeEvent.cpp
+        JZMouseEvent.h      JZMouseEvent.cpp
+        JZPainterEvent.h    JZPainterEvent.cpp
+        JZResizeEvent.h     JZResizeEvent.cpp
+        JZShowEvent.h       JZShowEvent.cpp
+        JZHideEvent.h       JZHideEvent.cpp
+        JZCloseEvent.h      JZCloseEvent.cpp
+        JZDragEvent.h       JZDragEvent.cpp
+        JZMimeData.h        JZMimeData.cpp
+        JZRenderBackend.h
+        JZPainter.h         JZPainter.cpp
+        JZStylePainter.h    JZStylePainter.cpp
+        JZLayout.h          JZLayout.cpp
+        JZWidget.h          JZWidget.cpp
+        JZWindow.h          JZWindow.cpp
+        JZWindowBackend.h
+        # JZWidget.cpp 直接用到这三者(动作/样式表/设备渲染转发), 都是纯逻辑
+        JZAction.h              JZAction.cpp
+        JZStyleSheetParser.h    JZStyleSheetParser.cpp
+        JZDisplayDevice.h       JZDisplayDevice.cpp
+        # 图像: stb 实现(跨平台), 绘制/纹理/抓图都要它
+        JZImage.h               JZImage.cpp
+        JZStbImage.cpp
+        # 笔/刷/字体/样式表/像素图: 纯数据对象
+        JZPen.h                 JZPen.cpp
+        JZBrush.h               JZBrush.cpp
+        JZFont.h                JZFont.cpp
+        JZStyleSet.h            JZStyleSet.cpp
+        JZPixmap.h              JZPixmap.cpp
+        # 窗口宿主开关 + 表情切分
+        JZWindowHost.h          JZWindowHost.cpp
+        JZEmoji.h               JZEmoji.cpp
+        JZEmojiImageMap.h       JZEmojiImageMap.cpp
+        JZTextEmoji.h           JZTextEmoji.cpp
+        JZMenu.h                JZMenu.cpp
+        # 字体度量门面(估算兜底) + 图片解码(stb) + SVG
+        JZFontMetrics.h         JZFontMetrics.cpp
+        JZImageReader.h         JZImageReader.cpp
+        JZSvg.h                 JZSvg.cpp
+        # 屏幕: 浏览器版(单屏 = 视口, 见 browser/JZScreenBrowser.cpp)
+        browser/JZScreenBrowser.cpp
+        # 离屏合成/表情资源的 wasm 入口(见 browser/JZRenderOpsBrowser.cpp)
+        browser/JZRenderOpsBrowser.cpp
+    )
+    convert_to_abs_paths(JZ_WASM_CORE_SOURCES)
+    target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_WASM_CORE_SOURCES})
+
     set(JZ_BROWSER_SOURCES
         browser/JZCanvas2DBackend.h
         browser/JZCanvas2DBackend.cpp

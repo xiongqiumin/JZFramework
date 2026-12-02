@@ -5,10 +5,14 @@
 #include <cstdio>
 #include <cstring>
 
+#if !defined(__EMSCRIPTEN__)
+// 本文件没有直接调 Win32 API(光标/焦点/绘制动作都在窗口后端与渲染后端里), 这里的
+// windows.h 是历史遗留; wasm 下没有它, 直接条件化掉。
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include "JZWidget.h"
 #include "JZMenu.h"

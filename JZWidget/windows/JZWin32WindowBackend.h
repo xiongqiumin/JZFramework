@@ -31,6 +31,9 @@ public:
     float deviceScale(JZWindow* w) const override;
     bool containsScreenPoint(JZWindow* w, int x, int y) const override;
 
+    // 踢一下主线程消息循环(GetMessage): 弹层隐藏后 execModal 要立刻返回
+    void wakeUp(JZWindow* w) override;
+
     void setTop(JZWindow* w, bool on) override;
     void showMinimized(JZWindow* w) override;
     void showMaximized(JZWindow* w) override;

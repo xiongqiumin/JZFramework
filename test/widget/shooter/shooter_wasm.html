@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>JZ Shooter (wasm)</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #111; overflow: hidden; }
+    canvas.jz-window { image-rendering: pixelated; }
+    /* 诊断用日志层: 页面加载/启动期的错误都写在这里, 截图即可看到 */
+    #jzlog {
+      position: fixed; left: 0; top: 0; right: 0; max-height: 40%; overflow: auto;
+      color: #6f6; font: 11px/1.35 monospace; background: rgba(0,0,0,.66);
+      white-space: pre-wrap; padding: 4px; z-index: 9999; margin: 0;
+    }
+  </style>
+</head>
+<body>
+  <pre id="jzlog"></pre>
+  <script>
+    var logEl = document.getElementById('jzlog');
+    function jzlog(s) { logEl.textContent += s + '\n'; }
+    window.onerror = function (m, src, line, col) {
+      jzlog('ERROR: ' + m + ' @' + (src || '') + ':' + line + ':' + col);
+      return false;
+    };
+    window.addEventListener('unhandledrejection', function (e) {
+      var r = e && e.reason;
+      jzlog('REJECT: ' + (r && r.stack ? r.stack : r));
+    });
+    jzlog('page start');
+  </script>
+
+  <!-- 两个桥必须在 wasm 产物之前定义好 -->
+  <script src="jz_canvas2d_bridge.js"></script>
+  <script src="jz_browser_bridge.js"></script>
+  <script>
+    jzlog('bridges: JZCanvas2D=' + (typeof JZCanvas2D) + ' JZBrowser=' + (typeof JZBrowser));
+    // 诊断: 包一层看 C++ 到底有没有调窗口/画布桥
+    (function () {
+      var wrap = function (obj, name) {
+        if (!obj || !obj[name]) return;
+        var orig = obj[name];
+        obj[name] = function () {
+          var args = Array.prototype.slice.call(arguments);
+          var r = orig.apply(obj, args);
+          jzlog('bridge ' + name + '(' + args.map(function (a) {
+            return (typeof a === 'object') ? '[obj]' : a;
+          }).join(',') + ') -> ' + ((typeof r === 'object') ? '[obj]' : r));
+          return r;
+        };
+      };
+      ['createWindow', 'destroyWindow', 'attachEvents', 'show', 'setClientSize'].forEach(function (n) { wrap(JZBrowser, n); });
+      ['init', 'initOffscreen', 'resize', 'beginFrame', 'endFrame', 'fillRect', 'drawText'].forEach(function (n) { wrap(JZCanvas2D, n); });
+    })();
+  </script>
+
+  <script>
+    // emcc 的非 MODULARIZE 输出会复用全局 Module: 借它把 wasm 的 print/err 引到页面上
+    var Module = {
+      print: function (s) { jzlog('[out] ' + s); },
+      printErr: function (s) { jzlog('[err] ' + s); },
+      onRuntimeInitialized: function () { jzlog('wasm runtime ready'); }
+    };
+  </script>
+  <script src="shooter.js"></script>
+  <script>jzlog('shooter.js loaded');</script>
+  <script>
+    // 诊断: 看窗口 canvas 有没有被 JZBrowser.createWindow 建出来, 尺寸对不对
+    setInterval(function () {
+      var n = document.querySelectorAll('canvas').length;
+      var c = document.querySelector('canvas.jz-window') || document.querySelector('canvas');
+      var info = n + ' canvas' + (c ? ' ' + c.width + 'x' + c.height + ' css=' + c.style.width + 'x' + c.style.height : '');
+      if (info !== window.__lastCanvasInfo) {
+        window.__lastCanvasInfo = info;
+        jzlog('DOM: ' + info);
+      }
+    }, 250);
+  </script>
+</body>
+</html>

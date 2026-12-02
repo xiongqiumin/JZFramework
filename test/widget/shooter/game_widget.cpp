@@ -397,6 +397,11 @@ void GameWidget::paintEvent(JZPainterEvent* event)
     if (m_over) drawOverlay(p);
     else if (!m_errMsg.empty()) drawErrorOverlay(p);
 
+    // 底部操作提示画在**遮罩之后**: drawOverlay 会铺一层全屏半透明黑, 先画就会被压暗
+    // (GAME OVER / GAME STOPPED 时那行字几乎看不见)。提示是"怎么继续", 恰恰在这两个
+    // 状态下最该看得清, 所以单独拆出来放最后。
+    drawHint(p);
+
     if (m_frameDraws > m_peakDraws) m_peakDraws = m_frameDraws;
 }
 
@@ -545,8 +550,14 @@ void GameWidget::drawHud(JZPainter* p)
     p->setBrush(JZBrush(JZColor(120, 220, 255)));
     for (int i = 0; i < m_lives; i++)
         p->fillRect(width() - 24 - i * 22, 10, 14, 10, JZColor(120, 220, 255));
+}
 
-    p->setPen(JZPen(JZColor(150, 150, 170)));
+// 底部操作提示: 必须在所有遮罩之后画(见 paintEvent 末尾)
+void GameWidget::drawHint(JZPainter* p)
+{
+    m_frameDraws++;
+    p->setFont(JZFont(16));
+    p->setPen(JZPen(JZColor(170, 175, 195)));
     p->drawText(12, height() - 24,
         "← → / A D 移动   空格 射击   R 重开");
 }

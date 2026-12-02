@@ -41,14 +41,38 @@
   // "processEvents + dealPaint"(等价 JZWin32Thread::processAndPaint), JS 只负责把
   // DOM 事件转发给 wasm。这里不再有 requestAnimationFrame 循环。
 
+  // ---- 显示适配: 逻辑尺寸(cssW x cssH) 1:1 铺到 CSS 像素上 ----
+  // 语义与 Windows 一致: 那里的窗口 800x600 是**逻辑像素**(DIP), 物理是 800*dpr;
+  // 浏览器里 canvas 物理同样 = cssW*dpr, CSS 尺寸就取 cssW —— 不做任何整体缩放。
+  // 窗口"变小"应该由宿主改逻辑尺寸(视口 -> JZWindow::resize, 见 shooter 的 main_wasm.cpp),
+  // 而不是把一张大图缩小显示(那样字会变小且发虚)。
+  // ⚠ 保留 fit 字段与坐标换算: 万一将来允许缩放显示, 输入换算仍然正确。
+  function fitWindow(win) {
+    if (!win || !win.cssW || !win.cssH) return;
+    win.fit = 1;
+    win.canvas.style.width = win.cssW + 'px';
+    win.canvas.style.height = win.cssH + 'px';
+    win.canvas.style.left = '0px';
+    win.canvas.style.top = '0px';
+  }
+
+  function bindFit() { /* 1:1 下无需监听视口: 尺寸由宿主同步(见 main_wasm.cpp 的 resize 回调) */ }
+
+  // CSS 显示比例: 逻辑像素 -> CSS 像素(1:1 时为 1)
+  function fitOf(w, rect) {
+    if (!w.cssW || !rect.width) return 1;
+    return rect.width / w.cssW;
+  }
+
   function mouseEvent(w, type, button, e) {
     var f = fn('jzBrowserMouse');
     if (!f) return;
     var r = w.canvas.getBoundingClientRect();
+    var s = fitOf(w, r);                 // CSS -> 逻辑像素
     var gx = Math.round(e.clientX);
     var gy = Math.round(e.clientY);
-    var lx = Math.round(e.clientX - r.left);
-    var ly = Math.round(e.clientY - r.top);
+    var lx = Math.round((e.clientX - r.left) / s);
+    var ly = Math.round((e.clientY - r.top) / s);
     f(w.handle, type, button, gx, gy, lx, ly, 0, modsOf(e));
   }
 
@@ -99,9 +123,10 @@
       var steps = -d / 120;
       var wheel = steps > 0 ? Math.max(1, Math.round(steps))
                             : Math.min(-1, Math.round(steps));
+      var fs = fitOf(w, r);
       f(id, 3, 0,                                      // 3 = Wheel
         Math.round(e.clientX), Math.round(e.clientY),
-        Math.round(e.clientX - r.left), Math.round(e.clientY - r.top),
+        Math.round((e.clientX - r.left) / fs), Math.round((e.clientY - r.top) / fs),
         wheel, modsOf(e));
       e.preventDefault();                              // 不让页面跟着滚
     }, { passive: false });
@@ -234,10 +259,15 @@
         canvas: canvas,
         ta: makeTextarea(cssId),
         dpr: dpr || 1,
+        cssW: w,             // 逻辑尺寸(框架侧定, 不随视口变)
+        cssH: h,
+        fit: 1,              // 当前显示缩放(CSS 像素 / 逻辑像素)
         composing: false,
         imeOn: true,
         eventsAttached: false
       };
+      fitWindow(wins[handle]);   // 铺不满/超出视口时等比缩放居中(见 fitWindow)
+      bindFit();
       return true;
     },
 
@@ -269,10 +299,11 @@
       var win = wins[handle];
       if (!win) return;
       win.dpr = dpr || win.dpr || 1;
-      win.canvas.style.width = w + 'px';
-      win.canvas.style.height = h + 'px';
+      win.cssW = w;
+      win.cssH = h;
       win.canvas.width = Math.max(1, Math.round(w * win.dpr));
       win.canvas.height = Math.max(1, Math.round(h * win.dpr));
+      fitWindow(win);            // 尺寸变了重新算显示缩放(不直接写 style, 避免和 fit 打架)
     },
 
     setScreenPos: function (handle, x, y) {
@@ -303,18 +334,21 @@
     },
 
     // 视口(CSS 像素)坐标: 框架里"屏幕逻辑坐标"在浏览器就是视口坐标。
+    // ⚠ canvas 可能被 fitWindow 等比缩放, 这里要按比例换算(逻辑像素 <-> CSS 像素)。
     clientToScreen: function (handle, x, y) {
       var win = wins[handle];
       if (!win) return { x: x, y: y };
       var r = win.canvas.getBoundingClientRect();
-      return { x: r.left + x, y: r.top + y };
+      var s = fitOf(win, r);
+      return { x: r.left + x * s, y: r.top + y * s };
     },
 
     screenToClient: function (handle, x, y) {
       var win = wins[handle];
       if (!win) return { x: x, y: y };
       var r = win.canvas.getBoundingClientRect();
-      return { x: x - r.left, y: y - r.top };
+      var s = fitOf(win, r);
+      return { x: (x - r.left) / s, y: (y - r.top) / s };
     },
 
     // 抓一帧 (物理像素, RGBA)。仅供 grabClient/调试; 常规取帧走 device->snapshot。

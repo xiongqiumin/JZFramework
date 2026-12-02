@@ -56,6 +56,7 @@ private:
     void drawHud(JZPainter* p);
     void drawOverlay(JZPainter* p);
     void drawErrorOverlay(JZPainter* p);   // 逻辑落后过多: 停止游戏的错误遮罩
+    void drawHint(JZPainter* p);           // 底部操作提示(画在遮罩之后, 否则被压暗看不见)
 
     struct Star    { int x, y, spd, sz; };
     struct Bullet  { int x, y, vx, vy; };          // 玩家子弹 (环射带 vx/vy)

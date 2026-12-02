@@ -18,7 +18,7 @@ JZWebThread::~JZWebThread() = default;
 
 void JZWebThread::wakeUp()
 {
-    // 单线程: 没有阻塞等待的循环要唤醒。多线程: 业务线程在 2ms 轮询里自然醒来。
+    // 主线程的 run() 是 2ms 轮询(见 JZWebThread::run), 不需要显式唤醒;
     // 保留标记仅用于诊断。
     m_wakePending = true;
 }
@@ -60,18 +60,14 @@ void JZWebThread::processAndPaint()
 
 void JZWebThread::run()
 {
-#if defined(__EMSCRIPTEN_PTHREADS__)
-    // 多线程(-pthread + PROXY_TO_PTHREAD): 本函数跑在 worker 线程, 可以阻塞。
-    // doPaint -> 后端 render -> 同步等主线程回放, 天然形成"渲染完成才出下一帧"的背压。
+    // 只按多线程(-pthread)写: 现代浏览器都支持 pthread(需 SharedArrayBuffer),
+    // 不再保留"单线程 wasm"的退化分支。
+    // 本函数跑在线程自己的栈上, 可以阻塞: doPaint -> 渲染 -> 同步等主线程回放,
+    // 天然形成"渲染完成才出下一帧"的背压。
     while (m_running) {
         processAndPaint();
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-#else
-    // 单线程: 不能阻塞。逻辑由宿主每帧驱动(JS rAF -> jzBrowserFrame -> processAndPaint),
-    // 于是 exec() 立刻返回 0。
-    (void)0;
-#endif
 }
 
 // ==================== 默认重绘调度 (wasm 版) ====================

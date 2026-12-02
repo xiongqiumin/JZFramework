@@ -2,7 +2,7 @@
 #define JZ_MUTEX_H_
 #include "JZGlobal.h"
 
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
 #include <mutex>
 #endif
 
@@ -24,7 +24,7 @@ protected:
 private:
     friend JZConditionVariable;
     
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
     std::mutex m_mutex;
 #else
     void *m_mutex;

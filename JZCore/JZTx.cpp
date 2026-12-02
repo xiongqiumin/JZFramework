@@ -236,11 +236,13 @@ void JZTxManager::clearLog(const JZTxTraceLog &log)
 uint64_t JZTxManager::currentTid()
 {
     uint64_t tid = 0;
-    #ifdef JZ_OS_NORMAL
+    // 有 std::thread 的平台(含 wasm -pthread): thread::id 不是整数, 取哈希;
+    // 裸机(FreeRTOS/RT-Thread)的 id 就是句柄指针, 直接转。
+    #ifdef JZ_OS_STD_THREAD
         tid = std::hash<std::thread::id>()(JZThread::currentThreadId());
     #else
         tid = (uint64_t)JZThread::currentThreadId();
-    #endif // JZ_OS == JZ_OS_NORMAL   
+    #endif
 
     return tid;
 }

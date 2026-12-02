@@ -36,7 +36,7 @@ JZMutex::~JZMutex() {
 
 // -------------------------- 加锁：适配不同系统 --------------------------
 void JZMutex::lock() {
-    #ifdef JZ_OS_NORMAL
+    #ifdef JZ_OS_STD_THREAD
         m_mutex.lock(); // std::mutex 原生调用
     #elif JZ_OS == JZ_OS_FREE_RTOS        
         xSemaphoreTake(MUTEX_FREERTOS, portMAX_DELAY);
@@ -46,7 +46,7 @@ void JZMutex::lock() {
 }
 
 void JZMutex::unlock() {    
-    #ifdef JZ_OS_NORMAL
+    #ifdef JZ_OS_STD_THREAD
         m_mutex.unlock();
     #elif JZ_OS == JZ_OS_FREE_RTOS
         xSemaphoreGive(MUTEX_FREERTOS);
@@ -56,7 +56,7 @@ void JZMutex::unlock() {
 }
 
 bool JZMutex::tryLock() {
-    #ifdef JZ_OS_NORMAL
+    #ifdef JZ_OS_STD_THREAD
         return m_mutex.try_lock();
     #elif JZ_OS == JZ_OS_FREE_RTOS        
         return xSemaphoreTake(MUTEX_FREERTOS, 0) == pdTRUE;

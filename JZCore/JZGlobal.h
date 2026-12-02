@@ -81,6 +81,16 @@
 #define JZ_OS_NORMAL
 #endif
 
+// 有**完整 C++ 线程原语**(std::mutex / std::condition_variable / std::thread)的平台:
+// Windows / Linux / WASM。
+//   · 与 JZ_OS_NORMAL 分开: 后者还意味着"有常规文件系统/进程/宽字符路径"这类假设;
+//   · WASM 要求编译期带 -pthread(见 cmake/wasm.cmake), 否则 libc++ 的线程原语
+//     在运行期会 abort("threads not supported"), 现代浏览器(需 SharedArrayBuffer)
+//     全都支持。
+#if (JZ_OS == JZ_OS_WINDOWS || JZ_OS == JZ_OS_LINUX || JZ_OS == JZ_OS_WASM)
+#define JZ_OS_STD_THREAD
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 #define JZ_UNREACHABLE() do { __builtin_trap(); __builtin_unreachable(); } while (0)
 #elif defined(_MSC_VER)

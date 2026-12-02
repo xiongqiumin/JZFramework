@@ -1,7 +1,7 @@
 ﻿#include "JZConditionVariable.h"
 
 // 平台相关头文件仅在实现文件中包含（头文件完全隐藏）
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
     #include <chrono>
 #elif JZ_OS == JZ_OS_FREE_RTOS
     #include <freertos/FreeRTOS.h>
@@ -138,7 +138,7 @@ private:
 
 // -------------------------- 构造函数：运行时初始化底层句柄 --------------------------
 JZConditionVariable::JZConditionVariable() {
-    #ifdef JZ_OS_NORMAL
+    #ifdef JZ_OS_STD_THREAD
         
     #elif JZ_OS == JZ_OS_FREE_RTOS        
         m_cv = new FreeRtosCv();
@@ -153,7 +153,7 @@ JZConditionVariable::JZConditionVariable() {
 
 // -------------------------- 析构函数：运行时销毁底层句柄 --------------------------
 JZConditionVariable::~JZConditionVariable() {
-    #ifdef JZ_OS_NORMAL
+    #ifdef JZ_OS_STD_THREAD
         // 普通系统：自动销毁
     #elif JZ_OS == JZ_OS_FREE_RTOS
         if (m_cv != nullptr) {
@@ -171,7 +171,7 @@ JZConditionVariable::~JZConditionVariable() {
 
 // -------------------------- notify_one：跨平台适配 --------------------------
 void JZConditionVariable::notify_one() {
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
     m_cv.notify_one();
 #elif JZ_OS == JZ_OS_FREE_RTOS
     FreeRtosCv *cv = (FreeRtosCv *)m_cv;
@@ -185,7 +185,7 @@ void JZConditionVariable::notify_one() {
 
 // -------------------------- notify_all：FreeRTOS 断言 --------------------------
 void JZConditionVariable::notify_all() {
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
     m_cv.notify_all();
 #elif JZ_OS == JZ_OS_FREE_RTOS
     FreeRtosCv *cv = (FreeRtosCv *)m_cv;
@@ -210,7 +210,7 @@ void JZConditionVariable::wait(JZMutexLocker& locker,const std::function<bool()>
 // -------------------------- 核心：wait_for（超时 + lambda 条件） --------------------------
 bool JZConditionVariable::wait_for(JZMutexLocker& locker, int timeout_ms)
 {
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
     // 普通系统：正确使用 std::unique_lock 包装 mutex（避免析构解锁）
     JZMutex* mutex = locker.mutex();
     JZ_ASSERT (mutex) ;
@@ -278,7 +278,7 @@ bool JZConditionVariable::wait_for(JZMutexLocker& locker, int timeout_ms, const 
     // 前置检查：条件为空直接返回失败
     JZ_ASSERT(condition);
 
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
     // 普通系统：正确使用 std::unique_lock 包装 mutex（避免析构解锁）
     JZMutex* mutex = locker.mutex();
     JZ_ASSERT (mutex) ;

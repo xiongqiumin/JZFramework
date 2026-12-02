@@ -6,7 +6,7 @@
 #include "JZEventLoop.h"
 #include "JZConditionVariable.h"
 
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
 #include <thread>
 
 typedef std::thread::id JZThreadId;
@@ -122,7 +122,7 @@ protected:
     void threadMoveWarning(JZObject* object);
 
     bool m_running;    
-#ifdef JZ_OS_NORMAL    
+#ifdef JZ_OS_STD_THREAD    
     std::thread::id m_tid; //为了attach 必须和 m_handle 分开
     std::thread m_handle;
 #elif JZ_OS == JZ_OS_FREE_RTOS

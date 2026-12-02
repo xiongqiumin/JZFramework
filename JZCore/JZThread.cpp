@@ -47,7 +47,7 @@ JZThread::TimerInfo::TimerInfo()
 
 void JZThread::msleep(int ms)
 {
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 #elif JZ_OS == JZ_OS_FREE_RTOS
     TickType_t ticks = pdMS_TO_TICKS(ms);
@@ -64,7 +64,7 @@ JZThread* JZThread::currentThread()
 
 JZThreadId JZThread::currentThreadId()
 {
-#ifdef JZ_OS_NORMAL            
+#ifdef JZ_OS_STD_THREAD            
     return std::this_thread::get_id();
 #elif JZ_OS == JZ_OS_FREE_RTOS
     return xTaskGetCurrentTaskHandle();
@@ -139,7 +139,7 @@ JZThreadConfig JZThread::config() const
 
 bool JZThread::isRunning() const
 {
-#ifdef JZ_OS_NORMAL        
+#ifdef JZ_OS_STD_THREAD        
     return m_handle.joinable();
 #else
     return (m_handle != nullptr);
@@ -149,7 +149,7 @@ bool JZThread::isRunning() const
 
 JZThreadId JZThread::id()
 {
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
     return m_tid;
 #else
     return m_handle;
@@ -158,7 +158,7 @@ JZThreadId JZThread::id()
 
 void JZThread::attachStdThread(JZThreadId id)
 {
-#ifdef JZ_OS_NORMAL    
+#ifdef JZ_OS_STD_THREAD    
     m_tid = id;
 #else
     m_handle = id;
@@ -169,7 +169,7 @@ void JZThread::attachStdThread(JZThreadId id)
 void JZThread::detachStdThread()
 {
     jzApp->removeThread(this);    
-#ifdef JZ_OS_NORMAL       
+#ifdef JZ_OS_STD_THREAD       
     m_tid = THREAD_ID_NONE;   
 #else
     m_handle = nullptr;
@@ -194,7 +194,7 @@ void JZThread::start()
     m_running = true;
     jzApp->addThread(this);
 
-#ifdef JZ_OS_NORMAL           
+#ifdef JZ_OS_STD_THREAD           
     //加锁保证有tid后才允许
     std::mutex *tmp_mutex = new std::mutex();
     tmp_mutex->lock();
@@ -305,7 +305,7 @@ void JZThread::quit()
 
 void JZThread::wait()
 {
-#ifdef JZ_OS_NORMAL            
+#ifdef JZ_OS_STD_THREAD            
     if(m_handle.joinable())
         m_handle.join();
     m_handle = std::thread();

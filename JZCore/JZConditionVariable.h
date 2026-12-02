@@ -4,7 +4,7 @@
 #include "JZMutex.h"
 #include <functional> // 仅保留 std::function（跨平台）
 
-#ifdef JZ_OS_NORMAL
+#ifdef JZ_OS_STD_THREAD
 #include <condition_variable>
 #endif
 
@@ -29,7 +29,7 @@ protected:
     
 private:
     // 统一封装条件变量：普通系统用原生类型，其他平台用 void*
-    #ifdef JZ_OS_NORMAL
+    #ifdef JZ_OS_STD_THREAD
         std::condition_variable m_cv;
     #else
         void* m_cv; // 运行时绑定 FreeRTOS 队列/RT-Thread 条件变量

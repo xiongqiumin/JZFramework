@@ -455,7 +455,6 @@ struct JZD2DBackend::Impl
     HRESULT comInit = E_FAIL;              // 本次 CoInitializeEx 的结果 (成对 CoUninitialize)
     bool offscreen = false;
     bool fontEngineHeld = false;           // 本实例是否持有一份字体引擎引用
-    bool offscreenClear = true;            // 离屏 render 前是否清成透明 (合成到已有图时置 false)
     float offscreenScale = 1.0f;           // 离屏时替代 device->scale() 的缩放
     bool vsync = true;                     // 窗口目标等待垂直刷新; false = IMMEDIATELY
 
@@ -946,12 +945,6 @@ void JZD2DBackend::resizeSwapChain(unsigned physicalW, unsigned physicalH)
     }
 }
 
-void JZD2DBackend::setClearOnRender(bool clear)
-{
-    if (m_d)
-        m_d->offscreenClear = clear;
-}
-
 void JZD2DBackend::setVSyncEnabled(bool enabled)
 {
     if (!m_d || m_d->vsync == enabled)
@@ -1109,8 +1102,7 @@ bool JZD2DBackend::renderToImage(JZImage& image, JZLayer* layer, float scale)
         }
     }
 
-    // 保留 image 既有内容 (不清屏), 逻辑单位按 scale 换算
-    d.offscreenClear = false;
+    // 保留 image 既有内容 (离屏从不主动清屏), 逻辑单位按 scale 换算
     d.offscreenScale = (scale > 0.0f) ? scale : 1.0f;
     d.dpi = -1.0f;                   // 强制首帧 SetDpi
     tmp.render(layer);
@@ -1278,9 +1270,8 @@ void JZD2DBackend::render(JZLayer* layer)
     }
 
     rt->BeginDraw();
-    // 离屏画布默认每帧从全透明开始; 合成到已有图时不清 (offscreenClear=false)。
-    if (d.offscreen && d.offscreenClear)
-        rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));   // 全透明 (注意 4 参才算 alpha)
+    // 不主动清屏: 窗口目标每帧整窗重绘(覆盖全部像素), 离屏目标由调用方按脏区增量合成
+    // (见 JZVirtualDevice::compose) —— 两者都不需要后端替它们擦掉上一帧。
     rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     rt->SetTransform(D2D1::Matrix3x2F::Identity());

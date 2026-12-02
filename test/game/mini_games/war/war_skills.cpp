@@ -193,7 +193,9 @@ void WarSkills::loadAnims(const std::string& text)
         WarAnimDef d;
         d.name = cols[0]; d.frames = toInt(cols[1]);
         d.firstDuration = toDouble(cols[2]); d.duration = toDouble(cols[3]);
-        d.loop = toInt(cols[4]) != 0; d.hitFrame = toInt(cols[5], -1);
+        d.loop = toInt(cols[4]) != 0;
+        // hit 列只配"有没有"; 命中帧统一在 C++ 层取最后一帧 (近战/远程一致)。
+        d.hitFrame = (toInt(cols[5]) != 0) ? d.frames - 1 : -1;
         m_anims.push_back(d);
     }
 }
@@ -216,53 +218,69 @@ void WarSkills::fillDefaults()
 {
     // 效果表: 与 skill_effects.csv 同值
     if (m_skillEffects.empty()) {
-        m_skillEffects.push_back({ "crit_roll", WarEffectType::RollMul, 0.20, 2.0, 0, "" });
-        m_skillEffects.push_back({ "deal_damage", WarEffectType::DealDamage, 0, 0, 0, "" });
-        m_skillEffects.push_back({ "dot_burn", WarEffectType::DealDamage, 6, 0, 0, "" });
-        m_skillEffects.push_back({ "hot_regen", WarEffectType::Heal, 8, 0, 0, "" });
-        m_skillEffects.push_back({ "aoe_splash", WarEffectType::AreaDamage, 80, 0.8, 0, "" });
-        m_skillEffects.push_back({ "heal_pulse", WarEffectType::AreaHeal, 120, 18, 0, "" });
-        m_skillEffects.push_back({ "charge_buff", WarEffectType::ApplyBuff, 0, 0, 0, "charge" });
-        m_skillEffects.push_back({ "burn_buff", WarEffectType::ApplyBuff, 0, 0, 0, "burn" });
-        m_skillEffects.push_back({ "regen_buff", WarEffectType::ApplyBuff, 0, 0, 0, "regen" });
-        m_skillEffects.push_back({ "multi_arrow", WarEffectType::SpawnProjectile, 2, 14, 1.0, "" });
-        m_skillEffects.push_back({ "vfx_critical", WarEffectType::Vfx, 0, 0, 0, "critical" });
-        m_skillEffects.push_back({ "vfx_multishot", WarEffectType::Vfx, 0, 0, 0, "multishot" });
-        m_skillEffects.push_back({ "vfx_aoe", WarEffectType::Vfx, 0, 0, 0, "aoe" });
-        m_skillEffects.push_back({ "vfx_heal", WarEffectType::Vfx, 0, 0, 0, "heal" });
+        auto addEffect = [this](const char* id, WarEffectType type,
+                                double p1, double p2, double p3, const char* s1) {
+            WarSkillEffectDef e;
+            e.id = id; e.type = type; e.p1 = p1; e.p2 = p2; e.p3 = p3; e.s1 = s1;
+            m_skillEffects.push_back(e);
+        };
+        addEffect("crit_roll",    WarEffectType::RollMul,         0.20, 2.0, 0, "");
+        addEffect("deal_damage",  WarEffectType::DealDamage,      0, 0, 0, "");
+        addEffect("dot_burn",     WarEffectType::DealDamage,      6, 0, 0, "");
+        addEffect("hot_regen",    WarEffectType::Heal,            8, 0, 0, "");
+        addEffect("aoe_splash",   WarEffectType::AreaDamage,      80, 0.8, 0, "");
+        addEffect("heal_pulse",   WarEffectType::AreaHeal,        120, 18, 0, "");
+        addEffect("charge_buff",  WarEffectType::ApplyBuff,       0, 0, 0, "charge");
+        addEffect("burn_buff",    WarEffectType::ApplyBuff,       0, 0, 0, "burn");
+        addEffect("regen_buff",   WarEffectType::ApplyBuff,       0, 0, 0, "regen");
+        addEffect("multi_arrow",  WarEffectType::SpawnProjectile, 2, 14, 1.0, "");
+        addEffect("vfx_critical", WarEffectType::Vfx,             0, 0, 0, "critical");
+        addEffect("vfx_multishot",WarEffectType::Vfx,             0, 0, 0, "multishot");
+        addEffect("vfx_aoe",      WarEffectType::Vfx,             0, 0, 0, "aoe");
+        addEffect("vfx_heal",     WarEffectType::Vfx,             0, 0, 0, "heal");
     }
     if (m_skills.empty()) {
-        m_skills.push_back({ "base_melee",  WarTrigger::OnHit, 0, {} });
-        m_skills.push_back({ "base_arrow",  WarTrigger::OnHit, 0, {} });
-        m_skills.push_back({ "crit_mod",    WarTrigger::OnHit, 0, {} });
-        m_skills.push_back({ "splash_mod",  WarTrigger::OnHit, 0, {} });
-        m_skills.push_back({ "charge_mod",  WarTrigger::OnAttack, 0, {} });
-        m_skills.push_back({ "heal_mod",    WarTrigger::OnTick, 1.5, {} });
-        m_skills.push_back({ "burn_mod",    WarTrigger::OnHit, 0, {} });
-        m_skills.push_back({ "regen_mod",   WarTrigger::OnAttack, 0, {} });
+        auto addSkill = [this](const char* id, WarTrigger trigger, double interval) {
+            WarSkillDef s;
+            s.id = id; s.trigger = trigger; s.interval = interval;
+            m_skills.push_back(s);
+        };
+        addSkill("base_melee",  WarTrigger::OnHit,    0);
+        addSkill("base_arrow",  WarTrigger::OnHit,    0);
+        addSkill("crit_mod",    WarTrigger::OnHit,    0);
+        addSkill("splash_mod",  WarTrigger::OnHit,    0);
+        addSkill("charge_mod",  WarTrigger::OnAttack, 0);
+        addSkill("heal_mod",    WarTrigger::OnTick,   1.5);
+        addSkill("burn_mod",    WarTrigger::OnHit,    0);
+        addSkill("regen_mod",   WarTrigger::OnAttack, 0);
     }
     if (m_buffs.empty()) {
+        std::vector<std::string> emptyIds;
         WarBuffDef charge;
         charge.id = "charge"; charge.duration = 0.6;
         charge.damage.mul = 1.8; charge.moveSpeed.mul = 1.4;
         charge.consumeOnHit = true; charge.vfx = "charge";
         m_buffs.push_back(charge);
-        m_buffApplyIds.push_back({});
-        m_buffTickIds.push_back({});
+        m_buffApplyIds.push_back(emptyIds);
+        m_buffTickIds.push_back(emptyIds);
 
         WarBuffDef burn;
         burn.id = "burn"; burn.duration = 3.0;
         burn.tickInterval = 0.5; burn.vfx = "critical";
         m_buffs.push_back(burn);
-        m_buffApplyIds.push_back({});
-        m_buffTickIds.push_back({ "dot_burn" });
+        m_buffApplyIds.push_back(emptyIds);
+        std::vector<std::string> burnTicks;
+        burnTicks.push_back("dot_burn");
+        m_buffTickIds.push_back(burnTicks);
 
         WarBuffDef regen;
         regen.id = "regen"; regen.duration = 6.0;
         regen.tickInterval = 1.0; regen.vfx = "heal";
         m_buffs.push_back(regen);
-        m_buffApplyIds.push_back({});
-        m_buffTickIds.push_back({ "hot_regen" });
+        m_buffApplyIds.push_back(emptyIds);
+        std::vector<std::string> regenTicks;
+        regenTicks.push_back("hot_regen");
+        m_buffTickIds.push_back(regenTicks);
     }
     if (m_units.empty()) {
         struct D { const char* kind; int cost; double hp, dmg, range, speed; const char* weapon; const char* gem; const char* skills; };
@@ -287,22 +305,41 @@ void WarSkills::fillDefaults()
         static const double kXp[] = { 40, 100, 180 };
         static const double kHp[] = { 0.20, 0.40, 0.60 };
         static const double kDmg[] = { 0.15, 0.30, 0.45 };
-        for (int i = 0; i < 3; ++i)
-            m_stars.push_back({ i + 1, kXp[i], kHp[i], kDmg[i] });
+        for (int i = 0; i < 3; ++i) {
+            WarStarTier t;
+            t.star = i + 1; t.xpRequired = kXp[i];
+            t.hpBonus = kHp[i]; t.damageBonus = kDmg[i];
+            m_stars.push_back(t);
+        }
     }
     if (m_anims.empty()) {
-        m_anims.push_back({ "idle", 2, 0.30, 0.30, true, -1 });
-        m_anims.push_back({ "move", 4, 0.15, 0.15, true, -1 });
-        m_anims.push_back({ "attack", 3, 0.45, 0.225, false, 1 });
-        m_anims.push_back({ "die", 2, 0.20, 0.20, false, -1 });
+        auto addAnim = [this](const char* name, int frames,
+                              double first, double dur, bool loop) {
+            WarAnimDef a;
+            a.name = name; a.frames = frames;
+            a.firstDuration = first; a.duration = dur; a.loop = loop;
+            a.hitFrame = (std::string(name) == "attack") ? frames - 1 : -1;
+            m_anims.push_back(a);
+        };
+        addAnim("idle",   2, 0.30, 0.30, true);
+        addAnim("move",   4, 0.15, 0.15, true);
+        addAnim("attack", 3, 0.45, 0.225, false);
+        addAnim("die",    2, 0.20, 0.20, false);
     }
     if (m_vfx.empty()) {
-        m_vfx.push_back({ "critical", "orange", 6, 4, -20 });
-        m_vfx.push_back({ "multishot", "gray", 3, 3, 20 });
-        m_vfx.push_back({ "charge", "yellow", 8, 5, -15 });
-        m_vfx.push_back({ "aoe", "cyan", 14, 6, -20 });
-        m_vfx.push_back({ "heal", "green", 6, 4, -20 });
-        m_vfx.push_back({ "starup", "yellow", 10, 5, -30 });
+        auto addVfx = [this](const char* key, const char* frame,
+                             int count, double size, double gravity) {
+            WarVfxDef v;
+            v.key = key; v.frame = frame;
+            v.count = count; v.size = size; v.gravity = gravity;
+            m_vfx.push_back(v);
+        };
+        addVfx("critical",  "orange",  6, 4, -20);
+        addVfx("multishot", "gray",    3, 3, 20);
+        addVfx("charge",    "yellow",  8, 5, -15);
+        addVfx("aoe",       "cyan",   14, 6, -20);
+        addVfx("heal",      "green",   6, 4, -20);
+        addVfx("starup",    "yellow", 10, 5, -30);
     }
 }
 

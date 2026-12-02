@@ -215,11 +215,6 @@ void JZCanvas2DBackend::destroy()
     m_pixmapTextures.clear();
 }
 
-void JZCanvas2DBackend::setClearOnRender(bool clear)
-{
-    m_clearOnRender = clear;
-}
-
 void JZCanvas2DBackend::resizeSwapChain(unsigned physicalW, unsigned physicalH)
 {
     if (m_w == physicalW && m_h == physicalH)
@@ -549,7 +544,8 @@ void JZCanvas2DBackend::render(JZLayer* layer)
         m_scale = m_device->scale();
     m_currentLayer = layer;
 
-    bridge().call<void>("beginFrame", m_canvasId, m_clearOnRender);
+    // 窗口目标(非离屏)每帧整窗重绘 -> 先清; 离屏画布由调用方按脏区增量合成 -> 不清。
+    bridge().call<void>("beginFrame", m_canvasId, m_offscreen ? 0 : 1);
     m_inReplay = true;
     for (const auto& t : layer->tasks())
         replayTask(t);
@@ -624,7 +620,6 @@ JZCanvas2DBackend::~JZCanvas2DBackend() {}
 void JZCanvas2DBackend::resetState() {}
 bool JZCanvas2DBackend::init(JZDisplayDevice*, void*, unsigned, unsigned) { return false; }
 void JZCanvas2DBackend::destroy() {}
-void JZCanvas2DBackend::setClearOnRender(bool) {}
 void JZCanvas2DBackend::resizeSwapChain(unsigned, unsigned) {}
 void JZCanvas2DBackend::rebuildFonts() {}
 JZSize JZCanvas2DBackend::targetSize() const { return JZSize(); }

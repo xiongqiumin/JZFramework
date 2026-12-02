@@ -129,6 +129,7 @@ struct WarAnimDef
     double firstDuration = 0.1;
     double duration = 0.1;
     bool loop = false;
+    // animations.csv 的 hit 列只配"有没有"; hitFrame 由 C++ 统一取 frames-1。
     int hitFrame = -1;
 };
 

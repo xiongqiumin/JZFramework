@@ -1,5 +1,51 @@
-﻿# JZWidget 目前仅支持 Windows 平台 (GDI+ 渲染后端 / 原生窗口)。
-# 非 Windows 平台暂不编译此模块。
+﻿# JZWidget 平台支持:
+#   · Windows     : Direct2D 渲染后端 + JZWin32WindowBackend(真窗口), 见下方主源列表;
+#   · WASM/浏览器 : Canvas2D 渲染后端 + JZBrowserWindowBackend(见 browser/), 走 EMSCRIPTEN 分支;
+#   · 其它平台    : 暂不编译此模块。
+if(EMSCRIPTEN)
+    # ---- 浏览器 (WASM) 平台 ----
+    # 渲染 = Canvas2D (把 JZDrawTask 回放到 canvas 2D 上下文), 窗口 = canvas + 透明 textarea
+    # (输入法交给浏览器, composition 事件翻成 JZImeEvent), 重绘 = requestAnimationFrame。
+    #
+    # ⚠ 移植尚未完成: Windows 主源列表里的下面这些文件还带着平台专属实现, 逐个加
+    #    __EMSCRIPTEN__ 分支之后才会纳入本分支 ——
+    #      JZWindow.cpp        (JZWin32Thread 消息循环 / wakeUp)
+    #      JZScreen.cpp        (显示器枚举 / 抓屏)
+    #      JZAbstractTextEdit.cpp (IMM / 剪贴板)
+    #      JZMenu.cpp / JZListWidget.cpp / JZTreeWidget.cpp / JZComboBox.cpp (弹出窗口 / 键状态)
+    #      JZFileDialog.cpp / JZDesktopServices.cpp / JZPrinter.cpp (系统对话框 / shell)
+    #      windows/ 下两个后端 (Direct2D / Win32 窗口) 不进本分支。
+    #    因此本分支当前只能单独编译 browser/ 下的两个后端, 还不能链接出完整应用;
+    #    这样安排是为了让"每一步都能单独编过", 避免一次性大改。
+    # 多线程(-pthread)时: 业务线程的后端是 JZMainThreadRenderBackend —— render() 里
+    # 把 JZLayer 交给主线程的 JZCanvas2DBackend 回放并**同步等待**, 不做 drawList 序列化。
+    set(JZ_BROWSER_SOURCES
+        browser/JZCanvas2DBackend.h
+        browser/JZCanvas2DBackend.cpp
+        browser/JZMainThreadRenderBackend.h
+        browser/JZMainThreadRenderBackend.cpp
+        browser/JZBrowserWindowBackend.h
+        browser/JZBrowserWindowBackend.cpp
+    )
+    convert_to_abs_paths(JZ_BROWSER_SOURCES)
+    target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_BROWSER_SOURCES})
+    target_include_directories(${JZ_MODULE_TARGET} PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
+
+    # 前端桥: 页面里必须先加载这两个 JS, 再加载 wasm 产物(顺序任意, 二者互不依赖)。
+    set(JZ_BROWSER_WEB_DIR "${CMAKE_BINARY_DIR}/web")
+    add_custom_target(JZWidget_web_bridge
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${JZ_BROWSER_WEB_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_LIST_DIR}/browser/jz_canvas2d_bridge.js"
+                "${CMAKE_CURRENT_LIST_DIR}/browser/jz_browser_bridge.js"
+                "${JZ_BROWSER_WEB_DIR}/"
+        COMMENT "[JZWidget] 拷贝浏览器桥 (JZCanvas2D / JZBrowser) 到 web/")
+    add_dependencies(${JZ_MODULE_TARGET} JZWidget_web_bridge)
+
+    message(STATUS "[JZWidget] EMSCRIPTEN -> Canvas2D backend + browser window backend")
+    return()
+endif()
+
 if(NOT WIN32)
     return()
 endif()
@@ -59,8 +105,9 @@ set(JZ_SOURCES
     JZDragEvent.cpp
     JZRenderBackend.h
     # Direct2D 渲染后端 (唯一): 窗口走 HwndRenderTarget, 离屏走 WicBitmapRenderTarget
-    JZD2DBackend.h
-    JZD2DBackend.cpp
+    # 平台实现放在 windows/ 子目录 (与 browser/ 同构: 一个子目录 = 一种后端实现)
+    windows/JZD2DBackend.h
+    windows/JZD2DBackend.cpp
     JZLayout.h
     JZLayout.cpp
     JZAbstractAnimation.h
@@ -93,10 +140,11 @@ set(JZ_SOURCES
     JZWindow.h
     JZWindow.cpp    
     # 平台窗口后端: JZWindow 只持"一个后端"(句柄也由后端给出)。
-    # 真窗口后端在本模块; 虚拟桌面的后端在 binary/virtual_device(应用侧, 不属于框架核心)。
+    # 接口 JZWindowBackend.h 留在模块根(跨平台); 真窗口实现在 windows/。
+    # 虚拟桌面的后端在 binary/virtual_device(应用侧, 不属于框架核心)。
     JZWindowBackend.h
-    JZWin32WindowBackend.h
-    JZWin32WindowBackend.cpp
+    windows/JZWin32WindowBackend.h
+    windows/JZWin32WindowBackend.cpp
     # 窗口宿主: "之后新建的窗口归谁托管"的开关 (装上虚拟桌面 => JS 建的窗口也是虚拟的)
     JZWindowHost.h
     JZWindowHost.cpp

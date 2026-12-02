@@ -43,7 +43,6 @@ public:
 
     void render(JZLayer* layer) override;
     void replayLayerInCurrentStream(JZLayer* layer) override;
-    void setClearOnRender(bool clear) override;
     void resizeSwapChain(unsigned physicalW, unsigned physicalH) override;
     void rebuildFonts() override;
     JZSize targetSize() const override;

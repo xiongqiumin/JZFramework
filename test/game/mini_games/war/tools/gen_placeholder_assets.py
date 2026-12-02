@@ -1,12 +1,11 @@
-"""生成 war 场景的全部资源: data/*.csv 玩法表 + 占位图片 + manifest.json。
+"""生成 war 场景的占位图片 + manifest.json。
 
-数据表 (7 张 CSV) 的权威定义在本文件的 DATA_TABLES, 不单独入库。
-改参数: 改 DATA_TABLES 后跑本脚本; 已存在的 CSV 默认不覆盖, --force-data 强制覆盖。
+data/*.csv 是仓库内维护的数据表, 本脚本不再生成, 只读 units.csv 决定兵种外形。
 图片是占位素材 (无 Heroes3 数据时用), 与 export_assets.py (真 H3 素材) 二选一:
 两者都写 war_assets/manifest.json。
 
 用法:
-    python gen_placeholder_assets.py [-o 输出目录] [--force-data]
+    python gen_placeholder_assets.py [-o 输出目录]
 默认输出 war/assets/ (脚本上一级)。依赖 PIL。
 
 图集布局必须与 terrain_tiles.h 一致: 48 列 x 3 行, 每砖 64px,
@@ -45,134 +44,18 @@ TEAM_COLORS = {'blue': '#5aaaff', 'red': '#ff6e6e'}
 
 # 动作帧规格与 units.csv/animations.csv 对齐; 帧数从 animations.csv 读, 这里只给动作名。
 ACTIONS = ['idle', 'move', 'attack', 'die']
-# 帧时长 (首帧/后续), attack 的 hit 帧下标。与 animations.csv 保持一致。
+# 帧时长 (首帧/后续), 循环, 是否有 hit; 命中帧统一取最后一帧。
 ANIM = {
-    'idle':   (2, 0.30, 0.30, True,  -1),
-    'move':   (4, 0.15, 0.15, True,  -1),
-    'attack': (3, 0.45, 0.225, False, 1),
-    'die':    (2, 0.20, 0.20, False, -1),
+    'idle':   (2, 0.30, 0.30, True,  False),
+    'move':   (4, 0.15, 0.15, True,  False),
+    'attack': (3, 0.45, 0.225, False, True),
+    'die':    (2, 0.20, 0.20, False, False),
 }
 
 
-# 玩法数据表 (data/*.csv) 的权威定义在下面, 不单独入库。改参数请改这里,
-# 再跑本脚本重新生成; 已存在的 CSV 默认不覆盖 (保护本地调参), --force-data 才覆盖。
-DATA_TABLES = {
-'units.csv': """# 兵种基础表. 字段: kind,name,icon,cost,hp,damage,range,speed,weapon,gem,skills
-# weapon: sword/bow/lance/staff/cross —— 决定外形与图标
-# gem: 颜色标记 (var(--team) 仍决定阵营色)
-# skills: 基础技能 ID 列表, 分号分隔, 引用 skills.csv —— 一个兵种挂多个拼成组合
-#   顺序有意义: 修饰类(crit_mod)排在伤害类(base_melee/base_arrow)前面才生效
-kind,name,icon,cost,hp,damage,range,speed,weapon,gem,skills
-Sword,Sword,unit_sword,30,120,16,36,58,sword,silver,crit_mod;base_melee
-Archer,Archer,unit_archer,45,80,12,217,48,bow,brown,crit_mod;base_arrow
-Knight,Knight,unit_knight,70,180,22,44,74,lance,silver,charge_mod;base_melee;splash_mod
-Mage,Mage,unit_mage,85,70,18,180,44,staff,cyan,base_melee;splash_mod;burn_mod
-Priest,Priest,unit_priest,60,90,6,150,50,cross,gold,heal_mod;regen_mod
-""",
-'skill_effects.csv': """# 可复用效果表. 字段: id,type,p1,p2,p3,s1
-#   rollMul         p1=触发概率 p2=伤害倍数            —— 暴击
-#   dealDamage      p1>0 时用 p1 覆盖 ctx.value; 否则用 ctx.value
-#   areaDamage      p1=半径 p2=伤害倍数                —— AOE 溅射
-#   heal            p1=治疗量                          —— 单体治疗 / HoT 每跳
-#   areaHeal        p1=半径 p2=每跳治疗量              —— 群体治疗
-#   applyBuff       s1=buff id                         —— 挂 Buff
-#   spawnProjectile p1=箭数 p2=散布(度) p3=伤害比例    —— 连射
-#   vfx             s1=effects.csv 的 key              —— 粒子表现
-id,type,p1,p2,p3,s1
-crit_roll,rollMul,0.20,2.0,,
-deal_damage,dealDamage,,,,
-dot_burn,dealDamage,6,,,
-hot_regen,heal,8,,,
-aoe_splash,areaDamage,80,0.8,,
-heal_pulse,areaHeal,120,18,,
-charge_buff,applyBuff,,,,charge
-burn_buff,applyBuff,,,,burn
-regen_buff,applyBuff,,,,regen
-multi_arrow,spawnProjectile,2,14,1.0,
-vfx_critical,vfx,,,,critical
-vfx_multishot,vfx,,,,multishot
-vfx_aoe,vfx,,,,aoe
-vfx_heal,vfx,,,,heal
-""",
-'skills.csv': """# 基础技能库. 字段: id,trigger,interval,effects
-# 每个基础技能只负责一件事; 兵种在 units.csv 里挂多个, 拼成自己的组合。
-# 同一触发器的技能共享 ctx.value —— 修饰类(暴击)排在伤害类前面才能生效。
-#   trigger: onAttack / onHit / onTick
-#   interval: onTick 专用间隔(秒)
-#   effects: 效果 ID 列表, 分号分隔, 引用 skill_effects.csv
-id,trigger,interval,effects
-
-# --- 伤害类 (消费 ctx.value) ---
-base_melee,onHit,0,deal_damage
-base_arrow,onHit,0,multi_arrow;vfx_multishot
-
-# --- 修饰类 (改 ctx.value, 要排在伤害类前面) ---
-crit_mod,onHit,0,crit_roll;vfx_critical
-splash_mod,onHit,0,aoe_splash;vfx_aoe
-
-# --- 其它触发时机 ---
-charge_mod,onAttack,0,charge_buff
-heal_mod,onTick,1.5,heal_pulse;vfx_heal
-burn_mod,onHit,0,burn_buff;vfx_aoe
-regen_mod,onAttack,0,regen_buff;vfx_heal
-""",
-'buffs.csv': """# Buff 定义表. 字段: id,duration,damageAdd,damageMul,speedAdd,speedMul,consumeOnHit,tickInterval,onApply,onTick,vfx
-#   duration      持续时间(秒)
-#   damageAdd / speedAdd   属性加减 (flat, 先算)
-#   damageMul / speedMul   属性倍率 (后算) —— 最终值 = (基础 + 加减) * 倍率
-#   consumeOnHit  命中后立刻移除 (1/0) —— 冲锋的一次性增伤
-#   tickInterval  周期触发间隔(秒), 0 = 不周期触发
-#   onApply / onTick  效果 ID 列表(分号分隔), 引用 skill_effects.csv —— DOT/HoT 放 onTick
-#   vfx           挂上时播放的特效 key (可空)
-id,duration,damageAdd,damageMul,speedAdd,speedMul,consumeOnHit,tickInterval,onApply,onTick,vfx
-charge,0.6,0,1.8,0,1.4,1,0,,,charge
-burn,3.0,0,1,0,1,0,0.5,,dot_burn,critical
-regen,6.0,0,1,0,1,0,1.0,,hot_regen,heal
-""",
-'stars.csv': """# 升星表. 字段: star,xpRequired,hpBonus,damageBonus
-# star=1/2/3 星, xpRequired 为累计经验阈值, 后两列为该星属性加成比例。
-star,xpRequired,hpBonus,damageBonus
-1,40,0.20,0.15
-2,100,0.40,0.30
-3,180,0.60,0.45
-""",
-'animations.csv': """# 动画表 (表现层): 帧数/首帧时长/后续帧时长/循环/hit帧下标。
-# hit 帧 -1 = 该动作无命中事件。与技能规则表 skills.csv 分离。
-action,frames,firstDuration,duration,loop,hitFrame
-idle,2,0.30,0.30,1,-1
-move,4,0.15,0.15,1,-1
-attack,3,0.45,0.225,0,1
-die,2,0.20,0.20,0,-1
-""",
-'effects.csv': """# 特效表 (表现层): 技能触发时生成的粒子外观, 与技能规则表分离。
-# key 由技能效果引用: critical/multishot/charge/aoe/heal, 另有 starup。
-# frame 对应 particle_art.h 的帧名: white/yellow/orange/red/cyan/magenta/green/gray
-key,frame,count,size,gravity
-critical,orange,6,4,-20
-multishot,gray,3,3,20
-charge,yellow,8,5,-15
-aoe,cyan,14,6,-20
-heal,green,6,4,-20
-starup,yellow,10,5,-30
-""",
-}
-
-DATA_FILES = list(DATA_TABLES.keys())
-
-
-def gen_data_tables(out_dir, force=False):
-    """生成 data/*.csv。默认不覆盖已存在文件, 保护本地调参。"""
-    data_dir = os.path.join(out_dir, 'data')
-    os.makedirs(data_dir, exist_ok=True)
-    written = 0
-    for name, text in DATA_TABLES.items():
-        path = os.path.join(data_dir, name)
-        if os.path.exists(path) and not force:
-            continue
-        with open(path, 'w', encoding='utf-8', newline='\n') as f:
-            f.write(text)
-        written += 1
-    return written
+# data/*.csv 是仓库内维护的数据表, 本脚本不再生成; 只按文件名把它们写进 manifest。
+DATA_FILES = ('units.csv', 'skill_effects.csv', 'skills.csv', 'buffs.csv',
+              'stars.csv', 'animations.csv', 'effects.csv')
 
 
 def blob47_masks():
@@ -256,7 +139,9 @@ def unit_frame_img(weapon, team_color, action, frame):
     dying = action == 'die'
     bob = 6 if (moving and frame % 2) else 0
     leg = 18 if (moving and frame % 2) else -18
-    arm = -50 if (action == 'attack' and frame == 0) else (5 if (action == 'attack' and frame == 1) else (45 if action == 'attack' else 0))
+    # 攻击三帧: 0 前摇 / 1 抬起 / 2 命中(挥到位)。
+    # hit 统一落在攻击 clip 的最后一帧, 伤害要和挥击同时可见。
+    arm = (-55, -10, 50)[frame] if action == 'attack' and frame < 3 else 0
 
     # 阴影
     d.ellipse([112 - 52, 238 - 11 + bob, 112 + 52, 238 + 11 + bob], fill=(0, 0, 0, 0x55))
@@ -279,7 +164,9 @@ def unit_frame_img(weapon, team_color, action, frame):
     if weapon == 'bow':
         # 弓: 椭圆弧近似 (PIL arc)
         d.arc([156, 96 + bob, 196, 204 + bob], start=270, end=90, fill='#8b5a2b', width=8)
-        d.line([(156, 96 + bob), (156, 204 + bob)], fill='#e5e7eb', width=2)
+        # 命中帧放弦, 让"箭离弦"和 hit 事件对上。
+        draw_x = 186 if (action == 'attack' and frame == 2) else 156
+        d.line([(draw_x, 96 + bob), (draw_x, 204 + bob)], fill='#e5e7eb', width=2)
     elif weapon == 'staff':
         p1 = rotate_point(146, 70 + bob); p2 = rotate_point(151, 190 + bob)
         d.line([p1, p2], fill='#8b5a2b', width=5)
@@ -382,17 +269,19 @@ def gen_unit_sheets(out_dir, units):
                 file_name = tex_key + '.png'
                 sheet.save(os.path.join(out_dir, 'units', file_name))
                 manifest['textures'][tex_key] = {'file': 'war_assets/units/' + file_name}
+                # grid 分支只能均分时长: 取平均值, 保证动作总时长与
+                # animations.csv 的 firstDuration + (frames-1)*duration 一致
+                # (attack = 0.45 + 2*0.225 = 0.9s, 与攻击冷却一致)。
+                seconds = (first_dur + (frames - 1) * dur) / frames
                 manifest['clips'][tex_key] = {
                     'texture': tex_key,
-                    'grid': [UNIT_W, UNIT_H, frames, dur],
+                    'grid': [UNIT_W, UNIT_H, frames, seconds],
                     'loop': loop,
                 }
-                # 注: manifest 的 grid 分支按均分时长, frames 逐帧数组只对 atlas 生效
-                # (见 JZGameResourceManager::clip), 所以这里用 grid 的均匀 duration。
-                # attack 首帧 0.45 / 后续 0.225 的差异由动作 speed 无法精确表达, 接受均分。
                 act = {'clip': tex_key, 'loop': loop}
-                if hit >= 0:
-                    act['events'] = {str(hit): 'hit'}
+                # hit 只配"有没有", 命中帧统一取最后一帧。
+                if hit:
+                    act['events'] = {str(frames - 1): 'hit'}
                 actions[action] = act
             manifest['actionSets'][set_name] = actions
     return manifest
@@ -401,13 +290,10 @@ def gen_unit_sheets(out_dir, units):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('-o', '--out', default=DEFAULT_OUT)
-    ap.add_argument('--force-data', action='store_true',
-                    help='overwrite existing data/*.csv (default: keep local edits)')
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
-    # 先生成数据表, 再按 units.csv 的 weapon 字段生成图片
-    written = gen_data_tables(args.out, args.force_data)
+    # 按 units.csv 的 weapon 字段生成占位图片 (数据表由仓库维护)
     units_path = os.path.join(args.out, 'data', 'units.csv')
     units = []
     if os.path.exists(units_path):
@@ -425,8 +311,8 @@ def main():
     manifest = gen_unit_sheets(args.out, units)
     with open(os.path.join(args.out, 'manifest.json'), 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
-    print('generated %d data tables, %d textures, %d clips, %d action sets in %s' % (
-        written, len(manifest['textures']), len(manifest['clips']),
+    print('generated %d textures, %d clips, %d action sets in %s' % (
+        len(manifest['textures']), len(manifest['clips']),
         len(manifest['actionSets']), args.out))
 
 

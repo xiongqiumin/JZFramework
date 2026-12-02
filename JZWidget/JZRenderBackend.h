@@ -45,10 +45,6 @@ public:
     // 供 JZPainter(backend) 立即模式在 endPaint/析构时一次性提交。
     virtual void replayLayerInCurrentStream(JZLayer* layer) = 0;
 
-    // 离屏目标在每帧开始时是否清空: true = 全量重绘, false = 保留上一帧 (增量合成)。
-    // 窗口目标忽略本设置。默认 true。
-    virtual void setClearOnRender(bool clear) { (void)clear; }
-
     // 目标尺寸变化 (重建帧缓冲)。
     virtual void resizeSwapChain(unsigned physicalW, unsigned physicalH) = 0;
 

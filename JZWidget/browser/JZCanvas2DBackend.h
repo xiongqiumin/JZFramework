@@ -40,7 +40,6 @@ public:
     void destroy() override;
     void render(JZLayer* layer) override;
     void replayLayerInCurrentStream(JZLayer* layer) override;
-    void setClearOnRender(bool clear) override;
     void resizeSwapChain(unsigned physicalW, unsigned physicalH) override;
     void rebuildFonts() override;
     JZSize targetSize() const override;
@@ -87,7 +86,6 @@ private:
     unsigned     m_w = 0;
     unsigned     m_h = 0;
     bool         m_offscreen = false;
-    bool         m_clearOnRender = true;
     float        m_scale = 1.0f;
 
     JZLayer*     m_currentLayer = nullptr;

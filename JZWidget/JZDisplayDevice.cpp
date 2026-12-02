@@ -5,7 +5,7 @@
 #include "JZPainter.h"
 #include "JZPainterEvent.h"
 #include "JZWindow.h"
-#include "JZD2DBackend.h"
+#include "windows/JZD2DBackend.h"
 #include "JZPixmap.h"
 #include "JZApplication.h"
 #include "JZPlatform.h"
@@ -91,8 +91,8 @@ void JZDisplayDevice::renderLayer(JZLayer* layer)
 {
     if (!m_backend || !layer)
         return;
-    // 画布型离屏: 调用方按脏区增量合成, 帧缓冲必须保留上一帧 —— 清掉就只剩脏区有内容。
-    m_backend->setClearOnRender(false);
+    // 清不清屏是后端按目标类型自定的: 窗口目标整窗重绘、离屏按脏区增量合成,
+    // 后端都不需要替调用方擦掉上一帧(见各后端 render 的说明)。
     m_backend->render(layer);
 }
 
@@ -179,7 +179,6 @@ void JZDisplayDevice::render(JZWidget* root, const JZRect& rc)
         jzApp->sendEvent(w, &event);   // 同步派发, paint 同样过控件过滤器链 (同 Qt);
     }
 
-    m_backend->setClearOnRender(true);    // 全量重绘: 先清屏, 否则旧内容会留成残影
     m_backend->render(&m_layer);
 }
 

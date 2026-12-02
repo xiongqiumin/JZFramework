@@ -18,6 +18,10 @@
 #include "JZWin32Thread.h"
 #endif
 
+#if defined(__EMSCRIPTEN__)
+#include "JZWebThread.h"
+#endif
+
 // 定义侧也带导出属性(与头文件里 extern JZFRAMEWORK_API ... 对应, 见那里的说明)
 JZFRAMEWORK_API JZApplication *jzApp = nullptr;
 
@@ -36,6 +40,9 @@ JZApplication::JZApplication()
 
 #ifdef _WIN32
     m_mainThread = new JZWin32Thread();
+#elif defined(__EMSCRIPTEN__)
+    // 浏览器主线程: 主循环由 requestAnimationFrame 驱动(不阻塞), 见 JZWebThread。
+    m_mainThread = new JZWebThread();
 #else
     m_mainThread = new JZThread(JZObject::MainThreadInit());
 #endif

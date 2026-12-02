@@ -13,10 +13,10 @@ D32_MAGIC = b'D32F'
 
 # 生物 DEF 的行为组名（按 group_id，依据 VCMI 官方定义 + 实测）
 CREATURE_GROUP_NAMES = {
-    0: '站立', 1: '移动', 2: '攻击-上', 3: '攻击-下',
-    4: '攻击/射击', 5: '受击', 6: '受击-下', 7: '死亡', 8: '尸体',
-    9: '防御-上', 10: '防御-下', 11: '转身-上', 12: '转身-下', 13: '转身',
-    14: '移动-上', 15: '移动-右', 16: '移动-下',
+    0: '行走', 1: '移动', 2: '静止', 3: '攻击-下',
+    4: '攻击/射击', 5: '死亡', 6: '受击-下', 7: '死亡', 8: '尸体',
+    9: '防御-上', 10: '防御-下', 11: '近战向上攻击', 12: '近战向下攻击', 13: '转身',
+    14: '远程向上', 15: '远程向下', 16: '移动-下',
     17: '特殊-上', 18: '特殊-前', 19: '特殊-下',
     20: '移动开始', 21: '移动结束', 22: '死亡后尸体',
 }
@@ -172,7 +172,8 @@ def decode_frame(data, fstart):
             'height': h, 'left': left, 'top': top, 'pixels': bytes(out[:w * h])}
 
 
-def frame_to_image(palette, frame, show_shadow=False):
+def frame_to_image(palette, frame, show_shadow=False, team_color=None):
+    """team_color: 传入 '#rrggbb' 时把 H3 阵营色的蓝色调色板项染成该色。"""
     w, h = frame['width'], frame['height']
     px = frame['pixels']
     img = Image.frombytes('P', (w, h), px)
@@ -183,12 +184,23 @@ def frame_to_image(palette, frame, show_shadow=False):
     rgba = img.convert('RGBA')
 
     special = detect_special_indices(palette)
+    team_idxs = set()
+    if team_color:
+        color = (tuple(int(team_color[i:i + 2], 16) for i in (1, 3, 5))
+                 if isinstance(team_color, str) else tuple(team_color))
+        # H3 生物 DEF 的阵营色不在 5 号项, 而是若干蓝色调色板项 (如 165/173/176)。
+        # 按颜色挑出这些项, 保留原来的明暗层次再换色。
+        team_idxs = {i for i, c in enumerate(palette[:256])
+                     if c[2] > c[0] + 40 and c[2] > c[1] + 40 and c[2] > 100}
     pix = rgba.load()
     for y in range(h):
         base = y * w
         for x in range(w):
             idx = px[base + x]
-            if idx in special:
+            if idx in team_idxs:
+                k = min(1.25, max(0.45, palette[idx][2] / 200.0))
+                pix[x, y] = tuple(min(255, int(v * k)) for v in color) + (255,)
+            elif idx in special:
                 if show_shadow and idx not in _TRANSPARENT_IDX:
                     pix[x, y] = (0, 0, 0, 0x70)
                 else:

@@ -48,7 +48,7 @@
 
 - `sprite_bench` 新增的 `empty painter` 探针：只 `JZPainter p(img);`（一条绘制都不发）就要 **17.9ms**。
 - 根因：`jzRenderLayerToImage()` 每次都 `JZD2DBackend backend;` **新建一个后端**（D2D factory + WIC + 渲染目标），
-  见 `JZWidget/JZD2DBackend.cpp` 末尾。
+  见 `JZWidget/windows/JZD2DBackend.cpp` 末尾。
 - 所以 bench 里所有 `us/call` 都被这 17.9ms 平摊污染（N=10000 时每个调用虚增 1.8µs）；
   之前「每条 D2D 命令约 3µs」的结论**不成立**，是没扣固定开销算出来的。
 
@@ -86,7 +86,7 @@
 - 1000 个纹理精灵在 Release 下 `draw` < 3µs/sprite；
 - 三个小游戏行为不变（`danmaku` 掉血、`mario` 吃币、`war` 交战）。
 
-**动哪里**：`JZWidget/JZD2DBackend.cpp`（`jzRenderLayerToImage`）、`JZGame/JZSprite.{h,cpp}`、
+**动哪里**：`JZWidget/windows/JZD2DBackend.cpp`（`jzRenderLayerToImage`）、`JZGame/JZSprite.{h,cpp}`、
 `JZGame/JZSpriteItems.{h,cpp}`、`test/game/bench/sprite_bench.cpp`。
 
 ---

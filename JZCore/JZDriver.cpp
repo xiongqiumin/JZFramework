@@ -102,7 +102,7 @@
 #endif
 
 #ifdef HAS_JZWidget
-#include "JZD2DBackend.h"
+#include "windows/JZD2DBackend.h"
 #endif
 
 

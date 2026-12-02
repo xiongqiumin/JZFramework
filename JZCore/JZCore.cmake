@@ -110,6 +110,13 @@ set(JZCORE_SOURCES
     JZSharedMemory.cpp
 )
 
+if(EMSCRIPTEN)
+    # 浏览器主线程: 主循环 = requestAnimationFrame(每帧 processEvents + dealPaint),
+    # 与 JZWin32Thread 同构但从不阻塞(见 JZWebThread.h)。
+    list(APPEND JZCORE_SOURCES JZWebThread.h)
+    list(APPEND JZCORE_SOURCES JZWebThread.cpp)
+endif()
+
 if(WIN32)
     list(APPEND JZCORE_SOURCES JZPlatformWin32.cpp)
     list(APPEND JZCORE_SOURCES JZProcess.cpp)

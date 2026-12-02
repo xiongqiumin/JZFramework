@@ -62,8 +62,9 @@ public:
     void render(JZWidget* root, const JZRect& rc);
 
     // 直接把**一份现成的绘制流**回放到本设备的帧缓冲 (不过控件树)。
-    // 用途: "画布型"离屏设备 (initOffscreen) —— 调用方自建 JZPainter(device, canvas)
-    // 把任务写进 device->layer(), 再由这里一次性回放 (见 JZPainter 的离屏设备构造)。
+    // 用途: ①"画布型"离屏设备 (initOffscreen) —— 调用方自建 JZPainter(device, canvas)
+    //          把任务写进 device->layer(), 再由这里一次性回放;
+    //       ②wasm 主线程回放业务线程交来的帧。
     void renderLayer(JZLayer* layer);
 
     // 本设备帧缓冲的**零拷贝**显示位图 (内容只读; 后端不支持原生像素时返回 false)。

@@ -1,7 +1,7 @@
-# 动画表 (表现层): 各动作的帧数/首帧时长/后续帧时长/循环/hit帧下标。
-# hit 帧 -1 = 该动作无命中事件。与技能规则表 skills.csv 分离。
-action,frames,firstDuration,duration,loop,hitFrame
-idle,2,0.30,0.30,1,-1
-move,4,0.15,0.15,1,-1
+# 动画表 (表现层): 帧数/首帧时长/后续帧时长/循环/是否有命中事件。
+# hit=1 表示该动作有命中事件; 命中帧不由表指定, C++/导出脚本统一取最后一帧。
+action,frames,firstDuration,duration,loop,hit
+idle,2,0.30,0.30,1,0
+move,4,0.15,0.15,1,0
 attack,3,0.45,0.225,0,1
-die,2,0.20,0.20,0,-1
+die,2,0.20,0.20,0,0

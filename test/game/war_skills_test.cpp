@@ -152,8 +152,10 @@ int test_war_skills()
 
     // 表现层: 动画表 / 粒子表 / 兵种外形
     const WarAnimDef* attack = skills.animation("attack");
-    check(attack && attack->frames == 3 && attack->hitFrame == 1,
-          "animation table drives frames and hit frame");
+    check(attack && attack->frames == 3 && attack->hitFrame == attack->frames - 1,
+          "attack hit frame is always the last frame");
+    const WarAnimDef* idle = skills.animation("idle");
+    check(idle && idle->hitFrame == -1, "no hit flag means no hit event");
     check(skills.vfx("aoe") && skills.vfx("aoe")->frame == "cyan",
           "vfx table drives particle color");
     check(sword && sword->weapon == "sword" && mage && mage->weapon == "staff",

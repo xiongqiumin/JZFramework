@@ -165,6 +165,8 @@ void JZWindow::doPaint(const JZRect& rc)
         m_backend->onPainted(this);     // 虚拟窗口: 把新帧推给桌面 (真窗口: 无事可做)
 }
 
+
+
 // 惰性创建 (首次 showEvent 触发): 具体做什么由后端决定 ——
 // 真窗口 = 注册窗口类 + CreateWindowExW + device->init(hwnd,...);
 // 虚拟窗口 = 建离屏帧缓冲 (缩放 = 它所在桌面的 DPI, 默认 1)。成功才把窗口标成"已创建"。

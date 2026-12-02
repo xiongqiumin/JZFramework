@@ -10,6 +10,27 @@
 输出目录默认是同级的 assets/ (mini_games/war/assets), 可用 -o 或环境变量 HEX_ASSETS 覆盖。
 素材本身不入库 (见 assets/.gitignore), 换机器就用这个脚本重建。
 
+输出布局与 gen_placeholder_assets.py 完全一致 (war 场景只认这一套):
+    data/*.csv                    玩法/表现数据表 (仓库内维护, 本脚本不生成)
+    terrain/terrain.png           地形图集
+    terrain/gold_mine.png
+    castles/castle_blue.png / castle_red.png
+    units/unit_<kind>.png         兵种图标
+    units/<kind>_<team>_<action>.png   每动作一张横向帧条 (grid clip)
+    manifest.json                 data/textures/clips/actionSets 四段
+
+导出原则 (不要再加裁剪/补帧逻辑):
+  1. 所有动作整组导出: DEF 的 group 里原来有多少帧就写多少帧, 一帧不裁、一帧不补;
+     manifest 的 grid count 直接用实际帧数 (各兵种同一动作的帧数可以不同)。
+  2. 一组内的所有帧共用同一个包围盒和缩放, 只在导出期算一次, 避免动作切换时尺寸跳变。
+  3. 动作组号按 H3 实测: 0 行走 / 2 静止 / 5 死亡 / 11 近战向上攻击 /
+     12 近战向下攻击 / 14 远程向上 / 15 远程向下。近战攻击用 g12, 远程攻击用 g15。
+  4. 攻击帧间隔 = ATTACK_TOTAL_SECONDS(0.9s) / 组帧数; animations.csv 的 hit 列
+     只配"有没有命中事件", 命中帧统一取组里最后一帧 (近战/远程都一样)。
+  5. 其它动作的每帧时长由 animations.csv 的 firstDuration/duration 平均得出,
+     保证总时长与数据表一致; loop 必须显式写全, 否则 die/attack 会被当循环播。
+  6. 阵营色按蓝色调色板项换成 blue/red, 保留原明暗层次。
+
 地形图集布局 (48 列 x 3 行, 每砖 64px):
     行 0 草地: 16 张平铺变体 (同掩码的可选砖, 引擎按格子 hash 挑)
     行 1 道路: 4 邻 16 掩码, 每种掩码一张 (规范件 + 导出期旋转烘焙)
@@ -21,8 +42,8 @@ H3 原素材不按掩码排: dirtrd 只有 17 帧 8 向碎片, Watrtl 只有"边
 所有朝向都在导出期烘焙/合成好, 运行期只做 mask -> tile id 查表。
 """
 import argparse
+import csv
 import json
-import math
 import os
 import sys
 
@@ -32,13 +53,17 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 import deffmt
 import lodfmt
+import gen_placeholder_assets as placeholder
 
 # 默认输出到脚本上一级的 assets/ (即 mini_games/war/assets), 跟着仓库走
 DEFAULT_OUT = os.path.join(os.path.dirname(BASE), 'assets')
 
 SOURCE_W, SOURCE_H = 224, 256
 BOX_W, BOX_H = 210, 240
-ATLAS_COLS = 4
+UNIT_W, UNIT_H = placeholder.UNIT_W, placeholder.UNIT_H
+TEAM_COLORS = placeholder.TEAM_COLORS
+UNIT_WEAPONS = {'sword': 'sword', 'archer': 'bow', 'knight': 'lance',
+                'mage': 'staff', 'priest': 'cross'}
 
 TILE_SRC, TILE_DST = 32, 64
 TERRAIN_COLS = 48       # 海面一行要放 blob47 的 47 张合成砖
@@ -54,16 +79,21 @@ GOLD_MINE_FRAME = 6       # PrMinGld
 CASTLE_DEF = 'AVCCAST0.def'      # 冒险地图城堡 (不是城镇界面大图)
 
 # 名称, LOD 条目, idle组, move组, attack组, die组
-# 组号**按素材实测**, 不要照抄 deffmt.CREATURE_GROUP_NAMES (那张表对这三个文件是错的):
+# 组号**按素材实测**, 不要照抄 deffmt.CREATURE_GROUP_NAMES (那张表对这些文件是错的):
 #   g0 = 移动 (迈步, 包围盒宽: 剑士 69x81)
 #   g1 = 站立 (静止, 又窄又高: 剑士 35x89)
-#   g3 = 攻击 (动作幅度最大的那组: 剑士横挥 / 弓兵拉弓放箭 / 骑兵长枪下刺)
-#        g4 是"举着武器待命", 帧间几乎不动, 拿它当攻击会看不出在打人
-#   g5 = 死亡 (末帧躺平: 剑士 43x37; g7 是 2 帧又高又窄的姿势, 不是死亡)
+#   g2 = 静止, g5 = 死亡
+#   g11/g12 = 近战向上/向下攻击 —— 近战用 g12
+#   g14/g15 = 远程向上/向下攻击 —— 远程用 g15 (用户逐帧确认的命名)
+# 牧师在 H3 里叫 Monk, DEF 是 Cmonkk.def (没有 CPRIEST.def)。
+# 若本机 H3 版本缺某个 DEF, 会回退到 gen_placeholder_assets 的占位帧,
+# 保证 manifest 里五个兵种两个阵营的 actionSet 都齐全 (war_scene 缺一个就退出)。
 UNITS = [
-    ('sword',  'Csword.def',  1, 0, 3, 5),
-    ('archer', 'CLCBOW.def',  1, 0, 3, 5),
-    ('knight', 'CCAVLR.def',  1, 0, 3, 5),
+    ('sword',  'Csword.def',  2, 0, 12, 5),   # 近战: g12 向下攻击
+    ('archer', 'CLCBOW.def',  2, 0, 15, 5),   # 远程: g15 向下攻击
+    ('knight', 'CCAVLR.def',  2, 0, 12, 5),   # 近战: g12 向下攻击
+    ('mage',   'CMAGE.def',   2, 0, 15, 5),   # 远程: g15 向下攻击
+    ('priest', 'Cmonkk.def',  2, 0, 15, 5),   # 远程: g15 向下攻击
 ]
 UNIT_KEYS = [u[0] for u in UNITS]
 # 非攻击动作每帧显示秒数 (绝对时间, 不随帧数缩放)。
@@ -146,15 +176,17 @@ def load_def(lod, name):
     return data, deffmt.parse_def(data)
 
 
-def frame_image(data, d, frame):
+def frame_image(data, d, frame, team_color=None):
     f = deffmt.decode_frame(data, frame['offset'])
-    return deffmt.frame_to_image(d['palette'], f)
+    return deffmt.frame_to_image(d['palette'], f, team_color=team_color)
 
 
-def raw_group_frames(data, d, group_id):
+def raw_group_frames(data, d, group_id, team_color=None):
     """该组全部原始帧 (不裁不缩放), 保持 DEF 里的画布与偏移。"""
-    g = next(g for g in d['groups'] if g['group_id'] == group_id)
-    return [frame_image(data, d, fr) for fr in g['frames']]
+    g = next((g for g in d['groups'] if g['group_id'] == group_id), None)
+    if not g:
+        return []
+    return [frame_image(data, d, fr, team_color) for fr in g['frames']]
 
 
 def fit_frames(imgs):
@@ -191,6 +223,42 @@ def green_ratio(img):
     green = sum(1 for r, g, b, a in px
                 if a > 0 and g > r + 15 and g > b + 15)
     return green / max(1, opaque)
+
+
+# ---- 动画规格 (animations.csv 是权威) -------------------------------------
+def read_anims(out_dir):
+    """读仓库维护的 animations.csv, 缺失时用内置默认值。"""
+    defaults = {'idle': (2, 0.30, 0.30, True, False),
+                'move': (4, 0.15, 0.15, True, False),
+                'attack': (3, 0.45, 0.225, False, True),
+                'die': (2, 0.20, 0.20, False, False)}
+    path = os.path.join(out_dir, 'data', 'animations.csv')
+    out = dict(defaults)
+    if not os.path.isfile(path):
+        return out
+    with open(path, newline='', encoding='utf-8') as f:
+        rows = csv.DictReader(line for line in f if not line.startswith('#'))
+        for row in rows:
+            name = (row.get('action') or '').strip()
+            if name not in defaults:
+                continue
+            out[name] = (int(row['frames']), float(row['firstDuration']),
+                         float(row['duration']), int(row['loop']) != 0,
+                         int(row.get('hit', '0')) != 0)
+    return out
+
+
+def fallback_frames(key, team, anims):
+    """DEF 缺失时的占位帧, 与 gen_placeholder_assets 的形状/动作一致。"""
+    out = {}
+    for action, clip_name, _ in ACTIONS:
+        # 占位图没有原始组, 帧数才取 animations.csv; 真 DEF 路径整组导出、不裁不补。
+        n = anims[clip_name][0]
+        src_action = 'move' if action == 'walk' else action
+        out[action] = [placeholder.unit_frame_img(
+            UNIT_WEAPONS[key], TEAM_COLORS[team], src_action, i)
+            for i in range(n)]
+    return out
 
 
 # ---- 旋转 / 规范件烘焙 -----------------------------------------------------
@@ -322,7 +390,7 @@ def build_table(baked, table_size, base):
 
 
 # ---- 素材来源: H3 数据 ----------------------------------------------------
-def collect_from_h3(lod):
+def collect_from_h3(lod, anims):
     """读三套地形 def + 兵种 + 城堡 + 金矿。"""
     src = {'grass': [], 'road': [], 'sea': [],
            'units': {}, 'castle': None, 'mine': None}
@@ -344,18 +412,37 @@ def collect_from_h3(lod):
     src['sea'] = {key: decoded[idx] for key, idx in SEA_SOURCES.items()}
 
     for key, def_name, idle_g, move_g, atk_g, die_g in UNITS:
-        data, d = load_def(lod, def_name)
-        raw = {
-            'idle': raw_group_frames(data, d, idle_g),
-            'walk': raw_group_frames(data, d, move_g),
-            'attack': raw_group_frames(data, d, atk_g),
-            'die': raw_group_frames(data, d, die_g),
-        }
-        # 一只单位的**所有动作**共用同一个包围盒/缩放, 切换动作时尺寸才不会跳。
-        flat = [im for action, _, _ in ACTIONS for im in raw[action]]
-        fitted = iter(fit_frames(flat))
-        src['units'][key] = {action: [next(fitted) for _ in raw[action]]
-                             for action, _, _ in ACTIONS}
+        entry = next((e for e in lod['entries']
+                      if e['name'].lower() == def_name.lower()), None)
+        if entry is None:
+            print('  %-7s DEF %s 不在 LOD, 用占位帧' % (key, def_name))
+            src['units'][key] = {team: fallback_frames(key, team, anims)
+                                 for team in TEAM_COLORS}
+            continue
+        data = lodfmt.extract_entry(lod, entry)
+        d = deffmt.parse_def(data)
+        groups = (idle_g, move_g, atk_g, die_g)
+        teams = {}
+        for team, color in TEAM_COLORS.items():
+            raw = {
+                'idle': raw_group_frames(data, d, idle_g, color),
+                'walk': raw_group_frames(data, d, move_g, color),
+                'attack': raw_group_frames(data, d, atk_g, color),
+                'die': raw_group_frames(data, d, die_g, color),
+            }
+            if any(not raw[a] for a in ('idle', 'walk', 'attack', 'die')):
+                print('  %-7s DEF %s 动作组缺失, 用占位帧' % (key, def_name))
+                teams[team] = fallback_frames(key, team, anims)
+                continue
+            # 一只单位的**所有动作**共用同一个包围盒/缩放, 切换动作时尺寸才不会跳。
+            flat = [im for action, _, _ in ACTIONS for im in raw[action]]
+            fitted = iter(fit_frames(flat))
+            frames = {action: [next(fitted) for _ in raw[action]]
+                      for action, _, _ in ACTIONS}
+            teams[team] = frames
+        src['units'][key] = teams
+        print('  %-7s <- %s  groups=%s  attack=%d 帧' %
+              (key, def_name, groups, len(teams['blue']['attack'])))
 
     data, d = load_def(lod, CASTLE_DEF)
     castle = frame_image(data, d, d['groups'][0]['frames'][0])
@@ -409,7 +496,7 @@ def export_terrain(src, out_dir):
                   (key, row, i, mask, tag))
 
     os.makedirs(os.path.join(out_dir, 'terrain'), exist_ok=True)
-    atlas.save(os.path.join(out_dir, 'terrain', 'terrain_atlas.png'))
+    atlas.save(os.path.join(out_dir, 'terrain', 'terrain.png'))
     src['mine'].save(os.path.join(out_dir, 'terrain', 'gold_mine.png'))
 
     header = os.path.join(os.path.dirname(os.path.abspath(out_dir)),
@@ -440,92 +527,89 @@ def export_terrain(src, out_dir):
     print('tiles header ->', header)
 
 
-# ---- 写兵种图集 / plist / manifest ----------------------------------------
-def write_plist(path, names, texture, rows):
-    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<plist version="1.0">',
-             '<dict>', '<key>frames</key><dict>']
-    for i, name in enumerate(names):
-        x = (i % ATLAS_COLS) * SOURCE_W
-        y = (i // ATLAS_COLS) * SOURCE_H
-        lines += [
-            '<key>%s</key><dict>' % name,
-            '<key>frame</key><string>{{%d,%d},{%d,%d}}</string>' %
-            (x, y, SOURCE_W, SOURCE_H),
-            '<key>offset</key><string>{0,0}</string>',
-            '<key>sourceSize</key><string>{%d,%d}</string>' % (SOURCE_W, SOURCE_H),
-            '<key>rotated</key><false/>',
-            '<key>sourceColorRect</key><string>{{0,0},{%d,%d}}</string>' %
-            (SOURCE_W, SOURCE_H),
-            '</dict>',
-        ]
-    lines += ['</dict>', '<key>metadata</key><dict>',
-              '<key>textureFileName</key><string>%s</string>' % texture,
-              '<key>size</key><string>{%d,%d}</string>' %
-              (SOURCE_W * ATLAS_COLS, SOURCE_H * rows),
-              '</dict>', '</dict>', '</plist>']
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines) + '\n')
+# ---- 写兵种帧条 / manifest ------------------------------------------------
+def make_icon(img):
+    """兵种图标: H3 待机帧缩到 64x64 (JZGame 里画在卡牌上)。"""
+    return img.resize((64, 64), Image.LANCZOS)
 
 
-def export_unit(key, groups, out_dir):
+def red_castle(img):
+    """冒险城堡 H3 只有一个蓝色版本, 把蓝色部分染红做敌方城堡。"""
+    out = img.copy()
+    pix = out.load()
+    for y in range(out.height):
+        for x in range(out.width):
+            r, g, b, a = pix[x, y]
+            if a > 0 and b > r + 20 and b > g + 10:
+                pix[x, y] = (min(255, int(b * 0.9)), int(g * 0.55),
+                             min(255, int(r * 0.9)), a)
+    return out
+
+
+def export_units(unit_groups, out_dir, anims):
+    """每个 (兵种, 阵营, 动作) 输出一张横向帧条, 返回 textures/clips/actionSets。"""
     units_dir = os.path.join(out_dir, 'units')
     os.makedirs(units_dir, exist_ok=True)
-    groups['idle'][0].save(os.path.join(units_dir, 'unit_%s.png' % key))
-
-    names, sheets = [], []
-    for action, _, _ in ACTIONS:
-        for i, im in enumerate(groups[action]):
-            names.append('%s_%s_%d' % (key, action, i))
-            sheets.append(im)
-
-    rows = max(1, math.ceil(len(sheets) / ATLAS_COLS))
-    atlas = Image.new('RGBA', (SOURCE_W * ATLAS_COLS, SOURCE_H * rows),
-                      (0, 0, 0, 0))
-    for i, im in enumerate(sheets):
-        atlas.paste(im, ((i % ATLAS_COLS) * SOURCE_W,
-                         (i // ATLAS_COLS) * SOURCE_H), im)
-    atlas_name = '%s_atlas.png' % key
-    atlas.save(os.path.join(units_dir, atlas_name))
-    write_plist(os.path.join(units_dir, '%s.plist' % key),
-                names, atlas_name, rows)
-    print('%s -> %s  idle=%d walk=%d attack=%d die=%d' %
-          ((key, atlas_name) + tuple(len(groups[a]) for a, _, _ in ACTIONS)))
-
-
-def build_manifest(unit_groups):
-    """manifest 完全由本脚本生成 (以前是读旧文件改, 新环境没有就起不来)。"""
-    man = {'textures': {}, 'atlases': {}, 'clips': {}, 'actionSets': {}}
-    files = {'castle_blue': 'castles/castle_blue.png',
-             'gold_mine': 'terrain/gold_mine.png',
-             'terrain': 'terrain/terrain_atlas.png'}
-    for name, file_name in files.items():
-        man['textures'][name] = {'file': 'war_assets/%s' % file_name}
+    textures, clips, action_sets = {}, {}, {}
     for key in UNIT_KEYS:
-        man['textures']['unit_%s' % key] = {
+        groups = unit_groups[key]
+        icon = make_icon(groups['blue']['idle'][0])
+        icon.save(os.path.join(units_dir, 'unit_%s.png' % key))
+        textures['unit_%s' % key] = {
             'file': 'war_assets/units/unit_%s.png' % key}
-        sheet = '%s_sheet' % key
-        man['atlases'][sheet] = {
-            'texture': 'war_assets/units/%s_atlas.png' % key,
-            'plist': 'war_assets/units/%s.plist' % key}
-        actions = {}
-        for action, clip_name, loop in ACTIONS:
-            n = len(unit_groups[key][action])
-            durations = action_frame_seconds(action, n)
-            # loop 必须**显式写全**: 资源管理器对缺失的 loop 键按 true 处理,
-            # 一旦 die/attack 少写这个键就会循环播放 —— die 永远播不完,
-            # 完成回调不触发, 死亡的兵永远不会被移除。
-            clip = {'atlas': sheet,
-                    'duration': durations[0] if durations else 0.1,
-                    'loop': bool(loop),
-                    'frames': [{'name': '%s_%s_%d' % (key, action, i),
-                                'duration': durations[i]} for i in range(n)]}
-            man['clips']['%s_%s' % (key, clip_name)] = clip
-            actions[clip_name] = {'clip': '%s_%s' % (key, clip_name)}
-        # hit 固定落在第 1 帧 (第一帧时长 = ATTACK_HIT_SECONDS), 与帧数无关。
-        attack_n = len(unit_groups[key]['attack'])
-        actions['attack']['events'] = {
-            str(1 if attack_n > 1 else 0): 'hit'}
-        man['actionSets'][key] = actions
+
+        for team in TEAM_COLORS:
+            set_name = '%s_%s' % (key, team)
+            actions = {}
+            for action, clip_name, loop in ACTIONS:
+                frames = groups[team][action]
+                n = len(frames)
+                sheet = Image.new('RGBA', (UNIT_W * n, UNIT_H), (0, 0, 0, 0))
+                for i, im in enumerate(frames):
+                    sheet.paste(im, (i * UNIT_W, 0), im)
+                tex_key = '%s_%s' % (set_name, clip_name)
+                sheet.save(os.path.join(units_dir, tex_key + '.png'))
+                textures[tex_key] = {
+                    'file': 'war_assets/units/%s.png' % tex_key}
+
+                # 攻击组整组保留; 帧间隔 = 固定攻击总时长 / 帧数。
+                # 其它动作的总时长仍跟 animations.csv 对齐。
+                if clip_name == 'attack':
+                    seconds = ATTACK_TOTAL_SECONDS / max(1, n)
+                else:
+                    first, dur = anims[clip_name][1], anims[clip_name][2]
+                    seconds = (first + (n - 1) * dur) / max(1, n)
+                clips[tex_key] = {'texture': tex_key,
+                                  'grid': [UNIT_W, UNIT_H, n, seconds],
+                                  'loop': bool(loop)}
+                act = {'clip': tex_key, 'loop': bool(loop)}
+                # 表里只配"有没有 hit", 命中帧统一取最后一帧。
+                if anims[clip_name][4]:
+                    act['events'] = {str(n - 1): 'hit'}
+                actions[clip_name] = act
+            action_sets[set_name] = actions
+        print('%s -> 2 阵营 x 4 动作' % key)
+    return textures, clips, action_sets
+
+
+def build_manifest(unit_groups, out_dir):
+    """manifest 完全由本脚本生成, 结构/键名与 gen_placeholder_assets 一致。"""
+    man = {
+        'data': dict((name[:-4], {'file': 'war_assets/data/' + name})
+                     for name in placeholder.DATA_FILES),
+        'textures': {
+            'terrain': {'file': 'war_assets/terrain/terrain.png'},
+            'gold_mine': {'file': 'war_assets/terrain/gold_mine.png'},
+            'castle_blue': {'file': 'war_assets/castles/castle_blue.png'},
+            'castle_red': {'file': 'war_assets/castles/castle_red.png'},
+        },
+        'clips': {}, 'actionSets': {},
+    }
+    textures, clips, action_sets = export_units(
+        unit_groups, out_dir, read_anims(out_dir))
+    man['textures'].update(textures)
+    man['clips'].update(clips)
+    man['actionSets'].update(action_sets)
     return man
 
 
@@ -558,19 +642,22 @@ def main(argv=None):
                      '运行时无素材会由 war 场景用 SVG 现场生成, 本脚本不再生成占位素材。'
                      % (args.h3_data or '<未指定>'))
     print('H3 数据:', data_dir)
-    src = collect_from_h3(lodfmt.read_lod(os.path.join(data_dir, 'H3sprite.lod')))
 
     out_dir = args.out
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(os.path.join(out_dir, 'castles'), exist_ok=True)
+    anims = read_anims(out_dir)   # 数据表由仓库维护, 这里只读
+    src = collect_from_h3(lodfmt.read_lod(
+        os.path.join(data_dir, 'H3sprite.lod')), anims)
+
     src['castle'].save(os.path.join(out_dir, 'castles', 'castle_blue.png'))
+    red_castle(src['castle']).save(
+        os.path.join(out_dir, 'castles', 'castle_red.png'))
     export_terrain(src, out_dir)
-    for key in UNIT_KEYS:
-        export_unit(key, src['units'][key], out_dir)
 
     manifest_path = os.path.join(out_dir, 'manifest.json')
     with open(manifest_path, 'w', encoding='utf-8') as f:
-        json.dump(build_manifest(src['units']), f,
+        json.dump(build_manifest(src['units'], out_dir), f,
                   ensure_ascii=False, indent=2)
         f.write('\n')
     print('manifest ->', manifest_path)

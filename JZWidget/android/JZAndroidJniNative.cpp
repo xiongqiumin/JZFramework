@@ -127,6 +127,23 @@ Java_com_jz_framework_JZNative_nativeShutdown(JNIEnv*, jclass)
     }
 }
 
+// ==================== 前后台: Activity.onPause/onResume ====================
+// 从 UI 线程进来, 只改 jzApp 的原子标志 + emit; 信号按 AutoConnection 投递到各槽
+// 所在线程, 不在这里直接停 timer (业务侧订阅 sigSuspended/sigResumed 自行处理)。
+extern "C" JNIEXPORT void JNICALL
+Java_com_jz_framework_JZNative_nativePause(JNIEnv*, jclass)
+{
+    if (jzApp)
+        jzApp->notifySuspended();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_jz_framework_JZNative_nativeResume(JNIEnv*, jclass)
+{
+    if (jzApp)
+        jzApp->notifyResumed();
+}
+
 // ==================== 每帧: UI 线程回放 ====================
 extern "C" JNIEXPORT void JNICALL
 Java_com_jz_framework_JZNative_nativeFrame(JNIEnv* e, jclass, jlong)

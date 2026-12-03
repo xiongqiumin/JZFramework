@@ -27,6 +27,7 @@
 #include "JZApplication.h"
 #include "JZCanvas2DBackend.h"
 #include "JZDisplayDevice.h"
+#include "JZMainThreadRenderBackend.h"
 #include "JZWebThread.h"
 #include "JZImage.h"
 #include "JZImeEvent.h"
@@ -58,6 +59,13 @@ std::map<int, JZBrowserWindowBackend*>& registry()
     return m;
 }
 
+// worker 侧: 同步调到主线程执行 jzBrowserMain*。字符串指针是 char*, worker 阻塞期间
+// 主线程读同一线性内存, 安全(与 JZMainThreadRenderBackend 传 canvasId 同款)。
+#define JZ_MAIN_CALL(op, h, a0, a1, d0) \
+    MAIN_THREAD_EM_ASM({ _jzBrowserMainCall($0, $1, $2, $3, $4); }, (int)(op), (h), (int)(a0), (int)(a1), (double)(d0))
+#define JZ_MAIN_READY()  (MAIN_THREAD_EM_ASM_INT({ return _jzBrowserMainReady(); }) != 0)
+#define JZ_MAIN_DPR()    MAIN_THREAD_EM_ASM_DOUBLE({ return _jzBrowserMainDpr(); })
+
 val bridge()
 {
     return val::global("JZBrowser");
@@ -65,8 +73,8 @@ val bridge()
 
 bool bridgeReady()
 {
-    const val b = bridge();
-    return !b.isUndefined() && !b.isNull();
+    // 业务线程调这个: val 只能主线程碰, 走代理。
+    return JZ_MAIN_READY();
 }
 
 JZBrowserWindowBackend* backendOf(int handle)
@@ -74,6 +82,14 @@ JZBrowserWindowBackend* backendOf(int handle)
     auto it = registry().find(handle);
     return (it == registry().end()) ? nullptr : it->second;
 }
+
+// ============================================================================
+// worker -> 浏览器主线程代理
+// 业务线程跑在 worker(PROXY_TO_PTHREAD), 不能碰 DOM/embind val —— 所有 JZBrowser
+// 调用都通过下面的 jzBrowserMain* 落到主线程执行(与 JZMainThreadRenderBackend 的
+// jzMain* 同款)。这些函数只由 MAIN_THREAD_EM_ASM 从 worker 同步调, 主线程独占。
+// 字符串参数用 char*(UTF-8), 在主线程里转 std::string。
+// ============================================================================
 
 // 返回 std::string: embind 的 val::call 拒绝隐式绑定裸指针
 // (wire.h: "Implicitly binding raw pointers is illegal")。
@@ -107,6 +123,100 @@ JZMouseEvent::Button toButton(int b)
 
 } // namespace
 
+extern "C" {
+
+// 主线程: 桥是否就绪 / 像素比 / 建窗。返回值经 MAIN_THREAD_EM_ASM_INT/DOUBLE 带回 worker。
+EMSCRIPTEN_KEEPALIVE int jzBrowserMainReady()
+{
+    return bridgeReady() ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE double jzBrowserMainDpr()
+{
+    const double d = bridge().call<double>("devicePixelRatio");
+    return d > 0.0 ? d : 1.0;
+}
+
+EMSCRIPTEN_KEEPALIVE int jzBrowserMainCreate(int handle, const char* cssId, const char* title,
+                                             int w, int h, double scale)
+{
+    return bridge().call<bool>("createWindow", handle, std::string(cssId ? cssId : ""),
+                               std::string(title ? title : ""), w, h, scale) ? 1 : 0;
+}
+
+// 无返回值的统一入口: op = 方法编号, 参数用 int 槽传(字符串另走下面两个专用入口)。
+// 这样 worker 只需一个 MAIN_THREAD_EM_ASM 调用点, 不必为每个方法写 EM_ASM 块。
+enum JzBrowserMainOp {
+    JZ_BM_Destroy = 0, JZ_BM_AttachEvents, JZ_BM_Show, JZ_BM_Hide,
+    JZ_BM_SetClientSize, JZ_BM_SetScreenPos, JZ_BM_SetTop, JZ_BM_Activate,
+    JZ_BM_ImeAttach, JZ_BM_ImeSetFont, JZ_BM_ImeCancel, JZ_BM_ImeSetEnabled,
+    JZ_BM_SetCursor
+};
+
+EMSCRIPTEN_KEEPALIVE void jzBrowserMainCall(int op, int handle,
+                                            int a0, int a1, double d0)
+{
+    if (!bridgeReady())
+        return;
+    switch (op) {
+    case JZ_BM_Destroy:      bridge().call<void>("destroyWindow", handle); break;
+    case JZ_BM_AttachEvents: bridge().call<void>("attachEvents", handle); break;
+    case JZ_BM_Show:         bridge().call<void>("show", handle, true); break;
+    case JZ_BM_Hide:         bridge().call<void>("show", handle, false); break;
+    case JZ_BM_SetClientSize:bridge().call<void>("setClientSize", handle, a0, a1, d0); break;
+    case JZ_BM_SetScreenPos: bridge().call<void>("setScreenPos", handle, a0, a1); break;
+    case JZ_BM_SetTop:       bridge().call<void>("setTop", handle, a0 != 0); break;
+    case JZ_BM_Activate:     bridge().call<void>("activate", handle); break;
+    case JZ_BM_ImeAttach:    bridge().call<void>("imeAttach", handle); break;
+    case JZ_BM_ImeSetFont:   bridge().call<void>("imeSetFont", handle, a0); break;
+    case JZ_BM_ImeCancel:    bridge().call<void>("imeCancel", handle); break;
+    case JZ_BM_ImeSetEnabled:bridge().call<void>("imeSetEnabled", handle, a0 != 0); break;
+    case JZ_BM_SetCursor:    bridge().call<void>("setCursor", handle, std::string((const char*)(intptr_t)a0)); break;
+    default: break;
+    }
+}
+
+// 带 std::string 的两个: setTitle / imeSetPosition(后者全是 int, 用通用入口不便, 单列)。
+EMSCRIPTEN_KEEPALIVE void jzBrowserMainSetTitle(int handle, const char* title)
+{
+    if (bridgeReady())
+        bridge().call<void>("setTitle", handle, std::string(title ? title : ""));
+}
+
+EMSCRIPTEN_KEEPALIVE void jzBrowserMainImeSetPos(int handle, int x, int y, int w, int h)
+{
+    if (bridgeReady())
+        bridge().call<void>("imeSetPosition", handle, x, y, w, h);
+}
+
+// 坐标换算: 主线程算好写回 worker 传进来的指针(共享线性内存, 同步调用期间有效)。
+EMSCRIPTEN_KEEPALIVE void jzBrowserMainMapPoint(int handle, int x, int y, int toScreen, int* out)
+{
+    if (!bridgeReady()) { out[0] = x; out[1] = y; return; }
+    const char* name = toScreen ? "clientToScreen" : "screenToClient";
+    val r = bridge().call<val>(name, handle, x, y);
+    if (r.isUndefined() || r.isNull()) { out[0] = x; out[1] = y; return; }
+    out[0] = r["x"].as<int>();
+    out[1] = r["y"].as<int>();
+}
+
+// 抓像素: 主线程拿到 JS 数组, 写进 worker 给的缓冲(容量由调用方按 pw*ph*4 给足)。
+EMSCRIPTEN_KEEPALIVE int jzBrowserMainGrab(int handle, uint8_t* dst, int cap)
+{
+    if (!bridgeReady())
+        return 0;
+    val px = bridge().call<val>("grabPixels", handle);
+    if (px.isUndefined() || px.isNull())
+        return 0;
+    std::vector<uint8_t> rgba = emscripten::convertJSArrayToNumberVector<uint8_t>(px);
+    if ((int)rgba.size() > cap)
+        return 0;
+    std::memcpy(dst, rgba.data(), rgba.size());
+    return (int)rgba.size();
+}
+
+} // extern "C"
+
 // ==================== 生命周期 ====================
 
 JZBrowserWindowBackend::JZBrowserWindowBackend() = default;
@@ -137,26 +247,29 @@ bool JZBrowserWindowBackend::create(JZWindow* w)
     m_h = ch;
     m_window = w;
 
-    val b = bridge();
-    if (!b.call<bool>("createWindow", m_handle, m_cssId, m_title, cw, ch, (double)scale))
+    // 主线程建 DOM canvas; worker 阻塞期间 m_cssId/m_title 的 char* 有效。
+    const int ok = MAIN_THREAD_EM_ASM_INT({
+        return _jzBrowserMainCreate($0, $1, $2, $3, $4, $5);
+    }, m_handle, m_cssId.c_str(), m_title.c_str(), cw, ch, (double)scale);
+    if (!ok)
         return false;
 
-    // 渲染: Canvas2D 后端直接画进这只 canvas 的 2D 上下文。
-    // target = canvas 的 DOM id (与 JZCanvas2DBackend::init 的约定一致)。
+    // 渲染: worker 侧装 proxy 后端, 它把 JZLayer 经 MAIN_THREAD_EM_ASM 交给主线程的
+    // JZDisplayDevice(JZCanvas2DBackend) 回放 —— DOM/canvas 2D 只在主线程碰。
     JZDisplayDevice* dev = w->device();
     if (!dev) {
-        b.call<void>("destroyWindow", m_handle);
+        JZ_MAIN_CALL(JZ_BM_Destroy, m_handle, 0, 0, 0);
         return false;
     }
     dev->setScale(scale);
-    dev->setRenderBackend(new JZCanvas2DBackend());
+    dev->setRenderBackend(new JZMainThreadRenderBackend(m_cssId));
     dev->init((void*)m_cssId.c_str(),
               (unsigned)std::lround((double)cw * scale),
               (unsigned)std::lround((double)ch * scale));
 
     m_created = true;
     registry()[m_handle] = this;
-    b.call<void>("attachEvents", m_handle);
+    JZ_MAIN_CALL(JZ_BM_AttachEvents, m_handle, 0, 0, 0);
     return true;
 }
 
@@ -166,8 +279,7 @@ void JZBrowserWindowBackend::destroy(JZWindow* w)
     if (!m_created)
         return;
     if (m_handle) {
-        if (bridgeReady())
-            bridge().call<void>("destroyWindow", m_handle);
+        JZ_MAIN_CALL(JZ_BM_Destroy, m_handle, 0, 0, 0);
         registry().erase(m_handle);
     }
     m_created = false;
@@ -203,8 +315,7 @@ void JZBrowserWindowBackend::show(JZWindow* w)
     if (!m_created)
         return;
     m_visible = true;
-    if (bridgeReady())
-        bridge().call<void>("show", m_handle, true);
+    JZ_MAIN_CALL(JZ_BM_Show, m_handle, 0, 0, 0);
 }
 
 void JZBrowserWindowBackend::hide(JZWindow* w)
@@ -213,16 +324,18 @@ void JZBrowserWindowBackend::hide(JZWindow* w)
     if (!m_created)
         return;
     m_visible = false;
-    if (bridgeReady())
-        bridge().call<void>("show", m_handle, false);
+    JZ_MAIN_CALL(JZ_BM_Hide, m_handle, 0, 0, 0);
 }
 
 void JZBrowserWindowBackend::setTitle(JZWindow* w, const std::string& title)
 {
     (void)w;
     m_title = title;
-    if (m_created && bridgeReady())
-        bridge().call<void>("setTitle", m_handle, title);
+    if (m_created) {
+        MAIN_THREAD_EM_ASM({
+            _jzBrowserMainSetTitle($0, $1);
+        }, m_handle, m_title.c_str());
+    }
 }
 
 void JZBrowserWindowBackend::setClientSize(JZWindow* w, int cw, int ch)
@@ -232,8 +345,7 @@ void JZBrowserWindowBackend::setClientSize(JZWindow* w, int cw, int ch)
     m_w = std::max(1, cw);
     m_h = std::max(1, ch);
     const float s = w->device()->scale();
-    if (bridgeReady())
-        bridge().call<void>("setClientSize", m_handle, m_w, m_h, (double)s);
+    JZ_MAIN_CALL(JZ_BM_SetClientSize, m_handle, m_w, m_h, (double)s);
 
     // canvas.width/height 变了 -> 渲染目标按物理像素重建
     w->device()->resize((int)std::lround((double)m_w * s),
@@ -246,8 +358,7 @@ void JZBrowserWindowBackend::setScreenPos(JZWindow* w, int x, int y)
     (void)w;
     m_x = x;
     m_y = y;
-    if (m_created && bridgeReady())
-        bridge().call<void>("setScreenPos", m_handle, x, y);
+    JZ_MAIN_CALL(JZ_BM_SetScreenPos, m_handle, x, y, 0);
 }
 
 // ==================== 坐标换算 ====================
@@ -257,32 +368,31 @@ void JZBrowserWindowBackend::setScreenPos(JZWindow* w, int x, int y)
 JZPoint JZBrowserWindowBackend::clientToScreen(JZWindow* w, const JZPoint& pt) const
 {
     (void)w;
-    if (!m_created || !bridgeReady())
+    if (!m_created)
         return pt;
-    val r = bridge().call<val>("clientToScreen", m_handle, pt.x(), pt.y());
-    if (r.isUndefined() || r.isNull())
-        return pt;
-    return JZPoint(r["x"].as<int>(), r["y"].as<int>());
+    int out[2] = { pt.x(), pt.y() };
+    MAIN_THREAD_EM_ASM({
+        _jzBrowserMainMapPoint($0, $1, $2, 1, $3);
+    }, m_handle, pt.x(), pt.y(), out);
+    return JZPoint(out[0], out[1]);
 }
 
 JZPoint JZBrowserWindowBackend::screenToClient(JZWindow* w, const JZPoint& pt) const
 {
     (void)w;
-    if (!m_created || !bridgeReady())
+    if (!m_created)
         return pt;
-    val r = bridge().call<val>("screenToClient", m_handle, pt.x(), pt.y());
-    if (r.isUndefined() || r.isNull())
-        return pt;
-    return JZPoint(r["x"].as<int>(), r["y"].as<int>());
+    int out[2] = { pt.x(), pt.y() };
+    MAIN_THREAD_EM_ASM({
+        _jzBrowserMainMapPoint($0, $1, $2, 0, $3);
+    }, m_handle, pt.x(), pt.y(), out);
+    return JZPoint(out[0], out[1]);
 }
 
 float JZBrowserWindowBackend::deviceScale(JZWindow* w) const
 {
     (void)w;
-    if (!bridgeReady())
-        return 1.0f;
-    const double d = bridge().call<double>("devicePixelRatio");
-    return (d > 0.0) ? (float)d : 1.0f;
+    return (float)JZ_MAIN_DPR();
 }
 
 bool JZBrowserWindowBackend::containsScreenPoint(JZWindow* w, int x, int y) const
@@ -299,8 +409,8 @@ bool JZBrowserWindowBackend::containsScreenPoint(JZWindow* w, int x, int y) cons
 void JZBrowserWindowBackend::setTop(JZWindow* w, bool on)
 {
     (void)w;
-    if (m_created && bridgeReady())
-        bridge().call<void>("setTop", m_handle, on);
+    if (m_created)
+        JZ_MAIN_CALL(JZ_BM_SetTop, m_handle, on ? 1 : 0, 0, 0);
 }
 
 // 浏览器里没有"最小化/最大化"的原生窗口状态: 页面里 canvas 的位置尺寸由框架自己管。
@@ -323,15 +433,15 @@ void JZBrowserWindowBackend::showNormal(JZWindow* w)
 void JZBrowserWindowBackend::activate(JZWindow* w)
 {
     (void)w;
-    if (!m_created || !bridgeReady())
+    if (!m_created)
         return;
     // 只把焦点交给 textarea; "窗口获得焦点"由 JS 的 focus 事件回流(setWindowFocus)
-    bridge().call<void>("activate", m_handle);
+    JZ_MAIN_CALL(JZ_BM_Activate, m_handle, 0, 0, 0);
 }
 
 void JZBrowserWindowBackend::updateCursor(JZWindow* w)
 {
-    if (!m_created || !w || !bridgeReady())
+    if (!m_created || !w)
         return;
 
     // 与 Windows 同一套取值顺序: 拖拽抓取中的控件优先, 否则光标下的最深控件, 兜底窗口。
@@ -351,7 +461,10 @@ void JZBrowserWindowBackend::updateCursor(JZWindow* w)
             target = w;
     }
 
-    bridge().call<void>("setCursor", m_handle, cssCursorName(target->cursor().shape()));
+    const std::string cursor = cssCursorName(target->cursor().shape());
+    MAIN_THREAD_EM_ASM({
+        _jzBrowserMainCall($0, $1, $2, 0, 0);   // JZ_BM_SetCursor, a0 = char* 指针
+    }, (int)JZ_BM_SetCursor, m_handle, (int)(intptr_t)cursor.c_str());
 }
 
 void JZBrowserWindowBackend::setCapture(JZWindow* w, bool on)
@@ -375,19 +488,18 @@ int JZBrowserWindowBackend::execModal(JZWindow* w, bool disableOwner)
 
 JZImage JZBrowserWindowBackend::grabClient(JZWindow* w)
 {
-    if (!m_created || !bridgeReady())
+    if (!m_created)
         return JZImage();
 
-    val px = bridge().call<val>("grabPixels", m_handle);
-    if (px.isUndefined() || px.isNull())
-        return JZImage();
-
-    // canvas 的像素是**物理像素**(CSS 尺寸 × dpr); grabClient 的契约是客户区一帧,
-    // 这里按物理尺寸返回(与 Windows 的抓屏同口径: 抓回来的是屏幕像素)。
+    // canvas 的像素是物理像素(CSS 尺寸 × dpr); grabClient 的契约是客户区一帧。
     const int pw = (int)std::lround((double)m_w * deviceScale(w));
     const int ph = (int)std::lround((double)m_h * deviceScale(w));
-    std::vector<uint8_t> rgba = emscripten::convertJSArrayToNumberVector<uint8_t>(px);
-    if ((int)rgba.size() < pw * ph * 4)
+    const size_t cap = (size_t)pw * ph * 4;
+    std::vector<uint8_t> rgba(cap);
+    const int got = MAIN_THREAD_EM_ASM_INT({
+        return _jzBrowserMainGrab($0, $1, $2);
+    }, m_handle, rgba.data(), (int)cap);
+    if (got < (int)cap)
         return JZImage();
     return JZImage::fromRGBA(rgba.data(), pw, ph);
 }
@@ -400,37 +512,37 @@ JZImage JZBrowserWindowBackend::grabClient(JZWindow* w)
 void JZBrowserWindowBackend::imeAssociate(JZWindow* w)
 {
     (void)w;
-    if (!m_created || !bridgeReady())
+    if (!m_created)
         return;
-    bridge().call<void>("imeAttach", m_handle);
+    JZ_MAIN_CALL(JZ_BM_ImeAttach, m_handle, 0, 0, 0);
 }
 
 void JZBrowserWindowBackend::imePrepare(JZWindow* w, int fontPixelSize)
 {
     (void)w;
-    if (!m_created || !bridgeReady())
+    if (!m_created)
         return;
     // 字号决定 textarea 的 caret 高度 -> 浏览器据此拉开候选窗与输入行的间距
-    bridge().call<void>("imeSetFont", m_handle, fontPixelSize);
+    JZ_MAIN_CALL(JZ_BM_ImeSetFont, m_handle, fontPixelSize, 0, 0);
 }
 
 void JZBrowserWindowBackend::imeCancel(JZWindow* w)
 {
     (void)w;
-    if (!m_created || !bridgeReady())
+    if (!m_created)
         return;
-    bridge().call<void>("imeCancel", m_handle);
+    JZ_MAIN_CALL(JZ_BM_ImeCancel, m_handle, 0, 0, 0);
 }
 
 void JZBrowserWindowBackend::imeUpdateUi(JZWindow* w, bool show)
 {
     (void)w;
-    if (!m_created || !bridgeReady())
+    if (!m_created)
         return;
     m_imeEnabled = show;
     // show=false: 焦点不接受输入法(焦点在按钮/列表上)。浏览器无法"关掉输入法",
     // 但可以把代理 textarea 挪出视口 -> 候选窗跟着落到屏幕外, 键盘事件仍不丢。
-    bridge().call<void>("imeSetEnabled", m_handle, show);
+    JZ_MAIN_CALL(JZ_BM_ImeSetEnabled, m_handle, show ? 1 : 0, 0, 0);
 }
 
 void JZBrowserWindowBackend::imeSetPosition(JZWindow* w, const JZRect& lineRect,
@@ -438,38 +550,44 @@ void JZBrowserWindowBackend::imeSetPosition(JZWindow* w, const JZRect& lineRect,
 {
     (void)w;
     (void)candPos;   // 浏览器按 textarea 的 caret 自己摆候选窗, 只需要"输入行"这块矩形
-    if (!m_created || !bridgeReady())
+    if (!m_created)
         return;
     // lineRect 是**屏幕逻辑坐标**(JZAbstractTextEdit::imeWindowRect 给的),
     // 在浏览器里就是视口 CSS 坐标 -> textarea 用 position:fixed 直接照搬。
-    bridge().call<void>("imeSetPosition", m_handle,
-                        lineRect.left(), lineRect.top(),
-                        lineRect.width(), lineRect.height());
+    MAIN_THREAD_EM_ASM({
+        _jzBrowserMainImeSetPos($0, $1, $2, $3, $4);
+    }, m_handle, lineRect.left(), lineRect.top(), lineRect.width(), lineRect.height());
 }
 
 // ==================== 重绘调度 ====================
-// 这里**不**维护脏区: 基类 JZWindowBackend::onInvalidate 会调
-// jzSchedulePaintOnMainThread()(wasm 版在 JZCore/JZWebThread.cpp), 脏区进主线程的
-// paint task, 由 rAF 主循环的 dealPaint() 统一 doPaint —— 与 Windows 完全同一条路。
-// 只有一点不同: canvas 是同步直接绘制的, 没有交换链要提交(所以 onPainted 也无需覆写)。
+// 本后端不维护脏区: 基类 onInvalidate -> jzSchedulePaintOnMainThread()(wasm 版在
+// JZCore/JZWebThread.cpp) 把脏区投给 worker 的 JZWebThread; dealPaint 里 doPaint
+// 收集 JZLayer, 由 JZMainThreadRenderBackend 交给主线程回放。canvas 没有交换链要提交。
 
 // ==================== JS 回调入口 ====================
-// 全部返回 int: 0 = 没处理, 1 = 已处理。
-// 键盘的返回值会被 JS 用来决定是否 e.preventDefault() —— 这正是"控件认了就吞掉
-// 浏览器默认行为(光标移动/退格/焦点跳转), 不认就交给浏览器产生字符"的那条分界线,
-// 与 Windows 上 WM_KEYDOWN -> DefWindowProc -> WM_CHAR 的语义一致。
+// 这些函数由浏览器**主线程**上的 DOM 事件调用, 窗口对象住在 worker —— 一律
+// postEvent 投递到业务线程(与 Android 的 JNI nativeTouch/nativeKey 同构),
+// 主线程绝不直接碰 JZWindow/控件树。
+// ⚠ 返回值: 双线程后无法同步拿到"控件是否处理", 统一返回 1(已接收); JS 侧
+//   的 preventDefault 判定需后续改成异步回传/由控件自己处理, 见 jz_browser_bridge.js。
+
+// 主线程 -> worker: 投递事件到窗口所在线程。事件对象由 JZThread 队列接管释放。
+template<class Event>
+static int postWindowEvent(int handle, const Event& ev)
+{
+    JZBrowserWindowBackend* b = backendOf(handle);
+    if (!b || !b->window() || !jzApp)
+        return 0;
+    jzApp->postEvent(b->window(), new Event(ev));
+    return 1;
+}
+
 extern "C" {
 
 EMSCRIPTEN_KEEPALIVE int jzBrowserMouse(int handle, int type, int button,
                                         int gx, int gy, int lx, int ly,
                                         int wheel, int mods)
 {
-    JZBrowserWindowBackend* b = backendOf(handle);
-    if (!b || !b->window())
-        return 0;
-    JZWindow* w = b->window();
-    b->setLastMousePos(JZPoint(lx, ly));
-
     JZMouseEvent::MouseType mt;
     switch (type) {
     case 0:  mt = JZMouseEvent::Press;   break;
@@ -478,44 +596,42 @@ EMSCRIPTEN_KEEPALIVE int jzBrowserMouse(int handle, int type, int button,
     case 3:  mt = JZMouseEvent::Wheel;   break;
     default: return 0;
     }
-
-    JZMouseEvent ev(mt, toButton(button), JZPoint(gx, gy), JZPoint(lx, ly),
-                    wheel, (uint32_t)mods);
-    return w->onWindowProcess(&ev) ? 1 : 0;
+    JZBrowserWindowBackend* b = backendOf(handle);
+    if (!b || !b->window())
+        return 0;
+    JZWindow* w = b->window();
+    // 位置记录 + 事件投递都放到 worker 做(主线程不碰后端状态)。
+    runOnObject(w, [b, w, mt, button, gx, gy, lx, ly, wheel, mods]() {
+        b->setLastMousePos(JZPoint(lx, ly));
+        JZMouseEvent ev(mt, toButton(button), JZPoint(gx, gy), JZPoint(lx, ly),
+                        wheel, (uint32_t)mods);
+        w->onWindowProcess(&ev);
+    });
+    return 1;
 }
 
 EMSCRIPTEN_KEEPALIVE int jzBrowserKey(int handle, unsigned key, int mods,
                                       int press, int repeat)
 {
-    JZBrowserWindowBackend* b = backendOf(handle);
-    if (!b || !b->window())
-        return 0;
-    JZWindow* w = b->window();
-
     // key 由 JS 直接给 DOM 的 keyCode —— 数值与 Win32 VK_* 一致(见 JZKeyEvent.h)
     JZKeyEvent ev((uint32_t)key, (uint32_t)mods, std::string(), repeat != 0);
     if (!press)
         ev.setPress(false);
-    return w->onWindowProcess(&ev) ? 1 : 0;
+    return postWindowEvent(handle, ev);
 }
 
 EMSCRIPTEN_KEEPALIVE int jzBrowserText(int handle, const char* utf8)
 {
-    JZBrowserWindowBackend* b = backendOf(handle);
-    if (!b || !b->window() || !utf8 || !*utf8)
+    if (!utf8 || !*utf8)
         return 0;
     // 直接键入的字符(含粘贴): 与 Windows 的 WM_CHAR 同形 —— JZKeyEvent, text 非空
     JZKeyEvent ev(0, JZKeyEvent::NoModifier, std::string(utf8), false);
-    return b->window()->onWindowProcess(&ev) ? 1 : 0;
+    return postWindowEvent(handle, ev);
 }
 
 EMSCRIPTEN_KEEPALIVE int jzBrowserIme(int handle, int flags, const char* comp,
                                       const char* result, int cursor)
 {
-    JZBrowserWindowBackend* b = backendOf(handle);
-    if (!b || !b->window())
-        return 0;
-
     JZImeEvent ev(flags);
     if (comp)
         ev.setCompString(comp);
@@ -523,16 +639,17 @@ EMSCRIPTEN_KEEPALIVE int jzBrowserIme(int handle, int flags, const char* comp,
         ev.setResultString(result);
     if (cursor >= 0 && ev.hasFlag(JZImeEvent::CursorPos))
         ev.setCompCursor(cursor);
-    return b->window()->onWindowProcess(&ev) ? 1 : 0;
+    return postWindowEvent(handle, ev);
 }
 
+// 焦点/resize 没有现成 JZEvent 类型, 用 runOnObject 投到窗口所在线程执行。
 EMSCRIPTEN_KEEPALIVE int jzBrowserFocus(int handle, int got)
 {
     JZBrowserWindowBackend* b = backendOf(handle);
     if (!b || !b->window())
         return 0;
-    // 与 WM_SETFOCUS / WM_KILLFOCUS 同一条路: 框架语义(焦点控件进出/IMC 重算)只有一份
-    b->window()->setWindowFocus(got != 0);
+    JZWindow* w = b->window();
+    runOnObject(w, [w, got]() { w->setWindowFocus(got != 0); });
     return 1;
 }
 
@@ -541,13 +658,13 @@ EMSCRIPTEN_KEEPALIVE int jzBrowserResize(int handle, int cw, int ch)
     JZBrowserWindowBackend* b = backendOf(handle);
     if (!b || !b->window())
         return 0;
-    b->window()->windowResized(cw, ch);
+    JZWindow* w = b->window();
+    runOnObject(w, [w, cw, ch]() { w->windowResized(cw, ch); });
     return 1;
 }
 
-// ⚠ 这里**没有**"每帧驱动"的入口: 主循环在框架里(JZCore/JZWebThread 用
-//   emscripten_set_main_loop 驱动 processEvents + dealPaint), JS 不参与循环,
-//   只负责 DOM 事件转发。这样 wasm 与 Windows 的循环结构完全对称。
+// ⚠ 没有"每帧驱动"入口: 业务循环在 worker 的 JZWebThread::run() 里自身阻塞推进,
+//   JS 主线程只做 DOM 事件转发(投递到 worker) + Canvas 回放。
 
 } // extern "C"
 

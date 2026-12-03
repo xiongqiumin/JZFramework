@@ -37,9 +37,9 @@
     return Module.ccall(name, ret, types, args);
   }
 
-  // 主循环不在 JS 里: 框架侧 JZCore/JZWebThread 用 emscripten_set_main_loop 驱动
-  // "processEvents + dealPaint"(等价 JZWin32Thread::processAndPaint), JS 只负责把
-  // DOM 事件转发给 wasm。这里不再有 requestAnimationFrame 循环。
+  // 主循环不在 JS 里: wasm 双线程(-sPROXY_TO_PTHREAD), main()/业务循环在 worker,
+  // JS 主线程只把 DOM 事件转发给 wasm(那些导出函数再投递到 worker) + Canvas 回放。
+  // 这里没有 requestAnimationFrame 循环。
 
   // ---- 显示适配: 逻辑尺寸(cssW x cssH) 1:1 铺到 CSS 像素上 ----
   // 语义与 Windows 一致: 那里的窗口 800x600 是**逻辑像素**(DIP), 物理是 800*dpr;
@@ -56,7 +56,22 @@
     win.canvas.style.top = '0px';
   }
 
-  function bindFit() { /* 1:1 下无需监听视口: 尺寸由宿主同步(见 main_wasm.cpp 的 resize 回调) */ }
+  // 视口变化: 主线程监听 -> jzBrowserResize(handle, w, h) 投递到 worker 改 JZWindow 尺寸。
+  // (不用 emscripten_set_resize_callback_on_thread: PROXY_TO_PTHREAD 下有 deadlock issue。)
+  var fitBound = false;
+  function bindFit() {
+    if (fitBound) return;
+    fitBound = true;
+    global.addEventListener('resize', function () {
+      var f = fn('jzBrowserResize');
+      if (!f) return;
+      var vw = Math.max(1, global.innerWidth || 800);
+      var vh = Math.max(1, global.innerHeight || 600);
+      for (var h in wins) {
+        if (wins.hasOwnProperty(h)) f(parseInt(h, 10), vw, vh);
+      }
+    });
+  }
 
   // CSS 显示比例: 逻辑像素 -> CSS 像素(1:1 时为 1)
   function fitOf(w, rect) {
@@ -432,9 +447,10 @@
 //        -sEXPORTED_FUNCTIONS=['_main','_jzBrowserMouse','_jzBrowserKey','_jzBrowserText',
 //                              '_jzBrowserIme','_jzBrowserFocus','_jzBrowserResize']
 //      (EMSCRIPTEN_KEEPALIVE 已能导出, 上面只是显式列一遍便于排查)
-//   3) 主循环在框架里: `JZApplication::exec()` 在 wasm 下装好 JZWebThread 的
-//      emscripten_set_main_loop 就返回(不阻塞), 每帧 processEvents + dealPaint。
-//      ⚠ JZApplication 必须活到页面结束(静态/全局/故意不析构), 否则析构后帧回调空转;
+//   3) 双线程(-sPROXY_TO_PTHREAD): main()/业务循环在 worker, JZApplication::exec()
+//      阻塞在 JZWebThread::run(); 本文件只做 DOM 事件转发(回调里调导出的 C 函数,
+//      那些函数把事件投递到 worker) + JZCanvas2D 命令回放。页面需 COOP/COEP 头。
+//      ⚠ 键盘返回值现在恒为"已接收", 原 preventDefault 判定需异步回传(待补);
 //   4) 验证输入法: 点进文本框 -> 切中文 -> 打 "nihao" -> 应看到组字串 + 候选窗压在
 //      输入行下方; 上屏后文本进控件, textarea 里不残留任何字符。
 // ============================================================================

@@ -286,6 +286,19 @@ static LRESULT CALLBACK jzWindowWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     }
     pump();
 
+    // 系统电源状态: 广播给所有顶层窗口, 放到 self 检查之前 —— 即使某个窗口还没
+    // 绑好 USERDATA 也要收到。notify* 内部幂等, 多窗口/重复的 RESUME 消息只发一次。
+    if (msg == WM_POWERBROADCAST && jzApp)
+    {
+        if (wParam == PBT_APMSUSPEND)
+            jzApp->notifySuspended();
+        else if (wParam == PBT_APMRESUMEAUTOMATIC
+                 || wParam == PBT_APMRESUMESUSPEND
+                 || wParam == PBT_APMRESUMECRITICAL)
+            jzApp->notifyResumed();
+        return TRUE;
+    }
+
     if (msg == WM_CREATE) {
         auto* cs = (CREATESTRUCTW*)lParam;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);

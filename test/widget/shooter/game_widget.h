@@ -35,6 +35,8 @@ private:
     void onLogic();         // 逻辑 timer: 固定步长推进仿真
     void onLogicError(int missed); // 逻辑 timer 落后过多(补不过来)时回调
     void onRender();        // 渲染 timer: 触发重绘 + 测 FPS
+    void onSuspended();     // jzApp.sigSuspended: 停 timer, 记下休眠前的运行状态
+    void onResumed();       // jzApp.sigResumed: 重建 timer(墙钟基准归零), 防落后误判
     void updateStars();     // 背景星星滚动(放入逻辑, 避免随渲染帧率变化)
     void reset();           // 重新开始
     void firePlayer();      // 玩家开火 (合并多发 + 环射)
@@ -67,6 +69,8 @@ private:
 
     JZFixedTimer* m_logicTimer = nullptr;   // 逻辑定时器 (固定步长 + 自动补帧)
     JZTimer*      m_renderTimer = nullptr;   // 渲染定时器 (压测 FPS)
+    bool m_logicWasActive = false;   // 休眠前逻辑 timer 是否在跑 (唤醒时按原状恢复)
+    bool m_renderWasActive = false;  // 休眠前渲染 timer 是否在跑
 
     int m_playerX = 0, m_playerY = 0;
     int m_playerCd = 0;      // 开火冷却 (tick)

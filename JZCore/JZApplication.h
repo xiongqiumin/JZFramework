@@ -1,6 +1,7 @@
 #ifndef JZ_APPLICATION_H_
 #define JZ_APPLICATION_H_
 #include <vector>
+#include <atomic>
 #include "JZObject.h"
 #include "JZEventLoop.h"
 #include "JZThread.h"
@@ -41,6 +42,19 @@ public:
     void quit();
     void exit(int code);
     void processEvents();
+
+    // ---- 系统休眠/唤醒 (平台生命周期) ----
+    // 平台层统一调这两个入口 **emit 信号**; 重复通知会被去重(只在状态翻转时发)。
+    // Windows: WM_POWERBROADCAST(PBT_APMSUSPEND / PBT_APMRESUME*)
+    // wasm: document.visibilitychange(hidden)
+    // Android: Activity.onPause/onResume
+    void notifySuspended();
+    void notifyResumed();
+    bool isSuspended() const { return m_suspended; }
+
+jz_signals:
+    JZSigVoid sigSuspended;   // 进入休眠/退到后台
+    JZSigVoid sigResumed;     // 从休眠/后台恢复
 
 #ifdef HAS_JZWidget
     // ---- 顶层窗口 (JZWindow) ----
@@ -90,6 +104,7 @@ protected:
     std::vector<JZThread*> m_threads;
     JZMutex m_mutex;
     int m_returnCode;
+    std::atomic<bool> m_suspended{ false };
 
 #ifdef HAS_JZWidget
     // 顶层窗口 (由 JZWindow 构造/析构维护)

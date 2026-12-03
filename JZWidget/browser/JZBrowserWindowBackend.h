@@ -9,13 +9,13 @@
 // 与 JZWin32WindowBackend / JZVirtualWindowBackend 同构: JZWindow 只持"一个后端",
 // 平台动作全在这里, 框架语义(命中/焦点/绘制调度)仍由 JZWindow 一份出。
 //
-// 平台映射:
-//   · 窗口      = 页面里的一只 <canvas> (id 由本后端生成, 同时作为 JZCanvas2DBackend 的 target)
-//   · 渲染      = JZCanvas2DBackend (CanvasRenderingContext2D), 在 create 时装进 device
-//   · 主循环    = JZCore/JZWebThread (emscripten_set_main_loop): 每帧 processEvents
-//                 + dealPaint, 脏区经 jzSchedulePaintOnMainThread 合并到主线程 ——
-//                 与 Windows 的 JZWin32Thread::processAndPaint 结构完全一致,
-//                 本后端不自己起 rAF 循环
+// 平台映射(wasm 固定双线程 -sPROXY_TO_PTHREAD):
+//   · 窗口      = 页面里的一只 <canvas> (id 由本后端生成); DOM 只在浏览器主线程碰
+//   · 平台调用  = worker 经 MAIN_THREAD_EM_ASM -> jzBrowserMain* 代理到主线程
+//   · 渲染      = worker 侧 JZMainThreadRenderBackend, 把 JZLayer 交给主线程回放
+//                 (主线程的 JZDisplayDevice 默认 = JZCanvas2DBackend)
+//   · 主循环    = JZCore/JZWebThread 在 worker 上阻塞 run(): processEvents + dealPaint
+//   · 输入      = DOM 事件回调在主线程, postEvent/runOnObject 投递到业务线程(本文件 JS 回调入口)
 //   · 鼠标/键盘 = DOM pointer/key 事件 -> JZMouseEvent / JZKeyEvent
 //   · 输入法    = 一块透明 <textarea> 承接焦点与 IME(浏览器负责候选窗/组字),
 //                 composition 事件 -> JZImeEvent; 组字串仍由 JZAbstractTextEdit 自绘
@@ -67,10 +67,9 @@ public:
     void imeSetPosition(JZWindow* w, const JZRect& lineRect, const JZPoint& candPos) override;
 
     // ---- 重绘 ----
-    // 不覆写 onInvalidate / onPainted: 基类默认实现就是"把脏区排给主线程"
-    // (jzSchedulePaintOnMainThread)。wasm 下那个函数投给 JZWebThread, 由它的
-    // rAF 主循环统一 processEvents + dealPaint —— 与 Windows 同一条路。
-    // canvas 是直接绘制的, onPainted 无事可做。
+    // 不覆写 onInvalidate / onPainted: 基类默认实现把脏区排给 jzSchedulePaintOnMainThread,
+    // 投给 worker 上的 JZWebThread; dealPaint 再经 JZMainThreadRenderBackend 到主线程画。
+    // canvas 在回放后才更新, onPainted 无事可做。
 
     int handleId() const { return m_handle; }
     JZWindow* window() const { return m_window; }

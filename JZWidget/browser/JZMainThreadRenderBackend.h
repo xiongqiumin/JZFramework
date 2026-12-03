@@ -17,7 +17,8 @@
 //     而渲染逻辑/命令解释器只有一份。
 //
 // 前置条件:
-//   1) 必须用 -pthread(同一实例, 共享线性内存); 两个独立 wasm 实例之间指针无意义;
+//   1) 必须 -sPROXY_TO_PTHREAD(main() 在 worker, 同一实例共享线性内存);
+//      两个独立 wasm 实例之间指针无意义;
 //   2) JZDisplayDevice 的默认后端在 wasm 下必须是 JZCanvas2DBackend
 //      (jzCreateRenderBackend 的 __EMSCRIPTEN__ 分支) —— 主线程就是靠它回放的;
 //   3) 主线程不能反过来阻塞等业务线程(主线程只做 DOM + 回放 + 非阻塞转发事件),

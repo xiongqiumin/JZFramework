@@ -44,11 +44,12 @@ set(JZFRAMEWORK_DYNAMIC OFF CACHE BOOL "Build JZFramework as a static lib (wasm)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# 按"真多线程"构建: 同步原语(JZMutex/JZConditionVariable)与 JZThread 都走 std/pthread
-# (见 JZGlobal.h 的 JZ_OS_STD_THREAD)。浏览器侧要求 SharedArrayBuffer,
-# 所以部署页面必须带 COOP/COEP 头, 否则 pthread 起不来。
+# 双线程: main() 跑在 worker(PROXY_TO_PTHREAD), 浏览器主线程只做 DOM/Canvas 回放。
+# 业务循环 JZWebThread::run() 在 worker 上阻塞等待, 主线程不能阻塞。
+# 同步原语(JZMutex/JZConditionVariable)与 JZThread 都走 std/pthread(见 JZGlobal.h)。
+# 浏览器侧要求 SharedArrayBuffer: 部署页面必须带 COOP/COEP 头, 否则 pthread 起不来。
 add_compile_options(-pthread)
-add_link_options(-pthread -sPTHREAD_POOL_SIZE=4)
+add_link_options(-pthread -sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=4)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../JZFramework.cmake")
 

@@ -50,6 +50,21 @@ public final class JZActivity extends Activity implements Choreographer.FrameCal
         Choreographer.getInstance().postFrameCallback(this);
     }
 
+    // ---- 退到后台 / 回到前台 ----
+    // 只发 jzApp 的休眠/唤醒信号(去重、跨线程投递到业务线程); 不在这里停 timer —— 
+    // 主线程 Choreographer 回调在后台本就不派发, 业务线程的 timer 由订阅者自行决定。
+    @Override
+    protected void onPause() {
+        if (m_running) JZNative.nativePause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (m_running) JZNative.nativeResume();
+    }
+
     @Override
     protected void onDestroy() {
         if (s_instance == this) s_instance = null;

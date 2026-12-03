@@ -12,10 +12,11 @@ class JZWindow;
 //
 // 与 JZWebThread 同构: 一轮 = processEvents(定时器/事件队列) + dealPaint(脏区)。
 // 区别在于驱动方式:
-//   · wasm (-pthread): 本类 run() 自泵(2ms 轮询), 浏览器主线程做 DOM + 回放;
-//   · Android         : 本类 run() 自泵, Java UI 线程由 Choreographer 每帧调
-//                       nativeFrame() —— 那一帧里并不跑业务逻辑, 只把 UI 事件
-//                       投递进来 + 把本线程产出的 JZLayer 回放上屏(同步等待)。
+//   · wasm (-pthread): JZWebThread 自泵(2ms 轮询) / 宿主每帧调 processAndPaint;
+//   · Android         : 本类 run() **阻塞等待**(无事件/定时器/脏区时挂在条件变量上,
+//                       不轮询), Java UI 线程由 Choreographer 每帧调 nativeFrame()
+//                       —— 那一帧里不跑业务逻辑, 只把 UI 事件投递进来 + 把本线程
+//                       产出的 JZLayer 回放上屏(同步等待)。
 //
 // 渲染链路与 wasm 完全对称:
 //   业务线程(本类) doPaint -> JZAndroidMainThreadRenderBackend::render()
@@ -41,6 +42,9 @@ public:
 
 protected:
     void run() override;
+    // 阻塞等到三类唤醒源之一: 事件队列非空 / 最近定时器到期 / 脏区或 wakeUp。
+    // 与 JZThread::waitEvents() 同构, 但额外把 m_paintTask 纳入唤醒条件。
+    void waitForWork();
 
 private:
     struct PaintTask

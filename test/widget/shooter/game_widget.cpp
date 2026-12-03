@@ -1,4 +1,5 @@
 #include "game_widget.h"
+#include "JZApplication.h"
 #include "JZColor.h"
 #include "JZRect.h"
 #include "JZDebug.h"
@@ -19,6 +20,12 @@ GameWidget::GameWidget(JZWidget* parent)
     connect(&m_logicTimer->sigTimeout, this, &GameWidget::onLogic);
     connect(&m_logicTimer->sigError,   this, &GameWidget::onLogicError);
     connect(&m_renderTimer->sigTimeout, this, &GameWidget::onRender);
+    // 系统休眠/页面切后台: 停 timer, 唤醒时重建。信号由平台层 emit, 槽在本控件线程执行。
+    if (jzApp)
+    {
+        connect(&jzApp->sigSuspended, this, &GameWidget::onSuspended);
+        connect(&jzApp->sigResumed,   this, &GameWidget::onResumed);
+    }
     std::srand((unsigned)::time(nullptr));
 }
 
@@ -142,6 +149,46 @@ void GameWidget::onRender()
     m_animT += dt;   // 推进动画时钟 (驱动旋转/缩放变换演示)
     updateFps();
     update();   // 触发重绘
+}
+
+// 系统休眠/切后台: 停掉两个 timer 并记录原状。ⓘ 不清运行状态, 唤醒时按原状恢复
+// (休眠前已停的, 比如逻辑落后报错后, 唤醒也不该自己跑起来)。
+void GameWidget::onSuspended()
+{
+    m_logicWasActive  = m_logicTimer  && m_logicTimer->isActive();
+    m_renderWasActive = m_renderTimer && m_renderTimer->isActive();
+    if (m_logicWasActive)  m_logicTimer->stop();
+    if (m_renderWasActive) m_renderTimer->stop();
+    m_keys.clear();   // 休眠会丢 keyup, 不清会让唤醒后一直移动/射击
+    std::printf("[shooter] suspended logic=%d render=%d\n",
+                m_logicWasActive ? 1 : 0, m_renderWasActive ? 1 : 0);
+    std::fflush(stdout);
+}
+
+// 唤醒: 必须 start() 而不是让旧 timer 继续 —— JZFixedTimer 按墙钟算落后帧,
+// 休眠那几分钟会被当成几千帧欠账, 一醒就触发 sigError("too many frames to catch up")
+// 自停; start() 会重置 m_elapsed / m_nextEmitNs 基准, 从当前时刻重新起拍。
+void GameWidget::onResumed()
+{
+    auto now = std::chrono::steady_clock::now();
+    m_lastTick = now;    // FPS/动画基准同样要归零, 否则唤醒第一帧算出的 dt 是几分钟
+    m_animTick = now;
+    // 判定条件同时看"当前 active"与"休眠前 active": 系统休眠瞬间进程可能被冻结,
+    // PBT_APMSUSPEND 没来得及处理, 恢复后只收到 RESUME —— 此时旧 timer 还挂在旧基准上,
+    // 必须照样重建, 否则第一拍就把休眠时长当成欠账直接自停。
+    const bool logicShouldRun = m_logicTimer && (m_logicTimer->isActive() || m_logicWasActive)
+                                && m_errMsg.empty();   // 逻辑落后报错后不自动重启
+    const bool renderShouldRun = m_renderTimer && (m_renderTimer->isActive() || m_renderWasActive);
+    if (logicShouldRun)
+        m_logicTimer->restart();   // stop + start: 重置墙钟基准
+    if (renderShouldRun)
+    {
+        m_renderTimer->stop();
+        m_renderTimer->start(kRenderMs);   // 不用 JZTimer::restart(): 它不写回 m_timeId
+    }
+    std::printf("[shooter] resumed logic=%d render=%d\n",
+                m_logicWasActive ? 1 : 0, m_renderWasActive ? 1 : 0);
+    std::fflush(stdout);
 }
 
 void GameWidget::updateStars()

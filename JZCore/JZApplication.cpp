@@ -20,6 +20,7 @@
 
 #if defined(__EMSCRIPTEN__)
 #include "JZWebThread.h"
+#include <emscripten/html5.h>   // emscripten_set_visibilitychange_callback
 #endif
 
 #if defined(__ANDROID__)
@@ -29,13 +30,30 @@
 // 定义侧也带导出属性(与头文件里 extern JZFRAMEWORK_API ... 对应, 见那里的说明)
 JZFRAMEWORK_API JZApplication *jzApp = nullptr;
 
+#if defined(__EMSCRIPTEN__)
+namespace {
+// 浏览器标签页切换/最小化: hidden=true 视为休眠, 回到 visible 视为唤醒。
+// visibilityState 的 prerender/unloaded 是旧状态, 当前浏览器不报, 统一不处理。
+EM_BOOL jzWasmVisibilityChanged(int, const EmscriptenVisibilityChangeEvent* e, void*)
+{
+    if (!jzApp || !e)
+        return EM_FALSE;
+    if (e->hidden)
+        jzApp->notifySuspended();
+    else if (e->visibilityState == EMSCRIPTEN_VISIBILITY_VISIBLE)
+        jzApp->notifyResumed();
+    return EM_FALSE;
+}
+}
+#endif
+
 JZApplication* JZApplication::instance()
 {
     return jzApp;
 }
 
 JZApplication::JZApplication()
-    :JZObject(JZObject::MainThreadInit())
+    :JZObject(JZObject::MainThreadInit()), sigSuspended(this), sigResumed(this)
 {
     JZ_ASSERT(!jzApp);
     jzApp = this;
@@ -45,7 +63,8 @@ JZApplication::JZApplication()
 #ifdef _WIN32
     m_mainThread = new JZWin32Thread();
 #elif defined(__EMSCRIPTEN__)
-    // 浏览器主线程: 主循环由 requestAnimationFrame 驱动(不阻塞), 见 JZWebThread。
+    // 业务线程(worker, -sPROXY_TO_PTHREAD): run() 阻塞等待事件/定时器/脏区;
+    // 浏览器主线程只做 DOM/Canvas 回放。ctor 在 main() 里, 即 attach 到该 worker。
     m_mainThread = new JZWebThread();
 #elif defined(__ANDROID__)
     // Android 业务线程: 自泵 processEvents + dealPaint; UI 线程(Choreographer)只回放。
@@ -62,6 +81,12 @@ JZApplication::JZApplication()
     m_thread = m_mainThread;
 
     JZDriver::init();
+
+#if defined(__EMSCRIPTEN__)
+    // 浏览器页面可见性: 切走=休眠, 切回=唤醒。回调在浏览器主线程执行, 只改原子标志
+    // 并 emit; 槽在 worker 上由 AutoConnection 投递, 主线程不碰业务对象。
+    emscripten_set_visibilitychange_callback(nullptr, EM_FALSE, jzWasmVisibilityChanged);
+#endif
 }
 
 JZApplication::~JZApplication()
@@ -171,6 +196,20 @@ void JZApplication::processEvents()
 {
     JZTX_FUNC_TRACE
     currentThread()->processEvents();
+}
+
+void JZApplication::notifySuspended()
+{
+    if (m_suspended.exchange(true))
+        return;
+    sigSuspended.emit();
+}
+
+void JZApplication::notifyResumed()
+{
+    if (!m_suspended.exchange(false))
+        return;
+    sigResumed.emit();
 }
 
 void JZApplication::timerEvent(JZTimerEvent *event)

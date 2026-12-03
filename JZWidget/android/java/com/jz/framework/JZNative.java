@@ -21,6 +21,10 @@ public final class JZNative {
     public static native void nativeFrame(long frameTimeNanos);
     public static native void nativeShutdown();
 
+    // ---- 前后台 (UI 线程, Activity.onPause/onResume 转发) ----
+    public static native void nativePause();
+    public static native void nativeResume();
+
     // ---- 窗口生命周期: C++ create/destroy/show 时调用 (UI 线程) ----
     // windowType: 0=Normal, 1=Popup, 2=Modal (对齐 JZWindow::WindowType)
     public static native void nativeWindowCreated(int handle, int windowType, int w, int h, float density);

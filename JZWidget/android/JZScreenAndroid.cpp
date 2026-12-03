@@ -12,8 +12,6 @@
 //
 // ⚠ 当前所有查询返回默认值, 未编译验证。
 // =============================================================================
-#if defined(__ANDROID__)
-
 #include "JZScreen.h"
 
 // Windows 侧 Info 里是 HMONITOR/RECT/UINT; Android 侧只需逻辑几何 + density。
@@ -50,4 +48,3 @@ JZScreen JZScreen::screenAt(const JZPoint&) { return JZScreen(); }
 JZImage JZScreen::grabWindow(void*) { return JZImage(); }
 float JZScreen::logicalDpiFor(void*) { return 96.0f; }
 
-#endif // __ANDROID__

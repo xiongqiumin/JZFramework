@@ -6,8 +6,6 @@
 // ⚠ 尚未编译验证(本机无 NDK/android.jar)。
 #include "JZAndroidJni.h"
 
-#if defined(__ANDROID__)
-
 #include <cstring>
 #include <vector>
 
@@ -404,4 +402,3 @@ void jzAndroidCanvasDrawText(JNIEnv* e, const char* text, float x, float y, floa
 
 } // extern "C"
 
-#endif // __ANDROID__

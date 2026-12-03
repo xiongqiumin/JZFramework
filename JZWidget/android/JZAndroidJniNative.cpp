@@ -12,8 +12,6 @@
 #include "JZAndroidJni.h"
 #include "JZAndroidRenderSync.h"
 
-#if defined(__ANDROID__)
-
 #include <condition_variable>
 #include <mutex>
 
@@ -210,4 +208,3 @@ Java_com_jz_framework_JZNative_nativeIme(JNIEnv*, jclass, jint, jint, jstring, j
     // 占位: Android 输入法经 InputConnection 接入时再补 JZImeEvent 翻译。
 }
 
-#endif // __ANDROID__

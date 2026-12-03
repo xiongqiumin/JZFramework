@@ -16,8 +16,6 @@
 // =============================================================================
 #include "JZCrashReport.h"
 
-#if defined(__ANDROID__)
-
 #include <execinfo.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -165,4 +163,3 @@ JZOptional<JZCrashReport> JZCrashReportManager::takePendingReport()
     return JZOptional<JZCrashReport>();   // Android 无复位持久化记录(那套只有 ESP32 有)
 }
 
-#endif // __ANDROID__

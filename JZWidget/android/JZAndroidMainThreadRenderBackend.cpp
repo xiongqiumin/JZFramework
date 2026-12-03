@@ -3,8 +3,6 @@
 // ⚠ 尚未编译验证(本机无 NDK)。
 #include "JZAndroidMainThreadRenderBackend.h"
 
-#if defined(__ANDROID__)
-
 #include "JZAndroidRenderSync.h"
 #include "JZDisplayDevice.h"
 
@@ -54,4 +52,3 @@ JZSize JZAndroidMainThreadRenderBackend::targetSize() const
     return JZSize((int)(m_w / s), (int)(m_h / s));
 }
 
-#endif // __ANDROID__

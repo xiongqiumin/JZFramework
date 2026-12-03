@@ -8,8 +8,6 @@
 // 2) jzres_emoji_init: 表情图片由 .qrc 生成的静态库提供(Windows 构建里是
 //    JZWidget_emoji_resources), Android 分支先不把那份资源打进来, 这里给空实现。
 // =============================================================================
-#if defined(__ANDROID__)
-
 #include "JZRenderBackend.h"
 #include "JZImage.h"
 
@@ -27,4 +25,3 @@ int jzres_emoji_init()
     return 0;
 }
 
-#endif // __ANDROID__

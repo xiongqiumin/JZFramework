@@ -1,11 +1,9 @@
 // ==================== Android 窗口后端 ====================
 //
-// 与 browser/JZBrowserWindowBackend.cpp 同构: 平台代码用 __ANDROID__ 包起来,
-// 非 Android 构建里整个文件是空的。
+// 与 browser/JZBrowserWindowBackend.cpp 同构: 平台专属实现放在 android/ 子目录,
+// CMake 只在 ANDROID 分支把这些文件编进 JZWidget。
 // ⚠ 尚未编译验证(本机无 NDK/android.jar)。
 #include "JZAndroidWindowBackend.h"
-
-#if defined(__ANDROID__)
 
 #include <algorithm>
 #include <map>
@@ -179,4 +177,3 @@ JZWindowBackend* jzCreateDefaultWindowBackend()
     return new JZAndroidWindowBackend();
 }
 
-#endif // __ANDROID__

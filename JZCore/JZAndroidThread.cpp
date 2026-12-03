@@ -1,7 +1,5 @@
 #include "JZAndroidThread.h"
 
-#if defined(__ANDROID__)
-
 #include <chrono>
 #include <thread>
 
@@ -76,4 +74,3 @@ void jzSchedulePaintOnMainThread(JZWindow* w, const JZRect& rc)
         w->doPaint(rc);   // 没有业务线程(退化): 就地画一帧
 }
 
-#endif // __ANDROID__

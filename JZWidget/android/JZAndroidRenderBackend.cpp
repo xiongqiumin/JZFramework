@@ -4,8 +4,6 @@
 // ⚠ 尚未编译验证(本机无 NDK/android.jar)。
 #include "JZAndroidRenderBackend.h"
 
-#if defined(__ANDROID__)
-
 #include "JZAndroidJni.h"
 #include "JZBrush.h"
 #include "JZDisplayDevice.h"
@@ -427,4 +425,3 @@ void jzAndroidReleaseRenderTarget(int handle)
     uiTargets().erase(it);
 }
 
-#endif // __ANDROID__

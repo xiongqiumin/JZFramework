@@ -14,6 +14,9 @@
 add_library(agent_tool STATIC
     JZCodeTools.h
     JZCodeTools.cpp
+    # HTML 正文清洗(HTML -> 纯文本): 纯内容处理, 不碰网络/文件, 单独一层便于复用与测试
+    JZHtmlText.h
+    JZHtmlText.cpp
     # 文件树/目录选择器的文件操作: server(本机) 与 cli(远端执行) 共用同一份
     JZFileOps.h
     JZFileOps.cpp

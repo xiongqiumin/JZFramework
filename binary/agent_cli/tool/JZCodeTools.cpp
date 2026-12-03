@@ -14,6 +14,7 @@
 #include "JZStd.h"
 #include "JZString.h"
 #include "JZTextStream.h"
+#include "JZHtmlText.h"
 #include "JZNetworkAccessManager.h"
 #include "JZNetworkRequest.h"
 #include "json/json.h"
@@ -2365,159 +2366,6 @@ static string fetchDecode(const JZByteArray &body, const string &charset)
     return str_local_to_utf8(local);
 }
 
-// 极简 HTML -> 纯文本：去 script/style、块级标签换换行、去其余标签、解实体、压空白。
-static string htmlToText(const string &html)
-{
-    string s = html;
-
-    // 1. 去掉 <script>...</script> 与 <style>...</style>（大小写不敏感）
-    auto dropBlock = [&](const char *tag)
-    {
-        string open = string("<") + tag;
-        string close = string("</") + tag + ">";
-        string low = s;
-        for (char &c : low) c = (char)::tolower((unsigned char)c);
-        size_t pos = 0;
-        for (;;)
-        {
-            size_t i = low.find(open, pos);
-            if (i == string::npos) break;
-            size_t j = low.find(close, i);
-            if (j == string::npos) break;
-            size_t end = j + close.size();
-            s.erase(i, end - i);
-            low.erase(i, end - i);
-            pos = i;
-        }
-    };
-    dropBlock("script");
-    dropBlock("style");
-
-    // 2. 块级标签后补换行，便于阅读
-    static const char *brk[] = {
-        "<br", "<p", "</p", "<div", "</div", "<li", "</li",
-        "<tr", "</tr", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6",
-        "</h", "<table", "</table", "<ul", "</ul", "<ol", "</ol",
-        "<section", "<article", "<header", "<footer", "<nav"
-    };
-    for (const char *b : brk)
-    {
-        string low = s;
-        for (char &c : low) c = (char)::tolower((unsigned char)c);
-        size_t p = 0;
-        for (;;)
-        {
-            size_t i = low.find(b, p);
-            if (i == string::npos) break;
-            s.insert(i, "\n");
-            low.insert(i, "\n");
-            p = i + (int)strlen(b) + 1;
-        }
-    }
-
-    // 3. 去所有剩余标签 <...>
-    {
-        string out;
-        bool inTag = false;
-        for (char c : s)
-        {
-            if (c == '<') inTag = true;
-            else if (c == '>') inTag = false;
-            else if (!inTag) out.push_back(c);
-        }
-        s = out;
-    }
-
-    // 4. 解常用实体
-    auto replaceAll = [](string &t, const string &from, const string &to)
-    {
-        size_t p = 0;
-        for (;;)
-        {
-            size_t i = t.find(from, p);
-            if (i == string::npos) break;
-            t.replace(i, from.size(), to);
-            p = i + to.size();
-        }
-    };
-    replaceAll(s, "&nbsp;", " ");
-    replaceAll(s, "&amp;", "&");
-    replaceAll(s, "&lt;", "<");
-    replaceAll(s, "&gt;", ">");
-    replaceAll(s, "&quot;", "\"");
-    replaceAll(s, "&#39;", "'");
-    replaceAll(s, "&apos;", "'");
-
-    // 数字实体 &#NN; / &#xHH;
-    for (;;)
-    {
-        size_t i = s.find("&#");
-        if (i == string::npos) break;
-        size_t j = s.find(';', i);
-        if (j == string::npos) break;
-        string num = s.substr(i + 2, j - i - 2);
-        int code = 0;
-        if (!num.empty() && (num[0] == 'x' || num[0] == 'X'))
-            code = (int)strtol(num.c_str() + 1, nullptr, 16);
-        else
-            code = (int)strtol(num.c_str(), nullptr, 10);
-        if (code > 0 && code < 0x110000)
-        {
-            char buf[5] = {0, 0, 0, 0, 0};
-            if (code < 0x80)
-                buf[0] = (char)code;
-            else if (code < 0x800)
-            {
-                buf[0] = (char)(0xC0 | (code >> 6));
-                buf[1] = (char)(0x80 | (code & 0x3F));
-            }
-            else if (code < 0x10000)
-            {
-                buf[0] = (char)(0xE0 | (code >> 12));
-                buf[1] = (char)(0x80 | ((code >> 6) & 0x3F));
-                buf[2] = (char)(0x80 | (code & 0x3F));
-            }
-            else
-            {
-                buf[0] = (char)(0xF0 | (code >> 18));
-                buf[1] = (char)(0x80 | ((code >> 12) & 0x3F));
-                buf[2] = (char)(0x80 | ((code >> 6) & 0x3F));
-                buf[3] = (char)(0x80 | (code & 0x3F));
-            }
-            s.replace(i, j - i + 1, buf);
-        }
-        else
-            s.replace(i, j - i + 1, "?");
-    }
-
-    // 5. 压空白：连续换行压成最多两个，其它连续空白压成单空格
-    string out;
-    int nlrun = 0;
-    for (char c : s)
-    {
-        if (c == '\n' || c == '\r')
-        {
-            nlrun++;
-            if (nlrun <= 2) out.push_back('\n');
-        }
-        else if (c == ' ' || c == '\t')
-        {
-            nlrun = 0;
-            if (!out.empty() && out.back() != ' ' && out.back() != '\n')
-                out.push_back(' ');
-        }
-        else
-        {
-            nlrun = 0;
-            out.push_back(c);
-        }
-    }
-    size_t a = out.find_first_not_of(" \t\r\n");
-    if (a == string::npos) return string();
-    size_t b = out.find_last_not_of(" \t\r\n");
-    return out.substr(a, b - a + 1);
-}
-
 JZWebFetchTool::JZWebFetchTool()
 {
     ToolDefine def;
@@ -2687,7 +2535,7 @@ void JZWebFetchTool::handleReply(const std::shared_ptr<FetchCall> &ctx, JZNetwor
                   text.find("<!doctype") != string::npos ||
                   text.find("<html") != string::npos;
     if (isHtml)
-        text = htmlToText(text);
+        text = JZHtmlText::toText(text);   // 清洗实现见 JZHtmlText(注释/script 丢弃 + JZXml 取文本)
 
     if ((int)text.size() > ctx->maxChars)
         text = text.substr(0, (size_t)ctx->maxChars);

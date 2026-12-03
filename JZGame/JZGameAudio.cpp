@@ -130,6 +130,7 @@ struct JZGameAudio::Impl
         bool dying = false;         // 淡出结束就移除
     };
 
+    JZGameResourceManager* res = nullptr;  // 调用方注入, 不持有
     JZAudioOutput* output = nullptr;    // 懒创建: 单例可以先于 JZApplication 存在
     std::atomic<bool> ready{false};     // play() 可能在别的线程读, shutdown() 在主线程写
     std::atomic<bool> running{false};
@@ -164,7 +165,7 @@ std::shared_ptr<JZGameAudio::Impl::Clip> JZGameAudio::Impl::loadClip(const std::
     }
 
     std::string bytes;
-    if (!JZGameResourceManager::instance()->readFile(file, bytes)) {
+    if (!res || !res->readFile(file, bytes)) {
         jzWarning() << "JZGameAudio: cannot open" << file;
         return nullptr;
     }
@@ -562,14 +563,9 @@ std::string JZGameAudio::musicFile() const
 }
 
 // ---- 资源定位 ----
-void JZGameAudio::setBaseDir(const std::string& dir)
+void JZGameAudio::setResourceManager(JZGameResourceManager* res)
 {
-    JZGameResourceManager::instance()->setBaseDir(dir);
-}
-
-void JZGameAudio::addSearchPath(const std::string& dir)
-{
-    JZGameResourceManager::instance()->addSearchPath(dir);
+    d->res = res;
 }
 
 void JZGameAudio::clear()

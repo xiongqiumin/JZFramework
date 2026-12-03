@@ -115,8 +115,8 @@ int test_game_resource_action()
         "\"die\":{\"clip\":\"die\"},"
         "\"mixed\":{\"clip\":\"mixed\"}}}}");
 
-    JZGameResourceManager* res = JZGameResourceManager::instance();
-    res->setBaseDir(JZPlatform::applicationDirPath());
+    JZGameResourceManager manager;
+    JZGameResourceManager* res = &manager;
     check(res->loadManifest(manifest), "manifest loads");
     const JZPixmap tex = res->pixmap("sheet");
     check(!tex.isNull() && tex.width() == 32, "plist atlas texture loads");

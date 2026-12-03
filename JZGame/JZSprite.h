@@ -19,7 +19,7 @@ class JZPainter;
 //   QGraphicsRectItem             -> JZRectSprite
 //   QGraphicsEllipseItem          -> JZEllipseSprite
 //   QGraphicsPixmapItem           -> JZPixmapSprite    (单张纹理)
-//   QGraphicsPixmapItem + 控制器  -> JZAnimatedSprite  (图集序列动画 + 命名动作)
+//   QGraphicsItem + 控制器        -> JZAnimatedSprite  (图集序列动画 + 命名动作)
 //
 // 为什么不把 texture / shape 枚举塞回基类: 那正是"一个类 + 开关字段"的联合体,
 // 会出现 texture 与 color 同时有效、borderWidth 对贴图无意义这类无效组合;
@@ -47,7 +47,7 @@ public:
     bool flipX = false;
 
     // ---- 尺寸 (逻辑单位) ----
-    // width/height > 0 直接用; ==0 交给子类的 effectiveSize (贴图/当前帧尺寸)。
+    // width/height > 0 为显示尺寸; <=0 时 draw() 不画 (个别子类如文字可自定义有效尺寸)。
     double width = 16;
     double height = 16;
 

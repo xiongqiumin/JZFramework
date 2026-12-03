@@ -42,14 +42,13 @@ void drawFrameImage(JZPainter* p, const JZPixmap& tex, const JZAnimFrame& f,
 void JZAnimatedSprite::drawFrameAt(JZPainter* p, const JZPixmap& atlas,
                                    const JZAnimFrame& frame) const
 {
-    double w = 0, h = 0;
-    effectiveSize(w, h);
-    if (w <= 0 || h <= 0)
+    // width/height 是唯一显示尺寸; <=0 一律不画, 不从 clip/纹理回退。
+    if (width <= 0 || height <= 0)
         return;
-    const int ox = (int)(-anchorX * w);
-    const int oy = (int)(-anchorY * h);
+    const int ox = (int)(-anchorX * width);
+    const int oy = (int)(-anchorY * height);
     p->setOpacity(alpha);
-    drawFrameImage(p, atlas, frame, ox, oy, (int)w, (int)h);
+    drawFrameImage(p, atlas, frame, ox, oy, (int)width, (int)height);
 }
 
 void JZAnimatedSprite::setAnimation(const JZAnimClip* clip, bool autoPlay)
@@ -156,38 +155,13 @@ void JZAnimatedSprite::setActionEventCallback(EventCallback cb)
     m_actionEventCb = std::move(cb);
 }
 
-void JZAnimatedSprite::effectiveSize(double& w, double& h) const
-{
-    w = width;
-    h = height;
-    if (w > 0 && h > 0)
-        return;
-
-    // 优先用当前帧的原始画布尺寸 (plist 的 sourceSize), 其次帧源矩形。
-    if (const JZAnimFrame* frame = m_player.frameData()) {
-        if (frame->sourceW > 0 && frame->sourceH > 0) {
-            w = frame->sourceW;
-            h = frame->sourceH;
-            return;
-        }
-        if (!frame->source.isEmpty()) {
-            w = frame->source.width();
-            h = frame->source.height();
-            return;
-        }
-    }
-    JZPixmapSprite::effectiveSize(w, h);
-}
-
 void JZAnimatedSprite::onDraw(JZPainter* p) const
 {
     const JZAnimFrame* frame = m_player.frameData();
     const JZAnimClip* clip = m_player.clip();
-    if (frame && clip && !clip->texture.isNull() && !frame->source.isEmpty()) {
-        drawFrameAt(p, clip->texture, *frame);
+    if (!frame || !clip || clip->texture.isNull() || frame->source.isEmpty())
         return;
-    }
-    JZPixmapSprite::onDraw(p);
+    drawFrameAt(p, clip->texture, *frame);
 }
 
 JZRect JZAnimatedSprite::currentSourceRect() const

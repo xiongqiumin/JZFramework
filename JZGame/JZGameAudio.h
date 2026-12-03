@@ -6,6 +6,8 @@
 
 #include <string>
 
+class JZGameResourceManager;
+
 // ============================================================================
 // JZGameAudio: 游戏音频 (音效 + BGM) 的最小实现。
 //
@@ -63,9 +65,8 @@ public:
     std::string musicFile() const;   // 返回值: 混音线程会改路径, 不能借出内部引用
 
     // ---- 资源定位 ----
-    // 和 JZGameResourceManager 同一套规则: JZResources 打包资源 -> addSearchPath 列表 -> baseDir。
-    void setBaseDir(const std::string& dir);
-    void addSearchPath(const std::string& dir);
+    // 显式注入资源管理器 (调用方持有); WAV 路径相对它的 manifest 目录。
+    void setResourceManager(JZGameResourceManager* res);
 
     // 停掉所有声音并释放已解码的 PCM (设备保持打开)
     void clear();

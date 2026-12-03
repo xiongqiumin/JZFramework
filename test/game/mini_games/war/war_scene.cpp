@@ -51,21 +51,21 @@ const int kCostArcher = 45;
 const int kCostKnight = 70;
 
 // ---- 音频: 素材不存在就是静音 (路径与 gen_placeholder_assets.py 一致) ----
-const char* const kAudioBgm = "war_assets/audio/bgm.wav";
-const char* const kAudioBattle = "war_assets/audio/battle.wav";
-const char* const kAudioSelect = "war_assets/audio/select.wav";
+const char* const kAudioBgm = "audio/bgm.wav";
+const char* const kAudioBattle = "audio/battle.wav";
+const char* const kAudioSelect = "audio/select.wav";
 const char* const kAudioHits[3] = {
-    "war_assets/audio/hit1.wav",
-    "war_assets/audio/hit2.wav",
-    "war_assets/audio/hit3.wav",
+    "audio/hit1.wav",
+    "audio/hit2.wav",
+    "audio/hit3.wav",
 };
 const double kHitSoundGap = 0.12;   // 最多约 8 次/秒, 免得群殴时变成噪声
 const double kCombatTail = 2.0;     // 最后一次伤害后战斗层继续响 2s
 
-bool audioFileExists(const char* rel)
+bool audioFileExists(JZGameResourceManager* res, const char* rel)
 {
     std::string bytes;
-    return JZGameResourceManager::instance()->readFile(rel, bytes);
+    return res && res->readFile(rel, bytes);
 }
 
 // ---- 电脑方 AI 参数 (行为树只在初始化时搭一次, 这里都是"调参") ----
@@ -350,16 +350,19 @@ const char* WarScene::loadStepName(int step)
 
 bool WarScene::loadNextStep()
 {
-    JZGameResourceManager* res = JZGameResourceManager::instance();
+    JZGameResourceManager* res = &m_res;
     switch (m_loadStep) {
     case 0: {
         const MiniParticleArt& art = miniParticleArt();
         m_particles.setTexture(art.atlas, art.frames);
         m_particles.setCapacity(384);
 
-        res->setBaseDir(jzApp->applicationDirPath());
+        const std::string manifest = std::string(jzApp->applicationDirPath()) +
+                                     "/war_assets/manifest.json";
+        const bool hasManifest = res->loadManifest(manifest);
+        WarSkills::instance().setResourceManager(res);
+        JZGameAudio::instance()->setResourceManager(res);
         initAudio();   // 只探测一次, 缺文件后续完全静音 (不打 warning)
-        const bool hasManifest = res->loadManifest("war_assets/manifest.json");
         // 无素材直接报错退出 (不再运行时生成 SVG): 素材由 tools/gen_placeholder_assets.py
         // 或 tools/export_assets.py 离线生成。退出码非 0 让脚本能区分"跑完 vs 缺素材"。
         const bool terrainOk = hasManifest && !res->pixmap("terrain").isNull();
@@ -446,11 +449,11 @@ bool WarScene::loadNextStep()
 
 void WarScene::initAudio()
 {
-    m_hasBgm = audioFileExists(kAudioBgm);
-    m_hasBattle = audioFileExists(kAudioBattle);
-    m_hasSelect = audioFileExists(kAudioSelect);
+    m_hasBgm = audioFileExists(&m_res, kAudioBgm);
+    m_hasBattle = audioFileExists(&m_res, kAudioBattle);
+    m_hasSelect = audioFileExists(&m_res, kAudioSelect);
     for (int i = 0; i < 3; ++i)
-        m_hasHit[i] = audioFileExists(kAudioHits[i]);
+        m_hasHit[i] = audioFileExists(&m_res, kAudioHits[i]);
 }
 
 void WarScene::stopBattleLayer(int fadeMs)
@@ -1908,9 +1911,10 @@ WarScene::Unit* WarScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
     // 组合式技能: 按兵种表实例化技能列表 (可多个), OnTick 冷却各自独立。
     u.skills = WarSkills::instance().makeSkillInstances(WarSkills::instance().unit((int)kind));
     // 帧画布 224x256 (比例 0.875), 显示尺寸保持同比例; 整体缩到原来的 70%。
-    JZSize size = u.currentSourceRect().size();
-    u.width = size.width() * 0.7;
-    u.height = size.height() * 0.7;
+    auto act_names = m_unitActions[(int)team][unitIndex(kind)]->names();
+    auto source_size = m_unitActions[(int)team][unitIndex(kind)]->find("idle")->clip->frames[0].source.size();
+    u.width = 224; // source_size.width() * 0.7;
+    u.height = 256; // source_size.height() * 0.7;
     u.faceLeft = (team == Team::Red);   // 红方在右上, 初始朝左
     u.flipX = u.faceLeft;
     u.z = 1;

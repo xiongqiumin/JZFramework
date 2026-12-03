@@ -77,29 +77,10 @@ std::string jsonString(const Json::Value& v, const char* key,
 
 } // namespace
 
-JZGameResourceManager* JZGameResourceManager::instance()
-{
-    // 函数内 static: 初始化线程安全 (C++11 magic static), 首次并发调用不会建出两份。
-    // 刻意不释放 (与旧实现一致): 清图集时可能还有控件持有 pixmap, 交给进程退出回收。
-    static JZGameResourceManager* inst = new JZGameResourceManager();
-    return inst;
-}
-
-void JZGameResourceManager::addSearchPath(const std::string& dir)
-{
-    if (!dir.empty())
-        m_paths.push_back(dir);
-}
-
 std::string JZGameResourceManager::resolve(const std::string& rel) const
 {
-    for (const std::string& dir : m_paths) {
-        const std::string path = dir + "/" + rel;
-        JZFile f;
-        if (f.open(path, "rb")) return path;
-    }
-    if (!m_baseDir.empty()) {
-        const std::string path = m_baseDir + "/" + rel;
+    if (!m_manifestDir.empty()) {
+        const std::string path = joinPath(m_manifestDir, rel);
         JZFile f;
         if (f.open(path, "rb")) return path;
     }

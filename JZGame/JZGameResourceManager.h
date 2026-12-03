@@ -15,14 +15,13 @@
 #include <vector>
 
 // 游戏资源管理器: manifest(JSON) + plist 图集 + 按 key 缓存。
-// 查找顺序: JZResources(打包资源) -> addSearchPath 列表 -> baseDir。
+// 非全局: 由使用方持有实例; loadManifest(file) 后, 所有相对路径都以
+// manifest 所在目录为根 (先查 JZResources 打包资源)。
 class JZGAME_API JZGameResourceManager
 {
 public:
-    static JZGameResourceManager* instance();
-
-    void setBaseDir(const std::string& dir) { m_baseDir = dir; }
-    void addSearchPath(const std::string& dir);
+    JZGameResourceManager() = default;
+    JZ_DISABLE_COPY(JZGameResourceManager)
 
     bool loadManifest(const std::string& file);
     std::string terrainPath() const { return m_terrainPath; }   // v2: terrain 描述文件
@@ -36,8 +35,7 @@ public:
     void reload(const std::string& key);
     void clear();
 
-    // 按同一套路径规则读任意资源字节: JZResources 打包资源 -> 搜索路径 -> baseDir。
-    // 给音频/JSON 等共用 (JZGameAudio 就是这么拿 WAV 的), 不必各自重写路径解析。
+    // 按同一套路径规则读任意资源字节: JZResources 打包资源 -> manifest 所在目录。
     bool readFile(const std::string& rel, std::string& bytes) const;
 
     // 色相染色: 只旋转 [hueMinDeg, hueMaxDeg] 区间内、饱和度足够的像素,
@@ -47,9 +45,6 @@ public:
                           double hueMinDeg = 170.0, double hueMaxDeg = 290.0);
 
 private:
-    JZGameResourceManager() = default;
-    JZ_DISABLE_COPY(JZGameResourceManager)
-
     struct PixDef {
         std::string file;
     };
@@ -79,11 +74,9 @@ private:
     std::vector<std::string> invalidateForTexture(const std::string& key);
     bool loadAnimation(const std::string& alias);
 
-    std::string m_baseDir;
-    std::vector<std::string> m_paths;
-    std::string m_manifestDir;                              // v2: manifest 所在目录
-    std::string m_terrainPath;                              // v2: terrain 描述文件
-    std::map<std::string, std::string> m_animationFiles;     // 别名 -> 动画 JSON (相对 baseDir)
+    std::string m_manifestDir;                              // manifest 所在目录 (所有相对路径的根)
+    std::string m_terrainPath;                              // terrain 描述文件
+    std::map<std::string, std::string> m_animationFiles;     // 别名 -> 动画 JSON (相对 manifest)
     std::set<std::string> m_loadedAnimations;
     std::map<std::string, PixDef> m_pixDefs;
     std::map<std::string, ClipDef> m_clipDefs;

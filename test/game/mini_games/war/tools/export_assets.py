@@ -594,6 +594,31 @@ def red_castle(img):
     return out
 
 
+def center_frames(frames):
+    """整组按自己的内容中心对齐到虚拟画布中心, flip 才绕人物中间翻转。
+
+    全场共用一个 scale (体型比例不变), 但每个兵种有自己的内容中心; 之前用全场
+    并集中心贴图会让内容偏离画布中心, JZSprite 以画布中心为锚点翻转时就跳位。
+    """
+    # 锚点取 idle 组: 站立时翻转绕人物中心; 其它动作保留相对位移, 不逐帧居中。
+    idle = [(name, im) for name, im in frames if name.startswith('idle_')]
+    anchor_frames = idle or frames
+    boxes = [im.getbbox() for _, im in anchor_frames]
+    boxes = [b for b in boxes if b]
+    if not boxes:
+        return frames
+    cx = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) * 0.5
+    cy = (min(b[1] for b in boxes) + max(b[3] for b in boxes)) * 0.5
+    dx = int(round(SOURCE_W * 0.5 - cx))
+    dy = int(round(SOURCE_H * 0.5 - cy))
+    out = []
+    for name, im in frames:
+        canvas = Image.new('RGBA', (SOURCE_W, SOURCE_H), (0, 0, 0, 0))
+        canvas.paste(im, (dx, dy))
+        out.append((name, canvas))
+    return out
+
+
 def pack_frames(frames):
     """把 224x256 帧按内容紧裁装箱; frames=[(name, image)]。
 
@@ -695,7 +720,7 @@ def export_units(unit_groups, out_dir, anims):
                     act['events'] = {str(n - 1): 'hit'}
                 actions[clip_name] = act
 
-            sheet, placed = pack_frames(frames)
+            sheet, placed = pack_frames(center_frames(frames))
             sheet.save(os.path.join(unit_dir, 'sheet.png'))
             write_unit_plist(os.path.join(unit_dir, 'frames.plist'), placed)
             anim_def = {

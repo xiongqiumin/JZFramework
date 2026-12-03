@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+class JZGameResourceManager;
+
 // ============================================================================
 // war 玩法数据层 (组合式): 兵种 / 技能 / Buff / 升星 / 表现, 全部 CSV 读表。
 //
@@ -146,6 +148,8 @@ class WarSkills
 {
 public:
     static WarSkills& instance();
+    // 注入资源管理器并读表 (调用方持有实例); 不再在构造时读全局资源。
+    void setResourceManager(JZGameResourceManager* res);
     void load();
 
     const WarUnitDef* unit(int kindIndex) const;
@@ -178,7 +182,7 @@ public:
     int warningCount() const;
 
 private:
-    WarSkills() { load(); }
+    WarSkills() = default;
     void loadUnits(const std::string& text);
     void loadSkillEffects(const std::string& text);
     void loadSkills(const std::string& text);
@@ -205,6 +209,7 @@ private:
     std::vector<std::vector<std::string>> m_buffApplyIds;
     std::vector<std::vector<std::string>> m_buffTickIds;
     std::vector<WarResourceIssue> m_issues;
+    JZGameResourceManager* m_res = nullptr;   // 调用方持有
     bool m_usedDefaults = false;   // 有表缺失 → 自检报 Warning
 };
 

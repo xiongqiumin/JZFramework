@@ -21,7 +21,7 @@ class JZPainter;
 //   QGraphicsLineItem             -> JZLineSprite      (精确形状 = capsule)
 //   QGraphicsPixmapItem           -> JZPixmapSprite    (单张纹理)
 //   QGraphicsSimpleTextItem       -> JZTextSprite      (单行文字)
-//   QGraphicsPixmapItem + 控制器  -> JZAnimatedSprite  (图集序列 + 命名动作, 单独文件)
+//   QGraphicsItem + 控制器        -> JZAnimatedSprite  (图集序列 + 命名动作, 单独文件)
 //
 // 为什么不再用"一个类 + shape 枚举 + texture 字段": 那样会出现 texture 与 color
 // 同时有效、borderWidth 对贴图无意义之类的无效组合; 拆开后每个类只带自己的字段

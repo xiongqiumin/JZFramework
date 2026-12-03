@@ -56,11 +56,6 @@ WarTrigger triggerType(const std::string& s)
     return WarTrigger::None;
 }
 
-bool readTable(const char* file, std::string& bytes)
-{
-    return JZGameResourceManager::instance()->readFile(file, bytes);
-}
-
 } // namespace
 
 WarSkills& WarSkills::instance()
@@ -406,17 +401,26 @@ void WarSkills::linkRefs()
     }
 }
 
+void WarSkills::setResourceManager(JZGameResourceManager* res)
+{
+    m_res = res;
+    load();
+}
+
 void WarSkills::load()
 {
+    auto readTable = [this](const char* file, std::string& bytes) {
+        return m_res && m_res->readFile(file, bytes);
+    };
     struct Table { const char* path; void (WarSkills::*parser)(const std::string&); };
     static const Table kTables[] = {
-        { "war_assets/data/units.csv",          &WarSkills::loadUnits },
-        { "war_assets/data/skill_effects.csv",  &WarSkills::loadSkillEffects },
-        { "war_assets/data/skills.csv",         &WarSkills::loadSkills },
-        { "war_assets/data/buffs.csv",          &WarSkills::loadBuffs },
-        { "war_assets/data/stars.csv",          &WarSkills::loadStars },
-        { "war_assets/data/animations.csv",     &WarSkills::loadAnims },
-        { "war_assets/data/effects.csv",        &WarSkills::loadVfx },
+        { "data/units.csv",          &WarSkills::loadUnits },
+        { "data/skill_effects.csv",  &WarSkills::loadSkillEffects },
+        { "data/skills.csv",         &WarSkills::loadSkills },
+        { "data/buffs.csv",          &WarSkills::loadBuffs },
+        { "data/stars.csv",          &WarSkills::loadStars },
+        { "data/animations.csv",     &WarSkills::loadAnims },
+        { "data/effects.csv",        &WarSkills::loadVfx },
     };
     m_issues.clear();
     m_usedDefaults = false;

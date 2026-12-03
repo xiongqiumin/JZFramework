@@ -2,7 +2,7 @@
 #define JZ_GAME_ANIMATED_SPRITE_H_
 #pragma once
 
-#include "JZSpriteItems.h"
+#include "JZSprite.h"
 #include "JZSpriteAction.h"
 #include "JZAnimPlayer.h"
 
@@ -11,17 +11,18 @@
 #include <vector>
 
 // ============================================================================
-// JZAnimatedSprite: 图元 + 动画 (等价 Qt 的 QGraphicsPixmapItem + 外挂动画控制器)。
+// JZAnimatedSprite: 图元 + 动画 (直接继承 JZSprite, 不复用单张纹理图元)。
 //
 // 职责边界:
-//   * JZSprite       —— 画什么 / 画在哪 (变换 + 外观);
+//   * JZSprite       —— 画在哪 / 多大 (变换 + 逻辑尺寸);
 //   * JZAnimPlayer   —— 播到第几帧 (帧/时间/播放状态);
-//   * 本类           —— 把两者接起来, 外加"命名动作表 + 帧事件 + 播完回调"。
+//   * 本类           —— 把 currentFrame 画到 width×height, 外加命名动作/事件。
 //
+// 必须显式给 width/height > 0; <=0 时不画, 不再从帧 sourceSize / 纹理尺寸回退。
 // clip / 动作集都是**借用** (不拥有): 资源由 JZGameResourceManager 缓存或场景成员
 // 持有, 调用方要保证它们活得比精灵久 (clear/reload 资源前先清掉精灵)。
 // ============================================================================
-class JZGAME_API JZAnimatedSprite : public JZPixmapSprite
+class JZGAME_API JZAnimatedSprite : public JZSprite
 {
 public:
     // ---- 序列动画 (直接给 clip, 绕过命名动作) ----
@@ -58,7 +59,6 @@ public:
 
 protected:
     void onDraw(JZPainter* painter) const override;
-    void effectiveSize(double& w, double& h) const override;
 
     // 从图集里按帧元数据取块绘制 (处理 plist 的 rotated/trimmed)。
     void drawFrameAt(JZPainter* painter, const JZPixmap& atlas,

@@ -2,6 +2,7 @@
 #define WAR_SCENE_H_
 
 #include "JZGameScene.h"
+#include "JZGameResourceManager.h"
 #include "JZCore/JZEvent.h"
 #include "JZCore/JZEventLoop.h"
 #include "JZJson/JZJson.h"
@@ -312,6 +313,7 @@ private:
     void outline(JZPainter* p, int col, int row,
                  const JZColor& color, int width) const;
 
+    JZGameResourceManager m_res;        // 本场景自己持有, 不再用全局单例
     int m_loadStep = 0;                 // 分步加载进度 (0..loadStepCount)
     int m_loadKind = 0;
     // terrain.json 的自动选砖表 (替代生成的 terrain_tiles.height())

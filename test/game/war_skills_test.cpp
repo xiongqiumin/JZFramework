@@ -2,6 +2,7 @@
 #include "war_skills.h"
 #include "JZDocument/JZCsv.h"
 #include "JZGameResourceManager.h"
+#include "JZPlatform.h"
 
 #include <cstdio>
 #include <string>
@@ -53,7 +54,11 @@ int test_war_skills()
     check(rows.size() > 1 && rows[1][1] == "x,y", "war csv handles quoted comma");
     check(rows.size() > 1 && rows[1][2] == "3", "war csv trims spaces");
 
+    JZGameResourceManager res;
+    check(res.loadManifest(JZPlatform::applicationDirPath() +
+                           "/war_assets/manifest.json"), "war manifest loads");
     WarSkills& skills = WarSkills::instance();
+    skills.setResourceManager(&res);
     check(skills.unitCount() == 5, "war data has 5 unit kinds");
 
     // 基础技能库: 6 个原子技能, 每个只做一件事

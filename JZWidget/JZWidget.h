@@ -65,6 +65,7 @@ private:
 };
 
 class JZTimer;   // 悬浮提示延时收起 (见 .cpp)
+class JZRenderDevice;  // 共享离屏渲染设备 (取帧用, 见 JZRenderDevice.h)
 class JZStyleSheetParser;   // 样式表解析器 (控件级 setStyleSheet 持有, 见 JZStyleSheetParser.h)
 class JZMenu;    // 上下文菜单 (右键菜单; 见 setContextMenu / setContextMenuPolicy)
 class JZAction;  // 动作 (菜单项/工具栏按钮的数据模型; 见 addAction)
@@ -123,6 +124,23 @@ public:
     // 窗口未创建 / 尺寸为空 / 抓图失败时返回 isNull()==true 的空图。
     // 实现走 PrintWindow (窗口被遮挡或最小化也能抓到自绘内容), 失败退化 BitBlt。
     JZImage grab();
+
+    // 主动渲染 (参考 Qt QWidget::render): 重绘本控件子树到一张离屏图并返回。
+    // 与 grab() 的本质区别: grab 读"最近一次上屏结果"(后台模式不排 paint task ⇒
+    // 读到空/旧帧), render 则当场跑一遍 paintEvent 收集链 + 离屏 D2D 回放,
+    // **不经过窗口后端/PrintWindow**, 所以窗口不可见、后台模式、被遮挡时同样有帧。
+    // 返回物理像素 RGBA (逻辑尺寸 × DPI), 尺寸为**本控件**矩形 (子控件取其在
+    // 客户区内的那块); 无窗口/空尺寸/渲染失败返回 isNull() 的空图。
+    // ⚠ 每次调用都会完整重绘整棵控件树 (非取缓存), 用于取帧/推流, 不进每帧热循环。
+    JZImage render();
+    // 同上, 但可指定离屏渲染 scale (逻辑像素 -> 输出像素):
+    //   scale<=0 = 跟随窗口 DPI (等价 render());
+    //   scale=1  = 按逻辑像素渲染 (1044x636), 比 2x DPI 快约 2 倍, 推流端再缩放即可。
+    JZImage render(float scale);
+
+    // 共享离屏渲染设备 (JZRenderDevice, 全局单例; 取帧期 active):
+    // JZPainter(JZWidget*) 在 active 时把绘制任务写进它的 layer。
+    static JZRenderDevice* renderDevice();
 
     // 尺寸约束
     void setFixedSize(int w, int h);

@@ -21,6 +21,7 @@
 #include "JZDebug.h"
 #include "JZApplication.h"
 #include "JZDisplayDevice.h"
+#include "JZRenderDevice.h"
 #include "JZScreen.h"
 #include "JZWindow.h"
 
@@ -694,6 +695,72 @@ JZImage JZWidget::grab()
     const int h = (int)std::lround(height() * s);
 
     // 与客户区求交 (控件可能部分在窗口外, 或缩放取整差 1px)
+    const int x0 = std::max(0, x), y0 = std::max(0, y);
+    const int x1 = std::min(cw, x + w), y1 = std::min(ch, y + h);
+    if (x1 <= x0 || y1 <= y0)
+        return JZImage();
+
+    const int rw = x1 - x0, rh = y1 - y0;
+    std::vector<uint8_t> rgba((size_t)rw * rh * 4);
+    for (int row = y0; row < y1; row++)
+    {
+        memcpy(&rgba[(size_t)(row - y0) * rw * 4],
+               &client[(size_t)(row * cw + x0) * 4],
+               (size_t)rw * 4);
+    }
+    return JZImage::fromRGBA(rgba.data(), rw, rh);
+}
+
+JZRenderDevice* JZWidget::renderDevice()
+{
+    return JZRenderDevice::instance();
+}
+
+JZImage JZWidget::render()
+{
+    JZWindow* win = window();
+    return render(win && win->device() ? win->device()->scale() : 0.0f);
+}
+
+JZImage JZWidget::render(float scale)
+{
+    JZWindow* win = window();
+    if (!win || !win->device() || width() <= 0 || height() <= 0)
+        return JZImage();
+    if (scale <= 0.0f)
+        scale = win->device()->scale();
+
+    // 重绘整棵窗口控件树到离屏图 (物理像素), 再按本控件矩形裁剪。
+    // 与 grab() 同口径: renderToImage 的 root 只能是窗口(它才是渲染树根),
+    // 子控件拿到的是自己在客户区里的那块。
+    // 绘制任务交给共享 renderDevice 的离屏设备 (active 期 JZPainter 自动写它),
+    // 画布按窗口物理尺寸, 只增不减, 反复取帧不重建 D2D/WIC 工厂。
+    const float s0 = scale;
+    const int fullW = (int)std::lround(win->width() * s0);
+    const int fullH = (int)std::lround(win->height() * s0);
+    JZRenderDevice* rd = renderDevice();
+    if (!rd->ensureSize(fullW, fullH, s0))
+        return JZImage();
+
+    JZImage full;
+    {
+        JZRenderDeviceGuard guard;
+        if (!rd->renderToImage(win, full) || full.isNull())
+            return JZImage();
+    }
+
+    const std::shared_ptr<JZImageData> fullData = full.data();
+    const uint8_t* client = fullData->pixels();
+    const int cw = full.width();
+    const int ch = full.height();
+
+    const float s = s0;
+    const JZPoint off = mapTo(win, JZPoint(0, 0));
+    const int x = (int)std::lround(off.x() * s);
+    const int y = (int)std::lround(off.y() * s);
+    const int w = (int)std::lround(width() * s);
+    const int h = (int)std::lround(height() * s);
+
     const int x0 = std::max(0, x), y0 = std::max(0, y);
     const int x1 = std::min(cw, x + w), y1 = std::min(ch, y + h);
     if (x1 <= x0 || y1 <= y0)

@@ -980,6 +980,23 @@ JZSize JZD2DBackend::targetSize() const
                   (int)std::lround(m_d->physH / s));
 }
 
+// 反预乘查表: tbl[a][premul] = premul * 255 / a (四舍五入)。
+// 逐像素整数除法是 snapshot 的瓶颈(实测 265 万像素 3 次除法 ~11ms; 查表 ~3.5ms),
+// 256x256 表仅 64KB, 进程级共享, 一次初始化。
+static const uint8_t* unpremulTable()
+{
+    static uint8_t table[256 * 256];
+    static bool ready = [](){
+        for (int a = 0; a < 256; ++a) {
+            for (int v = 0; v < 256; ++v)
+                table[a * 256 + v] = (uint8_t)(a ? std::min(255, (v * 255 + a / 2) / a) : 0);
+        }
+        return true;
+    }();
+    (void)ready;
+    return table;
+}
+
 bool JZD2DBackend::snapshot(JZImage& out)
 {
     Impl& d = *m_d;
@@ -998,25 +1015,19 @@ bool JZD2DBackend::snapshot(JZImage& out)
         const size_t sstride = (size_t)w * 4;
         std::vector<unsigned char> rgba((size_t)w * h * 4);
         uint32_t* dst32 = reinterpret_cast<uint32_t*>(rgba.data());
+        const uint8_t* tbl = unpremulTable();
         for (unsigned y = 0; y < h; ++y) {
             const uint32_t* row = reinterpret_cast<const uint32_t*>(src + (size_t)y * sstride);
             uint32_t* dst = dst32 + (size_t)y * w;
             for (unsigned x = 0; x < w; ++x) {
                 const uint32_t v = row[x];
-                const uint8_t b = (uint8_t)(v & 0xFFu);
-                const uint8_t g = (uint8_t)((v >> 8) & 0xFFu);
-                const uint8_t r = (uint8_t)((v >> 16) & 0xFFu);
-                const uint8_t a = (uint8_t)((v >> 24) & 0xFFu);
-                // D2D/WIC 是预乘 BGRA; snapshot 和 renderToImage 一样要反预乘回直 alpha。
-                uint8_t ro = 0, go = 0, bo = 0;
-                if (a > 0) {
-                    const int half = a / 2;
-                    ro = (uint8_t)std::min(255, (r * 255 + half) / a);
-                    go = (uint8_t)std::min(255, (g * 255 + half) / a);
-                    bo = (uint8_t)std::min(255, (b * 255 + half) / a);
-                }
-                dst[x] = (uint32_t)ro | ((uint32_t)go << 8) | ((uint32_t)bo << 16)
-                       | ((uint32_t)a << 24);
+                const unsigned b = v & 0xFFu, g = (v >> 8) & 0xFFu;
+                const unsigned r = (v >> 16) & 0xFFu, a = (v >> 24) & 0xFFu;
+                // D2D/WIC 是预乘 BGRA; 查表反预乘回直 alpha (只按 R/B 换会糊半透明边)。
+                dst[x] = (uint32_t)tbl[a * 256 + r]
+                       | ((uint32_t)tbl[a * 256 + g] << 8)
+                       | ((uint32_t)tbl[a * 256 + b] << 16)
+                       | (v & 0xFF000000u);
             }
         }
         out = JZImage::fromRGBA(rgba.data(), (int)w, (int)h);
@@ -1112,6 +1123,7 @@ bool JZD2DBackend::renderToImage(JZImage& image, JZLayer* layer, float scale)
     if (!outBits)
         return false;
     const size_t rstride = (size_t)w * 4;
+    const uint8_t* tbl = unpremulTable();
     for (int y = 0; y < h; ++y) {
         const uint8_t* row = outBits + (size_t)y * rstride;
         uint8_t* dstRow = imgPixels + (size_t)y * w * 4;
@@ -1120,16 +1132,9 @@ bool JZD2DBackend::renderToImage(JZImage& image, JZLayer* layer, float scale)
             const uint8_t g = row[x * 4 + 1];
             const uint8_t r = row[x * 4 + 2];
             const uint8_t a = row[x * 4 + 3];
-            uint8_t ro = 0, go = 0, bo = 0;
-            if (a > 0) {
-                const int half = a / 2;
-                ro = (uint8_t)std::min(255, (r * 255 + half) / a);
-                go = (uint8_t)std::min(255, (g * 255 + half) / a);
-                bo = (uint8_t)std::min(255, (b * 255 + half) / a);
-            }
-            dstRow[x * 4 + 0] = ro;
-            dstRow[x * 4 + 1] = go;
-            dstRow[x * 4 + 2] = bo;
+            dstRow[x * 4 + 0] = tbl[a * 256 + r];
+            dstRow[x * 4 + 1] = tbl[a * 256 + g];
+            dstRow[x * 4 + 2] = tbl[a * 256 + b];
             dstRow[x * 4 + 3] = a;
         }
     }

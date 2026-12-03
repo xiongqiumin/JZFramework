@@ -53,6 +53,7 @@ if(EMSCRIPTEN)
         JZAction.h              JZAction.cpp
         JZStyleSheetParser.h    JZStyleSheetParser.cpp
         JZDisplayDevice.h       JZDisplayDevice.cpp
+        JZRenderDevice.h        JZRenderDevice.cpp
         # 图像: stb 实现(跨平台), 绘制/纹理/抓图都要它
         JZImage.h               JZImage.cpp
         JZStbImage.cpp
@@ -248,6 +249,8 @@ set(JZ_SOURCES
     JZMessageBox.cpp
     JZDisplayDevice.h
     JZDisplayDevice.cpp
+    JZRenderDevice.h
+    JZRenderDevice.cpp
     JZScreen.h
     JZScreen.cpp
     JZStackedWidget.h

@@ -161,18 +161,19 @@ void JZDisplayDevice::resize(int width, int height)
         m_backend->resizeSwapChain((unsigned)width, (unsigned)height);
 }
 // ==================== 渲染 ====================
-// 遍历渲染树 (含剔除) -> 各控件 paintEvent 收集任务 -> backend 渲染并 Present。
-void JZDisplayDevice::render(JZWidget* root, const JZRect& rc)
+// 遍历渲染树 (含剔除) -> 各控件 paintEvent 收集任务到 m_layer。
+// render() 与 renderToImage() 共用这一步, 差别只在"任务交给谁回放"。
+bool JZDisplayDevice::collectPaintTasks(JZWidget* root)
 {
-    if (!root || !m_backend)
-        return;
+    if (!root)
+        return false;
 
     // 整窗重绘: 忽略传入的脏区 rc, 每帧重画整窗。
     // 现代 Windows/DWM 下呈现本就整屏合成, 应用层脏区只省 GDI+ 绘制,
     // 且易因漏算旧位产生残影; 直接全量重绘, 上层 invalidate/合并逻辑保持不变。
     JZRect clip = root->rect();
     if (clip.isEmpty())
-        return;
+        return false;
 
     // 记录本轮脏区: JZPainter 构造时取 dirty ∩ 控件 rect 作为裁剪
     // (控件在 paintEvent 里自建 JZPainter, clip 权威设定点在构造函数)
@@ -198,7 +199,16 @@ void JZDisplayDevice::render(JZWidget* root, const JZRect& rc)
         event.setRect(clip);
         jzApp->sendEvent(w, &event);   // 同步派发, paint 同样过控件过滤器链 (同 Qt);
     }
+    return true;
+}
 
+void JZDisplayDevice::render(JZWidget* root, const JZRect& rc)
+{
+    (void)rc;
+    if (!root || !m_backend)
+        return;
+    if (!collectPaintTasks(root))
+        return;
     m_backend->render(&m_layer);
 }
 

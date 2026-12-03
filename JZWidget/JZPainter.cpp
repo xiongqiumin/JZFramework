@@ -7,6 +7,7 @@
 #include "JZWidget.h"
 #include "JZWindow.h"
 #include "JZDisplayDevice.h"
+#include "JZRenderDevice.h"
 #include "JZRenderBackend.h"
 #include "JZTextEmoji.h"
 #include "JZEmojiImageMap.h"
@@ -99,7 +100,14 @@ std::string elideText(const std::string& text, const JZFont& font, int width, in
 JZPainter::JZPainter(JZWidget* widget)
 {
     // 契约: painter 只在 paintEvent 流程内构造, widget 必挂在有效窗口/设备上, 不做空保护。
-    JZDisplayDevice* device = widget->window()->device();
+    // 取帧期 (JZWidget::render): 任务写到共享离屏 renderDevice 的 layer, 不碰窗口设备 ——
+    // 于是后台模式/窗口不可见/被遮挡时同样画得出内容; 脏区也取自那台设备 (由 renderToImage
+    // 在收集前设好)。正常上屏仍走窗口设备, 行为不变。
+    JZDisplayDevice* device = nullptr;
+    if (JZWidget::renderDevice()->isActive())
+        device = JZWidget::renderDevice()->device();
+    else
+        device = widget->window()->device();
     m_layer = device->layer();
 
     // 坐标转换: 绘制原点对齐到本 widget 在显示坐标下的左上角,

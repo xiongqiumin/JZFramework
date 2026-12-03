@@ -76,6 +76,9 @@ public:
     void resize(int width, int height);
 
 private:
+    // 遍历控件树派发 paintEvent, 把绘制任务收进 m_layer (render/renderToImage 共用)
+    bool collectPaintTasks(JZWidget* root);
+
     // ancClip: 祖先 setClipChildren 控件收窄后的可绘制区 (窗口坐标), 参与剔除判定
     // (否则视口内被剪裁的超大子控件会错误覆盖掉它身后的兄弟控件, 如滚动条)
     void collectFrontToBack(JZWidget* w, const JZRect& area,

@@ -9,6 +9,7 @@
 #include "JZBrush.h"
 #include "JZColor.h"
 #include "JZFont.h"
+#include "JZGameAudio.h"
 #include "JZGameResourceManager.h"
 #include "JZImage.h"
 #include "JZKeyEvent.h"
@@ -48,6 +49,24 @@ const double kRedSpawnInterval = 2.2;
 const int kCostSword = 30;
 const int kCostArcher = 45;
 const int kCostKnight = 70;
+
+// ---- 音频: 素材不存在就是静音 (路径与 gen_placeholder_assets.py 一致) ----
+const char* const kAudioBgm = "war_assets/audio/bgm.wav";
+const char* const kAudioBattle = "war_assets/audio/battle.wav";
+const char* const kAudioSelect = "war_assets/audio/select.wav";
+const char* const kAudioHits[3] = {
+    "war_assets/audio/hit1.wav",
+    "war_assets/audio/hit2.wav",
+    "war_assets/audio/hit3.wav",
+};
+const double kHitSoundGap = 0.12;   // 最多约 8 次/秒, 免得群殴时变成噪声
+const double kCombatTail = 2.0;     // 最后一次伤害后战斗层继续响 2s
+
+bool audioFileExists(const char* rel)
+{
+    std::string bytes;
+    return JZGameResourceManager::instance()->readFile(rel, bytes);
+}
 
 // ---- 电脑方 AI 参数 (行为树只在初始化时搭一次, 这里都是"调参") ----
 const double kAiInterval = 0.25;      // 决策间隔 (秒)
@@ -181,6 +200,22 @@ void WarScene::onShow()
     resetBattle();
     camera().setWorldBounds(mapExtent());
     camera().setZoom(1.0);
+
+    if (!m_envServer) {
+        JZGameAudio* audio = JZGameAudio::instance();
+        audio->init();                 // 没设备时 play 全是空操作
+        if (m_hasBgm)
+            audio->playMusic(kAudioBgm, true, 400);
+    }
+}
+
+void WarScene::onHide()
+{
+    JZGameAudio* audio = JZGameAudio::instance();
+    audio->stopAllSounds(100);
+    audio->stopMusic(200);
+    m_battleVoice = 0;
+    m_battleLayerOn = false;
 }
 
 JZBody WarScene::mapExtent() const
@@ -312,6 +347,7 @@ void WarScene::loadResources()
 
     JZGameResourceManager* res = JZGameResourceManager::instance();
     res->setBaseDir(jzApp->applicationDirPath());
+    initAudio();   // 只探测一次, 缺文件后续完全静音 (不打 warning)
     const bool hasManifest = res->loadManifest("war_assets/manifest.json");
     // 无素材直接报错退出 (不再运行时生成 SVG): 素材由 tools/gen_placeholder_assets.py
     // 或 tools/export_assets.py 离线生成。退出码非 0 让脚本能区分"跑完 vs 缺素材"。
@@ -352,6 +388,77 @@ void WarScene::loadResources()
     }
 }
 
+void WarScene::initAudio()
+{
+    m_hasBgm = audioFileExists(kAudioBgm);
+    m_hasBattle = audioFileExists(kAudioBattle);
+    m_hasSelect = audioFileExists(kAudioSelect);
+    for (int i = 0; i < 3; ++i)
+        m_hasHit[i] = audioFileExists(kAudioHits[i]);
+}
+
+void WarScene::stopBattleLayer(int fadeMs)
+{
+    if (m_battleLayerOn && m_battleVoice)
+        JZGameAudio::instance()->stop(m_battleVoice, fadeMs);
+    m_battleVoice = 0;
+    m_battleLayerOn = false;
+}
+
+void WarScene::updateAudio()
+{
+    JZGameAudio* audio = JZGameAudio::instance();
+    const bool combat = !m_finished && m_elapsed < m_combatUntil;
+    if (combat && !m_battleLayerOn && m_hasBattle) {
+        m_battleVoice = audio->play(kAudioBattle, 0.55f, true, 500);
+        m_battleLayerOn = m_battleVoice != 0;
+    } else if (!combat && m_battleLayerOn) {
+        stopBattleLayer(500);
+    }
+}
+
+void WarScene::playSelectSound()
+{
+    if (m_hasSelect)
+        JZGameAudio::instance()->play(kAudioSelect, 0.45f);
+}
+
+void WarScene::playHitSound(const Unit& victim)
+{
+    // 只给当前屏幕内的命中配音, 屏外群殴不占声道。
+    if (!isWorldVisible(victim.body(), 24))
+        return;
+    JZGameAudio* audio = JZGameAudio::instance();
+    if (!audio->isReady() || audio->activeVoices() >= 12)
+        return;
+    if (m_elapsed - m_lastHitSound < kHitSoundGap)
+        return;
+
+    int idx = m_hitSoundSeq % 3;
+    if (!m_hasHit[idx]) {
+        idx = -1;
+        for (int k = 0; k < 3; ++k) {
+            if (m_hasHit[k]) {
+                idx = k;
+                break;
+            }
+        }
+    }
+    if (idx < 0)
+        return;
+
+    // 离屏幕中心越远越轻, 和"当前屏幕中的"音量衰减一致。
+    const JZBody view = visibleWorld();
+    const double dx = victim.x - (view.x + view.w * 0.5);
+    const double dy = victim.y - (view.y + view.h * 0.5);
+    const double maxD = std::max(1.0, std::max(view.w, view.h) * 0.5);
+    const double atten = std::max(0.3, 1.0 - std::sqrt(dx * dx + dy * dy) / maxD);
+    const float vol = (float)((0.45 + 0.10 * (m_hitSoundSeq % 5)) * atten);
+    audio->play(kAudioHits[idx], vol);
+    ++m_hitSoundSeq;
+    m_lastHitSound = m_elapsed;
+}
+
 void WarScene::resetBattle(uint32_t seed)
 {
     buildMap(seed);              // R 键重开 = 换一张随机地图; RL 可传固定 seed
@@ -364,6 +471,9 @@ void WarScene::resetBattle(uint32_t seed)
     m_finished = false;
     m_stats.reset();
     m_minimapDrag = false;
+    stopBattleLayer(0);
+    m_combatUntil = 0;
+    m_lastHitSound = -1.0;
     for (Castle& c : m_castles) {
         c.hp = c.maxHp = kCastleHp;
         c.gold = kStartGold;
@@ -1310,6 +1420,8 @@ void WarScene::damageUnit(Unit& victim, double amount, Unit* attacker,
     if (victim.dead || victim.hp <= 0 || amount <= 0)
         return;
     victim.hp -= amount;
+    m_combatUntil = m_elapsed + kCombatTail;
+    playHitSound(victim);
     if (attacker && !attacker->dead) {
         m_stats.recordDamage((int)attacker->team, (int)attacker->kind, effect, amount);
         // 命中给攻击者一点经验, 击杀给更多 (见 stars.csv 阈值)。
@@ -1523,6 +1635,7 @@ void WarScene::damageCastle(int index, double amount, Team byTeam)
     castleCenter(c, cx, cy);
     burstAt(cx, cy, 5, miniParticleArt().gray, 5, -15);
     c.hp -= (int)amount;
+    m_combatUntil = m_elapsed + kCombatTail;
     m_stats.recordCastleDamage((int)byTeam, dealt);
     if (c.hp <= 0) {
         c.hp = 0;
@@ -2316,6 +2429,7 @@ void WarScene::update(double dt)
     }
 
     m_elapsed += dt;
+    updateAudio();
     m_units.advanceAnimations(dt);   // hit 帧事件在这里触发弓箭手发射
     updateArrows(dt);
     updateCameraControl(dt);
@@ -2728,6 +2842,7 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
     // 3) 点自己的部队 → 选中
     if (Unit* own = unitAt(wp.x(), wp.y(), (int)Team::Blue)) {
         m_selectedId = own->id;
+        playSelectSound();
         return;
     }
     if (m_selectedId < 0)

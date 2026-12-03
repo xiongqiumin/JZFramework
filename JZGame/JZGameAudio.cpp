@@ -437,9 +437,9 @@ float JZGameAudio::musicVolume() const
 }
 
 // ---- 音效 ----
-int JZGameAudio::play(const std::string& file, float volume, bool loop)
+int JZGameAudio::play(const std::string& file, float volume, bool loop, int fadeMs)
 {
-    return d->startVoice(file, volume, loop, false, 0);
+    return d->startVoice(file, volume, loop, false, fadeMs);
 }
 
 void JZGameAudio::stop(int voice, int fadeMs)

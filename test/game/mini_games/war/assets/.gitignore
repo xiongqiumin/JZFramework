@@ -1,6 +1,7 @@
 # 玩法数据表 (data/*.csv) 与 manifest.json 入库。
-# 图片由 war/tools/gen_placeholder_assets.py (占位) 或 export_assets.py (H3 真素材) 生成, 不入库:
+# 图片/音频由 war/tools/gen_placeholder_assets.py (占位) 或 export_assets.py (H3 真素材) 生成, 不入库:
 #   python ../tools/gen_placeholder_assets.py
-# clone 后先跑一次生成图片, 否则 war 启动缺 manifest 引用的贴图会报错。
+# clone 后先跑一次生成图片/音频, 否则 war 启动缺 manifest 引用的贴图会报错 (缺音频则静音)。
 *.png
+*.wav
 !.gitignore

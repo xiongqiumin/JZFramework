@@ -49,7 +49,8 @@ public:
 
     // ---- 音效 ----
     // 返回 voice id (>0 表示在播), 0 = 失败 (未 init / 文件不存在 / 解码失败)。
-    int  play(const std::string& file, float volume = 1.0f, bool loop = false);
+    // fadeMs > 0 时淡入 (循环层用 play(...true, fadeMs) 叠加, 退出时 stop(voice, fadeMs) 淡出)。
+    int  play(const std::string& file, float volume = 1.0f, bool loop = false, int fadeMs = 0);
     void stop(int voice, int fadeMs = 0);
     void stopAllSounds(int fadeMs = 0);
     bool isPlaying(int voice) const;

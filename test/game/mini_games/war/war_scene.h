@@ -77,6 +77,7 @@ public:
     void setEnvServer(bool on, int port = 8765, int waitMs = 30000);
 
     void onShow() override;
+    void onHide() override;
     void update(double dt) override;
     void renderBackground(JZPainter* p) override;
     void renderWorld(JZPainter* p) override;
@@ -259,6 +260,12 @@ private:
     void onUnitFinished(int id, const std::string& action);
     void damageUnit(Unit& victim, double amount, Unit* attacker,
                     const std::string& effect = "basic");  // 统一伤害结算 (经验/统计归属)
+    // ---- 音频 (素材缺失时静默跳过) ----
+    void initAudio();
+    void updateAudio();
+    void stopBattleLayer(int fadeMs);
+    void playSelectSound();
+    void playHitSound(const Unit& victim);
     void addXp(Unit& u, double amount);
     // 组合式效果执行: 一个效果按 type 分派, 修改 ctx (可被多个效果串起来)
     void executeEffect(const WarSkillEffectDef& fx, WarEffectContext& ctx);
@@ -334,6 +341,17 @@ private:
     bool m_shotDone = false;
     WarBattleStats m_stats;         // 调参统计: 队伍/兵种/效果三维聚合
     bool m_minimapDrag = false;
+
+    // ---- 音频: 文件不存在就当静音, 不刷警告 ----
+    bool m_hasBgm = false;
+    bool m_hasBattle = false;
+    bool m_hasSelect = false;
+    bool m_hasHit[3] = { false, false, false };
+    int m_battleVoice = 0;
+    bool m_battleLayerOn = false;
+    double m_combatUntil = 0;       // 最后一次伤害后保留战斗层的时长
+    double m_lastHitSound = -1.0;   // 命中音节流 (避免连击刷屏)
+    int m_hitSoundSeq = 0;          // 命中音变体轮播 (与玩法随机状态隔离)
 
     // ---- RL 环境: 回合逻辑与事件处理都在 WarScene, WarEnvServer 只做网络层 ----
     std::unique_ptr<WarEnvServer> m_envServer;

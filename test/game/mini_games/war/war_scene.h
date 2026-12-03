@@ -67,7 +67,14 @@ public:
     enum class UnitKind { Sword, Archer, Knight, Mage, Priest, Count };
     enum class Order { Guard, Move, AttackUnit, AttackCastle };
 
-    WarScene();     // 一次性加载素材 (不随进出页面重来)
+    WarScene();     // 构造不做重活; 素材由 WarLoadingScene 分步 loadNextStep()
+
+    // ---- 分步加载 (WarLoadingScene 驱动) ----
+    // 每步之间回到事件循环, 让加载画面能绘制进度; 全部完成返回 true。
+    static int loadStepCount() { return 4; }
+    static const char* loadStepName(int step);
+    bool loadNextStep();                     // true=本步成功, false=致命错误
+    bool loadFinished() const { return m_loadStep >= loadStepCount(); }
 
     // --auto 启动时自动开托管 (和 MarioScene::setAutoMode 同一个约定)
     void setAutoMode(bool on) { m_autoPilot = on; }
@@ -188,7 +195,6 @@ private:
     // ---- 初始化 ----
     // seed=0 表示沿用旧的随机种子行为; RL 通过 reset(seed) 传入固定值。
     void buildMap(uint32_t seed = 0);
-    void loadResources();
     void resetBattle(uint32_t seed = 0);
 
     // ---- 查询 ----
@@ -300,6 +306,8 @@ private:
     void outline(JZPainter* p, int col, int row,
                  const JZColor& color, int width) const;
 
+    int m_loadStep = 0;                 // 分步加载进度 (0..loadStepCount)
+    int m_loadKind = 0;
     JZPixmap m_atlas;
     JZTileset m_tileset;
     JZTileMap m_map;                // 草地渲染层 (H3 GRASTL)

@@ -1,4 +1,4 @@
-"""导出 JZGame mini_games/war 用的素材 (地形图集 / 兵种图集 / 城堡 / 金矿 + manifest)。
+"""导出 JZGame mini_games/war 用的素材 (地形/兵种/城堡/金矿/音频 + manifest)。
 
 用法:
     python export_assets.py [Heroes3 目录或 Data 目录] [-o 输出目录]
@@ -17,7 +17,17 @@
     castles/castle_blue.png / castle_red.png
     units/unit_<kind>.png         兵种图标
     units/<kind>_<team>_<action>.png   每动作一张横向帧条 (grid clip)
+    audio/*.wav                   BGM/战斗层/选中/3 种命中音 (war_scene.cpp 按名加载)
     manifest.json                 data/textures/clips/actionSets 四段
+
+音频提取 (H3 素材不是直接能用的 PCM WAV):
+  * Data/Heroes3.snd = u32 条目数 + 每条目 48 字节目录 (名字/ext/偏移/长度) + WAV 块;
+    内嵌 WAV 全是 IMA ADPCM (tag 17), 而 JZGameAudio 只认 PCM, 必须转码。
+    BUTTON -> select.wav; SWRDWNCE/CAVAWNCE/MONKWNCE -> hit1/2/3.wav。
+  * MP3/GRASS.MP3、MP3/COMBAT01.MP3 取一段转成单声道 22050Hz PCM WAV, 并给循环层
+    两端做淡入淡出, 避免接缝爆音。
+  * 用 ffmpeg (PATH / FFMPEG 环境变量 / 本机 E:\\libs\\ffmpeg); 找不到就退回
+    gen_placeholder_assets.gen_audio 的合成音, 保证六个文件齐全 (缺音频则静音)。
 
 导出原则 (不要再加裁剪/补帧逻辑):
   1. 所有动作整组导出: DEF 的 group 里原来有多少帧就写多少帧, 一帧不裁、一帧不补;
@@ -44,8 +54,13 @@ H3 原素材不按掩码排: dirtrd 只有 17 帧 8 向碎片, Watrtl 只有"边
 import argparse
 import csv
 import json
+import math
 import os
+import shutil
+import struct
+import subprocess
 import sys
+import wave
 
 from PIL import Image
 
@@ -77,6 +92,22 @@ TERRAIN_ROWS = 3
 GOLD_MINE_DEF = 'OVMINES.def'
 GOLD_MINE_FRAME = 6       # PrMinGld
 CASTLE_DEF = 'AVCCAST0.def'      # 冒险地图城堡 (不是城镇界面大图)
+
+# ---- 音频: 文件名与 war_scene.cpp 的 kAudio* 一一对应 ----
+SND_FILE = 'Heroes3.snd'
+SND_SELECT = 'BUTTON'                                 # UI 按钮音 -> 选中单位
+SND_HITS = ('SWRDWNCE', 'CAVAWNCE', 'MONKWNCE')       # 剑士/骑士/僧侣受击 -> 3 个变体
+MP3_BGM = 'GRASS.MP3'                                 # 草地地图主题
+MP3_BATTLE = 'COMBAT01.MP3'                           # 战斗层 (叠加在 BGM 上)
+AUDIO_SR = 22050
+# 循环层只取片段, 常驻内存 (JZGameAudio 不支持流式); fade 压掉循环接缝。
+AUDIO_LOOPS = {'bgm.wav': (12.0, 8.0), 'battle.wav': (8.0, 4.0)}
+AUDIO_GAIN = {'bgm.wav': 0.55, 'battle.wav': 0.70}
+LOOP_FADE_SECONDS = 0.20
+# H3 曲子不同段落响度差很大: 直接截取的一段可能只有 -30dB RMS, 听感像没声音。
+# 循环层统一抬到与占位音相当的 RMS, 同时留峰值余量防爆音。
+AUDIO_TARGET_RMS = 0.080
+AUDIO_PEAK_CAP = 0.70
 
 # 名称, LOD 条目, idle组, move组, attack组, die组
 # 组号**按素材实测**, 不要照抄 deffmt.CREATURE_GROUP_NAMES (那张表对这些文件是错的):
@@ -624,6 +655,150 @@ def resolve_h3_data(arg):
     return None
 
 
+# ---- 音频提取 -------------------------------------------------------------
+def find_ffmpeg():
+    """ffmpeg 只用来把 ADPCM/MP3 转成引擎能播的 PCM WAV。"""
+    exe = os.environ.get('FFMPEG')
+    if exe and os.path.isfile(exe):
+        return exe
+    exe = shutil.which('ffmpeg')
+    if exe:
+        return exe
+    exe = r'E:\libs\ffmpeg\ffmpeg\bin\ffmpeg.exe'   # 本机安装位置
+    return exe if os.path.isfile(exe) else None
+
+
+def read_h3_snd(path):
+    """Heroes3.snd: u32 count + count*48 字节目录 + WAV 块; 返回 {大写名: wav 字节}。"""
+    with open(path, 'rb') as f:
+        data = f.read()
+    count = struct.unpack_from('<I', data, 0)[0]
+    entries = {}
+    for i in range(count):
+        rec = data[4 + i * 48:4 + (i + 1) * 48]
+        if len(rec) < 48:
+            break
+        end = rec.find(b'\0')
+        name = rec[:end if end >= 0 else len(rec)].decode('latin1', 'replace').upper()
+        off, size = struct.unpack_from('<II', rec, 40)
+        if off + size <= len(data) and data[off:off + 4] == b'RIFF':
+            entries[name] = data[off:off + size]
+    return entries
+
+
+def ffmpeg_write(ffmpeg, args, dst, stdin_bytes=None):
+    """成功才替换目标文件; 失败时保留 gen_audio 的合成兜底音。"""
+    tmp = dst + '.tmp'
+    cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y'] + args + [
+        '-f', 'wav', tmp]
+    try:
+        p = subprocess.run(cmd, input=stdin_bytes, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE)
+        if p.returncode != 0:
+            print('  ffmpeg 失败: %s' % p.stderr.decode('utf-8', 'replace').strip()[:200])
+            return False
+        os.replace(tmp, dst)
+        return True
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def fade_loop_wav(path, seconds=LOOP_FADE_SECONDS):
+    """循环层首尾压到 0, 循环点不爆音 (原地改 PCM 16bit)。"""
+    with wave.open(path, 'rb') as w:
+        ch, width, sr, frames = (w.getnchannels(), w.getsampwidth(),
+                                 w.getframerate(), w.getnframes())
+        pcm = bytearray(w.readframes(frames))
+    if width != 2:
+        return
+    n = min(int(seconds * sr), frames)
+    for i in range(n):
+        g = i / float(n)
+        for c in range(ch):
+            head = (i * ch + c) * 2
+            tail = ((frames - 1 - i) * ch + c) * 2
+            struct.pack_into('<h', pcm, head,
+                             int(struct.unpack_from('<h', pcm, head)[0] * g))
+            struct.pack_into('<h', pcm, tail,
+                             int(struct.unpack_from('<h', pcm, tail)[0] * g))
+    with wave.open(path, 'wb') as w:
+        w.setnchannels(ch)
+        w.setsampwidth(width)
+        w.setframerate(sr)
+        w.writeframes(bytes(pcm))
+
+
+def normalize_wav(path, target_rms=AUDIO_TARGET_RMS, peak_cap=AUDIO_PEAK_CAP):
+    """把 PCM 16bit 响度抬到目标 RMS (只增益不衰减), 峰值封顶防削波。"""
+    with wave.open(path, 'rb') as w:
+        ch, width, sr, frames = (w.getnchannels(), w.getsampwidth(),
+                                 w.getframerate(), w.getnframes())
+        pcm = bytearray(w.readframes(frames))
+    if width != 2 or not frames:
+        return
+    samples = struct.unpack('<%dh' % (len(pcm) // 2), bytes(pcm))
+    rms = math.sqrt(sum(v * v for v in samples) / len(samples)) / 32768.0
+    peak = max(abs(v) for v in samples) / 32768.0
+    if rms <= 1e-6:
+        return
+    gain = min(target_rms / rms, peak_cap / peak)
+    if gain <= 1.05:
+        return
+    out = bytearray(len(pcm))
+    for i, v in enumerate(samples):
+        struct.pack_into('<h', out, i * 2,
+                         max(-32768, min(32767, int(v * gain))))
+    with wave.open(path, 'wb') as w:
+        w.setnchannels(ch)
+        w.setsampwidth(width)
+        w.setframerate(sr)
+        w.writeframes(bytes(out))
+
+
+def export_audio(out_dir, data_dir):
+    """先写合成兜底音, 再用 H3 真素材覆盖能提取的部分。"""
+    audio_dir = os.path.join(out_dir, 'audio')
+    os.makedirs(audio_dir, exist_ok=True)
+    placeholder.gen_audio(out_dir)
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        print('audio: 未找到 ffmpeg, 全部用合成音')
+        return
+
+    got = []
+    snd_path = os.path.join(data_dir, SND_FILE)
+    if os.path.isfile(snd_path):
+        snd = read_h3_snd(snd_path)
+        jobs = [(SND_SELECT, 'select.wav')]
+        jobs += [(name, 'hit%d.wav' % (i + 1))
+                 for i, name in enumerate(SND_HITS)]
+        args = ['-f', 'wav', '-i', 'pipe:0', '-ac', '1',
+                '-ar', str(AUDIO_SR), '-c:a', 'pcm_s16le']
+        for name, target in jobs:
+            blob = snd.get(name.upper())
+            if blob and ffmpeg_write(ffmpeg, args,
+                                     os.path.join(audio_dir, target), blob):
+                got.append('%s<-%s' % (target, name))
+
+    mp3_dir = os.path.join(os.path.dirname(data_dir), 'MP3')
+    for target, source in (('bgm.wav', MP3_BGM), ('battle.wav', MP3_BATTLE)):
+        path = os.path.join(mp3_dir, source)
+        if not os.path.isfile(path):
+            continue
+        start, dur = AUDIO_LOOPS[target]
+        args = ['-ss', str(start), '-t', str(dur), '-i', path,
+                '-af', 'volume=%.2f' % AUDIO_GAIN[target],
+                '-ac', '1', '-ar', str(AUDIO_SR), '-c:a', 'pcm_s16le']
+        dst = os.path.join(audio_dir, target)
+        if ffmpeg_write(ffmpeg, args, dst):
+            fade_loop_wav(dst)
+            normalize_wav(dst)
+            got.append('%s<-%s' % (target, source))
+    print('audio: %d/6 来自 H3 (%s), 其余为合成音' %
+          (len(got), ', '.join(got) if got else '无'))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description='导出 mini_games/war 的素材 (必须有 H3 数据)')
@@ -654,6 +829,7 @@ def main(argv=None):
     red_castle(src['castle']).save(
         os.path.join(out_dir, 'castles', 'castle_red.png'))
     export_terrain(src, out_dir)
+    export_audio(out_dir, data_dir)
 
     manifest_path = os.path.join(out_dir, 'manifest.json')
     with open(manifest_path, 'w', encoding='utf-8') as f:

@@ -19,6 +19,7 @@
 #include "shooter/shooter_scene.h"
 #include "mario/mario_scene.h"
 #include "war/war_scene.h"
+#include "war/war_loading_scene.h"
 #include "fruit/fruit_scene.h"
 
 #include <cctype>
@@ -188,8 +189,8 @@ public:
 
     static JZGameScene* createGame(int index, bool autoMode)
     {
-        // 场景构造会加载素材 (war 是 SVG 现场生成, 几百 ms)。这段耗时如果发生在
-        // 别的场景的循环已经在跑的时候, 固定定时器会把它算成"逻辑落后" -> 报错页。
+        // 场景构造要轻量: war 素材改由 WarLoadingScene 分步加载, 构造本身不再读盘。
+        // 若构造耗时落在别的场景循环里, 固定定时器会把它算成"逻辑落后" -> 报错页。
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         JZGameScene* scene = createGameInner(index, autoMode);
         const double ms = std::chrono::duration<double, std::milli>(
@@ -217,13 +218,16 @@ public:
             return mario;
         }
         if (index == 3) {
-            WarScene* war = new WarScene();
-            war->setAutoMode(autoMode);     // --auto: 蓝方一起交给托管
-            if (g_warEnv)
-                war->setEnvServer(true, g_warEnvPort, g_warEnvWaitMs);  // RL: 等客户端连上才开局
-            if (!g_shotPath.empty())
-                war->setShotPath(g_shotPath);
-            return war;
+            // war 素材改为加载画面分步读; 这里只返回加载场景, WarScene 的构造/配置延后。
+            return new WarLoadingScene([autoMode]() {
+                WarScene* war = new WarScene();
+                war->setAutoMode(autoMode);   // --auto: 蓝方一起交给托管
+                if (g_warEnv)
+                    war->setEnvServer(true, g_warEnvPort, g_warEnvWaitMs);  // RL: 等客户端连上才开局
+                if (!g_shotPath.empty())
+                    war->setShotPath(g_shotPath);
+                return war;
+            });
         }
         FruitScene* fruit = new FruitScene();
         fruit->setAutoMode(autoMode);
@@ -248,10 +252,8 @@ class CollectionView : public JZGameView
 public:
     explicit CollectionView(JZWidget* parent = nullptr) : JZGameView(parent) {}
 
-    // 场景构造要加载素材 (war 是 SVG 现场生成, Debug 下 ~700ms)。这段时间绝不能
-    // 落在别的场景的循环里跑 —— 固定定时器的容差只有 maxCatchUp 拍 (~480ms),
-    // 超过就 stop() + sigError, 表现就是"偶发报超时/报错页"。
-    // 所以: 先把要进场的场景都构造好, 再 pushScene 让循环开始跑。
+    // 先把要进场的场景构造好再 pushScene, 避免构造耗时落在已有场景的循环里
+    // 被固定定时器判成"逻辑落后"。war 的重活已经交给加载画面分步做。
     void showEvent(JZShowEvent* event) override
     {
         JZGameView::showEvent(event);

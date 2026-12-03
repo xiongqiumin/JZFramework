@@ -21,6 +21,7 @@
 #include "../particle_art.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -189,7 +190,7 @@ int unitIndex(WarScene::UnitKind kind)
 
 WarScene::WarScene()
 {
-    loadResources();             // 一次性: 素材/图集不随进出页面重来
+    // 素材由 WarLoadingScene 分步加载; 构造保持轻量, 避免卡住加载画面。
 }
 
 void WarScene::onShow()
@@ -339,53 +340,77 @@ void WarScene::buildMap(uint32_t seed)
     std::fflush(stdout);
 }
 
-void WarScene::loadResources()
+const char* WarScene::loadStepName(int step)
 {
-    const MiniParticleArt& art = miniParticleArt();
-    m_particles.setTexture(art.atlas, art.frames);
-    m_particles.setCapacity(384);
+    static const char* const names[] = {
+        "读取资源清单 / 检查音频",
+        "加载地形 / 城堡图集",
+        "加载蓝方兵种动画",
+        "加载红方兵种动画",
+    };
+    return step >= 0 && step < loadStepCount() ? names[step] : "完成";
+}
 
+bool WarScene::loadNextStep()
+{
     JZGameResourceManager* res = JZGameResourceManager::instance();
-    res->setBaseDir(jzApp->applicationDirPath());
-    initAudio();   // 只探测一次, 缺文件后续完全静音 (不打 warning)
-    const bool hasManifest = res->loadManifest("war_assets/manifest.json");
-    // 无素材直接报错退出 (不再运行时生成 SVG): 素材由 tools/gen_placeholder_assets.py
-    // 或 tools/export_assets.py 离线生成。退出码非 0 让脚本能区分"跑完 vs 缺素材"。
-    const bool terrainOk = hasManifest && !res->pixmap("terrain").isNull();
-    const bool mineOk = hasManifest && !res->pixmap("gold_mine").isNull();
-    if (!hasManifest || !terrainOk || !mineOk) {
-        std::printf("[war] FATAL: manifest=%d terrain=%d gold_mine=%d. "
-                    "Run tools/gen_placeholder_assets.py or tools/export_assets.py first.\n",
-                    (int)hasManifest, (int)terrainOk, (int)mineOk);
-        std::fflush(stdout);
-        if (jzApp) jzApp->exit(2);
-        return;
+    switch (m_loadStep) {
+    case 0: {
+        const MiniParticleArt& art = miniParticleArt();
+        m_particles.setTexture(art.atlas, art.frames);
+        m_particles.setCapacity(384);
+
+        res->setBaseDir(jzApp->applicationDirPath());
+        initAudio();   // 只探测一次, 缺文件后续完全静音 (不打 warning)
+        const bool hasManifest = res->loadManifest("war_assets/manifest.json");
+        // 无素材直接报错退出 (不再运行时生成 SVG): 素材由 tools/gen_placeholder_assets.py
+        // 或 tools/export_assets.py 离线生成。退出码非 0 让脚本能区分"跑完 vs 缺素材"。
+        const bool terrainOk = hasManifest && !res->pixmap("terrain").isNull();
+        const bool mineOk = hasManifest && !res->pixmap("gold_mine").isNull();
+        if (!hasManifest || !terrainOk || !mineOk) {
+            std::printf("[war] FATAL: manifest=%d terrain=%d gold_mine=%d. "
+                        "Run tools/gen_placeholder_assets.py or tools/export_assets.py first.\n",
+                        (int)hasManifest, (int)terrainOk, (int)mineOk);
+            std::fflush(stdout);
+            if (jzApp) jzApp->exit(2);
+            return false;
+        }
+        break;
     }
-
-    m_atlas = res->pixmap("terrain");
-    m_tileset = JZTileset(m_atlas, kTile, kTile);
-    m_mineArt = res->pixmap("gold_mine");
-    m_castleArt[0] = res->pixmap("castle_blue");
-    m_castleArt[1] = res->pixmap("castle_red");
-
-    const int kinds = std::min((int)UnitKind::Count, WarSkills::instance().unitCount());
-    for (int t = 0; t < 2; ++t) {
-        const Team team = (Team)t;
+    case 1:
+        m_atlas = res->pixmap("terrain");
+        m_tileset = JZTileset(m_atlas, kTile, kTile);
+        m_mineArt = res->pixmap("gold_mine");
+        m_castleArt[0] = res->pixmap("castle_blue");
+        m_castleArt[1] = res->pixmap("castle_red");
+        break;
+    case 2:
+    case 3: {
+        const Team team = (m_loadStep == 2) ? Team::Blue : Team::Red;
         const char* suffix = team == Team::Blue ? "_blue" : "_red";
-        for (int i = 0; i < kinds; ++i) {
-            const char* name = unitResName((UnitKind)i);
+        const int t = (int)team;
+        const int kinds = std::min((int)UnitKind::Count, WarSkills::instance().unitCount());
+        for (; m_loadKind < kinds; ++m_loadKind) {
+            const char* name = unitResName((UnitKind)m_loadKind);
             const std::string setName = std::string(name) + suffix;
-            if (t == 0)
-                m_unitIcons[i] = res->pixmap(std::string("unit_") + name);
-            m_unitActions[t][i] = res->actions(setName);
-            if (!m_unitActions[t][i]) {
+            if (team == Team::Blue)
+                m_unitIcons[m_loadKind] = res->pixmap(std::string("unit_") + name);
+            m_unitActions[t][m_loadKind] = res->actions(setName);
+            if (!m_unitActions[t][m_loadKind]) {
                 std::printf("[war] FATAL: missing actionSet '%s' in manifest\n", setName.c_str());
                 std::fflush(stdout);
                 if (jzApp) jzApp->exit(2);
-                return;
+                return false;
             }
         }
+        m_loadKind = 0;   // 下一队从头开始
+        break;
     }
+    default:
+        return true;
+    }
+    ++m_loadStep;
+    return true;
 }
 
 void WarScene::initAudio()

@@ -26,12 +26,13 @@ if(WIN32)
 		detail/windows/JZAudioInputWindows.h
 		detail/windows/JZAudioOutputWindows.cpp
 		detail/windows/JZAudioOutputWindows.h
-        detail/windows/JZAudioDriverWindows.cpp
+		detail/windows/JZAudioDriverWindows.cpp
 		detail/windows/JZAudioDriverWindows.h
-    )
-	
-	target_include_directories(${JZ_MODULE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/windows")
-	target_link_libraries(${JZ_MODULE_TARGET} PRIVATE winmm)
+		detail/windows/JZAudioWasapiUtil.h
+		)
+    
+		target_include_directories(${JZ_MODULE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/detail/windows")
+		target_link_libraries(${JZ_MODULE_TARGET} PRIVATE ole32 mmdevapi propsys)
 
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Linux平台：添加Linux特有的音频实现文件

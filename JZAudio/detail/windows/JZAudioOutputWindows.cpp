@@ -1,12 +1,225 @@
-﻿#include <stdexcept>
-#include <iostream>
+﻿#include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
 #include "JZAudioOutputWindows.h"
-#include "JZThread.h"
+#include "JZAudioOutput.h"
+#include "JZAudioUtils.h"
 #include "JZDebug.h"
+#include "JZThread.h"
+#include "JZAudioWasapiUtil.h"
+
+using jzwasapi::ComPtr;
+
+// 所有 COM 调用只在 audioThread 上发生：open() 等它初始化完，write() 只碰环形缓冲，
+// close() 只发停止事件再 join —— 避免旧 waveOut 那种跨线程 close 卡死/回调死锁。
+struct JZAudioOutputWindows::Impl
+{
+    explicit Impl(JZAudioOutput* o) : owner(o) {}
+
+    JZAudioOutput* owner = nullptr;
+    JZAudioDeviceInfo device;
+    JZAudioFormat userFormat;
+    JZAudioFormat streamFormat;
+    WAVEFORMATEXTENSIBLE requested = {};
+    int bytesPerFrame = 0;
+
+    std::thread thread;
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool initDone = false;
+    bool initOk = false;
+    bool running = false;
+    std::atomic<bool> stop{ false };
+    HANDLE stopEvent = nullptr;
+
+    std::vector<char> ring;
+    size_t head = 0;
+    size_t count = 0;
+    bool hadData = false;
+
+    void finishInit(bool ok)
+    {
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            initDone = true;
+            initOk = ok;
+            running = ok;
+        }
+        cv.notify_all();
+    }
+
+    // 从环形缓冲取最多 bytes 字节，不够的部分由调用方补静音。
+    size_t pull(char* dst, size_t bytes, bool& emptied)
+    {
+        std::lock_guard<std::mutex> lk(mutex);
+        emptied = false;
+        const size_t n = (std::min)(bytes, count);
+        for (size_t i = 0; i < n; ++i)
+            dst[i] = ring[(head + i) % ring.size()];
+        head = (head + n) % ring.size();
+        count -= n;
+        if (count == 0 && hadData) {
+            hadData = false;
+            emptied = true;
+        }
+        return n;
+    }
+
+    void run()
+    {
+        jzwasapi::ComScope com;
+        if (!com.ok()) {
+            jzWarning() << "JZAudioOutputWindows: CoInitializeEx failed";
+            finishInit(false);
+            return;
+        }
+
+        ComPtr<IMMDevice> dev = jzwasapi::resolveDevice(device, eRender);
+        if (!dev) {
+            jzWarning() << "JZAudioOutputWindows: no render endpoint";
+            finishInit(false);
+            return;
+        }
+
+        auto makeClient = [&](WAVEFORMATEXTENSIBLE& fmt, ComPtr<IAudioClient>& out) -> HRESULT {
+            ComPtr<IAudioClient> c;
+            HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &c);
+            if (FAILED(hr))
+                return hr;
+            hr = c->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                               0, 0, reinterpret_cast<WAVEFORMATEX*>(&fmt), nullptr);
+            if (SUCCEEDED(hr))
+                out = c;
+            return hr;
+        };
+
+        ComPtr<IAudioClient> client;
+        WAVEFORMATEXTENSIBLE chosen = requested;
+        streamFormat = userFormat;
+        HRESULT hr = makeClient(chosen, client);
+
+        // 设备不接受请求的格式时退回它的 mix format，write() 里做一次转换。
+        if (FAILED(hr)) {
+            ComPtr<IAudioClient> probe;
+            WAVEFORMATEX* mix = nullptr;
+            if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &probe)))
+                probe->GetMixFormat(&mix);
+            if (mix && jzwasapi::waveToFormat(*mix, streamFormat)) {
+                std::memset(&chosen, 0, sizeof(chosen));
+                std::memcpy(&chosen.Format, mix, sizeof(WAVEFORMATEX));
+                size_t extra = mix->cbSize;
+                const size_t room = sizeof(chosen) - sizeof(WAVEFORMATEX);
+                if (extra > room)
+                    extra = room;
+                if (extra > 0) {
+                    std::memcpy(reinterpret_cast<BYTE*>(&chosen) + sizeof(WAVEFORMATEX),
+                                reinterpret_cast<BYTE*>(mix) + sizeof(WAVEFORMATEX), extra);
+                }
+                client.Reset();
+                hr = makeClient(chosen, client);
+            }
+            if (mix)
+                CoTaskMemFree(mix);
+        }
+        if (FAILED(hr) || !client) {
+            jzWarning() << "JZAudioOutputWindows: IAudioClient::Initialize failed, hr=" << (long)hr;
+            finishInit(false);
+            return;
+        }
+
+        ComPtr<IAudioRenderClient> render;
+        if (FAILED(client->GetService(__uuidof(IAudioRenderClient), &render)) || !render) {
+            finishInit(false);
+            return;
+        }
+
+        UINT32 bufferFrames = 0;
+        if (FAILED(client->GetBufferSize(&bufferFrames)) || bufferFrames == 0) {
+            finishInit(false);
+            return;
+        }
+
+        HANDLE audioEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+        if (!audioEvent || FAILED(client->SetEventHandle(audioEvent))) {
+            if (audioEvent)
+                CloseHandle(audioEvent);
+            finishInit(false);
+            return;
+        }
+
+        bytesPerFrame = chosen.Format.nBlockAlign;
+        if (bytesPerFrame <= 0) {
+            CloseHandle(audioEvent);
+            finishInit(false);
+            return;
+        }
+        size_t capacity = (size_t)bytesPerFrame * chosen.Format.nSamplesPerSec / 2;  // 最多缓冲 0.5s
+        if (capacity < 8192)
+            capacity = 8192;
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            ring.assign(capacity, 0);
+            head = 0;
+            count = 0;
+            hadData = false;
+        }
+
+        if (FAILED(client->Start())) {
+            CloseHandle(audioEvent);
+            finishInit(false);
+            return;
+        }
+        finishInit(true);
+
+        HANDLE waits[2] = { stopEvent, audioEvent };
+        while (!stop.load()) {
+            const DWORD r = WaitForMultipleObjects(2, waits, FALSE, 100);
+            if (r == WAIT_OBJECT_0)
+                break;
+            if (r != WAIT_OBJECT_0 + 1 && r != WAIT_TIMEOUT)
+                break;
+
+            UINT32 padding = 0;
+            if (FAILED(client->GetCurrentPadding(&padding)))
+                break;
+            UINT32 frames = bufferFrames - padding;
+            if (frames == 0)
+                continue;
+
+            BYTE* pcm = nullptr;
+            if (FAILED(render->GetBuffer(frames, &pcm)))
+                break;
+
+            bool emptied = false;
+            const size_t want = (size_t)frames * bytesPerFrame;
+            const size_t got = pull(reinterpret_cast<char*>(pcm), want, emptied);
+            if (got < want)
+                std::memset(pcm + got, 0, want - got);
+            if (FAILED(render->ReleaseBuffer(frames, 0)))
+                break;
+
+            if (emptied) {
+                JZAudioOutput* out = owner;
+                runOnObject(out, [out] { out->sigPlayFinish.emit(); });
+            }
+        }
+
+        client->Stop();
+        CloseHandle(audioEvent);
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            running = false;
+        }
+    }
+};
 
 JZAudioOutputWindows::JZAudioOutputWindows(JZAudioOutput* parent)
-    : JZAudioOutputImpl(parent)
+    : JZAudioOutputImpl(parent), d(new Impl(parent))
 {
 }
 
@@ -15,213 +228,102 @@ JZAudioOutputWindows::~JZAudioOutputWindows()
     close();
 }
 
-bool JZAudioOutputWindows::convertFormat(const JZAudioFormat& format, WAVEFORMATEX& waveFmt)
-{
-    if (format.channelCount != 1 && format.channelCount != 2) {
-        std::cerr << "Unsupported channels: " << format.channelCount << " (only 1/2)" << std::endl;
-        return false;
-    }
-
-    if (format.sampleFormat != JZAudioFormat::UInt8 && format.sampleFormat != JZAudioFormat::Int16) {
-        std::cerr << "Unsupported sample format: " << format.sampleFormat << " (only UInt8/Int16)" << std::endl;
-        return false;
-    }
-
-    waveFmt.wFormatTag = WAVE_FORMAT_PCM;
-    waveFmt.nChannels = format.channelCount;
-    waveFmt.nSamplesPerSec = format.sampleRate;
-    waveFmt.wBitsPerSample = (format.sampleFormat == JZAudioFormat::UInt8) ? 8 : 16;
-    waveFmt.nBlockAlign = waveFmt.nChannels * (waveFmt.wBitsPerSample / 8);
-    waveFmt.nAvgBytesPerSec = waveFmt.nSamplesPerSec * waveFmt.nBlockAlign;
-    waveFmt.cbSize = 0;
-
-    return true;
-}
-
 bool JZAudioOutputWindows::open(const JZAudioDeviceInfo& device)
 {
-    auto format = m_device->format();
-    if (m_isPlaying || m_hWaveOut != nullptr) {
+    if (d->thread.joinable())
         return false;
+
+    const JZAudioFormat fmt = m_device->format();
+    if (!jzwasapi::makeWaveFormat(fmt, d->requested))
+        return false;
+
+    d->userFormat = fmt;
+    d->device = device;
+    d->stop = false;
+    d->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+    if (!d->stopEvent)
+        return false;
+    {
+        std::lock_guard<std::mutex> lk(d->mutex);
+        d->initDone = false;
+        d->initOk = false;
+        d->running = false;
     }
 
-    WAVEFORMATEX waveFmt = { 0 };
-    if (!convertFormat(format, waveFmt)) {
-        return false;
-    }
+    d->thread = std::thread([this] { d->run(); });
+    std::unique_lock<std::mutex> lk(d->mutex);
+    d->cv.wait(lk, [this] { return d->initDone; });
+    const bool ok = d->initOk;
+    lk.unlock();
 
-    MMRESULT result = waveOutOpen(
-        &m_hWaveOut,
-        std::stoi(device.id),
-        &waveFmt,
-        reinterpret_cast<DWORD_PTR>(waveOutProc),
-        reinterpret_cast<DWORD_PTR>(this),
-        CALLBACK_FUNCTION
-    );
-
-    if (result != MMSYSERR_NOERROR) {
-        std::cerr << "waveOutOpen failed, error: " << result << std::endl;
-        return false;
-    }
-
-    m_isPlaying = true;
-    return true;
+    if (!ok)
+        close();
+    return ok;
 }
 
 void JZAudioOutputWindows::close()
 {
-    // 必须先离开 m_queueMutex 作用域, 否则 waveOutReset/Close 等待 WOM_DONE 回调时,
-    // 回调(waveOutProc)也要拿同一把锁 -> 死锁, 表现为卡在 waveOutReset。
-    HWAVEOUT h = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(m_queueMutex);
-        if (!m_isPlaying || m_hWaveOut == nullptr) {
-            return;
-        }
-        m_isPlaying = false;
-        h = m_hWaveOut;
-        m_hWaveOut = nullptr;
-    }
+    if (!d->thread.joinable())
+        return;
 
-    // 不调用 waveOutReset: 它会同步等待设备停止/所有 WOM_DONE 回调,
-    // 当设备被别的程序占用时可能长时间阻塞(卡在 wdmaud.drv)。
-    // 改用 waveOutPause(立即返回) + waveOutClose(强制释放所有 pending 缓冲, 不等应用层确认)。
-    waveOutPause(h);
-    {
-        std::lock_guard<std::mutex> lock(m_queueMutex);
-        cleanupBuffers();
+    d->stop = true;
+    if (d->stopEvent)
+        SetEvent(d->stopEvent);
+    d->thread.join();
+
+    if (d->stopEvent) {
+        CloseHandle(d->stopEvent);
+        d->stopEvent = nullptr;
     }
-    waveOutClose(h);
+    std::lock_guard<std::mutex> lk(d->mutex);
+    d->running = false;
+    d->count = 0;
+    d->head = 0;
 }
 
 void JZAudioOutputWindows::reset()
 {
-    HWAVEOUT h = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(m_queueMutex);
-        if (m_hWaveOut == nullptr) {
-            return;
-        }
-        h = m_hWaveOut;
-    }
-
-    // 同上: 用 Pause + (调用方负责后续 close) 替代会同步等待的 waveOutReset。
-    waveOutPause(h);
-    {
-        std::lock_guard<std::mutex> lock(m_queueMutex);
-        cleanupBuffers();
-    }
+    std::lock_guard<std::mutex> lk(d->mutex);
+    d->count = 0;
+    d->head = 0;
+    d->hadData = false;
 }
 
 bool JZAudioOutputWindows::write(const JZByteArray& data)
 {
-    if (!m_isPlaying || m_hWaveOut == nullptr || data.isEmpty()) {
+    if (data.isEmpty())
         return false;
-    }
-
-    if (m_bufferQueue.size() >= MAX_BUFFER_COUNT) {
-        // 队列满: 直接失败, **不丢数据**(调用方稍后重试)。
-        // ⚠ 这里以前会打一行 "Buffer queue full, drop data" —— 但那是正常流控(没丢),
-        //   打成错误反而误导; 上层看返回值 false 就够了。
-        return false;
-    }
-
-    WAVEHDR* pHeader = new WAVEHDR{ 0 };
-    char* pBuffer = new char[data.size()];
-    memcpy(pBuffer, data.data(), data.size());
-
-    pHeader->lpData = pBuffer;
-    pHeader->dwBufferLength = static_cast<DWORD>(data.size());
-    pHeader->dwFlags = 0;
 
     {
-        std::lock_guard<std::mutex> lock(m_queueMutex);
-        if (m_hWaveOut == nullptr) {
-            delete[] pBuffer;
-            delete pHeader;
+        std::lock_guard<std::mutex> lk(d->mutex);
+        if (!d->running)
             return false;
-        }
-        MMRESULT result = waveOutPrepareHeader(m_hWaveOut, pHeader, sizeof(WAVEHDR));
-        if (result != MMSYSERR_NOERROR) {
-            delete[] pBuffer;
-            delete pHeader;
-            std::cerr << "waveOutPrepareHeader failed: " << result << std::endl;
-            return false;
-        }
-        // 注意: waveOutWrite 在锁外调用, 避免设备被别的程序占用时(wdmaud.drv 同步等待)
-        // 阻塞本线程(通常是主线程/网络线程)导致界面卡死, 也避免与 waveOutProc 回调死锁。
-        m_bufferQueue.push_back(pHeader);
-    }
-    // ⚠ 这儿以前有 `jzDebug() << "waveOutWrite";` —— 每喂一块就喷一行, 把脚本的 stdout 搅乱(实测)。
-    MMRESULT result = waveOutWrite(m_hWaveOut, pHeader, sizeof(WAVEHDR));
-    if (result != MMSYSERR_NOERROR) {
-        {
-            std::lock_guard<std::mutex> lock(m_queueMutex);
-            auto it = std::find(m_bufferQueue.begin(), m_bufferQueue.end(), pHeader);
-            if (it != m_bufferQueue.end())
-                m_bufferQueue.erase(it);
-        }
-        waveOutUnprepareHeader(m_hWaveOut, pHeader, sizeof(WAVEHDR));
-        delete[] pBuffer;
-        delete pHeader;
-        std::cerr << "waveOutWrite failed: " << result << std::endl;
-        return false;
     }
 
+    // 格式在 open() 成功后不再变，转换放在锁外，避免重采样时挡住音频线程取数。
+    JZByteArray pcm;
+    if (d->userFormat.sampleRate == d->streamFormat.sampleRate &&
+        d->userFormat.channelCount == d->streamFormat.channelCount &&
+        d->userFormat.sampleFormat == d->streamFormat.sampleFormat) {
+        pcm = data;
+    } else {
+        pcm = audioTrans(JZByteArrayView(data), d->userFormat, d->streamFormat);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(d->mutex);
+        if (!d->running)
+            return false;
+
+        // 和旧后端一致的流控：满了就返回 false，不丢数据，调用方稍后重试。
+        if (pcm.isEmpty() || pcm.size() > (int)(d->ring.size() - d->count))
+            return false;
+
+        for (int i = 0; i < pcm.size(); ++i) {
+            d->ring[(d->head + d->count) % d->ring.size()] = pcm.constData()[i];
+        }
+        d->count += (size_t)pcm.size();
+        d->hadData = true;
+    }
     return true;
-}
-
-void JZAudioOutputWindows::cleanupBuffers()
-{
-    if (m_hWaveOut == nullptr) {
-        return;
-    }
-
-    for (auto pHeader : m_bufferQueue) {
-        if (pHeader) {
-            if (pHeader->dwFlags & WHDR_PREPARED) {
-                waveOutUnprepareHeader(m_hWaveOut, pHeader, sizeof(WAVEHDR));
-            }
-            if (pHeader->lpData != nullptr) {
-                delete[] pHeader->lpData;
-            }
-            delete pHeader;
-        }
-    }
-
-    m_bufferQueue.clear();
-}
-
-void JZAudioOutputWindows::waveOutProc(HWAVEOUT hwo, UINT uMsg, DWORD_PTR dwInstance,
-    DWORD_PTR dwParam1, DWORD_PTR dwParam2)
-{
-    if (uMsg != WOM_DONE) {
-        return;
-    }
-
-    JZAudioOutputWindows* pImpl = reinterpret_cast<JZAudioOutputWindows*>(dwInstance);
-    WAVEHDR* pHeader = reinterpret_cast<WAVEHDR*>(dwParam1);
-
-    if (!pImpl || !pHeader) {
-        return;
-    }
-
-    std::lock_guard<std::mutex> lock(pImpl->m_queueMutex);
-
-    if (pHeader->dwFlags & WHDR_PREPARED) {
-        waveOutUnprepareHeader(hwo, pHeader, sizeof(WAVEHDR));
-    }
-    if (pHeader->lpData != nullptr) {
-        delete[] pHeader->lpData;
-    }
-    auto it = std::find(pImpl->m_bufferQueue.begin(), pImpl->m_bufferQueue.end(), pHeader);
-    if (it != pImpl->m_bufferQueue.end()) {
-        pImpl->m_bufferQueue.erase(it);
-    }
-    delete pHeader;
-
-    if (pImpl->m_bufferQueue.empty()) {
-        auto output = pImpl->m_device;
-        runOnObject(output, [output] { output->sigPlayFinish.emit(); });
-    }
 }

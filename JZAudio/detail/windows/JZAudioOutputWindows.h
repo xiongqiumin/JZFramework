@@ -1,37 +1,21 @@
-﻿#ifndef JZ_AUDIO_OUTPIT_IMPL_H_
-#define JZ_AUDIO_OUTPIT_IMPL_H_
-#include <Windows.h>
-#include <mmsystem.h>
-#include <atomic>
-#include <vector>
-#include <mutex>
-#include <list>
-#include "JZAudioOutput.h"
+﻿#pragma once
+#include <memory>
 #include "detail/JZAudioOutputImpl.h"
 
+// WASAPI 共享模式输出后端。COM/线程/环形缓冲全部藏在 Impl 里，
+// 公共头文件不暴露任何 Windows/COM 类型。
 class JZFRAMEWORK_API JZAudioOutputWindows : public JZAudioOutputImpl
 {
 public:
     explicit JZAudioOutputWindows(JZAudioOutput* parent);
     ~JZAudioOutputWindows();
 
-    bool open(const JZAudioDeviceInfo& device);
-    void close();
-    void reset();
-    bool write(const JZByteArray& data);
+    bool open(const JZAudioDeviceInfo& device) override;
+    void close() override;
+    void reset() override;
+    bool write(const JZByteArray& data) override;
 
 private:
-    static const int MAX_BUFFER_COUNT = 4;
-    static void CALLBACK waveOutProc(HWAVEOUT hwo, UINT uMsg, DWORD_PTR dwInstance,
-        DWORD_PTR dwParam1, DWORD_PTR dwParam2);
-
-    bool convertFormat(const JZAudioFormat& format, WAVEFORMATEX& waveFmt);
-    void cleanupBuffers();
-
-    HWAVEOUT m_hWaveOut = nullptr;
-    std::atomic<bool> m_isPlaying = false;
-    std::list<WAVEHDR*> m_bufferQueue;
-    std::mutex m_queueMutex;
+    struct Impl;
+    std::unique_ptr<Impl> d;
 };
-
-#endif // !JZ_AUDIO_OUTPIT_IMPL_H_

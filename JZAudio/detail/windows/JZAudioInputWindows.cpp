@@ -1,16 +1,189 @@
-﻿#include <stdexcept>
-#include <iostream>
+﻿#include <atomic>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
 #include "JZAudioInputWindows.h"
+#include "JZAudioInput.h"
+#include "JZAudioUtils.h"
+#include "JZDebug.h"
 #include "JZThread.h"
+#include "JZAudioWasapiUtil.h"
+
+using jzwasapi::ComPtr;
+
+struct JZAudioInputWindows::Impl
+{
+    explicit Impl(JZAudioInput* o) : owner(o) {}
+
+    JZAudioInput* owner = nullptr;
+    JZAudioDeviceInfo device;
+    JZAudioFormat userFormat;
+    JZAudioFormat streamFormat;
+    WAVEFORMATEXTENSIBLE requested = {};
+    int bytesPerFrame = 0;
+
+    std::thread thread;
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool initDone = false;
+    bool initOk = false;
+    bool running = false;
+    std::atomic<bool> stop{ false };
+    HANDLE stopEvent = nullptr;
+
+    void finishInit(bool ok)
+    {
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            initDone = true;
+            initOk = ok;
+            running = ok;
+        }
+        cv.notify_all();
+    }
+
+    void run()
+    {
+        jzwasapi::ComScope com;
+        if (!com.ok()) {
+            jzWarning() << "JZAudioInputWindows: CoInitializeEx failed";
+            finishInit(false);
+            return;
+        }
+
+        ComPtr<IMMDevice> dev = jzwasapi::resolveDevice(device, eCapture);
+        if (!dev) {
+            jzWarning() << "JZAudioInputWindows: no capture endpoint";
+            finishInit(false);
+            return;
+        }
+
+        auto makeClient = [&](WAVEFORMATEXTENSIBLE& fmt, ComPtr<IAudioClient>& out) -> HRESULT {
+            ComPtr<IAudioClient> c;
+            HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &c);
+            if (FAILED(hr))
+                return hr;
+            hr = c->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                               0, 0, reinterpret_cast<WAVEFORMATEX*>(&fmt), nullptr);
+            if (SUCCEEDED(hr))
+                out = c;
+            return hr;
+        };
+
+        ComPtr<IAudioClient> client;
+        WAVEFORMATEXTENSIBLE chosen = requested;
+        streamFormat = userFormat;
+        HRESULT hr = makeClient(chosen, client);
+
+        if (FAILED(hr)) {
+            ComPtr<IAudioClient> probe;
+            WAVEFORMATEX* mix = nullptr;
+            if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &probe)))
+                probe->GetMixFormat(&mix);
+            if (mix && jzwasapi::waveToFormat(*mix, streamFormat)) {
+                std::memset(&chosen, 0, sizeof(chosen));
+                std::memcpy(&chosen.Format, mix, sizeof(WAVEFORMATEX));
+                size_t extra = mix->cbSize;
+                const size_t room = sizeof(chosen) - sizeof(WAVEFORMATEX);
+                if (extra > room)
+                    extra = room;
+                if (extra > 0) {
+                    std::memcpy(reinterpret_cast<BYTE*>(&chosen) + sizeof(WAVEFORMATEX),
+                                reinterpret_cast<BYTE*>(mix) + sizeof(WAVEFORMATEX), extra);
+                }
+                client.Reset();
+                hr = makeClient(chosen, client);
+            }
+            if (mix)
+                CoTaskMemFree(mix);
+        }
+        if (FAILED(hr) || !client) {
+            jzWarning() << "JZAudioInputWindows: IAudioClient::Initialize failed, hr=" << (long)hr;
+            finishInit(false);
+            return;
+        }
+
+        ComPtr<IAudioCaptureClient> capture;
+        if (FAILED(client->GetService(__uuidof(IAudioCaptureClient), &capture)) || !capture) {
+            finishInit(false);
+            return;
+        }
+
+        HANDLE audioEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+        if (!audioEvent || FAILED(client->SetEventHandle(audioEvent))) {
+            if (audioEvent)
+                CloseHandle(audioEvent);
+            finishInit(false);
+            return;
+        }
+
+        bytesPerFrame = chosen.Format.nBlockAlign;
+        if (bytesPerFrame <= 0) {
+            CloseHandle(audioEvent);
+            finishInit(false);
+            return;
+        }
+
+        const bool direct = userFormat.sampleRate == streamFormat.sampleRate &&
+                            userFormat.channelCount == streamFormat.channelCount &&
+                            userFormat.sampleFormat == streamFormat.sampleFormat;
+
+        if (FAILED(client->Start())) {
+            CloseHandle(audioEvent);
+            finishInit(false);
+            return;
+        }
+        finishInit(true);
+
+        HANDLE waits[2] = { stopEvent, audioEvent };
+        while (!stop.load()) {
+            const DWORD r = WaitForMultipleObjects(2, waits, FALSE, 100);
+            if (r == WAIT_OBJECT_0)
+                break;
+            if (r != WAIT_OBJECT_0 + 1 && r != WAIT_TIMEOUT)
+                continue;
+
+            JZByteArray packet;
+            UINT32 packetSize = 0;
+            while (SUCCEEDED(capture->GetNextPacketSize(&packetSize)) && packetSize > 0) {
+                BYTE* data = nullptr;
+                UINT32 frames = 0;
+                DWORD flags = 0;
+                if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr)))
+                    break;
+                if (data && frames > 0 && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
+                    const int bytes = static_cast<int>(frames) * bytesPerFrame;
+                    if (direct)
+                        packet.append(reinterpret_cast<const char*>(data), bytes);
+                    else {
+                        JZByteArray converted = audioTrans(
+                            JZByteArrayView(reinterpret_cast<const char*>(data), bytes),
+                            streamFormat, userFormat);
+                        packet.append(converted);
+                    }
+                }
+                capture->ReleaseBuffer(frames);
+            }
+            if (!packet.isEmpty()) {
+                JZAudioInput* in = owner;
+                runOnObject(in, [in, packet] { in->sigReadyRead.emit(packet); });
+            }
+        }
+
+        client->Stop();
+        CloseHandle(audioEvent);
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            running = false;
+        }
+    }
+};
 
 JZAudioInputWindows::JZAudioInputWindows(JZAudioInput* parent)
-    : JZAudioInputImpl(parent)
+    : JZAudioInputImpl(parent), d(new Impl(parent))
 {
-    for (int i = 0; i < BUFFER_COUNT; i++) {
-        m_waveHdr[i].lpData = nullptr;
-        m_waveHdr[i].dwBufferLength = 0;
-        m_waveHdr[i].dwFlags = 0;
-    }
 }
 
 JZAudioInputWindows::~JZAudioInputWindows()
@@ -18,148 +191,53 @@ JZAudioInputWindows::~JZAudioInputWindows()
     close();
 }
 
-bool JZAudioInputWindows::convertFormat(const JZAudioFormat& format, WAVEFORMATEX& waveFmt)
-{
-    if (format.channelCount != 1 && format.channelCount != 2) {
-        std::cerr << "Unsupported channel count: " << format.channelCount << ", only support 1/2" << std::endl;
-        return false;
-    }
-
-    if (format.sampleFormat != JZAudioFormat::UInt8 && format.sampleFormat != JZAudioFormat::Int16) {
-        std::cerr << "Unsupported sample format: " << format.sampleFormat << ", only support UInt8/Int16" << std::endl;
-        return false;
-    }
-
-    waveFmt.wFormatTag = WAVE_FORMAT_PCM;
-    waveFmt.nChannels = format.channelCount;
-    waveFmt.nSamplesPerSec = format.sampleRate;
-    waveFmt.wBitsPerSample = (format.sampleFormat == JZAudioFormat::UInt8) ? 8 : 16;
-    waveFmt.nBlockAlign = waveFmt.nChannels * (waveFmt.wBitsPerSample / 8);
-    waveFmt.nAvgBytesPerSec = waveFmt.nSamplesPerSec * waveFmt.nBlockAlign;
-    waveFmt.cbSize = 0;
-
-    return true;
-}
-
 bool JZAudioInputWindows::open(const JZAudioDeviceInfo& device)
 {
-    if (m_isCapturing || m_hWaveIn != nullptr) {
+    if (d->thread.joinable())
         return false;
-    }
 
-    const JZAudioFormat& format = m_device->format();
-    WAVEFORMATEX waveFmt = { 0 };
-    if (!convertFormat(format, waveFmt)) {
+    const JZAudioFormat fmt = m_device->format();
+    if (!jzwasapi::makeWaveFormat(fmt, d->requested))
         return false;
-    }
 
-    MMRESULT result = waveInOpen(
-        &m_hWaveIn,                  
-        std::stoi(device.id),         
-        &waveFmt,                    
-        reinterpret_cast<DWORD_PTR>(waveInProc), 
-        reinterpret_cast<DWORD_PTR>(this),       
-        CALLBACK_FUNCTION            
-    );
-
-    if (result != MMSYSERR_NOERROR) {
-        std::cerr << "waveInOpen failed, error code: " << result << std::endl;
+    d->userFormat = fmt;
+    d->device = device;
+    d->stop = false;
+    d->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+    if (!d->stopEvent)
         return false;
+    {
+        std::lock_guard<std::mutex> lk(d->mutex);
+        d->initDone = false;
+        d->initOk = false;
+        d->running = false;
     }
 
-    const int BASE_BUFFER_SIZE = 4096;
-    DWORD bufferSize = BASE_BUFFER_SIZE - (BASE_BUFFER_SIZE % waveFmt.nBlockAlign);
-    if (bufferSize == 0) {
-        waveInClose(m_hWaveIn);
-        m_hWaveIn = nullptr;
-        return false;
-    }
+    d->thread = std::thread([this] { d->run(); });
+    std::unique_lock<std::mutex> lk(d->mutex);
+    d->cv.wait(lk, [this] { return d->initDone; });
+    const bool ok = d->initOk;
+    lk.unlock();
 
-    for (int i = 0; i < BUFFER_COUNT; i++) {
-        m_waveHdr[i].lpData = new char[bufferSize];
-        m_waveHdr[i].dwBufferLength = bufferSize;
-        m_waveHdr[i].dwFlags = 0;
-
-        result = waveInPrepareHeader(m_hWaveIn, &m_waveHdr[i], sizeof(WAVEHDR));
-        if (result != MMSYSERR_NOERROR) {
-            cleanupBuffers();
-            waveInClose(m_hWaveIn);
-            m_hWaveIn = nullptr;
-            return false;
-        }
-
-        result = waveInAddBuffer(m_hWaveIn, &m_waveHdr[i], sizeof(WAVEHDR));
-        if (result != MMSYSERR_NOERROR) {
-            cleanupBuffers();
-            waveInClose(m_hWaveIn);
-            m_hWaveIn = nullptr;
-            return false;
-        }
-    }
-
-    result = waveInStart(m_hWaveIn);
-    if (result != MMSYSERR_NOERROR) {
-        cleanupBuffers();
-        waveInClose(m_hWaveIn);
-        m_hWaveIn = nullptr;
-        return false;
-    }
-
-    m_isCapturing = true;
-    return true;
+    if (!ok)
+        close();
+    return ok;
 }
 
 void JZAudioInputWindows::close()
 {
-    if (!m_isCapturing || m_hWaveIn == nullptr) {
+    if (!d->thread.joinable())
         return;
+
+    d->stop = true;
+    if (d->stopEvent)
+        SetEvent(d->stopEvent);
+    d->thread.join();
+
+    if (d->stopEvent) {
+        CloseHandle(d->stopEvent);
+        d->stopEvent = nullptr;
     }
-
-    cleanupBuffers();
-
-    waveInStop(m_hWaveIn);
-    waveInClose(m_hWaveIn);
-    m_hWaveIn = nullptr;
-    m_isCapturing = false;
-}
-
-void JZAudioInputWindows::cleanupBuffers()
-{
-    if (m_hWaveIn == nullptr) {
-        return;
-    }
-
-    for (int i = 0; i < BUFFER_COUNT; i++) {
-        if (m_waveHdr[i].dwFlags & WHDR_PREPARED) {
-            waveInUnprepareHeader(m_hWaveIn, &m_waveHdr[i], sizeof(WAVEHDR));
-        }
-        if (m_waveHdr[i].lpData != nullptr) {
-            delete[] m_waveHdr[i].lpData;
-            m_waveHdr[i].lpData = nullptr;
-        }
-        m_waveHdr[i].dwBufferLength = 0;
-        m_waveHdr[i].dwFlags = 0;
-    }
-}
-
-void JZAudioInputWindows::waveInProc(HWAVEIN hwi, UINT uMsg, DWORD_PTR dwInstance,
-    DWORD_PTR dwParam1, DWORD_PTR dwParam2)
-{
-    if (uMsg != WIM_DATA) {
-        return;
-    }
-
-    JZAudioInputWindows* pImpl = reinterpret_cast<JZAudioInputWindows*>(dwInstance);
-    WAVEHDR* pHeader = reinterpret_cast<WAVEHDR*>(dwParam1);
-
-    if (!pImpl || !pImpl->m_isCapturing || !pHeader || pHeader->dwBytesRecorded == 0) {
-        waveInAddBuffer(hwi, pHeader, sizeof(WAVEHDR));
-        return;
-    }
-
-    JZByteArray audioData((char*)pHeader->lpData, pHeader->dwBytesRecorded);
-    JZAudioInput* input = pImpl->m_device;
-    runOnObject(input, [input, audioData] { input->sigReadyRead.emit(audioData); });
-
-    waveInAddBuffer(hwi, pHeader, sizeof(WAVEHDR));
+    std::lock_guard<std::mutex> lk(d->mutex);
+    d->running = false;
 }

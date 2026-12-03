@@ -3,7 +3,9 @@
 // 独立 exe (不并到 test_core): 转换矩阵 + 已知数值校验, 见 ctest 的 audio.test_audio。
 #include "JZTest.h"
 #include "JZApplication.h"
+#include "JZAudioDeviceInfo.h"
 #include "JZAudioFormat.h"
+#include "JZAudioOutput.h"
 #include "JZAudioUtils.h"
 #include "JZByteArray.h"
 #include "JZByteArrayView.h"
@@ -329,6 +331,34 @@ bool view_slice()
     return true;
 }
 
+// WASAPI 后端：枚举设备 + 反复 open/write/reset/close，验证不会卡死。
+// 无输出设备的机器跳过（CI/容器）。
+bool wasapi_lifecycle()
+{
+    const std::vector<JZAudioDeviceInfo> outputs = JZAudioDeviceInfo::outputList();
+    if (outputs.empty())
+        return true;
+
+    JZAudioFormat fmt;
+    fmt.channelCount = 2;
+    fmt.sampleRate = 44100;
+    fmt.sampleFormat = JZAudioFormat::Int16;
+
+    const int16_t silence[256] = { 0 };
+    const JZByteArray chunk((const char *)silence, sizeof(silence));
+
+    for (int i = 0; i < 20; ++i)
+    {
+        JZAudioOutput out;
+        out.setFormat(fmt);
+        JZ_TEST_TRUE(out.open(outputs[0]));
+        JZ_TEST_TRUE(out.write(chunk));
+        out.reset();
+        out.close();
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -346,6 +376,7 @@ int main(int argc, char *argv[])
     suite->addTestCase("channels", channels);
     suite->addTestCase("invalid_params", invalid_params);
     suite->addTestCase("view_slice", view_slice);
+    suite->addTestCase("wasapi_lifecycle", wasapi_lifecycle);
 
     return test.run(argc, argv);
 }

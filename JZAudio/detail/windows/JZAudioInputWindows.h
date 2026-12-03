@@ -1,29 +1,18 @@
 ﻿#pragma once
-#include "JZAudioInput.h"
-#include <Windows.h>
-#include <mmsystem.h>
-#include <atomic>
-#include <vector>
+#include <memory>
 #include "detail/JZAudioInputImpl.h"
 
+// WASAPI 共享模式采集后端。COM/线程都在 Impl 内，公共头不暴露 Windows 类型。
 class JZFRAMEWORK_API JZAudioInputWindows : public JZAudioInputImpl
 {
 public:
     explicit JZAudioInputWindows(JZAudioInput* parent);
     ~JZAudioInputWindows();
 
-    bool open(const JZAudioDeviceInfo& device);
-    void close();
+    bool open(const JZAudioDeviceInfo& device) override;
+    void close() override;
 
 private:
-    static void CALLBACK waveInProc(HWAVEIN hwi, UINT uMsg, DWORD_PTR dwInstance,
-        DWORD_PTR dwParam1, DWORD_PTR dwParam2);
-    static const int BUFFER_COUNT = 3;
-
-    bool convertFormat(const JZAudioFormat& format, WAVEFORMATEX& waveFmt);
-    void cleanupBuffers();
-
-    HWAVEIN m_hWaveIn = nullptr;
-    WAVEHDR m_waveHdr[BUFFER_COUNT] = { 0 };
-    std::atomic<bool> m_isCapturing = false;
+    struct Impl;
+    std::unique_ptr<Impl> d;
 };

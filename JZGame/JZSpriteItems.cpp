@@ -99,7 +99,7 @@ JZShape2D JZLineSprite::shapeWorld() const
     return JZShape2D::capsule(ax, ay, bx, by, r);
 }
 
-JZBody JZLineSprite::body() const
+JZRectF JZLineSprite::body() const
 {
     // 不用基类的锚点中心 AABB: 线段的端点可以完全偏在一侧, 旋转后更是如此。
     return shapeWorld().bounds();

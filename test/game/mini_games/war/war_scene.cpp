@@ -2,7 +2,6 @@
 
 #include "JZTileAutoTiler.h"
 #include "rect_map_gen.h"
-#include "terrain_tiles.h"
 #include "war_env_server.h"
 
 #include "JZApplication.h"
@@ -31,7 +30,7 @@ namespace {
 const int kTile = 64;          // H3 原砖 32x32, 放大 2 倍
 const int kCols = 40;
 const int kRows = 26;
-// 语义: 0 草 / 1 路 / 2 海; 图集布局与掩码表全部来自 terrain_tiles.h (导出脚本生成)
+// 语义: 0 草 / 1 路 / 2 海; 图集布局与掩码表来自 terrain/terrain.json
 const int kSemGrass = rectmap::Grass;
 const int kSemRoad = rectmap::Road;
 const int kSemSea = rectmap::River;
@@ -219,9 +218,9 @@ void WarScene::onHide()
     m_battleLayerOn = false;
 }
 
-JZBody WarScene::mapExtent() const
+JZRectF WarScene::mapExtent() const
 {
-    return JZBody(0, 0, kCols * kTile, kRows * kTile);
+    return JZRectF(0, 0, kCols * kTile, kRows * kTile);
 }
 
 bool WarScene::inMap(int c, int r) const
@@ -270,12 +269,12 @@ void WarScene::buildMap(uint32_t seed)
 
     // 草地只有一种地貌, 16 张是同质贴图 -> 走变体池, 按格子 hash 挑, 不参与掩码。
     std::vector<int> grassPool;
-    for (int i = 0; i < warterrain::kGrassCount; ++i)
-        grassPool.push_back(warterrain::kGrassBase + i);
+    for (int i = 0; i < m_grassCount; ++i)
+        grassPool.push_back(m_grassBase + i);
     JZTileAutoTiler grass;
     grass.setTerrainId(kSemGrass);
     grass.setNeighbors(JZTileAutoTiler::Neighbors::Four);
-    grass.setOtherTile(warterrain::kGrassBase);
+    grass.setOtherTile(m_grassBase);
     grass.setVariantPool(grassPool);
     grass.setOutOfBounds(JZTileAutoTiler::OutOfBounds::Same);
     // 道路: 4 邻 16 掩码, 朝向已在导出期烘焙好。
@@ -283,9 +282,8 @@ void WarScene::buildMap(uint32_t seed)
     road.setTerrainId(kSemRoad);
     road.setNeighbors(JZTileAutoTiler::Neighbors::Four);
     road.setOtherTile(-1);
-    road.setTable(std::vector<int>(warterrain::kRoadByMask,
-                                   warterrain::kRoadByMask + 16));
-    road.setFallback(warterrain::kRoadByMask[0xF]);
+    road.setTable(m_roadByMask);
+    road.setFallback(m_roadByMask[0xF]);
     road.setOutOfBounds(JZTileAutoTiler::OutOfBounds::Same);
     // 海面: 八邻 + 角位归并 = blob47; 47 个掩码在导出期按象限合成好了岸线,
     // 台阶海岸也不会再落到"最近砖"上。
@@ -294,9 +292,8 @@ void WarScene::buildMap(uint32_t seed)
     sea.setNeighbors(JZTileAutoTiler::Neighbors::Eight);
     sea.setCornerMerge(true);
     sea.setOtherTile(-1);
-    sea.setTable(std::vector<int>(warterrain::kSeaByMask,
-                                  warterrain::kSeaByMask + 256));
-    sea.setFallback(warterrain::kSeaWater);
+    sea.setTable(m_seaByMask);
+    sea.setFallback(m_seaWater);
     sea.setOutOfBounds(JZTileAutoTiler::OutOfBounds::Same);
 
     for (JZTileMap* layer : {&m_map, &m_roadMap, &m_seaMap}) {
@@ -377,13 +374,47 @@ bool WarScene::loadNextStep()
         }
         break;
     }
-    case 1:
+    case 1: {
         m_atlas = res->pixmap("terrain");
         m_tileset = JZTileset(m_atlas, kTile, kTile);
         m_mineArt = res->pixmap("gold_mine");
         m_castleArt[0] = res->pixmap("castle_blue");
         m_castleArt[1] = res->pixmap("castle_red");
+
+        // 掩码表从 terrain.json 读, manifest 只给路径; 不再有生成的 C++ 头。
+        auto readIntArray = [](const Json::Value& v, std::vector<int>& out) {
+            out.clear();
+            if (!v.isArray())
+                return false;
+            for (const Json::Value& item : v)
+                out.push_back(item.asInt());
+            return true;
+        };
+        std::string terrainText;
+        const std::string terrainPath = res->terrainPath();
+        Json::Value terrain;
+        Json::Reader reader;
+        const bool ok = !terrainPath.empty() &&
+                        res->readFile(terrainPath, terrainText) &&
+                        reader.parse(terrainText, terrain) &&
+                        readIntArray(terrain["road"]["byMask"], m_roadByMask) &&
+                        readIntArray(terrain["sea"]["byMask"], m_seaByMask);
+        if (ok) {
+            m_grassBase = terrain["grass"]["base"].asInt();
+            m_grassCount = terrain["grass"]["count"].asInt();
+            m_roadBase = terrain["road"]["base"].asInt();
+            m_seaBase = terrain["sea"]["base"].asInt();
+            m_seaWater = terrain["sea"]["water"].asInt();
+        }
+        if (!ok || m_roadByMask.size() != 16 || m_seaByMask.size() != 256) {
+            std::printf("[war] FATAL: terrain def missing/bad: %s\n",
+                        terrainPath.c_str());
+            std::fflush(stdout);
+            if (jzApp) jzApp->exit(2);
+            return false;
+        }
         break;
+    }
     case 2:
     case 3: {
         const Team team = (m_loadStep == 2) ? Team::Blue : Team::Red;
@@ -473,10 +504,10 @@ void WarScene::playHitSound(const Unit& victim)
         return;
 
     // 离屏幕中心越远越轻, 和"当前屏幕中的"音量衰减一致。
-    const JZBody view = visibleWorld();
-    const double dx = victim.x - (view.x + view.w * 0.5);
-    const double dy = victim.y - (view.y + view.h * 0.5);
-    const double maxD = std::max(1.0, std::max(view.w, view.h) * 0.5);
+    const JZRectF view = visibleWorld();
+    const double dx = victim.x - (view.x() + view.width() * 0.5);
+    const double dy = victim.y - (view.y() + view.height() * 0.5);
+    const double maxD = std::max(1.0, std::max(view.width(), view.height()) * 0.5);
     const double atten = std::max(0.3, 1.0 - std::sqrt(dx * dx + dy * dy) / maxD);
     const float vol = (float)((0.45 + 0.10 * (m_hitSoundSeq % 5)) * atten);
     audio->play(kAudioHits[idx], vol);
@@ -515,8 +546,8 @@ void WarScene::resetBattle(uint32_t seed)
     spawnInitialGuards();
 
     // 相机先对准地图中部 (两座桥的战场), 蓝方城堡在左下, 可用小地图/方向键过去
-    const JZBody ext = mapExtent();
-    camera().setPosition(ext.w * 0.5, ext.h * 0.5);
+    const JZRectF ext = mapExtent();
+    camera().setPosition(ext.width() * 0.5, ext.height() * 0.5);
 
     m_envDamageEnemyCastle = 0;
     m_envDamageOwnCastle = 0;
@@ -893,24 +924,24 @@ void WarScene::stepToward(Unit& u, double tx, double ty, double dt)
 bool WarScene::canStandTerrain(const Unit& u, double x, double y) const
 {
     const double r = u.hitRadius > 0 ? u.hitRadius : 12.0;
-    const JZBody area = JZBody::fromCenter(x, y, r * 2.0, r * 2.0);
+    const JZRectF area = JZRectF::fromCenter(x, y, r * 2.0, r * 2.0);
     const JZShape2D self = JZShape2D::circle(x, y, r);
 
     // 只查候选点附近: JZTileMap 已经把 area 覆盖的格子范围算好了。
     bool blocked = false;
-    m_terrain.forEachSolid(area, [&](const JZBody& b, int) {
+    m_terrain.forEachSolid(area, [&](const JZRectF& b, int) {
         if (JZShape2D::rect(b).intersects(self))
             blocked = true;
     });
     if (blocked)
         return false;
 
-    const int c0 = std::max(0, std::min(kCols - 1, (int)std::floor(area.x / kTile)));
+    const int c0 = std::max(0, std::min(kCols - 1, (int)std::floor(area.x() / kTile)));
     const int c1 = std::max(0, std::min(kCols - 1,
-                   (int)std::floor((area.x + area.w) / kTile)));
-    const int r0 = std::max(0, std::min(kRows - 1, (int)std::floor(area.y / kTile)));
+                   (int)std::floor((area.x() + area.width()) / kTile)));
+    const int r0 = std::max(0, std::min(kRows - 1, (int)std::floor(area.y() / kTile)));
     const int r1 = std::max(0, std::min(kRows - 1,
-                   (int)std::floor((area.y + area.h) / kTile)));
+                   (int)std::floor((area.y() + area.height()) / kTile)));
     for (int row = r0; row <= r1; ++row) {
         for (int col = c0; col <= c1; ++col) {
             if (!castleOccupies(col, row) && !mineOccupies(col, row))
@@ -1876,9 +1907,10 @@ WarScene::Unit* WarScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
     u.hp = u.maxHp = unitHp(kind);
     // 组合式技能: 按兵种表实例化技能列表 (可多个), OnTick 冷却各自独立。
     u.skills = WarSkills::instance().makeSkillInstances(WarSkills::instance().unit((int)kind));
-    // 帧画布 224x256 (比例 0.875), 显示尺寸保持同比例, 避免拉伸
-    u.width = 56;
-    u.height = 64;
+    // 帧画布 224x256 (比例 0.875), 显示尺寸保持同比例; 整体缩到原来的 70%。
+    JZSize size = u.currentSourceRect().size();
+    u.width = size.width() * 0.7;
+    u.height = size.height() * 0.7;
     u.faceLeft = (team == Team::Red);   // 红方在右上, 初始朝左
     u.flipX = u.faceLeft;
     u.z = 1;
@@ -2491,9 +2523,9 @@ void WarScene::renderBackground(JZPainter* p)
 void WarScene::outline(JZPainter* p, int col, int row,
                        const JZColor& color, int width) const
 {
-    const JZBody b = m_map.tileBody(col, row);
+    const JZRectF b = m_map.tileBody(col, row);
     p->setPen(JZPen(color, width));
-    p->drawRect((int)b.x, (int)b.y, (int)b.w, (int)b.h);
+    p->drawRect((int)b.x(), (int)b.y(), (int)b.width(), (int)b.height());
 }
 
 void WarScene::drawCastle(JZPainter* p, const Castle& c) const
@@ -2546,7 +2578,7 @@ void WarScene::drawMine(JZPainter* p, const Mine& m) const
 
 void WarScene::renderWorld(JZPainter* p)
 {
-    const JZBody view = visibleWorld();
+    const JZRectF view = visibleWorld();
     m_map.draw(p, view);
     m_roadMap.draw(p, view);
     m_seaMap.draw(p, view);
@@ -2612,19 +2644,19 @@ JZRect WarScene::minimapRect() const
 JZPoint WarScene::minimapToWorld(const JZPoint& screen) const
 {
     const JZRect r = minimapRect();
-    const JZBody ext = mapExtent();
+    const JZRectF ext = mapExtent();
     const int pad = 5;
     const double iw = std::max(1, r.width() - pad * 2);
     const double ih = std::max(1, r.height() - pad * 2);
     const double nx = (screen.x() - (r.x() + pad)) / iw;
     const double ny = (screen.y() - (r.y() + pad)) / ih;
-    return JZPoint((int)(nx * ext.w), (int)(ny * ext.h));
+    return JZPoint((int)(nx * ext.width()), (int)(ny * ext.height()));
 }
 
 void WarScene::drawMinimap(JZPainter* p)
 {
     const JZRect r = minimapRect();
-    const JZBody ext = mapExtent();
+    const JZRectF ext = mapExtent();
     const int pad = 5;
     const int ix = r.x() + pad;
     const int iy = r.y() + pad;
@@ -2637,8 +2669,8 @@ void WarScene::drawMinimap(JZPainter* p)
     p->fillRect(ix, iy, iw, ih, JZColor(28, 50, 36));
 
     const auto toM = [&](double wx, double wy, double& mx, double& my) {
-        mx = ix + wx / ext.w * iw;
-        my = iy + wy / ext.h * ih;
+        mx = ix + wx / ext.width() * iw;
+        my = iy + wy / ext.height() * ih;
     };
 
     // 道路与河流: 逐格读语义层。格子尺寸必须按**小地图**尺寸算,
@@ -2702,10 +2734,10 @@ void WarScene::drawMinimap(JZPainter* p)
                     sel ? JZColor(255, 225, 120) : teamColor(u.team));
     });
     // 视口框
-    const JZBody v = camera().visibleRect();
+    const JZRectF v = camera().visibleRect();
     double mx0 = 0, my0 = 0, mx1 = 0, my1 = 0;
-    toM(v.x, v.y, mx0, my0);
-    toM(v.x + v.w, v.y + v.h, mx1, my1);
+    toM(v.x(), v.y(), mx0, my0);
+    toM(v.x() + v.width(), v.y() + v.height(), mx1, my1);
     p->setPen(JZPen(JZColor(255, 255, 255, 190), 1));
     p->drawRect((int)mx0, (int)my0, (int)(mx1 - mx0), (int)(my1 - my0));
 

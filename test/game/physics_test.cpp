@@ -237,7 +237,7 @@ int test_game_physics()
         check(!layer.indexDirty(), "refresh clears dirty flag");
         check(layer.indexCellCount() > 0, "index built cells");
 
-        const JZBody area(-5, -5, 40, 40);
+        const JZRectF area(-5, -5, 40, 40);
         std::vector<const JZSprite*> indexed;
         layer.queryIndex(area, indexed);
 
@@ -248,7 +248,7 @@ int test_game_physics()
         check(indexed.size() == 2, "query returns the expected few candidates");
 
         // 索引外的大范围查询也要一致
-        const JZBody wide(-100, -100, 4000, 200);
+        const JZRectF wide(-100, -100, 4000, 200);
         layer.queryIndex(wide, indexed);
         linear.clear();
         layer.forEachOverlap(wide, [&](JZSprite& s) { linear.push_back(&s); });

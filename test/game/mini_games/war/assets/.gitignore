@@ -4,4 +4,7 @@
 # clone 后先跑一次生成图片/音频, 否则 war 启动缺 manifest 引用的贴图会报错 (缺音频则静音)。
 *.png
 *.wav
+*.plist
+terrain/terrain.json
+**/animation.json
 !.gitignore

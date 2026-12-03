@@ -5,7 +5,7 @@
 #include "JZSpriteLayer.h"
 #include "JZSprite.h"
 #include "JZParticle.h"
-#include "JZBody.h"
+#include "JZRectF.h"
 #include "JZPixmap.h"
 #include "JZColor.h"
 #include "JZPainter.h"
@@ -85,7 +85,7 @@ public:
 // 弹幕游戏示例 (test/game/danmaku): 玩法全部在 DanmakuScene 里。
 //   * 场景自带循环/相机; update(dt) 每固定步推进弹幕, render() 画三层内容
 //   * 三个精灵层 (敌弹 / 玩家弹 / 角色) + 一个粒子池 (爆炸/火花/枪口)
-//   * 弹幕 pattern 三连: 环形 / 瞄准 / 螺旋; 碰撞全走 JZBody(AABB)
+//   * 弹幕 pattern 三连: 环形 / 瞄准 / 螺旋; 碰撞全走 JZRectF(AABB)
 //   * Boss 决策走 JZBehaviorTree (JZBehaviorUtility 按血量/冷却评分选弹幕, 见 buildBossTree)
 //   * Shift = 精准模式 (减速 + 判定点), 空格 = 射击, R = 重开
 // DanmakuGame 只是宿主: 挂一个 DanmakuScene, 其余不管。

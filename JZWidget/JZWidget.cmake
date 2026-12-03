@@ -30,7 +30,9 @@ if(EMSCRIPTEN)
         JZLayer.h           JZLayer.cpp
         JZSize.h            JZSize.cpp
         JZPoint.h           JZPoint.cpp
+        JZPointF.h          JZPointF.cpp
         JZRect.h            JZRect.cpp
+        JZRectF.h           JZRectF.cpp
         JZKeyEvent.h        JZKeyEvent.cpp
         JZKeySequence.h     JZKeySequence.cpp
         JZImeEvent.h        JZImeEvent.cpp
@@ -154,8 +156,12 @@ set(JZ_SOURCES
     JZSize.cpp
     JZPoint.h
     JZPoint.cpp
+    JZPointF.h
+    JZPointF.cpp
     JZRect.h
     JZRect.cpp
+    JZRectF.h
+    JZRectF.cpp
     JZKeyEvent.h
     JZKeyEvent.cpp
     JZKeySequence.h

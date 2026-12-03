@@ -22,17 +22,17 @@ void JZSpatialIndex::setCellSize(double size)
     clear();            // 旧键按旧尺寸算的, 直接作废
 }
 
-void JZSpatialIndex::insert(const void* payload, const JZBody& box)
+void JZSpatialIndex::insert(const void* payload, const JZRectF& box)
 {
     if (!payload)
         return;
 
     ++m_count;
 
-    const int c0 = cellIndexOf(box.x, m_cell);
-    const int c1 = cellIndexOf(box.x + box.w, m_cell);
-    const int r0 = cellIndexOf(box.y, m_cell);
-    const int r1 = cellIndexOf(box.y + box.h, m_cell);
+    const int c0 = cellIndexOf(box.x(), m_cell);
+    const int c1 = cellIndexOf(box.x() + box.width(), m_cell);
+    const int r0 = cellIndexOf(box.y(), m_cell);
+    const int r1 = cellIndexOf(box.y() + box.height(), m_cell);
 
     const long long spanX = (long long)c1 - c0 + 1;
     const long long spanY = (long long)r1 - r0 + 1;
@@ -48,7 +48,7 @@ void JZSpatialIndex::insert(const void* payload, const JZBody& box)
     }
 }
 
-void JZSpatialIndex::query(const JZBody& area, std::vector<const void*>& out) const
+void JZSpatialIndex::query(const JZRectF& area, std::vector<const void*>& out) const
 {
     out.clear();
     if (m_count == 0)
@@ -68,10 +68,10 @@ void JZSpatialIndex::query(const JZBody& area, std::vector<const void*>& out) co
         out.push_back(p);
     }
 
-    const int c0 = cellIndexOf(area.x, m_cell);
-    const int c1 = cellIndexOf(area.x + area.w, m_cell);
-    const int r0 = cellIndexOf(area.y, m_cell);
-    const int r1 = cellIndexOf(area.y + area.h, m_cell);
+    const int c0 = cellIndexOf(area.x(), m_cell);
+    const int c1 = cellIndexOf(area.x() + area.width(), m_cell);
+    const int r0 = cellIndexOf(area.y(), m_cell);
+    const int r1 = cellIndexOf(area.y() + area.height(), m_cell);
 
     for (int r = r0; r <= r1; ++r) {
         for (int c = c0; c <= c1; ++c) {
@@ -93,13 +93,13 @@ void JZSpatialIndex::query(const JZBody& area, std::vector<const void*>& out) co
     }
 }
 
-void JZSpatialIndex::forEachCell(const std::function<void(const JZBody&)>& f) const
+void JZSpatialIndex::forEachCell(const std::function<void(const JZRectF&)>& f) const
 {
     if (!f)
         return;
     for (const auto& it : m_cells) {
         const int cx = (int)(uint32_t)(it.first >> 32);
         const int cy = (int)(uint32_t)(it.first & 0xFFFFFFFFu);
-        f(JZBody(cx * m_cell, cy * m_cell, m_cell, m_cell));
+        f(JZRectF(cx * m_cell, cy * m_cell, m_cell, m_cell));
     }
 }

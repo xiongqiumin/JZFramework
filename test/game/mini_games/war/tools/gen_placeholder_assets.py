@@ -2,14 +2,15 @@
 
 data/*.csv 是仓库内维护的数据表, 本脚本不再生成, 只读 units.csv 决定兵种外形。
 图片是占位素材 (无 Heroes3 数据时用), 与 export_assets.py (真 H3 素材) 二选一:
-两者都写 war_assets/manifest.json。
+两者都写 v2 分级资源: manifest.json 只做总览, terrain/terrain.json 描述图集掩码,
+units/<kind>_<team>/ 下放 animation.json + 标准 plist + 紧裁 sheet.png。
 
 用法:
     python gen_placeholder_assets.py [-o 输出目录]
 默认输出 war/assets/ (脚本上一级)。依赖 PIL。
 
-图集布局必须与 terrain_tiles.h 一致: 48 列 x 3 行, 每砖 64px,
-行0 草地变体 / 行1 道路 4 邻 / 行2 海面 8 邻 (blob47 与 kSeaByMask 对应)。
+图集布局: 48 列 x 3 行, 每砖 64px,
+行0 草地变体 / 行1 道路 4 邻 / 行2 海面 8 邻 (blob47 与 sea.byMask 对应)。
 """
 import argparse
 import array
@@ -300,20 +301,23 @@ def unit_frame_img(weapon, team_color, action, frame):
 
 
 def gen_unit_sheets(out_dir, units):
-    # 资源按用途分组: data/ terrain/ castles/ units/。manifest 的 file 必须带
-    # war_assets/ 前缀: JZGameResourceManager::readFile 在 baseDir(exe目录) 下解析。
+    """v2 结构: manifest 只做索引, 每个 (兵种,阵营) 一个 plist 动画目录。"""
+    from export_assets import pack_frames, write_unit_plist
+
     for sub in ('terrain', 'castles', 'units'):
         os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
     manifest = {
-        'data': dict((name[:-4], {'file': 'war_assets/data/' + name})
+        'version': 2,
+        'data': dict((name[:-4], {'file': 'data/' + name})
                      for name in DATA_FILES),
-        'textures': {'terrain': {'file': 'war_assets/terrain/terrain.png'},
-                     'gold_mine': {'file': 'war_assets/terrain/gold_mine.png'},
-                     'castle_blue': {'file': 'war_assets/castles/castle_blue.png'}},
-        'clips': {},
-        'actionSets': {},
+        'terrain': 'terrain/terrain.json',
+        'textures': {'terrain': {'file': 'terrain/terrain.png'},
+                     'gold_mine': {'file': 'terrain/gold_mine.png'},
+                     'castle_blue': {'file': 'castles/castle_blue.png'},
+                     'castle_red': {'file': 'castles/castle_red.png'}},
+        'animations': {},
     }
-    # 城堡 (阵营染色: 蓝红各一份)
+    # 城堡
     castle = Image.new('RGBA', (128, 128), (0, 0, 0, 0))
     dc = ImageDraw.Draw(castle)
     rect(dc, 18, 48, 92, 70, '#6b7280')
@@ -323,13 +327,11 @@ def gen_unit_sheets(out_dir, units):
     rect(dc, 54, 82, 20, 36, '#374151')
     rect(dc, 62, 8, 4, 30, '#374151')
     castle.save(os.path.join(out_dir, 'castles', 'castle_blue.png'))
-    # 红城堡: 把旗子部分 (var(--team)) 换成红色 —— 简化: 另画一份
     castle_red = castle.copy()
     dr = ImageDraw.Draw(castle_red)
     dr.polygon([(64, 10), (98, 18), (64, 27)], fill='#ff6e6e')
     dr.polygon([(24, 26), (64, 6), (104, 26)], fill='#ff6e6e')
     castle_red.save(os.path.join(out_dir, 'castles', 'castle_red.png'))
-    manifest['textures']['castle_red'] = {'file': 'war_assets/castles/castle_red.png'}
 
     # 金矿
     mine = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
@@ -343,13 +345,11 @@ def gen_unit_sheets(out_dir, units):
     for u in units:
         key = u['kind'].lower()
         weapon = u.get('weapon', 'sword')
-        icon_color = TEAM_COLORS['blue']
-        # 图标
         icon = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
         di = ImageDraw.Draw(icon)
         di.ellipse([3, 3, 61, 61], fill='#111827')
         di.ellipse([22, 13, 42, 33], fill='#f2c48d')
-        di.polygon([(14, 54), (32, 30), (50, 54)], fill=icon_color)
+        di.polygon([(14, 54), (32, 30), (50, 54)], fill=TEAM_COLORS['blue'])
         if weapon == 'bow':
             di.arc([46, 14, 58, 50], start=270, end=90, fill='#d1d5db', width=4)
         elif weapon == 'lance':
@@ -363,37 +363,63 @@ def gen_unit_sheets(out_dir, units):
         else:
             di.line([(45, 14), (49, 46)], fill='#d1d5db', width=4)
         icon.save(os.path.join(out_dir, 'units', 'unit_' + key + '.png'))
-        manifest['textures']['unit_' + key] = {'file': 'war_assets/units/unit_' + key + '.png'}
+        manifest['textures']['unit_' + key] = {'file': 'units/unit_%s.png' % key}
 
         for team_key, team_color in TEAM_COLORS.items():
             set_name = key + '_' + team_key
-            actions = {}
+            unit_dir = os.path.join(out_dir, 'units', set_name)
+            os.makedirs(unit_dir, exist_ok=True)
+            frames, clips, actions = [], {}, {}
             for action in ACTIONS:
-                frames, first_dur, dur, loop, hit = ANIM[action]
-                sheet = Image.new('RGBA', (UNIT_W * frames, UNIT_H), (0, 0, 0, 0))
-                for f in range(frames):
-                    frame = unit_frame_img(weapon, team_color, action, f)
-                    sheet.paste(frame, (f * UNIT_W, 0))
-                tex_key = set_name + '_' + action
-                file_name = tex_key + '.png'
-                sheet.save(os.path.join(out_dir, 'units', file_name))
-                manifest['textures'][tex_key] = {'file': 'war_assets/units/' + file_name}
-                # grid 分支只能均分时长: 取平均值, 保证动作总时长与
-                # animations.csv 的 firstDuration + (frames-1)*duration 一致
-                # (attack = 0.45 + 2*0.225 = 0.9s, 与攻击冷却一致)。
-                seconds = (first_dur + (frames - 1) * dur) / frames
-                manifest['clips'][tex_key] = {
-                    'texture': tex_key,
-                    'grid': [UNIT_W, UNIT_H, frames, seconds],
-                    'loop': loop,
-                }
-                act = {'clip': tex_key, 'loop': loop}
-                # hit 只配"有没有", 命中帧统一取最后一帧。
+                count, first_dur, dur, loop, hit = ANIM[action]
+                names = ['%s_%d' % (action, f) for f in range(count)]
+                for f in range(count):
+                    frames.append((names[f], unit_frame_img(
+                        weapon, team_color, action, f)))
+                seconds = (first_dur + (count - 1) * dur) / count
+                clips[action] = {'frames': names, 'duration': seconds,
+                                 'loop': bool(loop)}
+                act = {'clip': action, 'loop': bool(loop)}
                 if hit:
-                    act['events'] = {str(frames - 1): 'hit'}
+                    act['events'] = {str(count - 1): 'hit'}
                 actions[action] = act
-            manifest['actionSets'][set_name] = actions
+            sheet, placed = pack_frames(frames)
+            sheet.save(os.path.join(unit_dir, 'sheet.png'))
+            write_unit_plist(os.path.join(unit_dir, 'frames.plist'), placed)
+            anim_def = {'texture': 'sheet.png', 'plist': 'frames.plist',
+                        'clips': clips, 'actionSets': {set_name: actions}}
+            with open(os.path.join(unit_dir, 'animation.json'), 'w',
+                      encoding='utf-8') as f:
+                json.dump(anim_def, f, ensure_ascii=False, indent=2)
+            manifest['animations'][set_name] = 'units/%s/animation.json' % set_name
     return manifest
+
+
+def gen_terrain_def(path):
+    """v2 地形描述: 路径相对 terrain.json, 掩码表来自占位图集布局。"""
+    masks = blob47_masks()
+    by_mask = {m: SEA_BASE + i for i, m in enumerate(masks)}
+    sea_table = []
+    for m in range(256):
+        if m in by_mask:
+            sea_table.append(by_mask[m])
+        else:
+            best = min(masks, key=lambda b: (bin(b ^ m).count('1'),
+                                              -bin(b).count('1')))
+            sea_table.append(SEA_BASE + masks.index(best))
+    def_data = {
+        'version': 1,
+        'texture': 'terrain.png',
+        'tileSize': [TILE, TILE],
+        'cols': TERRAIN_COLS,
+        'rows': 3,
+        'grass': {'base': GRASS_BASE, 'count': TERRAIN_COLS},
+        'road': {'base': ROAD_BASE, 'byMask': ROAD_BY_MASK},
+        'sea': {'base': SEA_BASE, 'byMask': sea_table, 'water': SEA_WATER},
+    }
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(def_data, f, ensure_ascii=False, indent=2)
+        f.write('\n')
 
 
 def main():
@@ -417,13 +443,14 @@ def main():
 
     os.makedirs(os.path.join(args.out, 'terrain'), exist_ok=True)
     gen_terrain(os.path.join(args.out, 'terrain', 'terrain.png'))
+    gen_terrain_def(os.path.join(args.out, 'terrain', 'terrain.json'))
     manifest = gen_unit_sheets(args.out, units)
     audio_count = gen_audio(args.out)
     with open(os.path.join(args.out, 'manifest.json'), 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
-    print('generated %d textures, %d clips, %d action sets, %d audio clips in %s' % (
-        len(manifest['textures']), len(manifest['clips']),
-        len(manifest['actionSets']), audio_count, args.out))
+    print('generated %d textures, %d animations, %d audio clips in %s' % (
+        len(manifest['textures']), len(manifest['animations']),
+        audio_count, args.out))
 
 
 if __name__ == '__main__':

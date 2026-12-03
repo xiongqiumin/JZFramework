@@ -87,7 +87,7 @@ exe 只有两个落点：
 | 模块 | 说明 |
 | --- | --- |
 | `JZWidget` | 控件树、布局、样式表、动画、IME、绘制任务流；渲染后端 `JZD2DBackend`（唯一：窗口 `ID2D1HwndRenderTarget` / 离屏 WIC 位图） |
-| `JZGame` | `JZGameView`（固定步长+渲染双定时器）、`JZGameView2D` + `JZCamera2D`（滚屏）、`JZSprite`/`JZScene`/`JZBody`；**独立 `JZGame.dll`** |
+| `JZGame` | `JZGameView`（固定步长+渲染双定时器）、`JZGameView2D` + `JZCamera2D`（滚屏）、`JZSprite`/`JZScene`/`JZRectF`；**独立 `JZGame.dll`** |
 
 **JS 与 Agent**
 

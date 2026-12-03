@@ -65,9 +65,9 @@ int juiceFrameOf(int kind)
 // FruitSprite
 // ============================================================================
 
-JZBody FruitSprite::body() const
+JZRectF FruitSprite::body() const
 {
-    return JZBody::fromCenter(x, y, r * 2.0, r * 2.0);
+    return JZRectF::fromCenter(x, y, r * 2.0, r * 2.0);
 }
 
 JZShape2D FruitSprite::shapeWorld() const

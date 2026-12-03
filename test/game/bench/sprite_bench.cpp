@@ -156,7 +156,7 @@ static void runBatch(int n, const JZPixmap& glow, int mode, Row& out)
 
     // ---- 碰撞查询: 一次 forEachOverlap ----
     {
-        JZBody body = JZBody::fromCenter(400, 300, 200, 200);
+        JZRectF body = JZRectF::fromCenter(400, 300, 200, 200);
         double best = 1e30;
         for (int r = 0; r < 10; r++) {
             t0 = nowMs();

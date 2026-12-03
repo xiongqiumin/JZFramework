@@ -106,6 +106,23 @@ std::string JZGameResourceManager::resolve(const std::string& rel) const
     return rel;
 }
 
+std::string JZGameResourceManager::dirOf(const std::string& path)
+{
+    const size_t p = path.find_last_of("/\\");
+    return p == std::string::npos ? std::string() : path.substr(0, p);
+}
+
+std::string JZGameResourceManager::joinPath(const std::string& dir,
+                                             const std::string& rel)
+{
+    if (rel.empty())
+        return dir;
+    if (dir.empty() || rel[0] == '/' || rel[0] == '\\' ||
+        (rel.size() > 1 && rel[1] == ':'))
+        return rel;
+    return dir + "/" + rel;
+}
+
 bool JZGameResourceManager::readFile(const std::string& rel, std::string& bytes) const
 {
     // find() 在资源不存在时会打 warning; 磁盘资源走这里只是探测, 先用静默的 contains()
@@ -217,82 +234,110 @@ bool JZGameResourceManager::loadManifest(const std::string& file)
     Json::Reader reader;
     if (!reader.parse(text, root) || !root.isObject())
         return false;
-
-    // 重新加载 manifest 时, 旧的定义和已缓存的位图/clip/动作都必须失效,
-    // 否则同名 key 会一直返回上一份 manifest 的资源。
     clear();
     m_pixDefs.clear();
     m_clipDefs.clear();
     m_actionDefs.clear();
     m_plistFiles.clear();
+    m_animationFiles.clear();
+    m_loadedAnimations.clear();
+    m_manifestDir = dirOf(file);
+    m_terrainPath = joinPath(m_manifestDir, jsonString(root, "terrain"));
 
     const Json::Value& textures = root["textures"];
     for (const std::string& key : textures.getMemberNames()) {
-        const Json::Value& v = textures[key];
         PixDef def;
-        def.file = jsonString(v, "file");
+        def.file = joinPath(m_manifestDir, jsonString(textures[key], "file"));
         m_pixDefs[key] = def;
     }
-
     const Json::Value& atlases = root["atlases"];
     for (const std::string& key : atlases.getMemberNames()) {
         PixDef def;
-        def.file = jsonString(atlases[key], "texture");
+        def.file = joinPath(m_manifestDir, jsonString(atlases[key], "texture"));
         m_pixDefs[key] = def;
-        m_plistFiles[key] = jsonString(atlases[key], "plist");
+        m_plistFiles[key] = joinPath(m_manifestDir, jsonString(atlases[key], "plist"));
     }
 
+    // manifest 只做索引: 别名 -> 动画 JSON 路径。真正的 clip/loop/actionSet 在文件里。
+    const Json::Value& animations = root["animations"];
+    for (const std::string& alias : animations.getMemberNames()) {
+        const Json::Value& v = animations[alias];
+        const std::string rel = v.isString() ? v.asString() : jsonString(v, "file");
+        if (!rel.empty())
+            m_animationFiles[alias] = joinPath(m_manifestDir, rel);
+    }
+    return true;
+}
+
+bool JZGameResourceManager::loadAnimation(const std::string& alias)
+{
+    if (m_loadedAnimations.count(alias))
+        return true;
+    const auto it = m_animationFiles.find(alias);
+    if (it == m_animationFiles.end())
+        return false;
+
+    const std::string animFile = it->second;
+    std::string text;
+    if (!readFile(animFile, text))
+        return false;
+    Json::Value root;
+    Json::Reader reader;
+    if (!reader.parse(text, root) || !root.isObject())
+        return false;
+
+    // 动画文件里的 texture/plist 都相对它自己所在目录, 不相对 manifest。
+    const std::string animDir = dirOf(animFile);
+    const std::string texRel = joinPath(animDir, jsonString(root, "texture"));
+    const std::string plistRel = joinPath(animDir, jsonString(root, "plist"));
+    const std::string atlasKey = animFile;
+    PixDef pix;
+    pix.file = texRel;
+    m_pixDefs[atlasKey] = pix;
+    m_plistFiles[atlasKey] = plistRel;
+    if (!loadPlist(plistRel, atlasKey, pix))
+        return false;
+
     const Json::Value& clips = root["clips"];
-    for (const std::string& key : clips.getMemberNames()) {
-        const Json::Value& v = clips[key];
+    for (const std::string& name : clips.getMemberNames()) {
+        const Json::Value& v = clips[name];
         ClipDef def;
-        def.texture = jsonString(v, "texture");
-        def.atlas = jsonString(v, "atlas");
+        def.atlas = atlasKey;
+        def.texture = texRel;
+        def.loop = v.isMember("loop") && v["loop"].asBool();
         def.duration = v.isMember("duration") && v["duration"].isNumeric()
                      ? v["duration"].asDouble() : 0.1;
-        // loop 缺省按 **false**: 忘了写就"播一次停住"比"无限循环"安全得多 ——
-        // 死亡/攻击/一次性特效循环起来, 完成回调永远不触发, 表现是"卡住"。
-        def.loop = v.isMember("loop") && v["loop"].asBool();
-        if (v.isMember("grid") && v["grid"].isArray() && v["grid"].size() >= 3) {
-            def.frameW = v["grid"][0].asInt();
-            def.frameH = v["grid"][1].asInt();
-            def.count = v["grid"][2].asInt();
-            if (v["grid"].size() >= 4)
-                def.duration = v["grid"][3].asDouble();
-        }
-        if (v.isMember("frames") && v["frames"].isArray()) {
-            // 元素可以是帧名字符串, 或 {"name":"...", "duration":0.2} 逐帧指定间隔。
-            for (const Json::Value& f : v["frames"]) {
-                std::string name;
-                double frameDuration = 0.0;
-                if (f.isString()) {
-                    name = f.asString();
-                } else if (f.isObject()) {
-                    name = jsonString(f, "name");
-                    if (name.empty())
-                        name = jsonString(f, "frame");
-                    if (f.isMember("duration") && f["duration"].isNumeric())
-                        frameDuration = f["duration"].asDouble();
-                    else if (f.isMember("delay") && f["delay"].isNumeric())
-                        frameDuration = f["delay"].asDouble();
-                }
-                if (!name.empty()) {
-                    def.frames.push_back(name);
-                    def.frameDurations.push_back(frameDuration);
-                }
+        const Json::Value& frames = v["frames"];
+        for (const Json::Value& f : frames) {
+            std::string frame = f.isString() ? f.asString() : jsonString(f, "name");
+            if (frame.empty())
+                frame = jsonString(f, "frame");
+            if (frame.empty())
+                continue;
+            double fd = 0.0;
+            if (f.isObject()) {
+                if (f.isMember("duration") && f["duration"].isNumeric())
+                    fd = f["duration"].asDouble();
+                else if (f.isMember("delay") && f["delay"].isNumeric())
+                    fd = f["delay"].asDouble();
             }
+            def.frames.push_back(frame);
+            def.frameDurations.push_back(fd);
         }
-        m_clipDefs[key] = def;
+        m_clipDefs[alias + "/" + name] = def;
     }
 
     const Json::Value& sets = root["actionSets"];
     for (const std::string& setName : sets.getMemberNames()) {
-        const Json::Value& v = sets[setName];
         std::map<std::string, ActionDef> actions;
+        const Json::Value& v = sets[setName];
         for (const std::string& actionName : v.getMemberNames()) {
             const Json::Value& av = v[actionName];
             ActionDef def;
             def.clip = jsonString(av, "clip");
+            const std::string qualified = alias + "/" + def.clip;
+            if (m_clipDefs.count(qualified))
+                def.clip = qualified;
             def.loopSpecified = av.isMember("loop");
             def.loop = def.loopSpecified && av["loop"].asBool();
             def.speed = av.isMember("speed") && av["speed"].isNumeric()
@@ -302,8 +347,11 @@ bool JZGameResourceManager::loadManifest(const std::string& file)
                 def.events[std::atoi(frame.c_str())] = ev[frame].asString();
             actions[actionName] = def;
         }
-        m_actionDefs[setName] = actions;
+        m_actionDefs[alias + "/" + setName] = actions;
+        if (setName == alias)
+            m_actionDefs[alias] = actions;   // war 用短名 actions("sword_blue")
     }
+    m_loadedAnimations.insert(alias);
     return true;
 }
 
@@ -436,6 +484,13 @@ std::shared_ptr<const JZAnimClip> JZGameResourceManager::clip(const std::string&
     if (it != m_clips.end())
         return it->second;
 
+    // 限定名 "别名/帧组": 第一次用到时加载对应动画文件。
+    const size_t slash = key.find('/');
+    if (slash != std::string::npos) {
+        const std::string alias = key.substr(0, slash);
+        if (m_animationFiles.count(alias) && !m_loadedAnimations.count(alias))
+            loadAnimation(alias);
+    }
     const auto itDef = m_clipDefs.find(key);
     if (itDef == m_clipDefs.end())
         return nullptr;
@@ -483,6 +538,9 @@ std::shared_ptr<const JZSpriteActionSet> JZGameResourceManager::actions(const st
     auto it = m_actionSets.find(key);
     if (it != m_actionSets.end())
         return it->second;
+    // v2: 短名就是 manifest 里的动画别名, 第一次用到才读那个动画文件。
+    if (m_actionDefs.find(key) == m_actionDefs.end() && m_animationFiles.count(key))
+        loadAnimation(key);
     const auto itDef = m_actionDefs.find(key);
     if (itDef == m_actionDefs.end())
         return nullptr;
@@ -580,4 +638,8 @@ void JZGameResourceManager::clear()
     m_plistFrames.clear();
     m_clips.clear();
     m_actionSets.clear();
+    m_animationFiles.clear();
+    m_loadedAnimations.clear();
+    m_manifestDir.clear();
+    m_terrainPath.clear();
 }

@@ -26,13 +26,13 @@ void eq(double a, double b, const char* what)
     check(std::fabs(a - b) < 1e-9, what);
 }
 
-void checkBody(const JZBody& b, double x, double y, double w, double h,
+void checkBody(const JZRectF& b, double x, double y, double w, double h,
                const char* what)
 {
-    eq(b.x, x, what);
-    eq(b.y, y, what);
-    eq(b.w, w, what);
-    eq(b.h, h, what);
+    eq(b.x(), x, what);
+    eq(b.y(), y, what);
+    eq(b.width(), w, what);
+    eq(b.height(), h, what);
 }
 
 JZTileset makeTileset(int tw, int th)
@@ -116,12 +116,12 @@ void testPointyOdd()
           "pointy odd AABB corner is outside hex");
 
     int hits = 0;
-    m.forEachSolid(JZBody(0, 0, 4, 4), [&](const JZBody&, int) { ++hits; });
+    m.forEachSolid(JZRectF(0, 0, 4, 4), [&](const JZRectF&, int) { ++hits; });
     check(hits == 0, "pointy odd corner has no solid hit");
     hits = 0;
-    m.forEachSolid(JZBody(15, 15, 10, 10), [&](const JZBody& b, int id) {
+    m.forEachSolid(JZRectF(15, 15, 10, 10), [&](const JZRectF& b, int id) {
         ++hits;
-        check(id == 0 && b.x == 0 && b.y == 0, "pointy odd center hit payload");
+        check(id == 0 && b.x() == 0 && b.y() == 0, "pointy odd center hit payload");
     });
     check(hits == 1, "pointy odd center has exactly one solid hit");
 
@@ -168,7 +168,7 @@ void testFlatOdd()
     check(!m.cellAtWorld(2, 2, col, row), "flat odd AABB corner is outside hex");
 
     int hits = 0;
-    m.forEachSolid(JZBody(0, 0, 4, 4), [&](const JZBody&, int) { ++hits; });
+    m.forEachSolid(JZRectF(0, 0, 4, 4), [&](const JZRectF&, int) { ++hits; });
     check(hits == 0, "flat odd corner has no solid hit");
 
     int q = 9, r = 9;

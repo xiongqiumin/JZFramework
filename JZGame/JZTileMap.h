@@ -3,7 +3,7 @@
 #pragma once
 
 #include "JZGameGlobal.h"
-#include "JZBody.h"
+#include "JZRectF.h"
 #include "JZPixmap.h"
 #include "JZPoint.h"
 #include "JZRect.h"
@@ -95,7 +95,7 @@ public:
     bool isIso() const { return m_grid == Grid::Iso; }
 
     // 格子在世界坐标里的 AABB (六边形 = 外接矩形)。
-    JZBody tileBody(int col, int row) const;
+    JZRectF tileBody(int col, int row) const;
     void tileCenter(int col, int row, double& cx, double& cy) const;
     // 世界/场景坐标 -> 格子。六边形用点在多边形内做精确判定 (不落在该格返回 false)。
     // (场景坐标 == 世界坐标, 可直接喂 JZSceneMouseEvent::scenePos)
@@ -132,12 +132,12 @@ public:
     void diamondVertices(int col, int row, double v[4][2]) const;
 
     // 绘制可见部分 (view 为世界坐标; 调用前 painter 已施加相机变换)。
-    void draw(JZPainter* painter, const JZBody& view) const;
+    void draw(JZPainter* painter, const JZRectF& view) const;
 
-    // 与 area 重叠的实心砖块回调 f(const JZBody&, int id)。
+    // 与 area 重叠的实心砖块回调 f(const JZRectF&, int id)。
     // 六边形会在 AABB 粗筛后做一次精确的多边形重叠判定, 不会误报外接矩形四角。
     template <class F>
-    void forEachSolid(const JZBody& area, F&& f) const
+    void forEachSolid(const JZRectF& area, F&& f) const
     {
         if (isEmpty())
             return;
@@ -148,7 +148,7 @@ public:
                 const int id = tileAt(c, r);
                 if (id < 0 || !isSolidId(id))
                     continue;
-                const JZBody b = tileBody(c, r);
+                const JZRectF b = tileBody(c, r);
                 if (!b.intersects(area))   // 范围只是粗筛, 必须再做一次真重叠
                     continue;
                 if (isHex() && !hexOverlaps(c, r, area))
@@ -162,14 +162,14 @@ public:
 
 private:
     // area 覆盖的格子索引范围 (已夹到图内); 六边形按错开后的外接矩形放宽。
-    void queryCells(const JZBody& area, int& c0, int& c1, int& r0, int& r1) const;
+    void queryCells(const JZRectF& area, int& c0, int& c1, int& r0, int& r1) const;
     bool shifted(int index) const;   // 行(尖顶)/列(平顶)是否错开半格
     void hexCenter(int col, int row, double& cx, double& cy) const;
     bool hexContains(int col, int row, double x, double y) const;
-    bool hexOverlaps(int col, int row, const JZBody& area) const;
+    bool hexOverlaps(int col, int row, const JZRectF& area) const;
     // Iso: 菱形中心 = ((c-r)*tw/2 + tw/2, (c+r)*th/2 + th/2), (0,0) 的 AABB 落在原点。
     void isoCenter(int col, int row, double& cx, double& cy) const;
-    bool diamondOverlaps(int col, int row, const JZBody& area) const;
+    bool diamondOverlaps(int col, int row, const JZRectF& area) const;
     static int floorDiv2(int n) { return n >= 0 ? n / 2 : -((-n + 1) / 2); }
     static int ceilDiv2(int n) { return -floorDiv2(-n); }
 

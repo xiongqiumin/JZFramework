@@ -10,15 +10,21 @@
 输出目录默认是同级的 assets/ (mini_games/war/assets), 可用 -o 或环境变量 HEX_ASSETS 覆盖。
 素材本身不入库 (见 assets/.gitignore), 换机器就用这个脚本重建。
 
-输出布局与 gen_placeholder_assets.py 完全一致 (war 场景只认这一套):
+输出布局与 gen_placeholder_assets.py 完全一致 (v2 分级资源):
     data/*.csv                    玩法/表现数据表 (仓库内维护, 本脚本不生成)
-    terrain/terrain.png           地形图集
+    manifest.json                 总览: 版本/data/textures/terrain/animations 索引
+    terrain/terrain.png           地形图集; terrain/terrain.json 描述掩码表
     terrain/gold_mine.png
     castles/castle_blue.png / castle_red.png
     units/unit_<kind>.png         兵种图标
-    units/<kind>_<team>_<action>.png   每动作一张横向帧条 (grid clip)
+    units/<kind>_<team>/
+        sheet.png                 紧裁帧图集 (无空白)
+        frames.plist              标准 Cocos2D plist: 帧矩形/sourceSize/offset
+        animation.json            本文件自己的 clips/loop/时长/actionSets
     audio/*.wav                   BGM/战斗层/选中/3 种命中音 (war_scene.cpp 按名加载)
-    manifest.json                 data/textures/clips/actionSets 四段
+
+路径规则: manifest 里的路径相对 manifest 所在目录; animation.json 里的
+texture/plist 相对它自己所在目录; plist 的 textureFileName 相对 plist 所在目录。
 
 音频提取 (H3 素材不是直接能用的 PCM WAV):
   * Data/Heroes3.snd = u32 条目数 + 每条目 48 字节目录 (名字/ext/偏移/长度) + WAV 块;
@@ -30,9 +36,10 @@
     gen_placeholder_assets.gen_audio 的合成音, 保证六个文件齐全 (缺音频则静音)。
 
 导出原则 (不要再加裁剪/补帧逻辑):
-  1. 所有动作整组导出: DEF 的 group 里原来有多少帧就写多少帧, 一帧不裁、一帧不补;
-     manifest 的 grid count 直接用实际帧数 (各兵种同一动作的帧数可以不同)。
-  2. 一组内的所有帧共用同一个包围盒和缩放, 只在导出期算一次, 避免动作切换时尺寸跳变。
+  1. 所有动作整组导出: DEF 的 group 里原来有多少帧就写多少帧, 一帧不裁、一帧不补。
+  2. 保留 H3 原始体型: 取所有兵种全部动作的并集框, 全场共用同一个缩放系数;
+     再按每帧内容紧裁进 sheet.png, plist 的 sourceSize 保留 224x256 虚拟画布,
+     绘制时按 left/top 锚点还原, 不留透明空白也不抖动。
   3. 动作组号按 H3 实测: 0 行走 / 2 静止 / 5 死亡 / 11 近战向上攻击 /
      12 近战向下攻击 / 14 远程向上 / 15 远程向下。近战攻击用 g12, 远程攻击用 g15。
   4. 攻击帧间隔 = ATTACK_TOTAL_SECONDS(0.9s) / 组帧数; animations.csv 的 hit 列
@@ -61,6 +68,7 @@ import struct
 import subprocess
 import sys
 import wave
+from xml.sax.saxutils import escape
 
 from PIL import Image
 
@@ -74,6 +82,8 @@ import gen_placeholder_assets as placeholder
 DEFAULT_OUT = os.path.join(os.path.dirname(BASE), 'assets')
 
 SOURCE_W, SOURCE_H = 224, 256
+# 全场共用一个缩放框: 先按所有兵种的并集算出唯一 scale, 再统一套用,
+# 这样相对体型与 H3 一致, 又不会留一大片空白。
 BOX_W, BOX_H = 210, 240
 UNIT_W, UNIT_H = placeholder.UNIT_W, placeholder.UNIT_H
 TEAM_COLORS = placeholder.TEAM_COLORS
@@ -220,28 +230,20 @@ def raw_group_frames(data, d, group_id, team_color=None):
     return [frame_image(data, d, fr, team_color) for fr in g['frames']]
 
 
-def fit_frames(imgs):
-    """**整组帧共用**一个包围盒和缩放, 各帧按相对位置摆进去。
+def fit_frames(imgs, gbox):
+    """按**全场唯一**的 scale 摆放帧, 保留兵种间原始相对体型。
 
-    必须整组一起来: 逐帧各自裁透明边 + 居中会让同一只单位在待机/行走/攻击之间
-    尺寸跳变、身体左右滑动 (H3 的帧画布一样, 但可见内容宽高逐帧不同)。
+    gbox 是所有兵种所有动作内容的并集 (450x400 画布上的坐标)。所有帧都裁这同一
+    个窗口、用同一个 scale, 因此骑士仍比弓箭手大, 但整体缩放到填满 224x256 帧。
     """
-    boxes = [im.getbbox() for im in imgs]
-    boxes = [b for b in boxes if b]
-    if not boxes:
-        blank = Image.new('RGBA', (SOURCE_W, SOURCE_H), (0, 0, 0, 0))
-        return [blank.copy() for _ in imgs]
-    x0 = min(b[0] for b in boxes)
-    y0 = min(b[1] for b in boxes)
-    x1 = max(b[2] for b in boxes)
-    y1 = max(b[3] for b in boxes)
+    x0, y0, x1, y1 = gbox
     w, h = max(1, x1 - x0), max(1, y1 - y0)
     scale = min(BOX_W / w, BOX_H / h)
     size = (max(1, int(w * scale)), max(1, int(h * scale)))
     origin = ((SOURCE_W - size[0]) // 2, (SOURCE_H - size[1]) // 2)
     out = []
     for im in imgs:
-        crop = im.crop((x0, y0, x1, y1)).resize(size, Image.NEAREST)
+        crop = im.crop(gbox).resize(size, Image.NEAREST)
         canvas = Image.new('RGBA', (SOURCE_W, SOURCE_H), (0, 0, 0, 0))
         canvas.paste(crop, origin, crop)
         out.append(canvas)
@@ -442,6 +444,31 @@ def collect_from_h3(lod, anims):
     decoded = [frame_image(data, d, fr) for fr in d['groups'][0]['frames']]
     src['sea'] = {key: decoded[idx] for key, idx in SEA_SOURCES.items()}
 
+    # 先扫一遍所有兵种的全部动作, 取内容并集。后面所有帧共用这个窗口和缩放,
+    # 只做一次全局归一化 -> 兵种间相对大小与 H3 一致, 整体又填满帧画布。
+    boxes = []
+    for key, def_name, idle_g, move_g, atk_g, die_g in UNITS:
+        entry = next((e for e in lod['entries']
+                      if e['name'].lower() == def_name.lower()), None)
+        if entry is None:
+            continue
+        data = lodfmt.extract_entry(lod, entry)
+        d = deffmt.parse_def(data)
+        for g in d['groups']:
+            if g['group_id'] in (idle_g, move_g, atk_g, die_g):
+                for fr in g['frames']:
+                    b = frame_image(data, d, fr).getbbox()
+                    if b:
+                        boxes.append(b)
+    if boxes:
+        gbox = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes))
+    else:
+        gbox = (0, 0, SOURCE_W, SOURCE_H)
+    print('全局兵种内容框 %s, 统一缩放 %.2fx' % (
+        gbox, min(BOX_W / max(1, gbox[2] - gbox[0]),
+                  BOX_H / max(1, gbox[3] - gbox[1]))))
+
     for key, def_name, idle_g, move_g, atk_g, die_g in UNITS:
         entry = next((e for e in lod['entries']
                       if e['name'].lower() == def_name.lower()), None)
@@ -465,9 +492,9 @@ def collect_from_h3(lod, anims):
                 print('  %-7s DEF %s 动作组缺失, 用占位帧' % (key, def_name))
                 teams[team] = fallback_frames(key, team, anims)
                 continue
-            # 一只单位的**所有动作**共用同一个包围盒/缩放, 切换动作时尺寸才不会跳。
+            # 全场同一个 gbox + scale, 不逐兵种归一化。
             flat = [im for action, _, _ in ACTIONS for im in raw[action]]
-            fitted = iter(fit_frames(flat))
+            fitted = iter(fit_frames(flat, gbox))
             frames = {action: [next(fitted) for _ in raw[action]]
                       for action, _, _ in ACTIONS}
             teams[team] = frames
@@ -530,32 +557,22 @@ def export_terrain(src, out_dir):
     atlas.save(os.path.join(out_dir, 'terrain', 'terrain.png'))
     src['mine'].save(os.path.join(out_dir, 'terrain', 'gold_mine.png'))
 
-    header = os.path.join(os.path.dirname(os.path.abspath(out_dir)),
-                          'terrain_tiles.h')
-    with open(header, 'w', encoding='utf-8') as f:
-        f.write('// 由 war/tools/export_assets.py 生成, 不要手改。\n')
-        f.write('// 图集 %d 列 x %d 行, 每格 %dpx: 行0 草地变体 / 行1 道路 4 邻 / '
-                '行2 海面 8 邻。\n' % (TERRAIN_COLS, TERRAIN_ROWS, TILE_DST))
-        f.write('// 道路/海面的朝向是导出期旋转烘焙好的, 运行期只查表。\n')
-        f.write('#pragma once\n\nnamespace warterrain {\n\n')
-        f.write('const int kCols = %d;\n' % TERRAIN_COLS)
-        f.write('const int kTileSize = %d;\n' % TILE_DST)
-        f.write('const int kGrassBase = %d;   // 草地变体起点\n' % GRASS_BASE)
-        f.write('const int kGrassCount = %d;\n' % len(grass))
-        f.write('const int kRoadBase = %d;    // 4 邻 16 掩码起点\n' % ROAD_BASE)
-        f.write('const int kSeaBase = %d;     // 8 邻 256 掩码起点\n' % SEA_BASE)
-        f.write('const int kSeaWater = %d;    // 纯水砖 (无岸)\n' % sea_water)
-        f.write('\n// 4 邻掩码 (bit0=N 1=E 2=S 3=W) -> tile id\n')
-        f.write('const int kRoadByMask[16] = {\n')
-        for i in range(0, 16, 8):
-            f.write('    ' + ', '.join(str(v) for v in road_table[i:i + 8]) + ',\n')
-        f.write('};\n')
-        f.write('\n// 8 邻掩码 (bit0=N 1=NE 2=E 3=SE 4=S 5=SW 6=W 7=NW) -> tile id\n')
-        f.write('const int kSeaByMask[256] = {\n')
-        for i in range(0, 256, 16):
-            f.write('    ' + ', '.join(str(v) for v in sea_table[i:i + 16]) + ',\n')
-        f.write('};\n\n} // namespace warterrain\n')
-    print('tiles header ->', header)
+    # 地形描述数据化: 路径全部相对 terrain.json 所在目录, 不再生成 C++ 头文件。
+    terrain_def = {
+        'version': 1,
+        'texture': 'terrain.png',
+        'tileSize': [TILE_DST, TILE_DST],
+        'cols': TERRAIN_COLS,
+        'rows': TERRAIN_ROWS,
+        'grass': {'base': GRASS_BASE, 'count': len(grass)},
+        'road': {'base': ROAD_BASE, 'byMask': road_table},
+        'sea': {'base': SEA_BASE, 'byMask': sea_table, 'water': sea_water},
+    }
+    terrain_json = os.path.join(out_dir, 'terrain', 'terrain.json')
+    with open(terrain_json, 'w', encoding='utf-8') as f:
+        json.dump(terrain_def, f, ensure_ascii=False, indent=2)
+        f.write('\n')
+    print('terrain def ->', terrain_json)
 
 
 # ---- 写兵种帧条 / manifest ------------------------------------------------
@@ -577,31 +594,91 @@ def red_castle(img):
     return out
 
 
+def pack_frames(frames):
+    """把 224x256 帧按内容紧裁装箱; frames=[(name, image)]。
+
+    返回 (sheet, placed), placed=[(name, crop, bbox, x, y)]。
+    """
+    placed = []
+    x = y = row_h = 0
+    max_w = 1024
+    for name, im in frames:
+        bbox = im.getbbox()
+        if not bbox:
+            bbox = (0, 0, 1, 1)
+        crop = im.crop(bbox)
+        if x + crop.width > max_w:
+            x, y, row_h = 0, y + row_h, 0
+        placed.append((name, crop, bbox, x, y))
+        x += crop.width
+        row_h = max(row_h, crop.height)
+    w = max((px + crop.width for _, crop, _, px, _ in placed), default=1)
+    h = max((py + crop.height for _, crop, _, _, py in placed), default=1)
+    sheet = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+    for _, crop, _, px, py in placed:
+        sheet.paste(crop, (px, py))
+    return sheet, placed
+
+
+def write_unit_plist(path, placed):
+    """标准 Cocos2D plist: frame 是紧矩形, sourceSize 保留 224x256 虚拟画布。"""
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+        '<plist version="1.0">', '<dict>',
+        '  <key>frames</key>', '  <dict>',
+    ]
+    for name, crop, bbox, px, py in placed:
+        ox = bbox[0] + crop.width * 0.5 - SOURCE_W * 0.5
+        oy = bbox[1] + crop.height * 0.5 - SOURCE_H * 0.5
+        lines += [
+            '    <key>%s</key>' % escape(name),
+            '    <dict>',
+            '      <key>frame</key><string>{{%d,%d},{%d,%d}}</string>' %
+            (px, py, crop.width, crop.height),
+            '      <key>offset</key><string>{%g,%g}</string>' % (ox, oy),
+            '      <key>sourceSize</key><string>{%d,%d}</string>' %
+            (SOURCE_W, SOURCE_H),
+            '      <key>sourceColorRect</key><string>{{%d,%d},{%d,%d}}</string>' %
+            (bbox[0], bbox[1], crop.width, crop.height),
+            '      <key>rotated</key><false/>',
+            '    </dict>',
+        ]
+    lines += [
+        '  </dict>',
+        '  <key>metadata</key>',
+        '  <dict>',
+        '    <key>textureFileName</key><string>sheet.png</string>',
+        '  </dict>',
+        '</dict>', '</plist>', '',
+    ]
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines))
+
+
 def export_units(unit_groups, out_dir, anims):
-    """每个 (兵种, 阵营, 动作) 输出一张横向帧条, 返回 textures/clips/actionSets。"""
+    """每个 (兵种, 阵营) 一个目录: sheet.png + frames.plist + animation.json。"""
     units_dir = os.path.join(out_dir, 'units')
     os.makedirs(units_dir, exist_ok=True)
-    textures, clips, action_sets = {}, {}, {}
+    textures, animations = {}, {}
     for key in UNIT_KEYS:
         groups = unit_groups[key]
         icon = make_icon(groups['blue']['idle'][0])
         icon.save(os.path.join(units_dir, 'unit_%s.png' % key))
-        textures['unit_%s' % key] = {
-            'file': 'war_assets/units/unit_%s.png' % key}
+        textures['unit_%s' % key] = {'file': 'units/unit_%s.png' % key}
 
         for team in TEAM_COLORS:
             set_name = '%s_%s' % (key, team)
-            actions = {}
+            unit_dir = os.path.join(units_dir, set_name)
+            os.makedirs(unit_dir, exist_ok=True)
+            frames, clips, actions = [], {}, {}
+
             for action, clip_name, loop in ACTIONS:
-                frames = groups[team][action]
-                n = len(frames)
-                sheet = Image.new('RGBA', (UNIT_W * n, UNIT_H), (0, 0, 0, 0))
-                for i, im in enumerate(frames):
-                    sheet.paste(im, (i * UNIT_W, 0), im)
-                tex_key = '%s_%s' % (set_name, clip_name)
-                sheet.save(os.path.join(units_dir, tex_key + '.png'))
-                textures[tex_key] = {
-                    'file': 'war_assets/units/%s.png' % tex_key}
+                imgs = groups[team][action]
+                n = len(imgs)
+                names = ['%s_%d' % (clip_name, i) for i in range(n)]
+                frames.extend(zip(names, imgs))
 
                 # 攻击组整组保留; 帧间隔 = 固定攻击总时长 / 帧数。
                 # 其它动作的总时长仍跟 animations.csv 对齐。
@@ -610,37 +687,51 @@ def export_units(unit_groups, out_dir, anims):
                 else:
                     first, dur = anims[clip_name][1], anims[clip_name][2]
                     seconds = (first + (n - 1) * dur) / max(1, n)
-                clips[tex_key] = {'texture': tex_key,
-                                  'grid': [UNIT_W, UNIT_H, n, seconds],
-                                  'loop': bool(loop)}
-                act = {'clip': tex_key, 'loop': bool(loop)}
+                clips[clip_name] = {'frames': names, 'duration': seconds,
+                                    'loop': bool(loop)}
+                act = {'clip': clip_name, 'loop': bool(loop)}
                 # 表里只配"有没有 hit", 命中帧统一取最后一帧。
                 if anims[clip_name][4]:
                     act['events'] = {str(n - 1): 'hit'}
                 actions[clip_name] = act
-            action_sets[set_name] = actions
-        print('%s -> 2 阵营 x 4 动作' % key)
-    return textures, clips, action_sets
+
+            sheet, placed = pack_frames(frames)
+            sheet.save(os.path.join(unit_dir, 'sheet.png'))
+            write_unit_plist(os.path.join(unit_dir, 'frames.plist'), placed)
+            anim_def = {
+                'texture': 'sheet.png',
+                'plist': 'frames.plist',
+                'clips': clips,
+                'actionSets': {set_name: actions},
+            }
+            with open(os.path.join(unit_dir, 'animation.json'), 'w',
+                      encoding='utf-8') as f:
+                json.dump(anim_def, f, ensure_ascii=False, indent=2)
+                f.write('\n')
+            animations[set_name] = 'units/%s/animation.json' % set_name
+        print('%s -> 2 阵营 x 4 动作 (plist)' % key)
+    return textures, animations
 
 
 def build_manifest(unit_groups, out_dir):
-    """manifest 完全由本脚本生成, 结构/键名与 gen_placeholder_assets 一致。"""
+    """v2 manifest 只做总览: 数据/贴图/地形描述/动画文件索引。"""
     man = {
-        'data': dict((name[:-4], {'file': 'war_assets/data/' + name})
+        'version': 2,
+        'data': dict((name[:-4], {'file': 'data/' + name})
                      for name in placeholder.DATA_FILES),
+        'terrain': 'terrain/terrain.json',
         'textures': {
-            'terrain': {'file': 'war_assets/terrain/terrain.png'},
-            'gold_mine': {'file': 'war_assets/terrain/gold_mine.png'},
-            'castle_blue': {'file': 'war_assets/castles/castle_blue.png'},
-            'castle_red': {'file': 'war_assets/castles/castle_red.png'},
+            'terrain': {'file': 'terrain/terrain.png'},
+            'gold_mine': {'file': 'terrain/gold_mine.png'},
+            'castle_blue': {'file': 'castles/castle_blue.png'},
+            'castle_red': {'file': 'castles/castle_red.png'},
         },
-        'clips': {}, 'actionSets': {},
+        'animations': {},
     }
-    textures, clips, action_sets = export_units(
+    textures, animations = export_units(
         unit_groups, out_dir, read_anims(out_dir))
     man['textures'].update(textures)
-    man['clips'].update(clips)
-    man['actionSets'].update(action_sets)
+    man['animations'].update(animations)
     return man
 
 

@@ -246,7 +246,7 @@ void DanmakuScene::update(double dt)
     m_playerShots.removeIf([](const JZSprite& s) { return s.alpha <= 0.0 || s.y < -30; });
 
     // ---- 碰撞: 玩家弹 vs Boss (AABB) ----
-    JZBody bossBody = JZBody::fromCenter(m_bx, m_by, 110, 80);
+    JZRectF bossBody = JZRectF::fromCenter(m_bx, m_by, 110, 80);
     m_playerShots.forEachOverlap(bossBody, [&](JZSprite& s) {
         s.alpha = 0;                       // 标记删除 (循环结束后统一清)
         m_bossHp--;
@@ -274,7 +274,7 @@ void DanmakuScene::update(double dt)
     }
 
     // ---- 碰撞: 敌弹 vs 玩家 (小判定点; 无敌帧内只清弹不扣血) ----
-    JZBody playerBody = JZBody::fromCenter(m_px, m_my, 7, 7);
+    JZRectF playerBody = JZRectF::fromCenter(m_px, m_my, 7, 7);
     if (m_invuln == 0) {
         m_enemyBullets.forEachOverlap(playerBody, [&](JZSprite& s) {
             s.alpha = 0;
@@ -602,7 +602,7 @@ void DanmakuScene::render(JZPainter* p)
     }
     m_actors.draw(p);
 
-    m_fx.draw(p, JZBody(0, 0, w, h));
+    m_fx.draw(p, JZRectF(0, 0, w, h));
 
     // 判定点 (精准模式下显示: 弹幕游戏的"真正的你")
     if (m_focus && !m_over) {

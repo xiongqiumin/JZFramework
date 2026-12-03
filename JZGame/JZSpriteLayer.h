@@ -4,7 +4,7 @@
 
 #include "JZGameGlobal.h"
 #include "JZSprite.h"
-#include "JZBody.h"
+#include "JZRectF.h"
 #include "JZSpatialIndex.h"
 
 #include <algorithm>
@@ -76,13 +76,13 @@ public:
     void advanceAnimations(double dt) { for (auto& s : m_sprites) s->advance(dt); }
 
     void draw(JZPainter* painter) const;
-    void drawVisible(JZPainter* painter, const JZBody& view) const;
-    size_t countVisible(const JZBody& view) const;
+    void drawVisible(JZPainter* painter, const JZRectF& view) const;
+    size_t countVisible(const JZRectF& view) const;
 
     // 与 area 重叠的精灵 (跳过隐藏/全透明的: 死掉的子弹不该再参与碰撞判定)。
     // 两层判定: body (boundingRect) 粗筛 → shapeWorld (精确形状)。
     template <class F>
-    void forEachOverlap(const JZBody& area, F&& f)
+    void forEachOverlap(const JZRectF& area, F&& f)
     {
         forEachOverlap(JZShape2D::rect(area), std::forward<F>(f));
     }
@@ -90,7 +90,7 @@ public:
     template <class F>
     void forEachOverlap(const JZShape2D& area, F&& f)
     {
-        const JZBody box = area.bounds();
+        const JZRectF box = area.bounds();
         for (auto& s : m_sprites) {
             if (!s->visible || s->alpha <= 0.0)
                 continue;
@@ -122,7 +122,7 @@ public:
         syncIndex();
     }
     // 与 forEachOverlap 同语义的候选查询 (仍是精确形状过滤), 结果 drop 进 out。
-    size_t queryIndex(const JZBody& area, std::vector<const JZSprite*>& out) const;
+    size_t queryIndex(const JZRectF& area, std::vector<const JZSprite*>& out) const;
     size_t indexCellCount() const { return m_index.cellCount(); }
 
 private:

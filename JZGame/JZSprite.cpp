@@ -56,7 +56,7 @@ bool JZSprite::collidesWith(const JZSprite& other) const
     return mine.intersects(theirs);
 }
 
-JZBody JZSprite::body() const
+JZRectF JZSprite::body() const
 {
     double w = 0, h = 0;
     effectiveSize(w, h);
@@ -70,5 +70,5 @@ JZBody JZSprite::body() const
     const bool mirrorY = (scaleY < 0);
     const double leftFactor = mirrorX ? (1.0 - anchorX) : anchorX;
     const double topFactor = mirrorY ? (1.0 - anchorY) : anchorY;
-    return JZBody(x - leftFactor * sw, y - topFactor * sh, sw, sh);
+    return JZRectF(x - leftFactor * sw, y - topFactor * sh, sw, sh);
 }

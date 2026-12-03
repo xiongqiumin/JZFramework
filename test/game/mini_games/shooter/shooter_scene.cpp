@@ -327,7 +327,7 @@ void ShooterScene::render(JZPainter* p)
     if (!m_over && !blink)
         drawShip(p, m_playerX, m_playerY, JZColor(120, 220, 255), m_invuln > 0);
 
-    m_particles.draw(p, JZBody(0, 0, width(), height()));
+    m_particles.draw(p, JZRectF(0, 0, width(), height()));
 
     if (m_frameDraws > m_peakDraws) m_peakDraws = m_frameDraws;
 

@@ -3,7 +3,7 @@
 #pragma once
 
 #include "JZGameGlobal.h"
-#include "JZBody.h"
+#include "JZRectF.h"
 
 #include <cmath>
 #include <cstddef>
@@ -38,7 +38,7 @@ public:
     void setCellSize(double size);
     double cellSize() const { return m_cell; }
 
-    void insert(const void* payload, const JZBody& box);
+    void insert(const void* payload, const JZRectF& box);
 
     // 插入次数 (不是去重后的对象数; 同一对象插两次算 2)。
     size_t payloadCount() const { return m_count; }
@@ -48,10 +48,10 @@ public:
     size_t largeCount() const { return m_large.size(); }
 
     // 与 area 重叠的候选 (会先 clear out)。同一 payload 只出现一次。
-    void query(const JZBody& area, std::vector<const void*>& out) const;
+    void query(const JZRectF& area, std::vector<const void*>& out) const;
 
     // 遍历所有非空格子的世界矩形 (调试绘制)。
-    void forEachCell(const std::function<void(const JZBody&)>& f) const;
+    void forEachCell(const std::function<void(const JZRectF&)>& f) const;
 
 private:
     using Key = uint64_t;

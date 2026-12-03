@@ -85,14 +85,14 @@ bool rectVsCapsule(const JZShape2D& r, const JZShape2D& cap)
 
 } // namespace
 
-JZShape2D JZShape2D::rect(const JZBody& b)
+JZShape2D JZShape2D::rect(const JZRectF& b)
 {
     JZShape2D s;
     s.kind = Rect;
     s.cx = b.centerX();
     s.cy = b.centerY();
-    s.hw = b.w * 0.5;
-    s.hh = b.h * 0.5;
+    s.hw = b.width() * 0.5;
+    s.hh = b.height() * 0.5;
     return s;
 }
 
@@ -129,20 +129,20 @@ JZShape2D JZShape2D::capsule(double ax, double ay, double bx, double by, double 
     return s;
 }
 
-JZBody JZShape2D::bounds() const
+JZRectF JZShape2D::bounds() const
 {
     switch (kind) {
     case Circle:
-        return JZBody(cx - r, cy - r, r * 2, r * 2);
+        return JZRectF(cx - r, cy - r, r * 2, r * 2);
     case Capsule: {
         const double x0 = std::min(cx, bx) - r;
         const double y0 = std::min(cy, by) - r;
         const double x1 = std::max(cx, bx) + r;
         const double y1 = std::max(cy, by) + r;
-        return JZBody(x0, y0, x1 - x0, y1 - y0);
+        return JZRectF(x0, y0, x1 - x0, y1 - y0);
     }
     default:
-        return JZBody(cx - hw, cy - hh, hw * 2, hh * 2);
+        return JZRectF(cx - hw, cy - hh, hw * 2, hh * 2);
     }
 }
 

@@ -101,6 +101,12 @@ private:
     using Cell = std::pair<int, int>;
 
     struct Unit : public JZAnimatedSprite {
+        // width/height 只管显示; 碰撞由 shapeWorld() 用 hitRadius 单独定义。
+        JZShape2D shapeWorld() const override
+        {
+            return JZShape2D::circle(x, y, hitRadius > 0 ? hitRadius : 12.0);
+        }
+
         int id = 0;
         Team team = Team::Blue;
         UnitKind kind = UnitKind::Sword;
@@ -198,7 +204,7 @@ private:
     void resetBattle(uint32_t seed = 0);
 
     // ---- 查询 ----
-    JZBody mapExtent() const;
+    JZRectF mapExtent() const;
     bool inMap(int c, int r) const;
     bool walkableAt(int c, int r) const;
     bool castleOccupies(int c, int r) const;
@@ -308,6 +314,11 @@ private:
 
     int m_loadStep = 0;                 // 分步加载进度 (0..loadStepCount)
     int m_loadKind = 0;
+    // terrain.json 的自动选砖表 (替代生成的 terrain_tiles.height())
+    int m_grassBase = 0, m_grassCount = 0;
+    int m_roadBase = 0, m_seaBase = 0, m_seaWater = 0;
+    std::vector<int> m_roadByMask;
+    std::vector<int> m_seaByMask;
     JZPixmap m_atlas;
     JZTileset m_tileset;
     JZTileMap m_map;                // 草地渲染层 (H3 GRASTL)

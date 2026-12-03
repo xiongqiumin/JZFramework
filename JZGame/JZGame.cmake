@@ -61,7 +61,6 @@ set(JZGame_SOURCES
     JZUtilityAI.cpp
     # 2D 基础: 碰撞体(AABB) / 精确形状 / 图元族 / 动画播放器 / 带动画的精灵
     #   图元族对齐 QGraphicsItem: 基类 + 形状基类 + Rect/Ellipse/Pixmap 三个叶子
-    JZBody.h
     JZShape2D.h
     JZShape2D.cpp
     # 物理: 宽相空间索引 + 运动学移动(轴分离扫掠) + 射线 + 接触/触发

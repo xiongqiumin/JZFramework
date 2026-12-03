@@ -8,7 +8,7 @@
 #include "JZCamera2D.h"
 #include "JZSpriteLayer.h"
 #include "JZSceneMouseEvent.h"
-#include "JZBody.h"
+#include "JZRectF.h"
 #include "JZColor.h"
 #include "JZPixmap.h"
 #include "JZRect.h"
@@ -168,11 +168,11 @@ public:
     JZCamera2D& camera() { return m_camera; }
     const JZCamera2D& camera() const { return m_camera; }
     void followCamera(double targetX, double targetY);
-    JZBody visibleWorld() const;    // 相机当前覆盖的世界矩形 (可直接喂 drawVisible)
+    JZRectF visibleWorld() const;    // 相机当前覆盖的世界矩形 (可直接喂 drawVisible)
     // 世界 AABB 是否落在相机可见区内 (剔除用)。
     // ⚠ 名字不能叫 isVisible: 那会遮蔽 JZWidget::isVisible() (控件可见性),
     //   于是 scene->isVisible() 就没法调了。
-    bool isWorldVisible(const JZBody& worldBody, double pad = 0.0) const;
+    bool isWorldVisible(const JZRectF& worldBody, double pad = 0.0) const;
 
     // ---- 物理 (可选) ----
     // 第一次 physics() 时惰性创建; 逻辑步里 update(dt) 之后自动 step(dt)。
@@ -218,10 +218,10 @@ public:
     void forEach(F&& f) const { layer().forEach(std::forward<F>(f)); }
     void advanceAnimations(double dt) { for (auto& l : m_layers) l->advanceAnimations(dt); }
     void draw(JZPainter* p) const { layer().draw(p); }
-    void drawVisible(JZPainter* p, const JZBody& v) const { layer().drawVisible(p, v); }
-    size_t countVisible(const JZBody& v) const { return layer().countVisible(v); }
+    void drawVisible(JZPainter* p, const JZRectF& v) const { layer().drawVisible(p, v); }
+    size_t countVisible(const JZRectF& v) const { return layer().countVisible(v); }
     template <class F>
-    void forEachOverlap(const JZBody& b, F&& f) { layer().forEachOverlap(b, std::forward<F>(f)); }
+    void forEachOverlap(const JZRectF& b, F&& f) { layer().forEachOverlap(b, std::forward<F>(f)); }
     template <class F>
     void forEachOverlap(const JZShape2D& s, F&& f) { layer().forEachOverlap(s, std::forward<F>(f)); }
 

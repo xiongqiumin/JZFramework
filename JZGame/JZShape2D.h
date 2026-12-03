@@ -3,7 +3,7 @@
 #pragma once
 
 #include "JZGameGlobal.h"
-#include "JZBody.h"
+#include "JZRectF.h"
 #include "JZPoint.h"
 
 // ============================================================================
@@ -27,13 +27,13 @@ struct JZGAME_API JZShape2D
     double r = 0.0;              // Circle / Capsule 半径
     double bx = 0.0, by = 0.0;   // Capsule 端点 B (A = cx,cy)
 
-    static JZShape2D rect(const JZBody& b);
+    static JZShape2D rect(const JZRectF& b);
     static JZShape2D rect(double cx, double cy, double hw, double hh);
     static JZShape2D circle(double cx, double cy, double r);
     static JZShape2D capsule(double ax, double ay, double bx, double by, double r);
 
     // 形状的外接矩形 (与 JZSprite::body() 同口径, 用于粗筛/剔除)。
-    JZBody bounds() const;
+    JZRectF bounds() const;
 
     bool containsPoint(double x, double y) const;
     bool intersects(const JZShape2D& other) const;

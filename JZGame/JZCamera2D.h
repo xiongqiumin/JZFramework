@@ -3,7 +3,7 @@
 #pragma once
 
 #include "JZGameGlobal.h"
-#include "JZBody.h"
+#include "JZRectF.h"
 
 #include <algorithm>
 #include <cmath>
@@ -71,11 +71,11 @@ public:
 
     // ---- 世界边界 (可选; 设了才钳制) ----
     // 世界矩形可以不是原点起始 (如 (-200,-100, 4000, 800))。
-    void setWorldBounds(const JZBody& bounds);  // w/h<=0 等价 clearWorldBounds()
+    void setWorldBounds(const JZRectF& bounds);  // w/h<=0 等价 clearWorldBounds()
     void setWorldSize(double w, double h);      // 简写: 世界 = (0,0,w,h)
     void clearWorldBounds();
     bool hasWorldBounds() const { return m_hasBounds; }
-    const JZBody& worldBounds() const { return m_bounds; }
+    const JZRectF& worldBounds() const { return m_bounds; }
 
     // ---- 平滑跟随 ----
     // rate: 每秒收敛速度 (推荐 6~12); 越大越"跟得紧", <=0 = 硬跟随。
@@ -94,11 +94,11 @@ public:
     double screenToWorldY(double sy) const;
 
     // ---- 可见区 / 剔除 ----
-    // 视口覆盖的世界矩形 (JZBody: 左上角 + 尺寸; 视口尺寸为 0 时返回零尺寸)
-    JZBody visibleRect() const;
+    // 视口覆盖的世界矩形 (JZRectF: 左上角 + 尺寸; 视口尺寸为 0 时返回零尺寸)
+    JZRectF visibleRect() const;
     // 世界 AABB 是否与可见区相交; pad 把可见区四边各外扩 pad 个世界单位
     // (大贴图/拖尾特效的包围盒比实际小的时候给它留余量)
-    bool isVisible(const JZBody& worldBody, double pad = 0.0) const;
+    bool isVisible(const JZRectF& worldBody, double pad = 0.0) const;
 
     // ---- 施加到画笔: 之后所有绘制都用世界坐标 ----
     // 只做 translate/scale, 不改 clip(裁剪仍由控件/脏区决定)。
@@ -116,7 +116,7 @@ private:
     double m_followRate = 8.0; // 每秒收敛速度
     bool   m_hasBounds = false;
     bool   m_explicitPos = false;   // false = 还没定位过, 自动居中 (恒等变换)
-    JZBody m_bounds;
+    JZRectF m_bounds;
 };
 
 #endif // !JZ_GAME_CAMERA2D_H_

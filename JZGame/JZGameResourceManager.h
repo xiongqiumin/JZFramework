@@ -3,12 +3,14 @@
 #pragma once
 
 #include "JZGameGlobal.h"
+#include "JZJson/JZJson.h"
 #include "JZAnimClip.h"
 #include "JZPixmap.h"
 #include "JZSpriteAction.h"
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -23,6 +25,7 @@ public:
     void addSearchPath(const std::string& dir);
 
     bool loadManifest(const std::string& file);
+    std::string terrainPath() const { return m_terrainPath; }   // v2: terrain 描述文件
 
     JZPixmap pixmap(const std::string& key);
     std::shared_ptr<const JZAnimClip> clip(const std::string& key);
@@ -68,13 +71,20 @@ private:
     };
 
     std::string resolve(const std::string& rel) const;
+    static std::string dirOf(const std::string& path);
+    static std::string joinPath(const std::string& dir, const std::string& rel);
     JZPixmap loadPixmap(const PixDef& def);
     bool loadPlist(const std::string& rel, const std::string& atlasKey, const PixDef& def);
     JZPixmap buildClipTexture(const ClipDef& def) const;
     std::vector<std::string> invalidateForTexture(const std::string& key);
+    bool loadAnimation(const std::string& alias);
 
     std::string m_baseDir;
     std::vector<std::string> m_paths;
+    std::string m_manifestDir;                              // v2: manifest 所在目录
+    std::string m_terrainPath;                              // v2: terrain 描述文件
+    std::map<std::string, std::string> m_animationFiles;     // 别名 -> 动画 JSON (相对 baseDir)
+    std::set<std::string> m_loadedAnimations;
     std::map<std::string, PixDef> m_pixDefs;
     std::map<std::string, ClipDef> m_clipDefs;
     std::map<std::string, std::map<std::string, ActionDef>> m_actionDefs;

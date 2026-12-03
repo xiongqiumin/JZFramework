@@ -38,7 +38,7 @@ public:
     double cutDeg = 0.0;    // 切口方向 (度, 0 = 3 点钟, 顺时针); 半块按它画哪半边
 
     JZShape2D shapeWorld() const override;
-    JZBody body() const override;
+    JZRectF body() const override;
 
 protected:
     void onDraw(JZPainter* painter) const override;

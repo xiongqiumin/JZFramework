@@ -14,7 +14,7 @@ class JZPainter;
 // ============================================================================
 // 图元族 (基础图元集中在本文件; 每个类都是独立的可替换类型, 只是不再一文件一类)。
 //
-//   QGraphicsItem                 -> JZSprite          (抽象基类, 见 JZSprite.h)
+//   QGraphicsItem                 -> JZSprite          (抽象基类, 见 JZSprite.height())
 //   QAbstractGraphicsShapeItem    -> JZShapeSprite     (抽象: 填充色 + 描边)
 //   QGraphicsRectItem             -> JZRectSprite
 //   QGraphicsEllipseItem          -> JZEllipseSprite
@@ -66,7 +66,7 @@ public:
     int lineWidth = 2;
 
     JZShape2D shapeWorld() const override;
-    JZBody body() const override;   // 端点胶囊的外接框 (锚点中心 AABB 会漏粗筛)
+    JZRectF body() const override;   // 端点胶囊的外接框 (锚点中心 AABB 会漏粗筛)
 
 protected:
     void onDraw(JZPainter* painter) const override;

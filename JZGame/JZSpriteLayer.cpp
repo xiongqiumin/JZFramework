@@ -41,7 +41,7 @@ void JZSpriteLayer::syncIndex() const
         rebuildIndex();
 }
 
-size_t JZSpriteLayer::queryIndex(const JZBody& area, std::vector<const JZSprite*>& out) const
+size_t JZSpriteLayer::queryIndex(const JZRectF& area, std::vector<const JZSprite*>& out) const
 {
     out.clear();
     if (m_sprites.empty())
@@ -80,7 +80,7 @@ void JZSpriteLayer::draw(JZPainter* painter) const
         s->draw(painter);
 }
 
-void JZSpriteLayer::drawVisible(JZPainter* painter, const JZBody& view) const
+void JZSpriteLayer::drawVisible(JZPainter* painter, const JZRectF& view) const
 {
     if (!painter)
         return;
@@ -99,7 +99,7 @@ void JZSpriteLayer::drawVisible(JZPainter* painter, const JZBody& view) const
         s->draw(painter);
 }
 
-size_t JZSpriteLayer::countVisible(const JZBody& view) const
+size_t JZSpriteLayer::countVisible(const JZRectF& view) const
 {
     size_t n = 0;
     for (const auto& s : m_sprites) {

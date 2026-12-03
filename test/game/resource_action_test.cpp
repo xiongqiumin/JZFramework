@@ -48,6 +48,7 @@ int test_game_resource_action()
     const std::string atlas = dir + "ra_test_atlas.png";
     const std::string plist = dir + "ra_test.plist";
     const std::string manifest = dir + "ra_test_manifest.json";
+    const std::string animation = dir + "ra_test_animation.json";
     const std::string rotPng = dir + "ra_test_rot.png";
 
     {
@@ -95,15 +96,17 @@ int test_game_resource_action()
         "</dict></dict></plist>\n");
 
     writeText(manifest,
-        "{\"atlases\":{\"sheet\":{\"texture\":\"ra_test_atlas.png\","
+        "{\"version\":2,\"atlases\":{\"sheet\":{\"texture\":\"ra_test_atlas.png\","
         "\"plist\":\"ra_test.plist\"}},"
-        "\"clips\":{\"walk\":{\"atlas\":\"sheet\","
-        "\"frames\":[\"walk_0\",\"walk_1\"],\"duration\":1.0,\"loop\":true},"
-        "\"die\":{\"atlas\":\"sheet\",\"frames\":[\"walk_1\"],"
-        "\"duration\":1.0,\"loop\":false},"
-        "\"rot\":{\"atlas\":\"sheet\",\"frames\":[\"rot\"],\"duration\":1.0},"
-        "\"trim\":{\"atlas\":\"sheet\",\"frames\":[\"trim\"],\"duration\":1.0},"
-        "\"mixed\":{\"atlas\":\"sheet\",\"frames\":[\"walk_0\","
+        "\"animations\":{\"hero\":\"ra_test_animation.json\"}}");
+    writeText(animation,
+        "{\"texture\":\"ra_test_atlas.png\",\"plist\":\"ra_test.plist\","
+        "\"clips\":{"
+        "\"walk\":{\"frames\":[\"walk_0\",\"walk_1\"],\"duration\":1.0,\"loop\":true},"
+        "\"die\":{\"frames\":[\"walk_1\"],\"duration\":1.0,\"loop\":false},"
+        "\"rot\":{\"frames\":[\"rot\"],\"duration\":1.0},"
+        "\"trim\":{\"frames\":[\"trim\"],\"duration\":1.0},"
+        "\"mixed\":{\"frames\":[\"walk_0\","
         "{\"name\":\"walk_1\",\"duration\":0.25},"
         "{\"frame\":\"walk_0\",\"delay\":0.4}],"
         "\"duration\":1.0,\"loop\":false}},"
@@ -117,21 +120,21 @@ int test_game_resource_action()
     check(res->loadManifest(manifest), "manifest loads");
     const JZPixmap tex = res->pixmap("sheet");
     check(!tex.isNull() && tex.width() == 32, "plist atlas texture loads");
-    auto clip = res->clip("walk");
+    auto clip = res->clip("hero/walk");
     check(clip && clip->frameCount() == 2, "plist frames become a clip");
     check(clip->frames[1].source == JZRect(16, 0, 16, 16), "plist frame rect is exact");
 
-    auto mixed = res->clip("mixed");
+    auto mixed = res->clip("hero/mixed");
     check(mixed && mixed->frameCount() == 3, "mixed frame formats produce a clip");
     check(mixed && mixed->frames[0].duration == 1.0 &&
           mixed->frames[1].duration == 0.25 &&
           mixed->frames[2].duration == 0.4,
           "per-frame duration overrides clip default (duration/delay keys)");
 
-    auto rotClip = res->clip("rot");
+    auto rotClip = res->clip("hero/rot");
     check(rotClip && rotClip->frameCount() == 1 && rotClip->frames[0].rotated,
           "rotated flag is parsed");
-    auto trimClip = res->clip("trim");
+    auto trimClip = res->clip("hero/trim");
     check(trimClip && trimClip->frameCount() == 1 &&
           trimClip->frames[0].sourceW == 16 &&
           trimClip->frames[0].sourceColorRect == JZRect(8, 0, 8, 16) &&
@@ -196,14 +199,14 @@ int test_game_resource_action()
         const JZColor right = pixel(canvas, 37, 32);
         check(left.blue() > left.red() && right.red() > right.blue(),
               "flipX mirrors the sprite horizontally");
-        const JZBody b = [] {
+        const JZRectF b = [] {
             JZRectSprite m;
             m.width = m.height = 16;
             m.x = m.y = 32;
             m.flipX = true;
             return m.body();
         }();
-        check(b.x == 24 && b.w == 16, "flipX keeps the centered anchor in place");
+        check(b.x() == 24 && b.width() == 16, "flipX keeps the centered anchor in place");
     }
 
     // 色相染色: 同一 key + delta 复用同一份结果 (只算一次), 不等同原图。

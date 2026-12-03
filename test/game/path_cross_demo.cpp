@@ -399,11 +399,11 @@ bool CrossScene::canStandTerrain(const Mover& u, double x, double y) const
     if (x < 0 || y < 0 || x >= m_cols * kTile || y >= m_rows * kTile)
         return false;
     const double r = u.hitRadius > 0 ? u.hitRadius : 12.0;
-    const JZBody area = JZBody::fromCenter(x, y, r * 2.0, r * 2.0);
+    const JZRectF area = JZRectF::fromCenter(x, y, r * 2.0, r * 2.0);
     const JZShape2D self = JZShape2D::circle(x, y, r);
 
     bool blocked = false;
-    m_map.forEachSolid(area, [&](const JZBody& b, int) {
+    m_map.forEachSolid(area, [&](const JZRectF& b, int) {
         if (JZShape2D::rect(b).intersects(self))
             blocked = true;
     });

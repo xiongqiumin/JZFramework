@@ -3,7 +3,7 @@
 #pragma once
 
 #include "JZGameGlobal.h"
-#include "JZBody.h"
+#include "JZRectF.h"
 #include "JZShape2D.h"
 #include "JZSpatialIndex.h"
 
@@ -26,7 +26,7 @@ class JZSprite;
 //   * 没有 (也不打算有): 质量/冲量/摩擦/弹性/旋转动力学/堆叠/关节/CCD。
 //     真需要这些请嵌 Box2D, 不要在这里长出来。
 //
-// 坐标系与 JZBody 一致 (世界坐标 = 场景坐标, double)。物理必须在固定逻辑步里跑
+// 坐标系与 JZRectF 一致 (世界坐标 = 场景坐标, double)。物理必须在固定逻辑步里跑
 // (JZGameScene::onLogicTick), 不要用渲染帧的墙钟 dt。
 //
 // 形状: 复用 JZShape2D (Rect / Circle / Capsule), 都是轴对齐的。

@@ -20,37 +20,37 @@ bool passFilter(uint32_t layerA, uint32_t maskA, uint32_t layerB, uint32_t maskB
 
 // 沿单轴扫掠: 当前上限是 limit (与 positive 同向), 撞到这个障碍后还能走多远。
 // 判据是"AABB 间隙", 所以对任意速度都不会穿模; 静态形状一律按外接框处理。
-double axisLimit(const JZBody& box, bool positive, double limit, bool axisX,
-                 const JZBody& solid, bool& hit)
+double axisLimit(const JZRectF& box, bool positive, double limit, bool axisX,
+                 const JZRectF& solid, bool& hit)
 {
     if (axisX) {
         // 另一轴必须真的重叠 (留 skin)
-        if (solid.y >= box.y + box.h - kSkin || solid.y + solid.h <= box.y + kSkin)
+        if (solid.y() >= box.y() + box.height() - kSkin || solid.y() + solid.height() <= box.y() + kSkin)
             return limit;
         if (positive) {
-            const double gap = solid.x - (box.x + box.w);
+            const double gap = solid.x() - (box.x() + box.width());
             if (gap >= -kSkin && gap < limit) {
                 hit = true;
                 return std::max(0.0, gap);
             }
         } else {
-            const double gap = (solid.x + solid.w) - box.x;
+            const double gap = (solid.x() + solid.width()) - box.x();
             if (gap <= kSkin && gap > limit) {
                 hit = true;
                 return std::min(0.0, gap);
             }
         }
     } else {
-        if (solid.x >= box.x + box.w - kSkin || solid.x + solid.w <= box.x + kSkin)
+        if (solid.x() >= box.x() + box.width() - kSkin || solid.x() + solid.width() <= box.x() + kSkin)
             return limit;
         if (positive) {
-            const double gap = solid.y - (box.y + box.h);
+            const double gap = solid.y() - (box.y() + box.height());
             if (gap >= -kSkin && gap < limit) {
                 hit = true;
                 return std::max(0.0, gap);
             }
         } else {
-            const double gap = (solid.y + solid.h) - box.y;
+            const double gap = (solid.y() + solid.height()) - box.y();
             if (gap <= kSkin && gap > limit) {
                 hit = true;
                 return std::min(0.0, gap);
@@ -61,7 +61,7 @@ double axisLimit(const JZBody& box, bool positive, double limit, bool axisX,
 }
 
 // 射线 vs 轴对齐矩形 (slab)。t 归一化 [0,1]; 起点在矩形内返回 false (调用方另行判 contains)。
-bool rayRect(double x0, double y0, double dx, double dy, const JZBody& r,
+bool rayRect(double x0, double y0, double dx, double dy, const JZRectF& r,
              double& t, double& nx, double& ny)
 {
     double tmin = 0.0, tmax = 1.0;
@@ -69,12 +69,12 @@ bool rayRect(double x0, double y0, double dx, double dy, const JZBody& r,
     double sign = 0.0;
 
     if (std::fabs(dx) < 1e-12) {
-        if (x0 < r.x || x0 > r.x + r.w)
+        if (x0 < r.x() || x0 > r.x() + r.width())
             return false;
     } else {
         const double inv = 1.0 / dx;
-        double t1 = (r.x - x0) * inv;
-        double t2 = (r.x + r.w - x0) * inv;
+        double t1 = (r.x() - x0) * inv;
+        double t2 = (r.x() + r.width() - x0) * inv;
         if (t1 > t2)
             std::swap(t1, t2);
         if (t1 > tmin) {
@@ -88,12 +88,12 @@ bool rayRect(double x0, double y0, double dx, double dy, const JZBody& r,
     }
 
     if (std::fabs(dy) < 1e-12) {
-        if (y0 < r.y || y0 > r.y + r.h)
+        if (y0 < r.y() || y0 > r.y() + r.height())
             return false;
     } else {
         const double inv = 1.0 / dy;
-        double t1 = (r.y - y0) * inv;
-        double t2 = (r.y + r.h - y0) * inv;
+        double t1 = (r.y() - y0) * inv;
+        double t2 = (r.y() + r.height() - y0) * inv;
         if (t1 > t2)
             std::swap(t1, t2);
         if (t1 > tmin) {
@@ -213,10 +213,10 @@ bool rayShape(const JZShape2D& s, double x0, double y0, double dx, double dy,
 // 两个体重叠时按"重叠较小轴"推开; 静态方不动, 双动态各一半。
 void separatePair(JZPhysicsBody& a, JZPhysicsBody& b)
 {
-    const JZBody ba = a.shape.bounds();
-    const JZBody bb = b.shape.bounds();
-    const double ox = std::min(ba.x + ba.w, bb.x + bb.w) - std::max(ba.x, bb.x);
-    const double oy = std::min(ba.y + ba.h, bb.y + bb.h) - std::max(ba.y, bb.y);
+    const JZRectF ba = a.shape.bounds();
+    const JZRectF bb = b.shape.bounds();
+    const double ox = std::min(ba.x() + ba.width(), bb.x() + bb.width()) - std::max(ba.x(), bb.x());
+    const double oy = std::min(ba.y() + ba.height(), bb.y() + bb.height()) - std::max(ba.y(), bb.y());
     if (ox <= 0.0 || oy <= 0.0)
         return;
 
@@ -281,14 +281,14 @@ JZMoveResult JZPhysicsWorld::moveAndSlide(JZShape2D& moving, double dx, double d
     // 分轴扫掠: 每轴先算出"最远能走多远", 再一次性平移到位。
     // 因为是扫掠 (拿整段位移的包围盒去查), 任意速度都不会穿模, 不需要子步。
     if (dx != 0.0) {
-        const JZBody box = moving.bounds();
-        const JZBody swept(std::min(box.x, box.x + dx), box.y,
-                           std::fabs(dx) + box.w, box.h);
+        const JZRectF box = moving.bounds();
+        const JZRectF swept(std::min(box.x(), box.x() + dx), box.y(),
+                           std::fabs(dx) + box.width(), box.height());
         bool hit = false;
         double limit = dx;
 
         if (m_map) {
-            m_map->forEachSolid(swept, [&](const JZBody& tb, int) {
+            m_map->forEachSolid(swept, [&](const JZRectF& tb, int) {
                 limit = axisLimit(box, dx > 0.0, limit, true, tb, hit);
             });
         }
@@ -308,14 +308,14 @@ JZMoveResult JZPhysicsWorld::moveAndSlide(JZShape2D& moving, double dx, double d
     }
 
     if (dy != 0.0) {
-        const JZBody box = moving.bounds();
-        const JZBody swept(box.x, std::min(box.y, box.y + dy),
-                           box.w, std::fabs(dy) + box.h);
+        const JZRectF box = moving.bounds();
+        const JZRectF swept(box.x(), std::min(box.y(), box.y() + dy),
+                           box.width(), std::fabs(dy) + box.height());
         bool hit = false;
         double limit = dy;
 
         if (m_map) {
-            m_map->forEachSolid(swept, [&](const JZBody& tb, int) {
+            m_map->forEachSolid(swept, [&](const JZRectF& tb, int) {
                 limit = axisLimit(box, dy > 0.0, limit, false, tb, hit);
             });
         }
@@ -449,12 +449,12 @@ JZRayHit JZPhysicsWorld::raycast(double x0, double y0, double x1, double y1,
 
     // ---- 瓦片 ----
     if (m_map && !m_map->isEmpty()) {
-        // 轴对齐的射线会让包围盒退化成一个点/一条线, JZBody::intersects 是严格
+        // 轴对齐的射线会让包围盒退化成一个点/一条线, JZRectF::intersects 是严格
         // 半开区间, 零宽/零高会全部判不中, 所以给一个极小宽度兜底。
-        const JZBody area(std::min(x0, x1), std::min(y0, y1),
+        const JZRectF area(std::min(x0, x1), std::min(y0, y1),
                           std::max(std::fabs(dx), 1e-3),
                           std::max(std::fabs(dy), 1e-3));
-        m_map->forEachSolid(area, [&](const JZBody& tb, int id) {
+        m_map->forEachSolid(area, [&](const JZRectF& tb, int id) {
             double t = 0.0, nx = 0.0, ny = 0.0;
             if (!rayRect(x0, y0, dx, dy, tb, t, nx, ny))
                 return;
@@ -553,15 +553,15 @@ void JZPhysicsWorld::debugDraw(JZPainter* painter) const
             painter->drawEllipse((int)std::lround(s.bx - s.r), (int)std::lround(s.by - s.r),
                                  (int)std::lround(s.r * 2.0), (int)std::lround(s.r * 2.0));
         } else {
-            const JZBody bb = s.bounds();
-            painter->drawRect((int)std::lround(bb.x), (int)std::lround(bb.y),
-                              (int)std::lround(bb.w), (int)std::lround(bb.h));
+            const JZRectF bb = s.bounds();
+            painter->drawRect((int)std::lround(bb.x()), (int)std::lround(bb.y()),
+                              (int)std::lround(bb.width()), (int)std::lround(bb.height()));
         }
 
         if (b->lastMove.onGround) {
-            const JZBody bb = s.bounds();
-            painter->drawLine((int)std::lround(bb.x), (int)std::lround(bb.y + bb.h),
-                              (int)std::lround(bb.x + bb.w), (int)std::lround(bb.y + bb.h));
+            const JZRectF bb = s.bounds();
+            painter->drawLine((int)std::lround(bb.x()), (int)std::lround(bb.y() + bb.height()),
+                              (int)std::lround(bb.x() + bb.width()), (int)std::lround(bb.y() + bb.height()));
         }
     }
 

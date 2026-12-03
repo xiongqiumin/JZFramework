@@ -3,7 +3,7 @@
 #pragma once
 
 #include "JZGameGlobal.h"
-#include "JZBody.h"
+#include "JZRectF.h"
 #include "JZPixmap.h"
 #include "JZRect.h"
 
@@ -89,7 +89,7 @@ public:
 
     // visible 为空 (w/h <= 0) 时不做剔除。
     // 内部会 save/restore, 不把 opacity/smooth 状态泄漏给后续绘制。
-    void draw(JZPainter* painter, const JZBody& visible = JZBody()) const;
+    void draw(JZPainter* painter, const JZRectF& visible = JZRectF()) const;
 
 private:
     uint32_t nextRandom();

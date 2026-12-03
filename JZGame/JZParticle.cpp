@@ -116,8 +116,8 @@ void JZParticleSystem::update(double dt)
             p.vy *= k;
         }
         p.vy += p.gravity * dt;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
+        p.x = p.x + p.vx * dt;
+        p.y = p.y + p.vy * dt;
 
         if (write != i)
             m_particles[write] = p;
@@ -126,12 +126,12 @@ void JZParticleSystem::update(double dt)
     m_particles.resize(write);
 }
 
-void JZParticleSystem::draw(JZPainter* painter, const JZBody& visible) const
+void JZParticleSystem::draw(JZPainter* painter, const JZRectF& visible) const
 {
     if (!painter || m_texture.isNull() || m_particles.empty())
         return;
 
-    const bool cull = visible.w > 0.0 && visible.h > 0.0;
+    const bool cull = visible.width() > 0.0 && visible.height() > 0.0;
 
     // 整个 system 一次 Push/Pop: 粒子循环里只改 opacity, 不逐粒子 save/restore。
     painter->save();
@@ -151,8 +151,8 @@ void JZParticleSystem::draw(JZPainter* painter, const JZBody& visible) const
         const double w = size;
         const double h = size;
         if (cull) {
-            if (p.x + w * 0.5 < visible.x || p.x - w * 0.5 > visible.x + visible.w ||
-                p.y + h * 0.5 < visible.y || p.y - h * 0.5 > visible.y + visible.h)
+            if (p.x + w * 0.5 < visible.x() || p.x - w * 0.5 > visible.x() + visible.width() ||
+                p.y + h * 0.5 < visible.y() || p.y - h * 0.5 > visible.y() + visible.height())
                 continue;
         }
 

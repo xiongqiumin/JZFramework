@@ -47,8 +47,8 @@ int test_game_shape()
     check(!cap.intersects(JZShape2D::circle(50, 10, 4)), "capsule-circle apart");
     check(cap.intersects(JZShape2D::capsule(50, 8, 150, 8, 4)), "capsule-capsule touch (8 <= 9)");
     check(!cap.intersects(JZShape2D::capsule(50, 11, 150, 11, 4)), "capsule-capsule apart");
-    check(cap.intersects(JZShape2D::rect(JZBody(95, -2, 20, 4))), "capsule crosses rect");
-    check(!cap.intersects(JZShape2D::rect(JZBody(98, 8, 20, 4))), "capsule misses rect above radius");
+    check(cap.intersects(JZShape2D::rect(JZRectF(95, -2, 20, 4))), "capsule crosses rect");
+    check(!cap.intersects(JZShape2D::rect(JZRectF(98, 8, 20, 4))), "capsule misses rect above radius");
 
     // ---- 精灵: hitRadius 让精确形状小于 AABB ----
     JZRectSprite s;
@@ -57,8 +57,8 @@ int test_game_shape()
     s.width = 40;
     s.height = 40;
     s.hitRadius = 5;
-    const JZBody sb = s.body();
-    check(sb.x == 80.0 && sb.w == 40.0, "body stays the 40px AABB");
+    const JZRectF sb = s.body();
+    check(sb.x() == 80.0 && sb.width() == 40.0, "body stays the 40px AABB");
     check(s.hitTest(103, 100) && !s.hitTest(110, 100), "hitTest uses circle, not AABB");
 
     s.scaleX = s.scaleY = 2.0;
@@ -83,8 +83,8 @@ int test_game_shape()
     check(preciseHits == 1, "forEachOverlap accepts precise overlap");
 
     int bodyHits = 0;
-    layer.forEachOverlap(JZBody::fromCenter(100, 100, 10, 10), [&](JZSprite&) { ++bodyHits; });
-    check(bodyHits == 1, "JZBody overload still works");
+    layer.forEachOverlap(JZRectF::fromCenter(100, 100, 10, 10), [&](JZSprite&) { ++bodyHits; });
+    check(bodyHits == 1, "JZRectF overload still works");
 
     // ---- 两个精灵之间的判定: 矩形 AABB 相交但圆不相交 ----
     JZRectSprite bigA;
@@ -122,11 +122,11 @@ int test_game_shape()
     JZTextSprite t;
     t.text = "Hello";
     t.font = JZFont(16);
-    const JZBody tb = t.body();
-    check(tb.w > 0 && tb.h > 0, "text auto size from font metrics");
+    const JZRectF tb = t.body();
+    check(tb.width() > 0 && tb.height() > 0, "text auto size from font metrics");
     t.text.clear();
-    const JZBody te = t.body();
-    check(te.w == 0 && te.h == 0, "empty text has no extent");
+    const JZRectF te = t.body();
+    check(te.width() == 0 && te.height() == 0, "empty text has no extent");
 
     std::printf("shape_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

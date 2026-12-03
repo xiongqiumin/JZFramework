@@ -50,9 +50,9 @@ void JZCamera2D::setZoom(double z)
     clamp();
 }
 
-void JZCamera2D::setWorldBounds(const JZBody& bounds)
+void JZCamera2D::setWorldBounds(const JZRectF& bounds)
 {
-    if (bounds.w <= 0 || bounds.h <= 0) {
+    if (bounds.width() <= 0 || bounds.height() <= 0) {
         clearWorldBounds();
         return;
     }
@@ -63,13 +63,13 @@ void JZCamera2D::setWorldBounds(const JZBody& bounds)
 
 void JZCamera2D::setWorldSize(double w, double h)
 {
-    setWorldBounds(JZBody(0, 0, w, h));
+    setWorldBounds(JZRectF(0, 0, w, h));
 }
 
 void JZCamera2D::clearWorldBounds()
 {
     m_hasBounds = false;
-    m_bounds = JZBody();
+    m_bounds = JZRectF();
 }
 
 void JZCamera2D::setFollowRate(double perSecond)
@@ -136,24 +136,24 @@ double JZCamera2D::screenToWorldY(double sy) const
 }
 
 // ---------------------------------------------------------------- 可见区
-JZBody JZCamera2D::visibleRect() const
+JZRectF JZCamera2D::visibleRect() const
 {
     const double w = m_viewW / m_zoom;
     const double h = m_viewH / m_zoom;
-    return JZBody(left(), top(), w, h);
+    return JZRectF(left(), top(), w, h);
 }
 
-bool JZCamera2D::isVisible(const JZBody& worldBody, double pad) const
+bool JZCamera2D::isVisible(const JZRectF& worldBody, double pad) const
 {
     if (m_viewW <= 0 || m_viewH <= 0)
         return false;   // 还没拿到视口尺寸: 一律不画 (首帧/隐藏时)
 
-    JZBody v = visibleRect();
+    JZRectF v = visibleRect();
     if (pad != 0.0) {
-        v.x -= pad;
-        v.y -= pad;
-        v.w += pad * 2.0;
-        v.h += pad * 2.0;
+        v.setX(v.x() - pad);
+        v.setY(v.y() - pad);
+        v.setWidth(v.width() + pad * 2.0);
+        v.setHeight(v.height() + pad * 2.0);
     }
     return v.intersects(worldBody);
 }
@@ -190,13 +190,13 @@ void JZCamera2D::clamp()
     const double halfH = m_viewH / (2.0 * m_zoom);
 
     // 世界比视口窄/矮的那个轴: 固定居中 (否则 clamp 会把 lo>hi 抖成边界值)
-    if (halfW * 2.0 >= m_bounds.w)
+    if (halfW * 2.0 >= m_bounds.width())
         m_x = m_bounds.centerX();
     else
-        m_x = std::min(std::max(m_x, m_bounds.x + halfW), m_bounds.x + m_bounds.w - halfW);
+        m_x = std::min(std::max(m_x, m_bounds.x() + halfW), m_bounds.x() + m_bounds.width() - halfW);
 
-    if (halfH * 2.0 >= m_bounds.h)
+    if (halfH * 2.0 >= m_bounds.height())
         m_y = m_bounds.centerY();
     else
-        m_y = std::min(std::max(m_y, m_bounds.y + halfH), m_bounds.y + m_bounds.h - halfH);
+        m_y = std::min(std::max(m_y, m_bounds.y() + halfH), m_bounds.y() + m_bounds.height() - halfH);
 }

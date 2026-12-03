@@ -267,12 +267,12 @@ void JZGameScene::followCamera(double targetX, double targetY)
         m_camera.snapTo(targetX, targetY);
 }
 
-JZBody JZGameScene::visibleWorld() const
+JZRectF JZGameScene::visibleWorld() const
 {
     return m_camera.visibleRect();
 }
 
-bool JZGameScene::isWorldVisible(const JZBody& worldBody, double pad) const
+bool JZGameScene::isWorldVisible(const JZRectF& worldBody, double pad) const
 {
     return m_camera.isVisible(worldBody, pad);
 }

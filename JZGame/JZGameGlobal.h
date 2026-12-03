@@ -14,7 +14,7 @@
 //
 // 与 JZFRAMEWORK_API 的分工:
 //   * JZGame 自己的类 (JZGameView / JZCamera2D / JZGameScene /
-//     JZSprite / JZBody) 用 JZGAME_API —— 它们活在 JZGame.dll 里；
+//     JZSprite / JZShape2D) 用 JZGAME_API —— 它们活在 JZGame.dll 里；
 //   * 用到的框架类型 (JZWidget / JZPainter / JZTimer ...) 仍是 JZFRAMEWORK_API ——
 //     它们活在 JZFramework.dll 里, 由 JZGame 去 import。
 //

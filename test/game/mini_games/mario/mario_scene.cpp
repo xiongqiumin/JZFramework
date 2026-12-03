@@ -388,7 +388,7 @@ void MarioScene::update(double dt)
     m_particles.update(dt);
 
     // ---- 金币 ----
-    const JZBody pb = m_player.centeredBody(22, 28);
+    const JZRectF pb = m_player.centeredBody(22, 28);
     for (size_t i = 0; i < m_coins.size(); i++) {
         JZSprite* c = m_coins[i];
         if (c->visible && c->body().intersects(pb)) {
@@ -416,9 +416,9 @@ void MarioScene::update(double dt)
         else
             e->x = nx;
 
-        const JZBody eb = e->body();
+        const JZRectF eb = e->body();
         if (pb.intersects(eb)) {
-            if (m_vy > 0 && m_prevBottom <= eb.y + 20) {
+            if (m_vy > 0 && m_prevBottom <= eb.y() + 20) {
                 e->visible = false;
                 burstAt(e->x, e->y, 8, miniParticleArt().gray, 5, 20);
                 m_score += 200;

@@ -8,8 +8,9 @@ import glob
 
 # ESP32 裸地址格式(来自 JZCrashReportManager::takePendingReport): 每行一个 0xXXXXXXXX
 ESP_ADDR_PATTERN = re.compile(r"^\s*0x([0-9a-fA-F]+)\s*$")
-# Linux backtrace_symbols 格式: binary(+0xoffset) [0xaddr]
-LINUX_PATTERN = re.compile(r"([^\s]+)\(\+0x([0-9a-fA-F]+)\)\s+\[0x([0-9a-fA-F]+)\]")
+# Linux / Android(bionic) backtrace_symbols 格式: binary(+0xoffset) [0xaddr]
+# 兼容有无空格两种写法(Android 输出常见 "libfoo.so (+0x1234) [0x7f...]")。
+BACKTRACE_PATTERN = re.compile(r"([^\s]+)\s*\(\+0x([0-9a-fA-F]+)\)\s+\[0x([0-9a-fA-F]+)\]")
 # 报告头部 Platform 行(由 JZCrashReportManager::makeReport 生成)
 PLATFORM_PATTERN = re.compile(r"^\s*Platform:\s*([A-Za-z0-9_]+)\s*$", re.IGNORECASE)
 
@@ -64,6 +65,25 @@ def resolve_addr2line(platform, explicit):
                 return matches[0]
         # 3) 最终回退(若不在 PATH, subprocess 会给出明确报错)
         return "xtensa-esp32-elf-addr2line"
+    if platform == "android":
+        # NDK 的 llvm-addr2line: $NDK/toolchains/llvm/prebuilt/<host>/bin/llvm-addr2line
+        for key in ("ANDROID_NDK_ROOT", "NDK_ROOT", "ANDROID_NDK_HOME"):
+            ndk = os.environ.get(key)
+            if ndk:
+                matches = sorted(glob.glob(os.path.join(
+                    ndk, "toolchains", "llvm", "prebuilt", "*", "bin", "llvm-addr2line")), reverse=True)
+                if matches:
+                    return matches[0]
+        p = shutil.which("llvm-addr2line")
+        if p:
+            return p
+        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+        if sdk:
+            matches = sorted(glob.glob(os.path.join(
+                sdk, "ndk", "*", "toolchains", "llvm", "prebuilt", "*", "bin", "llvm-addr2line")), reverse=True)
+            if matches:
+                return matches[0]
+        return "llvm-addr2line"   # 最终回退(PATH 里没有时 subprocess 会明确报错)
     # Linux/Windows 默认系统 addr2line
     return "/usr/bin/addr2line"
 
@@ -97,13 +117,17 @@ def parse_esp32(crash_report, addr2line_path, exe_path):
     return "\n".join(stack_lines)
 
 
-def parse_linux(crash_report, addr2line_path, exe_path):
+def parse_backtrace(crash_report, addr2line_path, exe_path):
+    """ Linux / Android(bionic) 通用: backtrace_symbols 格式 -> addr2line 批量符号化。
+
+        Android 与 Linux 的 backtrace_symbols 行格式一致(binary(+0xoffset) [0xaddr]),
+        所以共用同一套解析; 差异只在 addr2line 工具路径(由 resolve_addr2line 处理)。"""
     exe_basename = os.path.basename(exe_path)
     # 先扫描, 仅把属于目标程序的帧地址收集起来批量解析
     raw = []          # (binary, offset, address, 目标帧在 target_addrs 中的下标 或 None)
     target_addrs = []
     for line in crash_report.splitlines():
-        m = LINUX_PATTERN.search(line)
+        m = BACKTRACE_PATTERN.search(line)
         if not m:
             continue
         binary = m.group(1)
@@ -130,21 +154,23 @@ def parse_linux(crash_report, addr2line_path, exe_path):
 def parse_crash_report(crash_report, addr2line_path, exe_path, platform):
     if platform == "esp32":
         return parse_esp32(crash_report, addr2line_path, exe_path)
-    return parse_linux(crash_report, addr2line_path, exe_path)
+    return parse_backtrace(crash_report, addr2line_path, exe_path)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="崩溃日志解析工具(支持 Linux / ESP32)")
+    parser = argparse.ArgumentParser(description="崩溃日志解析工具(支持 Linux / ESP32 / Android)")
 
     parser.add_argument("log", help="崩溃报告文件路径(由 JZCrashReportManager::makeReport 生成)")
 
     parser.add_argument("--addr2line", default=None,
                         help="addr2line 工具路径。不指定时按 Platform 自动推导: "
                              "ESP32 取 IDF 工具链(需已 source IDF 的 export 或设置 IDF_PATH), "
+                             "Android 取 NDK 的 llvm-addr2line(需 ANDROID_NDK_ROOT 或在 PATH 中), "
                              "Linux/Windows 取系统 /usr/bin/addr2line")
 
     parser.add_argument("--bin", required=True,
-                        help="带调试信息的可执行文件/ELF 路径(ESP32 即 build/app.elf)")
+                        help="带调试信息的可执行文件/ELF 路径(ESP32 即 build/app.elf; "
+                             "Android 即带符号的 so, 如 libJZFramework.so)")
 
     args = parser.parse_args()
 
@@ -156,11 +182,11 @@ if __name__ == "__main__":
         print("错误: 崩溃报告中未找到 'Platform:' 行, 无法确定解析方式。", file=sys.stderr)
         print("       仅支持由 JZCrashReportManager::makeReport 生成的新格式报告。", file=sys.stderr)
         sys.exit(1)
+
     addr2line_path = resolve_addr2line(platform, args.addr2line)
 
     print(f"[platform] {platform}")
     print(f"[addr2line] {addr2line_path}")
     print("-------------- symbolized backtrace --------------")
 
-    parsed_result = parse_crash_report(content, addr2line_path, args.bin, platform)
-    print(parsed_result)
+    print(parse_crash_report(content, addr2line_path, args.bin, platform))

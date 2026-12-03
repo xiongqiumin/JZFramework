@@ -7,6 +7,8 @@
 #include "JZWindow.h"
 #if defined(__EMSCRIPTEN__)
 #include "browser/JZCanvas2DBackend.h"   // 浏览器: 窗口与离屏都是 Canvas2D
+#elif defined(__ANDROID__)
+#include "android/JZAndroidRenderBackend.h"   // Android: UI 线程经 JNI 回放
 #else
 #include "windows/JZD2DBackend.h"
 #endif
@@ -29,6 +31,10 @@ JZRenderBackend* jzCreateRenderBackend()
 #if defined(__EMSCRIPTEN__)
     // 浏览器: Canvas2D(窗口 target = canvas id, 离屏 = OffscreenCanvas)
     return new JZCanvas2DBackend();
+#elif defined(__ANDROID__)
+    // Android: UI 线程经 JNI 调 Java Canvas2D; 业务线程侧由
+    // JZAndroidWindowBackend::create() 替换成 JZAndroidMainThreadRenderBackend(proxy)。
+    return new JZAndroidRenderBackend();
 #else
     return new JZD2DBackend();
 #endif

@@ -1,6 +1,7 @@
 ﻿# JZWidget 平台支持:
 #   · Windows     : Direct2D 渲染后端 + JZWin32WindowBackend(真窗口), 见下方主源列表;
 #   · WASM/浏览器 : Canvas2D 渲染后端 + JZBrowserWindowBackend(见 browser/), 走 EMSCRIPTEN 分支;
+#   · Android     : JZAndroidRenderBackend + JZAndroidWindowBackend(见 android/), 走 ANDROID 分支(占位, 未实现);
 #   · 其它平台    : 暂不编译此模块。
 if(EMSCRIPTEN)
     # ---- 浏览器 (WASM) 平台 ----
@@ -103,6 +104,37 @@ if(EMSCRIPTEN)
     add_dependencies(${JZ_MODULE_TARGET} JZWidget_web_bridge)
 
     message(STATUS "[JZWidget] EMSCRIPTEN -> Canvas2D backend + browser window backend")
+    return()
+endif()
+
+if(ANDROID)
+    # ---- Android 平台 ----
+    # 平台实现全部放在 android/ 子目录(与 windows/、browser/ 同构: 一个子目录 = 一种后端)。
+    # 线程模型与 wasm(-pthread)同款: 业务线程(JZAndroidThread, 在 JZCore)自泵,
+    #   device 装 JZAndroidMainThreadRenderBackend(proxy) -> 同步交给 UI 线程 ->
+    #   JZAndroidRenderBackend 经 JNI 调 Java JZCanvas2D 回放。
+    # 多窗口: handle 注册表(对称 wasm 的 backendOf), 每只 JZWindow 一只 JZSurfaceView;
+    #   输入/渲染都按 handle 路由, Java 侧 JZActivity 用 FrameLayout 管 z-order。
+    # Java 桥源码在 android/java/com/jz/framework/*.java, 由 Android 工程编译(见 cmake/android.cmake)。
+    set(JZ_ANDROID_SOURCES
+        android/JZAndroidWindowBackend.h
+        android/JZAndroidWindowBackend.cpp
+        android/JZAndroidRenderBackend.h
+        android/JZAndroidRenderBackend.cpp
+        android/JZAndroidMainThreadRenderBackend.h
+        android/JZAndroidMainThreadRenderBackend.cpp
+        android/JZAndroidJni.h
+        android/JZAndroidJni.cpp
+        android/JZAndroidJniNative.cpp
+        android/JZAndroidRenderSync.h
+        android/JZScreenAndroid.cpp
+        android/JZRenderOpsAndroid.cpp
+    )
+    convert_to_abs_paths(JZ_ANDROID_SOURCES)
+    target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_ANDROID_SOURCES})
+    target_include_directories(${JZ_MODULE_TARGET} PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
+
+    message(STATUS "[JZWidget] ANDROID -> JNI bridge + UI-thread Canvas2D backend (android/)")
     return()
 endif()
 

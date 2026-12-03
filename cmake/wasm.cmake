@@ -2,16 +2,16 @@
 # JZFramework —— WASM / 浏览器(Emscripten) 构建分支
 #
 # 由根 CMakeLists.txt 在 project() 与 C++ 标准之后 include:
-#     include("${CMAKE_CURRENT_LIST_DIR}/cmake/wasm.cmake")
-#     if(EMSCRIPTEN)
+#     if(BUILD_WASM)
+#         include("${CMAKE_CURRENT_LIST_DIR}/cmake/wasm.cmake")
 #         return()          # ← 必须由**根**文件 return, 这里 return 只退出本 include 文件
 #     endif()
 #
-# 非 Emscripten 构建时本文件第一行就 return, 对 MSVC/Windows 主构建没有任何影响。
+# 非 BUILD_WASM 构建时本文件第一行就 return, 对 MSVC/Windows 主构建没有任何影响。
 #
 # 用法(需要 Emscripten SDK, 本机在 E:\libs\emsdk):
 #   call E:\libs\emsdk\emsdk_env.bat
-#   emcmake cmake -S . -B build_wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
+#   emcmake cmake -S . -B build_wasm -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_WASM=ON
 #   cmake --build build_wasm
 #
 # 构建范围: JZCore / JZJson / JZXml / JZWidget / JZGame
@@ -21,7 +21,7 @@
 #   * 未纳入: JZNet/JZHttpServer/JZJSEngine(依赖 mongoose/quickjs/系统 OpenSSL)、
 #     JZCv(OpenCV + ONNX Runtime)、JZAudio/JZCamera/... (平台设备)。
 # =============================================================================
-# 由根 CMakeLists.txt 的 option(BUILD_WASM) 打开; 这里再判一次, 让本文件单独被
+# 由根 CMakeLists.txt 的 -DBUILD_WASM=ON 打开; 这里再判一次, 让本文件单独被
 # include 时也不会误伤主构建。
 if(NOT BUILD_WASM)
     return()
@@ -29,7 +29,7 @@ endif()
 
 if(NOT EMSCRIPTEN)
     message(FATAL_ERROR
-        "BUILD_WASM=ON 必须配 Emscripten 工具链(emcmake)。正确用法:\n"
+        "-DBUILD_WASM=ON 必须配 Emscripten 工具链(emcmake)。正确用法:\n"
         "  emcmake cmake -S . -B build_wasm -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_WASM=ON")
 endif()
 

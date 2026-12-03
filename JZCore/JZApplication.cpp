@@ -22,6 +22,10 @@
 #include "JZWebThread.h"
 #endif
 
+#if defined(__ANDROID__)
+#include "JZAndroidThread.h"
+#endif
+
 // 定义侧也带导出属性(与头文件里 extern JZFRAMEWORK_API ... 对应, 见那里的说明)
 JZFRAMEWORK_API JZApplication *jzApp = nullptr;
 
@@ -43,6 +47,10 @@ JZApplication::JZApplication()
 #elif defined(__EMSCRIPTEN__)
     // 浏览器主线程: 主循环由 requestAnimationFrame 驱动(不阻塞), 见 JZWebThread。
     m_mainThread = new JZWebThread();
+#elif defined(__ANDROID__)
+    // Android 业务线程: 自泵 processEvents + dealPaint; UI 线程(Choreographer)只回放。
+    // JNI_OnLoad/nativeSurfaceCreated 会 detach 当前(UI)线程并 start() 它。
+    m_mainThread = new JZAndroidThread();
 #else
     m_mainThread = new JZThread(JZObject::MainThreadInit());
 #endif

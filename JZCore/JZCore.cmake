@@ -129,6 +129,13 @@ if(EMSCRIPTEN)
         crypto/JZChaCha20Poly1305.cpp)
 endif()
 
+if(ANDROID)
+    # Android 业务线程: 与 JZWebThread 同构(自泵 processEvents + dealPaint),
+    # 渲染同步交给 UI 线程(见 JZWidget/android/JZAndroidMainThreadRenderBackend)。
+    list(APPEND JZCORE_SOURCES JZAndroidThread.h)
+    list(APPEND JZCORE_SOURCES JZAndroidThread.cpp)
+endif()
+
 if(WIN32)
     list(APPEND JZCORE_SOURCES JZPlatformWin32.cpp)
     list(APPEND JZCORE_SOURCES JZProcess.cpp)
@@ -137,7 +144,9 @@ if(WIN32)
     list(APPEND JZCORE_SOURCES JZFileSystemWatcher.cpp)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
+    # Android 是 Linux 内核, JZProcess.cpp 的 POSIX 分支同样可用
+    # (JZCrashReport.cpp 的 addr2line 路径要用 JZProcess::start)。
     list(APPEND JZCORE_SOURCES JZProcess.cpp)
 endif()
 

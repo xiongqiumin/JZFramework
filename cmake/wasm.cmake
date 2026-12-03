@@ -9,8 +9,8 @@
 #
 # 非 BUILD_WASM 构建时本文件第一行就 return, 对 MSVC/Windows 主构建没有任何影响。
 #
-# 用法(需要 Emscripten SDK, 本机在 E:\libs\emsdk):
-#   call E:\libs\emsdk\emsdk_env.bat
+# 用法(需要 Emscripten SDK, 按你的实际安装位置):
+#   call <EMSDK_ROOT>\emsdk_env.bat
 #   emcmake cmake -S . -B build_wasm -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_WASM=ON
 #   cmake --build build_wasm
 #

@@ -349,8 +349,8 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
 int main(int argc, char *argv[])
 {
     JZCommandLineParser parser;
-    parser.setDescription("agent_cli - HTTP task agent (POST /task)\n"
-                          "             反复跑同一件事由提交方驱动: 逐轮 POST /task 即可\n");
+    parser.setDescription("agent_cli - managed agent driven by server hub\n"
+                          "             用 --check 自检生效配置\n");
 
     string cmdConfig;
     parser.addOption(JZCommandLineOption("--config", "-c",

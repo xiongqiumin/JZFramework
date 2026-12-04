@@ -10,10 +10,12 @@
 
 using namespace std;
 
-// 事件单包上限: 远低于 JZNetPackManager 默认单包上限(10MB), 留出包头与 JSON 键名的余量。
-// 超了不硬切(切坏 JSON 会让 server 侧解析失败), 换成一个说明性的小对象。
-static const size_t kMaxEventBytes = 96 * 1024;
-static const size_t kMaxResultBytes = 160 * 1024;
+// 事件单包上限: 网页 <=128KiB 滚到可见自动回拉, 更大保留点击确认 —— 这里必须
+// 高于 128KiB, 否则超过阈值的内容在上行时就只剩预览, 点确认也取不到完整内容。
+// 1MiB 仍远低于 JZNetPackManager 默认单包上限(10MB); 超了不硬切 JSON,
+// 换成一个说明性的小对象(带原始 bytes + 4KiB preview)。
+static const size_t kMaxEventBytes = 1024 * 1024;
+static const size_t kMaxResultBytes = 1024 * 1024;
 static const size_t kPreviewBytes = 4 * 1024;
 
 static string stripNewline(string s)

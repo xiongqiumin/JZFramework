@@ -187,6 +187,50 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
+/* 回复/思考的轻量渲染: 代码块与行内代码先转义占位, $$...$$ / $...$ 走本地 KaTeX,
+   其余文本只做有限 Markdown(粗体/斜体/链接/标题/列表/换行)。模型输出不可信:
+   KaTeX 必须 trust:false, 普通文本必须先 esc(), 工具输出不走这里。 */
+function mathHtml(tex, display) {
+  if (!window.katex || typeof katex.renderToString !== 'function')
+    return esc('$$' + tex + '$$');
+  try {
+    const html = katex.renderToString(tex, {
+      displayMode: !!display,
+      throwOnError: false,
+      trust: false,
+      strict: 'ignore'
+    });
+    return display ? '<div class="jz-math">' + html + '</div>' : html;
+  } catch (e) {
+    return esc('$$' + tex + '$$');
+  }
+}
+function richHtml(s) {
+  let text = String(s == null ? '' : s).replace(/\r\n?/g, '\n');
+  const parts = [];
+  const hold = (html) => {
+    const key = '\u0000JZMD' + parts.length + '\u0000';
+    parts.push(html);
+    return key;
+  };
+  text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (whole, lang, code) =>
+    hold('<pre class="jz-log"><code' + (lang ? ' class="language-' + esc(lang) + '"' : '')
+      + '>' + esc(code.replace(/\n$/, '')) + '</code></pre>'));
+  text = text.replace(/`([^`\n]+)`/g, (whole, code) => hold('<code>' + esc(code) + '</code>'));
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (whole, tex) => hold(mathHtml(tex, true)));
+  text = text.replace(/\$([^$\n]+?)\$/g, (whole, tex) => hold(mathHtml(tex, false)));
+
+  let out = esc(text);
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi, (whole, label, url) =>
+    '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
+  out = out.replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
+  out = out.replace(/^\s*[-*]\s+(.+)$/gm, '• $1');
+  out = out.replace(/\n/g, '<br>');
+  parts.forEach((html, i) => { out = out.split('\u0000JZMD' + i + '\u0000').join(html); });
+  return out;
+}
 function fmtTime(ms) {
   if (!ms) return '-';
   const d = new Date(Number(ms));
@@ -611,6 +655,13 @@ async function loadAgentsPage() {
 
 /* ============================ /agent  对话 ============================ */
 
+// 截断内容: <=128KiB 滚到可见就按 seq 自动回拉; 更大的保留"点击确认"。
+const AUTO_LOAD_MAX = 128 * 1024;
+// 服务端 SSE 的 full_bytes 是预览对象的字节数; hub 截断时原始大小在 data.bytes,
+// 两种都要认, 否则大内容会被误判成小块自动拉。
+const eventFullBytes = (d) => (d && (d.bytes || d.full_bytes)) || 0;
+const FULL_LOAD_TRIED = new Set();   // taskId:seq, 自动回拉只试一次, 失败留给手点
+
 const AG = {
   id: '', kind: '', info: null, card: null, sel: '',
   tasks: [], es: null, watchId: '', poll: 0, sig: null, openMap: {},
@@ -699,7 +750,7 @@ function groupEvents(t) {
         last.truncated = last.truncated || trunc;
       } else {
         out.push({ kind: type, text: txt, key: hid ? ('h' + hid) : ('s' + e.seq), seq: e.seq,
-                   hid: hid, truncated: trunc, bytes: (d && d.full_bytes) || 0 });
+                   hid: hid, truncated: trunc, bytes: eventFullBytes(d) });
       }
       continue;
     }
@@ -714,7 +765,7 @@ function groupEvents(t) {
       out.push({ kind: 'tool', name: (d && d.name) || 'tool',
                  args: (d && d.args) || '', result: null, ok: null,
                  key: tid ? ('t' + tid) : ('s' + e.seq), tid: tid,
-                 seq: e.seq, truncated: !!(d && d.truncated), bytes: (d && d.full_bytes) || 0 });
+                 seq: e.seq, truncated: !!(d && d.truncated), bytes: eventFullBytes(d) });
       continue;
     }
     if (type === 'tool_result') {
@@ -722,7 +773,7 @@ function groupEvents(t) {
       // 结果按同一个 ToolCall.id 填回那一行。
       const target = tid ? out.filter(b => b.kind === 'tool' && b.tid === tid)[0] : null;
       const res = (d && d.result != null) ? jsonText(d.result) : jsonText(d);
-      const trunc = !!(d && d.truncated), bytes = (d && d.full_bytes) || 0;
+      const trunc = !!(d && d.truncated), bytes = eventFullBytes(d);
       if (target) {
         target.result = res; target.ok = !(d && d.ok === false);
         target.truncated = trunc; target.bytes = bytes;
@@ -757,17 +808,26 @@ function groupEvents(t) {
 }
 function blockHtml(b, key, open) {
   const attr = open ? ' open' : '';
-  // 内容太大时服务端只推了前 512 字节: 给一个"点开再取"的入口(按事件 seq 拉那一条)
+  // 内容太大时服务端只推了前 512 字节: 小中等的滚到可见自动回拉, 确实大的保留点击确认。
+  const loadSeq = b.truncated ? (b.resultSeq || b.seq || 0) : 0;
+  const loadKey = AG.sel + ':' + loadSeq;
+  const tooLarge = (Number(b.bytes) || 0) > AUTO_LOAD_MAX;
+  const tried = FULL_LOAD_TRIED.has(loadKey);
+  const autoLoad = !!loadSeq && !tooLarge && !tried;
   const more = b.truncated
-    ? `<div class="cs-load" data-seq="${b.resultSeq || b.seq || ''}">内容较大（${fmtBytes(b.bytes)}），点击加载完整内容</div>`
+    ? `<div class="cs-load${autoLoad ? ' cs-load--auto' : ''}" data-seq="${loadSeq}">`
+      + (tooLarge ? `内容很大（${fmtBytes(b.bytes)}），点击加载完整内容`
+        : tried ? `内容较大（${fmtBytes(b.bytes)}），自动加载失败，点击重试`
+          : `内容较大（${fmtBytes(b.bytes)}），滚动到此处自动加载`)
+      + `</div>`
     : '';
   if (b.kind === 'thinking') {
     return `<details class="cs-think" data-open="${esc(key)}"${attr}>
       <summary>思考（${b.text.length} 字${b.truncated ? '，已截断' : ''}）</summary>
-      <div class="cs-think__body">${esc(b.text)}${more}</div></details>`;
+      <div class="cs-think__body">${richHtml(b.text)}${more}</div></details>`;
   }
   if (b.kind === 'reply') {
-    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${esc(b.text || '…')}${more}</div></div>`;
+    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(b.text || '…')}${more}</div></div>`;
   }
   if (b.kind === 'user') {
     return `<div class="jz-msg jz-msg--user"><div class="jz-bubble">${esc(b.text || '')}</div></div>`;
@@ -820,7 +880,7 @@ function convHtml(t) {
   }
   // 历史任务(cli 的 recent)没有逐轮事件: 用最终回复/验证输出兜底
   const finalReply = (!running && !hasReply) ? replyText(t) : '';
-  if (finalReply) inner += `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${esc(finalReply)}</div></div>`;
+  if (finalReply) inner += `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(finalReply)}</div></div>`;
   const vout = (!running && !hasVerify) ? verifyText(t) : '';
   if (vout) inner += `<details class="cs-tool"><summary>验证输出</summary><pre class="jz-log">${esc(vout)}</pre></details>`;
 
@@ -1029,6 +1089,7 @@ function renderTask(force, scrollMode) {
   box.querySelectorAll('details[data-open]').forEach(d => {
     d.addEventListener('toggle', () => { AG.openMap[d.dataset.open] = d.open; });
   });
+  observeAutoLoad(box);
   // 工具块上的「复制」: 按钮在 <summary> 里, 不 stopPropagation 会顺带把折叠块开/关
   box.querySelectorAll('.cs-tool__copy').forEach(btn => {
     btn.onclick = async (e) => {
@@ -1558,22 +1619,53 @@ function scheduleLiveRender() {
   }, 120);
 }
 
-/* 被截断的事件(内容过大, 服务端只推了预览): 用户点开时按 seq 取回那一条完整内容 */
+/* 被截断的事件(内容过大, 服务端只推了预览): 按 seq 取回那一条完整内容。
+   小中等的由 IntersectionObserver 滚到可见时自动调; 大块仍走点击。 */
+let AUTO_LOAD_OBS = null;
+function observeAutoLoad(box) {
+  if (typeof IntersectionObserver === 'undefined') return;
+  if (!AUTO_LOAD_OBS) {
+    AUTO_LOAD_OBS = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting || !AG.sel) continue;
+        const seq = Number(e.target.getAttribute('data-seq'));
+        if (!seq || FULL_LOAD_TRIED.has(AG.sel + ':' + seq)) continue;
+        FULL_LOAD_TRIED.add(AG.sel + ':' + seq);
+        e.target.classList.add('is-loading');
+        e.target.textContent = '加载中…';
+        loadFullEvent(AG.sel, seq);
+      }
+    }, { root: box, rootMargin: '120px 0px', threshold: 0.01 });
+  } else {
+    AUTO_LOAD_OBS.disconnect();              // 旧 DOM 节点会被重画替换, 别留在观察表里
+  }
+  box.querySelectorAll('.cs-load--auto').forEach(el => AUTO_LOAD_OBS.observe(el));
+}
 async function loadFullEvent(tid, seq) {
   const t = taskById(tid);
   if (!t || !seq) return;
+  const key = tid + ':' + seq;
+  FULL_LOAD_TRIED.add(key);                  // 自动和手动都只试一次, 失败留给点击重试
+  const tip = document.querySelector('#thread .cs-load[data-seq="' + seq + '"]');
+  if (tip) { tip.classList.add('is-loading'); tip.textContent = '加载中…'; }
   try {
     const d = await getJson(api('tasks/events?id=' + encodeURIComponent(tid)
       + '&after=' + (Number(seq) - 1) + '&limit=1'));
     const ev = (d.events || [])[0];
-    if (!ev) return;
+    if (!ev) throw new Error('no event');
+    if (ev.data && ev.data.truncated) {
+      if (tip) { tip.classList.remove('is-loading'); tip.textContent = '内容过大，服务端未保留完整内容'; }
+      return;
+    }
     const u = meta(t);
     const arr = u.events || (u.events = []);
     const i = arr.findIndex(e => e && Number(e.seq) === Number(ev.seq));
     if (i >= 0) arr[i] = ev; else arr.push(ev);
     AG.sig = '';
     renderTask(true, '');
-  } catch (e) { /* 取不到就保持预览 */ }
+  } catch (e) {
+    if (tip) { tip.classList.remove('is-loading'); tip.textContent = '加载失败，点击重试'; }
+  }
 }
 
 /* 服务端把事件**整条推过来**(帧里带 type/data/at): 直接落进本地事件表,

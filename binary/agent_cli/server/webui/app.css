@@ -942,3 +942,10 @@ body.is-col-resize { cursor: col-resize; user-select: none; }
 /* 琚埅鏂殑澶у唴瀹? 鐐逛竴琛屾寜 seq 鍙栧洖瀹屾暣鍐呭(瑙?app.js blockHtml) */
 .cs-load { cursor: pointer; color: #2a6fd6; font-size: 12px; padding: 4px 0; user-select: none; }
 .cs-load:hover { text-decoration: underline; }
+.cs-load.is-loading { opacity: .6; cursor: default; }
+.cs-load.is-loading:hover { text-decoration: none; }
+
+/* 本地 KaTeX: 公式块单独占行, 长公式横向滚动, 别把聊天气泡撑破 */
+.jz-math { max-width: 100%; overflow-x: auto; overflow-y: hidden; margin: .35em 0; }
+.jz-bubble .katex-display { margin: 0; }
+.jz-bubble code { font-family: var(--jz-mono, ui-monospace, monospace); }

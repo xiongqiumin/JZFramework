@@ -44,7 +44,11 @@ public:
     };
 
     // 主入口。解析失败会自动退化成 fallback(粗剥标签)。
-    static std::string toText(const std::string &html, const Options &opt = Options());
+    static std::string toText(const std::string &html, const Options &opt);
+    static std::string toText(const std::string &html)
+    {
+        return toText(html, Options());
+    }
 
     // 中间产物: 洗好的良构 XML。暴露出来只为测试/排查, 正常调用只用 toText()。
     static std::string normalize(const std::string &html, int maxDepth = 256);

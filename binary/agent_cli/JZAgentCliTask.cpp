@@ -469,7 +469,7 @@ void JZAgentCliTask::onToolResult(const ToolCallResult &result)
 
     Json::Value d;
     d["id"] = result.id;    // 与 tool_call 同一个 id: 网页靠它把结果填回那一行
-    // 不再带 ok: 成功/失败由错误事件(role=error 的历史)体现, 实时和重建两边的形状保持一致
+    d["ok"] = result.isOk;  // 工具级失败(如 modify_file 找不到 old_str)也要在网页标红
     d["result"] = result.result;
     pushEvent("tool_result", d);
 }

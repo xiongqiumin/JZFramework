@@ -220,6 +220,25 @@ ToolCallResult::ToolCallResult()
     isOk = false;
 }
 
+Json::Value ToolCallResult::toJson() const
+{
+    Json::Value v(Json::objectValue);
+    v["id"] = id;
+    v["ok"] = isOk;
+    v["result"] = result;
+    return v;
+}
+
+bool ToolCallResult::fromJson(const Json::Value &value)
+{
+    if (!value.isObject())
+        return false;
+    id = value.get("id", "").asString();
+    isOk = value.get("ok", false).asBool();
+    result = value.get("result", "").asString();
+    return true;
+}
+
 // ToolDefine
 Json::Value ToolDefine::toJson() const
 {

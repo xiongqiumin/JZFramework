@@ -1747,15 +1747,21 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
                     pushEvent("tool_call", d, at, tcid);
                 }
             }
-            continue;
-        }
-        if (role == "tool")
-        {
-            Json::Value d(Json::objectValue);
-            Json::Value tcid = m.get("tool_call_id", "");
-            d["id"] = tcid.asString();
-            d["result"] = m.get("content", "").asString();
-            pushEvent("tool_result", d, at, tcid);
+            // history 里 toolRequest/toolResponse 配对存在同一条 assistant 上,
+            // 重建时展开成 tool_result 事件(字段与实时 SSE 一致: id/ok/result)。
+            const Json::Value &responses = m["tool_response"];
+            if (responses.isArray())
+            {
+                for (const auto &r : responses)
+                {
+                    Json::Value d(Json::objectValue);
+                    Json::Value rid = r.get("id", "");
+                    d["id"] = rid.asString();
+                    d["ok"] = r.get("ok", false).asBool();
+                    d["result"] = r.get("result", "").asString();
+                    pushEvent("tool_result", d, at, rid);
+                }
+            }
             continue;
         }
     }

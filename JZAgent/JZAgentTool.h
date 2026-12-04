@@ -65,6 +65,9 @@ struct JZFRAMEWORK_API ToolCallResult
 {
     ToolCallResult();
 
+    Json::Value toJson() const;
+    bool fromJson(const Json::Value &value);
+
     std::string id;
     bool isOk;
     std::string result;

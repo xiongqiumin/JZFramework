@@ -202,22 +202,29 @@ def main(argv=None) -> int:
         assert seqs and min(seqs) > int(m1.get("eventSeq") or 0), seqs
         log("after 增量接口: %d 条, seq %s..%s" % (len(seqs), min(seqs), max(seqs)))
 
-        # context_history 增量必须已落到 ctx 文件, 且 assistant(tool_calls)/tool 成对。
+        # context_history 增量必须已落到 ctx 文件, 工具轮次配对存在 assistant 上:
+        # tool_calls 与 tool_response 数量一致, 不再有独立 role=tool 历史。
         ctx_path = os.path.join(os.path.dirname(agent_server), "data", "ctx",
                                 "ctx-" + task_id + ".json")
         deadline = time.time() + 3
-        roles = []
+        history = []
         while time.time() < deadline:
             if os.path.exists(ctx_path):
                 with open(ctx_path, "r", encoding="utf-8") as f:
-                    roles = [h.get("role") for h in (json.load(f).get("history") or [])]
-                if len(roles) >= 5:
+                    history = json.load(f).get("history") or []
+                if len(history) >= 3:
                     break
             time.sleep(0.05)
+        roles = [h.get("role") for h in history]
         assert roles and roles[0] == "user", roles
-        for i in range(1, len(roles) - 1, 2):
-            assert roles[i] == "assistant" and roles[i + 1] == "tool", roles
-        log("增量上下文已落盘: %d 条历史, assistant/tool 成对" % len(roles))
+        tool_rounds = [h for h in history if h.get("tool_calls")]
+        assert tool_rounds, roles
+        for h in tool_rounds:
+            calls = h.get("tool_calls") or []
+            responses = h.get("tool_response") or []
+            assert len(calls) == len(responses), (calls, responses)
+        assert "tool" not in roles, roles
+        log("增量上下文已落盘: %d 条历史, %d 个工具轮次配对" % (len(roles), len(tool_rounds)))
 
         # 大上下文「继续」: ctx 约 1.45MB, 远低于新的 10MB 单包上限。server 走 zlib 后应完整送达,
         # 不能 FATAL abort, 也不能靠裁剪丢掉最老一轮(用 fake LLM 收到的 BIGCTX-0- 验证)。

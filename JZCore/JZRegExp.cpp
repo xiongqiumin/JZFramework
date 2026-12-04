@@ -1,7 +1,9 @@
 #include <string>
 #include <cmath>
+#include <algorithm>
 #include <stdarg.h>
 #include "JZRegExp.h"
+#include "JZUtf8Iterator.h"
 
 namespace
 {
@@ -3450,6 +3452,63 @@ void lre_byte_swap(uint8_t *buf, size_t len, bool is_byte_swapped)
 
 }
 
+namespace
+{
+
+// UTF-8 -> 码点序列。
+// offsets 非空时同时建"码点起点 -> 字节下标"表, 末尾多一项 = 字节总长,
+// 用于把 libegexp 给出的码点下标换回 UTF-8 字节下标。
+// 非法字节(截断/超长/孤立续字节)按 U+FFFD + 前进 1 字节兜底 —— 绝不能像
+// 以前那样整串变空, 否则 GBK/二进制文件的行对正则表现为"永不匹配"。
+void utf8ToCodepoints(const std::string& text, std::u32string& out, std::vector<int>* offsets)
+{
+    out.clear();
+    out.reserve(text.size());
+    if (offsets)
+    {
+        offsets->clear();
+        offsets->reserve(text.size() + 1);
+    }
+
+    std::size_t pos = 0;
+    while (pos < text.size())
+    {
+        char32_t cp = 0;
+        int len = 1;
+        const std::size_t at = pos;
+        if (!JZUtf8Iterator::decode(text.data(), text.size(), pos, cp, len))
+        {
+            cp = 0xFFFD;
+            len = 1;
+        }
+
+        if (offsets)
+            offsets->push_back(static_cast<int>(at));
+
+        out.push_back(cp);
+        pos += static_cast<std::size_t>(len);
+    }
+
+    if (offsets)
+        offsets->push_back(static_cast<int>(text.size()));
+}
+
+// 码点下标 -> UTF-8 字节下标 (cpIndex 允许等于码点数 = 串尾)
+int codepointToByte(const std::vector<int>& offsets, int cpIndex)
+{
+    if (cpIndex <= 0)
+        return 0;
+    if (offsets.empty())
+        return 0;
+
+    const int last = static_cast<int>(offsets.size()) - 1;
+    if (cpIndex >= last)
+        return offsets[static_cast<std::size_t>(last)];
+    return offsets[static_cast<std::size_t>(cpIndex)];
+}
+
+} // namespace
+
 //JZRegExpMatch
 JZRegExpMatch::JZRegExpMatch()
 {
@@ -3458,13 +3517,18 @@ JZRegExpMatch::JZRegExpMatch()
     end = -1;
 }
 
-JZString JZRegExpMatch::captured(const JZString &subject, int index) const
+std::string JZRegExpMatch::captured(const std::string &subject, int index) const
 {
-    auto pair = captures[index];
-    if(pair.first != -1)
-        return subject.mid(pair.first, pair.second - pair.first);
-    else    
-        return JZString();
+    if (index < 0 || index >= static_cast<int>(captures.size()))
+        return std::string();
+
+    const std::pair<int, int>& pair = captures[static_cast<std::size_t>(index)];
+    if (pair.first < 0 || pair.second < pair.first)
+        return std::string();
+
+    const int from = std::min(pair.first, static_cast<int>(subject.size()));
+    const int to = std::min(pair.second, static_cast<int>(subject.size()));
+    return subject.substr(static_cast<std::size_t>(from), static_cast<std::size_t>(to - from));
 }
 
 //JZRegExp
@@ -3472,7 +3536,7 @@ JZRegExp::JZRegExp()
 {
 }
 
-JZRegExp::JZRegExp(const JZString &pattern, int flags)
+JZRegExp::JZRegExp(const std::string &pattern, int flags)
 {
     compile(pattern, flags);
 }
@@ -3488,22 +3552,27 @@ void JZRegExp::clear()
     m_error.clear();
 }
 
-bool JZRegExp::compile(const JZString &pattern, int re_flags)
+bool JZRegExp::compile(const std::string &pattern, int re_flags)
 {
     clear();
 
+    // 引擎只吃 char32_t: 模式在这里解一次, 之后不再碰 UTF-8。
+    std::u32string cbuf;
+    utf8ToCodepoints(pattern, cbuf, nullptr);
+
     char error_message[128];
-    const char32_t *cbuf = (const char32_t *)pattern.data();
     int plen;
-    uint8_t *byteCode = lre_compile(&plen, error_message, sizeof(error_message), cbuf, pattern.size(), re_flags, (void *)this);
+    // opaque 传 nullptr: libregexp 的 realloc/timeout 钩子都不用它,
+    // 千万不要再传 this (旧实现把 this 捕获进删除器, 拷贝过的
+    // JZRegExp 析构后会留下悬空指针)。
+    uint8_t *byteCode = lre_compile(&plen, error_message, sizeof(error_message),
+                                    cbuf.data(), cbuf.size(), re_flags, nullptr);
     if (!byteCode)
         m_error = error_message;
-    else{
-        void *ptr = this;
-        m_byteCode = std::shared_ptr<uint8_t>(byteCode,[ptr](uint8_t *byteCode){
-            lre_realloc(ptr, byteCode, 0);
-        });   
-    }
+    else
+        m_byteCode = std::shared_ptr<uint8_t>(byteCode, [](uint8_t *buf) {
+            lre_realloc(nullptr, buf, 0);
+        });
 
     return isValid();
 }
@@ -3526,15 +3595,33 @@ const std::string &JZRegExp::errorString() const
     return m_error;
 }
 
-JZRegExpMatch JZRegExp::exec(const JZString &input, int startIndex) const
+JZRegExpMatch JZRegExp::exec(const std::string &input, int startIndex) const
 {
     JZRegExpMatch match_ret;
+    if (!m_byteCode)
+        return match_ret;
 
     uint8_t *bc_buf = m_byteCode.get();
-    const char32_t *cbuf = (const char32_t*)input.data();
+
+    std::u32string cbuf;
+    std::vector<int> cpToByte;
+    utf8ToCodepoints(input, cbuf, &cpToByte);
+
+    // 字节下标 -> 码点下标: 落在码点中间时向下取到该码点起点
+    int cpStart = 0;
+    if (startIndex > 0)
+    {
+        const std::vector<int>::const_iterator it =
+            std::lower_bound(cpToByte.begin(), cpToByte.end(), startIndex);
+        cpStart = static_cast<int>(it - cpToByte.begin());
+        const bool onBoundary = (it != cpToByte.end() && *it == startIndex);
+        if (!onBoundary && cpStart > 0)
+            --cpStart;      // 落在码点内部 -> 归到该码点
+    }
+    cpStart = std::min(cpStart, static_cast<int>(cbuf.size()));
 
     uint8_t *capture[CAPTURE_COUNT_MAX * 2];
-    int ret = lre_exec(capture, bc_buf, cbuf, startIndex, input.size(), 0, (void *)this);
+    int ret = lre_exec(capture, bc_buf, cbuf.data(), cpStart, static_cast<int>(cbuf.size()), 0, nullptr);
     if (ret == 1)
     {
         match_ret.matched = true;
@@ -3542,34 +3629,43 @@ JZRegExpMatch JZRegExp::exec(const JZString &input, int startIndex) const
         int capture_count = lre_get_capture_count(bc_buf);
         for (int i = 0; i < 2 * capture_count; i += 2)
         {
+            if (i != 0 && !capture[i])
+            {
+                match_ret.captures.push_back({-1, -1});
+                continue;
+            }
+
+            const uint8_t *base = reinterpret_cast<const uint8_t *>(cbuf.data());
+            const int c_start = static_cast<int>((capture[i] - base) / sizeof(char32_t));
+            const int c_end = capture[i + 1]
+                ? static_cast<int>((capture[i + 1] - base) / sizeof(char32_t))
+                : c_start;
+
+            const int b_start = codepointToByte(cpToByte, c_start);
+            const int b_end = codepointToByte(cpToByte, c_end);
+
             if (i == 0)
             {
-                int c_start = (capture[i] - (uint8_t *)cbuf) / 4;
-                int c_end = (capture[i + 1] - (uint8_t *)cbuf) / 4;
-                match_ret.start = c_start;
-                match_ret.end = c_end;
-
-                match_ret.captures.push_back({c_start, c_end});
+                match_ret.start = b_start;
+                match_ret.end = b_end;
             }
-            else
-            {
-                if (capture[i])
-                {
-                    int c_start = (capture[i] - (uint8_t *)cbuf) / 4;
-                    int c_end = (capture[i + 1] - (uint8_t *)cbuf) / 4;
-                    match_ret.captures.push_back({c_start, c_end});
-                }
-                else
-                    match_ret.captures.push_back({-1, -1});
-            }
+            match_ret.captures.push_back({b_start, b_end});
         }
     }
 
     return match_ret;
 }
 
-bool JZRegExp::test(const JZString &input) const
+bool JZRegExp::test(const std::string &input) const
 {
-    JZRegExpMatch ret = exec(input);
-    return ret.matched;
+    if (!m_byteCode)
+        return false;
+
+    // 只判真假时不需要建码点->字节表 (省一次 vector 分配)。
+    std::u32string cbuf;
+    utf8ToCodepoints(input, cbuf, nullptr);
+
+    uint8_t *capture[CAPTURE_COUNT_MAX * 2];
+    return lre_exec(capture, m_byteCode.get(), cbuf.data(), 0,
+                    static_cast<int>(cbuf.size()), 0, nullptr) == 1;
 }

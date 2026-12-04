@@ -1,0 +1,11 @@
+{
+  "name": "modify_file_workflow_symbol",
+  "purpose": "贴近真实工作流: search_context 找符号, read_file 看上下文, modify_file 局部改名。",
+  "prompt": "工作区已有 src/App.java。请严格按这个顺序完成任务：\n1. 用 search_context 在 src/App.java 中搜索 `oldName`，确认出现位置；\n2. 用 read_file 读取整个文件；\n3. 用 modify_file 把所有 `oldName` 改成 `config`（可以用 replace_all，也可以整段替换）。\n\n要求：不要改其它标识符；不要用 write_file，也不要用 terminal/sed/python 改文件；完成后回复 done。",
+  "maxAttempts": 3,
+  "timeout": 30,
+  "input": "workflow_symbol",
+  "setup": "modify_file_workflow_setup.py",
+  "verify": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_symbol",
+  "retryHint": "上一次未通过。请重新 search_context 找 oldName，read_file 看上下文，再用 modify_file 把所有 oldName 精确替换为 config。"
+}

@@ -1,7 +1,6 @@
 #ifndef JSON_STREAM_H_
 #define JSON_STREAM_H_
 #include "JZStd.h"
-#include "JZString.h"
 #include "JZByteArray.h"
 #include "JZOptional.h"
 #include "json/json.h"
@@ -44,9 +43,6 @@ public:
 
     void operator<<(const std::string& t);
     void operator>>(std::string& t);
-
-    void operator<<(const JZString& t);
-    void operator>>(JZString& t);
 
     void operator<<(const JZByteArray& t);
     void operator>>(JZByteArray& t);

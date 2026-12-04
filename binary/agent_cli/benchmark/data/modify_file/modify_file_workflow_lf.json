@@ -1,0 +1,11 @@
+{
+  "name": "modify_file_workflow_lf",
+  "purpose": "贴近真实工作流: 先 search_context 定位, 再 read_file 看上下文, 最后 modify_file 做多行 LF 精确替换。",
+  "prompt": "工作区已有 src/config.txt。请严格按这个顺序完成任务：\n1. 用 search_context 在 src/config.txt 中搜索 `alpha = 1` 定位；\n2. 用 read_file 读取命中行附近至少 10 行，看清原文；\n3. 用 modify_file 做一次多行 old_str 替换：把连续的\n    alpha = 1\n    beta = 2\n替换为\n    alpha = 1\n    inserted = 9\n    beta = 2\n\n要求：old_str 必须包含连续两行；不要用 write_file，也不要用 terminal/sed/python 改文件；不要改其它内容；完成后回复 done。",
+  "maxAttempts": 3,
+  "timeout": 30,
+  "input": "workflow_lf",
+  "setup": "modify_file_workflow_setup.py",
+  "verify": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_lf",
+  "retryHint": "上一次未通过。请重新按 search_context -> read_file -> modify_file 的顺序做：只在 alpha 和 beta 两行之间插入 inserted = 9，old_str 必须是连续两行整段替换。"
+}

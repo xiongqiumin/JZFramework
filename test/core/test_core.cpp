@@ -1,7 +1,6 @@
 #include "JZTest.h"
 #include "JZCommandLineParser.h"
 #include "JZStd.h"
-#include "JZString.h"
 #include "JZRegExp.h"
 #include "JZByteArray.h"
 #include "JZByteArrayView.h"
@@ -295,124 +294,82 @@ bool jzstd_jz_delete_all()
     return true;
 }
 
-bool jzstring_basic()
+// ---- JZRegExp: 对外全部 UTF-8, 结果坐标是字节下标 ----
+
+bool jzregexp_ascii()
 {
-    JZString s("hello");
-    JZ_TEST_EQ(s.size(), 5);
-    JZ_TEST_FALSE(s.isEmpty());
-    JZ_TEST_EQ(s.toStdString(), "hello");
+    JZRegExp re("(\\w+)@(\\w+)");
+    JZ_TEST_TRUE(re.isValid());
+    JZ_TEST_TRUE(re.test("mail: user@host"));
+    JZ_TEST_FALSE(re.test("no at sign"));
+
+    const std::string subject = "mail: user@host";
+    JZRegExpMatch m = re.exec(subject);
+    JZ_TEST_TRUE(m.matched);
+    // "user@host" 从字节 6 开始, 长 9
+    JZ_TEST_EQ(m.start, 6);
+    JZ_TEST_EQ(m.end, 15);
+    JZ_TEST_EQ(m.captured(subject), "user@host");
+    JZ_TEST_EQ(m.captured(subject, 1), "user");
+    JZ_TEST_EQ(m.captured(subject, 2), "host");
     return true;
 }
 
-bool jzstring_compare()
+bool jzregexp_utf8_offsets()
 {
-    JZString a("apple"), b("banana"), c("apple");
-    JZ_TEST_TRUE(a == c);
-    JZ_TEST_TRUE(a != b);
-    JZ_TEST_TRUE(a < b);
-    JZ_TEST_TRUE(b > a);
-    JZ_TEST_TRUE(a <= c);
-    JZ_TEST_TRUE(b >= a);
+    // 中文: 每个字 3 字节, 结果必须是字节下标 (能直接 substr), 不是码点下标
+    const std::string subject = "零一二三";
+    JZRegExp re("二");
+    JZRegExpMatch m = re.exec(subject);
+    JZ_TEST_TRUE(m.matched);
+    JZ_TEST_EQ(m.start, 6);          // "二" 是第 3 个字 -> 字节 6
+    JZ_TEST_EQ(m.end, 9);
+    JZ_TEST_EQ(m.captured(subject), "二");
+    JZ_TEST_EQ(subject.substr(m.start, m.end - m.start), "二");
+
+    // exec 的 startIndex 也是字节下标: 从"一"之后开始找不到"一"
+    JZ_TEST_FALSE(JZRegExp("一").exec(subject, 6).matched);
+    JZ_TEST_TRUE(JZRegExp("三").exec(subject, 6).matched);
     return true;
 }
 
-bool jzstring_concat()
+bool jzregexp_ignorecase_dotall()
 {
-    JZString s("hello");
-    s += " world";
-    JZ_TEST_EQ(s.toStdString(), "hello world");
-
-    JZString s2 = s + "!";
-    JZ_TEST_EQ(s2.toStdString(), "hello world!");
-
-    JZString s3 = "Hi, " + s;
-    JZ_TEST_EQ(s3.toStdString(), "Hi, hello world");
+    JZ_TEST_TRUE(JZRegExp("hello", JZRegExp::IgnoreCase).test("HELLO"));
+    JZ_TEST_FALSE(JZRegExp("hello").test("HELLO"));
+    JZ_TEST_TRUE(JZRegExp("a.b", JZRegExp::DotAll).test("a\nb"));
+    JZ_TEST_FALSE(JZRegExp("a.b").test("a\nb"));
     return true;
 }
 
-bool jzstring_access()
+bool jzregexp_invalid_utf8()
 {
-    JZString s("test");
-    JZ_TEST_EQ(s[0].toChar(), 't');
-    JZ_TEST_EQ(s.at(1).toChar(), 'e');
-    JZ_TEST_EQ(s.front().toChar(), 't');
-    JZ_TEST_EQ(s.back().toChar(), 't');
+    // 非法 UTF-8 字节按 U+FFFD 兜底: 整串绝不能变成空串(否则 GBK/二进制行永不匹配)
+    std::string bad = "ab";
+    bad.push_back(static_cast<char>(0xFF));
+    bad += "cd";
+    JZ_TEST_TRUE(JZRegExp("cd").test(bad));
+    JZ_TEST_TRUE(JZRegExp("ab").test(bad));
+
+    // 截断的多字节序列也不能吃掉后面的内容
+    std::string truncated = "x";
+    truncated.push_back(static_cast<char>(0xE4));   // UTF-8 首字节, 后面缺两个续字节
+    truncated += "yz";
+    JZ_TEST_TRUE(JZRegExp("yz").test(truncated));
     return true;
 }
 
-bool jzstring_find()
+bool jzregexp_invalid_pattern()
 {
-    JZString s("hello world");
-    JZ_TEST_EQ(s.indexOf("world"), 6);
-    JZ_TEST_EQ(s.indexOf("xyz"), -1);
-    JZ_TEST_EQ(s.lastIndexOf("l"), 9);
-    JZ_TEST_TRUE(s.contains("lo"));
-    JZ_TEST_TRUE(s.startsWith("hello"));
-    JZ_TEST_TRUE(s.endsWith("world"));
-    return true;
-}
+    JZRegExp re("(");
+    JZ_TEST_FALSE(re.isValid());
+    JZ_TEST_FALSE(re.errorString().empty());
+    JZ_TEST_FALSE(re.test("anything"));
 
-bool jzstring_substring()
-{
-    JZString s("abcdef");
-    JZ_TEST_EQ(s.mid(2, 3).toStdString(), "cde");
-    JZ_TEST_EQ(s.mid(2).toStdString(), "cdef");
-    JZ_TEST_EQ(s.left(3).toStdString(), "abc");
-    JZ_TEST_EQ(s.right(3).toStdString(), "def");
-    return true;
-}
-
-bool jzstring_modify()
-{
-    JZString s("hello");
-    s.insert(2, "XX");
-    JZ_TEST_EQ(s.toStdString(), "heXXllo");
-
-    s.remove(2, 2);
-    JZ_TEST_EQ(s.toStdString(), "hello");
-
-    s.replace(0, 2, "Hi");
-    JZ_TEST_EQ(s.toStdString(), "Hillo");
-    return true;
-}
-
-bool jzstring_case()
-{
-    JZString s("Hello World");
-    JZ_TEST_EQ(s.toUpper().toStdString(), "HELLO WORLD");
-    JZ_TEST_EQ(s.toLower().toStdString(), "hello world");
-    JZ_TEST_EQ(JZString("  test  ").trimmed().toStdString(), "test");
-    return true;
-}
-
-bool jzstring_convert()
-{
-    JZ_TEST_EQ(JZString::number(123).toStdString(), "123");
-    JZ_TEST_EQ(JZString::number(3.14).toStdString(), "3.14");
-
-    bool ok = false;
-    JZ_TEST_EQ(JZString("456").toInt(&ok), 456);
-    JZ_TEST_TRUE(ok);
-    JZ_TEST_EQ(JZString("2.5").toDouble(&ok), 2.5);
-    JZ_TEST_TRUE(ok);
-    return true;
-}
-
-bool jzstring_split()
-{
-    JZString s("a,b,c,d");
-    auto parts = s.split(",");
-    JZ_TEST_EQ(parts.size(), 4u);
-    JZ_TEST_EQ(parts[0].toStdString(), "a");
-    JZ_TEST_EQ(parts[3].toStdString(), "d");
-    return true;
-}
-
-bool jzstring_from_std()
-{
-    std::string stdStr = "test string";
-    JZString jzStr = JZString::fromStdString(stdStr);
-    JZ_TEST_EQ(jzStr.toStdString(), stdStr);
+    // 空 pattern 合法: 匹配任何串(含空串)
+    JZRegExp empty("");
+    JZ_TEST_TRUE(empty.isValid());
+    JZ_TEST_TRUE(empty.test(""));
     return true;
 }
 
@@ -865,19 +822,13 @@ void test_JZCore(JZTest *test)
     stdSuite->addTestCase("map_keys_key", jzstd_map_keys_key);
     stdSuite->addTestCase("jz_delete_all", jzstd_jz_delete_all);
 
-    auto strSuite = std::make_shared<JZTestSuite>("JZString");
-    test->addSuite(strSuite);
-    strSuite->addTestCase("basic", jzstring_basic);
-    strSuite->addTestCase("compare", jzstring_compare);
-    strSuite->addTestCase("concat", jzstring_concat);
-    strSuite->addTestCase("access", jzstring_access);
-    strSuite->addTestCase("find", jzstring_find);
-    strSuite->addTestCase("substring", jzstring_substring);
-    strSuite->addTestCase("modify", jzstring_modify);
-    strSuite->addTestCase("case", jzstring_case);
-    strSuite->addTestCase("convert", jzstring_convert);
-    strSuite->addTestCase("split", jzstring_split);
-    strSuite->addTestCase("from_std", jzstring_from_std);    
+    auto regExpSuite = std::make_shared<JZTestSuite>("JZRegExp");
+    test->addSuite(regExpSuite);
+    regExpSuite->addTestCase("ascii", jzregexp_ascii);
+    regExpSuite->addTestCase("utf8_offsets", jzregexp_utf8_offsets);
+    regExpSuite->addTestCase("ignorecase_dotall", jzregexp_ignorecase_dotall);
+    regExpSuite->addTestCase("invalid_utf8", jzregexp_invalid_utf8);
+    regExpSuite->addTestCase("invalid_pattern", jzregexp_invalid_pattern);
 
     auto bytearraySuite = std::make_shared<JZTestSuite>("JZByteArray");
     test->addSuite(bytearraySuite);

@@ -16,7 +16,6 @@
 #include "JZFileInfo.h"
 #include "JZProcess.h"
 #include "JZShell/JZShellAudit.h"
-#include "JZString.h"
 #include "JZTimer.h"
 
 using namespace std;

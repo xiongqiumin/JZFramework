@@ -7,7 +7,6 @@
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFileInfo.h"
-#include "JZString.h"
 #include "json/json.h"
 
 using namespace std;

@@ -3,23 +3,31 @@
 #include <vector>
 #include <string>
 #include <memory>
-#include "JZString.h"
+#include <cstdint>
+#include "JZGlobal.h"
 
-//JZRegExpMatch
+// JZRegExpMatch
+// 匹配结果。坐标一律是 subject 的 UTF-8 **字节**下标 (可直接 substr),
+// 不再是码点下标 —— 对外统一 UTF-8 是这套 API 的唯一口径。
 class JZFRAMEWORK_API JZRegExpMatch
 {
 public:
     JZRegExpMatch();
 
-    JZString captured(const JZString &subject, int index = 0) const;
+    // 取第 index 个捕获组 (0 = 整体); 该组未参与匹配时返回空串
+    std::string captured(const std::string& subject, int index = 0) const;
 
     bool matched;
-    int start;
+    int start;      // UTF-8 字节下标 (不含 end)
     int end;
-    std::vector<std::pair<int, int>> captures;
+    std::vector<std::pair<int, int>> captures;   // 字节下标; {-1,-1} = 未参与匹配
 };
 
-//JZRegExp
+// JZRegExp
+// 内部引擎是 QuickJS 的 libregexp (全程按码点匹配), 对外只暴露 UTF-8 std::string。
+// 每行都会跨一次 UTF-8 -> 码点的解码: pattern 在 compile 时解一次, subject 在
+// test/exec 时各解一次。decode 遇到非法字节用 U+FFFD 兜底 (不返回空串) ——
+// GBK/二进制文件里的行不能因为编码不合法就变成"永不匹配"。
 class JZFRAMEWORK_API JZRegExp
 {
 public:
@@ -33,16 +41,17 @@ public:
     };
 
     JZRegExp();
-    JZRegExp(const JZString& pattern, int flags = 0);
+    explicit JZRegExp(const std::string& pattern, int flags = 0);
     ~JZRegExp();
 
-    bool compile(const JZString& pattern, int flags = 0);
+    bool compile(const std::string& pattern, int flags = 0);
     bool isValid() const;
     int captureCount() const;
     const std::string& errorString() const;
 
-    bool test(const JZString& input) const;
-    JZRegExpMatch exec(const JZString& input, int startIndex = 0) const;
+    bool test(const std::string& input) const;
+    // startIndex 是**字节**下标 (必须落在码点边界上, 否则向下取到该码点起点)
+    JZRegExpMatch exec(const std::string& input, int startIndex = 0) const;
 
 private:
     void clear();

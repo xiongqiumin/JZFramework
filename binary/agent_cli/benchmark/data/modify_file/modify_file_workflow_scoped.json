@@ -1,0 +1,11 @@
+{
+  "name": "modify_file_workflow_scoped",
+  "purpose": "贴近真实工作流: search_context 找到目标 class, read_file 看上下文, modify_file 只改匹配的第二块, 避免改到第一块。",
+  "prompt": "工作区已有 src/config.txt，里面有两个 class：First 和 Second。请严格按这个顺序完成任务：\n1. 用 search_context 在 src/config.txt 中搜索 `class Second` 定位目标块；\n2. 用 read_file 读取命中行附近至少 15 行，确认只改 Second 块；\n3. 用 modify_file 做多行替换，只在 Second 块里把连续的\n    alpha = 1\n    beta = 2\n替换为\n    alpha = 1\n    inserted = 9\n    beta = 2\n\n要求：First 块必须完全不变；old_str 必须带足够上下文保证只命中 Second 块；不要用 write_file，也不要用 terminal/sed/python 改文件；完成后回复 done。",
+  "maxAttempts": 3,
+  "timeout": 30,
+  "input": "workflow_scoped",
+  "setup": "modify_file_workflow_setup.py",
+  "verify": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_scoped",
+  "retryHint": "上一次未通过。请重新 search_context 搜索 class Second，read_file 确认上下文，然后用 modify_file 只改 Second 块，不要动 First 块。"
+}

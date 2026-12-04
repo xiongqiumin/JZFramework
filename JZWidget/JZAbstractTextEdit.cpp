@@ -39,25 +39,63 @@ const int kImeCandOffsetX = 0;      // 候选窗左上角: 相对组字起点的
 const int kImeCandOffsetY = 4;      // 候选窗左上角: 相对字形底部的垂直偏移
 
 // 单行模式文本入口的换行清洗: 换行统一替换成空格 (单行不允许出现换行)
-JZString flattenNewlines(const JZString& s)
+// '\n'/'\r' 都是 ASCII 字节, 在 UTF-8 里绝不会出现在多字节序列内部, 逐字节替换安全。
+std::string flattenNewlines(const std::string& s)
 {
-    bool hasNewline = false;
-    for (int i = 0; i < s.size(); ++i) {
-        const char32_t c = s[i].toUnicode();
-        if (c == '\n' || c == '\r') {
-            hasNewline = true;
-            break;
-        }
-    }
-    if (!hasNewline)
+    if (s.find('\n') == std::string::npos && s.find('\r') == std::string::npos)
         return s;
 
-    JZString out;
-    for (int i = 0; i < s.size(); ++i) {
-        const char32_t c = s[i].toUnicode();
-        out.push_back((c == '\n' || c == '\r') ? JZChar(' ') : s[i]);
+    std::string out = s;
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (out[i] == '\n' || out[i] == '\r')
+            out[i] = ' ';
     }
     return out;
+}
+
+// 码点数 (非法字节按 1 个码点计, 与控件内部的推进口径一致)
+int cpCountOf(const std::string& u8)
+{
+    int n = 0;
+    size_t pos = 0;
+    while (pos < u8.size()) {
+        char32_t cp = 0;
+        int len = 1;
+        if (!JZUtf8Iterator::decode(u8.data(), u8.size(), pos, cp, len) || len <= 0)
+            len = 1;
+        pos += static_cast<size_t>(len);
+        ++n;
+    }
+    return n;
+}
+
+// 按码点取子串 (cpLen < 0 = 到末尾)
+std::string cpSlice(const std::string& u8, int cpIndex, int cpLen = -1)
+{
+    if (cpIndex < 0)
+        cpIndex = 0;
+
+    size_t pos = 0;
+    for (int n = 0; n < cpIndex && pos < u8.size(); ++n) {
+        char32_t cp = 0;
+        int len = 1;
+        if (!JZUtf8Iterator::decode(u8.data(), u8.size(), pos, cp, len) || len <= 0)
+            len = 1;
+        pos += static_cast<size_t>(len);
+    }
+
+    const size_t begin = pos;
+    if (cpLen < 0)
+        return u8.substr(begin);
+
+    for (int n = 0; n < cpLen && pos < u8.size(); ++n) {
+        char32_t cp = 0;
+        int len = 1;
+        if (!JZUtf8Iterator::decode(u8.data(), u8.size(), pos, cp, len) || len <= 0)
+            len = 1;
+        pos += static_cast<size_t>(len);
+    }
+    return u8.substr(begin, pos - begin);
 }
 
 // 双击选词: 字母数字下划线算词, 连续 CJK 汉字算一词
@@ -164,15 +202,14 @@ int JZAbstractTextEdit::xOfIndex(int line, int partCount) const
     // 与下面的通用路径结果完全一致 (通用路径此时也只会测这一个区间), 但省掉
     // enumerateSegments 的分配与逐段循环 —— 本函数在 paintEvent 里按行按段调用。
     if (!hasSpecialCode(flatStart, stop)) {
-        const JZString sub = displayString(m_text.mid(flatStart, stop - flatStart));
-        return JZFontMetrics::textWidth(sub.toStdString(), font);
+        const std::string sub = displayString(cpMid(flatStart, stop - flatStart));
+        return JZFontMetrics::textWidth(sub, font);
     }
 
     // 本行的段落序列 (字节区间), 一次取出反复用
     const int byteStart = codepointToUtf8Byte(flatStart);
-    const int byteStop  = codepointToUtf8Byte(stop);
     const std::vector<Segment> segs =
-        enumerateSegments(byteStart, flatEnd == m_text.size()
+        enumerateSegments(byteStart, flatEnd == cpCount()
                           ? -1 : codepointToUtf8Byte(flatEnd) - byteStart);
 
     int x = 0;
@@ -190,8 +227,8 @@ int JZAbstractTextEdit::xOfIndex(int line, int partCount) const
             const int a = std::max(sCpBegin, flatStart);
             const int b = std::min(sCpEnd, stop);
             if (b > a) {
-                const JZString sub = displayString(m_text.mid(a, b - a));
-                x += JZFontMetrics::textWidth(sub.toStdString(), font);
+                const std::string sub = displayString(cpMid(a, b - a));
+                x += JZFontMetrics::textWidth(sub, font);
             }
             continue;
         }
@@ -220,12 +257,12 @@ class JZAbstractTextEdit::EditCommand : public JZUndoCommand
 public:
     struct Patch {
         int pos;
-        JZString removed;
-        JZString inserted;
+        std::string removed;
+        std::string inserted;
     };
 
     EditCommand(JZAbstractTextEdit* owner,
-                int pos, const JZString& removed, const JZString& inserted,
+                int pos, const std::string& removed, const std::string& inserted,
                 bool isolated, long long timeMs,
                 int cursorBefore, int anchorBefore,
                 int cursorAfter, int anchorAfter)
@@ -268,8 +305,7 @@ public:
     {
         for (int i = static_cast<int>(m_patches.size()) - 1; i >= 0; --i) {
             const Patch& p = m_patches[static_cast<size_t>(i)];
-            m_owner->applyEditRangeRaw(p.pos, static_cast<int>(p.inserted.size()),
-                                       p.removed);
+            m_owner->applyEditRangeRaw(p.pos, cpCountOf(p.inserted), p.removed);
         }
         m_owner->finishEditRange(m_cursorBefore, m_anchorBefore);
     }
@@ -277,8 +313,7 @@ public:
     void redo() override
     {
         for (const Patch& p : m_patches) {
-            m_owner->applyEditRangeRaw(p.pos, static_cast<int>(p.removed.size()),
-                                       p.inserted);
+            m_owner->applyEditRangeRaw(p.pos, cpCountOf(p.removed), p.inserted);
         }
         m_owner->finishEditRange(m_cursorAfter, m_anchorAfter);
     }
@@ -323,19 +358,19 @@ JZAbstractTextEdit::~JZAbstractTextEdit()
 
 void JZAbstractTextEdit::setText(const std::string& text)
 {
-    JZString next = JZString::fromStdString(text);
+    std::string next = text;
     if (m_singleLine)
         next = flattenNewlines(next);
-    if (m_maxLength > 0 && next.size() > m_maxLength)
-        next = next.left(m_maxLength);
+    if (m_maxLength > 0 && cpCountOf(next) > m_maxLength)
+        next = cpSlice(next, 0, m_maxLength);
 
     // 程序整体设值会令旧编辑历史失效 (Qt setText 同样清空 undo/redo);
     // 文本未变时保留历史, 避免周期性 setText 意外打断用户输入
-    if (!(m_text == next))
+    if (m_text != next)
         m_undoStack->clear();
 
     m_text = next;
-    m_cursor = m_anchor = m_text.size();
+    m_cursor = m_anchor = cpCountOf(m_text);
     m_scrollX = m_scrollY = 0;
     m_desiredColumn = 0;
     relayout();
@@ -346,18 +381,18 @@ void JZAbstractTextEdit::setText(const std::string& text)
 
 std::string JZAbstractTextEdit::text() const
 {
-    return m_text.toStdString();
+    return m_text;
 }
 
 void JZAbstractTextEdit::setPlaceholderText(const std::string& text)
 {
-    m_placeholder = JZString::fromStdString(text);
+    m_placeholder = text;
     update();
 }
 
 std::string JZAbstractTextEdit::placeholderText() const
 {
-    return m_placeholder.toStdString();
+    return m_placeholder;
 }
 
 void JZAbstractTextEdit::setReadOnly(bool readOnly)
@@ -409,7 +444,7 @@ void JZAbstractTextEdit::appendImage(const JZImage& image, const std::string& ke
                                      int width, int height)
 {
     // 末尾 = 文本长度 (每个字符/图片都占 1 个下标)
-    insertImageAt(m_text.size(), image, key, width, height);
+    insertImageAt(cpCount(), image, key, width, height);
 }
 
 void JZAbstractTextEdit::insertImage(const JZImage& image, const std::string& key,
@@ -421,7 +456,7 @@ void JZAbstractTextEdit::insertImage(const JZImage& image, const std::string& ke
     const int removeLen = sel ? (selEnd() - selStart()) : 0;
 
     if (removeLen > 0)
-        replaceRangeWithUndo(pos, removeLen, JZString(), false);
+        replaceRangeWithUndo(pos, removeLen, std::string(), false);
     insertImageAt(pos, image, key, width, height);
 }
 
@@ -447,8 +482,8 @@ void JZAbstractTextEdit::insertImageAt(int pos, const JZImage& image,
     // 单个码点作为普通文本插入 (isolated: 撤销时与相邻输入分开)。
     // 引用计数**不在这里**增减 —— 统一由 relayout() -> syncImageRefs()
     // 按"文本里实际出现了几次"对账, 避免与撤销/重做路径重复计数。
-    JZString ins;
-    ins.push_back(JZChar(cp));
+    std::string ins;
+    JZUtf8Iterator::encode(cp, ins);
     replaceRangeWithUndo(pos, 0, ins, true);
 }
 
@@ -456,8 +491,8 @@ void JZAbstractTextEdit::insertImageAt(int pos, const JZImage& image,
 int JZAbstractTextEdit::inlineImageCount() const
 {
     int n = 0;
-    for (int i = 0; i < m_text.size(); ++i) {
-        if (JZTextImageMap::isImageCode(m_text[i].toUnicode()))
+    for (int i = 0; i < cpCount(); ++i) {
+        if (JZTextImageMap::isImageCode(cpAt(i)))
             ++n;
     }
     return n;
@@ -486,10 +521,10 @@ bool JZAbstractTextEdit::segmentImage(const Segment& seg, const JZPixmap*& out,
     if (seg.isImage()) {
         // 图片段: 码点在 Segment 里没有直接保留, 从段首字节回查
         const int cpIndex = utf8ByteToCodepoint(seg.start);
-        if (cpIndex < 0 || cpIndex >= m_text.size())
+        if (cpIndex < 0 || cpIndex >= cpCount())
             return false;
 
-        const char32_t cp = m_text[cpIndex].toUnicode();
+        const char32_t cp = cpAt(cpIndex);
         if (!JZTextImageMap::isImageCode(cp))
             return false;
 
@@ -528,41 +563,85 @@ bool JZAbstractTextEdit::segmentImage(const Segment& seg, const JZPixmap*& out,
 // 坐标: Segment::start/size 用 **UTF-8 字节** (与 text()/setText() 同坐标系),
 // 而控件内部光标/索引用**码点**。两者换算统一走 utf8ByteToCodepoint() 等辅助。
 
-// ---- 文本字节视图缓存 ----
-// 见头文件说明: 一次整串转码 + 建表, 之后所有 码点<->字节 换算都是查表/二分。
+// ---- 码点 <-> 字节 索引表 ----
+// m_text 是唯一文本载体, 这里只重建"码点起点 -> 字节偏移"的派生表。
+// 注意不能用 JZUtf8Iterator 直接遍历: 它遇到非法字节会跳到末尾 (导致后面的
+// 文本全部丢失)。这里对非法字节按 1 字节 / 1 个码点推进, 与 enumerateSegments
+// 与绘制口径一致。
 void JZAbstractTextEdit::rebuildByteCache() const
 {
-    m_u8Cache = m_text.toStdString();
+    m_cpToByte.clear();
+    m_cpToByte.reserve(m_text.size() + 1);
 
-    const int cpCount = m_text.size();
-    const int byteCount = static_cast<int>(m_u8Cache.size());
-    m_cpToByte.assign(static_cast<size_t>(cpCount) + 1, 0);
-
-    int cp = 0;
-    JZUtf8Iterator it(m_u8Cache);
-    while (it.isValid() && cp < cpCount) {
-        m_cpToByte[static_cast<size_t>(cp)] = it.byteIndex();
-        ++cp;
-        ++it;
+    size_t pos = 0;
+    while (pos < m_text.size()) {
+        m_cpToByte.push_back(static_cast<int>(pos));
+        char32_t cp = 0;
+        int len = 1;
+        if (!JZUtf8Iterator::decode(m_text.data(), m_text.size(), pos, cp, len) || len <= 0)
+            len = 1;
+        pos += static_cast<size_t>(len);
     }
-    // 非法字节会让迭代器提前跳到末尾: 剩余项统一填字节总长, 保证单调不减
-    for (; cp <= cpCount; ++cp)
-        m_cpToByte[static_cast<size_t>(cp)] = byteCount;
+
+    m_cpCount = static_cast<int>(m_cpToByte.size());
+    m_cpToByte.push_back(static_cast<int>(m_text.size()));
 }
 
-// 缓存与当前文本是否一致 (长度不符即视为失效, 回退到旧慢路径, 不返回错值)
+// 表与当前文本是否一致 (只在长度层面校验; 文本变动处都会显式重建)
 bool JZAbstractTextEdit::byteCacheReady() const
 {
-    return !m_cpToByte.empty()
-        && static_cast<int>(m_cpToByte.size()) == m_text.size() + 1;
+    return static_cast<int>(m_cpToByte.size()) == m_cpCount + 1;
+}
+
+int JZAbstractTextEdit::cpCount() const
+{
+    if (!byteCacheReady())
+        rebuildByteCache();
+    return m_cpCount;
+}
+
+int JZAbstractTextEdit::cpToByte(int cpIndex) const
+{
+    if (!byteCacheReady())
+        rebuildByteCache();
+
+    if (cpIndex <= 0)
+        return 0;
+    if (cpIndex >= m_cpCount)
+        return static_cast<int>(m_text.size());
+    return m_cpToByte[static_cast<size_t>(cpIndex)];
+}
+
+char32_t JZAbstractTextEdit::cpAt(int cpIndex) const
+{
+    if (cpIndex < 0 || cpIndex >= cpCount())
+        return 0;
+
+    const int b = cpToByte(cpIndex);
+    char32_t cp = 0;
+    int len = 0;
+    if (!JZUtf8Iterator::decode(m_text.data(), m_text.size(),
+                                static_cast<size_t>(b), cp, len))
+        return 0xFFFD;
+    return cp;
+}
+
+std::string JZAbstractTextEdit::cpMid(int cpIndex, int cpLen) const
+{
+    const int b0 = cpToByte(cpIndex);
+    const int b1 = (cpLen < 0) ? static_cast<int>(m_text.size())
+                               : cpToByte(cpIndex + cpLen);
+    if (b1 <= b0)
+        return std::string();
+    return m_text.substr(static_cast<size_t>(b0), static_cast<size_t>(b1 - b0));
 }
 
 bool JZAbstractTextEdit::hasSpecialCode(int cpFrom, int cpTo) const
 {
     cpFrom = std::max(0, cpFrom);
-    cpTo = std::min(cpTo, m_text.size());
+    cpTo = std::min(cpTo, cpCount());
     for (int i = cpFrom; i < cpTo; ++i) {
-        const char32_t cp = m_text[i].toUnicode();
+        const char32_t cp = cpAt(i);
         if (JZTextImageMap::isImageCode(cp) || JZEmoji::isEmoji(cp))
             return true;
     }
@@ -575,46 +654,19 @@ int JZAbstractTextEdit::utf8ByteToCodepoint(int byteOffset) const
     if (byteOffset <= 0)
         return 0;
 
-    if (byteCacheReady()) {
-        // 第一个"起点字节 >= byteOffset"的码点 (与旧实现语义逐值一致)
-        const std::vector<int>::const_iterator it =
-            std::lower_bound(m_cpToByte.begin(), m_cpToByte.end(), byteOffset);
-        return static_cast<int>(it - m_cpToByte.begin());
-    }
+    if (!byteCacheReady())
+        rebuildByteCache();
 
-    const std::string u8 = m_text.toStdString();
-    JZUtf8Iterator it(u8);
-    int cpIndex = 0;
-    while (it.isValid()) {
-        if (it.byteIndex() >= byteOffset)
-            return cpIndex;
-        ++cpIndex;
-        ++it;
-    }
-    return cpIndex;                       // 到末尾
+    // 第一个"起点字节 >= byteOffset"的码点
+    const std::vector<int>::const_iterator it =
+        std::lower_bound(m_cpToByte.begin(), m_cpToByte.end(), byteOffset);
+    return static_cast<int>(it - m_cpToByte.begin());
 }
 
 // 码点下标 -> UTF-8 字节下标 (相对整个 m_text)
 int JZAbstractTextEdit::codepointToUtf8Byte(int cpIndex) const
 {
-    if (cpIndex <= 0)
-        return 0;
-
-    if (byteCacheReady())
-        return (cpIndex >= m_text.size())
-            ? static_cast<int>(m_u8Cache.size())
-            : m_cpToByte[static_cast<size_t>(cpIndex)];
-
-    const std::string u8 = m_text.toStdString();
-    JZUtf8Iterator it(u8);
-    int n = 0;
-    while (it.isValid()) {
-        if (n == cpIndex)
-            return it.byteIndex();
-        ++n;
-        ++it;
-    }
-    return static_cast<int>(u8.size());   // 到末尾
+    return cpToByte(cpIndex);
 }
 
 // 把 [from, from+len) 的字节区间切成段落序列 (见头文件注释)。
@@ -623,10 +675,8 @@ JZAbstractTextEdit::enumerateSegments(int from, int len) const
 {
     std::vector<Segment> segs;
 
-    // 走缓存镜像: 本函数被按行调用, 每行再整串 toStdString() 是 O(行数×字符数)
-    const bool cached = byteCacheReady();
-    const std::string fallback = cached ? std::string() : m_text.toStdString();
-    const std::string& u8 = cached ? m_u8Cache : fallback;
+    // m_text 本身就是 UTF-8: 直接引用, 不再需要转码镜像
+    const std::string& u8 = m_text;
     const int n = static_cast<int>(u8.size());
 
     from = std::max(0, std::min(from, n));
@@ -724,7 +774,7 @@ JZAbstractTextEdit::enumerateSegments(int from, int len) const
 std::vector<int> JZAbstractTextEdit::segmentStarts(int from, int len) const
 {
     std::vector<int> starts;
-    const int cpEnd = m_text.size();
+    const int cpEnd = cpCount();
 
     const std::vector<Segment> segs = enumerateSegments(from, len);
     for (size_t k = 0; k < segs.size(); ++k)
@@ -843,8 +893,8 @@ void JZAbstractTextEdit::setPasswordMode(bool password)
 void JZAbstractTextEdit::setMaxLengthLimit(int n)
 {
     m_maxLength = n;
-    if (m_maxLength > 0 && m_text.size() > m_maxLength) {
-        m_text = m_text.left(m_maxLength);
+    if (m_maxLength > 0 && cpCount() > m_maxLength) {
+        m_text = cpSlice(m_text, 0, m_maxLength);
         rebuildByteCache();         // 文本被截断: 字节缓存必须同步重建
         m_undoStack->clear();       // 文本被外力截断, 历史补丁不再一致
     }
@@ -897,15 +947,13 @@ int JZAbstractTextEdit::lineHeight() const
 // 文本 -> 显示文本: 密码模式把每个码点替换成 '*'
 // 注意**所有**宽度测量 (光标偏移 / 点击定位 / IME 锚点) 都必须走它,
 // 否则密码模式下光标、命中点与 '*' 的实际显示位置越输越偏。
-JZString JZAbstractTextEdit::displayString(const JZString& s) const
+std::string JZAbstractTextEdit::displayString(const std::string& s) const
 {
     if (!m_password)
         return s;
 
-    JZString out;
-    for (int i = 0; i < s.size(); ++i)
-        out.push_back(JZChar('*'));
-    return out;
+    // 每个码点一个 '*' (非 BMP 字符也只占一格, 与光标/码点坐标一致)
+    return std::string(static_cast<size_t>(cpCountOf(s)), '*');
 }
 
 // 该行实际行高: 无图片时 == lineHeight(); 有图片取"行高 与 图片高+2"的较大者。
@@ -928,7 +976,7 @@ void JZAbstractTextEdit::relayout()
     rebuildByteCache();
     syncImageRefs();        // 文本变了 -> 同步图片引用计数 (先于布局)
 
-    const int n = m_text.size();
+    const int n = cpCount();
     const int baseH = lineHeight();
 
     if (m_singleLine) {
@@ -945,7 +993,7 @@ void JZAbstractTextEdit::relayout()
     int y = 0;
     while (idx <= n) {
         int eol = idx;
-        while (eol < n && m_text[eol].toUnicode() != '\n')
+        while (eol < n && cpAt(eol) != '\n')
             ++eol;
 
         LineLayout L;
@@ -969,8 +1017,8 @@ void JZAbstractTextEdit::syncImageRefs()
 {
     // 统计本次文本里各图片码点出现次数
     std::map<char32_t, int> seen;
-    for (int i = 0; i < m_text.size(); ++i) {
-        const char32_t cp = m_text[i].toUnicode();
+    for (int i = 0; i < cpCount(); ++i) {
+        const char32_t cp = cpAt(i);
         if (JZTextImageMap::isImageCode(cp))
             ++seen[cp];
     }
@@ -999,7 +1047,7 @@ void JZAbstractTextEdit::syncImageRefs()
 int JZAbstractTextEdit::lineHeightOfParts(int flatStart, int flatEnd, int baseH) const
 {
     int h = baseH;
-    flatEnd = std::min(flatEnd, m_text.size());
+    flatEnd = std::min(flatEnd, cpCount());
 
     // 纯文本行: 行高就是基准行高, 不必枚举段落 (枚举要分配 vector + 拷贝子串)
     if (!hasSpecialCode(flatStart, flatEnd))
@@ -1158,12 +1206,12 @@ std::string JZAbstractTextEdit::selectedText() const
     if (!hasSelection())
         return std::string();
     // 取子串按码点 (图片码点原样带出, 复制后仍指向同一张图)
-    return m_text.mid(selStart(), selEnd() - selStart()).toStdString();
+    return cpMid(selStart(), selEnd() - selStart());
 }
 
 void JZAbstractTextEdit::setCursorPosition(int pos)
 {
-    pos = std::max(0, std::min(pos, m_text.size()));
+    pos = std::max(0, std::min(pos, cpCount()));
     if (m_cursor == pos && m_anchor == pos)
         return;
 
@@ -1178,7 +1226,7 @@ void JZAbstractTextEdit::setCursorPosition(int pos)
 void JZAbstractTextEdit::selectAll()
 {
     m_anchor = 0;
-    m_cursor = m_text.size();
+    m_cursor = cpCount();
     ensureCursorVisible();
     update();
 }
@@ -1192,7 +1240,7 @@ void JZAbstractTextEdit::clearSelection()
 // 入参为码点下标与长度 (图片码点同样算 1)
 void JZAbstractTextEdit::setSelection(int start, int length)
 {
-    const int n = m_text.size();
+    const int n = cpCount();
     const int s = std::max(0, std::min(start, n));
     const int e = std::max(s, std::min(start + length, n));
 
@@ -1205,17 +1253,18 @@ void JZAbstractTextEdit::setSelection(int start, int length)
 // 把 [pos, pos+len) 替换为 after, 作为一步撤销命令提交 (push 会立即 redo)。
 // isolated = true 表示独立命令 (粘贴), 不与前后编辑合并。
 void JZAbstractTextEdit::replaceRangeWithUndo(int pos, int removeLen,
-                                              const JZString& after, bool isolated)
+                                              const std::string& after, bool isolated)
 {
-    pos = std::max(0, std::min(pos, m_text.size()));
-    removeLen = std::max(0, std::min(removeLen, m_text.size() - pos));
-    const JZString removed = m_text.mid(pos, removeLen);
-    if (removed.isEmpty() && after.isEmpty())
+    const int n = cpCount();
+    pos = std::max(0, std::min(pos, n));
+    removeLen = std::max(0, std::min(removeLen, n - pos));
+    const std::string removed = cpMid(pos, removeLen);
+    if (removed.empty() && after.empty())
         return;                         // 无实际变化
 
     const int beforeCursor = m_cursor;
     const int beforeAnchor = m_anchor;
-    const int afterCursor  = pos + after.size();
+    const int afterCursor  = pos + cpCountOf(after);
     const long long now = nowMs();
 
     EditCommand* cmd = new EditCommand(this, pos, removed, after, isolated, now,
@@ -1225,17 +1274,23 @@ void JZAbstractTextEdit::replaceRangeWithUndo(int pos, int removeLen,
 }
 
 // 撤销命令内部调用: 只改文本数据, 不动光标/不发信号 (由 finishEditRange 收尾)
+// 每个补丁之后都必须重建索引表: 一次命令可能含多个补丁, 后一个补丁的
+// 码点坐标是相对"上一个补丁已生效"的文本算出来的。
 void JZAbstractTextEdit::applyEditRangeRaw(int pos, int removeLen,
-                                           const JZString& after)
+                                           const std::string& after)
 {
-    m_text.replace(pos, removeLen, after);
+    const int bPos = cpToByte(pos);
+    const int bEnd = cpToByte(pos + removeLen);
+    m_text.replace(static_cast<size_t>(bPos), static_cast<size_t>(bEnd - bPos), after);
+    rebuildByteCache();
 }
 
 // 撤销/重做后的统一收尾: 光标 -> 重建行布局/滚动/重绘/IME 定位/信号
 void JZAbstractTextEdit::finishEditRange(int cursor, int anchor)
 {
-    m_cursor = std::max(0, std::min(cursor, m_text.size()));
-    m_anchor = std::max(0, std::min(anchor, m_text.size()));
+    const int n = cpCount();
+    m_cursor = std::max(0, std::min(cursor, n));
+    m_anchor = std::max(0, std::min(anchor, n));
     afterContentChanged();
     refreshDesiredColumn();
 }
@@ -1245,14 +1300,14 @@ void JZAbstractTextEdit::deleteSelection()
     if (!hasSelection())
         return;
     const int s = selStart();
-    replaceRangeWithUndo(s, selEnd() - s, JZString(), false);
+    replaceRangeWithUndo(s, selEnd() - s, std::string(), false);
 }
 
 // 上屏文字的唯一入口: 替换选区 -> 插入 (整体算一步撤销)。
 // isolated = true 时作为独立命令 (粘贴), 不与相邻输入合并。
-void JZAbstractTextEdit::insertText(const JZString& s, bool isolated)
+void JZAbstractTextEdit::insertText(const std::string& s, bool isolated)
 {
-    if (s.isEmpty())
+    if (s.empty())
         return;
 
     // 注意: 这里必须用 selEnd()-selStart() (flat 长度), **不能**用
@@ -1262,17 +1317,18 @@ void JZAbstractTextEdit::insertText(const JZString& s, bool isolated)
     const int start = sel ? selStart() : m_cursor;
     const int removeLen = sel ? (selEnd() - selStart()) : 0;
 
-    JZString ins = s;
+    std::string ins = s;
     if (m_singleLine)
         ins = flattenNewlines(ins);
     if (m_maxLength > 0) {
-        const int room = m_maxLength - (m_text.size() - removeLen);
+        const int room = m_maxLength - (cpCount() - removeLen);
         if (room <= 0)
             return;
-        if (ins.size() > room)
-            ins = ins.left(room);
+        const int insCp = cpCountOf(ins);
+        if (insCp > room)
+            ins = cpSlice(ins, 0, room);
     }
-    if (ins.isEmpty())
+    if (ins.empty())
         return;
 
     replaceRangeWithUndo(start, removeLen, ins, isolated);
@@ -1283,7 +1339,7 @@ void JZAbstractTextEdit::insertText(const JZString& s, bool isolated)
 // pos 为**码点下标 (flat)** (由 indexFromLineColumn / visualToFlat 给出)
 void JZAbstractTextEdit::moveCursor(int pos, bool select)
 {
-    pos = std::max(0, std::min(pos, m_text.size()));
+    pos = std::max(0, std::min(pos, cpCount()));
     if (select)
         m_cursor = pos;         // 锚点不动 -> 扩展选区
     else
@@ -1317,11 +1373,11 @@ void JZAbstractTextEdit::moveCursorVertical(int deltaLine, bool select)
 
 void JZAbstractTextEdit::selectWordAt(int pos)
 {
-    const int n = m_text.size();
+    const int n = cpCount();
     int s = std::max(0, std::min(pos, n));
     int e = s;
-    while (s > 0 && isWordChar(m_text[s - 1].toUnicode())) --s;
-    while (e < n && isWordChar(m_text[e].toUnicode()))     ++e;
+    while (s > 0 && isWordChar(cpAt(s - 1))) --s;
+    while (e < n && isWordChar(cpAt(e)))     ++e;
 
     m_anchor = s;
     m_cursor = e;
@@ -1366,10 +1422,9 @@ void JZAbstractTextEdit::ensureCursorVisible()
     if (viewW > 0) {
         JZFont font(kFontPixelSize);
         int cx = xOfIndex(line, column);
-        if (m_composing && !m_comp.isEmpty()) {
-            const int n = std::max(0, std::min(m_compCursor, m_comp.size()));
-            cx += JZFontMetrics::textWidth(
-                      displayString(m_comp).toStdString(), font, n);
+        if (m_composing && !m_comp.empty()) {
+            const int n = std::max(0, std::min(m_compCursor, cpCountOf(m_comp)));
+            cx += JZFontMetrics::textWidth(displayString(m_comp), font, n);
         }
 
         if (cx - m_scrollX < 0)
@@ -1451,11 +1506,11 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
     const int pad   = (lh - visH) / 2;
 
     // 空内容: 只画占位提示 + 光标
-    if (m_text.isEmpty() && !m_composing) {
-        if (!m_placeholder.isEmpty()) {
+    if (m_text.empty() && !m_composing) {
+        if (!m_placeholder.empty()) {
             p.setPen(JZPen(JZColor(0xA0, 0xA4, 0xAC), 1));
             p.drawText(m_marginLeft - m_scrollX, top + pad - lead,
-                       m_placeholder.toStdString().c_str());
+                       m_placeholder.c_str());
         }
         if (focused && m_cursorOn && !m_readOnly)
             p.fillRect(JZRect(m_marginLeft - m_scrollX, top + pad, 2, visH),
@@ -1469,12 +1524,12 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
     const int se = selEnd();
 
     int compLine = -1, compCol = 0;
-    JZString dispComp;
+    std::string dispComp;
     int compW = 0;                 // 组字串总宽 (覆盖区宽度)
-    if (m_composing && !m_comp.isEmpty()) {
+    if (m_composing && !m_comp.empty()) {
         locateIndex(m_cursor, compLine, compCol);
         dispComp = displayString(m_comp);
-        compW = JZFontMetrics::textWidth(dispComp.toStdString(), font);
+        compW = JZFontMetrics::textWidth(dispComp, font);
     }
     // 组字串在行内的覆盖区间 [compX, compX + compW): 该区间内的既有文本不再绘制,
     // 避免组字文字与原文重叠重影; 图片则先铺底色再让组字文字叠上去。
@@ -1552,8 +1607,8 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
             }
 
             // ---- 文本段 ----
-            const JZString segText = displayString(m_text.mid(sCpBegin, sCpLen));
-            const std::string u8 = segText.toStdString();
+            const std::string segText = displayString(cpMid(sCpBegin, sCpLen));
+            const std::string& u8 = segText;
             if (u8.empty())
                 continue;
 
@@ -1568,8 +1623,7 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
                         const int cpCount = cpCountForWidth(u8, font, compX0 - xs);
                         if (cpCount > 0) {
                             p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
-                            p.drawText(xs, yText,
-                                       segText.left(cpCount).toStdString().c_str());
+                            p.drawText(xs, yText, cpSlice(segText, 0, cpCount).c_str());
                         }
                     }
                 } else {
@@ -1587,18 +1641,18 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
 
             p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
             if (a > segA)
-                p.drawText(xs, yText, segText.left(a - segA).toStdString().c_str());
+                p.drawText(xs, yText, cpSlice(segText, 0, a - segA).c_str());
 
             if (b > a) {
                 p.setPen(JZPen(JZColor(0xFF, 0xFF, 0xFF), 1));
                 p.drawText(xs + JZFontMetrics::textWidth(u8, font, a - segA), yText,
-                           segText.mid(a - segA, b - a).toStdString().c_str());
+                           cpSlice(segText, a - segA, b - a).c_str());
                 p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
             }
 
             if (b < segB)
                 p.drawText(xs + JZFontMetrics::textWidth(u8, font, b - segA), yText,
-                           segText.mid(b - segA).toStdString().c_str());
+                           cpSlice(segText, b - segA).c_str());
         }
 
         // 组字串画在光标所在行 (密码模式按掩码显示); 起点走 xOfIndex 以兼容图片
@@ -1615,9 +1669,9 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
         const LineLayout& L = m_lines[static_cast<size_t>(curLine)];
 
         int cx = m_marginLeft - m_scrollX + xOfIndex(curLine, curCol);
-        if (m_composing && !m_comp.isEmpty()) {
-            const int n = std::max(0, std::min(m_compCursor, m_comp.size()));
-            cx += JZFontMetrics::textWidth(displayString(m_comp).toStdString(), font, n);
+        if (m_composing && !m_comp.empty()) {
+            const int n = std::max(0, std::min(m_compCursor, cpCountOf(m_comp)));
+            cx += JZFontMetrics::textWidth(displayString(m_comp), font, n);
         }
 
         p.fillRect(JZRect(cx, top + L.y + pad, 2, visH), JZColor(0x10, 0x10, 0x10));
@@ -1627,16 +1681,16 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
 // 组字串三遍绘制: 反显底色 -> 文字 -> 下划线。
 // 顺序不能乱: 底色画在文字之后会盖掉字。
 void JZAbstractTextEdit::drawComposition(JZPainter& p, int x, int textTop, int visTop, int visH,
-                                         const JZString& dispComp)
+                                         const std::string& dispComp)
 {
     JZFont font(kFontPixelSize);
-    const int n = dispComp.size();
+    const int n = cpCountOf(dispComp);
     const int lineY = visTop + visH - 2;
 
     // 1) 反显底色
     int cx = x;
     for (int i = 0; i < n; ++i) {
-        const int cw = JZFontMetrics::textWidth(dispComp.mid(i, 1).toStdString(), font);
+        const int cw = JZFontMetrics::textWidth(cpSlice(dispComp, i, 1), font);
         const unsigned char at =
             (i < static_cast<int>(m_compAttr.size())) ? m_compAttr[static_cast<size_t>(i)]
                                                       : JZImeAttr_input;
@@ -1651,12 +1705,12 @@ void JZAbstractTextEdit::drawComposition(JZPainter& p, int x, int textTop, int v
 
     // 2) 组字文字
     p.setPen(JZPen(JZColor(0x0B, 0x5C, 0xD6), 1));
-    p.drawText(x, textTop, dispComp.toStdString().c_str());
+    p.drawText(x, textTop, dispComp.c_str());
 
     // 3) 下划线: 正在转换 粗实线 / 已转换 细实线 / 输入中 细灰线
     cx = x;
     for (int i = 0; i < n; ++i) {
-        const int cw = JZFontMetrics::textWidth(dispComp.mid(i, 1).toStdString(), font);
+        const int cw = JZFontMetrics::textWidth(cpSlice(dispComp, i, 1), font);
         const unsigned char at =
             (i < static_cast<int>(m_compAttr.size())) ? m_compAttr[static_cast<size_t>(i)]
                                                       : JZImeAttr_input;
@@ -1817,7 +1871,7 @@ void JZAbstractTextEdit::keyPressEvent(JZKeyEvent* event)
         int line = 0, col = 0;
         locateIndex(m_cursor, line, col);
         const LineLayout& L = m_lines[static_cast<size_t>(line)];
-        const int target = ctrl ? m_text.size() : L.start + L.length;
+        const int target = ctrl ? cpCount() : L.start + L.length;
         moveCursor(target, shift);
         refreshDesiredColumn();
         event->accept();
@@ -1833,7 +1887,7 @@ void JZAbstractTextEdit::keyPressEvent(JZKeyEvent* event)
             const int to   = m_cursor;
             const int from = stepVisual(-1);
             if (to > from)
-                replaceRangeWithUndo(from, to - from, JZString(), false);
+                replaceRangeWithUndo(from, to - from, std::string(), false);
         }
         event->accept();        // 收尾 (重排/光标/信号) 由撤销命令完成
         return;
@@ -1842,12 +1896,12 @@ void JZAbstractTextEdit::keyPressEvent(JZKeyEvent* event)
         if (m_readOnly) break;
         if (hasSelection()) {
             deleteSelection();
-        } else if (m_cursor < m_text.size()) {
+        } else if (m_cursor < cpCount()) {
             // Delete 删"后一个视觉单元" (同理, 图片整段删)
             const int from = m_cursor;
             const int to   = stepVisual(1);
             if (to > from)
-                replaceRangeWithUndo(from, to - from, JZString(), false);
+                replaceRangeWithUndo(from, to - from, std::string(), false);
         }
         event->accept();
         return;
@@ -1861,7 +1915,7 @@ void JZAbstractTextEdit::keyPressEvent(JZKeyEvent* event)
             return;
         }
         if (m_readOnly) break;
-        insertText(JZString("\n"));     // 多行: 回车是换行, 不是"完成编辑"
+        insertText(std::string("\n"));     // 多行: 回车是换行, 不是"完成编辑"
         m_desiredColumn = 0;
         event->accept();
         return;
@@ -1883,7 +1937,7 @@ void JZAbstractTextEdit::keyPressEvent(JZKeyEvent* event)
 
     // 可打印字符 (IME 上屏的内容不走这里, 走 imeEvent 的 ResultStr)
     if (!ctrl && !m_readOnly && !event->text().empty()) {
-        insertText(JZString::fromStdString(event->text()));
+        insertText(event->text());
         refreshDesiredColumn();
         event->accept();
         return;
@@ -1913,12 +1967,12 @@ void JZAbstractTextEdit::imeEvent(JZImeEvent* event)
 
     if (event->hasFlag(JZImeEvent::CompStr)) {
         const std::string& compUtf8 = event->compString();
-        m_comp = JZString::fromStdString(compUtf8);
+        m_comp = compUtf8;
 
         // 组字属性按 **UTF-16 下标** 给出, 换算成码点下标后重排
         // (非 BMP 字符在 UTF-16 里占两个单元, 直接按下标拷贝会错位)
         const std::vector<unsigned char>& attr = event->compAttr();
-        m_compAttr.assign(static_cast<size_t>(m_comp.size()), JZImeAttr_input);
+        m_compAttr.assign(static_cast<size_t>(cpCountOf(m_comp)), JZImeAttr_input);
         for (size_t u16 = 0; u16 < attr.size(); ++u16) {
             const int cpIndex = JZImeEvent::utf16ToCodePointIndex(compUtf8,
                                                                   static_cast<int>(u16));
@@ -1926,25 +1980,25 @@ void JZAbstractTextEdit::imeEvent(JZImeEvent* event)
                 m_compAttr[static_cast<size_t>(cpIndex)] = attr[u16];
         }
 
-        m_composing = !m_comp.isEmpty();
+        m_composing = !m_comp.empty();
     }
 
     if (event->hasFlag(JZImeEvent::CursorPos)) {
         // 光标位置同样是 UTF-16 下标。换算基准必须是当前组字串 (m_comp):
         // 单独 GCS_CURSORPOS 到来时 event->compString() 是空的, 用它换算会把
         // 光标打到 0, 组字串里的插入点看起来"跳回开头"。
-        m_compCursor = JZImeEvent::utf16ToCodePointIndex(m_comp.toStdString(),
-                                                         event->compCursor());
+        m_compCursor = JZImeEvent::utf16ToCodePointIndex(m_comp, event->compCursor());
         if (m_compCursor < 0)
             m_compCursor = 0;
-        if (m_compCursor > m_comp.size())
-            m_compCursor = m_comp.size();
+        const int compCp = cpCountOf(m_comp);
+        if (m_compCursor > compCp)
+            m_compCursor = compCp;
     }
 
     if (event->hasFlag(JZImeEvent::ResultStr)) {
         const std::string& res = event->resultString();
         if (!res.empty())
-            insertText(JZString::fromStdString(res));
+            insertText(res);
 
         // 结果已上屏, 组字串立即清空 (不等 EndComposition)
         m_composing = false;
@@ -2062,9 +2116,9 @@ bool JZAbstractTextEdit::imeQueryCharPosition(int charPos, JZPoint& pt, int& out
     const LineLayout& L = m_lines[static_cast<size_t>(line)];
 
     int x = m_marginLeft - m_scrollX + xOfIndex(line, col);
-    const int n = std::min(static_cast<int>(m_comp.size()), std::max(0, charPos));
+    const int n = std::min(cpCountOf(m_comp), std::max(0, charPos));
     for (int i = 0; i < n; ++i)
-        x += JZFontMetrics::textWidth(m_comp.mid(i, 1).toStdString(), font);
+        x += JZFontMetrics::textWidth(cpSlice(m_comp, i, 1), font);
 
     const int topY = contentTop() + L.y + pad;
     pt = mapToGlobal(JZPoint(x, topY));
@@ -2228,7 +2282,7 @@ void JZAbstractTextEdit::cutToClipboard()
     copyToClipboard();
     // 剪切 = 复制 + 删除; 删除作独立一步撤销 (不与前后编辑合并)
     const int s = selStart();
-    replaceRangeWithUndo(s, selEnd() - s, JZString(), true);
+    replaceRangeWithUndo(s, selEnd() - s, std::string(), true);
 }
 
 void JZAbstractTextEdit::pasteFromClipboard()
@@ -2267,7 +2321,7 @@ void JZAbstractTextEdit::pasteFromClipboard()
             // 单行: 换行由 insertText 统一替换成空格
 
             // 粘贴作为独立一步撤销, 不与前后编辑合并 (isolated = true)
-            insertText(JZString::fromStdString(u8), true);
+            insertText(u8, true);
             return;
         }
     }

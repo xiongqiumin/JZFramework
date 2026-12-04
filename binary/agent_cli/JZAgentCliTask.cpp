@@ -11,7 +11,6 @@
 #include "JZNetworkAccessManager.h"   // 联网工具共享的访问管理器(+ JZProxyConfig)
 #include "JZPlatform.h"
 #include "JZProcess.h"       // 验证命令的异步执行(超时/进程树收尾)
-#include "JZString.h"        // str_toLower
 #include "JZVirtualTerminal.h"
 #include "json/json.h"
 #include "JZLog.h"              // JZLogManager / LogModule_Agent / LOG_INFO
@@ -282,7 +281,8 @@ bool JZAgentCliTask::init(const JZCliConfig &config, std::string &error)
     ac.loopDetect.textBlockRepeat = m_config.loopBlockRepeat;
     ac.loopDetect.textPeriodMax = m_config.loopPeriodMax;
     ac.loopDetect.textPeriodRepeat = m_config.loopPeriodRepeat;
-    m_agent->init(ac);
+    if (!m_agent->init(ac))
+        return false;
 
     connect(&m_agent->sigReply, this, &JZAgentCliTask::onReply);
     connect(&m_agent->sigThinking, this, &JZAgentCliTask::onThinking);

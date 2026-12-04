@@ -272,7 +272,7 @@ public:
     JZAgent(JZObject* parent = nullptr);
     ~JZAgent();
 
-    void init(JZAgentConfig config);
+    bool init(JZAgentConfig config);
     
     const LLMContext* context() const;
 

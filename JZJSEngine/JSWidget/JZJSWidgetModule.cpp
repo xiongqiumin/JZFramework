@@ -1976,11 +1976,11 @@ void JZJSWidgetModule::registWidgets()
     });
     bind_w.def("setTooltip", [this](JZObjectPointer* w, const std::string& s) {
         if (JZWidget* self = widgetFromThis<JZWidget>(w, "setTooltip"))
-            self->setTooltip(JZString(s.c_str()));
+            self->setTooltip(s);
     });
     bind_w.def("tooltip", [this](JZObjectPointer* w) {
         JZWidget* self = widgetFromThis<JZWidget>(w, "tooltip");
-        return self ? self->tooltip().toStdString() : std::string();
+        return self ? self->tooltip() : std::string();
     });
     bind_w.def("setStyleSheet", [this](JZObjectPointer* w, const std::string& css) {
         JZWidget* self = widgetFromThis<JZWidget>(w, "setStyleSheet");

@@ -25,7 +25,6 @@
 #include "JZFileInfo.h"
 #include "JZLog.h"
 #include "JZMcpServer.h"
-#include "JZString.h"
 #include "JZPlatform.h"
 #include "JZCommandLineParser.h"
 #include "JZJson.h"

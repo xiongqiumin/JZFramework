@@ -283,8 +283,14 @@ void JZAgent::loadContext(const LLMContext &ctx)
     m_historyIdSeed = max_id;
 }
 
-void JZAgent::init(JZAgentConfig config)
+bool JZAgent::init(JZAgentConfig config)
 {
+    if (config.maxToken < 4000)
+    {
+        jzWarning() << "JZAgentConfig 上下文窗口太小, 至少需要4000";
+        return false;
+    }
+
     m_config = config;
     m_loopDetector.setConfig(m_config.loopDetect);
     m_textLoop.setConfig(m_config.loopDetect);
@@ -307,6 +313,8 @@ void JZAgent::init(JZAgentConfig config)
     loadSkillsFromDir(m_config.rootPath + "/.jzagent/skills");
     for (const auto &dir : m_config.globalSkillsDirs)
         loadSkillsFromDir(dir);
+
+    return true;
 }
 
 // 加载一个 skills 目录(下一级每个子目录一个 skill, 入口 skill.md)。

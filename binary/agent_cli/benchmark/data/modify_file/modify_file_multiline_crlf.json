@@ -1,9 +1,10 @@
 {
   "name": "modify_file_multiline_crlf",
   "purpose": "modify_file 专项: setup 故意写入 CRLF 换行 + 行尾空格; 提示要求用 modify_file 做多行 old_str 替换; verify 只比对最终文件字节, 验证换行/行尾空白归一化后可唯一命中。",
-  "prompt": "工作区根目录已有 src/config_demo.txt（CRLF 换行）。请用 modify_file 工具做一次多行片段替换。\n\n文件里连续两行是：\n    alpha = 1\n    beta = 2\n\n请替换成：\n    alpha = 1\n    inserted = 9\n    beta = 2\n\n要求：\n1. 必须用 modify_file，old_str 必须包含上面连续两行，不能拆成单行替换。\n2. 不要用 write_file，也不要用 terminal / sed / python 改文件。\n3. 不要改其它内容；完成后直接回复 done。",
+  "prompt": "工作区根目录已有 src/config_demo.txt。请严格按这个顺序完成任务：\n1. 用 search_context 在 src/config_demo.txt 中搜索 `alpha = 1` 定位；\n2. 用 read_file 读取命中行附近至少 10 行，看清原文；\n3. 用 modify_file 做一次多行 old_str 替换：把连续的\n    alpha = 1\n    beta = 2\n替换为\n    alpha = 1\n    inserted = 9\n    beta = 2\n\n要求：old_str 必须包含连续两行；保持文件原有换行风格；不要用 write_file，也不要用 terminal/sed/python 改文件；不要改其它内容；完成后回复 done。",
   "maxAttempts": 3,
   "timeout": 30,
+  "input": "multiline_crlf",
   "setup": "modify_file_multiline_crlf_setup.py",
   "verify": "python ${data}/modify_file/modify_file_multiline_crlf_verify.py --root ${root}",
   "retryHint": "上一次未通过。请重新用 read_file 看清 src/config_demo.txt，再调用 modify_file：old_str 必须是连续两行（alpha 那行 + beta 那行），new_str 在两行之间插入 inserted = 9；整段替换，不要写整个文件，也不要用终端命令改文件。"

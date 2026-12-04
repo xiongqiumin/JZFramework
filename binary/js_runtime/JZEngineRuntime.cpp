@@ -19,7 +19,6 @@
 #include "JZJSWorkerModule.h"
 #include "JZPlatform.h"
 #include "JZObject.h"
-#include "JZString.h"
 #include "JZThread.h"
 #include "json/json.h"
 #include <excpt.h>

@@ -48,6 +48,36 @@ static bool contains(const string &text, const string &needle)
     return text.find(needle) != string::npos;
 }
 
+// test 里的参数要带 \n / 尾随空格 / 引号, 走一遍 JSON 转义再交给工具。
+static string jsonString(const string &s)
+{
+    string out = "\"";
+    for (size_t i = 0; i < s.size(); ++i)
+    {
+        const unsigned char c = (unsigned char)s[i];
+        switch (c)
+        {
+        case '"':  out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20)
+            {
+                char buf[8];
+                snprintf(buf, sizeof(buf), "\\u%04x", (unsigned)c);
+                out += buf;
+            }
+            else
+                out += (char)c;
+            break;
+        }
+    }
+    out += "\"";
+    return out;
+}
+
 // 宿主: 工具只需要"终端配置(目录边界)"与"读文件"两件事, 这里给最小实现
 class TestHost : public ICodeToolHost
 {
@@ -141,8 +171,12 @@ public:
 
         m_file.setHost(&m_host);
         m_context.setHost(&m_host);
+        m_read.setHost(&m_host);
+        m_modify.setHost(&m_host);
         connect(&m_file.sigResult, [this](const ToolCallResult &r) { record(m_fileRes, r); });
         connect(&m_context.sigResult, [this](const ToolCallResult &r) { record(m_contextRes, r); });
+        connect(&m_read.sigResult, [this](const ToolCallResult &r) { record(m_readRes, r); });
+        connect(&m_modify.sigResult, [this](const ToolCallResult &r) { record(m_modifyRes, r); });
 
         check(m_file.toolName() == "search_file", "工具名 = search_file (找文件)");
         check(m_context.toolName() == "search_context", "工具名 = search_context (搜内容, 原 search_file 改名)");
@@ -154,6 +188,7 @@ public:
         testFindEdges();
         testSearchContent();
         testSearchEdges();
+        testModifyFileTextSemantics();
         testTextClassifyEdges();
         testSkippedCountOnlyCountsScanned();
         testWebToolsParallel();
@@ -203,6 +238,24 @@ private:
     {
         m_contextRes = LastResult();
         m_context.call(makeCall(argsJson));
+    }
+
+    void runRead(const string &argsJson)
+    {
+        m_readRes = LastResult();
+        m_read.call(makeCall(argsJson));
+    }
+
+    void runModify(const string &argsJson)
+    {
+        m_modifyRes = LastResult();
+        m_modify.call(makeCall(argsJson));
+    }
+
+    string readFile(const string &rel)
+    {
+        std::ifstream in((m_ws + "/" + rel).c_str(), std::ios::binary);
+        return string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     }
 
     // ---- search_file ----
@@ -329,6 +382,37 @@ private:
         runContext("{\"pattern\":\"generated\",\"path\":\"build/gen/skip.d.ts\"}");
         check(m_contextRes.ok && contains(m_contextRes.text, "build/gen/skip.d.ts:1:"),
               "path 直接指文件时可以搜生成目录里的文件");
+    }
+
+    // read_file / modify_file 文本语义:
+    //   read_file 展示不露 BOM、CRLF 显示为 LF;
+    //   modify_file 用 LF old_str 也能匹配 CRLF 文件, 写回后 BOM/CRLF 原样保留。
+    void testModifyFileTextSemantics()
+    {
+        printf("read_file / modify_file: BOM + CRLF 文本语义\n");
+        const string bom = "\xEF\xBB\xBF";
+        const string rel = "src/crlf_bom.txt";
+        makeFile(rel, bom + "alpha = 1\r\nbeta = 2   \r\n");
+
+        runRead("{\"path\":" + jsonString(rel) + "}");
+        check(m_readRes.ok && contains(m_readRes.text, "alpha = 1"), "read_file 能读 BOM 文件");
+        check(m_readRes.text.find(bom) == string::npos, "read_file 展示层不露 UTF-8 BOM");
+        check(m_readRes.text.find("\r\n") == string::npos, "read_file 展示层把 CRLF 转成 LF");
+
+        // old_str 按 read_file 展示写: LF + 3 个尾随空格; new_str 用 LF。
+        const string oldStr = "alpha = 1\nbeta = 2   ";
+        const string newStr = "alpha = 9\nbeta = 3";
+        runModify("{\"path\":" + jsonString(rel) +
+                  ",\"old_str\":" + jsonString(oldStr) +
+                  ",\"new_str\":" + jsonString(newStr) + "}");
+        check(m_modifyRes.ok, "LF old_str 能匹配 CRLF+BOM 文件并修改成功");
+
+        const string out = readFile(rel);
+        check(out.rfind(bom, 0) == 0, "写回后 UTF-8 BOM 保留");
+        check(out.find("\r\n") != string::npos && out.find("\n") == out.find("\r\n") + 1,
+              "写回后换行仍是 CRLF, 没被模型写的 LF 改掉");
+        check(contains(out, "alpha = 9\r\nbeta = 3\r\n"), "替换内容按原文件风格写成 CRLF");
+        check(out.find("beta = 2") == string::npos, "旧内容确实被替换了");
     }
 
     // ---- 文本/二进制判定与"跳过"统计 ----
@@ -553,8 +637,12 @@ private:
     TestHost m_host;
     JZSearchFileTool m_file;
     JZSearchContextTool m_context;
+    JZReadFileTool m_read;
+    JZModifyFileTool m_modify;
     LastResult m_fileRes;
     LastResult m_contextRes;
+    LastResult m_readRes;
+    LastResult m_modifyRes;
 };
 
 int test_code_tools(int argc, char *argv[])

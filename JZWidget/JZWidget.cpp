@@ -43,12 +43,11 @@ public:
         : JZWidget(parent) {}
 
     // tip 用 '\n' 分行; 按文字尺寸自适应面板
-    void setTip(const JZString& tip)
+    void setTip(const std::string& tip)
     {
         std::vector<std::string> lines;
-        std::string utf8 = tip.toStdString();
         std::string cur;
-        for (char c : utf8) {
+        for (char c : tip) {
             if (c == '\n') { lines.push_back(cur); cur.clear(); }
             else cur.push_back(c);
         }
@@ -1280,7 +1279,7 @@ void JZWidget::enterEvent(JZEvent*)
 {
     // 悬浮提示: 设置 tooltip 文本的控件, 鼠标进入后不立即弹出, 而是起一个一次性
     // 延时定时器; 悬停够久才显示 (onTooltipShow), 移出 (leaveEvent) 立即取消并收起。
-    if (m_tooltipText.isEmpty())
+    if (m_tooltipText.empty())
         return;
     if (!m_tooltipTimer) {
         m_tooltipTimer = new JZTimer(this);
@@ -1516,7 +1515,7 @@ void JZWidget::popupContextMenu(const JZPoint& pos)
 }
 
 // ==================== 悬浮提示 ====================
-void JZWidget::setTooltip(const JZString& tip)
+void JZWidget::setTooltip(const std::string& tip)
 {
     m_tooltipText = tip;
     // 悬停中内容变化 (如 token 用量刷新) 立即刷新弹层; 未悬停则仅记录, 等鼠标移入再弹
@@ -1524,7 +1523,7 @@ void JZWidget::setTooltip(const JZString& tip)
         updateTooltip();
 }
 
-const JZString& JZWidget::tooltip() const
+const std::string& JZWidget::tooltip() const
 {
     return m_tooltipText;
 }

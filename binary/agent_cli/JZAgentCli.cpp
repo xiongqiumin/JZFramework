@@ -9,8 +9,7 @@
 #include "JZNetworkAccessManager.h"   // 联网工具共享的访问管理器(+ JZProxyConfig)
 #include "JZPlatform.h"
 #include "JZProcess.h"       // 验证命令的异步执行(超时/进程树收尾)
-#include "JZString.h"        // str_toLower
-#include "JZStd.h"           // str_trimmed
+#include "JZStd.h"           // str_toLower / str_trimmed
 #include "JZVirtualTerminal.h"
 #include "JZFileOps.h"          // 远端文件操作(管理台文件树): 与本机 /api/fs 同一份实现
 #include "json/json.h"

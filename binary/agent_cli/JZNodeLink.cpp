@@ -7,7 +7,6 @@
 #include "JZDateTime.h"
 #include "JZDebug.h"
 #include "JZNet/JZNetClient.h"
-#include "JZString.h"
 #include "JZTimer.h"
 
 using namespace std;

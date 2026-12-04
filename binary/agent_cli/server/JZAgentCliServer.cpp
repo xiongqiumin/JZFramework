@@ -55,6 +55,18 @@ static string stripJsonNewline(string s)
     return s;
 }
 
+// HTTP / server 下发不携带任意执行命令(verify)。benchmark 走本地直接 API, 不受影响。
+static void stripVerifyFields(Json::Value &body)
+{
+    static const char *keys[] = {
+        "verifyCmd", "verify_cmd", "verify_script",
+        "verifyTimeout", "verify_timeout",
+        "maxVerifyRounds", "max_verify_rounds"
+    };
+    for (const char *k : keys)
+        body.removeMember(k);
+}
+
 static string headBytesUtf8(const string &s, size_t n)
 {
     if (s.size() <= n)
@@ -3538,12 +3550,11 @@ int JZAgentCliServer::submitTask(const Json::Value &body, JZHttpServerClient *wa
     //   但中间这一层没转, 模型只看到文字(2026-11-12 实测: 模型跑去 workspace 里找文件猜内容)。
     if (!images.isNull())
         cliBody["images"] = images;
-    cliBody["verify_cmd"] = body.get("verifyCmd", "").asString();
+    // 不向 cli 下发 verify_cmd / verify_script / verify_timeout / max_verify_rounds:
+    // HTTP 与 server 通信不携带任意执行命令; 本地直接 API(benchmark)仍保留验证能力。
     if (!wantModel.empty())
         cliBody["modelName"] = wantModel;
     cliBody["use_memory"] = false;
-    if (body.isMember("verifyTimeout"))   cliBody["verify_timeout"] = body["verifyTimeout"];
-    if (body.isMember("maxVerifyRounds")) cliBody["max_verify_rounds"] = body["maxVerifyRounds"];
     if (body.isMember("maxRetries"))      cliBody["max_retries"] = body["maxRetries"];
     if (body.isMember("maxRounds"))       cliBody["max_rounds"] = body["maxRounds"];
     // 网页上切换目录: 任务自带工作目录, cli 按它选/建任务对象(不改进程配置)
@@ -3699,6 +3710,8 @@ void JZAgentCliServer::onApiTasks(JZHttpServerClient *client, const JZHttpReques
         respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
         return;
     }
+    // HTTP 入口不接受任意执行命令: 记录与下发都不带 verify 字段。
+    stripVerifyFields(body);
 
     JZHttpServerClient *waiter = body.get("returnImmediately", false).asBool() ? nullptr : client;
 

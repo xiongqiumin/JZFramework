@@ -10,9 +10,6 @@
 
 #include "JZAgentCliTask.h"
 
-class JZHttpServer;
-class JZHttpServerClient;
-class JZHttpRequest;
 class JZHubLink;
 class JZNodeLink;
 class JZMcpClient;
@@ -45,16 +42,13 @@ public:
     // 建 JZAgent、注册工具、设 system prompt。必须在事件循环起来前调用。
     bool init(const JZCliConfig &config, std::string &error);
 
-    // 起 HTTP 服务: 暴露 POST /task 提交任务 + 验证脚本门控循环。
-    void startHttp();
-
     // 按配置(nodes[])连接各 link 模式 agent_node(异步; 断线自动重连)。
     // 必须在事件循环起来前调用; 没配 node 时什么都不做(纯本地执行)。
     void startNodes();
 
     // 起控制面(managed 模式): JZNetClient 连 server, 上报 hello/心跳, 收 taskSubmit/taskCancel/reset。
     // 必须在事件循环起来前调用; 未配置 server.host 时什么都不做(standalone)。
-    // ⚠ managed 下**不**调 startHttp(): 任务只从控制面来, 对外不开 HTTP。
+    // ⚠ 独立 HTTP 入口已删除: 任务只从控制面来, 对外不开 HTTP。
     void startServerLink();
     bool hubOnline() const;
     JZHubLink *hub() const { return m_hub; }
@@ -70,72 +64,23 @@ public:
     // 连接晚于首个任务则挂不上(JZAgent 只在 Inactive 允许改工具表), 只记一条警告。
     void startMcp();
 
-    // /task 请求入口(由内部 TaskHandler 调用)
-    void onTaskSubmit(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 事件出口(任务层与管理台共用): 工作实例经 eventSink 汇总到 master, master 再上报 hub。
+    void pushEvent(const std::string &type, const Json::Value &data);
 
-    // 网页控制台: 列出工作区内可当验证脚本的文件(GET /scripts)
-    void onListScripts(JZHttpServerClient *client, const JZHttpRequest &req);
-
-    // 网页控制台: 运行信息(GET /info) —— 顶栏显示模型地址等; SSE hello 帧带同一份数据
-    //   {agent, version, modelUrl, modelName, rootDir, busy, round, mcp[]}。刻意不含 modelToken。
-    //   mcp[] = 每个配置的 MCP 服务器当前状态(挂上了没有/几个工具/什么错), 没网页面板时
-    //   可以用它自检(curl /info)。
-    Json::Value makeInfo() const;
-    // 网页「模型」下拉的候选名单(不含 token); /info 与 /api/agent|status 共用同一形状
-    Json::Value modelListJson() const;
-    // 每个模型的上下文窗口(name -> token 数), 网页换模型时据此显示/核对预算
+    // 每个模型的上下文窗口(name -> token 数), 控制面 hello/心跳用
     Json::Value modelWindowsJson() const;
-    void onInfo(JZHttpServerClient *client, const JZHttpRequest &req);
 
-    // 网页控制台: 重置(POST /reset)。body: {"scope":"task"|"history"}
-    //   task    = 中止当前任务(在途请求回 status:"cancelled") + 重置会话
-    //   history = 只重置会话(清对话历史), 不动在途任务
-    // 两者最终都调 JZAgent::reset(): 清 LLM 上下文/用量/待发请求, 下次提交从干净起点开始。
-    void onReset(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 进程内提交任务(测试/宿主): 返回本次任务对象; onReady 在 runTask 之前回调,
+    // 调用方可在此直接接 task->agent() 的信号做监控。排队时返回 nullptr 并写 error。
+    JZAgentCliTask *submitTaskForHost(const Json::Value &req,
+                                      std::function<void(const Json::Value &)> respond,
+                                      std::function<void(JZAgentCliTask *)> onReady,
+                                      std::string &error);
 
-    // 网页控制台: 实时事件流(GET /events, Server-Sent Events)
-    //   把 agent 的 sigError / 验证结果 / 任务起止实时推给网页 —— 否则任务跑很久时
-    //   界面只能干等到 /task 的一次性回包, 中途报错无从得知。
-    //   帧格式: data: {"type":"...","data":{...}}
-    //   type: hello / state / task_start / thinking / reply / tool_call / tool_result /
-    //         error / verify / task_end / reset
-    //   state: 新连接时若正有任务在跑, 推一份当前状态快照(让刚打开网页的人看到进行中的任务);
-    //          data = {busy, round, verify_cmd, prompt, reply, think, last_verify_output, tools[]}
-    void onEvents(JZHttpServerClient *client, const JZHttpRequest &req);
-    void pushEvent(const std::string &type, const Json::Value &data);   // 推给所有订阅者
-    void removeEventClient(JZHttpServerClient *client);
-
-    // ------------------------------------------------------------------
-    // A2A 网页接口 —— 与 server 管理台**同一套 /api/***, 前端共用一份页面。
-    //   单 agent 的"当前任务 + 最近历史"映射成 A2A Task; 内部仍然走 submitTask
-    //   的队列/验证循环, 这里只做形状转换, 不另做一套执行逻辑。
-    //     GET  /api/tasks              列表(当前任务在最前)
-    //     POST /api/tasks              SendMessage(立即回 202 + Task)
-    //     GET  /api/tasks/detail?id=
-    //     POST /api/tasks/cancel?id=
-    //     POST /api/tasks/delete       删一条已结束的历史记录(body {"id":"h<seq>"})
-    //     GET  /api/tasks/subscribe?id= SSE(task / status_update / artifact_update)
-    //     GET  /api/agent              本机 agent 的信息 + AgentCard
-    //     GET  /api/status             只有自己一台(首页列表页复用)
-    // ------------------------------------------------------------------
-    void onApiTasks(JZHttpServerClient *client, const JZHttpRequest &req);
-    void onApiTaskDetail(JZHttpServerClient *client, const JZHttpRequest &req);
-    void onApiTaskCancel(JZHttpServerClient *client, const JZHttpRequest &req);
-    void onApiTaskDelete(JZHttpServerClient *client, const JZHttpRequest &req);
-    void onApiTaskSubscribe(JZHttpServerClient *client, const JZHttpRequest &req);
-    void onApiAgent(JZHttpServerClient *client, const JZHttpRequest &req);
-    void onApiStatus(JZHttpServerClient *client, const JZHttpRequest &req);
-
-    // 网页"后台任务"面板(给人看的, 不占模型的上下文):
-    //   GET  /terminal              -> {running, session, cwd}
-    //   POST /terminal/cancel              -> {ok,killed}  (单前台任务: 停当前那条)
-    void onTerminalList(JZHttpServerClient *client, const JZHttpRequest &req);
-    void onTerminalCancel(JZHttpServerClient *client, const JZHttpRequest &req);
-
-    // 任务提交核心: 由 HTTP(onTaskSubmit) 调用, 解析 prompt / 验证脚本 / 轮次, 进入"提交→验证"循环。
-    // respond 在循环结束(成功/失败/取消)时被调用一次, 带回 JSON 结果
-    //   {status, verify_rounds, agent_reply, last_verify_output, error?}。
-    void submitTask(const Json::Value &req, std::function<void(const Json::Value &)> respond);
+    // 任务提交核心: hub / 宿主 API 共用; respond 在循环结束(成功/失败/取消)时回调一次,
+    // 带回 {status, verify_rounds, agent_reply, last_verify_output, error?}。
+    void submitTask(const Json::Value &req, std::function<void(const Json::Value &)> respond,
+                    std::function<void(JZAgentCliTask *)> onReady = nullptr);
 
     // ---- 任务池(动态创建 + 空闲回收) ----
     //   HTTP / hub 提交时才创建 task; 任务结束标记空闲; 超过 keepAlive 且空闲超过
@@ -182,7 +127,6 @@ protected:
     void pumpQueue();                         // 有队列空出来时派发排队任务
     int idleWorker() const;                   // 找一个空闲队列, 没有返回 -1
     void onWorkerEvent(int queue, const std::string &type, const Json::Value &data);
-    void emitLocalEvent(const std::string &type, const Json::Value &data);   // 只推给 SSE 订阅者
     void syncHubState();                            // 汇总所有队列的忙闲/当前任务并立即上报
     void cancelNodeExec(const void *owner);          // 只取消指定队列发起的远端命令
 
@@ -200,24 +144,12 @@ protected:
     // 开工时注入任务消息的记忆头部(未启用/还没有记忆时返回空串)。注入与 memory read 同一份逻辑。
     std::string buildMemoryBlock() const;
 
-    std::string extractUserText(const Json::Value &params);
-    // 收集 /task 的图片附件(多模态): images 数组 或 messages 里的 image_url 部分。
-    // 返回可直喂模型的 URL 列表; 有格式/大小/数量问题时写 error(调用方据此回 400)。
-    std::vector<std::string> extractImages(const Json::Value &params, std::string &error);
-
-    // q0 看本地 SSE 或在线 hub; worker 看 master 的 eventSink(最终消费者由 master 统一分发)。
+    // 在线 hub 或 worker 的 eventSink 才需要生成详细过程事件。
     bool hasEventConsumer() const
     {
-        return !m_eventClients.empty() || hubOnline() || (bool)m_eventSink;
+        return hubOnline() || (bool)m_eventSink;
     }
 
-    // HTTP 传输 + 验证脚本门控循环
-    std::string deriveVerifyCmd(const std::string &script, const std::string &explicitCmd) const;
-
-    void respondTask(const std::string &status, int rounds, const std::string &reply,
-                    const std::string &verifyOut, const std::string &err);
-    bool checkToken(const JZHttpRequest &req) const;      // cookie jz_token / X-JZ-Token / Bearer
-    void resetSession(bool cancelRunning);                // 重置会话(可选先中止在途任务)
     // master: 取消全部排队与在跑任务; worker: 只取消自己。单任务取消走 cancelLocalTask,
     // 避免 q0 的 taskCancel 误停其他队列。
     bool cancelTask(const std::string &reason);
@@ -232,9 +164,6 @@ protected:
     bool onHubFs(const std::string &op, const std::string &body, std::string &resBody,
                  int64_t &size, int64_t &mtime, bool &truncated, std::string &error);
     std::string nodesJsonString() const;
-    void endLoop();
-    void onClientDestroyed(JZObject *);
-    void sendJson(JZHttpServerClient *client, int code, const Json::Value &j);
 
     JZCliConfig m_config;
     
@@ -250,8 +179,6 @@ protected:
     // 是本对象的子对象; 没挂网络工具时为空。
     JZNetworkAccessManager *m_netMan = nullptr;
 
-    // HTTP 传输
-    JZHttpServer *m_http = nullptr;
     JZTimer *m_recycleTimer = nullptr;   // 空闲任务对象周期回收
 
     // 控制面(managed 模式): 到 server 的连接。standalone 下为空。
@@ -266,6 +193,7 @@ protected:
         std::string rootDir;      // 这条任务的工作目录(入队时已解析校验)
         std::string modelName;    // 这条任务选的模型(入队时已解析校验)
         std::function<void(const Json::Value &)> respond;
+        std::function<void(JZAgentCliTask *)> onReady;   // 派发前回调, 供宿主接 agent 信号
     };
     // 任务对象是**一次性**的: 派发时新建, 回完包就销毁。m_tasks 里只有"正在跑"的。
     std::deque<QueuedTask> m_pending;          // 全忙时排队(FIFO 派发)
@@ -280,60 +208,6 @@ protected:
     // 事件流与回包都按它带回 server; HTTP 任务为空。
     std::string m_currentTaskId;
 
-    JZHttpServerClient *m_pendingClient = nullptr;   // 当前在跑任务对应的 HTTP 连接(循环结束回包)
-   
-
-    // 最近一次任务的回包。提交方(POST /task 的那条连接)断连后任务仍在跑完 —— 那时结果只能
-    // 经 SSE 出口; 若订阅者也恰好不在(网页关了又开), 重连时的 hello 帧带上它, 让界面收尾。
-    Json::Value m_lastResult;
-    bool m_hasLastResult = false;
-
-    // 当前状态快照(SSE 新连接时推过去, 让刚打开网页的人看到正在跑的任务)
-    std::string m_currentPrompt;                     // 当前任务 prompt
-    std::string m_accumThink;                        // 累积本轮思考(thinking)
-    bool m_thinkLogged = false;                    // 本轮 think 是否已落 Agent 日志(每单元一条)
-    std::vector<JZCliToolSnap> m_toolSnaps;          // 本轮已发生的工具调用/结果
-    std::string m_lastFeedbackSig;                   // 上一轮"喂回模型"的失败签名(退出码+输出)
-    int m_sameFailCount = 0;                         // 连续拿到完全一致失败的次数(识别原地打转)
-    bool m_sessionStarted = false;                   // 是否已发起过首轮 request(避免首轮 reset 告警)
-
-    // 最近任务历史: 长程任务跑几十分钟很常见, 网页不会一直开着 —— 服务端记住最近若干次
-    // 请求与它们的结果, 新连接(hello 帧)或 GET /info 时以 recent 数组吐出去, 界面据此重建。
-    std::vector<JZCliHistoryItem> m_history;   // 最旧在前, 上限 kHistoryMax
-    int m_historySeq = 0;
-    static const int kHistoryMax = 20;
-    void pushHistory(const std::string &prompt, const std::string &verifyCmd);
-    void finishHistory(const std::string &status, int rounds, const std::string &reply,
-                       const std::string &verifyOut, const std::string &err);
-    Json::Value recentJson() const;            // 最近在前(与界面"新的在上"一致)
-    static int64_t nowMs();
-
-    // 传输无关扩展
-    std::function<void(const Json::Value &)> m_respond;  // 循环结束的回包回调
-
-    // SSE 订阅者(GET /events): 由连接析构回调摘除
-    std::vector<JZHttpServerClient *> m_eventClients;
-
-    // ---- A2A 形状(给网页看的一层, 不改变内部任务模型) ----
-    struct A2aTask
-    {
-        std::string id, prompt, verifyCmd, state, reply, verifyOut, error;
-        long long startMs = 0, endMs = 0;
-        int rounds = 0, eventSeq = 0;
-        Json::Value usage;                    // 任务结束后的 token 用量(给网页卡片显示)
-        std::vector<Json::Value> events;      // 有界状态事件(只在本次运行期间留存)
-    };
-    A2aTask m_a2aLive;                        // 当前这条任务(active 时有效)
-    bool m_a2aLiveActive = false;
-    int m_a2aSeq = 0;
-    std::map<JZHttpServerClient *, std::string> m_a2aSubs;   // SSE 订阅: 连接 -> taskId
-    std::string a2aAgentId() const;
-    Json::Value a2aTaskJson(const A2aTask &t) const;
-    A2aTask a2aTaskFromRecent(const Json::Value &it) const;  // recent 一条 -> A2A
-    Json::Value a2aHistoryJson(int limit) const;             // 最近历史 -> A2A Task 数组
-    Json::Value a2aFindTask(const std::string &id, bool &live) const;
-    void a2aEmit(const std::string &type, const Json::Value &data);   // 给订阅者推一帧
-    void a2aFinish(const Json::Value &result);                        // 收尾: 落终态 + 关流
 };
 
 #endif // !JZ_AGENT_CLI_H_

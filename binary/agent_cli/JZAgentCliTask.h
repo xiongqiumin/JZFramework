@@ -332,7 +332,6 @@ protected:
                        const Json::Value &usage = Json::Value());
     Json::Value recentJson() const;
     static int64_t nowMs();
-    void onClientDestroyed(JZObject *obj);
 
     // JZAgent 信号
     void onReply(const std::string &text);

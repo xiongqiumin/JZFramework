@@ -204,11 +204,9 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     cfg.str("version", config.version);
 
     // extraTools[]: 按注册表挂载额外工具(内部 worker 的 server_* 工具等)。
-    // 也接受 tools[] 简写。注册表中不存在的名字只跳过, 不影响基础工具。
+    // 注册表中不存在的名字只跳过, 不影响基础工具。
     {
         const Json::Value *extras = findConfigMember(root, "", "extraTools");
-        if (!extras)
-            extras = findConfigMember(root, "", "tools");
         if (extras && extras->isArray()) {
             for (Json::ArrayIndex i = 0; i < extras->size(); ++i) {
                 if (!(*extras)[i].isString())

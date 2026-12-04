@@ -10,7 +10,7 @@
 
    约定:
      - 管理台的"任务日志"只列 origin=user(人下发的); agent 内部派活不算一条用户任务。
-     - 验证命令不常驻: 收进「⚙ 设置」, 存本机 localStorage。
+     - 网页提交验证链路临时下线: 设置里的验证命令不再保存/不再随任务提交; 后端能力保留。
      - token: server 的 http.token 校验 /api/*。网页把输入框的值写进 cookie `jz_token`,
        浏览器之后**每个请求**(fetch / EventSource / 静态资源)都会自动带上。401 会弹出输入框。
        ⚠ 不支持 ?token=<...>: URL 会进浏览器历史 / Referer / 反向代理 access log, HTTPS 拦不住;
@@ -551,7 +551,8 @@ async function sendMessage({ agentId, prompt, verifyCmd, contextId, taskId, root
   };
   // 图片附件(多模态): data URL 数组, 后端 JZAgentCli::extractImages 直接认这个字段
   if (images && images.length) body.images = images;
-  if (verifyCmd) body.verifyCmd = verifyCmd;
+  // 网页提交验证链路临时下线: 不再随任务下发 verifyCmd(后端 /api/tasks 仍支持其它客户端传)
+  // if (verifyCmd) body.verifyCmd = verifyCmd;
   // 模型选择: 空 = 用 agent 配置里的默认模型; cli/hub 按这一条任务生效
   if (modelName) body.modelName = modelName;
   if (contextId) body.contextId = contextId;
@@ -902,7 +903,7 @@ function welcomeHtml() {
     <div class="cs-welcome__title">给 agent 派活</div>
     <div>在下面写清楚要做的事，${IS_MOBILE ? '点「发送」按钮' : 'Enter 发送'}。每提交一次 = 一个任务队列。</div>
     <div class="cs-welcome__tips">
-      点左边某条任务看它内部的多轮对话；验证命令在「⚙ 设置」里填一次即可。
+      点左边某条任务看它内部的多轮对话。
     </div>
   </div>`;
 }
@@ -1177,7 +1178,8 @@ function syncComposer() {
   const ta = document.getElementById('fPrompt');
   const send = document.getElementById('btnSend');
   const msg = document.getElementById('msg');
-  const chip = document.getElementById('btnVerify');
+  // 网页提交验证链路临时下线: 不再取验证标记节点
+  // const chip = document.getElementById('btnVerify');
   const running = AG.tasks.some(isRunning);
   const online = !AG.info || AG.info.online !== false;
 
@@ -1194,11 +1196,12 @@ function syncComposer() {
   } else if (msg.dataset.blocked === '1') {
     msg.dataset.blocked = ''; msg.textContent = '';
   }
-  const v = lsGet(VERIFY_KEY);
-  if (chip) {
-    chip.classList.toggle('hidden', !v);
-    chip.textContent = v ? '验证: ' + v : '';
-  }
+  // 网页提交验证链路临时下线: 不再显示验证标记
+  // const v = lsGet(VERIFY_KEY);
+  // if (chip) {
+  //   chip.classList.toggle('hidden', !v);
+  //   chip.textContent = v ? '验证: ' + v : '';
+  // }
 }
 
 /* ---- 会话接续: 选中哪条任务, 下一条就接着它的 contextId 聊(不额外提示) ---- */
@@ -1990,7 +1993,8 @@ async function doSend() {
       agentId: AG.id,
       prompt: text,
       images: imgs,
-      verifyCmd: lsGet(VERIFY_KEY),
+      // 网页提交验证链路临时下线: 不再从 localStorage 读验证命令传给 sendMessage
+      // verifyCmd: lsGet(VERIFY_KEY),
       modelName: selectedModel(),
       // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
       // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
@@ -2102,7 +2106,8 @@ function toggleModelMenu(e) {
 /* ---- 设置弹窗 ---- */
 function openSettings() {
   const dlg = document.getElementById('dlgSettings');
-  document.getElementById('fVerify').value = lsGet(VERIFY_KEY);
+  // 网页提交验证链路临时下线: 不再回填验证命令
+  // document.getElementById('fVerify').value = lsGet(VERIFY_KEY);
   document.getElementById('fToken').value = authToken();
   const fModel = document.getElementById('fModel');
   if (fModel) {
@@ -2118,7 +2123,8 @@ function closeSettings() {
   if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
 }
 function saveSettings() {
-  lsSet(VERIFY_KEY, document.getElementById('fVerify').value.trim());
+  // 网页提交验证链路临时下线: 不再保存验证命令
+  // lsSet(VERIFY_KEY, document.getElementById('fVerify').value.trim());
   setAuthToken(document.getElementById('fToken').value);
   const fModel = document.getElementById('fModel');
   if (fModel) lsSet(MODEL_KEY, fModel.value.trim());
@@ -2446,7 +2452,8 @@ function initChatPage() {
   });
   renderModel();
   on('btnSettings', openSettings);
-  on('btnVerify', openSettings);
+  // 网页提交验证链路临时下线: 验证标记已隐藏, 不再绑定点击
+  // on('btnVerify', openSettings);
   on('btnSetSave', saveSettings);
   on('btnSetClose', closeSettings);
   bindBackdropClose(document.getElementById('dlgSettings'), closeSettings);

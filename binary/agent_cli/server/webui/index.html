@@ -120,7 +120,8 @@
 
       <div class="jz-composer cs-composer">
         <div class="cs-bar">
-          <span class="cs-chip hidden" id="btnVerify" title="点「设置」修改验证命令"></span>
+          <!-- 临时下线网页提交验证链路: 不显示验证标记, 提交时不带 verifyCmd -->
+          <!-- <span class="cs-chip hidden" id="btnVerify" title="点「设置」修改验证命令"></span> -->
           <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnImg" type="button"
             title="添加图片（也可以直接粘贴截图，或把图片拖进来）">🖼</button>
           <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnSettings" type="button">⚙ 设置</button>
@@ -170,10 +171,11 @@
     <button class="jz-dialog__x" id="btnSetClose" type="button" aria-label="关闭">×</button>
   </div>
   <div class="jz-dialog__bd">
-    <div class="jz-field">
+    <!-- 临时下线网页提交验证链路: 不显示验证命令输入框 -->
+    <!-- <div class="jz-field">
       <label for="fVerify">验证命令</label>
       <input id="fVerify" class="jz-input" placeholder="例如 python verify.py（留空 = 跑完即通过）">
-    </div>
+    </div> -->
     <div class="jz-field" style="margin-top:12px">
       <label for="fToken">访问令牌（agent_cli 配置了 http.token 时填）</label>
       <input id="fToken" class="jz-input" placeholder="留空 = 不带 token">
@@ -184,8 +186,9 @@
         placeholder="输入或选择模型名，例如 Hy4 flash">
       <datalist id="modelChoices"></datalist>
     </div>
-    <p class="cs-note">退出码 0 视为通过；失败时把输出交回 agent 继续改。
-      设定后只在输入框上方显示一个小标记，不占版面。保存在本机浏览器里。</p>
+    <!-- 临时下线网页提交验证链路: 不显示验证说明 -->
+    <!-- <p class="cs-note">退出码 0 视为通过；失败时把输出交回 agent 继续改。
+      设定后只在输入框上方显示一个小标记，不占版面。保存在本机浏览器里。</p> -->
   </div>
   <div class="jz-dialog__ft">
     <button class="jz-btn jz-btn--primary" id="btnSetSave" type="button">保存</button>
@@ -236,6 +239,6 @@
 <script src="/ui/jz-ui.js?v=2"></script>
 <script src="/vendor/highlight.min.js?v=1"></script>
 <script src="/vendor/katex/katex.min.js?v=1"></script>
-<script src="/boot.js?v=8"></script>
+<script src="/boot.js?v=9"></script>
 </body>
 </html>

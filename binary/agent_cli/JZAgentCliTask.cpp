@@ -145,9 +145,6 @@ static std::string logTextLine(const char *tag, const std::string &text)
 }
 }
 
-#include "JZHttpServer.h"     // HTTP 服务(路由 / JZHttpServerClient / JZHttpRespone)
-#include "JZHttpHandler.h"
-#include "JZHttpStaticFiles.h"
 
 #include "JZNet/JZNetPacket.h"  // JZNetPackInit(frpc 的 JZNetClient 依赖包注册)
 #include "JZAgentNodePacket.h"  // link 模式 node 的执行面协议(remote_ssh)
@@ -1581,21 +1578,6 @@ void JZAgentCliTask::resetHistory()
     m_historySeq = 0;
     m_hasLastResult = false;
     m_lastResult = Json::nullValue;
-}
-
-void JZAgentCliTask::onClientDestroyed(JZObject *obj)
-{
-    // 提交方(POST /task 的那条连接)在任务跑完前断开: 只是"没人收回包"了, 任务继续跑完。
-    //   典型场景是网页刷新/关页面 —— 浏览器会 abort 掉那条 /task 请求, 这种断连不该把在跑的
-    //   任务杀掉(改了一半的工作就丢了)。结果仍会经 SSE 推给在线订阅者(task_end / verify ...),
-    //   网页重连时也能用 state 快照接着看进行中的任务。
-    //   ⚠ 所以这里只丢回包通道(避免写野指针), 刻意不动 m_loopActive / 不 stop agent。
-    //   真要中止任务走 POST /reset(那是用户明确的操作)。
-    if (obj != m_cli->m_pendingClient)
-        return;   // 不是当前在途任务的那条连接(上一个任务早已回包, 连接延后析构): 与本任务无关
-
-    m_cli->m_pendingClient = nullptr;
-    m_respond = nullptr;   // 断开即不再回包; 任务本身照跑, 结束由 endLoop() 复位状态
 }
 
 string JZAgentCliTask::extractUserText(const Json::Value &params)

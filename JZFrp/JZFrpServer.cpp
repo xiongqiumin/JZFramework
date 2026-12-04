@@ -152,12 +152,8 @@ void JZFrpServer::closeRemoteClients()
     m_remoteInfo.clear();
 }
 
-void JZFrpServer::onNewAccept()
+void JZFrpServer::onNewAccept(uint64_t client)
 {    
-    uint64_t client = m_server->nextPendingConnection();
-    if (!client)
-        return;
-
     auto frp = std::make_shared<FrpConnection>();
     frp->frpc = client;
     m_frpClient[client] = frp;

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "JZGameGlobal.h"
+#include "JZFrameSync.h"
 #include "JZWidget.h"
 #include "JZAnimClip.h"
 #include "JZCamera2D.h"
@@ -41,7 +42,7 @@ class JZPhysicsWorld;
 // 相机是场景成员: render() 按 背景(屏幕) -> 施加相机 -> 世界 -> 还原 -> HUD(屏幕) 绘制;
 // HUD 可直接挂 JZWidget 子控件 (绘制在场景之后, 不吃相机变换)。
 // ============================================================================
-class JZGAME_API JZGameScene : public JZWidget
+class JZGAME_API JZGameScene : public JZWidget, public JZFrameTarget
 {
 public:
     explicit JZGameScene(JZWidget* parent = nullptr);
@@ -232,6 +233,15 @@ public:
     virtual void render(JZPainter* p);
 
 protected:
+    // 帧同步钩子: 一帧的完整顺序 = onFrameBegin -> 应用输入状态/onFrameCommand
+    //   -> update(dt) -> physics->step(dt) -> onPhysicsStep -> onFrameEnd。
+    virtual void onFrameBegin(uint64_t frame, const std::vector<JZFrameCommand>& commands)
+    { (void)frame; (void)commands; }
+    virtual void onFrameCommand(const JZFrameCommand& cmd) { (void)cmd; }
+    virtual void onFrameEnd(uint64_t frame) { (void)frame; }
+    // 追加玩法状态到 hash (位模式, 不序列化浮点文本)。
+    virtual void collectStateHash(uint64_t& hash) const { (void)hash; }
+
     void paintEvent(JZPainterEvent* event) override;
     void resizeEvent(JZResizeEvent* event) override;   // 同步相机视口 (鼠标换算要用)
     // 键盘只记状态, **不 accept**: 没被场景处理掉的键继续冒泡给 JZGameView / 宿主。
@@ -250,6 +260,14 @@ private:
     void onLogicTick();
     void onRenderTick();
     void onLogicError(int missed);
+
+    // JZFrameTarget: 由 JZFrameSync::stepFrame 调用, 场景自己不持有帧号/RNG/摘要
+    void onFrameStart(uint64_t frame, const std::vector<JZFrameCommand>& commands) override;
+    void applyFrameCommand(const JZFrameCommand& cmd) override;
+    void advanceFrame() override;
+    void onFrameFinish(uint64_t frame) override;
+    uint64_t frameStateHash(uint64_t seed) const override;
+    void setFrameDriven(bool on) override;   // JZFrameSync::setTarget 时关掉本地定时器推逻辑
 
     JZFixedTimer* m_logic = nullptr;
     JZTimer* m_render = nullptr;
@@ -285,6 +303,9 @@ private:
     uint32_t m_mousePrevButtons = 0;
     int      m_wheelDelta = 0;
     std::vector<std::unique_ptr<JZSpriteLayer>> m_layers;
+
+    // 帧同步: 只保留一个"逻辑由外部推进"标志; 帧状态全在 JZFrameSync 里
+    bool m_frameDriven = false;
 };
 
 #endif // !JZ_GAME_SCENE_UNIFIED_H_

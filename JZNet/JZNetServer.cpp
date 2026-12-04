@@ -144,16 +144,6 @@ void JZNetServer::onClientPackReceive(JZNetPackPtr ptr)
     sigPacketReceive.emit(id, ptr);
 }
 
-uint64_t JZNetServer::nextPendingConnection()
-{
-    if (m_pendingConnections.empty())
-        return 0;
-
-    JZNetClient* client = m_pendingConnections.front();
-    m_pendingConnections.pop_front();
-    return client->m_conn;
-}
-
 JZNetObject *JZNetServer::onAccept(uint64_t conn, const JZNetAddr &addr)
 {
     JZNetClient *socket = new JZNetClient(this);

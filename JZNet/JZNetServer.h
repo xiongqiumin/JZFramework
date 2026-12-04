@@ -26,11 +26,8 @@ public:
 
     void closeClient(uint64_t c);
 
-    // 取出一个待处理的新连接, 返回其连接 id (0 表示无新连接)
-    uint64_t nextPendingConnection();
-
 jz_signals:    
-    JZSigVoid sigAccept;
+    JZSignal<uint64_t> sigAccept;
     JZSignal<uint64_t> sigDisconnected;
     JZSignal<uint64_t, JZNetPackPtr> sigPacketReceive;
 
@@ -49,7 +46,6 @@ protected:
     JZTimer *m_timer;
     std::string m_token;
     std::map<uint64_t, JZNetClient*> m_clients;
-    std::deque<JZNetClient*> m_pendingConnections;
     // 记录每个连接进入握手(ConnectingState)的起始时间,用于超时判断
     std::map<uint64_t, int64_t> m_handTime;
 };

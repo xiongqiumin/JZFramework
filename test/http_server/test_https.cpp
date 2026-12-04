@@ -364,7 +364,7 @@ public:
         m_exitTimer->start(20 * 1000);
     }
 
-    void onServerAccept()
+    void onServerAccept(uint64_t c)
     {
         // 取出新连接即可, 等待客户端发来的 echo 包
     }

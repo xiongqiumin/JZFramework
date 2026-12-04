@@ -48,7 +48,7 @@ public:
         jzDebug() << "==== JZNetServer 单线程测试启动 (" << (g_option.enableServer && !g_option.enableClient ? string("连接后20s") : to_string(g_option.loopTime / 1000) + "s") << " 后退出) ====";
     }
 
-    void onAccept()
+    void onAccept(uint64_t c)
     {
         jzDebug() << "[JZNetServer] 单线程 accept";
         if (m_bench)
@@ -174,7 +174,7 @@ public:
         jzDebug() << "==== JZNetServer 多线程测试启动 (" << NET_TEST_THREAD_COUNT << " 客户端, " << (g_option.enableServer && !g_option.enableClient ? string("连接后20s") : to_string(g_option.loopTime / 1000) + "s") << " 后退出) ====";
     }
 
-    void onAccept()
+    void onAccept(uint64_t)
     {
         if (m_bench)
             m_bench->onConnected();

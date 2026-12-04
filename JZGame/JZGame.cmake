@@ -28,6 +28,9 @@ set(JZGame_SOURCES
     # 场景(自带循环/相机/HUD) + 轻量精灵层
     JZGameScene.h
     JZGameScene.cpp
+    # 帧同步(回包驱动 lockstep): 命令/回包协议 + frame server + loopback + 确定性 RNG
+    JZFrameSync.h
+    JZFrameSync.cpp
     JZSceneMouseEvent.h   # 场景坐标的鼠标事件 (等价 QGraphicsSceneMouseEvent)
     JZSpriteLayer.h
     JZSpriteLayer.cpp

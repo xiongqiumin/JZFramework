@@ -60,8 +60,8 @@ protected:
         int connectId;
     };
 
-    void onNewAccept();
-    void onDisconnect(uint64_t);
+    void onNewAccept(uint64_t c);
+    void onDisconnect(uint64_t c);
     void onRecvPacket(uint64_t c, JZNetPackPtr packet);
 
     //rpc    

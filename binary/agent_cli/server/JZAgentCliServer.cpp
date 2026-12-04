@@ -1063,12 +1063,11 @@ bool JZAgentCliServer::startHub(std::string &error)
     if (!m_config.hub.token.empty())
         m_hub->setToken(m_config.hub.token);
 
-    connect(&m_hub->sigAccept, this, [this]()
+    connect(&m_hub->sigAccept, this, [this](uint64_t conn)
     {
         // 握手完成才会 emit sigAccept; 这里只把待处理队列排空(否则会一直堆着)
         while (true)
         {
-            uint64_t conn = m_hub ? m_hub->nextPendingConnection() : 0;
             if (conn == 0)
                 break;
             jzInfo().noquote().nospace() << "控制面: 新连接 " << conn << " (等 hello)";

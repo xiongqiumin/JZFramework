@@ -148,6 +148,22 @@ JZFrameServerLink::JZFrameServerLink(JZObject* parent)
 
 JZFrameServerLink::~JZFrameServerLink() {}
 
+uint64_t JZFrameServerLink::addLink(JZFrameClientLink* link)
+{
+    uint64_t id = m_linkId++;
+    m_links[id] = link;
+    return id;
+}
+
+void JZFrameServerLink::removeLink(uint64_t id)
+{
+    auto it = m_links.find(id);
+    if (it == m_links.end())
+        return;
+
+    m_links.erase(it);
+}
+
 // ---- JZFrameServer ----
 JZFrameServer::JZFrameServer()
 {

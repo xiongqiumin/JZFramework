@@ -110,8 +110,6 @@ jz_signals:
     JZSignal<JZNetPackPtr> sigPacketReceive;
 
 protected:
-    friend JZFrameServerLink;
-
     void recvData(const JZByteArray& buffer);
     virtual void onSend(const JZByteArray& buffer) = 0;
     
@@ -138,7 +136,6 @@ jz_signals:
 protected:
     uint64_t addLink(JZFrameClientLink *link);
     void removeLink(uint64_t id);
-    void recvData(uint64_t id, const JZByteArray &buffer);
         
     uint64_t m_linkId = 0;
     std::map<uint64_t, JZFrameClientLink*> m_links;

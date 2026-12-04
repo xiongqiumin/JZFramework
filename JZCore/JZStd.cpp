@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <sstream>
 #include <cstdio>
+#include <cctype>
 #include <thread>
 #include <stdarg.h>
 #include <limits.h>
@@ -105,6 +106,67 @@ bool str_contains(const string &str, const string &substr, bool caseSensitive) {
         string sub = str_toLower(substr);
         return s.find(sub) != string::npos;
     }
+}
+
+bool str_matchWildcard(const string &str, const string &pattern, bool caseSensitive)
+{
+    // UTF-8 -> 码点序列: ? 匹配一个码点, 而不是一个字节。
+    auto decode = [](const string &text) {
+        vector<char32_t> cps;
+        cps.reserve(text.size());
+        size_t pos = 0;
+        while (pos < text.size())
+        {
+            char32_t cp = 0;
+            int len = 1;
+            JZUtf8Iterator::decode(text.data(), text.size(), pos, cp, len);
+            cps.push_back(cp);
+            pos += static_cast<size_t>(len);
+        }
+        return cps;
+    };
+
+    vector<char32_t> s = decode(str);
+    vector<char32_t> p = decode(pattern);
+
+    // 与 JZChar::toLower 一致: 只折叠 ASCII, 非 ASCII 大小写原样比较。
+    auto lower = [caseSensitive](char32_t c) -> char32_t
+    {
+        if (caseSensitive || c >= 0x80)
+            return c;
+        return static_cast<char32_t>(::tolower(static_cast<unsigned char>(c)));
+    };
+
+    // 贪心 + 回溯: starPi 记住 '*' 之后的模式位置, starSi 记住当前回溯起点。
+    size_t si = 0, pi = 0;
+    size_t starSi = string::npos, starPi = string::npos;
+    while (si < s.size())
+    {
+        char32_t pc = pi < p.size() ? lower(p[pi]) : 0;
+        if (pc == '*')
+        {
+            starPi = ++pi;
+            starSi = si;
+        }
+        else if (pi < p.size() && (pc == '?' || pc == lower(s[si])))
+        {
+            ++pi;
+            ++si;
+        }
+        else if (starPi != string::npos)
+        {
+            pi = starPi;
+            si = ++starSi;
+        }
+        else
+        {
+            return false;
+        }
+    }
+
+    while (pi < p.size() && lower(p[pi]) == '*')
+        ++pi;
+    return pi == p.size();
 }
 
 void str_chop(string &str, int n) {

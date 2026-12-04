@@ -41,6 +41,20 @@ bool jzstd_str_case_insensitive()
     return true;
 }
 
+bool jzstd_str_match_wildcard()
+{
+    JZ_TEST_TRUE(str_matchWildcard("jsapi_core_fs", "jsapi_*"));
+    JZ_TEST_TRUE(str_matchWildcard("abc", "a?c"));
+    JZ_TEST_TRUE(str_matchWildcard("net_http", "net_http"));
+    JZ_TEST_TRUE(str_matchWildcard("", "*"));
+    JZ_TEST_FALSE(str_matchWildcard("abc", "a.c"));   // '.' 不是通配符
+    JZ_TEST_FALSE(str_matchWildcard("jsapi_core", "jsapi_"));
+    JZ_TEST_TRUE(str_matchWildcard("AbC", "a*c", false));
+    JZ_TEST_FALSE(str_matchWildcard("AbC", "a*c", true));
+    JZ_TEST_TRUE(str_matchWildcard("中文测试", "中文?试"));  // ? 按码点匹配
+    return true;
+}
+
 bool jzstd_str_convert()
 {
     JZ_TEST_EQ(str_toLower("HELLO"), "hello");
@@ -827,6 +841,7 @@ void test_JZCore(JZTest *test)
     test->addSuite(stdSuite);
     stdSuite->addTestCase("str_basic", jzstd_str_basic);
     stdSuite->addTestCase("str_case_insensitive", jzstd_str_case_insensitive);
+    stdSuite->addTestCase("str_match_wildcard", jzstd_str_match_wildcard);
     stdSuite->addTestCase("str_convert", jzstd_str_convert);
     stdSuite->addTestCase("str_split_join", jzstd_str_split_join);
     stdSuite->addTestCase("str_index", jzstd_str_index);

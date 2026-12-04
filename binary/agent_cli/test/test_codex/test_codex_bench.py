@@ -42,7 +42,7 @@ Codex 走 Responses API 且每轮都发 `role="developer"`; 本机 llama.cpp 的
     python test_codex_bench.py --dry-run
 
     python test_codex_bench.py                        # 全部用例(慢: 真模型 + 真 Codex 回合)
-    python test_codex_bench.py --cases hello_world    # 单个用例(支持 * ? 通配, 逗号分隔多个)
+    python test_codex_bench.py --cases hello_world    # 单个用例(标准 * ? 通配, 逗号分隔多个)
     python test_codex_bench.py --max-cases 3 --turn-timeout 900
     python test_codex_bench.py --data <benchmark/data> --work <工作目录>
 
@@ -155,8 +155,11 @@ def detect_program(name_no_ext: str, build: str) -> str:
 
 
 def wildcard_match(pat: str, text: str) -> bool:
-    """* ? . 当通配符, 其余字符精确匹配(与 benchmark/agent_cli_test 的 wildcardMatch 同语义)。"""
-    rx = "".join(".*" if c == "*" else "." if c in "?." else re.escape(c) for c in pat)
+    """标准通配符(* 任意长度含空, ? 一个字符), 其余字面精确且区分大小写; '.' 不是通配符。
+
+    与 JZStd.str_matchWildcard(..., caseSensitive=true) 同口径 —— 两个 harness 的 --cases 过滤必须一致。
+    """
+    rx = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pat)
     return re.fullmatch(rx, text) is not None
 
 
@@ -769,7 +772,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="用 Codex SDK 跑 benchmark 用例(与 agent_cli_test 同口径)")
     ap.add_argument("--data", default="", help="评测集目录(默认 <build>/binary/agent_cli/agent_cli_test/<cfg>/"
                                                "data/agent_cli_test, 回退仓库里的 binary/code_agent/benchmark/data)")
-    ap.add_argument("--cases", default="", help="逗号分隔的用例名/通配符(* ? .), 只跑匹配的")
+    ap.add_argument("--cases", default="", help="逗号分隔的用例名/通配符(* ?), 只跑匹配的; '.' 是普通字符")
     ap.add_argument("--work", default="", help="工作目录(默认 <build>/_codex_bench/<时间戳>; ⚠ 别用 %%TEMP%%, "
                                                "CODEX_HOME 在临时目录下会被 Codex 拒绝)")
     ap.add_argument("--llm-json", default="", help="模型配置文件(默认见文件头说明)")
@@ -841,7 +844,7 @@ def main(argv=None) -> int:
         return 2
     if args.cases:
         want = [s.strip() for s in args.cases.split(",") if s.strip()]
-        cases = [c for c in cases if any(wildcard_match(w, c["name"]) or w == c["name"] for w in want)]
+        cases = [c for c in cases if any(wildcard_match(w, c["name"]) for w in want)]
         if not cases:
             log("[ERROR] --cases 没匹配到任何用例")
             return 2

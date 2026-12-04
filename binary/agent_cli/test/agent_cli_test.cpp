@@ -28,7 +28,7 @@
 // 配置(命令行 / 环境变量):
 //   --modelUrl / --modelName / --modelToken   大模型接入(缺省读 exe 同目录的 test_llm.json)
 //   --data    评测集目录(缺省 <本 exe 同目录>/data/agent_cli_test)
-//   --cases   逗号分隔的用例名/通配符, 仅跑匹配的（可多个；支持 * ? .）
+//   --cases   逗号分隔的用例名/通配符, 仅跑匹配的（可多个；标准通配符 * ?，'.' 为普通字符）
 //   --http-port   输入 HTTP 服务监听端口(JS/agent 用 fetch 读输入)
 //   --cli-http-port 每个用例的 JZAgentCli 网页服务起始端口(默认 19090, 逐用例 +1)
 //   --no-color   关闭 ANSI 彩色输出
@@ -1231,43 +1231,6 @@ static void str_replace(std::string &s, const std::string &from, const std::stri
     replaceAll(s, from, to);
 }
 
-// 简单通配符匹配（用于 --cases 过滤，与 code_agent_benchmark 一致）：
-//   *  : 匹配任意长度（含空串）的任意字符
-//   ?  : 匹配任意一个字符
-//   .  : 也当作“任意一个字符”匹配（这样 jsapi.* 也能匹配 jsapi_core_fs 这类带下划线的名）
-//   其余字符：逐字符精确比较（区分大小写）。无通配符时退化为精确匹配。
-static bool wildcardMatch(const std::string &pat, const std::string &str)
-{
-    const char *p = pat.c_str();
-    const char *s = str.c_str();
-    const char *star = nullptr;
-    const char *mark = s;
-    while (*s)
-    {
-        if (*p == '*')
-        {
-            star = p++;
-            mark = s;
-        }
-        else if (*p == *s || *p == '?' || *p == '.')
-        {
-            p++; s++;
-        }
-        else if (star)
-        {
-            p = star + 1;
-            s = ++mark;
-        }
-        else
-        {
-            return false;
-        }
-    }
-    while (*p == '*')
-        p++;
-    return *p == '\0';
-}
-
 // ---- 用例加载(与 code_agent_benchmark 一致)----
 static bool parseCaseObject(const Json::Value &root, const std::string &src, BenchmarkCase &c)
 {
@@ -1562,6 +1525,7 @@ static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &f
     entry.name = name;
     entry.url = url;
     entry.token = token;
+    entry.contextWindow = num("contextWindow",160000);
     if (!entry.name.empty() || !entry.url.empty())
         cfg.model.models.push_back(entry);
     if (const JZCliModelEntry *first = cfg.model.first())
@@ -1704,8 +1668,8 @@ int main(int argc, char *argv[])
         return 2;
     }
 
-    // 按 --cases 过滤（逗号分隔，可多个；忽略前后空白；支持通配符 * ? .）。
-    // 例如：jsapi.* 跑全部 jsapi 用例；algo_* 跑全部算法用例；net_http 仅跑单个精确名。
+    // 按 --cases 过滤（逗号分隔，可多个；忽略前后空白；标准通配符 * ?，'.' 为普通字符）。
+    // 例如：jsapi_* 跑全部 jsapi 用例；algo_* 跑全部算法用例；net_http 仅跑单个精确名。
     if (!casesFilter.empty())
     {
         std::vector<std::string> want;
@@ -1725,7 +1689,7 @@ int main(int argc, char *argv[])
             bool hit = false;
             for (const auto &w : want)
             {
-                if (wildcardMatch(w, c.name) || w == c.name)
+                if (str_matchWildcard(w, c.name, true))
                 {
                     hit = true;
                     break;

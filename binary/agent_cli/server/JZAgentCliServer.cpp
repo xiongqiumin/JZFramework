@@ -1063,15 +1063,10 @@ bool JZAgentCliServer::startHub(std::string &error)
     if (!m_config.hub.token.empty())
         m_hub->setToken(m_config.hub.token);
 
-    connect(&m_hub->sigAccept, this, [this](uint64_t conn)
+    connect(&m_hub->sigAccept, this, [](uint64_t conn)
     {
-        // 握手完成才会 emit sigAccept; 这里只把待处理队列排空(否则会一直堆着)
-        while (true)
-        {
-            if (conn == 0)
-                break;
-            jzInfo().noquote().nospace() << "控制面: 新连接 " << conn << " (等 hello)";
-        }
+        // 握手完成才会 emit sigAccept; 只记一条, 不在这里排队处理
+        jzInfo().noquote().nospace() << "控制面: 新连接 " << conn << " (等 hello)";
     });
     connect(&m_hub->sigPacketReceive, this, [this](uint64_t conn, JZNetPackPtr pack)
     {

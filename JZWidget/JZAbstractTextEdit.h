@@ -8,7 +8,6 @@
 #include "JZImage.h"
 #include "JZPixmap.h"
 #include "JZEmoji.h"
-#include "JZString.h"
 #include "JZSignal.h"
 #include "JZTimer.h"
 
@@ -26,8 +25,13 @@
 //   - 上/下键: 多行移动光标, 单行交回 (event->ignore(), 让父级滚动)。
 //   - 密码:   仅单行有; 所有测宽/绘制/点击定位统一走 displayString 掩码。
 //
-// 索引约定: 内部一律按**码点**索引 (JZString); 而 IME 给的下标 (GCS_CURSORPOS、
-// 组字属性数组) 是 UTF-16 单元, 两者在非 BMP 字符上会错位, 换算见 JZImeEvent。
+// 存储约定 (2026-12-04): m_text 是**唯一**的文本载体, 就是 UTF-8 std::string
+// (与 text()/setText()/剪贴板/AI 读取同一份字节, 不再维护第二份转码镜像)。
+// 坐标约定: 光标/选区/行布局/撤销补丁仍用**码点下标** (非 BMP 字符与图片码点都算
+// 1 个), 码点 <-> 字节的换算是 m_cpToByte 这张派生索引表的查表 (rebuildByteCache
+// 在每次文本变化后重建), 不是另存一份文本。
+// IME 给的下标 (GCS_CURSORPOS、组字属性数组) 是 UTF-16 单元, 与码点在非 BMP 字符
+// 上会错位, 换算见 JZImeEvent。
 //
 // 图文混排 (2026-09-10): 图片占**一个私有域码点** (U+F0000.., 见
 // JZTextImageMap), 因此它就是普通字符 —— 光标/退格/选区/前缀测宽全部天然按
@@ -207,7 +211,7 @@ public:
 
     // ---- AI 语义 ----
     std::string aiRole() const override { return "textbox"; }
-    std::string aiText() const override { return m_text.toStdString(); }
+    std::string aiText() const override { return m_text; }
     std::vector<JZAiAction> aiActions() const override { return {{"setText", "string 新文本"}}; }
 
 jz_signals:
@@ -267,9 +271,9 @@ private:
     // ---- 文本修改统一入口 (全部通过撤销栈) ----
     // 把 [pos, pos+len) 替换为 after, 记为一步 (可合并)。isolated = true 时
     // 该命令不与前后命令合并 (粘贴用)。
-    void replaceRangeWithUndo(int pos, int removeLen, const JZString& after,
+    void replaceRangeWithUndo(int pos, int removeLen, const std::string& after,
                               bool isolated = false);
-    void applyEditRangeRaw(int pos, int removeLen, const JZString& after);
+    void applyEditRangeRaw(int pos, int removeLen, const std::string& after);
     // 撤销/重做收尾: 设光标 + afterContentChanged() (重建行/发信号)
     void finishEditRange(int cursor, int anchor);
 
@@ -278,22 +282,24 @@ private:
     // 行高 = max(baseH, 本行最大图片高 + 2)
     int  lineHeightOfParts(int flatStart, int flatEnd, int baseH) const;
 
-    // ---- 文本字节视图缓存 (性能) ----
-    // m_text 是**码点数组** (UTF-32), 而段落/IME/绘制用**字节**坐标, 于是到处要做
-    // "码点下标 <-> UTF-8 字节下标"。早期实现每次换算都 `m_text.toStdString()` 转
-    // 整串, 而 relayout()/xOfIndex()/paintEvent() 是**按行/按段**调用它们,
-    // 退化成 O(行数 × 字符数) 的重复整串转码 (实测 24 行 setText 530us、
-    // 48 行 1717us, 且随日志增长持续变慢)。
-    // 这里缓存一份 UTF-8 镜像 + 每个码点的起始字节偏移, 由 relayout() 在文本
-    // 变化后重建; 之后所有换算都是 O(1) / O(log n) 查表。
-    void rebuildByteCache() const;                  // 重建 m_u8Cache / m_cpToByte
-    bool byteCacheReady() const;                    // 缓存与当前文本是否一致
+    // ---- 码点 <-> 字节 的派生索引表 ----
+    // m_text 只有一个落点 (UTF-8 std::string); 光标/行布局/撤销补丁用码点下标,
+    // 而段落/IME/绘制/剪贴板用字节下标, 两边换算靠这张表: [i] = 第 i 个码点的
+    // 起始字节偏移, 末项 = 字节总长, 长度 = 码点数 + 1。
+    // 由 relayout() 在文本变化后重建 (applyEditRangeRaw 每个补丁后也重建, 否则
+    // 一次跨多补丁的撤销会按旧表定位)。之后所有换算都是 O(1) 查表。
+    void rebuildByteCache() const;
+    bool byteCacheReady() const;
+    int  cpCount() const;                           // 码点数 (含图片码点)
+    int  cpToByte(int cpIndex) const;               // 码点下标 -> 字节下标 (clamp)
+    char32_t cpAt(int cpIndex) const;               // 该码点的字符 (越界返回 0)
+    std::string cpMid(int cpIndex, int cpLen = -1) const;   // 按码点取子串
+
     // [cpFrom, cpTo) 内是否含必须独立成段的码点 (内联图片 / emoji)。
     // 纯文本行可跳过段落枚举 (枚举要分配 vector + 拷贝子串), 这是按行调用的热路径。
     bool hasSpecialCode(int cpFrom, int cpTo) const;
 
-    mutable std::string m_u8Cache;        // m_text 的 UTF-8 镜像
-    // 长度 = 码点个数 + 1; [i] = 第 i 个码点的起始字节偏移, 末项 = 字节总长
+    mutable int m_cpCount = 0;            // m_text 的码点数 (表失效时为旧值)
     mutable std::vector<int> m_cpToByte;
 
     // 段落序列的起点**码点下标**列表 (含末尾哨兵 = 末尾码点下标), 供光标按段移动。
@@ -318,12 +324,12 @@ private:
     int  lineHeight() const;
     int  lineHeightOf(int line) const;        // 该行实际行高 (含图片撑高)
     int  contentTop() const;                      // 首行文本区顶 y (含滚动 / 单行居中)
-    JZString displayString(const JZString& s) const;  // 密码模式: 每码点变 '*'
+    std::string displayString(const std::string& s) const;  // 密码模式: 每码点变 '*'
 
     int  selStart() const;
     int  selEnd() const;
     void deleteSelection();
-    void insertText(const JZString& s, bool isolated = false);
+    void insertText(const std::string& s, bool isolated = false);
     void moveCursor(int pos, bool select);
     void moveCursorVertical(int deltaLine, bool select);
     // 左右键的"一步": 图片就是一个码点, 因此等价于 ±1
@@ -339,15 +345,15 @@ private:
     void pasteFromClipboard();
     // 组字串绘制: 反显底色 -> 文字 -> 下划线 (顺序不能乱, 底色会盖字)
     void drawComposition(class JZPainter& p, int x, int textTop, int visTop, int visH,
-                         const JZString& dispComp);
+                         const std::string& dispComp);
 
     // 平台相关: 实现在 .cpp, 非 Win32 平台为空实现
     void updateIMEWindowPos();
     void cancelComposition();
     void completeComposition();                   // 结束组字并把内容落屏
 
-    JZString m_text;
-    JZString m_placeholder;
+    std::string m_text;           // 唯一文本载体 (UTF-8)
+    std::string m_placeholder;
     std::vector<LineLayout> m_lines;
 
     // 图片像素/尺寸不放在控件里: 统一登记到进程级单例 JZTextImageMap,
@@ -374,7 +380,7 @@ private:
 
     // 组字 (composition) 状态
     bool m_composing = false;
-    JZString m_comp;                              // 组字串 (未上屏)
+    std::string m_comp;                           // 组字串 (未上屏, UTF-8)
     std::vector<unsigned char> m_compAttr;        // 每码点属性 (JZImeAttr_*)
     int  m_compCursor = 0;                        // 光标在组字串中的码点位置
 };

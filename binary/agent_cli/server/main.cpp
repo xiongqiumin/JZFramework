@@ -26,7 +26,6 @@
 #include "JZJson.h"
 #include "JZLog.h"
 #include "JZPlatform.h"
-#include "JZString.h"
 #include "JZTimer.h"
 #include "JZDebug.h"
 
@@ -475,7 +474,7 @@ int main(int argc, char *argv[])
     }
 
     JZAgentCliServer server;
-    // 注册内部 worker 可用的 server_* 工具工厂(异步代理, 只在配置 tools[] 里列出才挂载)。
+    // 注册内部 worker 可用的 server_* 工具工厂(异步代理, 只在 agents[].tools[] 里列出才挂载)。
     jzRegisterServerExtraTools(&server);
     if (!server.init(config, err))
     {

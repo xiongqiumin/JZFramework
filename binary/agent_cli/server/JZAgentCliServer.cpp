@@ -55,6 +55,18 @@ static string stripJsonNewline(string s)
     return s;
 }
 
+// HTTP / server 下发不携带任意执行命令(verify)。benchmark 走本地直接 API, 不受影响。
+static void stripVerifyFields(Json::Value &body)
+{
+    static const char *keys[] = {
+        "verifyCmd", "verify_cmd", "verify_script",
+        "verifyTimeout", "verify_timeout",
+        "maxVerifyRounds", "max_verify_rounds"
+    };
+    for (const char *k : keys)
+        body.removeMember(k);
+}
+
 static string headBytesUtf8(const string &s, size_t n)
 {
     if (s.size() <= n)
@@ -1063,16 +1075,10 @@ bool JZAgentCliServer::startHub(std::string &error)
     if (!m_config.hub.token.empty())
         m_hub->setToken(m_config.hub.token);
 
-    connect(&m_hub->sigAccept, this, [this]()
+    connect(&m_hub->sigAccept, this, [](uint64_t conn)
     {
-        // 握手完成才会 emit sigAccept; 这里只把待处理队列排空(否则会一直堆着)
-        while (true)
-        {
-            uint64_t conn = m_hub ? m_hub->nextPendingConnection() : 0;
-            if (conn == 0)
-                break;
-            jzInfo().noquote().nospace() << "控制面: 新连接 " << conn << " (等 hello)";
-        }
+        // 握手完成才会 emit sigAccept; 只记一条, 不在这里排队处理
+        jzInfo().noquote().nospace() << "控制面: 新连接 " << conn << " (等 hello)";
     });
     connect(&m_hub->sigPacketReceive, this, [this](uint64_t conn, JZNetPackPtr pack)
     {
@@ -1753,15 +1759,21 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
                     pushEvent("tool_call", d, at, tcid);
                 }
             }
-            continue;
-        }
-        if (role == "tool")
-        {
-            Json::Value d(Json::objectValue);
-            Json::Value tcid = m.get("tool_call_id", "");
-            d["id"] = tcid.asString();
-            d["result"] = m.get("content", "").asString();
-            pushEvent("tool_result", d, at, tcid);
+            // history 里 toolRequest/toolResponse 配对存在同一条 assistant 上,
+            // 重建时展开成 tool_result 事件(字段与实时 SSE 一致: id/ok/result)。
+            const Json::Value &responses = m["tool_response"];
+            if (responses.isArray())
+            {
+                for (const auto &r : responses)
+                {
+                    Json::Value d(Json::objectValue);
+                    Json::Value rid = r.get("id", "");
+                    d["id"] = rid.asString();
+                    d["ok"] = r.get("ok", false).asBool();
+                    d["result"] = r.get("result", "").asString();
+                    pushEvent("tool_result", d, at, rid);
+                }
+            }
             continue;
         }
     }
@@ -3538,12 +3550,11 @@ int JZAgentCliServer::submitTask(const Json::Value &body, JZHttpServerClient *wa
     //   但中间这一层没转, 模型只看到文字(2026-11-12 实测: 模型跑去 workspace 里找文件猜内容)。
     if (!images.isNull())
         cliBody["images"] = images;
-    cliBody["verify_cmd"] = body.get("verifyCmd", "").asString();
+    // 不向 cli 下发 verify_cmd / verify_script / verify_timeout / max_verify_rounds:
+    // HTTP 与 server 通信不携带任意执行命令; 本地直接 API(benchmark)仍保留验证能力。
     if (!wantModel.empty())
         cliBody["modelName"] = wantModel;
     cliBody["use_memory"] = false;
-    if (body.isMember("verifyTimeout"))   cliBody["verify_timeout"] = body["verifyTimeout"];
-    if (body.isMember("maxVerifyRounds")) cliBody["max_verify_rounds"] = body["maxVerifyRounds"];
     if (body.isMember("maxRetries"))      cliBody["max_retries"] = body["maxRetries"];
     if (body.isMember("maxRounds"))       cliBody["max_rounds"] = body["maxRounds"];
     // 网页上切换目录: 任务自带工作目录, cli 按它选/建任务对象(不改进程配置)
@@ -3699,6 +3710,8 @@ void JZAgentCliServer::onApiTasks(JZHttpServerClient *client, const JZHttpReques
         respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
         return;
     }
+    // HTTP 入口不接受任意执行命令: 记录与下发都不带 verify 字段。
+    stripVerifyFields(body);
 
     JZHttpServerClient *waiter = body.get("returnImmediately", false).asBool() ? nullptr : client;
 

@@ -238,24 +238,21 @@ static void trimIncompleteHistory(LLMContext &ctx)
     while (!ctx.history.empty())
     {
         const auto &last = ctx.history.back();
-        // 末尾的 tool 返回、system 都不应作为结尾
-        if (last->role == LLMHistory::Tool || last->role == LLMHistory::System)
+        // 末尾 system 不应作为结尾
+        if (last->role == LLMHistory::System)
         {
             ctx.history.pop_back();
             continue;
         }
-        // 末尾 assistant 还挂着未执行的工具调用
-        if (last->role == LLMHistory::Assistant && !last->toolRequest.empty())
+        // assistant 的工具轮次必须 toolRequest/toolResponse 数量一致且都非空
+        if (last->role == LLMHistory::Assistant && !last->toolRequest.empty() &&
+            last->toolResponse.size() != last->toolRequest.size())
         {
             ctx.history.pop_back();
             continue;
         }
         break;
     }
-
-    // 开头若残留 tool 返回(其对应的 assistant 已被丢弃)也一并裁掉
-    while (!ctx.history.empty() && ctx.history.front()->role == LLMHistory::Tool)
-        ctx.history.erase(ctx.history.begin());
 }
 
 LLMContext JZAgent::saveContext() const
@@ -286,8 +283,14 @@ void JZAgent::loadContext(const LLMContext &ctx)
     m_historyIdSeed = max_id;
 }
 
-void JZAgent::init(JZAgentConfig config)
+bool JZAgent::init(JZAgentConfig config)
 {
+    if (config.maxToken < 4000)
+    {
+        jzWarning() << "JZAgentConfig 上下文窗口太小, 至少需要4000";
+        return false;
+    }
+
     m_config = config;
     m_loopDetector.setConfig(m_config.loopDetect);
     m_textLoop.setConfig(m_config.loopDetect);
@@ -310,6 +313,8 @@ void JZAgent::init(JZAgentConfig config)
     loadSkillsFromDir(m_config.rootPath + "/.jzagent/skills");
     for (const auto &dir : m_config.globalSkillsDirs)
         loadSkillsFromDir(dir);
+
+    return true;
 }
 
 // 加载一个 skills 目录(下一级每个子目录一个 skill, 入口 skill.md)。
@@ -693,12 +698,27 @@ Json::Value JZAgent::buildContext()
         // role=thinking / error 是纯存档消息(只给界面/重建聊天记录看), 不发给模型
         if (h->role == LLMHistory::Thinking || h->role == LLMHistory::Error)
             continue;
+
+        // assistant 的工具轮次: history 里请求/结果配对存一条, 发给模型时展开成
+        // OpenAI 形状: assistant(tool_calls) + N 条 role=tool(tool_call_id/content)。
+        const bool toolRound = h->role == LLMHistory::Assistant && !h->toolRequest.empty();
         Json::Value history_msg = h->toJson();
-        // id / kind / at 都是内部标记（持久化/界面判断用），不发给大模型
         history_msg.removeMember("id");
         history_msg.removeMember("kind");
         history_msg.removeMember("at");
+        history_msg.removeMember("tool_response");
         messages.append(history_msg);
+        if (toolRound)
+        {
+            for (size_t i = 0; i < h->toolRequest.size(); i++)
+            {
+                Json::Value toolMsg(Json::objectValue);
+                toolMsg["role"] = "tool";
+                toolMsg["tool_call_id"] = h->toolRequest[i].id;
+                toolMsg["content"] = i < h->toolResponse.size() ? h->toolResponse[i].result : "";
+                messages.append(toolMsg);
+            }
+        }
     }
 
     return messages;
@@ -889,7 +909,6 @@ std::string LLMHistory::roleToString(Role r)
     case User:       return "user";
     case Assistant:  return "assistant";
     case System:     return "system";
-    case Tool:       return "tool";
     case Thinking:   return "thinking";
     case Error:      return "error";
     }
@@ -906,8 +925,6 @@ bool LLMHistory::parseRole(const Json::Value& root)
         role = Assistant;
     else if (role_str == "system")
         role = System;
-    else if (role_str == "tool")
-        role = Tool;
     else if (role_str == "thinking")
         role = Thinking;
     else if (role_str == "error")
@@ -1004,9 +1021,14 @@ Json::Value LLMHistory::toJson() const
         history_msg["tool_calls"] = tool_calls_array;
     }
 
-    // 处理 tool 角色的 tool_call_id 字段
-    if (role == LLMHistory::Tool && !toolResponseId.empty())
-        history_msg["tool_call_id"] = toolResponseId;
+    // 工具轮次的请求/结果配对: 只落 assistant 一条, 不单独写 role=tool
+    if (role == LLMHistory::Assistant && !toolRequest.empty())
+    {
+        Json::Value arr(Json::arrayValue);
+        for (const auto &r : toolResponse)
+            arr.append(r.toJson());
+        history_msg["tool_response"] = arr;
+    }
 
     // 错误的分类(cancel/custom/...): 界面据此区分"取消"与"失败", 不发给模型
     if (role == LLMHistory::Error && !error.empty())
@@ -1032,7 +1054,7 @@ bool LLMHistory::fromJson(const Json::Value& root)
     error.clear();
     images.clear();
     toolRequest.clear();
-    toolResponseId.clear();
+    toolResponse.clear();
     at = 0;
 
     if (!parseRole(root))
@@ -1059,21 +1081,24 @@ bool LLMHistory::fromJson(const Json::Value& root)
         }
     }
 
-    // 与 toJson() 对齐: 历史存档写的是 tool_call_id / tool_calls;
-    // 老字段 tool_response_id / tool_request 仍兼容读入。
-    if (root.isMember("tool_call_id"))
-        toolResponseId = root["tool_call_id"].asString();
-    else if (root.isMember("tool_response_id"))
-        toolResponseId = root["tool_response_id"].asString();
-
-    const Json::Value &tools = root.isMember("tool_calls") ? root["tool_calls"] : root["tool_request"];
+    const Json::Value &tools = root["tool_calls"];
     if (tools.isArray())
     {
         for (const auto& t : tools)
         {
             ToolCall call;
-            call.fromJson(t);
-            toolRequest.push_back(call);
+            if (call.fromJson(t))
+                toolRequest.push_back(call);
+        }
+    }
+    const Json::Value &responses = root["tool_response"];
+    if (responses.isArray())
+    {
+        for (const auto& r : responses)
+        {
+            ToolCallResult resp;
+            if (resp.fromJson(r))
+                toolResponse.push_back(resp);
         }
     }
 
@@ -1360,11 +1385,7 @@ void JZAgent::onToolCallResult(const ToolCallResult &response)
         return;
     }
 
-    // 暂存为历史消息, 等这一轮所有工具结果到齐后和 assistant 一起入 history。
-    auto toolMsg = std::make_shared<LLMHistory>();
-    toolMsg->role = LLMHistory::Tool;
-    toolMsg->content = response.result;
-    toolMsg->toolResponseId = response.id;
+    // 直接写入 assistant 的 toolResponse, 等这一轮所有工具结果到齐后整条入 history。
     if (m_pendingToolRound)
     {
         auto it = m_pendingToolRound->indexById.find(response.id);
@@ -1372,7 +1393,10 @@ void JZAgent::onToolCallResult(const ToolCallResult &response)
                 && m_pendingToolRound->results.size() == 1)
             it = m_pendingToolRound->indexById.begin();
         if (it != m_pendingToolRound->indexById.end() && it->second < m_pendingToolRound->results.size())
-            m_pendingToolRound->results[it->second] = toolMsg;
+        {
+            m_pendingToolRound->results[it->second] = response;
+            m_pendingToolRound->received[it->second] = true;
+        }
     }
 
     JZAgentRequestPtr req = makeAgentParam(JZAgentRequest::ToolCallResultPrompt);
@@ -1585,6 +1609,7 @@ void JZAgent::finalizeResponse()
         auto batch = std::make_shared<PendingToolRound>();
         batch->assistant = reply;
         batch->results.resize(reply->toolRequest.size());
+        batch->received.assign(reply->toolRequest.size(), false);
         for (size_t i = 0; i < reply->toolRequest.size(); ++i)
         {
             if (reply->toolRequest[i].id.empty())
@@ -1761,19 +1786,13 @@ void JZAgent::llmLoop()
 
     // 上一轮 assistant(tool_calls) 的所有 tool result 已到齐: 整批入 history。
     // 这样 history 里不会留下"工具还没跑完"的 assistant 中间态。
-    std::set<std::string> flushedToolIds;
     if (m_pendingToolRound && m_pendingToolRound->complete())
     {
         auto batch = m_pendingToolRound;
         emitThinkingHistory();   // 思考先单独入一条历史(不发给模型)
+        batch->assistant->toolResponse = batch->results;
         batch->assistant->at = jzAgentNowMs();
         pushHistory(batch->assistant);
-        for (const auto &r : batch->results)
-        {
-            r->at = jzAgentNowMs();
-            pushHistory(r);
-            flushedToolIds.insert(r->toolResponseId);
-        }
         m_context.recalcUsage();
         m_pendingToolRound.reset();
     }
@@ -1843,11 +1862,7 @@ void JZAgent::llmLoop()
             }
             else if (req->type == JZAgentRequest::ToolCallResultPrompt)
             {
-                if (flushedToolIds.count(req->toolCallResult.id))
-                    continue;   // 已随 assistant 整批入 history, 这里只用于驱动下一轮
-                chat->role = LLMHistory::Tool;
-                chat->content = req->toolCallResult.result;
-                chat->toolResponseId = req->toolCallResult.id;
+                continue;   // 结果已随 assistant 的 toolResponse 入 history, 这里只驱动下一轮
             }
             else if (req->type == JZAgentRequest::Stop)
             {

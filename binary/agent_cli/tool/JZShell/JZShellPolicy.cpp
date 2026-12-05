@@ -5,7 +5,7 @@
 #include "JZCodeTools.h"   // codeNormalizePath / codeIsSubPath(路径规范化与区域判定)
 #include "JZDebug.h"       // jzWarning
 #include "JZFileInfo.h"    // Windows 上"已存在但后缀不对"的拦截
-#include "JZString.h"      // str_toLower / str_startsWith / str_endsWith / toSlash
+#include "JZStd.h"         // str_toLower / str_startsWith / str_endsWith / toSlash
 
 using namespace std;
 

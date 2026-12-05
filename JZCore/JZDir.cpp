@@ -4,7 +4,6 @@
 #include "JZFileInfo.h"
 #include "JZResources.h"
 #include "JZDebug.h"
-#include "JZString.h"
 #include "JZPlatform.h"
 #include "JZStd.h"        // str_to_wstr / wstr_to_str: 路径一律 UTF-8 <-> UTF-16
 
@@ -493,61 +492,18 @@ vector<JZFileInfo> JZDir::entryInfoList(int filter, int sort) const {
     return result;
 }
 
-static bool matchUnicodeWildcard(const JZString &str, const JZString &pattern, bool caseSensitive = false)
-{
-    const JZChar *s = str.data();
-    const JZChar *e = str.data() + str.size();
-    const JZChar *p = pattern.data();
-    const JZChar *sStar = nullptr;
-    const JZChar *pStar = nullptr;
-
-    auto toLower = [caseSensitive](JZChar c) -> JZChar
-    {
-        if (caseSensitive) return c;
-        return c.toLower();
-    };
-
-    while (s < e)
-    {
-        JZChar sc = toLower(*s);
-        JZChar pc = toLower(*p);
-
-        if (pc == JZChar('*'))
-        {
-            pStar = ++p;
-            sStar = s;
-        }
-        else if (pc == JZChar('?') || pc == sc)
-        {
-            p++;
-            s++;
-        }
-        else if (pStar != nullptr)
-        {
-            s = ++sStar;
-            p = pStar;
-        }
-        else
-        {
-            return false;
-        }
-    }
-
-    while (*p == JZChar('*')) p++;
-    return *p == JZChar('\0');
-}
-
 vector<JZFileInfo> JZDir::entryInfoList(const vector<string> &filters, int filter, int sort) const
 {
-    vector<JZString> jzFilters;
-    jzFilters.reserve(filters.size());
+    // 通配符匹配统一走 JZStd::str_matchWildcard (UTF-8 码点粒度, 只认 '*'/'?')。
+    vector<string> patterns;
+    patterns.reserve(filters.size());
     for (const auto &pattern : filters)
     {
         if (!pattern.empty())
-            jzFilters.push_back(JZString::fromStdString(pattern));
+            patterns.push_back(pattern);
     }
 
-    if (jzFilters.empty())
+    if (patterns.empty())
         return entryInfoList(filter, sort);
 
     auto list = entryInfoList(filter, sort);
@@ -556,10 +512,10 @@ vector<JZFileInfo> JZDir::entryInfoList(const vector<string> &filters, int filte
 
     for (const auto &info : list)
     {
-        JZString fileName = JZString::fromStdString(info.fileName());
-        for (const auto &pattern : jzFilters)
+        const string fileName = info.fileName();
+        for (const auto &pattern : patterns)
         {
-            if (matchUnicodeWildcard(fileName, pattern))
+            if (str_matchWildcard(fileName, pattern, false))
             {
                 result.push_back(info);
                 break;

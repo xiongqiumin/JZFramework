@@ -1,9 +1,9 @@
-// agent_cli —— 通过 HTTP 暴露任务提交的 agent
+// agent_cli —— 由 server 调度的执行代理(managed)
 //
 // 与 agent_node 的区别:
 //   agent_node 把本机能力包成 MCP server, 供远端 JZAgent 来调;
-//   agent_cli 自己就跑一个 JZAgent(直接驱动本地 agent_tool 工具), 通过 HTTP
-//   (POST /task) 对外暴露 —— 外部提交任务 + 验证脚本门控循环。
+//   agent_cli 自己就跑一个 JZAgent(直接驱动本地 agent_tool 工具), 通过本机 hub
+//   接 server 下发的任务 —— 独立 HTTP 入口已禁用。
 //
 // 配置全部放 config.json(默认 exe 同目录, 可用 -c 指定); 命令行只负责:
 //   -c 指定配置文件 / --init 生成默认配置 / --check 校验并打印生效配置 / -h 帮助。
@@ -30,7 +30,6 @@
 #include "JZJson.h"
 #include "JZLog.h"
 #include "JZPlatform.h"
-#include "JZString.h"
 #include "JZDebug.h"
 #include "JZCliConfigIO.h"   // 配置解析(与 inproc 模式共用同一份)
 
@@ -99,7 +98,7 @@ static const char *kDefaultConfigJson = R"json({
     },
 
     "nodes": [],
-
+    "extraTools": [],
 
     "terminal": {
         "rootDir":          "",
@@ -209,7 +208,7 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
         fprintf(stderr, "  运行模式  managed(受 server 调度) -> %s:%d  agentId=%s  [不起 HTTP]\n",
                 config.server.host.c_str(), config.server.port, config.server.agentId.c_str());
     else
-        fprintf(stderr, "  运行模式  standalone(自带 HTTP)\n");
+        fprintf(stderr, "  运行模式  独立 HTTP 入口已禁用(需配 server.host 走 managed)\n");
 
     // 任务队列: 每个队列一个独立 JZAgent
     if (config.task.queues <= 1)
@@ -350,8 +349,8 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
 int main(int argc, char *argv[])
 {
     JZCommandLineParser parser;
-    parser.setDescription("agent_cli - HTTP task agent (POST /task)\n"
-                          "             反复跑同一件事由提交方驱动: 逐轮 POST /task 即可\n");
+    parser.setDescription("agent_cli - managed agent driven by server hub\n"
+                          "             用 --check 自检生效配置\n");
 
     string cmdConfig;
     parser.addOption(JZCommandLineOption("--config", "-c",
@@ -458,10 +457,10 @@ int main(int argc, char *argv[])
     }
     else
     {
-        jzDebug("agent_cli 就绪(HTTP): http://%s:%d  token=%s",
-                config.httpBind.c_str(), config.httpPort,
-                config.httpToken.empty() ? "(无)" : "(已启用)");
-        cli.startHttp();
+        // 独立 HTTP 入口已下线: 不再对外开 /task /api/tasks /events 等接口。
+        // benchmark 仍可在进程内显式 startHttp() 看 SSE, 但独立 exe 只能走 managed。
+        fprintf(stderr, "agent_cli 独立 HTTP 入口已禁用: 请配置 server.host/port/token 走 managed 模式\n");
+        return 2;
     }
 
     return app.exec();

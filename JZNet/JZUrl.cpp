@@ -5,7 +5,6 @@
 
 #include "JZUrl.h"
 #include "JZStd.h"
-#include "JZString.h"
 
 // %XX -> 字节（不解 +，避免把字面加号当空格：搜索 "c++" 这类查询不能变形）
 static std::string urlDecode(const std::string& str)
@@ -34,43 +33,36 @@ static std::string urlDecode(const std::string& str)
     return out;
 }
 
+// 按 UTF-8 **字节**逐个编码: 保留 unreserved (RFC 3986: 字母/数字/- _ . ~),
+// 空格 -> %20, 其余 (含中文多字节的每个字节) -> %XX。直接在字节上做, 不需要
+// 先解码成码点 —— 编码结果与"逐码点再逐字节"完全一致。
 static std::string urlEncode(const std::string& str)
 {
-    JZString js = JZString::fromStdString(str);
+    static const char kHex[] = "0123456789ABCDEF";
 
-    std::stringstream ss;
-    ss << std::hex << std::uppercase << std::setfill('0');
+    std::string out;
+    out.reserve(str.size());
 
-    // 2. 遍历每个字符（支持中文多字节）
-    for (int i = 0; i < js.length(); i++) {
-        JZChar c = js.at(i);
+    for (size_t i = 0; i < str.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(str[i]);
 
-        // 如果是 ASCII 字符（英文/数字/符号）
-        if (c.isAscii()) {
-            char ch = c.toChar();
-
-            if (isalnum(static_cast<unsigned char>(ch)) || 
-                ch == '-' || ch == '_' || ch == '.' || ch == '~') {
-                ss << ch;
-            } 
-            else if (ch == ' ') {
-                ss << "%20";  // 空格 → %20
-            } 
-            else {
-                // 特殊字符编码
-                ss << "%" << std::setw(2) << static_cast<int>(static_cast<unsigned char>(ch));
-            }
-        } 
-        // 3. 重点：中文（多字节 UTF-8）逐个字节编码！
+        if ((ch >= '0' && ch <= '9') ||
+            (ch >= 'a' && ch <= 'z') ||
+            (ch >= 'A' && ch <= 'Z') ||
+            ch == '-' || ch == '_' || ch == '.' || ch == '~') {
+            out.push_back(static_cast<char>(ch));
+        }
+        else if (ch == ' ') {
+            out += "%20";                       // 空格 → %20 (不用 '+')
+        }
         else {
-            std::string utf8 = JZString(c).toStdString();
-            for (unsigned char b : utf8) {
-                ss << "%" << std::setw(2) << static_cast<int>(b);
-            }
+            out.push_back('%');
+            out.push_back(kHex[ch >> 4]);
+            out.push_back(kHex[ch & 0x0F]);
         }
     }
 
-    return ss.str();
+    return out;
 }
 
 //JZUrlQuery

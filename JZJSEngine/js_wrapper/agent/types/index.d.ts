@@ -128,8 +128,8 @@ export interface TokenUsage {
     draft_n_accepted: number;
 }
 
-/** 历史消息角色 */
-export type LLMRole = 'user' | 'assistant' | 'system' | 'tool';
+/** 历史消息角色(工具结果随 assistant 的 toolResponse 保存, 不再有独立 tool 历史) */
+export type LLMRole = 'user' | 'assistant' | 'system' | 'thinking' | 'error';
 
 /**
  * 历史消息性质:
@@ -149,10 +149,10 @@ export interface LLMHistory {
     thinking: string;
     /** 附带的图片(data URL), 多模态消息用 */
     images: string[];
-    /** 工具请求 */
+    /** 工具请求(assistant 工具轮次) */
     toolRequest: ToolCall[];
-    /** 工具返回 id */
-    toolResponseId: string;
+    /** 工具结果(与 toolRequest 按 id/顺序配对) */
+    toolResponse: ToolCallResult[];
     /** 本轮 token 增量(仅 assistant 回复由响应 usage 填充) */
     usage: TokenUsage;
 }

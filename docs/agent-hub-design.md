@@ -10,19 +10,22 @@
 > `JZInprocCli`（同进程线程，仍走本机 hub），可通过 `agents[].tools` 挂载只读 `server_agents` /
 > `server_task_query` 代理工具。standalone cli 不再随 exe 部署网页，唯一网页源迁到
 > `binary/agent_cli/server/webui`，构建到 `<exeDir>/server_web`。
+>
+> 2026-12-04 变更：cli 独立 HTTP 入口已禁用，独立 exe 必须配 `server.host` 走 managed；
+> `agent_cli_test.cpp` 仍在进程内显式 `startHttp()` 供 benchmark 观察 SSE。
 
 ---
 
 ## 1. 目标与硬约束
 
-一句话：**server 是唯一对外入口与管理面，cli 是执行代理（也能独立跑），node 是可选远端执行代理，只以一个 `remote_ssh` 工具出现在模型面前。**
+一句话：**server 是唯一对外入口与管理面，cli 是受 server 调度的执行代理，node 是可选远端执行代理，只以一个 `remote_ssh` 工具出现在模型面前。**
 
 六条硬约束（来自需求，实现时不得偏离）：
 
 | # | 约束 | 含义 |
 | --- | --- | --- |
-| 1 | cli 支持两种模式 | `standalone`（自带 HTTP）/ `managed`（受 server 控制） |
-| 2 | 两模式**互斥** | `managed` 时**不起 HTTP**；反过来 `standalone` 时不上报 server |
+| 1 | cli 只走 managed | 独立 HTTP 入口已删除，必须配 `server.host` 连 server |
+| 2 | 任务只从控制面来 | cli 不对外开 HTTP，任务经 hub 下发；进程内提交用 `submitTaskForHost` |
 | 3 | server↔cli 走 **JZNetClient** | 用框架现成的 `JZNetClient`/`JZNetServer` + 自定义包，不自造协议 |
 | 4 | node **预配置、不动态** | 启动时按配置连好；运行期不增删节点；cli 侧暴露为**单个工具**（remote_ssh 语义） |
 | 5 | **执行面默认本地** | cli 不挂 node 时自己执行（`terminal_*` + 文件工具），node 是可选旁路 |
@@ -667,10 +670,10 @@ openssl x509 -req -in certs/server.csr -CA certs/ca.crt -CAkey certs/ca.key -CAc
 `nodes[]` 每项对应一个 `link` 模式的 node（node 侧 `mode:"link"`、`host/port/token` 与这里一致）；
 连接方式是 `host:port` + JZNet，不是 `/mcp`。只有一台时它就是默认；多台都没标 `default` 则按第一台。
 
-### 7.3 cli `config.json`（standalone）
+### 7.3 cli `config.json`（managed）
 
-`http.*` 即可，`nodes[]` 取代 `mcp.servers[]`。standalone 也可以挂 node（本地执行 + 远端执行并存），
-是否 managed 只影响控制面。
+独立 HTTP 入口已删除，这里只列仍生效的分组；`http.*` 不再使用。`nodes[]` 可挂 node（本地执行 +
+远端执行并存），任务经 `server.*` 控制面进来。
 
 cli 配置分组（两种模式共用，managed 下忽略 `http.*`）：
 
@@ -684,6 +687,7 @@ cli 配置分组（两种模式共用，managed 下忽略 `http.*`）：
 | `network` | `enabled / searchUrl / proxyHost / proxyPort / proxyUser / proxyPassword` |
 | `mcp` | `enabled / servers[]`（仅第三方 MCP server，不用于 node） |
 | `nodes` | `[{name, host, port, token, default}]`（link 模式 node，静态） |
+| `extraTools` | 按运行时注册表挂载的额外工具名（如 `server_agents` / `server_task_query`）；不存在的名字跳过 |
 | `task` | `queues / maxPending`（见 §9） |
 | `http` | `bind / port / token / dir` |
 

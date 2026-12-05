@@ -12,7 +12,6 @@
 #include "JZPlatform.h"
 #include "JZRegExp.h"
 #include "JZStd.h"
-#include "JZString.h"
 #include "JZTextStream.h"
 #include "JZHtmlText.h"
 #include "JZNetworkAccessManager.h"
@@ -202,9 +201,37 @@ static bool fileFilterMatch(const string &fileName, const string &filter, bool c
     return false;
 }
 
+static bool hasUtf8Bom(const string &text)
+{
+    return text.size() >= 3 &&
+           (unsigned char)text[0] == 0xEF &&
+           (unsigned char)text[1] == 0xBB &&
+           (unsigned char)text[2] == 0xBF;
+}
+
+static string stripUtf8Bom(const string &text)
+{
+    return hasUtf8Bom(text) ? text.substr(3) : text;
+}
+
+// 文本语义读取: CRLF 与 LF 等价。读取工具只展示 LF, 写回时再按原文件风格恢复。
+static string normalizeNewlines(string text)
+{
+    str_replace(text, "\r\n", "\n");
+    return text;
+}
+
+// 用第一个换行判断原文件风格; 没有换行则是 LF。
+static bool originalUsesCrlf(const string &text)
+{
+    size_t pos = text.find('\n');
+    return pos != string::npos && pos > 0 && text[pos - 1] == '\r';
+}
+
 static vector<string> readLines(const string &text)
 {
-    vector<string> lines = str_split(text, "\n", JZ::KeepEmptyParts);
+    // BOM 不属于第一行正文; 暴露给模型只会污染 old_str。
+    vector<string> lines = str_split(stripUtf8Bom(text), "\n", JZ::KeepEmptyParts);
     for (auto &l : lines)
     {
         if (!l.empty() && l.back() == '\r')
@@ -528,7 +555,7 @@ JZSearchContextTool::JZSearchContextTool()
 static bool compileSearchReg(const string &pattern, bool caseSensitive, JZRegExp &reg)
 {
     int flags = JZRegExp::Global | (caseSensitive ? 0 : JZRegExp::IgnoreCase);
-    return reg.compile(JZString::fromStdString(pattern), flags);
+    return reg.compile(pattern, flags);
 }
 
 // 结果里的路径统一写成"相对工作区" —— 这样模型能把返回的路径直接喂回 read_file /
@@ -629,7 +656,7 @@ static void searchInDir(const string &absDir, const string &relBase, const strin
             bool hit = false;
             if (regexp)
             {
-                hit = regexp->test(JZString::fromStdString(lines[i]));
+                hit = regexp->test(lines[i]);
             }
             else
             {
@@ -748,7 +775,7 @@ void JZSearchContextTool::call(const ToolCall &params)
         {
             bool hit = false;
             if (regexp)
-                hit = regexp->test(JZString::fromStdString(lines[i]));
+                hit = regexp->test(lines[i]);
             else
             {
                 string target = caseSensitive ? lines[i] : str_toLower(lines[i]);
@@ -982,6 +1009,7 @@ JZReadFileTool::JZReadFileTool()
     ToolDefine def;
     def.name = "read_file";
     def.description = "读取工作区中某个文本文件的内容，带行号返回。" \
+                      "展示统一按文本语义处理：UTF-8 BOM 不展示，CRLF 显示为 LF；" \
                       "可以用 start_line / line_count 只读取感兴趣的行范围（行号从 1 开始），" \
                       "避免把大文件整篇灌进上下文；单次最多返回 2000 行，超出请分段读取。" \
                       "二进制文件会被拒绝。读文件优先用本工具而不是 `cat` —— 行号 / 分段 / 编码判定 shell 都给不了。";
@@ -1261,7 +1289,7 @@ JZModifyFileTool::JZModifyFileTool()
         "old_str 必须非空，且**默认要求唯一匹配**文件里的原文并替换为 new_str"
         "(匹配到多处会报错, 这时请补上上下文使它唯一, 或者设 replace_all=true)。\n"
         "整文件写入 / 新建文件请用 write_file；本工具只做片段级修改。\n"
-        "改代码务必先看清原文: 空格、换行、缩进必须完全一致。";
+        "改代码务必先看清原文: 空格、缩进必须完全一致; 换行 CRLF/LF 等价(内部按文本语义匹配)。";
     def.parameters.push_back(makeParam("path", ParamType::String, "文件路径(相对工作区或绝对路径)"));
     def.parameters.push_back(makeParam("old_str", ParamType::String,
                                        "要被替换掉的原文(必须非空; 整文件写入请改用 write_file)"));
@@ -1373,60 +1401,74 @@ void JZModifyFileTool::call(const ToolCall &params)
         return;
     }
 
+    // 文本语义: 读进来的原始字节里可能有 BOM / CRLF, 但 read_file 展示的是"去掉 BOM、CRLF 显示为 LF"。
+    // 匹配必须跟展示一致, 否则模型照着 read_file 写 old_str 反而匹配不上。
+    bool hadBom = hasUtf8Bom(oldContent);
+    bool useCrlf = originalUsesCrlf(oldContent);
+    string content = normalizeNewlines(stripUtf8Bom(oldContent));
+    string findStr = normalizeNewlines(stripUtf8Bom(oldStr));
+    string replStr = normalizeNewlines(stripUtf8Bom(newStr));
+
+    if (findStr.empty())
+    {
+        finish(params, false, "old_str 不能只有 BOM/换行", DenyReason::EditFailed);
+        return;
+    }
+
     vector<size_t> hits;
     size_t pos = 0;
-    while ((pos = oldContent.find(oldStr, pos)) != string::npos)
+    while ((pos = content.find(findStr, pos)) != string::npos)
     {
         hits.push_back(pos);
-        pos += oldStr.size();
+        pos += findStr.size();
     }
 
     if (hits.empty())
     {
         finish(params, false,
-               "在 " + rel + " 中找不到 old_str, 请先看清原文(空格/换行/缩进必须完全一致)。",
+               "在 " + rel + " 中找不到 old_str, 请先看清原文(空格/缩进必须完全一致; 换行 CRLF/LF 等价)。",
                DenyReason::EditFailed);
         return;
     }
     if (hits.size() > 1 && !replaceAll)
     {
         // 把前几处命中贴出来 —— 模型看完就知道该补什么上下文
-        vector<string> lines = readLines(oldContent);
+        vector<string> lines = readLines(content);
         string text = "old_str 在 " + rel + " 中匹配了 " + to_string(hits.size()) +
                       " 处, 请补上上下文使它唯一, 或者设 replace_all=true。命中位置:\n";
         int shown = 0;
         for (size_t i = 0; i < hits.size() && shown < 3; ++i, ++shown)
-            text += "-- 第 " + to_string(lineOfOffset(oldContent, hits[i]) + 1) + " 行附近:\n" +
-                    makeContextSnippet(lines, lineOfOffset(oldContent, hits[i]), 2);
+            text += "-- 第 " + to_string(lineOfOffset(content, hits[i]) + 1) + " 行附近:\n" +
+                    makeContextSnippet(lines, lineOfOffset(content, hits[i]), 2);
         finish(params, false, text, DenyReason::EditFailed);
         return;
     }
 
-    string newContent = oldContent;
+    string newContent = content;
     int replaced = 0;
     if (replaceAll)
     {
         pos = 0;
-        while ((pos = newContent.find(oldStr, pos)) != string::npos)
+        while ((pos = newContent.find(findStr, pos)) != string::npos)
         {
-            newContent.replace(pos, oldStr.size(), newStr);
-            pos += newStr.size();
+            newContent.replace(pos, findStr.size(), replStr);
+            pos += replStr.size();
             replaced++;
         }
     }
     else
     {
-        pos = newContent.find(oldStr);
-        newContent.replace(pos, oldStr.size(), newStr);
+        pos = newContent.find(findStr);
+        newContent.replace(pos, findStr.size(), replStr);
         replaced = 1;
     }
 
-    // 保留原文件换行风格
-    if (!newContent.empty() && oldContent.find("\r\n") != string::npos &&
-        newContent.find("\r\n") == string::npos)
-    {
-        str_replace(newContent, "\n", "\r\n");
-    }
+    // 写回时恢复原文件的 BOM 与换行风格: 内部一直是 LF, 不把模型写的 LF 污染进文件。
+    string out = newContent;
+    if (useCrlf)
+        str_replace(out, "\n", "\r\n");
+    if (hadBom)
+        out = "\xEF\xBB\xBF" + out;
 
     JZFile file;
     if (!file.open(abs, "wb"))
@@ -1434,9 +1476,9 @@ void JZModifyFileTool::call(const ToolCall &params)
         finish(params, false, "打开文件失败(权限?): " + rel, DenyReason::WriteDenied);
         return;
     }
-    int written = file.write(str_toUtf8(newContent));
+    int written = file.write(str_toUtf8(out));
     file.close();
-    if (written != (int)newContent.size())
+    if (written != (int)out.size())
     {
         finish(params, false, "写入长度不符: " + rel, DenyReason::EditFailed);
         return;
@@ -1445,7 +1487,8 @@ void JZModifyFileTool::call(const ToolCall &params)
     // 成功也回一段上下文: 让模型自己确认改到了预期的地方
     string text = "已修改 " + rel + ", 替换 " + to_string(replaced) + " 处。改动位置上下文:\n";
     vector<string> lines = readLines(newContent);
-    int hitLine = lineOfOffset(newContent, newContent.find(newStr));
+    size_t hitPos = newContent.find(replStr);
+    int hitLine = hitPos == string::npos ? -1 : lineOfOffset(newContent, hitPos);
     if (hitLine >= 0)
         text += makeContextSnippet(lines, hitLine, 4);
 

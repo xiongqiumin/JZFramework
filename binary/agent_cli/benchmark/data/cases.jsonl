@@ -50,3 +50,8 @@
 {"file": "aime25/aime25_28.json"}
 {"file": "aime25/aime25_29.json"}
 {"file": "net/sales_yoy_search.json"}
+{"file": "modify_file/modify_file_multiline_crlf.json"}
+{"file": "modify_file/modify_file_workflow_lf.json"}
+{"file": "modify_file/modify_file_workflow_crlf.json"}
+{"file": "modify_file/modify_file_workflow_symbol.json"}
+{"file": "modify_file/modify_file_workflow_scoped.json"}

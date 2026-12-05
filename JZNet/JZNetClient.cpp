@@ -277,8 +277,7 @@ void JZNetClient::onNetEvent(JZNetResEvent *event)
                         sendHandPacket(&hand_res);
 
                         m_state = ConnectedState;
-                        m_server->m_pendingConnections.push_back(this);
-                        m_server->sigAccept.emit();
+                        m_server->sigAccept.emit(m_conn);
                     }
                 }
                 else

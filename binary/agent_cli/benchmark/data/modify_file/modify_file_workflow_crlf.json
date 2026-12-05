@@ -1,0 +1,11 @@
+{
+  "name": "modify_file_workflow_crlf",
+  "purpose": "贴近真实工作流: search_context 定位 + read_file 看上下文 + modify_file 多行 CRLF/行尾空格替换。",
+  "prompt": "工作区已有 src/config.txt。请严格按这个顺序完成任务：\n1. 用 search_context 在 src/config.txt 中搜索 `alpha = 1` 定位；\n2. 用 read_file 读取命中行附近至少 10 行；\n3. 用 modify_file 做一次多行 old_str 替换：把连续的\n    alpha = 1\n    beta = 2\n替换为\n    alpha = 1\n    inserted = 9\n    beta = 2\n\n要求：old_str 必须包含连续两行；保持文件原有换行风格；不要用 write_file，也不要用 terminal/sed/python 改文件；不要改其它内容；完成后回复 done。",
+  "maxAttempts": 3,
+  "timeout": 30,
+  "input": "workflow_crlf",
+  "setup": "modify_file_workflow_setup.py",
+  "verify": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_crlf",
+  "retryHint": "上一次未通过。请重新 search_context 定位、read_file 看上下文，然后 modify_file 两行 old_str 整段替换，只插入 inserted = 9。"
+}

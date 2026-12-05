@@ -28,15 +28,13 @@
 // 配置(命令行 / 环境变量):
 //   --modelUrl / --modelName / --modelToken   大模型接入(缺省读 exe 同目录的 test_llm.json)
 //   --data    评测集目录(缺省 <本 exe 同目录>/data/agent_cli_test)
-//   --cases   逗号分隔的用例名/通配符, 仅跑匹配的（可多个；支持 * ? .）
+//   --cases   逗号分隔的用例名/通配符, 仅跑匹配的（可多个；标准通配符 * ?，'.' 为普通字符）
 //   --http-port   输入 HTTP 服务监听端口(JS/agent 用 fetch 读输入)
-//   --cli-http-port 每个用例的 JZAgentCli 网页服务起始端口(默认 19090, 逐用例 +1)
 //   --no-color   关闭 ANSI 彩色输出
 //
 // 实时过程打印:
-//   每个用例的 JZAgentCli 会 startHttp()(就是网页控制台用的那套: POST /task + GET /events),
-//   本程序再以 HTTP 客户端身份 GET /events 订阅同一条 SSE 事件流, 把思考/工具调用/验证
-//   结果实时打到控制台 —— 没有为测试单独开接口, 走的完全是网页接口。
+//   进程内提交任务(submitTaskForHost), 在 onReady 里直接接 JZAgentCliTask::agent() 的
+//   sigThinking / sigReply / sigToolCall / sigToolResult / sigError 打到控制台; 不再起 HTTP/SSE。
 // 退出码: 0=全部用例通过; 1=有失败; 2=前置条件缺失(模型未配置 / 评测集加载失败)。
 
 #define _CRT_SECURE_NO_WARNINGS
@@ -62,9 +60,6 @@
 #include "JZFileInfo.h"
 #include "JZHttpServer.h"
 #include "JZHttpHandler.h"
-#include "JZNetworkAccessManager.h"
-#include "JZNetworkReply.h"
-#include "JZNetworkRequest.h"
 #include "JZPlatform.h"
 #include "JZProcess.h"   // 本文件直接用 JZProcess(以前靠 JZVirtualTerminal.h 的间接包含)
 #include "JZTimer.h"
@@ -416,11 +411,9 @@ public:
         : m_loop(loop), m_config(cfg), m_codeRuntime(codeRuntime),
           m_codeBinDir(codeBinDir), m_dataDir(dataDir)
     {
-        m_net = new JZNetworkAccessManager(this);
     }
 
     void setCases(const std::vector<BenchmarkCase> &cases) { m_cases = cases; }
-    void setCliPortBase(int p) { m_cliPortBase = p; }
 
     bool startHttpServer(int p)
     {
@@ -562,7 +555,6 @@ protected:
         // 输入文件(在工程外的输入目录)路径交给运行时: 见 net_harness/main.ts 与用例 prompt
         if (!m_inputDir.empty())
             cfg.env["JZ_CASE_INPUT"] = m_inputDir + "/input.txt";
-        cfg.httpPort = m_cliPortBase + (int)i;   // 每用例一个端口, 便于起网页服务 + 订阅 /events
 
         JZAgentCli *cli = new JZAgentCli(this);
         std::string err;
@@ -622,147 +614,43 @@ protected:
             progs += kv.first + "=" + kv.second;
         }
 
-        // 起网页那套 HTTP(POST /task + GET /events), 再以客户端身份订阅事件流 -> 实时打印过程
-        cli->startHttp();
-        startSse(cfg.httpPort);
-
-        m_pendingReq = req;
-        waitSseThenSubmit(0);
-    }
-
-    // 等 SSE 首帧(hello)到了再提交, 免得漏掉开头的过程; 连不上也不卡着: 3s 后照提
-    void waitSseThenSubmit(int waitedMs)
-    {
-        if (m_sseHello || waitedMs >= 3000)
+        // 进程内提交: onReady 在 runTask 之前回调, 直接接 task->agent() 的信号做监控
+        m_llmStartMs = JZPlatform::getTickCountMs();
+        std::string submitErr;
+        JZAgentCliTask *task = cli->submitTaskForHost(
+            req,
+            [this](const Json::Value &r) { onSubmitDone(r); },
+            [this](JZAgentCliTask *t) { attachAgentMonitors(t->agent()); },
+            submitErr);
+        if (!task && !submitErr.empty())
         {
-            m_llmStartMs = JZPlatform::getTickCountMs();
-            m_cli->submitTask(m_pendingReq, [this](const Json::Value &r) { onSubmitDone(r); });
-            return;
-        }
-        // 服务端 listen() 是异步的: 头一两次订阅可能扑空(连接直接失败), 隔 500ms 重试一次
-        if (!m_sse && waitedMs > 0 && (waitedMs % 500) == 0)
-            startSse(m_ssePort);
-
-        JZTimer::singleShot(100, [this, waitedMs]() { waitSseThenSubmit(waitedMs + 100); });
-    }
-
-    // -----------------------------------------------------------------------
-    // 实时过程: 订阅当前用例 JZAgentCli 的 GET /events(网页同款 SSE), 打到控制台
-    // -----------------------------------------------------------------------
-    void startSse(int port)
-    {
-        m_ssePort = port;
-        std::string url = "http://127.0.0.1:" + std::to_string(port) + "/events";
-        JZNetworkRequest req(url);
-        req.setHeader(JZNetworkRequest::AcceptHeader, "text/event-stream");
-        m_sse = m_net->get(req);
-        m_sse->setTimeOut(-1);          // 长连接: 别按默认 30s 空闲超时掐断
-        connect(&m_sse->sigReadyRead, this, [this]() { onSseData(); });
-        connect(&m_sse->sigFinished, this, [this]() { onSseFinished(); });
-    }
-
-    void stopSse()
-    {
-        flushStream();                  // 把攒着的思考/回复尾巴打出来
-        if (!m_sse)
-            return;
-        m_sse->close();                 // -> UserCancelError; sigFinished 里 deleteLater
-        m_sse = nullptr;
-        m_sseBuf.clear();
-        m_sseHello = false;
-    }
-
-    void onSseData()
-    {
-        if (!m_sse)
-            return;
-        m_sseBuf += str_fromUtf8(m_sse->readAll());
-
-        size_t pos;
-        while ((pos = m_sseBuf.find("\n\n")) != std::string::npos)
-        {
-            std::string block = m_sseBuf.substr(0, pos);
-            m_sseBuf.erase(0, pos + 2);
-
-            size_t d = block.find("data: ");
-            if (d == std::string::npos)
-                continue;
-            Json::Value ev;
-            Json::Reader rd;
-            if (!rd.parse(block.substr(d + 6), ev) || !ev.isMember("type"))
-                continue;
-            onSseEvent(ev);
+            Json::Value e;
+            e["error"] = submitErr;
+            onSubmitDone(e);
         }
     }
 
-    void onSseEvent(const Json::Value &ev)
+    // 直接接任务里的 JZAgent 信号做实时打印(不再经过 HTTP/SSE)
+    void attachAgentMonitors(JZAgent *agent)
     {
-        std::string type = ev["type"].asString();
-        const Json::Value &d = ev["data"];
-
-        if (type == "hello")
-        {
-            m_sseHello = true;          // 连接就绪
+        if (!agent)
             return;
-        }
         // 思考/回复是流式增量: 攒起来, 遇到别的事件或用例结束再整段打, 免得一个 token 一行
-        if (type == "thinking")
-        {
-            m_thinkBuf += d.isMember("text") ? d["text"].asString() : "";
-            return;
-        }
-        if (type == "reply")
-        {
-            m_sayBuf += d.isMember("text") ? d["text"].asString() : "";
-            return;
-        }
-        flushStream();
-
-        if (type == "tool_call")
-        {
-            std::string args = d.isMember("args") ? d["args"].asString() : "";
-            procLine(clr(CLR_YELLOW), "[工具] " + (d.isMember("name") ? d["name"].asString() : "tool"),
-                     args, 240);
-            return;
-        }
-        if (type == "tool_result")
-        {
-            bool ok = d.isMember("ok") ? d["ok"].asBool() : false;
-            std::string res = d.isMember("result") ? d["result"].asString() : "";
-            procLine(ok ? clr(CLR_GREEN) : clr(CLR_RED), ok ? "[结果]" : "[结果-失败]", res, 240);
-            return;
-        }
-        if (type == "verify")
-        {
-            bool passed = d.isMember("passed") ? d["passed"].asBool() : false;
-            std::string txt = "第 " + std::to_string(d.isMember("round") ? d["round"].asInt() + 1 : 1)
-                              + " 轮验证: " + (passed ? "通过" : "失败(退出码 "
-                              + std::to_string(d.isMember("exit_code") ? d["exit_code"].asInt() : -1) + ")");
-            jzDebug().nospace() << "  " << clr(passed ? CLR_GREEN : CLR_RED) << txt.c_str() << clr(CLR_RESET);
-            return;
-        }
-        if (type == "error")
-        {
-            procLine(clr(CLR_RED), "[错误]", d.isMember("text") ? d["text"].asString() : "", 300);
-            return;
-        }
-        if (type == "retry")
-        {
-            std::string tag = "[重试] "
-                + std::to_string(d.isMember("retry") ? d["retry"].asInt() : 1) + "/"
-                + std::to_string(d.isMember("max_retries") ? d["max_retries"].asInt() : 0);
-            procLine(clr(CLR_YELLOW), tag, d.isMember("error") ? d["error"].asString() : "", 300);
-            return;
-        }
-    }
-
-    void onSseFinished()
-    {
-        // 用例结束时 CliTest 主动 close() -> UserCancelError; 服务端先关则是 ConnectError(无终止块),
-        // 都不算问题 —— 过程已经在 sigReadyRead 里打过了
-        if (m_sse)
-            m_sse->deleteLater();
-        m_sse = nullptr;
+        connect(&agent->sigThinking, this, [this](const std::string &s) { m_thinkBuf += s; });
+        connect(&agent->sigReply, this, [this](const std::string &s) { m_sayBuf += s; });
+        connect(&agent->sigToolCall, this, [this](const ToolCall &c) {
+            flushStream();
+            procLine(clr(CLR_YELLOW), "[工具] " + c.function_name, c.function_args, 240);
+        });
+        connect(&agent->sigToolResult, this, [this](const ToolCallResult &r) {
+            flushStream();
+            procLine(r.isOk ? clr(CLR_GREEN) : clr(CLR_RED),
+                     r.isOk ? "[结果]" : "[结果-失败]", r.result, 240);
+        });
+        connect(&agent->sigError, this, [this](const std::string &e) {
+            flushStream();
+            procLine(clr(CLR_RED), "[错误]", e, 300);
+        });
     }
 
     void flushStream()
@@ -894,7 +782,7 @@ protected:
 
         m_results.push_back(r);
 
-        stopSse();                  // 先断开本用例的事件流, 再销毁它的 agent_cli
+        flushStream();              // 把攒着的思考/回复尾巴打出来, 再销毁它的 agent_cli
         if (m_cli)
             m_cli->deleteLater();
         m_cli = nullptr;
@@ -1192,16 +1080,9 @@ protected:
     std::string m_maxContextName;
     int64_t m_totalLlmMs = 0;
 
-    // 网页服务的客户端侧: 订阅 GET /events, 把事件流实时打到控制台
-    JZNetworkAccessManager *m_net = nullptr;
-    JZNetworkReply *m_sse = nullptr;
-    int m_ssePort = 0;
-    std::string m_sseBuf;
-    bool m_sseHello = false;
+    // JZAgent 信号监控缓冲
     std::string m_thinkBuf;
     std::string m_sayBuf;
-    Json::Value m_pendingReq;
-    int m_cliPortBase = 19090;
 
     JZHttpServer *m_http = nullptr;
     InputHttpHandler *m_httpHandler = nullptr;
@@ -1229,43 +1110,6 @@ static void replaceAll(std::string &s, const std::string &from, const std::strin
 static void str_replace(std::string &s, const std::string &from, const std::string &to)
 {
     replaceAll(s, from, to);
-}
-
-// 简单通配符匹配（用于 --cases 过滤，与 code_agent_benchmark 一致）：
-//   *  : 匹配任意长度（含空串）的任意字符
-//   ?  : 匹配任意一个字符
-//   .  : 也当作“任意一个字符”匹配（这样 jsapi.* 也能匹配 jsapi_core_fs 这类带下划线的名）
-//   其余字符：逐字符精确比较（区分大小写）。无通配符时退化为精确匹配。
-static bool wildcardMatch(const std::string &pat, const std::string &str)
-{
-    const char *p = pat.c_str();
-    const char *s = str.c_str();
-    const char *star = nullptr;
-    const char *mark = s;
-    while (*s)
-    {
-        if (*p == '*')
-        {
-            star = p++;
-            mark = s;
-        }
-        else if (*p == *s || *p == '?' || *p == '.')
-        {
-            p++; s++;
-        }
-        else if (star)
-        {
-            p = star + 1;
-            s = ++mark;
-        }
-        else
-        {
-            return false;
-        }
-    }
-    while (*p == '*')
-        p++;
-    return *p == '\0';
 }
 
 // ---- 用例加载(与 code_agent_benchmark 一致)----
@@ -1562,6 +1406,7 @@ static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &f
     entry.name = name;
     entry.url = url;
     entry.token = token;
+    entry.contextWindow = num("contextWindow",160000);
     if (!entry.name.empty() || !entry.url.empty())
         cfg.model.models.push_back(entry);
     if (const JZCliModelEntry *first = cfg.model.first())
@@ -1615,7 +1460,6 @@ int main(int argc, char *argv[])
             dataDir[i] = '/';
     std::string casesFilter;
     int httpPort = 18090;
-    int cliHttpPort = 19090;
     bool noColor = false;
 
     JZCommandLineParser parser;
@@ -1626,7 +1470,6 @@ int main(int argc, char *argv[])
     parser.addOption("--data", &dataDir);
     parser.addOption("--cases", &casesFilter);
     parser.addOption("--http-port", &httpPort);
-    parser.addOption("--cli-http-port", &cliHttpPort);
     parser.addOption("--no-color", &noColor);
     if (!parser.parse(argc, argv))
     {
@@ -1704,8 +1547,8 @@ int main(int argc, char *argv[])
         return 2;
     }
 
-    // 按 --cases 过滤（逗号分隔，可多个；忽略前后空白；支持通配符 * ? .）。
-    // 例如：jsapi.* 跑全部 jsapi 用例；algo_* 跑全部算法用例；net_http 仅跑单个精确名。
+    // 按 --cases 过滤（逗号分隔，可多个；忽略前后空白；标准通配符 * ?，'.' 为普通字符）。
+    // 例如：jsapi_* 跑全部 jsapi 用例；algo_* 跑全部算法用例；net_http 仅跑单个精确名。
     if (!casesFilter.empty())
     {
         std::vector<std::string> want;
@@ -1725,7 +1568,7 @@ int main(int argc, char *argv[])
             bool hit = false;
             for (const auto &w : want)
             {
-                if (wildcardMatch(w, c.name) || w == c.name)
+                if (str_matchWildcard(w, c.name, true))
                 {
                     hit = true;
                     break;
@@ -1771,7 +1614,6 @@ int main(int argc, char *argv[])
     JZEventLoop loop;
     CliTest test(&loop, cfg, codeRuntime, codeBinDir, dataDir);
     test.setCases(cases);
-    test.setCliPortBase(cliHttpPort);
 
     // 输入 HTTP 服务(供需要输入的用例, 如 hello_http)
     if (!test.startHttpServer(httpPort))

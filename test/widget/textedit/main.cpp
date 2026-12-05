@@ -14,7 +14,6 @@
 #include "JZImage.h"
 #include "JZPixmap.h"
 #include "JZKeyEvent.h"
-#include "JZString.h"
 #include "JZUtf8Iterator.h"
 
 #include <memory>
@@ -22,6 +21,32 @@
 #include <vector>
 
 namespace {
+
+// 取 UTF-8 串第 index 个码点 (越界返回 0); 这些用例只关心"第几个码点是什么"
+char32_t cpAtText(const std::string& s, int index)
+{
+    size_t pos = 0;
+    for (int i = 0; i < index && pos < s.size(); ++i) {
+        char32_t cp = 0;
+        int len = 1;
+        if (!JZUtf8Iterator::decode(s.data(), s.size(), pos, cp, len) || len <= 0)
+            len = 1;
+        pos += static_cast<size_t>(len);
+    }
+    if (pos >= s.size())
+        return 0;
+
+    char32_t cp = 0;
+    int len = 1;
+    if (!JZUtf8Iterator::decode(s.data(), s.size(), pos, cp, len))
+        return 0xFFFD;
+    return cp;
+}
+
+int cpCountText(const std::string& s)
+{
+    return JZUtf8Iterator::countCodepoints(s);
+}
 
 JZImage solidImage(int w, int h, uint8_t r, uint8_t g, uint8_t b)
 {
@@ -64,6 +89,12 @@ public:
     {
         JZKeyEvent ev(0, 0, s);
         keyPressEvent(&ev);
+    }
+
+    // maxLength 是 protected (由 JZLineEdit 转发), 测试里开个口子
+    void setMaxLengthForTest(int n)
+    {
+        setMaxLengthLimit(n);
     }
 
     // 暴露 protected/private 的测宽与取图入口, 供测试断言
@@ -110,10 +141,10 @@ bool append_image_adds_one_codepoint()
     JZ_TEST_EQ(1, e.inlineImageCount());
 
     // 文本里确实有一个私有域码点
-    const JZString t = JZString::fromStdString(e.text());
-    JZ_TEST_EQ(3, t.size());
-    JZ_TEST_TRUE(JZTextImageMap::isImageCode(t[2].toUnicode()));
-    JZ_TEST_TRUE(t[0].toUnicode() == 'h');
+    const std::string t = e.text();
+    JZ_TEST_EQ(3, cpCountText(t));
+    JZ_TEST_TRUE(JZTextImageMap::isImageCode(cpAtText(t, 2)));
+    JZ_TEST_TRUE(cpAtText(t, 0) == 'h');
     return true;
 }
 
@@ -195,6 +226,44 @@ bool undo_redo_image()
     return true;
 }
 
+// ---- 6b. 多次编辑合并成一步撤销 (UTF-8 存储 + 码点坐标的补丁换算) ----
+bool undo_redo_merged_typing_utf8()
+{
+    TestTextEdit e;
+    e.setText("零一二");                        // 3 码点 / 9 字节
+    e.setCursorPosition(1);
+
+    e.insertTextForTest("A");                   // 零A一二
+    e.insertTextForTest("B");                   // 零AB一二 (5 秒内合并成一步)
+    JZ_TEST_EQ(std::string("零AB一二"), e.text());
+    JZ_TEST_EQ(3, e.cursorPosition());          // 零(0) A(1) B(2) 一(3) 二(4)
+
+    e.undo();                                   // 一步撤掉两次输入
+    JZ_TEST_EQ(std::string("零一二"), e.text());
+    JZ_TEST_EQ(3, cpCountText(e.text()));
+    JZ_TEST_EQ(1, e.cursorPosition());
+
+    e.redo();                                   // 再重做回来
+    JZ_TEST_EQ(std::string("零AB一二"), e.text());
+    JZ_TEST_EQ(3, e.cursorPosition());
+    return true;
+}
+
+// ---- 6c. maxLength 按**码点**算, 不是字节 ----
+bool maxlength_counts_codepoints()
+{
+    TestTextEdit e;
+    e.setMaxLengthForTest(3);
+    e.setText("零一二三四");                    // 5 码点 / 15 字节
+    JZ_TEST_EQ(std::string("零一二"), e.text());
+    JZ_TEST_EQ(3, e.cursorPosition());
+
+    e.setCursorPosition(0);
+    e.insertTextForTest("甲乙");                // 已满 3 码点 -> 一个都不进
+    JZ_TEST_EQ(std::string("零一二"), e.text());
+    return true;
+}
+
 // ---- 7. 光标可停在图片前后 (每个下标都合法且往返一致) ----
 bool cursor_positions_roundtrip()
 {
@@ -226,7 +295,7 @@ bool plain_text_replaces_image()
     JZ_TEST_EQ(std::string("see [图片]"), plain);   // 图片恰好一个
 
     // 含码点的原文本长度 = "see " + 1
-    JZ_TEST_EQ(5, static_cast<int>(JZString::fromStdString(e.toMarkedText()).size()));
+    JZ_TEST_EQ(5, cpCountText(e.toMarkedText()));
     return true;
 }
 
@@ -238,15 +307,15 @@ bool same_key_is_idempotent()
 
     const JZImage img = solidImage(8, 8, 1, 2, 3);
     e.appendImage(img, "shared_key", 10, 10);
-    const JZString t1 = JZString::fromStdString(e.text());
-    const char32_t cp1 = t1[1].toUnicode();
+    const std::string t1 = e.text();
+    const char32_t cp1 = cpAtText(t1, 1);
 
     e.appendImage(img, "shared_key", 10, 10);   // 同 key 再插
-    const JZString t2 = JZString::fromStdString(e.text());
-    JZ_TEST_EQ(3, t2.size());
+    const std::string t2 = e.text();
+    JZ_TEST_EQ(3, cpCountText(t2));
     // 两处引用的是**同一**码点
-    JZ_TEST_EQ(true, t2[1].toUnicode() == cp1);
-    JZ_TEST_EQ(true, t2[2].toUnicode() == cp1);
+    JZ_TEST_EQ(true, cpAtText(t2, 1) == cp1);
+    JZ_TEST_EQ(true, cpAtText(t2, 2) == cp1);
     JZ_TEST_EQ(2, e.inlineImageCount());
     return true;
 }
@@ -261,13 +330,13 @@ bool insert_image_in_middle()
 
     // 插入后文本结构: a b [img] c d, 光标停在图片之后 (下标 3)
     JZ_TEST_EQ(3, e.cursorPosition());
-    const JZString t = JZString::fromStdString(e.text());
-    JZ_TEST_EQ(5, t.size());
-    JZ_TEST_TRUE(t[0].toUnicode() == 'a');
-    JZ_TEST_TRUE(t[1].toUnicode() == 'b');
-    JZ_TEST_TRUE(JZTextImageMap::isImageCode(t[2].toUnicode()));
-    JZ_TEST_TRUE(t[3].toUnicode() == 'c');
-    JZ_TEST_TRUE(t[4].toUnicode() == 'd');
+    const std::string t = e.text();
+    JZ_TEST_EQ(5, cpCountText(t));
+    JZ_TEST_TRUE(cpAtText(t, 0) == 'a');
+    JZ_TEST_TRUE(cpAtText(t, 1) == 'b');
+    JZ_TEST_TRUE(JZTextImageMap::isImageCode(cpAtText(t, 2)));
+    JZ_TEST_TRUE(cpAtText(t, 3) == 'c');
+    JZ_TEST_TRUE(cpAtText(t, 4) == 'd');
 
     // 光标停在图片之后 (下标 3), 退格整段删图
     e.setCursorPosition(3);
@@ -286,7 +355,7 @@ bool refcount_released_after_removal()
         e.setText("z");
         e.appendImage(solidImage(8, 8, 5, 5, 5), "ref_key", 10, 10);
 
-        const char32_t cp = JZString::fromStdString(e.text())[1].toUnicode();
+        const char32_t cp = cpAtText(e.text(), 1);
         JZ_TEST_EQ(1, map.refCount(cp));
 
         // 删掉图片 -> 引用计数归零
@@ -579,7 +648,7 @@ bool oversized_image_is_clamped()
     e.setText("a");
     e.appendImage(solidImage(8, 8, 9, 9, 9), "max_key", 1000, 500);   // 2:1
 
-    const char32_t cp = JZString::fromStdString(e.text())[1].toUnicode();
+    const char32_t cp = cpAtText(e.text(), 1);
     const JZTextImageMap::Entry* entry = map.find(cp);
     JZ_TEST_TRUE(entry != nullptr);
     if (!entry)
@@ -644,6 +713,8 @@ static void test_textedit(JZTest* test)
     suite->addTestCase("backspace_deletes_image",      backspace_deletes_image);
     suite->addTestCase("delete_removes_image",         delete_removes_image);
     suite->addTestCase("undo_redo_image",              undo_redo_image);
+    suite->addTestCase("undo_redo_merged_typing_utf8", undo_redo_merged_typing_utf8);
+    suite->addTestCase("maxlength_counts_codepoints",  maxlength_counts_codepoints);
     suite->addTestCase("cursor_positions_roundtrip",   cursor_positions_roundtrip);
     suite->addTestCase("plain_text_replaces_image",    plain_text_replaces_image);
     suite->addTestCase("same_key_is_idempotent",       same_key_is_idempotent);

@@ -2,7 +2,6 @@
 
 #include "JZPlatform.h"
 #include "JZStd.h"      // str_toLower
-#include "JZString.h"
 
 using namespace std;
 

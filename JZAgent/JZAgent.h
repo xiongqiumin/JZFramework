@@ -85,7 +85,6 @@ public:
         User,       // 用户
         Assistant,  // AI助手
         System,     // 系统提示
-        Tool,       // 工具返回
         // 下面两种是"只存档、只给界面看"的历史消息: 聊天记录从上下文重建时就靠它们,
         // 但**永远不发给模型**(见 buildContext)。
         Thinking,   // 某一轮 assistant 的思考过程(单独一条, content 就是思考全文)
@@ -120,8 +119,10 @@ public:
     // (见 JZAgentCliServer::eventsFromContext)。发模型前会剔除, 见 buildContext()。
     int64_t at = 0;
     std::vector<std::string> images;    // 附带的图片(data URL), 多模态消息用
-    std::vector<ToolCall> toolRequest;  // 工具请求
-    std::string toolResponseId;         // 工具返回
+    // 工具轮次: 仅 role=Assistant 有效。toolRequest[i] 与 toolResponse[i] 按 id/顺序配对,
+    // 同一条历史保存"请求 + 结果 + 是否成功", 不再生成 role=Tool 的单独历史。
+    std::vector<ToolCall> toolRequest;
+    std::vector<ToolCallResult> toolResponse;
     // 本条消息所属**那一轮请求**的 token 用量(仅 Assistant 回复由响应 usage 填充)。
     // ⚠ prompt_tokens 是那轮的**整段 prompt**(prompt_n + 命中的 cache_n)，不是这条消息自身
     // 的 token 数 —— 所以它不能逐条相加当"上下文大小"用(见 JZAgent::windowTokens())。
@@ -271,7 +272,7 @@ public:
     JZAgent(JZObject* parent = nullptr);
     ~JZAgent();
 
-    void init(JZAgentConfig config);
+    bool init(JZAgentConfig config);
     
     const LLMContext* context() const;
 
@@ -539,14 +540,15 @@ protected:
     struct PendingToolRound
     {
         std::shared_ptr<LLMHistory> assistant;
-        std::vector<std::shared_ptr<LLMHistory>> results;  // 按 tool_calls 顺序
+        std::vector<ToolCallResult> results;               // 按 tool_calls 顺序
+        std::vector<bool> received;
         std::map<std::string, size_t> indexById;
         bool complete() const
         {
             if (!assistant)
                 return false;
-            for (const auto &r : results)
-                if (!r)
+            for (bool got : received)
+                if (!got)
                     return false;
             return true;
         }

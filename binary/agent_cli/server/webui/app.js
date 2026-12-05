@@ -10,7 +10,7 @@
 
    约定:
      - 管理台的"任务日志"只列 origin=user(人下发的); agent 内部派活不算一条用户任务。
-     - 验证命令不常驻: 收进「⚙ 设置」, 存本机 localStorage。
+     - 网页提交验证链路临时下线: 设置里的验证命令不再保存/不再随任务提交; 后端能力保留。
      - token: server 的 http.token 校验 /api/*。网页把输入框的值写进 cookie `jz_token`,
        浏览器之后**每个请求**(fetch / EventSource / 静态资源)都会自动带上。401 会弹出输入框。
        ⚠ 不支持 ?token=<...>: URL 会进浏览器历史 / Referer / 反向代理 access log, HTTPS 拦不住;
@@ -186,6 +186,50 @@ window.addEventListener('unhandledrejection', (e) => {
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+/* 回复/思考的轻量渲染: 代码块与行内代码先转义占位, $$...$$ / $...$ 走本地 KaTeX,
+   其余文本只做有限 Markdown(粗体/斜体/链接/标题/列表/换行)。模型输出不可信:
+   KaTeX 必须 trust:false, 普通文本必须先 esc(), 工具输出不走这里。 */
+function mathHtml(tex, display) {
+  if (!window.katex || typeof katex.renderToString !== 'function')
+    return esc('$$' + tex + '$$');
+  try {
+    const html = katex.renderToString(tex, {
+      displayMode: !!display,
+      throwOnError: false,
+      trust: false,
+      strict: 'ignore'
+    });
+    return display ? '<div class="jz-math">' + html + '</div>' : html;
+  } catch (e) {
+    return esc('$$' + tex + '$$');
+  }
+}
+function richHtml(s) {
+  let text = String(s == null ? '' : s).replace(/\r\n?/g, '\n');
+  const parts = [];
+  const hold = (html) => {
+    const key = '\u0000JZMD' + parts.length + '\u0000';
+    parts.push(html);
+    return key;
+  };
+  text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (whole, lang, code) =>
+    hold('<pre class="jz-log"><code' + (lang ? ' class="language-' + esc(lang) + '"' : '')
+      + '>' + esc(code.replace(/\n$/, '')) + '</code></pre>'));
+  text = text.replace(/`([^`\n]+)`/g, (whole, code) => hold('<code>' + esc(code) + '</code>'));
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (whole, tex) => hold(mathHtml(tex, true)));
+  text = text.replace(/\$([^$\n]+?)\$/g, (whole, tex) => hold(mathHtml(tex, false)));
+
+  let out = esc(text);
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi, (whole, label, url) =>
+    '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
+  out = out.replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
+  out = out.replace(/^\s*[-*]\s+(.+)$/gm, '• $1');
+  out = out.replace(/\n/g, '<br>');
+  parts.forEach((html, i) => { out = out.split('\u0000JZMD' + i + '\u0000').join(html); });
+  return out;
 }
 function fmtTime(ms) {
   if (!ms) return '-';
@@ -507,7 +551,8 @@ async function sendMessage({ agentId, prompt, verifyCmd, contextId, taskId, root
   };
   // 图片附件(多模态): data URL 数组, 后端 JZAgentCli::extractImages 直接认这个字段
   if (images && images.length) body.images = images;
-  if (verifyCmd) body.verifyCmd = verifyCmd;
+  // 网页提交验证链路临时下线: 不再随任务下发 verifyCmd(后端 /api/tasks 仍支持其它客户端传)
+  // if (verifyCmd) body.verifyCmd = verifyCmd;
   // 模型选择: 空 = 用 agent 配置里的默认模型; cli/hub 按这一条任务生效
   if (modelName) body.modelName = modelName;
   if (contextId) body.contextId = contextId;
@@ -611,6 +656,13 @@ async function loadAgentsPage() {
 
 /* ============================ /agent  对话 ============================ */
 
+// 截断内容: <=128KiB 滚到可见就按 seq 自动回拉; 更大的保留"点击确认"。
+const AUTO_LOAD_MAX = 128 * 1024;
+// 服务端 SSE 的 full_bytes 是预览对象的字节数; hub 截断时原始大小在 data.bytes,
+// 两种都要认, 否则大内容会被误判成小块自动拉。
+const eventFullBytes = (d) => (d && (d.bytes || d.full_bytes)) || 0;
+const FULL_LOAD_TRIED = new Set();   // taskId:seq, 自动回拉只试一次, 失败留给手点
+
 const AG = {
   id: '', kind: '', info: null, card: null, sel: '',
   tasks: [], es: null, watchId: '', poll: 0, sig: null, openMap: {},
@@ -699,7 +751,7 @@ function groupEvents(t) {
         last.truncated = last.truncated || trunc;
       } else {
         out.push({ kind: type, text: txt, key: hid ? ('h' + hid) : ('s' + e.seq), seq: e.seq,
-                   hid: hid, truncated: trunc, bytes: (d && d.full_bytes) || 0 });
+                   hid: hid, truncated: trunc, bytes: eventFullBytes(d) });
       }
       continue;
     }
@@ -714,7 +766,7 @@ function groupEvents(t) {
       out.push({ kind: 'tool', name: (d && d.name) || 'tool',
                  args: (d && d.args) || '', result: null, ok: null,
                  key: tid ? ('t' + tid) : ('s' + e.seq), tid: tid,
-                 seq: e.seq, truncated: !!(d && d.truncated), bytes: (d && d.full_bytes) || 0 });
+                 seq: e.seq, truncated: !!(d && d.truncated), bytes: eventFullBytes(d) });
       continue;
     }
     if (type === 'tool_result') {
@@ -722,7 +774,7 @@ function groupEvents(t) {
       // 结果按同一个 ToolCall.id 填回那一行。
       const target = tid ? out.filter(b => b.kind === 'tool' && b.tid === tid)[0] : null;
       const res = (d && d.result != null) ? jsonText(d.result) : jsonText(d);
-      const trunc = !!(d && d.truncated), bytes = (d && d.full_bytes) || 0;
+      const trunc = !!(d && d.truncated), bytes = eventFullBytes(d);
       if (target) {
         target.result = res; target.ok = !(d && d.ok === false);
         target.truncated = trunc; target.bytes = bytes;
@@ -757,17 +809,26 @@ function groupEvents(t) {
 }
 function blockHtml(b, key, open) {
   const attr = open ? ' open' : '';
-  // 内容太大时服务端只推了前 512 字节: 给一个"点开再取"的入口(按事件 seq 拉那一条)
+  // 内容太大时服务端只推了前 512 字节: 小中等的滚到可见自动回拉, 确实大的保留点击确认。
+  const loadSeq = b.truncated ? (b.resultSeq || b.seq || 0) : 0;
+  const loadKey = AG.sel + ':' + loadSeq;
+  const tooLarge = (Number(b.bytes) || 0) > AUTO_LOAD_MAX;
+  const tried = FULL_LOAD_TRIED.has(loadKey);
+  const autoLoad = !!loadSeq && !tooLarge && !tried;
   const more = b.truncated
-    ? `<div class="cs-load" data-seq="${b.resultSeq || b.seq || ''}">内容较大（${fmtBytes(b.bytes)}），点击加载完整内容</div>`
+    ? `<div class="cs-load${autoLoad ? ' cs-load--auto' : ''}" data-seq="${loadSeq}">`
+      + (tooLarge ? `内容很大（${fmtBytes(b.bytes)}），点击加载完整内容`
+        : tried ? `内容较大（${fmtBytes(b.bytes)}），自动加载失败，点击重试`
+          : `内容较大（${fmtBytes(b.bytes)}），滚动到此处自动加载`)
+      + `</div>`
     : '';
   if (b.kind === 'thinking') {
     return `<details class="cs-think" data-open="${esc(key)}"${attr}>
       <summary>思考（${b.text.length} 字${b.truncated ? '，已截断' : ''}）</summary>
-      <div class="cs-think__body">${esc(b.text)}${more}</div></details>`;
+      <div class="cs-think__body">${richHtml(b.text)}${more}</div></details>`;
   }
   if (b.kind === 'reply') {
-    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${esc(b.text || '…')}${more}</div></div>`;
+    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(b.text || '…')}${more}</div></div>`;
   }
   if (b.kind === 'user') {
     return `<div class="jz-msg jz-msg--user"><div class="jz-bubble">${esc(b.text || '')}</div></div>`;
@@ -820,7 +881,7 @@ function convHtml(t) {
   }
   // 历史任务(cli 的 recent)没有逐轮事件: 用最终回复/验证输出兜底
   const finalReply = (!running && !hasReply) ? replyText(t) : '';
-  if (finalReply) inner += `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${esc(finalReply)}</div></div>`;
+  if (finalReply) inner += `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(finalReply)}</div></div>`;
   const vout = (!running && !hasVerify) ? verifyText(t) : '';
   if (vout) inner += `<details class="cs-tool"><summary>验证输出</summary><pre class="jz-log">${esc(vout)}</pre></details>`;
 
@@ -842,7 +903,7 @@ function welcomeHtml() {
     <div class="cs-welcome__title">给 agent 派活</div>
     <div>在下面写清楚要做的事，${IS_MOBILE ? '点「发送」按钮' : 'Enter 发送'}。每提交一次 = 一个任务队列。</div>
     <div class="cs-welcome__tips">
-      点左边某条任务看它内部的多轮对话；验证命令在「⚙ 设置」里填一次即可。
+      点左边某条任务看它内部的多轮对话。
     </div>
   </div>`;
 }
@@ -1029,6 +1090,7 @@ function renderTask(force, scrollMode) {
   box.querySelectorAll('details[data-open]').forEach(d => {
     d.addEventListener('toggle', () => { AG.openMap[d.dataset.open] = d.open; });
   });
+  observeAutoLoad(box);
   // 工具块上的「复制」: 按钮在 <summary> 里, 不 stopPropagation 会顺带把折叠块开/关
   box.querySelectorAll('.cs-tool__copy').forEach(btn => {
     btn.onclick = async (e) => {
@@ -1116,7 +1178,8 @@ function syncComposer() {
   const ta = document.getElementById('fPrompt');
   const send = document.getElementById('btnSend');
   const msg = document.getElementById('msg');
-  const chip = document.getElementById('btnVerify');
+  // 网页提交验证链路临时下线: 不再取验证标记节点
+  // const chip = document.getElementById('btnVerify');
   const running = AG.tasks.some(isRunning);
   const online = !AG.info || AG.info.online !== false;
 
@@ -1133,11 +1196,12 @@ function syncComposer() {
   } else if (msg.dataset.blocked === '1') {
     msg.dataset.blocked = ''; msg.textContent = '';
   }
-  const v = lsGet(VERIFY_KEY);
-  if (chip) {
-    chip.classList.toggle('hidden', !v);
-    chip.textContent = v ? '验证: ' + v : '';
-  }
+  // 网页提交验证链路临时下线: 不再显示验证标记
+  // const v = lsGet(VERIFY_KEY);
+  // if (chip) {
+  //   chip.classList.toggle('hidden', !v);
+  //   chip.textContent = v ? '验证: ' + v : '';
+  // }
 }
 
 /* ---- 会话接续: 选中哪条任务, 下一条就接着它的 contextId 聊(不额外提示) ---- */
@@ -1558,22 +1622,53 @@ function scheduleLiveRender() {
   }, 120);
 }
 
-/* 被截断的事件(内容过大, 服务端只推了预览): 用户点开时按 seq 取回那一条完整内容 */
+/* 被截断的事件(内容过大, 服务端只推了预览): 按 seq 取回那一条完整内容。
+   小中等的由 IntersectionObserver 滚到可见时自动调; 大块仍走点击。 */
+let AUTO_LOAD_OBS = null;
+function observeAutoLoad(box) {
+  if (typeof IntersectionObserver === 'undefined') return;
+  if (!AUTO_LOAD_OBS) {
+    AUTO_LOAD_OBS = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting || !AG.sel) continue;
+        const seq = Number(e.target.getAttribute('data-seq'));
+        if (!seq || FULL_LOAD_TRIED.has(AG.sel + ':' + seq)) continue;
+        FULL_LOAD_TRIED.add(AG.sel + ':' + seq);
+        e.target.classList.add('is-loading');
+        e.target.textContent = '加载中…';
+        loadFullEvent(AG.sel, seq);
+      }
+    }, { root: box, rootMargin: '120px 0px', threshold: 0.01 });
+  } else {
+    AUTO_LOAD_OBS.disconnect();              // 旧 DOM 节点会被重画替换, 别留在观察表里
+  }
+  box.querySelectorAll('.cs-load--auto').forEach(el => AUTO_LOAD_OBS.observe(el));
+}
 async function loadFullEvent(tid, seq) {
   const t = taskById(tid);
   if (!t || !seq) return;
+  const key = tid + ':' + seq;
+  FULL_LOAD_TRIED.add(key);                  // 自动和手动都只试一次, 失败留给点击重试
+  const tip = document.querySelector('#thread .cs-load[data-seq="' + seq + '"]');
+  if (tip) { tip.classList.add('is-loading'); tip.textContent = '加载中…'; }
   try {
     const d = await getJson(api('tasks/events?id=' + encodeURIComponent(tid)
       + '&after=' + (Number(seq) - 1) + '&limit=1'));
     const ev = (d.events || [])[0];
-    if (!ev) return;
+    if (!ev) throw new Error('no event');
+    if (ev.data && ev.data.truncated) {
+      if (tip) { tip.classList.remove('is-loading'); tip.textContent = '内容过大，服务端未保留完整内容'; }
+      return;
+    }
     const u = meta(t);
     const arr = u.events || (u.events = []);
     const i = arr.findIndex(e => e && Number(e.seq) === Number(ev.seq));
     if (i >= 0) arr[i] = ev; else arr.push(ev);
     AG.sig = '';
     renderTask(true, '');
-  } catch (e) { /* 取不到就保持预览 */ }
+  } catch (e) {
+    if (tip) { tip.classList.remove('is-loading'); tip.textContent = '加载失败，点击重试'; }
+  }
 }
 
 /* 服务端把事件**整条推过来**(帧里带 type/data/at): 直接落进本地事件表,
@@ -1898,7 +1993,8 @@ async function doSend() {
       agentId: AG.id,
       prompt: text,
       images: imgs,
-      verifyCmd: lsGet(VERIFY_KEY),
+      // 网页提交验证链路临时下线: 不再从 localStorage 读验证命令传给 sendMessage
+      // verifyCmd: lsGet(VERIFY_KEY),
       modelName: selectedModel(),
       // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
       // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
@@ -2010,7 +2106,8 @@ function toggleModelMenu(e) {
 /* ---- 设置弹窗 ---- */
 function openSettings() {
   const dlg = document.getElementById('dlgSettings');
-  document.getElementById('fVerify').value = lsGet(VERIFY_KEY);
+  // 网页提交验证链路临时下线: 不再回填验证命令
+  // document.getElementById('fVerify').value = lsGet(VERIFY_KEY);
   document.getElementById('fToken').value = authToken();
   const fModel = document.getElementById('fModel');
   if (fModel) {
@@ -2026,7 +2123,8 @@ function closeSettings() {
   if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
 }
 function saveSettings() {
-  lsSet(VERIFY_KEY, document.getElementById('fVerify').value.trim());
+  // 网页提交验证链路临时下线: 不再保存验证命令
+  // lsSet(VERIFY_KEY, document.getElementById('fVerify').value.trim());
   setAuthToken(document.getElementById('fToken').value);
   const fModel = document.getElementById('fModel');
   if (fModel) lsSet(MODEL_KEY, fModel.value.trim());
@@ -2354,7 +2452,8 @@ function initChatPage() {
   });
   renderModel();
   on('btnSettings', openSettings);
-  on('btnVerify', openSettings);
+  // 网页提交验证链路临时下线: 验证标记已隐藏, 不再绑定点击
+  // on('btnVerify', openSettings);
   on('btnSetSave', saveSettings);
   on('btnSetClose', closeSettings);
   bindBackdropClose(document.getElementById('dlgSettings'), closeSettings);

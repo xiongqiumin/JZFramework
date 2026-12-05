@@ -282,23 +282,6 @@ void JZJsonStream::operator>>(std::string& t)
     t = value->asString();
 }
 
-void JZJsonStream::operator<<(const JZString& t)
-{
-    auto* value = curValue();
-    *value = t.toStdString();
-}
-
-void JZJsonStream::operator>>(JZString& t)
-{
-    auto* value = curValue();
-    if (value->type() != Json::stringValue)
-    {
-        makeError("value not string");
-        return;
-    }
-    t = JZString::fromStdString(value->asString());
-}
-
 void JZJsonStream::operator<<(const JZByteArray& t)
 {
     auto* value = curValue();

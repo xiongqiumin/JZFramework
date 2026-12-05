@@ -19,6 +19,8 @@ JZFRAMEWORK_API std::string str_vasprintf(const char *fmt, va_list ap);
 JZFRAMEWORK_API bool str_startsWith(const std::string &str, const std::string &prefix, bool caseSensitive = true);
 JZFRAMEWORK_API bool str_endsWith(const std::string &str, const std::string &suffix, bool caseSensitive = true);
 JZFRAMEWORK_API bool str_contains(const std::string &str, const std::string &substr, bool caseSensitive = true);
+JZFRAMEWORK_API bool str_matchWildcard(const std::string &str, const std::string &pattern, bool caseSensitive = false);
+
 JZFRAMEWORK_API void str_chop(std::string &str, int n);
 JZFRAMEWORK_API std::string str_mid(const std::string &str, size_t pos, int len = -1);
 JZFRAMEWORK_API std::string str_left(const std::string& s, size_t n);

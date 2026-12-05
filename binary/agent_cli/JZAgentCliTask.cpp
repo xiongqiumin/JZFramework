@@ -11,7 +11,6 @@
 #include "JZNetworkAccessManager.h"   // 联网工具共享的访问管理器(+ JZProxyConfig)
 #include "JZPlatform.h"
 #include "JZProcess.h"       // 验证命令的异步执行(超时/进程树收尾)
-#include "JZString.h"        // str_toLower
 #include "JZVirtualTerminal.h"
 #include "json/json.h"
 #include "JZLog.h"              // JZLogManager / LogModule_Agent / LOG_INFO
@@ -146,9 +145,6 @@ static std::string logTextLine(const char *tag, const std::string &text)
 }
 }
 
-#include "JZHttpServer.h"     // HTTP 服务(路由 / JZHttpServerClient / JZHttpRespone)
-#include "JZHttpHandler.h"
-#include "JZHttpStaticFiles.h"
 
 #include "JZNet/JZNetPacket.h"  // JZNetPackInit(frpc 的 JZNetClient 依赖包注册)
 #include "JZAgentNodePacket.h"  // link 模式 node 的执行面协议(remote_ssh)
@@ -282,7 +278,8 @@ bool JZAgentCliTask::init(const JZCliConfig &config, std::string &error)
     ac.loopDetect.textBlockRepeat = m_config.loopBlockRepeat;
     ac.loopDetect.textPeriodMax = m_config.loopPeriodMax;
     ac.loopDetect.textPeriodRepeat = m_config.loopPeriodRepeat;
-    m_agent->init(ac);
+    if (!m_agent->init(ac))
+        return false;
 
     connect(&m_agent->sigReply, this, &JZAgentCliTask::onReply);
     connect(&m_agent->sigThinking, this, &JZAgentCliTask::onThinking);
@@ -469,7 +466,7 @@ void JZAgentCliTask::onToolResult(const ToolCallResult &result)
 
     Json::Value d;
     d["id"] = result.id;    // 与 tool_call 同一个 id: 网页靠它把结果填回那一行
-    // 不再带 ok: 成功/失败由错误事件(role=error 的历史)体现, 实时和重建两边的形状保持一致
+    d["ok"] = result.isOk;  // 工具级失败(如 modify_file 找不到 old_str)也要在网页标红
     d["result"] = result.result;
     pushEvent("tool_result", d);
 }
@@ -1120,8 +1117,7 @@ string JZAgentCliTask::buildSystemPrompt() const
 {
     string text;
     text += "You are an autonomous coding agent running on the user's machine, driven "
-            "via an HTTP task interface (submit a task, optionally with a verify script "
-            "that gates completion).\n";
+            "by a server control plane (tasks are dispatched over the local hub).\n";
     text += "Working directory: " + m_config.rootDir + "  —— 相对路径以它为基准。\n";
     text += "Available tools:\n";
     if (m_config.allowTerminal)
@@ -1150,7 +1146,7 @@ string JZAgentCliTask::buildSystemPrompt() const
     {
         text += "  remote_ssh     远端节点上的 terminal(host = 节点名, 必填):"
                 " action=run 跑一条命令并同步回包; action=open/close/list 管理远端会话(session)。\n"
-                "                 语义与本地 terminal **完全一致**(同一套 bash 语法 / 有状态 / 单前台 / 后台 `&`),"
+                "                 语义与本地 terminal **完全一致**(同一套 bash 语法 / 无状态 / 单前台 / 后台 `&`),"
                 " 只是走网络; 远端改文件、拷贝文件也都靠它。\n"
                 "                 细则同下面 Shell notes; 每台 node 的会话各自独立, 要并行就在同一节点上开多个 session。\n";
         for (const JZCliNodeConfig &nc : m_config.nodes)
@@ -1195,8 +1191,53 @@ string JZAgentCliTask::buildSystemPrompt() const
     // 那条要挂满超时才回(中途取不到输出), 而且超时那一刻服务就被杀掉了。正确做法是 background=true。
     text += jzTerminalRunNotes();
     text += "  - 优先用 read_file 而不是 cat, 用 modify_file 而不是 sed。\n";
-    text += "  - 读写: 全盘可读, 只有工作区(读写执行)与临时目录可写; 装/卸依赖(npm install 之类)等"
-            "会改动环境的命令由执行层拒绝。特别危险的指令见上面的 Safety。\n";
+
+    // 权限不是写死在提示词里, 而是从这份任务实际用的配置展开 —— 避免模型按 standard 的口径
+    // 去尝试 strict 档已经禁掉的东西(或反过来)。applyProfile 三档一致的区域权限 + 单项覆盖,
+    // 与 JZVirtualTerminal::setTerminalConfig / --check 打印的是同一张表。
+    JZVirtualTerminalConfig termCfg;
+    termCfg.applyProfile(m_config.profile);
+    if (m_config.hasAllowPackageManager)
+        termCfg.allowPackageManager = m_config.allowPackageManager;
+    if (m_config.hasAllowNetwork)
+        termCfg.allowNetwork = m_config.allowNetwork;
+    if (m_config.hasAllowUnknownPrograms)
+        termCfg.allowUnknownPrograms = m_config.allowUnknownPrograms;
+
+    auto accessText = [](int bits) -> string
+    {
+        string s;
+        if (bits & FileAccess::Read)  s += "读";
+        if (bits & FileAccess::Write) s += s.empty() ? "写" : "+写";
+        if (bits & FileAccess::Exec)  s += s.empty() ? "执行" : "+执行";
+        return s.empty() ? string("无权限") : s;
+    };
+    text += "\nPermission profile (from config): " + string(permissionProfileText(termCfg.profile)) + "\n";
+    text += "  - 工作区 " + m_config.rootDir + ": " + accessText(termCfg.workspaceAccess) + "\n";
+    text += "  - 授信目录(编译器/SDK): " + accessText(termCfg.trustedAccess);
+    if (!m_config.trustedDirs.empty())
+    {
+        text += " —— ";
+        for (size_t i = 0; i < m_config.trustedDirs.size(); ++i)
+        {
+            if (i)
+                text += ", ";
+            text += m_config.trustedDirs[i].path;
+            if (m_config.trustedDirs[i].writable)
+                text += "(可写)";
+        }
+    }
+    text += "\n";
+    text += "  - 系统临时目录: 读+写(不受区外只读限制)\n";
+    text += "  - 工作区与授信目录之外: " + accessText(termCfg.outsideAccess) +
+            "(/dev/null、NUL 等空设备除外)\n";
+    text += string("  - 未登记的程序: ") +
+            (termCfg.allowUnknownPrograms ? "允许运行(黑名单口径)" : "拒绝运行(白名单口径)") + "\n";
+    text += string("  - 联网命令: ") + (termCfg.allowNetwork ? "允许" : "禁止") +
+            "; 装/卸依赖: " + (termCfg.allowPackageManager ? "允许" : "拒绝") + "\n";
+    if (termCfg.denyUnresolvedProgram || termCfg.denyOutsideProgram)
+        text += "  - 程序名带变量/通配符、或按工作区外路径执行程序，会被拒绝。\n";
+    text += "  - 特别危险的指令见上面的 Safety；执行层按上面的实际配置拒绝，不要靠猜。\n";
     if (!m_config.programPaths.empty())
     {
         text += "\n本机程序(命令名 -> 全路径): 执行时会把命令里的命令名换成全路径, **只写命令名**(写全路径会被路径审核拒):\n";
@@ -1581,21 +1622,6 @@ void JZAgentCliTask::resetHistory()
     m_historySeq = 0;
     m_hasLastResult = false;
     m_lastResult = Json::nullValue;
-}
-
-void JZAgentCliTask::onClientDestroyed(JZObject *obj)
-{
-    // 提交方(POST /task 的那条连接)在任务跑完前断开: 只是"没人收回包"了, 任务继续跑完。
-    //   典型场景是网页刷新/关页面 —— 浏览器会 abort 掉那条 /task 请求, 这种断连不该把在跑的
-    //   任务杀掉(改了一半的工作就丢了)。结果仍会经 SSE 推给在线订阅者(task_end / verify ...),
-    //   网页重连时也能用 state 快照接着看进行中的任务。
-    //   ⚠ 所以这里只丢回包通道(避免写野指针), 刻意不动 m_loopActive / 不 stop agent。
-    //   真要中止任务走 POST /reset(那是用户明确的操作)。
-    if (obj != m_cli->m_pendingClient)
-        return;   // 不是当前在途任务的那条连接(上一个任务早已回包, 连接延后析构): 与本任务无关
-
-    m_cli->m_pendingClient = nullptr;
-    m_respond = nullptr;   // 断开即不再回包; 任务本身照跑, 结束由 endLoop() 复位状态
 }
 
 string JZAgentCliTask::extractUserText(const Json::Value &params)

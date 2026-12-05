@@ -2,7 +2,6 @@
 #include "JZVirtualTerminalConfig.h"
 
 #include "JZStd.h"         // str_endsWith / str_chop / codeIsAbsPath
-#include "JZString.h"
 #include "JZCodeTools.h"   // codeNormalizePath / codeIsSubPath
 #include "JZFileInfo.h"    // codeGitRoot(): 判 <root>/usr/bin 是否存在
 

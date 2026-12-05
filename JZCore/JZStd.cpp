@@ -11,12 +11,12 @@
 #include <iomanip>
 #include <sstream>
 #include <cstdio>
+#include <cctype>
 #include <thread>
 #include <stdarg.h>
 #include <limits.h>
 #include "JZStd.h"
 #include "JZDebug.h"
-#include "JZString.h"
 #include "JZUtf8Iterator.h"
 
 using namespace std;
@@ -107,6 +107,67 @@ bool str_contains(const string &str, const string &substr, bool caseSensitive) {
     }
 }
 
+bool str_matchWildcard(const string &str, const string &pattern, bool caseSensitive)
+{
+    // UTF-8 -> 码点序列: ? 匹配一个码点, 而不是一个字节。
+    auto decode = [](const string &text) {
+        vector<char32_t> cps;
+        cps.reserve(text.size());
+        size_t pos = 0;
+        while (pos < text.size())
+        {
+            char32_t cp = 0;
+            int len = 1;
+            JZUtf8Iterator::decode(text.data(), text.size(), pos, cp, len);
+            cps.push_back(cp);
+            pos += static_cast<size_t>(len);
+        }
+        return cps;
+    };
+
+    vector<char32_t> s = decode(str);
+    vector<char32_t> p = decode(pattern);
+
+    // 只折叠 ASCII, 非 ASCII 大小写原样比较 (与 str_toLower 同一口径)。
+    auto lower = [caseSensitive](char32_t c) -> char32_t
+    {
+        if (caseSensitive || c >= 0x80)
+            return c;
+        return static_cast<char32_t>(::tolower(static_cast<unsigned char>(c)));
+    };
+
+    // 贪心 + 回溯: starPi 记住 '*' 之后的模式位置, starSi 记住当前回溯起点。
+    size_t si = 0, pi = 0;
+    size_t starSi = string::npos, starPi = string::npos;
+    while (si < s.size())
+    {
+        char32_t pc = pi < p.size() ? lower(p[pi]) : 0;
+        if (pc == '*')
+        {
+            starPi = ++pi;
+            starSi = si;
+        }
+        else if (pi < p.size() && (pc == '?' || pc == lower(s[si])))
+        {
+            ++pi;
+            ++si;
+        }
+        else if (starPi != string::npos)
+        {
+            pi = starPi;
+            si = ++starSi;
+        }
+        else
+        {
+            return false;
+        }
+    }
+
+    while (pi < p.size() && lower(p[pi]) == '*')
+        ++pi;
+    return pi == p.size();
+}
+
 void str_chop(string &str, int n) {
     if (n <= 0) 
         return;
@@ -162,14 +223,30 @@ void str_append(string& str, const string& other)
     str += other;
 }
 
+// 只折叠 ASCII, 非 ASCII 字节原样保留。
+// 逐字节处理: UTF-8 多字节序列里每个字节都 >= 0x80, 不会被误改; 也不会因为
+// 整串不是合法 UTF-8 就把结果变成空串 (旧实现整串转码时会这么干)。
+static string str_foldAscii(const string &str, bool toUpper)
+{
+    string out;
+    out.reserve(str.size());
+    for (size_t i = 0; i < str.size(); ++i)
+    {
+        const unsigned char ch = static_cast<unsigned char>(str[i]);
+        if (ch < 0x80)
+            out.push_back(static_cast<char>(toUpper ? ::toupper(ch) : ::tolower(ch)));
+        else
+            out.push_back(str[i]);
+    }
+    return out;
+}
+
 string str_toLower(const string &str) {
-    JZString jz_str = JZString::fromStdString(str);
-    return jz_str.toLower().toStdString();
+    return str_foldAscii(str, false);
 }
 
 string str_toUpper(const string &str) {
-    JZString jz_str = JZString::fromStdString(str);
-    return jz_str.toUpper().toStdString();
+    return str_foldAscii(str, true);
 }
 
 string str_trimmed(const string &str) {

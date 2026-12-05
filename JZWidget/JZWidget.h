@@ -4,11 +4,11 @@
 #include "JZPoint.h"
 #include "JZSize.h"
 #include "JZRect.h"
-#include "JZString.h"
 #include "JZStyleSet.h"
 
 #include <climits>
 #include <cstdint>
+#include <string>
 #include <vector>
 #include "json/json.h"
 #include "JZLayout.h"
@@ -249,8 +249,8 @@ public:
     // ---- 悬浮提示 (等价 Qt QWidget::setToolTip) ----
     // 鼠标悬停本控件时, 自动在控件上方弹出多行小面板 (文本用 '\n' 换行)。
     // 逻辑集中在 JZWidget, 各控件只需 setTooltip 即可, 不必各自维护弹层。
-    void setTooltip(const JZString& tip);
-    const JZString& tooltip() const;
+    void setTooltip(const std::string& tip);
+    const std::string& tooltip() const;
 
     // ---- 上下文菜单 (右键菜单, 等价 Qt 的 contextMenuPolicy / customContextMenuRequested) ----
     // 触发时机: 右键**释放** (与 Windows WM_CONTEXTMENU / Qt 的默认时机一致) —— 放在
@@ -596,7 +596,7 @@ protected:
     void updateTooltip();
     enum { kTooltipShowDelay = 500 };   // 悬停多久才弹出 (ms)
 
-    JZString   m_tooltipText;     // 空 = 不显示悬浮提示
+    std::string m_tooltipText;    // 空 = 不显示悬浮提示
     JZWidget*  m_tooltipPopup = nullptr;   // 懒创建: 悬停时弹出在控件上方的自绘面板
     JZTimer*   m_tooltipTimer = nullptr;   // 进入后的一次性"显示延时"定时器 (leave 取消)
 };

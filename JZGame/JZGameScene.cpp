@@ -6,7 +6,18 @@
 #include "JZPainter.h"
 #include "JZDebug.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+
+namespace {
+
+void hashU64(uint64_t& hash, uint64_t value)
+{
+    hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+}
+
+} // namespace
 
 JZGameScene::JZGameScene(JZWidget* parent)
     : JZWidget(parent), sigError(this)
@@ -162,6 +173,10 @@ JZPhysicsWorld* JZGameScene::physics()
 
 void JZGameScene::onLogicTick()
 {
+    // 外部帧驱动 (JZFrameSync::setTarget): JZFixedTimer 继续作本地时钟, 逻辑只由回包推进。
+    if (m_frameDriven)
+        return;
+
     const double dt = logicInterval() / 1000.0;
     update(dt);
     // 物理在玩法之后推进: 玩法在 update 里给速度/意图, 物理负责把它们变成位移。
@@ -199,6 +214,59 @@ void JZGameScene::onRenderTick()
 void JZGameScene::onLogicError(int missed)
 {
     onFallBehind(missed);
+}
+
+// ---- JZFrameTarget: 场景只应用输入 + 推进一帧; 帧号/RNG/摘要在 JZFrameSync ----
+void JZGameScene::onFrameStart(uint64_t frame, const std::vector<JZFrameCommand>& commands)
+{
+    onFrameBegin(frame, commands);
+}
+
+void JZGameScene::applyFrameCommand(const JZFrameCommand& cmd)
+{
+    onFrameCommand(cmd);   // 键鼠是本地事件, 不进回包; 这里只处理玩法命令
+}
+
+void JZGameScene::advanceFrame()
+{
+    const double dt = logicInterval() / 1000.0;
+    update(dt);
+    if (m_physics && m_physicsAuto) {
+        m_physics->step(dt);
+        onPhysicsStep(dt);
+    }
+    snapshotKeys();
+    if (JZGameView* v = view())
+        v->snapshotKeys();
+    m_mousePrevButtons = m_mouseButtons;
+    JZWidget::update();             // 无渲染定时器时也能看到新帧
+}
+
+void JZGameScene::onFrameFinish(uint64_t frame)
+{
+    onFrameEnd(frame);
+}
+
+uint64_t JZGameScene::frameStateHash(uint64_t seed) const
+{
+    uint64_t hash = seed;
+    hashU64(hash, m_keys.size());
+    for (uint32_t key : m_keys)
+        hashU64(hash, key);
+    hashU64(hash, m_mouseButtons);
+    hashU64(hash, m_mouseScene.x());
+    hashU64(hash, m_mouseScene.y());
+    hashU64(hash, m_wheelDelta);
+    hashU64(hash, m_layers.size());
+    for (const auto& layer : m_layers)
+        hashU64(hash, layer->size());
+    collectStateHash(hash);
+    return hash;
+}
+
+void JZGameScene::setFrameDriven(bool on)
+{
+    m_frameDriven = on;
 }
 
 void JZGameScene::onFallBehind(int missed)
@@ -244,11 +312,11 @@ void JZGameScene::keyReleaseEvent(JZKeyEvent* event)
 
 void JZGameScene::focusOutEvent(JZEvent* event)
 {
+    JZWidget::focusOutEvent(event);
     // 失焦 = 收不到松开事件, 不清就会永远显示"按着"
     m_keys.clear();
     m_pressed.clear();
     m_released.clear();
-    JZWidget::focusOutEvent(event);
 }
 
 // ---- 精灵层 ----

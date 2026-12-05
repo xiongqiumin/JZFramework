@@ -13,7 +13,7 @@ using namespace std;
 // 响应何时结束, 只能靠关闭连接来界定 —— 因此 sendFinished() 应自动关闭连接。
 static bool headIsDelimited(const std::string &head)
 {
-    // 只做 ASCII 小写: 头名本来就是 ASCII; 不能走 JZString(UTF-16) —— 一旦头里混进
+    // 只做 ASCII 小写: 头名本来就是 ASCII; 不能整串按码点转码 —— 一旦头里混进
     // 非 UTF-8 字节(压缩体/二进制 body)整串转换会失败返回空, 于是"有 Content-Length"
     // 被判成"不自定界", 响应后连接被关, 下一个 keep-alive 请求就 ConnectError。
     std::string h = head;

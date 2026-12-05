@@ -328,10 +328,9 @@ bool JZAgentNode::startLinkServer(std::string &error)
     m_linkServer = new JZNetServer(this);
     m_linkServer->setToken(m_config.token);
 
-    connect(&m_linkServer->sigAccept, this, [this]()
+    connect(&m_linkServer->sigAccept, this, [this](uint64_t conn)
     {
         // 握手完成才会 emit sigAccept; 这里只把待处理队列排空(否则会一直堆着)
-        uint64_t conn = m_linkServer->nextPendingConnection();
         if (conn != 0)
             jzInfo().noquote().nospace() << "node(link) 收到 cli 连接: " << conn;
     });

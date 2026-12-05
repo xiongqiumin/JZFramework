@@ -18,7 +18,7 @@ using namespace std;
 static bool isValidBleAddress(const string &addr)
 {
     JZRegExp re("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$");
-    return re.isValid() && re.test(JZString::fromStdString(addr));
+    return re.isValid() && re.test(addr);
 }
 
 // 协程式 BLE 中央设备测试

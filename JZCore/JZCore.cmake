@@ -1,8 +1,6 @@
 set(JZCORE_SOURCES
     JZGlobal.h
     JZGlobal.cpp
-	JZString.h
-	JZString.cpp
 	JZUtf8Iterator.h
 	JZUtf8Iterator.cpp
 	JZRegExp.h

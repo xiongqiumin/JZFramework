@@ -98,8 +98,9 @@ public:
     void renderHud(JZPainter* p) override;
     std::string debugText() const override;
 
-    enum class PendingCommand { None, Move, AttackMove, Patrol };
-    void setPendingCommand(PendingCommand cmd);
+    // 点地命令由按住的修饰键决定: A=AttackMove / M=Move / P=Patrol。
+    enum class PointCommand { None, Move, AttackMove, Patrol };
+    PointCommand heldPointCommand() const;
 
 protected:
     void sceneMousePressEvent(JZSceneMouseEvent* event) override;
@@ -148,7 +149,7 @@ private:
     WarCell spawnCell(const WarCastle& c) const;
     WarCell castleApproach(const WarCastle& c, const WarUnit& u) const;
     WarUnit* findUnit(int id);
-    WarUnit* unitAt(double x, double y, int team = -1);
+    WarUnit* unitAt(double x, double y, int team = -1, double radius = 28.0);
     WarUnit* nearestEnemy(const WarUnit& u, double maxDist);
     int unitCount(WarTeam team) const;
     int mineOwnerAt(int c, int r) const;
@@ -186,6 +187,8 @@ private:
     void orderGather(WarUnit& u, int mineIndex);
     void orderGuard(WarUnit& u);
     void orderHold(WarUnit& u);
+    // 小地图世界点 -> 单位命令 (A/M/P 待命时按待命命令, 否则普通移动)。
+    void orderAtWorldPoint(const JZPoint& world, PointCommand cmd);
 
     // ---- 战略层 (效用决策, 城堡级) ----
     // 只决定"造什么兵/攒钱", 不下发单位指令 —— 单位层仍是各自的行为树。
@@ -309,8 +312,6 @@ private:
     JZPoint m_lastClickScreen;
     int m_lastClickKind = -1;
 
-    PendingCommand m_pendingCommand = PendingCommand::None;
-    std::vector<WarCell> m_patrolDraft;   // P 命令: 点击一次加一个巡逻点
     bool m_autoPilot = false;       // 托管: 蓝方也交给行为树 (--auto 自动开)
     WarTeam m_winner = WarTeam::Blue;
     bool m_finished = false;

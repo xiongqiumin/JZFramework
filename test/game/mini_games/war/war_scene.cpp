@@ -104,17 +104,6 @@ JZColor teamColor(WarTeam team)
         ? JZColor(90, 170, 255) : JZColor(255, 110, 110);
 }
 
-const char* pendingCommandName(WarScene::PendingCommand cmd)
-{
-    switch (cmd) {
-    case WarScene::PendingCommand::Move:       return "Move: click ground";
-    case WarScene::PendingCommand::AttackMove: return "AttackMove: click ground/target";
-    case WarScene::PendingCommand::Patrol:     return "Patrol: click points, press P again to finish";
-    case WarScene::PendingCommand::None:
-    default:                                   return "None";
-    }
-}
-
 } // namespace
 
 WarScene::WarScene()
@@ -452,8 +441,6 @@ void WarScene::resetBattle(uint32_t seed)
     m_selectedIds.clear();
     for (auto& group : m_controlGroups)
         group.clear();
-    m_pendingCommand = PendingCommand::None;
-    m_patrolDraft.clear();
     m_dragSelecting = false;
     m_nextId = 1;
     m_elapsed = 0;
@@ -559,10 +546,10 @@ WarUnit* WarScene::findUnit(int id)
     return found;
 }
 
-WarUnit* WarScene::unitAt(double x, double y, int team)
+WarUnit* WarScene::unitAt(double x, double y, int team, double radius)
 {
     WarUnit* best = nullptr;
-    double bestD = 28.0 * 28.0;
+    double bestD = radius * radius;
     m_units.forEach([&](JZSprite& s) {
         WarUnit& u = static_cast<WarUnit&>(s);
         if (u.dead)
@@ -1143,6 +1130,40 @@ void WarScene::orderHold(WarUnit& u)
     WarUnitBehavior::orderHold(u);
 }
 
+WarScene::PointCommand WarScene::heldPointCommand() const
+{
+    if (isKeyDown(JZKey::Key_A))
+        return PointCommand::AttackMove;
+    if (isKeyDown(JZKey::Key_M))
+        return PointCommand::Move;
+    if (isKeyDown(JZKey::Key_P))
+        return PointCommand::Patrol;
+    return PointCommand::None;
+}
+
+void WarScene::orderAtWorldPoint(const JZPoint& world, PointCommand cmd)
+{
+    int col = 0, row = 0;
+    if (!m_map.cellAtWorld(world.x(), world.y(), col, row))
+        return;
+    const WarCell goal(col, row);
+    const auto units = selectedUnits();
+    setAutoPilot(false);
+    for (WarUnit* u : units) {
+        const WarCell dest = movePathGoal(*u, goal);
+        if (dest.first < 0)
+            continue;
+        if (cmd == PointCommand::Patrol) {
+            if (dest != u->cell)
+                orderPatrol(*u, {u->cell, dest});
+        } else if (cmd == PointCommand::AttackMove) {
+            orderAttackMove(*u, dest);
+        } else {
+            orderMove(*u, dest);
+        }
+    }
+}
+
 // ============================================================================
 // 电脑方 AI: 每个红方单位一棵行为树 (JZBehaviorTree)。
 // 节点里带 Running 位置记忆, 所以**不能跨单位共享同一个实例**; 结构统一由
@@ -1670,9 +1691,10 @@ void WarScene::resolveArrowHit(WarArrow& a)
 
 namespace {
 const double kDoubleClickMs = 350.0;
-const double kDoubleClickPixels = 8.0;
+const double kDoubleClickPixels = 10.0;
 const double kDragThreshold = 6.0;
-const double kDoubleClickKindRadius = 3.0 * 64.0;
+const double kSelectClickRadius = 40.0;
+const double kDoubleClickKindRadius = 5.0 * 64.0;
 const char* const kRecruitKeys = "ZXCVB";
 } // namespace
 
@@ -1691,8 +1713,6 @@ void WarScene::setSelection(const std::vector<int>& ids, int primary)
     if (!p || p->dead || p->team != WarTeam::Blue) {
         m_selectedId = m_selectedIds.empty() ? -1 : m_selectedIds.front();
     }
-    m_pendingCommand = PendingCommand::None;
-    m_patrolDraft.clear();
 }
 
 bool WarScene::isSelected(int id) const
@@ -1738,8 +1758,6 @@ void WarScene::selectUnit(WarUnit* u, bool additive)
         m_selectedId = u->id;
         playSelectEffect(*u);
     }
-    m_pendingCommand = PendingCommand::None;
-    m_patrolDraft.clear();
     playSelectSound();
 }
 
@@ -1826,20 +1844,6 @@ void WarScene::focusSelection()
     camera().setPosition(x, y);
 }
 
-void WarScene::setPendingCommand(PendingCommand cmd)
-{
-    if (m_envServer || m_autoPilot || m_selectedIds.empty())
-        return;
-    m_pendingCommand = cmd;
-    if (cmd != PendingCommand::Patrol)
-        m_patrolDraft.clear();
-    else if (m_patrolDraft.empty()) {
-        std::vector<WarUnit*> units = selectedUnits();
-        if (!units.empty())
-            m_patrolDraft.push_back(units.front()->cell);   // 巡逻默认从当前格出发
-    }
-}
-
 void WarScene::onUnitFinished(int id, const std::string& action)
 {
     if (action != "die")
@@ -1899,7 +1903,7 @@ void WarScene::setAutoPilot(bool on)
         if (u.team != WarTeam::Blue || u.dead)
             return;
         if (on) {
-            attachAi(u);                    // 交给行为树
+            attachAi(u);
             return;
         }
         // 交还控制: 只撤掉电脑方决策树; 当前 order/目标/路径都保留,
@@ -1909,8 +1913,6 @@ void WarScene::setAutoPilot(bool on)
     if (on) {
         m_selectedId = -1;
         m_selectedIds.clear();
-        m_pendingCommand = PendingCommand::None;
-        m_patrolDraft.clear();
     }
     std::printf("[war] autopilot %s\n", on ? "on" : "off");
     std::fflush(stdout);
@@ -2245,8 +2247,6 @@ void WarScene::updateUnits(double dt)
     }
     if (selectionChanged) {
         m_selectedId = m_selectedIds.empty() ? -1 : m_selectedIds.front();
-        m_pendingCommand = PendingCommand::None;
-        m_patrolDraft.clear();
     }
 }
 
@@ -2362,33 +2362,18 @@ void WarScene::update(double dt)
                 m_groupTapTime[i] = now;
             }
         }
-        // 星际式命令: M 移动 / A 进攻移动 / P 巡逻 / H 原地不动 / G 待机。
-        if (justPressed(JZKey::Key_M)) setPendingCommand(PendingCommand::Move);
-        if (justPressed(JZKey::Key_A)) setPendingCommand(PendingCommand::AttackMove);
-        if (justPressed(JZKey::Key_P)) {
-            if (m_pendingCommand == PendingCommand::Patrol) {
-                // 再按 P 完成巡逻点输入; 多选单位共享同一条巡逻路线。
-                if (m_patrolDraft.size() >= 2) {
-                    for (WarUnit* u : selectedUnits())
-                        orderPatrol(*u, m_patrolDraft);
-                }
-                m_pendingCommand = PendingCommand::None;
-                m_patrolDraft.clear();
-            } else {
-                setPendingCommand(PendingCommand::Patrol);
-            }
-        }
+        // A/M/P 是左键修饰键; H/G 是无目标命令, 按下即生效。
         if (justPressed(JZKey::Key_H)) {
-            for (WarUnit* u : selectedUnits())
+            const auto units = selectedUnits();
+            setAutoPilot(false);
+            for (WarUnit* u : units)
                 orderHold(*u);
-            m_pendingCommand = PendingCommand::None;
-            m_patrolDraft.clear();
         }
         if (justPressed(JZKey::Key_G)) {
-            for (WarUnit* u : selectedUnits())
+            const auto units = selectedUnits();
+            setAutoPilot(false);
+            for (WarUnit* u : units)
                 orderGuard(*u);
-            m_pendingCommand = PendingCommand::None;
-            m_patrolDraft.clear();
         }
     }
 
@@ -2675,11 +2660,7 @@ void WarScene::renderHud(JZPainter* p)
                 "edge scroll");
     p->drawText(12, height() - 88,
                 "right: ground move / enemy attack / friend follow / mine gather   "
-                "A+left ground attack-move / enemy force attack");
-    if (m_pendingCommand != PendingCommand::None) {
-        p->setPen(JZPen(JZColor(255, 225, 120)));
-        p->drawText(12, height() - 70, pendingCommandName(m_pendingCommand));
-    }
+                "hold A/M/P + left: attack-move / move / patrol   H hold   G guard");
 
     if (m_dragSelecting) {
         const int x0 = std::min(m_dragStartScreen.x(), m_dragCurrentScreen.x());
@@ -2769,27 +2750,34 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
             return;
         const JZRect minimapUi = minimapRect();
         if (sp.x() >= minimapUi.x() && sp.x() < minimapUi.x() + minimapUi.width() &&
-            sp.y() >= minimapUi.y() && sp.y() < minimapUi.y() + minimapUi.height())
+            sp.y() >= minimapUi.y() && sp.y() < minimapUi.y() + minimapUi.height()) {
+            // 右键小地图: 选中单位直接移动到对应世界点。
+            const JZPoint target = minimapToWorld(sp);
+            if (!m_selectedIds.empty())
+                orderAtWorldPoint(target, PointCommand::Move);
             return;
+        }
 
         // 右键 = 取消上一条命令并给新目标:
         // 敌人→攻击, 友方→跟随, 矿→采集, 敌城→攻城, 空地→移动。
-        m_pendingCommand = PendingCommand::None;
-        m_patrolDraft.clear();
         m_dragSelecting = false;
-        if (m_autoPilot || m_selectedIds.empty())
+        if (m_selectedIds.empty())
             return;
 
         // 右键反馈: 清掉旧命令路径/目标后, 在点击点放一个灰色小爆点。
         burstAt(wp.x(), wp.y(), 6, miniParticleArt().gray, 6, 0);
 
         if (WarUnit* enemy = unitAt(wp.x(), wp.y(), (int)WarTeam::Red)) {
-            for (WarUnit* u : selectedUnits())
+            const auto units = selectedUnits();
+            setAutoPilot(false);
+            for (WarUnit* u : units)
                 orderAttackUnit(*u, enemy->id);
             return;
         }
         if (WarUnit* friend_ = unitAt(wp.x(), wp.y(), (int)WarTeam::Blue)) {
-            for (WarUnit* u : selectedUnits()) {
+            const auto units = selectedUnits();
+            setAutoPilot(false);
+            for (WarUnit* u : units) {
                 if (u->id != friend_->id)   // 不跟自己
                     orderFollow(*u, friend_->id);
             }
@@ -2800,18 +2788,24 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
             return;
         const int mine = mineIndexAt(col, row);
         if (mine >= 0) {
-            for (WarUnit* u : selectedUnits())
+            const auto units = selectedUnits();
+            setAutoPilot(false);
+            for (WarUnit* u : units)
                 orderGather(*u, mine);
             return;
         }
         const int castle = castleIndexAt(WarCell(col, row));
         if (castle >= 0 && m_castles[castle].team == WarTeam::Red) {
-            for (WarUnit* u : selectedUnits())
+            const auto units = selectedUnits();
+            setAutoPilot(false);
+            for (WarUnit* u : units)
                 orderAttackMove(*u, WarCell(col, row));
             return;
         }
         if (walkableAt(col, row)) {
-            for (WarUnit* u : selectedUnits())
+            const auto units = selectedUnits();
+            setAutoPilot(false);
+            for (WarUnit* u : units)
                 orderMove(*u, WarCell(col, row));
         }
         return;
@@ -2828,8 +2822,6 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         if (sp.x() >= r.x() && sp.x() < r.x() + r.width() &&
             sp.y() >= r.y() && sp.y() < r.y() + r.height()) {
             recruit(WarTeam::Blue, (WarUnitKind)i);
-            m_pendingCommand = PendingCommand::None;
-            m_patrolDraft.clear();
             return;
         }
     }
@@ -2844,18 +2836,23 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         }
     }
 
-    // 2) 小地图: 点击/拖动跳转
+    // 2) 小地图: 按住 A/M/P 时左键下令; 否则点击/拖动跳转镜头。
     const JZRect mm = minimapRect();
     if (sp.x() >= mm.x() && sp.x() < mm.x() + mm.width() &&
         sp.y() >= mm.y() && sp.y() < mm.y() + mm.height()) {
         const JZPoint w = minimapToWorld(sp);
+        const PointCommand cmd = heldPointCommand();
+        if (cmd != PointCommand::None && !m_selectedIds.empty()) {
+            orderAtWorldPoint(w, cmd);
+            return;
+        }
         camera().setPosition(w.x(), w.y());
         m_minimapDrag = true;
         return;
     }
 
     // 3) 点自己的部队 → 选中 / Shift 加减 / 双击选附近同类
-    if (WarUnit* own = unitAt(wp.x(), wp.y(), (int)WarTeam::Blue)) {
+    if (WarUnit* own = unitAt(wp.x(), wp.y(), (int)WarTeam::Blue, kSelectClickRadius)) {
         const auto now = std::chrono::steady_clock::now();
         const double gap = std::chrono::duration<double, std::milli>(
             now - m_lastClickTime).count();
@@ -2878,50 +2875,32 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         return;
     }
 
-    // 3.2) 命令模式: M/A 点为移动/进攻移动, P 点逐次添加巡逻点
-    if (m_pendingCommand != PendingCommand::None) {
-        if (!m_selectedIds.empty()) {
-            if (WarUnit* enemy = unitAt(wp.x(), wp.y(), (int)WarTeam::Red)) {
-                if (m_pendingCommand == PendingCommand::AttackMove ||
-                    m_pendingCommand == PendingCommand::Move) {
-                    for (WarUnit* u : selectedUnits())
+    // 3.2) 按住 A/M/P + 左键: 点地命令; A/M 点敌人则是强制攻击。
+    {
+        const PointCommand cmd = heldPointCommand();
+        if (cmd != PointCommand::None && !m_selectedIds.empty()) {
+            if (cmd != PointCommand::Patrol) {
+                if (WarUnit* enemy = unitAt(wp.x(), wp.y(), (int)WarTeam::Red)) {
+                    const auto units = selectedUnits();
+                    setAutoPilot(false);
+                    for (WarUnit* u : units)
                         orderAttackUnit(*u, enemy->id);
-                    m_pendingCommand = PendingCommand::None;
-                    m_patrolDraft.clear();
+                    return;
                 }
-                return;
+                int ec = 0, er = 0;
+                if (m_map.cellAtWorld(wp.x(), wp.y(), ec, er)) {
+                    const int castle = castleIndexAt(WarCell(ec, er));
+                    if (castle >= 0 && m_castles[castle].team == WarTeam::Red) {
+                        const auto units = selectedUnits();
+                        setAutoPilot(false);
+                        for (WarUnit* u : units)
+                            orderAttackMove(*u, WarCell(ec, er));
+                        return;
+                    }
+                }
             }
-            int col = 0, row = 0;
-            if (!m_map.cellAtWorld(wp.x(), wp.y(), col, row))
-                return;
-            // A+点敌城: 不单独做攻城命令, 直接把城堡格当进攻移动目标。
-            const int castle = castleIndexAt(WarCell(col, row));
-            if (castle >= 0 && m_castles[castle].team == WarTeam::Red &&
-                m_pendingCommand == PendingCommand::AttackMove) {
-                for (WarUnit* u : selectedUnits())
-                    orderAttackMove(*u, WarCell(col, row));
-                m_pendingCommand = PendingCommand::None;
-                m_patrolDraft.clear();
-                return;
-            }
-            if (!walkableAt(col, row))
-                return;
-            const WarCell p(col, row);
-            if (m_pendingCommand == PendingCommand::Patrol) {
-                if (m_patrolDraft.empty() || m_patrolDraft.back() != p)
-                    m_patrolDraft.push_back(p);
-                return;
-            }
-            for (WarUnit* u : selectedUnits()) {
-                if (m_pendingCommand == PendingCommand::Move)
-                    orderMove(*u, p);
-                else if (m_pendingCommand == PendingCommand::AttackMove)
-                    orderAttackMove(*u, p);
-            }
+            orderAtWorldPoint(wp, cmd);
         }
-        m_pendingCommand = PendingCommand::None;
-        m_patrolDraft.clear();
-        return;
     }
 
     // 4) 左键只做选择: 敌人/敌城/空地都不下令, 空地按下开始框选。

@@ -31,8 +31,8 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
 
     JZBehaviorSelector* root = new JZBehaviorSelector("电脑方决策");
 
-    // 1) 已有命令优先: A 过去/巡逻/跟随/采集/回城等都由命令树执行,
-    //    决策树不半路改成 AttackUnit, 否则 AttackMove 会丢掉原路径。
+    // 1) 已有命令优先: AI 和用户命令都不半路改 order, 避免 AttackMove 丢掉原路径。
+    //    用户键鼠操作时由 WarScene 直接关闭自动战斗, 不在单位上打接管标记。
     {
         JZBehaviorSequence* seq = new JZBehaviorSequence("执行已有命令");
         seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
@@ -461,7 +461,8 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
         int n = 0;
         scene->m_units.forEach([&](const JZSprite& s) {
             const WarUnit& u = static_cast<const WarUnit&>(s);
-            if (!u.dead && u.team == team && WarUnitBehavior::isHurt(u, kCastleRetreatHp))
+            if (!u.dead && u.team == team &&
+                WarUnitBehavior::isHurt(u, kCastleRetreatHp))
                 ++n;
         });
         return n <= 0 ? 0.0 : std::min(1.0, n / 4.0);

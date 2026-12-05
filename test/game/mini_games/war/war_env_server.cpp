@@ -14,8 +14,6 @@ JZ_OBJECT_IMPL(WarEnvServer, JZObject)
 
 namespace {
 
-const int kUnitCosts[5] = { 30, 45, 70, 85, 60 };
-
 Json::Value cellJson(const std::pair<int, int>& c)
 {
     Json::Value v(Json::arrayValue);
@@ -110,7 +108,7 @@ protected:
             ack["seq"] = seq;
             ack["ok"] = true;
             if (cmd == "hello") {
-                ack["protocol"] = 6;
+                ack["protocol"] = 8;
                 ack["flow"] = "connect -> start(seed) -> round_begin -> round_policy (no actions = no policy)";
             }
             reply(ack);
@@ -272,7 +270,7 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
     root["ok"] = true;
     root["cmd"] = cmd;
     root["seq"] = seq;
-    root["protocol"] = 6;
+    root["protocol"] = 8;
     root["seed"] = m_scene->m_seed;
     root["elapsed"] = m_scene->m_elapsed;
     root["finished"] = m_scene->m_finished;
@@ -349,8 +347,15 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
         o["move_target"] = cellJson(u.moveTarget);
         o["order"] = (int)u.order;
         o["chase_id"] = u.chaseId;
+        o["follow_id"] = u.followId;
+        o["gather_mine"] = u.gatherMine;
         o["target_castle"] = u.targetCastle;
         o["hold"] = u.hold;
+        Json::Value commandPath(Json::arrayValue);
+        for (const auto& cell : u.commandPath)
+            commandPath.append(cellJson(cell));
+        o["command_path"] = commandPath;
+        o["command_index"] = (int)u.commandIndex;
         o["dead"] = u.dead;
         o["star"] = u.star;
         o["xp"] = u.xp;
@@ -373,7 +378,8 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
     Json::Value recruitable(Json::arrayValue);
     const double gold = m_scene->m_castles[(int)WarScene::Team::Blue].gold;
     for (int i = 0; i < kinds; ++i) {
-        if (i < 5 && m_scene->unitCount(WarScene::Team::Blue) < 20 && gold >= kUnitCosts[i])
+        const int cost = WarUnitType::cost((WarUnitKind)i);
+        if (m_scene->unitCount(WarScene::Team::Blue) < 20 && gold >= cost)
             recruitable.append(i);
     }
     legal["recruit"] = recruitable;
@@ -433,9 +439,9 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
         if (!u || u->dead || u->team != WarScene::Team::Blue)
             errors.append("cannot select that unit");
         else
-            m_scene->m_selectedId = id;
+            m_scene->setSelection({id}, id);
     } else if (type == "select_none") {
-        m_scene->m_selectedId = -1;
+        m_scene->setSelection({});
     } else if (type == "move") {
         if (!action.isMember("cell") || !action["cell"].isArray() || action["cell"].size() < 2)
             errors.append("move needs cell [col,row]");
@@ -449,6 +455,19 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
                     m_scene->orderMove(*u, WarScene::Cell(col, row));
                 });
         }
+    } else if (type == "attack_move") {
+        if (!action.isMember("cell") || !action["cell"].isArray() || action["cell"].size() < 2)
+            errors.append("attack_move needs cell [col,row]");
+        else {
+            const int col = action["cell"][0u].asInt();
+            const int row = action["cell"][1u].asInt();
+            if (!m_scene->walkableAt(col, row))
+                errors.append("cell not walkable");
+            else
+                forEachUnit(action, errors, [&](WarScene::Unit* u) {
+                    m_scene->orderAttackMove(*u, WarScene::Cell(col, row));
+                });
+        }
     } else if (type == "attack_unit") {
         const int targetId = action.get("target", -1).asInt();
         WarScene::Unit* target = m_scene->findUnit(targetId);
@@ -458,6 +477,64 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
             forEachUnit(action, errors, [&](WarScene::Unit* u) {
                 m_scene->orderAttackUnit(*u, targetId);
             });
+    } else if (type == "follow") {
+        const int targetId = action.get("target", -1).asInt();
+        WarScene::Unit* target = m_scene->findUnit(targetId);
+        if (!target || target->dead || target->team != WarScene::Team::Blue)
+            errors.append("invalid blue target id");
+        else
+            forEachUnit(action, errors, [&](WarScene::Unit* u) {
+                if (u->id != targetId)
+                    m_scene->orderFollow(*u, targetId);
+            });
+    } else if (type == "gather") {
+        if (!action.isMember("cell") || !action["cell"].isArray() || action["cell"].size() < 2)
+            errors.append("gather needs cell [col,row]");
+        else {
+            const int col = action["cell"][0u].asInt();
+            const int row = action["cell"][1u].asInt();
+            const int mine = m_scene->mineIndexAt(col, row);
+            if (mine < 0)
+                errors.append("cell is not a mine");
+            else
+                forEachUnit(action, errors, [&](WarScene::Unit* u) {
+                    m_scene->orderGather(*u, mine);
+                });
+        }
+    } else if (type == "patrol") {
+        if (!action.isMember("points") || !action["points"].isArray() || action["points"].empty())
+            errors.append("patrol needs points [[col,row],...]");
+        else {
+            std::vector<WarScene::Cell> points;
+            bool ok = true;
+            for (unsigned int i = 0; i < action["points"].size(); ++i) {
+                const Json::Value& p = action["points"][i];
+                if (!p.isArray() || p.size() < 2) {
+                    ok = false;
+                    break;
+                }
+                const int col = p[0u].asInt(), row = p[1u].asInt();
+                if (!m_scene->walkableAt(col, row)) {
+                    ok = false;
+                    break;
+                }
+                points.push_back(WarScene::Cell(col, row));
+            }
+            if (!ok)
+                errors.append("patrol point not walkable");
+            else
+                forEachUnit(action, errors, [&](WarScene::Unit* u) {
+                    m_scene->orderPatrol(*u, points);
+                });
+        }
+    } else if (type == "hold") {
+        forEachUnit(action, errors, [&](WarScene::Unit* u) {
+            m_scene->orderHold(*u);
+        });
+    } else if (type == "guard") {
+        forEachUnit(action, errors, [&](WarScene::Unit* u) {
+            m_scene->orderGuard(*u);
+        });
     } else if (type == "attack_castle") {
         const int castle = action.get("castle", 1).asInt();
         if (castle != 1 || castle >= (int)m_scene->m_castles.size())

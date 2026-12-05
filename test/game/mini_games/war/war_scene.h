@@ -20,7 +20,11 @@
 #include "unit_local_path.h"   // 局部寻路 (与 test_game_path_cross 共用同一份实现)
 #include "war_skills.h"
 #include "war_stats.h"        // 玩法数据: CSV 兵种/技能/升星 + Buff
+#include "war_unit.h"         // 兵种类型 + 运行时单位实体
+#include "war_unit_types.h"
 
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -30,6 +34,8 @@
 class JZMouseEvent;
 struct JZSceneMouseEvent;
 class WarEnvServer;
+class WarUnitAi;
+class WarUnitStrategy;
 
 // 网络线程 post 给 WarScene 的自定义事件 (type >= JZEvent_user 才进 customEvent)。
 // 只作跨线程传输载体: customEvent 里把内容拷到普通结构体, 框架随后 delete 事件对象。
@@ -55,18 +61,24 @@ public:
 //   * 语义图 (草/路/河) 经 JZTileAutoTiler 按四邻掩码自动选砖; 素材取自 H3 DEF
 //   * 双方城堡 + 4 座金矿资源建筑 (相邻占领, 每秒产出)
 //   * 出兵要钱: 1/2/3 或点底部按钮招募 (扣金), 红方 AI 自动招募
-//   * 鼠标选中自己的部队后下发指令: 点地面=移动, 点敌人=攻击, 点敌城=攻城
-//   * 部队默认原地驻守: 警戒范围内有敌人就追上去打, 打完回到守卫点
+//   * 命令参考星际: M 移动(不攻击) / A 进攻移动(沿途打, 没敌继续走) /
+//     P 巡逻(沿途打, 没敌继续巡逻) / G 待机(打附近, 超范围回原位) /
+//     H 原地不动(不移动, 只打射程内) / 点敌人=攻击指定目标 / 点敌城=攻城
 //   * 单位 = 逻辑实体 (id/hp/cell/path/order) + JZSprite 表现; 决策仍在 updateUnits
 // 注意: 这是"玩法示例", 逻辑实体结构写在本文件里, 不往 JZGame 加通用实体基类。
 // ============================================================================
 class WarScene : public JZGameScene
 {
 public:
-    enum class Team { Blue = 0, Red = 1 };
-    // 顺序与 units.csv 一致 (Sword/Archer/Knight/Mage/Priest), Count = 数量。
-    enum class UnitKind { Sword, Archer, Knight, Mage, Priest, Count };
-    enum class Order { Guard, Move, AttackUnit, AttackCastle };
+    // 兵种/阵营/指令与运行时单位已拆到 war_unit.h / war_unit_types.h。
+    // 保留这些别名: 场景 API、WarEnvServer 与外部调用仍用 WarScene::* 形式。
+    using Team = WarTeam;
+    using UnitKind = WarUnitKind;
+    using Order = WarOrder;
+    using Cell = WarCell;
+    using Unit = WarUnit;
+    using Arrow = WarArrow;
+    using WarEffectContext = ::WarEffectContext;
 
     WarScene();     // 构造不做重活; 素材由 WarLoadingScene 分步 loadNextStep()
 
@@ -92,63 +104,29 @@ public:
     void renderHud(JZPainter* p) override;
     std::string debugText() const override;
 
+    enum class PendingCommand { None, Move, AttackMove, Patrol };
+    void setPendingCommand(PendingCommand cmd);
+
 protected:
     void sceneMousePressEvent(JZSceneMouseEvent* event) override;
     void sceneMouseMoveEvent(JZSceneMouseEvent* event) override;
+    void sceneMouseReleaseEvent(JZSceneMouseEvent* event) override;
     void customEvent(JZEvent* event) override;   // RL: 游戏线程收网络命令
 
 private:
+    void setSelection(const std::vector<int>& ids, int primary = -1);
+    void selectUnit(Unit* u, bool additive);
+    void selectSameKindNear(Unit* u);
+    void selectInRect(const JZRectF& rect, bool additive);
+    bool isSelected(int id) const;
+    std::vector<Unit*> selectedUnits();
+    void assignControlGroup(int index);
+    void selectControlGroup(int index);
+    void focusSelection();
+
     friend class WarEnvServer;
-    using Cell = std::pair<int, int>;
-
-    struct Unit : public JZAnimatedSprite {
-        // width/height 只管显示; 碰撞由 shapeWorld() 用 hitRadius 单独定义。
-        JZShape2D shapeWorld() const override
-        {
-            return JZShape2D::circle(x, y, hitRadius > 0 ? hitRadius : 12.0);
-        }
-
-        int id = 0;
-        Team team = Team::Blue;
-        UnitKind kind = UnitKind::Sword;
-        double hp = 100;
-        double maxHp = 100;
-        Cell cell{0, 0};
-        std::vector<Cell> path;
-        Cell pathGoal{-1, -1};      // path 是奔着哪一格算的 (目标变了就重算)
-        size_t pathIndex = 0;
-        double repathCd = 0;
-        double atkCd = 0;
-        double hitRadius = 12;          // 小范围像素碰撞半径 (寻路仍用 64px 大格)
-        bool blocked = false;           // 本帧候选位置碰撞
-        double stuckTimer = 0;          // 连续受阻时间 -> 重跑局部规划
-        // 局部绕路: planLocal() 算出的几格长微路径 (连续世界坐标点, 已贴边松弛)。
-        // 走完就丢掉、回到全局路径 —— 它的终点是"全局路径前面某格", 不会倒回。
-        std::vector<std::pair<double, double>> localPath;
-        size_t localIndex = 0;
-        double localRepathCd = 0;
-        int localSide = 0;              // 上次让路选了哪边 (+1 右 / -1 左), 给下次当惯性
-        double localWait = 0;           // >0: 被彻底围住, 原地等一下再重算 (别硬顶)
-        std::string action;
-        bool faceLeft = false;
-        bool dead = false;
-        bool remove = false;
-        int targetId = -1;          // attack 命中帧结算用
-        int targetCastle = -1;
-
-        Order order = Order::Guard;
-        Cell guardCell{0, 0};       // 驻守点 (打完回到这里)
-        Cell moveTarget{0, 0};      // Order::Move 的目标
-        int chaseId = -1;           // Order::AttackUnit 的目标
-        bool hold = false;          // 站桩: 不回击、不追人 (回城疗伤时用)
-        // 成长 / 技能 / Buff (组合式: 技能实例 + Buff 实例, 都引用数据表定义)
-        double xp = 0;              // 累计经验 (击杀 + 命中)
-        int star = 0;               // 星数 0..3 (见 stars.csv)
-        std::vector<WarSkillInstance> skills;
-        std::vector<WarBuffInstance> buffs;
-        // 电脑方: 每个红方单位自己一棵树 (节点里带 Running 记忆, 不能跨单位共享)
-        std::unique_ptr<JZBehaviorTree> ai;
-    };
+    friend class WarUnitAi;       // 直接查询场景状态
+    friend class WarUnitStrategy; // 直接查询城堡/单位与招募
 
     struct Castle {
         Team team = Team::Blue;
@@ -171,34 +149,6 @@ private:
         double capture = 0;         // 占领读条
     };
 
-    // 箭矢: 二次贝塞尔弧线 + 有限范围追踪。p0=出弦点, p2=瞄准点, p1=抬高的控制点。
-    // 目标离开追踪范围后停止更新 p2, 箭沿当前轨迹飞完; 落点不在目标判定内就不结算伤害。
-    // 效果执行上下文: 由触发器创建, 依次流过技能的每个效果。
-    struct WarEffectContext {
-        Unit* source = nullptr;     // 施法者
-        Unit* target = nullptr;     // 主目标 (可能空, 如 onAttack)
-        double value = 0;           // 伤害/治疗量, 可被 rollMul 等效果修改
-        double x = 0, y = 0;        // 效果焦点 (范围/特效用)
-    };
-
-    struct Arrow : public JZSprite {
-        Team team = Team::Blue;
-        double damage = 0;
-        int ownerId = -1;           // 射手 id (经验归属)
-        UnitKind kind = UnitKind::Archer;  // 射手兵种: 命中时可再走效果链
-        int targetId = -1;
-        int targetCastle = -1;
-        double p0x = 0, p0y = 0;
-        double p1x = 0, p1y = 0;
-        double p2x = 0, p2y = 0;
-        double arcHeight = 0;
-        double progress = 0;
-        double duration = 1;
-        bool dead = false;
-
-        void onDraw(JZPainter* painter) const override;
-    };
-
     // ---- 初始化 ----
     // seed=0 表示沿用旧的随机种子行为; RL 通过 reset(seed) 传入固定值。
     void buildMap(uint32_t seed = 0);
@@ -210,6 +160,7 @@ private:
     bool walkableAt(int c, int r) const;
     bool castleOccupies(int c, int r) const;
     bool mineOccupies(int c, int r) const;
+    int mineIndexAt(int c, int r) const;   // -1 = 该格不是矿
     std::vector<Cell> footprint(int anchorC, int anchorR) const;
     Cell spawnCell(const Castle& c) const;
     Cell castleApproach(const Castle& c, const Unit& u) const;
@@ -243,8 +194,14 @@ private:
     void attackCastle(Unit& u, int castleIndex);
     bool nearCastle(const Unit& u, const Castle& c) const;
     void orderMove(Unit& u, Cell goal);
+    void orderAttackMove(Unit& u, Cell goal);
     void orderAttackUnit(Unit& u, int targetId);
     void orderAttackCastle(Unit& u, int castleIndex);
+    void orderPatrol(Unit& u, const std::vector<Cell>& points);
+    void orderFollow(Unit& u, int targetId);
+    void orderGather(Unit& u, int mineIndex);
+    void orderGuard(Unit& u);
+    void orderHold(Unit& u);
 
     // ---- 战略层 (效用决策, 城堡级) ----
     // 只决定"造什么兵/攒钱", 不下发单位指令 —— 单位层仍是各自的行为树。
@@ -255,7 +212,6 @@ private:
     // 一个单位一棵树: 节点里带 Running 位置记忆, 所以结构不能跨单位共享;
     // 但"怎么搭"是同一个函数, 差异全在参数与黑板里。
     void attachAi(Unit& u);
-    bool aiIsHurt(const Unit& u) const;
     Cell aiMineApproach(const Mine& m, const Unit& u) const;
     const Mine* aiNearestFreeMine(const Unit& u, double maxDist) const;
 
@@ -352,7 +308,25 @@ private:
     JZParticleSystem m_particles;
     std::vector<Castle> m_castles;
     std::vector<Mine> m_mines;
-    int m_selectedId = -1;          // 选中的自己部队 (0 = 无)
+    int m_selectedId = -1;          // 主选中单位 (RL/单单位详情沿用)
+    std::vector<int> m_selectedIds; // 多选集合
+    std::array<std::vector<int>, 9> m_controlGroups;  // Ctrl+1..9 编组
+    std::array<std::chrono::steady_clock::time_point, 9> m_groupTapTime;
+    int m_lastGroupTap = -1;
+
+    bool m_dragSelecting = false;
+    bool m_mouseSeen = false;       // 鼠标至少动过一次才启用边缘滚屏
+    JZPoint m_dragStartScreen;
+    JZPoint m_dragCurrentScreen;
+    JZPoint m_dragStartScene;
+    JZPoint m_dragCurrentScene;
+
+    std::chrono::steady_clock::time_point m_lastClickTime;
+    JZPoint m_lastClickScreen;
+    int m_lastClickKind = -1;
+
+    PendingCommand m_pendingCommand = PendingCommand::None;
+    std::vector<Cell> m_patrolDraft;   // P 命令: 点击一次加一个巡逻点
     bool m_autoPilot = false;       // 托管: 蓝方也交给行为树 (--auto 自动开)
     Team m_winner = Team::Blue;
     bool m_finished = false;

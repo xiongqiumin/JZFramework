@@ -3,6 +3,9 @@
 #include "JZTileAutoTiler.h"
 #include "rect_map_gen.h"
 #include "war_env_server.h"
+#include "war_unit_ai.h"
+#include "war_unit_behavior.h"
+#include "war_unit_types.h"
 
 #include "JZApplication.h"
 #include "JZBrush.h"
@@ -68,12 +71,7 @@ bool audioFileExists(JZGameResourceManager* res, const char* rel)
     return res && res->readFile(rel, bytes);
 }
 
-// ---- 电脑方 AI 参数 (行为树只在初始化时搭一次, 这里都是"调参") ----
-const double kAiInterval = 0.25;      // 决策间隔 (秒)
-const double kAiRetreatHp = 0.35;     // 血量比例低于此值开始撤退
-const double kAiRearmHp = 0.75;       // 回到这个比例才算养好, 才重新出战
-const double kAiMineRange = 12.0;     // 抢矿搜索半径 (格)
-const int kAiPushUnits = 4;           // 存活单位到这么多才主动攻城
+// ---- 电脑方 AI 参数已拆到 war_unit_ai.cpp ----
 
 // 城堡范围内回血 (双方通用); 判定半径直接复用 nearCastle
 const double kHealRate = 9.0;         // 每秒回多少血 (剑士 120 血约 13s 满)
@@ -119,70 +117,41 @@ const char* teamName(WarScene::Team team)
     return team == WarScene::Team::Blue ? "BLUE" : "RED";
 }
 
-const char* unitName(WarScene::UnitKind kind)
-{
-    const WarUnitDef* def = WarSkills::instance().unit((int)kind);
-    return def ? def->name.c_str() : "Unknown";
-}
-
-const char* unitResName(WarScene::UnitKind kind)
-{
-    // 数据表 icon 形如 "unit_sword", 素材 key 用小写去前缀。
-    const WarUnitDef* def = WarSkills::instance().unit((int)kind);
-    static std::string buf;
-    if (!def) return "sword";
-    const std::string& icon = def->icon;
-    const size_t p = icon.find("unit_");
-    buf = (p == 0) ? icon.substr(5) : icon;
-    for (char& ch : buf) ch = (char)std::tolower((unsigned char)ch);
-    return buf.c_str();
-}
+// 兵种属性实现已拆到 war_unit_types.cpp; 这里保留短名, 场景调用点不用大改。
+const char* unitName(WarScene::UnitKind kind) { return WarUnitType::name(kind); }
+const char* unitResName(WarScene::UnitKind kind) { return WarUnitType::resName(kind); }
+int unitCost(WarScene::UnitKind kind) { return WarUnitType::cost(kind); }
+double unitHp(WarScene::UnitKind kind) { return WarUnitType::hp(kind); }
+double unitDamage(WarScene::UnitKind kind) { return WarUnitType::damage(kind); }
+double unitRange(WarScene::UnitKind kind) { return WarUnitType::range(kind); }
+double unitSpeed(WarScene::UnitKind kind) { return WarUnitType::speed(kind); }
+int unitIndex(WarScene::UnitKind kind) { return WarUnitType::index(kind); }
 
 const char* orderName(WarScene::Order order)
 {
     switch (order) {
     case WarScene::Order::Move:         return "Move";
-    case WarScene::Order::AttackUnit:   return "Attack";
+    case WarScene::Order::AttackMove:   return "AttackMove";
+    case WarScene::Order::AttackUnit:   return "AttackTarget";
     case WarScene::Order::AttackCastle: return "Siege";
+    case WarScene::Order::Patrol:       return "Patrol";
+    case WarScene::Order::Hold:         return "Hold";
+    case WarScene::Order::Follow:       return "Follow";
+    case WarScene::Order::Gather:       return "Gather";
+    case WarScene::Order::Guard:
     default:                            return "Guard";
     }
 }
 
-// 兵种属性全部由 CSV 数据表驱动 (units.csv), 代码里不再写死 switch。
-int unitCost(WarScene::UnitKind kind)
+const char* pendingCommandName(WarScene::PendingCommand cmd)
 {
-    const WarUnitDef* d = WarSkills::instance().unit((int)kind);
-    return d ? d->cost : 30;
-}
-
-double unitHp(WarScene::UnitKind kind)
-{
-    const WarUnitDef* d = WarSkills::instance().unit((int)kind);
-    return d ? d->hp : 100;
-}
-
-double unitDamage(WarScene::UnitKind kind)
-{
-    const WarUnitDef* d = WarSkills::instance().unit((int)kind);
-    return d ? d->damage : 10;
-}
-
-double unitRange(WarScene::UnitKind kind)
-{
-    const WarUnitDef* d = WarSkills::instance().unit((int)kind);
-    return d ? d->range : 40;
-}
-
-double unitSpeed(WarScene::UnitKind kind)
-{
-    const WarUnitDef* d = WarSkills::instance().unit((int)kind);
-    return d ? d->speed : 50;
-}
-
-int unitIndex(WarScene::UnitKind kind)
-{
-    const int n = (int)kind;
-    return n < 0 || n >= WarSkills::instance().unitCount() ? 0 : n;
+    switch (cmd) {
+    case WarScene::PendingCommand::Move:       return "Move: click ground";
+    case WarScene::PendingCommand::AttackMove: return "AttackMove: click ground/target";
+    case WarScene::PendingCommand::Patrol:     return "Patrol: click points (P/right-click done)";
+    case WarScene::PendingCommand::None:
+    default:                                   return "None";
+    }
 }
 
 } // namespace
@@ -525,6 +494,12 @@ void WarScene::resetBattle(uint32_t seed)
     m_arrows.clear();
     m_particles.clear();
     m_selectedId = -1;
+    m_selectedIds.clear();
+    for (auto& group : m_controlGroups)
+        group.clear();
+    m_pendingCommand = PendingCommand::None;
+    m_patrolDraft.clear();
+    m_dragSelecting = false;
     m_nextId = 1;
     m_elapsed = 0;
     m_finished = false;
@@ -571,10 +546,16 @@ bool WarScene::castleOccupies(int col, int row) const
 
 bool WarScene::mineOccupies(int col, int row) const
 {
-    for (const Mine& m : m_mines)
-        if (m.cell.first == col && m.cell.second == row)
-            return true;
-    return false;
+    return mineIndexAt(col, row) >= 0;
+}
+
+int WarScene::mineIndexAt(int col, int row) const
+{
+    for (size_t i = 0; i < m_mines.size(); ++i) {
+        if (m_mines[i].cell.first == col && m_mines[i].cell.second == row)
+            return (int)i;
+    }
+    return -1;
 }
 
 bool WarScene::walkableAt(int col, int row) const
@@ -1161,39 +1142,49 @@ void WarScene::attackCastle(Unit& u, int castleIndex)
 
 void WarScene::orderMove(Unit& u, Cell goal)
 {
-    u.hold = false;          // 主动指令 = 解除站桩
-    u.order = Order::Move;
-    u.moveTarget = goal;
-    u.chaseId = -1;
-    u.targetCastle = -1;
-    u.path.clear();
-    u.pathIndex = 0;
-    u.pathGoal = Cell(-1, -1);
-    u.repathCd = 0;
+    WarUnitBehavior::orderMove(u, goal);   // 主动指令 = 解除站桩
+}
+
+void WarScene::orderAttackMove(Unit& u, Cell goal)
+{
+    WarUnitBehavior::orderAttackMove(u, goal);
 }
 
 void WarScene::orderAttackUnit(Unit& u, int targetId)
 {
-    u.hold = false;          // 主动指令 = 解除站桩
-    u.order = Order::AttackUnit;
-    u.chaseId = targetId;
-    u.targetCastle = -1;
-    u.path.clear();
-    u.pathIndex = 0;
-    u.pathGoal = Cell(-1, -1);
-    u.repathCd = 0;
+    WarUnitBehavior::orderAttackUnit(u, targetId);
 }
 
 void WarScene::orderAttackCastle(Unit& u, int castleIndex)
 {
-    u.hold = false;          // 主动指令 = 解除站桩
-    u.order = Order::AttackCastle;
-    u.targetCastle = castleIndex;
-    u.chaseId = -1;
-    u.path.clear();
-    u.pathIndex = 0;
-    u.pathGoal = Cell(-1, -1);
-    u.repathCd = 0;
+    WarUnitBehavior::orderAttackCastle(u, castleIndex);
+}
+
+void WarScene::orderPatrol(Unit& u, const std::vector<Cell>& points)
+{
+    WarUnitBehavior::orderPatrol(u, points);
+}
+
+void WarScene::orderFollow(Unit& u, int targetId)
+{
+    WarUnitBehavior::orderFollow(u, targetId);
+}
+
+void WarScene::orderGather(Unit& u, int mineIndex)
+{
+    if (mineIndex < 0 || mineIndex >= (int)m_mines.size())
+        return;
+    WarUnitBehavior::orderGather(u, mineIndex, m_mines[mineIndex].cell);
+}
+
+void WarScene::orderGuard(Unit& u)
+{
+    WarUnitBehavior::orderGuard(u);
+}
+
+void WarScene::orderHold(Unit& u)
+{
+    WarUnitBehavior::orderHold(u);
 }
 
 // ============================================================================
@@ -1202,11 +1193,6 @@ void WarScene::orderAttackCastle(Unit& u, int castleIndex)
 // attachAi 搭, 差异靠参数/黑板。树只负责"现在该干什么"(下发 order),
 // 怎么走/怎么打仍由 updateUnits 执行 —— 决策与执行分离。
 // ============================================================================
-bool WarScene::aiIsHurt(const Unit& u) const
-{
-    return u.maxHp > 0 && u.hp / u.maxHp < kAiRetreatHp;
-}
-
 const WarScene::Mine* WarScene::aiNearestFreeMine(const Unit& u,
                                                   double maxDist) const
 {
@@ -1250,150 +1236,7 @@ WarScene::Cell WarScene::aiMineApproach(const Mine& m, const Unit& u) const
 
 void WarScene::attachAi(Unit& u)
 {
-    // 每个单位一棵树: 节点带 Running 记忆, 所以不能跨单位共享同一个实例。
-    // "怎么搭树" 只有这一个函数, 兵种/性格差异放参数里, 不放结构里。
-    const int uid = u.id;
-    JZBehaviorTree* tree = new JZBehaviorTree();
-    tree->setThinkInterval(kAiInterval);      // 有动作 Running 时仍每帧推进
-
-    const auto selfOf = [this, uid]() -> Unit* {
-        Unit* self = findUnit(uid);
-        return (self && !self->dead) ? self : nullptr;
-    };
-
-    JZBehaviorSelector* root = new JZBehaviorSelector("电脑方决策");
-
-    // 注: 小范围绕路不再挂在这里 —— 它已经是移动层自己每帧做的事 (planLocal:
-    //     窗口内按拥挤度做小 A* + 贴边松弛), 树只管发 order, 不插手"怎么走"。
-
-    // 1) 撤退疗伤: 血量低于阈值就回城堡待着, 养到 kAiRearmHp 才重新出战。
-    //    滞回靠黑板里的一位置位: 否则会卡在 35% 边缘来回撤/回。
-    {
-        JZBehaviorSequence* seq = new JZBehaviorSequence("撤退疗伤");
-        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree& tree) {
-            Unit* u2 = selfOf();
-            if (!u2)
-                return false;
-            const bool waiting = tree.blackboard().boolValue("retreating", false);
-            if (waiting && u2->hp >= u2->maxHp * kAiRearmHp) {
-                tree.blackboard().setBool("retreating", false);
-                return false;              // 养好了, 让下面的分支接手
-            }
-            return waiting || aiIsHurt(*u2);
-        }, "血量低 / 疗伤中"));
-        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree& tree, double) {
-            Unit* u2 = selfOf();
-            if (!u2)
-                return JZBehaviorStatus::Failure;
-            tree.blackboard().setBool("retreating", true);
-            const Castle& own = m_castles[(int)u2->team];
-            if (nearCastle(*u2, own)) {
-                // 到家了: 原地站桩, 锁血别乱跑 (hold 会屏蔽自动警戒)
-                u2->hold = true;
-                if (u2->order != Order::Guard) {
-                    u2->order = Order::Guard;
-                    u2->path.clear();
-                    u2->pathIndex = 0;
-                    u2->pathGoal = Cell(-1, -1);
-                    u2->repathCd = 0;
-                }
-                return JZBehaviorStatus::Success;
-            }
-            const Cell goal = castleApproach(own, *u2);
-            if (u2->order != Order::Move || u2->moveTarget != goal)
-                orderMove(*u2, goal);      // orderMove 会顺手清掉 hold
-            return JZBehaviorStatus::Success;
-        }, "回城堡疗伤"));
-        root->add(seq);
-    }
-
-    // 2) 交战: 警戒范围内有敌人就点名追
-    {
-        JZBehaviorSequence* seq = new JZBehaviorSequence("交战");
-        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
-            Unit* u2 = selfOf();
-            return u2 && nearestEnemy(*u2, kAggro) != nullptr;
-        }, "警戒范围内有敌人"));
-        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
-            Unit* u2 = selfOf();
-            if (!u2)
-                return JZBehaviorStatus::Failure;
-            Unit* e = nearestEnemy(*u2, kAggro);
-            if (!e)
-                return JZBehaviorStatus::Failure;
-            if (u2->order != Order::AttackUnit || u2->chaseId != e->id)
-                orderAttackUnit(*u2, e->id);
-            return JZBehaviorStatus::Success;
-        }, "追最近的敌人"));
-        root->add(seq);
-    }
-
-    // 3) 抢矿: 附近还有中立/敌方矿就去占 (占矿靠站在相邻格)
-    {
-        JZBehaviorSequence* seq = new JZBehaviorSequence("抢矿");
-        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
-            Unit* u2 = selfOf();
-            return u2 && aiNearestFreeMine(*u2, kAiMineRange * kTile) != nullptr;
-        }, "附近有可占的矿"));
-        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
-            Unit* u2 = selfOf();
-            if (!u2)
-                return JZBehaviorStatus::Failure;
-            const Mine* m = aiNearestFreeMine(*u2, kAiMineRange * kTile);
-            if (!m)
-                return JZBehaviorStatus::Failure;
-            const Cell goal = aiMineApproach(*m, *u2);
-            if (goal.first < 0)
-                return JZBehaviorStatus::Failure;
-            if (u2->order != Order::Move || u2->moveTarget != goal)
-                orderMove(*u2, goal);
-            return JZBehaviorStatus::Success;
-        }, "去占金矿"));
-        root->add(seq);
-    }
-
-    // 4) 推进: 人够了去打敌方城堡
-    {
-        JZBehaviorSequence* seq = new JZBehaviorSequence("推进");
-        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
-            Unit* u2 = selfOf();
-            return u2 && unitCount(u2->team) >= kAiPushUnits;
-        }, "人数够推进"));
-        seq->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
-            Unit* u2 = selfOf();
-            if (!u2)
-                return JZBehaviorStatus::Failure;
-            const int enemyCastle = (u2->team == Team::Blue) ? 1 : 0;
-            if (u2->order != Order::AttackCastle || u2->targetCastle != enemyCastle)
-                orderAttackCastle(*u2, enemyCastle);
-            return JZBehaviorStatus::Success;
-        }, "推敌方城堡"));
-        root->add(seq);
-    }
-
-    // 5) 兜底: 回守卫点, 到位后转回 Guard 等自动警戒
-    root->add(new JZBehaviorAction([this, selfOf](JZBehaviorTree&, double) {
-        Unit* u2 = selfOf();
-        if (!u2)
-            return JZBehaviorStatus::Failure;
-        u2->hold = false;
-        if (u2->cell == u2->guardCell) {
-            if (u2->order != Order::Guard) {
-                u2->order = Order::Guard;
-                u2->path.clear();
-                u2->pathIndex = 0;
-                u2->pathGoal = Cell(-1, -1);
-                u2->repathCd = 0;
-            }
-            return JZBehaviorStatus::Success;
-        }
-        if (u2->order != Order::Move || u2->moveTarget != u2->guardCell)
-            orderMove(*u2, u2->guardCell);
-        return JZBehaviorStatus::Success;
-    }, "回守卫点"));
-
-    tree->setRoot(root);
-    u.ai.reset(tree);
+    u.ai = WarUnitAi(this).attach(u);
 }
 
 void WarScene::onUnitEvent(int id, const std::string& event)
@@ -1420,10 +1263,7 @@ void WarScene::onUnitEvent(int id, const std::string& event)
     if (victim && victim->dead)
         victim = nullptr;
 
-    double hpB = 0, dmgB = 0;
-    WarSkills::instance().starBonus(attacker->star, hpB, dmgB);
-    const double baseDamage = buffDamageMod(*attacker)
-                              .apply(unitDamage(attacker->kind) * (1.0 + dmgB));
+    const double baseDamage = WarUnitBehavior::baseDamage(*attacker);
 
     WarEffectContext ctx;
     ctx.target = victim;
@@ -1595,24 +1435,12 @@ void WarScene::fireTriggers(Unit& u, WarTrigger trigger, WarEffectContext& ctx)
 
 WarStatMod WarScene::buffDamageMod(const Unit& u) const
 {
-    WarStatMod mod;
-    for (const WarBuffInstance& b : u.buffs) {
-        if (!b.def || b.timeLeft <= 0) continue;
-        mod.add += b.def->damage.add;
-        mod.mul *= b.def->damage.mul;
-    }
-    return mod;
+    return WarUnitBehavior::damageMod(u);
 }
 
 WarStatMod WarScene::buffMoveMod(const Unit& u) const
 {
-    WarStatMod mod;
-    for (const WarBuffInstance& b : u.buffs) {
-        if (!b.def || b.timeLeft <= 0) continue;
-        mod.add += b.def->moveSpeed.add;
-        mod.mul *= b.def->moveSpeed.mul;
-    }
-    return mod;
+    return WarUnitBehavior::moveMod(u);
 }
 
 void WarScene::applyBuff(Unit& u, const WarBuffDef& def, int applierId)
@@ -1875,12 +1703,155 @@ void WarScene::resolveArrowHit(Arrow& a)
     });
 }
 
-void WarScene::Arrow::onDraw(JZPainter* p) const
+namespace {
+const double kDoubleClickMs = 350.0;
+const double kDoubleClickPixels = 8.0;
+const double kDragThreshold = 6.0;
+const double kDoubleClickKindRadius = 3.0 * 64.0;
+const char* const kRecruitKeys = "ZXCVB";
+} // namespace
+
+void WarScene::setSelection(const std::vector<int>& ids, int primary)
 {
-    p->setPen(JZPen(teamColor(team), 2));
-    p->drawLine(-8, 0, 8, 0);
-    p->drawLine(8, 0, 2, -4);
-    p->drawLine(8, 0, 2, 4);
+    m_selectedIds.clear();
+    for (int id : ids) {
+        Unit* u = findUnit(id);
+        if (!u || u->dead || u->team != Team::Blue)
+            continue;
+        if (std::find(m_selectedIds.begin(), m_selectedIds.end(), id) == m_selectedIds.end())
+            m_selectedIds.push_back(id);
+    }
+    m_selectedId = primary;
+    Unit* p = findUnit(m_selectedId);
+    if (!p || p->dead || p->team != Team::Blue) {
+        m_selectedId = m_selectedIds.empty() ? -1 : m_selectedIds.front();
+    }
+    m_pendingCommand = PendingCommand::None;
+    m_patrolDraft.clear();
+}
+
+bool WarScene::isSelected(int id) const
+{
+    return std::find(m_selectedIds.begin(), m_selectedIds.end(), id) != m_selectedIds.end();
+}
+
+std::vector<WarScene::Unit*> WarScene::selectedUnits()
+{
+    std::vector<Unit*> out;
+    for (int id : m_selectedIds) {
+        Unit* u = findUnit(id);
+        if (u && !u->dead && u->team == Team::Blue)
+            out.push_back(u);
+    }
+    return out;
+}
+
+void WarScene::selectUnit(Unit* u, bool additive)
+{
+    if (!u || u->dead || u->team != Team::Blue)
+        return;
+    if (!additive) {
+        setSelection({u->id}, u->id);
+        playSelectSound();
+        return;
+    }
+    if (isSelected(u->id)) {
+        m_selectedIds.erase(std::remove(m_selectedIds.begin(), m_selectedIds.end(), u->id),
+                            m_selectedIds.end());
+        if (m_selectedId == u->id)
+            m_selectedId = m_selectedIds.empty() ? -1 : m_selectedIds.front();
+    } else {
+        m_selectedIds.push_back(u->id);
+        m_selectedId = u->id;
+    }
+    m_pendingCommand = PendingCommand::None;
+    m_patrolDraft.clear();
+    playSelectSound();
+}
+
+void WarScene::selectSameKindNear(Unit* u)
+{
+    if (!u || u->dead || u->team != Team::Blue)
+        return;
+    std::vector<int> ids;
+    m_units.forEach([&](JZSprite& s) {
+        Unit& other = static_cast<Unit&>(s);
+        if (other.dead || other.team != Team::Blue || other.kind != u->kind)
+            return;
+        if (dist2(other.x, other.y, u->x, u->y) <= kDoubleClickKindRadius * kDoubleClickKindRadius)
+            ids.push_back(other.id);
+    });
+    setSelection(ids, u->id);
+    std::printf("[war] selected %zu %s\n", ids.size(), unitName(u->kind));
+    std::fflush(stdout);
+    playSelectSound();
+}
+
+void WarScene::selectInRect(const JZRectF& rect, bool additive)
+{
+    std::vector<int> ids = additive ? m_selectedIds : std::vector<int>();
+    m_units.forEach([&](JZSprite& s) {
+        Unit& u = static_cast<Unit&>(s);
+        if (u.dead || u.team != Team::Blue)
+            return;
+        if (u.x < rect.x() || u.x > rect.x() + rect.width() ||
+            u.y < rect.y() || u.y > rect.y() + rect.height())
+            return;
+        if (std::find(ids.begin(), ids.end(), u.id) == ids.end())
+            ids.push_back(u.id);
+    });
+    setSelection(ids);
+    playSelectSound();
+}
+
+void WarScene::assignControlGroup(int index)
+{
+    if (index < 0 || index >= (int)m_controlGroups.size())
+        return;
+    const auto units = selectedUnits();
+    m_controlGroups[index].clear();
+    for (Unit* u : units)
+        m_controlGroups[index].push_back(u->id);
+    std::printf("[war] group %d = %zu units\n", index + 1, m_controlGroups[index].size());
+    std::fflush(stdout);
+}
+
+void WarScene::selectControlGroup(int index)
+{
+    if (index < 0 || index >= (int)m_controlGroups.size())
+        return;
+    setSelection(m_controlGroups[index]);
+    if (!m_selectedIds.empty())
+        playSelectSound();
+}
+
+void WarScene::focusSelection()
+{
+    const auto units = selectedUnits();
+    if (units.empty())
+        return;
+    double x = 0, y = 0;
+    for (Unit* u : units) {
+        x += u->x;
+        y += u->y;
+    }
+    x /= (double)units.size();
+    y /= (double)units.size();
+    camera().setPosition(x, y);
+}
+
+void WarScene::setPendingCommand(PendingCommand cmd)
+{
+    if (m_envServer || m_autoPilot || m_selectedIds.empty())
+        return;
+    m_pendingCommand = cmd;
+    if (cmd != PendingCommand::Patrol)
+        m_patrolDraft.clear();
+    else if (m_patrolDraft.empty()) {
+        std::vector<Unit*> units = selectedUnits();
+        if (!units.empty())
+            m_patrolDraft.push_back(units.front()->cell);   // 巡逻默认从当前格出发
+    }
 }
 
 void WarScene::onUnitFinished(int id, const std::string& action)
@@ -1907,9 +1878,8 @@ WarScene::Unit* WarScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
     u.guardCell = cell;
     u.order = Order::Guard;
     m_map.tileCenter(cell.first, cell.second, u.x, u.y);
-    u.hp = u.maxHp = unitHp(kind);
-    // 组合式技能: 按兵种表实例化技能列表 (可多个), OnTick 冷却各自独立。
-    u.skills = WarSkills::instance().makeSkillInstances(WarSkills::instance().unit((int)kind));
+    // 组合式技能与初始生命: 由单位行为模块按兵种表实例化。
+    WarUnitBehavior::applyKind(u, kind);
     // 显示尺寸取该动画文件统一的 sourceSize; 各帧 sourceColorRect 保留相对位移。
     const JZAnimFrame& idle_frame =
         m_unitActions[(int)team][unitIndex(kind)]->find("idle")->clip->frames[0];
@@ -1956,8 +1926,12 @@ void WarScene::setAutoPilot(bool on)
         u.pathGoal = Cell(-1, -1);
         u.repathCd = 0;
     });
-    if (on)
+    if (on) {
         m_selectedId = -1;
+        m_selectedIds.clear();
+        m_pendingCommand = PendingCommand::None;
+        m_patrolDraft.clear();
+    }
     std::printf("[war] autopilot %s\n", on ? "on" : "off");
     std::fflush(stdout);
 }
@@ -2188,100 +2162,7 @@ void WarScene::updateSpawning(double dt)
 // ============================================================================
 void WarScene::attachStrategy(Castle& c)
 {
-    JZUtilityAI* ai = new JZUtilityAI();
-    ai->setThinkInterval(kRedSpawnInterval);   // 与旧的造兵节奏一致: 每 2.2s 决策一次
-    ai->setInertia(0.08);                      // 轻微惯性: 分数接近时不来回换兵种
-
-    // 辅助 lambda 捕获 this + team, 读战场态势 (调用时求值, 不缓存)。
-    const Team team = c.team;
-    const int enemyTeam = (team == Team::Blue) ? (int)Team::Red : (int)Team::Blue;
-
-    // 兵种计数: 己方某兵种数量, 用于稀缺度 (越少越想造)
-    auto countKind = [this, team](UnitKind k) {
-        int n = 0;
-        m_units.forEach([&](const JZSprite& s) {
-            const Unit& u = static_cast<const Unit&>(s);
-            if (!u.dead && u.team == team && u.kind == k)
-                ++n;
-        });
-        return n;
-    };
-    // 敌方单位数 (压力)
-    auto enemyCount = [this, enemyTeam]() {
-        int n = 0;
-        m_units.forEach([&](const JZSprite& s) {
-            const Unit& u = static_cast<const Unit&>(s);
-            if (!u.dead && (int)u.team == enemyTeam)
-                ++n;
-        });
-        return n;
-    };
-    // 金币充裕度: gold / 某兵种成本, 经 Sigmoid 卡在 1.0 附近 (刚够 → 0.5, 很足 → ~1)。
-    // 按 team 索引现取城堡, 不捕获 Castle& —— m_castles 是 vector, 引用可能失效。
-    auto goldRatio = [this, team](UnitKind k) {
-        return m_castles[(int)team].gold / (double)unitCost(k);
-    };
-
-    // 1) 造剑士: 便宜近战, 缺近战/敌方多时优先
-    {
-        auto& act = ai->addAction("Sword", [this, team] { recruit(team, UnitKind::Sword); });
-        act.add("afford", [=] { return goldRatio(UnitKind::Sword); }, JZUtilityCurve::Sigmoid);
-        act.add("meleeShortage", [=] { return 1.0 - std::min(1.0, countKind(UnitKind::Sword) / 4.0); },
-                JZUtilityCurve::Linear, 0.9);
-        act.add("threat", [=] { return std::min(1.0, enemyCount() / 8.0); },
-                JZUtilityCurve::Smooth, 0.6);
-    }
-    // 2) 造弓手: 远程消耗, 己方远程少/敌方厚时优先
-    {
-        auto& act = ai->addAction("Archer", [this, team] { recruit(team, UnitKind::Archer); });
-        act.add("afford", [=] { return goldRatio(UnitKind::Archer); }, JZUtilityCurve::Sigmoid);
-        act.add("rangedShortage", [=] { return 1.0 - std::min(1.0, countKind(UnitKind::Archer) / 3.0); },
-                JZUtilityCurve::Linear, 0.9);
-        act.add("threat", [=] { return std::min(1.0, enemyCount() / 8.0); },
-                JZUtilityCurve::Smooth, 0.4);
-    }
-    // 3) 造骑士: 贵, 金币很足且缺重甲时才造
-    {
-        auto& act = ai->addAction("Knight", [this, team] { recruit(team, UnitKind::Knight); });
-        act.add("afford", [=] { return goldRatio(UnitKind::Knight); }, JZUtilityCurve::Sigmoid, 1.2);
-        act.add("heavyShortage", [=] { return 1.0 - std::min(1.0, countKind(UnitKind::Knight) / 2.0); },
-                JZUtilityCurve::Linear, 1.0);
-    }
-    // 4) 造法师: AOE, 敌人扎堆时优先
-    {
-        auto& act = ai->addAction("Mage", [this, team] { recruit(team, UnitKind::Mage); });
-        act.add("afford", [=] { return goldRatio(UnitKind::Mage); }, JZUtilityCurve::Sigmoid, 1.1);
-        act.add("shortage", [=] { return 1.0 - std::min(1.0, countKind(UnitKind::Mage) / 2.0); },
-                JZUtilityCurve::Linear, 0.9);
-        act.add("crowd", [=] { return std::min(1.0, enemyCount() / 10.0); },
-                JZUtilityCurve::Smooth, 0.7);
-    }
-    // 5) 造牧师: 己方有伤员时优先 (治疗)
-    {
-        auto& act = ai->addAction("Priest", [this, team] { recruit(team, UnitKind::Priest); });
-        act.add("afford", [=] { return goldRatio(UnitKind::Priest); }, JZUtilityCurve::Sigmoid);
-        act.add("shortage", [=] { return 1.0 - std::min(1.0, countKind(UnitKind::Priest) / 1.0); },
-                JZUtilityCurve::Linear, 0.8);
-        act.add("wounded", [=] {
-            int wounded = 0;
-            m_units.forEach([&](const JZSprite& s) {
-                const Unit& u = static_cast<const Unit&>(s);
-                if (!u.dead && u.team == team && u.hp < u.maxHp * 0.8) ++wounded;
-            });
-            return std::min(1.0, wounded / 4.0);
-        }, JZUtilityCurve::Smooth, 1.0);
-    }
-    // 6) 攒钱: 穷 (连剑士都造不起) 或人口满时不造兵
-    {
-        auto& act = ai->addAction("SaveGold", [] {}, 1.3, 0.0);
-        act.add("poor", [=] { return 1.0 - std::min(1.0, goldRatio(UnitKind::Sword)); },
-                JZUtilityCurve::Sigmoid, 1.5);
-        act.add("crowded", [=] {
-            return unitCount(team) >= 12 ? 1.0 : 0.0;
-        }, JZUtilityCurve::Step, 1.2);
-    }
-
-    c.strategy.reset(ai);
+    c.strategy = WarUnitStrategy(this).create(c.team);
 }
 
 void WarScene::updateStrategy(double dt)
@@ -2368,7 +2249,9 @@ void WarScene::updateUnits(double dt)
         if (u.ai)
             u.ai->tick(dt);
 
-        // 1) 目标: 显式攻击目标优先; 驻守/移动时自动锁定警戒范围内的敌人
+        // 1) 目标选择与移动/攻击分离 (参考星际命令语义):
+        //    Move 不索敌; AttackMove/Patrol 沿途攻击, 没敌人继续原路径;
+        //    Guard 攻击警戒范围; Hold 只打射程内敌人且不移动。
         Unit* target = nullptr;
         if (u.order == Order::AttackUnit) {
             target = findUnit(u.chaseId);
@@ -2379,8 +2262,25 @@ void WarScene::updateUnits(double dt)
                 u.path.clear();
                 u.repathCd = 0;
             }
-        } else if (!u.hold && u.order != Order::AttackCastle) {
-            target = nearestEnemy(u, kAggro);   // hold = 站桩疗伤, 不回击
+        } else if (!u.hold) {
+            const bool autoEngage = u.order == Order::Guard ||
+                                    u.order == Order::AttackMove ||
+                                    u.order == Order::Patrol ||
+                                    u.order == Order::Hold;
+            if (autoEngage) {
+                const double search = (u.order == Order::Hold)
+                    ? (double)WarUnitType::range(u.kind) : kAggro;
+                target = nearestEnemy(u, search);
+                if (target && (u.order == Order::Guard || u.order == Order::Hold)) {
+                    // 待机/原地不动以 guardCell 为锚点; 敌人跑出锚点警戒圈就放弃追击。
+                    double gx = 0, gy = 0;
+                    m_map.tileCenter(u.guardCell.first, u.guardCell.second, gx, gy);
+                    const double leash = (u.order == Order::Hold)
+                        ? (double)WarUnitType::range(u.kind) : kAggro;
+                    if (dist2(target->x, target->y, gx, gy) > leash * leash)
+                        target = nullptr;
+                }
+            }
         }
 
         // 2) 目标在射程内 → 站定攻击
@@ -2389,10 +2289,12 @@ void WarScene::updateUnits(double dt)
             attackUnit(u, *target);
             return;
         }
-        // 3) 有目标但不在射程 → 追过去
+        // 3) 有目标但不在射程 → 追过去 (Hold 不追)
         if (target) {
-            // 贴身追击: 大格 A* 只适合远距离, "走到对方邻格格心"会让近战永远停在
-            // 64px 外, 而贴脸射程只有 36px —— 于是两人隔着一段距离互相干瞪眼。
+            if (u.order == Order::Hold) {
+                setAction(u, "idle");
+                return;
+            }
             const double chase2 = kTile * 2.5;
             if (dist2(u.x, u.y, target->x, target->y) <= chase2 * chase2)
                 stepToward(u, target->x, target->y, dt);
@@ -2400,7 +2302,45 @@ void WarScene::updateUnits(double dt)
                 moveTo(u, approachCellFor(u, *target), dt);
             return;
         }
-        // 4) 攻城
+        // 4) 跟随: 贴到目标邻格, 目标移动就重新寻路; 目标没了回守卫点。
+        if (u.order == Order::Follow) {
+            Unit* leader = findUnit(u.followId);
+            if (!leader || leader->dead || leader->hp <= 0 || leader->team != u.team) {
+                u.followId = -1;
+                WarUnitBehavior::stopToGuard(u);
+                setAction(u, "idle");
+                return;
+            }
+            const Cell goal = approachCellFor(u, *leader);
+            if (goal.first < 0 || u.cell == goal || moveTo(u, goal, dt)) {
+                u.path.clear();
+                setAction(u, "idle");
+            }
+            return;
+        }
+        // 5) 采集/占矿: 走到矿的相邻格站住, updateEconomy 负责读条。
+        if (u.order == Order::Gather) {
+            const int idx = u.gatherMine;
+            if (idx < 0 || idx >= (int)m_mines.size()) {
+                WarUnitBehavior::stopToGuard(u);
+                setAction(u, "idle");
+                return;
+            }
+            const Mine& mine = m_mines[idx];
+            if (std::max(std::abs(mine.cell.first - u.cell.first),
+                         std::abs(mine.cell.second - u.cell.second)) <= 1) {
+                u.path.clear();
+                setAction(u, "idle");
+                return;
+            }
+            const Cell goal = aiMineApproach(mine, u);
+            if (goal.first < 0 || moveTo(u, goal, dt)) {
+                u.path.clear();
+                setAction(u, "idle");
+            }
+            return;
+        }
+        // 6) 攻城
         if (u.order == Order::AttackCastle) {
             const int idx = (u.team == Team::Blue) ? 1 : 0;
             const Castle& c = m_castles[idx];
@@ -2411,22 +2351,40 @@ void WarScene::updateUnits(double dt)
             moveTo(u, castleApproach(c, u), dt);
             return;
         }
-        // 5) 回守卫点 / 走到移动目标
-        const Cell goal = (u.order == Order::Move) ? u.moveTarget : u.guardCell;
-        if (u.cell == goal) {
-            if (u.order == Order::Move) {
-                u.guardCell = goal;
-                u.order = Order::Guard;
-            }
+        // 5) 原地不动: 没敌人可打就站着
+        if (u.order == Order::Hold) {
             u.path.clear();
             setAction(u, "idle");
             return;
         }
-        if (moveTo(u, goal, dt)) {
-            if (u.order == Order::Move) {
+        // 6) 沿命令路径前进: Move 到点后转 Guard; AttackMove 到点后也转 Guard;
+        //    Patrol 到点后切下一个巡逻点, 保持 Patrol。
+        Cell goal = u.guardCell;
+        bool advancePatrol = false;
+        if (u.order == Order::Move || u.order == Order::AttackMove) {
+            goal = u.moveTarget;
+        } else if (u.order == Order::Patrol) {
+            if (u.commandPath.empty()) {
+                u.order = Order::Guard;
+                goal = u.guardCell;
+            } else {
+                if (u.commandIndex >= u.commandPath.size())
+                    u.commandIndex = 0;
+                goal = u.commandPath[u.commandIndex];
+                advancePatrol = true;
+            }
+        }
+        const bool atGoal = (u.cell == goal);
+        if (atGoal || moveTo(u, goal, dt)) {
+            if (advancePatrol) {
+                u.commandIndex = (u.commandIndex + 1) % u.commandPath.size();
+            } else if (u.order == Order::Move || u.order == Order::AttackMove) {
                 u.guardCell = goal;
                 u.order = Order::Guard;
+                u.commandPath.clear();
+                u.commandIndex = 0;
             }
+            u.path.clear();
             setAction(u, "idle");
         }
     });
@@ -2446,20 +2404,57 @@ void WarScene::updateUnits(double dt)
     });
     m_units.removeIf([](JZSprite& s) { return static_cast<Unit&>(s).remove; });
 
-    if (m_selectedId >= 0 && !findUnit(m_selectedId))
-        m_selectedId = -1;
+    bool selectionChanged = false;
+    for (size_t i = 0; i < m_selectedIds.size();) {
+        Unit* u = findUnit(m_selectedIds[i]);
+        if (!u || u->dead) {
+            m_selectedIds.erase(m_selectedIds.begin() + i);
+            selectionChanged = true;
+        } else {
+            ++i;
+        }
+    }
+    if (selectionChanged) {
+        m_selectedId = m_selectedIds.empty() ? -1 : m_selectedIds.front();
+        m_pendingCommand = PendingCommand::None;
+        m_patrolDraft.clear();
+    }
 }
 
 void WarScene::updateCameraControl(double dt)
 {
-    const double s = 760.0 * dt;
+    const double keyboardSpeed = 760.0;
     double dx = 0, dy = 0;
-    if (isKeyDown(JZKey::Key_A) || isKeyDown(JZKey::Key_Left)) dx -= s;
-    if (isKeyDown(JZKey::Key_D) || isKeyDown(JZKey::Key_Right)) dx += s;
-    if (isKeyDown(JZKey::Key_W) || isKeyDown(JZKey::Key_Up)) dy -= s;
-    if (isKeyDown(JZKey::Key_S) || isKeyDown(JZKey::Key_Down)) dy += s;
+    // A/D 让给攻击移动/相机快捷键冲突: 相机只用方向键, W/S 保留上下。
+    if (isKeyDown(JZKey::Key_Left)) dx -= keyboardSpeed;
+    if (isKeyDown(JZKey::Key_Right)) dx += keyboardSpeed;
+    if (isKeyDown(JZKey::Key_W) || isKeyDown(JZKey::Key_Up)) dy -= keyboardSpeed;
+    if (isKeyDown(JZKey::Key_S) || isKeyDown(JZKey::Key_Down)) dy += keyboardSpeed;
+
+    // 鼠标靠近地图边缘自动滚屏: 越靠边越快; 底部招募栏/小地图上不触发。
+    if (!m_envServer && m_mouseSeen && !m_minimapDrag) {
+        const JZPoint sp = mouseScreenPos();
+        const double margin = 28.0;
+        const double edgeSpeed = 760.0;
+        const int w = width(), h = height();
+        const JZRect recruitBar(16, h - 94, w - 32, 88);
+        const JZRect mm = minimapRect();
+        const bool onUi = (sp.x() >= recruitBar.x() && sp.x() < recruitBar.x() + recruitBar.width() &&
+                           sp.y() >= recruitBar.y() && sp.y() < recruitBar.y() + recruitBar.height()) ||
+                          (sp.x() >= mm.x() && sp.x() < mm.x() + mm.width() &&
+                           sp.y() >= mm.y() && sp.y() < mm.y() + mm.height());
+        if (!onUi) {
+            const double left = std::max(0.0, margin - sp.x());
+            const double right = std::max(0.0, sp.x() - (w - margin));
+            const double top = std::max(0.0, margin - sp.y());
+            const double bottom = std::max(0.0, sp.y() - (h - margin));
+            dx += (right - left) / margin * edgeSpeed;
+            dy += (bottom - top) / margin * edgeSpeed;
+        }
+    }
+
     if (dx != 0.0 || dy != 0.0)
-        camera().move(dx, dy);
+        camera().move(dx * dt, dy * dt);
 }
 
 void WarScene::update(double dt)
@@ -2474,13 +2469,77 @@ void WarScene::update(double dt)
     if (!m_envServer) {
         if (justPressed(JZKey::Key_R))
             resetBattle();
-        // 1-5 招募对应 units.csv 顺序 (Sword/Archer/Knight/Mage/Priest)。
-        const JZKey recruitKeys[] = { JZKey::Key_1, JZKey::Key_2, JZKey::Key_3,
-                                      JZKey::Key_4, JZKey::Key_5 };
+        // Z/X/C/V/B 招募对应 units.csv 顺序; 1-9 留给编组。
+        const JZKey recruitKeys[] = { JZKey::Key_Z, JZKey::Key_X, JZKey::Key_C,
+                                      JZKey::Key_V, JZKey::Key_B };
         for (int i = 0; i < (int)UnitKind::Count; ++i)
             if (justPressed(recruitKeys[i]))
                 recruit(Team::Blue, (UnitKind)i);
         if (justPressed(JZKey::Key_T)) setAutoPilot(!m_autoPilot);
+
+        // 编组参考星际: Ctrl+数字设组, Ctrl+Shift+数字追加, 数字选组, 双击数字定位。
+        const bool ctrlDown = isKeyDown(JZKey::Key_Control) ||
+                              isKeyDown(JZKey::Key_LControl) ||
+                              isKeyDown(JZKey::Key_RControl);
+        const bool shiftDown = isKeyDown(JZKey::Key_Shift) ||
+                               isKeyDown(JZKey::Key_LShift) ||
+                               isKeyDown(JZKey::Key_RShift);
+        for (int i = 0; i < 9; ++i) {
+            const JZKey key = (JZKey)(JZKey::Key_1 + i);
+            if (!justPressed(key))
+                continue;
+            if (ctrlDown) {
+                if (shiftDown) {
+                    auto& group = m_controlGroups[i];
+                    for (Unit* u : selectedUnits()) {
+                        if (std::find(group.begin(), group.end(), u->id) == group.end())
+                            group.push_back(u->id);
+                    }
+                    std::printf("[war] group %d += %zu units\n",
+                                i + 1, m_controlGroups[i].size());
+                    std::fflush(stdout);
+                } else {
+                    assignControlGroup(i);
+                }
+            } else {
+                const auto now = std::chrono::steady_clock::now();
+                const double gap = std::chrono::duration<double, std::milli>(
+                    now - m_groupTapTime[i]).count();
+                selectControlGroup(i);
+                if (m_lastGroupTap == i && gap < kDoubleClickMs)
+                    focusSelection();
+                m_lastGroupTap = i;
+                m_groupTapTime[i] = now;
+            }
+        }
+        // 星际式命令: M 移动 / A 进攻移动 / P 巡逻 / H 原地不动 / G 待机。
+        if (justPressed(JZKey::Key_M)) setPendingCommand(PendingCommand::Move);
+        if (justPressed(JZKey::Key_A)) setPendingCommand(PendingCommand::AttackMove);
+        if (justPressed(JZKey::Key_P)) {
+            if (m_pendingCommand == PendingCommand::Patrol) {
+                // 再按 P 完成巡逻点输入; 多选单位共享同一条巡逻路线。
+                if (m_patrolDraft.size() >= 2) {
+                    for (Unit* u : selectedUnits())
+                        orderPatrol(*u, m_patrolDraft);
+                }
+                m_pendingCommand = PendingCommand::None;
+                m_patrolDraft.clear();
+            } else {
+                setPendingCommand(PendingCommand::Patrol);
+            }
+        }
+        if (justPressed(JZKey::Key_H)) {
+            for (Unit* u : selectedUnits())
+                orderHold(*u);
+            m_pendingCommand = PendingCommand::None;
+            m_patrolDraft.clear();
+        }
+        if (justPressed(JZKey::Key_G)) {
+            for (Unit* u : selectedUnits())
+                orderGuard(*u);
+            m_pendingCommand = PendingCommand::None;
+            m_patrolDraft.clear();
+        }
     }
 
     // RL 模式未 start / 断线: 保持画面响应, 但不推进任何对局逻辑。
@@ -2612,7 +2671,7 @@ void WarScene::renderWorld(JZPainter* p)
             p->fillRect((int)u.x - 5, (int)u.y - 43, 11, 3, JZColor(90, 220, 120));
         }
 
-        if (u.id == m_selectedId) {
+        if (isSelected(u.id)) {
             p->setPen(JZPen(JZColor(255, 225, 120), 2));
             p->drawEllipse((int)(u.x - 22), (int)(u.y - 22), 44, 44);
             // 指令线: 让"下发指令"立刻看得见
@@ -2782,10 +2841,16 @@ void WarScene::renderHud(JZPainter* p)
     p->drawText(26, 64, buf);
 
     // ---- 选中信息 ----
-    if (Unit* sel = findUnit(m_selectedId)) {
-        std::snprintf(buf, sizeof(buf), "%s  HP %d/%d  order %s  star %d xp %.0f",
+    if (m_selectedIds.size() > 1) {
+        std::snprintf(buf, sizeof(buf), "%zu units selected  (drag box / Shift click / double click)",
+                      m_selectedIds.size());
+    } else if (Unit* sel = findUnit(m_selectedId)) {
+        std::snprintf(buf, sizeof(buf),
+                      "%s  HP %d/%d  order %s  path %zu/%zu  star %d xp %.0f",
                       unitName(sel->kind), (int)std::max(0.0, sel->hp),
-                      (int)sel->maxHp, orderName(sel->order), sel->star, sel->xp);
+                      (int)sel->maxHp, orderName(sel->order),
+                      sel->commandPath.empty() ? 0 : sel->commandIndex + 1,
+                      sel->commandPath.size(), sel->star, sel->xp);
         p->setPen(JZPen(JZColor(255, 225, 120)));
         p->drawText(26, 84, buf);
     } else {
@@ -2796,9 +2861,25 @@ void WarScene::renderHud(JZPainter* p)
     // ---- 操作提示 ----
     p->setPen(JZPen(JZColor(150, 175, 210)));
     p->drawText(12, height() - 106,
-                "R new map   1-5 recruit   T autopilot   click own unit = select   "
-                "click ground = move   click enemy = attack   right click = cancel   "
-                "WASD/arrows = pan");
+                "R new map   Z/X/C/V/B recruit   T autopilot   left: select/drag/Shift/dblclick   "
+                "edge scroll");
+    p->drawText(12, height() - 88,
+                "right: ground move / enemy attack / friend follow / mine gather   "
+                "A+left ground attack-move / enemy force attack");
+    if (m_pendingCommand != PendingCommand::None) {
+        p->setPen(JZPen(JZColor(255, 225, 120)));
+        p->drawText(12, height() - 70, pendingCommandName(m_pendingCommand));
+    }
+
+    if (m_dragSelecting) {
+        const int x0 = std::min(m_dragStartScreen.x(), m_dragCurrentScreen.x());
+        const int y0 = std::min(m_dragStartScreen.y(), m_dragCurrentScreen.y());
+        const int x1 = std::max(m_dragStartScreen.x(), m_dragCurrentScreen.x());
+        const int y1 = std::max(m_dragStartScreen.y(), m_dragCurrentScreen.y());
+        p->fillRect(x0, y0, x1 - x0, y1 - y0, JZColor(120, 190, 255, 40));
+        p->setPen(JZPen(JZColor(120, 190, 255), 1));
+        p->drawRect(x0, y0, x1 - x0, y1 - y0);
+    }
 
     // ---- 底部招募栏 ----
     p->fillRoundRect(16, height() - 94, width() - 32, 88, 10, JZColor(18, 24, 38));
@@ -2816,7 +2897,7 @@ void WarScene::renderHud(JZPainter* p)
         p->setPen(JZPen(afford ? JZColor::White : JZColor(120, 128, 145)));
         p->drawText(r.x() + 64, r.y() + 14, unitName((UnitKind)i));
         char tip[64];
-        std::snprintf(tip, sizeof(tip), "%d gold   key %d", cost, i + 1);
+        std::snprintf(tip, sizeof(tip), "%d gold   key %c", cost, kRecruitKeys[i]);
         p->setPen(JZPen(afford ? JZColor(235, 205, 120) : JZColor(110, 110, 120)));
         p->drawText(r.x() + 64, r.y() + 40, tip);
     }
@@ -2857,11 +2938,73 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
 {
     if (!event)
         return;
+    m_mouseSeen = true;
     if (m_envServer)
         return;   // RL 模式: 蓝方由策略独占, 鼠标招募/选人/下令一律忽略
 
     if (event->button == JZMouseEvent::RightButton) {
-        m_selectedId = -1;
+        const JZPoint sp = event->screenPos;
+        const JZPoint wp = event->scenePos;
+
+        // 右键点在 UI 上不下令。
+        for (int i = 0; i < (int)UnitKind::Count; ++i) {
+            const JZRect r = unitButtonRect(i);
+            if (sp.x() >= r.x() && sp.x() < r.x() + r.width() &&
+                sp.y() >= r.y() && sp.y() < r.y() + r.height())
+                return;
+        }
+        const JZRect autopilotUi = autopilotRect();
+        if (sp.x() >= autopilotUi.x() && sp.x() < autopilotUi.x() + autopilotUi.width() &&
+            sp.y() >= autopilotUi.y() && sp.y() < autopilotUi.y() + autopilotUi.height())
+            return;
+        const JZRect minimapUi = minimapRect();
+        if (sp.x() >= minimapUi.x() && sp.x() < minimapUi.x() + minimapUi.width() &&
+            sp.y() >= minimapUi.y() && sp.y() < minimapUi.y() + minimapUi.height())
+            return;
+
+        // 右键 = 给目标: 敌人→攻击, 友方→跟随, 矿→采集, 敌城→攻城, 空地→移动。
+        m_pendingCommand = PendingCommand::None;
+        m_patrolDraft.clear();
+        m_dragSelecting = false;
+        if (m_autoPilot || m_selectedIds.empty())
+            return;
+
+        if (Unit* enemy = unitAt(wp.x(), wp.y(), (int)Team::Red)) {
+            for (Unit* u : selectedUnits())
+                orderAttackUnit(*u, enemy->id);
+            return;
+        }
+        if (Unit* friend_ = unitAt(wp.x(), wp.y(), (int)Team::Blue)) {
+            for (Unit* u : selectedUnits()) {
+                if (u->id != friend_->id)   // 不跟自己
+                    orderFollow(*u, friend_->id);
+            }
+            return;
+        }
+        int col = 0, row = 0;
+        if (!m_map.cellAtWorld(wp.x(), wp.y(), col, row))
+            return;
+        const int mine = mineIndexAt(col, row);
+        if (mine >= 0) {
+            for (Unit* u : selectedUnits())
+                orderGather(*u, mine);
+            return;
+        }
+        for (int i = 0; i < (int)m_castles.size(); ++i) {
+            if (m_castles[i].team != Team::Red)
+                continue;
+            for (const Cell& c : m_castles[i].cells) {
+                if (c.first == col && c.second == row) {
+                    for (Unit* u : selectedUnits())
+                        orderAttackCastle(*u, i);
+                    return;
+                }
+            }
+        }
+        if (walkableAt(col, row)) {
+            for (Unit* u : selectedUnits())
+                orderMove(*u, Cell(col, row));
+        }
         return;
     }
     if (event->button != JZMouseEvent::LeftButton)
@@ -2876,6 +3019,8 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         if (sp.x() >= r.x() && sp.x() < r.x() + r.width() &&
             sp.y() >= r.y() && sp.y() < r.y() + r.height()) {
             recruit(Team::Blue, (UnitKind)i);
+            m_pendingCommand = PendingCommand::None;
+            m_patrolDraft.clear();
             return;
         }
     }
@@ -2900,59 +3045,134 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         return;
     }
 
-    // 3) 点自己的部队 → 选中
+    // 3) 点自己的部队 → 选中 / Shift 加减 / 双击选附近同类
     if (Unit* own = unitAt(wp.x(), wp.y(), (int)Team::Blue)) {
-        m_selectedId = own->id;
-        playSelectSound();
-        return;
-    }
-    if (m_selectedId < 0)
-        return;
-    Unit* sel = findUnit(m_selectedId);
-    if (!sel || sel->dead) {
-        m_selectedId = -1;
+        const auto now = std::chrono::steady_clock::now();
+        const double gap = std::chrono::duration<double, std::milli>(
+            now - m_lastClickTime).count();
+        const bool dbl = m_lastClickKind == (int)own->kind &&
+                         gap < kDoubleClickMs &&
+                         std::abs(sp.x() - m_lastClickScreen.x()) <= kDoubleClickPixels &&
+                         std::abs(sp.y() - m_lastClickScreen.y()) <= kDoubleClickPixels;
+        m_lastClickTime = now;
+        m_lastClickScreen = sp;
+        m_lastClickKind = (int)own->kind;
+        if (dbl) {
+            selectSameKindNear(own);
+            return;
+        }
+        const bool additive = (event->modifiers & JZKeyEvent::ShiftModifier) != 0 ||
+                              isKeyDown(JZKey::Key_Shift) ||
+                              isKeyDown(JZKey::Key_LShift) ||
+                              isKeyDown(JZKey::Key_RShift);
+        selectUnit(own, additive);
         return;
     }
 
-    // 托管中: 蓝方的行动由行为树全权决定, 手动指令一律忽略 (仍可选中查看)
-    if (m_autoPilot && sel->team == Team::Blue)
-        return;
-
-    // 4) 点敌人 → 攻击
-    if (Unit* enemy = unitAt(wp.x(), wp.y(), (int)Team::Red)) {
-        orderAttackUnit(*sel, enemy->id);
-        return;
-    }
-
-    // 5) 点敌城 → 攻城; 点地面 → 移动
-    int col = 0, row = 0;
-    if (!m_map.cellAtWorld(wp.x(), wp.y(), col, row))
-        return;
-    for (int i = 0; i < (int)m_castles.size(); ++i) {
-        if (m_castles[i].team != Team::Red)
-            continue;
-        for (const Cell& c : m_castles[i].cells) {
-            if (c.first == col && c.second == row) {
-                orderAttackCastle(*sel, i);
+    // 3.2) 命令模式: M/A 点为移动/进攻移动, P 点逐次添加巡逻点
+    if (m_pendingCommand != PendingCommand::None) {
+        if (!m_selectedIds.empty()) {
+            if (Unit* enemy = unitAt(wp.x(), wp.y(), (int)Team::Red)) {
+                if (m_pendingCommand == PendingCommand::AttackMove ||
+                    m_pendingCommand == PendingCommand::Move) {
+                    for (Unit* u : selectedUnits())
+                        orderAttackUnit(*u, enemy->id);
+                    m_pendingCommand = PendingCommand::None;
+                    m_patrolDraft.clear();
+                }
                 return;
             }
+            int col = 0, row = 0;
+            if (!m_map.cellAtWorld(wp.x(), wp.y(), col, row) || !walkableAt(col, row))
+                return;
+            const Cell p(col, row);
+            if (m_pendingCommand == PendingCommand::Patrol) {
+                if (m_patrolDraft.empty() || m_patrolDraft.back() != p)
+                    m_patrolDraft.push_back(p);
+                return;
+            }
+            for (Unit* u : selectedUnits()) {
+                if (m_pendingCommand == PendingCommand::Move)
+                    orderMove(*u, p);
+                else if (m_pendingCommand == PendingCommand::AttackMove)
+                    orderAttackMove(*u, p);
+            }
         }
+        m_pendingCommand = PendingCommand::None;
+        m_patrolDraft.clear();
+        return;
     }
-    if (walkableAt(col, row))
-        orderMove(*sel, {col, row});
+
+    // 4) 左键只做选择: 敌人/敌城/空地都不下令, 空地按下开始框选。
+    if (!findUnit(m_selectedId) && !m_selectedIds.empty()) {
+        setSelection({});
+        return;
+    }
+
+    int dragCol = 0, dragRow = 0;
+    if (m_map.cellAtWorld(wp.x(), wp.y(), dragCol, dragRow)) {
+        m_dragSelecting = true;
+        m_dragStartScreen = sp;
+        m_dragCurrentScreen = sp;
+        m_dragStartScene = wp;
+        m_dragCurrentScene = wp;
+    }
 }
 
 void WarScene::sceneMouseMoveEvent(JZSceneMouseEvent* event)
 {
-    if (!event || !m_minimapDrag)
+    if (!event)
         return;
-    const uint32_t leftMask = (uint32_t)1u << (int)JZMouseEvent::LeftButton;
-    if ((event->buttons & leftMask) == 0) {
+    m_mouseSeen = true;
+    if (m_minimapDrag) {
+        const uint32_t leftMask = (uint32_t)1u << (int)JZMouseEvent::LeftButton;
+        if ((event->buttons & leftMask) == 0) {
+            m_minimapDrag = false;
+            return;
+        }
+        const JZPoint w = minimapToWorld(event->screenPos);
+        camera().setPosition(w.x(), w.y());
+        return;
+    }
+    if (m_dragSelecting) {
+        m_dragCurrentScreen = event->screenPos;
+        m_dragCurrentScene = event->scenePos;
+    }
+}
+
+void WarScene::sceneMouseReleaseEvent(JZSceneMouseEvent* event)
+{
+    if (!event)
+        return;
+    m_mouseSeen = true;
+    if (m_minimapDrag) {
         m_minimapDrag = false;
         return;
     }
-    const JZPoint w = minimapToWorld(event->screenPos);
-    camera().setPosition(w.x(), w.y());
+    if (!m_dragSelecting)
+        return;
+
+    m_dragCurrentScreen = event->screenPos;
+    m_dragCurrentScene = event->scenePos;
+    const double dx = m_dragCurrentScreen.x() - m_dragStartScreen.x();
+    const double dy = m_dragCurrentScreen.y() - m_dragStartScreen.y();
+    const bool dragged = std::sqrt(dx * dx + dy * dy) >= kDragThreshold;
+    m_dragSelecting = false;
+
+    if (dragged) {
+        const double x0 = std::min(m_dragStartScene.x(), m_dragCurrentScene.x());
+        const double y0 = std::min(m_dragStartScene.y(), m_dragCurrentScene.y());
+        const double x1 = std::max(m_dragStartScene.x(), m_dragCurrentScene.x());
+        const double y1 = std::max(m_dragStartScene.y(), m_dragCurrentScene.y());
+        const bool additive = (event->modifiers & JZKeyEvent::ShiftModifier) != 0 ||
+                              isKeyDown(JZKey::Key_Shift) ||
+                              isKeyDown(JZKey::Key_LShift) ||
+                              isKeyDown(JZKey::Key_RShift);
+        selectInRect(JZRectF(x0, y0, x1 - x0, y1 - y0), additive);
+        return;
+    }
+
+    // 左键单击空地不移动; 右键才下令。
 }
 
 std::string WarScene::debugText() const

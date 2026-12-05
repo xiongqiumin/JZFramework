@@ -99,7 +99,7 @@ public:
             "Danmaku     Arrow/WASD move, Space fire, Shift focus, R restart",
             "Shooter     Arrow/WASD move, Space fire, R restart",
             "Mario       Left/Right move, Space/Up jump, R restart",
-            "Tile War     R new random map, 1/2/3 pick unit, click bottom bar, auto battle",
+            "Tile War     left select/drag, right target, A+left attack-move, Ctrl+1..9 groups",
             "Fruit       Hold left mouse and swipe across fruit, R restart",
             "Auto        --auto danmaku|shooter|mario|war|fruit enters a game directly",
             "Debug       F3 toggles the FPS / scene stats overlay",

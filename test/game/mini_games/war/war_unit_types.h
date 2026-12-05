@@ -1,0 +1,44 @@
+#ifndef WAR_UNIT_TYPES_H_
+#define WAR_UNIT_TYPES_H_
+#pragma once
+
+#include <utility>
+
+// war 的兵种/阵营/指令类型。独立于 WarScene, 供场景、AI、环境服务共用。
+// 顺序与 units.csv 一致 (Sword/Archer/Knight/Mage/Priest)。
+enum class WarTeam { Blue = 0, Red = 1 };
+enum class WarUnitKind { Sword, Archer, Knight, Mage, Priest, Count };
+// 数值只追加, 保持 RL 状态里旧 order 编号不变。
+// Guard = 待机; Hold = 原地不动; AttackMove = A+地点进攻移动。
+enum class WarOrder {
+    Guard = 0,
+    Move = 1,
+    AttackUnit = 2,
+    AttackCastle = 3,
+    AttackMove = 4,
+    Patrol = 5,
+    Hold = 6,
+    Follow = 7,
+    Gather = 8
+};
+
+using WarCell = std::pair<int, int>;
+
+// 兵种纯数据访问: 所有值来自 WarSkills 读的 units.csv, 这里只加兜底。
+class WarUnitType
+{
+public:
+    static const char* name(WarUnitKind kind);
+    static const char* resName(WarUnitKind kind);
+    static int cost(WarUnitKind kind);
+    static double hp(WarUnitKind kind);
+    static double damage(WarUnitKind kind);
+    static double range(WarUnitKind kind);
+    static double speed(WarUnitKind kind);
+    static int index(WarUnitKind kind);
+
+    // 由 units.csv 的 weapon 派生, 不再写死 kind == Archer。
+    static bool isRanged(WarUnitKind kind);
+};
+
+#endif // WAR_UNIT_TYPES_H_

@@ -27,8 +27,13 @@ public:
     std::string terrainPath() const { return m_terrainPath; }   // v2: terrain 描述文件
 
     JZPixmap pixmap(const std::string& key);
-    std::shared_ptr<const JZAnimClip> clip(const std::string& key);
-    std::shared_ptr<const JZSpriteActionSet> actions(const std::string& key);
+    // 返回管理器持有的对象; clear()/reload()/putPixmap() 后旧指针失效。
+    const JZAnimClip* clip(const std::string& key);
+    const JZSpriteActionSet* actions(const std::string& key);
+    // 分别列出三类资源名; clip/actionSet 名字会先按需读入动画文件, 保证完整。
+    std::vector<std::string> pixmapNameList() const;
+    std::vector<std::string> clipNameList();
+    std::vector<std::string> actionSetNameList();
 
     // 运行时注入已经预处理好的位图 (如切掉暗底)
     void putPixmap(const std::string& key, const JZPixmap& p);
@@ -78,8 +83,8 @@ private:
     std::map<std::string, std::string> m_plistFiles;   // atlasKey -> plist 文件
     std::map<std::string, JZPixmap> m_pixmaps;
     std::map<std::string, JZAnimFrame> m_plistFrames;   // "plist路径/frameName" -> 帧元数据
-    std::map<std::string, std::shared_ptr<const JZAnimClip>> m_clips;
-    std::map<std::string, std::shared_ptr<const JZSpriteActionSet>> m_actionSets;
+    std::map<std::string, JZAnimClip> m_clips;                    // 管理器持有, 指针稳定
+    std::map<std::string, JZSpriteActionSet> m_actionSets;        // 管理器持有, 指针稳定
 };
 
 #endif // JZ_GAME_RESOURCE_MANAGER_H_

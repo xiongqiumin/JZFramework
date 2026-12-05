@@ -345,7 +345,7 @@ private:
     int m_riverWidth = 0;
     JZPixmap m_castleArt[2];
     JZPixmap m_unitIcons[(int)UnitKind::Count];
-    std::shared_ptr<const JZSpriteActionSet> m_unitActions[2][(int)UnitKind::Count];
+    const JZSpriteActionSet* m_unitActions[2][(int)UnitKind::Count] = {};
 
     JZSpriteLayer m_units;
     JZSpriteLayer m_arrows;

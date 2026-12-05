@@ -1918,7 +1918,7 @@ WarScene::Unit* WarScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
     u.faceLeft = (team == Team::Red);   // 红方在右上, 初始朝左
     u.flipX = u.faceLeft;
     u.z = 1;
-    u.setActionSet(m_unitActions[(int)team][unitIndex(kind)].get());
+    u.setActionSet(m_unitActions[(int)team][unitIndex(kind)]);
     const int id = u.id;
     u.setActionEventCallback([this, id](const std::string& ev, int) {
         onUnitEvent(id, ev);

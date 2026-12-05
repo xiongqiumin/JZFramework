@@ -34,6 +34,9 @@ public:
     void setFrame(int index);
     void setSpeed(double speed);
     double speed() const { return m_speed; }
+    // 循环是播放参数: setClip 时用 clip->loop 初始化, 动作可用它覆盖。
+    void setLoop(bool loop) { m_loop = loop; }
+    bool loop() const { return m_loop; }
 
     // 推进 dt 秒; 逐帧补发进入事件, 不限制单次跨过的帧数。
     void advance(double dt, const FrameFn& onFrameEntered = FrameFn());
@@ -52,6 +55,7 @@ private:
     int m_frame = 0;
     double m_time = 0.0;
     double m_speed = 1.0;
+    bool m_loop = false;      // 由 setClip 初始化, 可被动作覆盖
     bool m_playing = false;
     bool m_finished = false;
 };

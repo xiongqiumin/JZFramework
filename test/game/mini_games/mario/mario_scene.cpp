@@ -153,10 +153,10 @@ void MarioScene::buildAtlas()
     m_enemyWalk.frames[0].source = JZRect(X(13) + 1, Y(13) + 1, 30, 30);
     m_enemyWalk.frames[1].source = JZRect(X(14) + 1, Y(14) + 1, 30, 30);
 
-    m_walkClip = std::make_shared<JZAnimClip>(m_playerWalk);
-    m_jumpClip = std::make_shared<JZAnimClip>(m_playerJump);
-    m_coinClip = std::make_shared<JZAnimClip>(m_coinAnim);
-    m_enemyClip = std::make_shared<JZAnimClip>(m_enemyWalk);
+    m_walkClip = &m_playerWalk;
+    m_jumpClip = &m_playerJump;
+    m_coinClip = &m_coinAnim;
+    m_enemyClip = &m_enemyWalk;
 }
 
 void MarioScene::buildLevel()
@@ -201,7 +201,7 @@ void MarioScene::resetPlayer()
     m_player.height = 30;
     m_player.anchorX = m_player.anchorY = 0.5;
     m_player.z = 5;
-    m_player.setAnimation(m_walkClip.get(), true);
+    m_player.setAnimation(m_walkClip, true);
     m_vx = m_vy = 0;
     m_onGround = true;
     m_prevBottom = m_player.y + 15;
@@ -227,7 +227,7 @@ void MarioScene::startPlay()
         s.width = s.height = 20;
         s.anchorX = s.anchorY = 0.5;
         s.z = 2;
-        s.setAnimation(m_coinClip.get(), true);
+        s.setAnimation(m_coinClip, true);
     }
     const int enemyCols[] = { 17, 35, 46, 66, 72 };
     for (int c : enemyCols) {
@@ -238,7 +238,7 @@ void MarioScene::startPlay()
         e.anchorX = e.anchorY = 0.5;
         e.z = 4;
         e.vx = 60;
-        e.setAnimation(m_enemyClip.get(), true);
+        e.setAnimation(m_enemyClip, true);
     }
 
     m_score = m_collected = 0;
@@ -369,7 +369,7 @@ void MarioScene::update(double dt)
     if (jump && m_onGround) {
         m_vy = -520;
         m_onGround = false;
-        m_player.setAnimation(m_jumpClip.get(), true);
+        m_player.setAnimation(m_jumpClip, true);
     }
 
     // ---- 垂直移动 / 落地 ----
@@ -378,8 +378,8 @@ void MarioScene::update(double dt)
     m_onGround = my.blockedY && m_vy > 0.0;
     if (my.blockedY)
         m_vy = 0;
-    if (m_onGround && m_player.animation() != m_walkClip.get())
-        m_player.setAnimation(m_walkClip.get(), true);
+    if (m_onGround && m_player.animation() != m_walkClip)
+        m_player.setAnimation(m_walkClip, true);
 
     // ---- 动画推进 (固定逻辑步) ----
     m_coins.advanceAnimations(dt);

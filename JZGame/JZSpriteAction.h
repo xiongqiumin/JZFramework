@@ -15,13 +15,13 @@
 struct JZGAME_API JZSpriteAction
 {
     std::string name;
-    std::shared_ptr<const JZAnimClip> clip;
+    const JZAnimClip* clip = nullptr;   // 借用: 由 JZGameResourceManager 持有
     bool loop = false;   // 缺省不循环: 一次性动作忘了设 loop 会被当成循环, 永远播不完
     double speed = 1.0;
     std::map<int, std::string> events;   // 帧号 -> 事件名 (如攻击命中帧)
 };
 
-// 命名 clip 表; 多个精灵共享同一份 (shared_ptr)。
+// 命名 clip 表; 由 JZGameResourceManager 统一持有, 精灵只借用裸指针。
 class JZGAME_API JZSpriteActionSet
 {
 public:

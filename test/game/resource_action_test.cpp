@@ -9,6 +9,7 @@
 #include "JZPainter.h"
 #include "JZPlatform.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -113,11 +114,21 @@ int test_game_resource_action()
         "\"actionSets\":{\"hero\":{"
         "\"attack\":{\"clip\":\"walk\",\"events\":{\"1\":\"hit\"}},"
         "\"die\":{\"clip\":\"die\"},"
+        "\"stop\":{\"clip\":\"walk\",\"loop\":false},"
         "\"mixed\":{\"clip\":\"mixed\"}}}}");
 
     JZGameResourceManager manager;
     JZGameResourceManager* res = &manager;
     check(res->loadManifest(manifest), "manifest loads");
+    const auto pixmapNames = res->pixmapNameList();
+    const auto clipNames = res->clipNameList();
+    const auto actionSetNames = res->actionSetNameList();
+    check(std::find(pixmapNames.begin(), pixmapNames.end(), "sheet") != pixmapNames.end(),
+          "pixmapNameList lists pixmap keys");
+    check(std::find(clipNames.begin(), clipNames.end(), "hero/walk") != clipNames.end(),
+          "clipNameList lists clips from lazily loaded animations");
+    check(std::find(actionSetNames.begin(), actionSetNames.end(), "hero") != actionSetNames.end(),
+          "actionSetNameList lists action sets");
     const JZPixmap tex = res->pixmap("sheet");
     check(!tex.isNull() && tex.width() == 32, "plist atlas texture loads");
     auto clip = res->clip("hero/walk");
@@ -168,7 +179,7 @@ int test_game_resource_action()
             JZAnimatedSprite t;
             t.width = t.height = 16;
             t.x = t.y = 32;
-            t.setAnimation(trimClip.get(), false);
+            t.setAnimation(trimClip, false);
             t.draw(&p);
         }
         const JZColor left = pixel(canvas, 27, 32);
@@ -214,7 +225,7 @@ int test_game_resource_action()
           "action set built from manifest");
 
     JZAnimatedSprite hero;
-    hero.setActionSet(actions.get());
+    hero.setActionSet(actions);
     check(hero.playAction("attack"), "playAction by name works");
     check(hero.currentAction() == "attack", "current action name tracks");
 
@@ -235,8 +246,14 @@ int test_game_resource_action()
     check(finished == 1, "die completion fires once");
     check(hero.isActionFinished(), "action finished flag set");
 
+    JZAnimatedSprite stopSprite;
+    stopSprite.setActionSet(actions);
+    check(stopSprite.playAction("stop"), "loop override action plays");
+    stopSprite.advance(2.2);
+    check(stopSprite.isActionFinished(), "action loop:false overrides looping clip");
+
     JZAnimatedSprite mixedSprite;
-    mixedSprite.setActionSet(actions.get());
+    mixedSprite.setActionSet(actions);
     int mixedFinished = 0;
     mixedSprite.setActionFinishedCallback([&](const std::string& name) {
         if (name == "mixed") ++mixedFinished;

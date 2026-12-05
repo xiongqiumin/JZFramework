@@ -362,11 +362,11 @@ JZPixmap JZGameResourceManager::buildClipTexture(const ClipDef& def) const
     return m_pixmaps.count(def.texture) ? m_pixmaps.at(def.texture) : JZPixmap();
 }
 
-std::shared_ptr<const JZAnimClip> JZGameResourceManager::clip(const std::string& key)
+const JZAnimClip* JZGameResourceManager::clip(const std::string& key)
 {
     auto it = m_clips.find(key);
     if (it != m_clips.end())
-        return it->second;
+        return &it->second;
 
     // 限定名 "别名/帧组": 第一次用到时加载对应动画文件。
     const size_t slash = key.find('/');
@@ -412,16 +412,15 @@ std::shared_ptr<const JZAnimClip> JZGameResourceManager::clip(const std::string&
     if (c.isEmpty())
         return nullptr;
 
-    std::shared_ptr<const JZAnimClip> out(new JZAnimClip(c));
-    m_clips[key] = out;
-    return out;
+    const auto inserted = m_clips.emplace(key, c);
+    return &inserted.first->second;
 }
 
-std::shared_ptr<const JZSpriteActionSet> JZGameResourceManager::actions(const std::string& key)
+const JZSpriteActionSet* JZGameResourceManager::actions(const std::string& key)
 {
     auto it = m_actionSets.find(key);
     if (it != m_actionSets.end())
-        return it->second;
+        return &it->second;
     // v2: 短名就是 manifest 里的动画别名, 第一次用到才读那个动画文件。
     if (m_actionDefs.find(key) == m_actionDefs.end() && m_animationFiles.count(key))
         loadAnimation(key);
@@ -441,16 +440,46 @@ std::shared_ptr<const JZSpriteActionSet> JZGameResourceManager::actions(const st
         a.events = def.events;
         if (!a.clip)
             continue;
-        // loop/speed 是播放参数, 存到 clip 的副本上 (clip 本身是共享数据)。
-        if (a.loop != a.clip->loop || a.speed != 1.0) {
-            JZAnimClip adjusted = *a.clip;
-            adjusted.loop = a.loop;
-            a.clip.reset(new JZAnimClip(adjusted));
-        }
+        // loop/speed 是播放参数, 由 JZAnimPlayer 在 playAction 时套用, clip 本身保持共享数据。
         set.add(a);
     }
-    std::shared_ptr<const JZSpriteActionSet> out(new JZSpriteActionSet(set));
-    m_actionSets[key] = out;
+    const auto inserted = m_actionSets.emplace(key, set);
+    return &inserted.first->second;
+}
+
+std::vector<std::string> JZGameResourceManager::pixmapNameList() const
+{
+    std::vector<std::string> out;
+    out.reserve(m_pixDefs.size());
+    for (const auto& pair : m_pixDefs)
+        out.push_back(pair.first);
+    return out;
+}
+
+std::vector<std::string> JZGameResourceManager::clipNameList()
+{
+    // clip 定义在动画文件里懒加载; 列名字时先读完, 否则只能看到已用过的。
+    for (const auto& pair : m_animationFiles) {
+        if (!m_loadedAnimations.count(pair.first))
+            loadAnimation(pair.first);
+    }
+    std::vector<std::string> out;
+    out.reserve(m_clipDefs.size());
+    for (const auto& pair : m_clipDefs)
+        out.push_back(pair.first);
+    return out;
+}
+
+std::vector<std::string> JZGameResourceManager::actionSetNameList()
+{
+    for (const auto& pair : m_animationFiles) {
+        if (!m_loadedAnimations.count(pair.first))
+            loadAnimation(pair.first);
+    }
+    std::vector<std::string> out;
+    out.reserve(m_actionDefs.size());
+    for (const auto& pair : m_actionDefs)
+        out.push_back(pair.first);
     return out;
 }
 

@@ -5,6 +5,7 @@
 void JZAnimPlayer::setClip(const JZAnimClip* clip, bool autoPlay)
 {
     m_clip = clip;
+    m_loop = clip ? clip->loop : false;
     m_frame = 0;
     m_time = 0.0;
     m_finished = false;
@@ -14,6 +15,7 @@ void JZAnimPlayer::setClip(const JZAnimClip* clip, bool autoPlay)
 void JZAnimPlayer::clear()
 {
     m_clip = nullptr;
+    m_loop = false;
     resetProgress();
 }
 
@@ -65,7 +67,7 @@ void JZAnimPlayer::advance(double dt, const FrameFn& onFrameEntered)
         m_time -= dur;
         if (m_frame + 1 < (int)m_clip->frames.size()) {
             ++m_frame;
-        } else if (m_clip->loop) {
+        } else if (m_loop) {
             m_frame = 0;
         } else {
             m_frame = (int)m_clip->frames.size() - 1;

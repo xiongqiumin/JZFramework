@@ -109,7 +109,7 @@ void JZAnimatedSprite::fireFrame(int frame)
     if (!action)
         return;
     // 循环动画每绕回第 0 帧就是新一轮, 事件要能再发 (如每圈的脚步声/命中帧)。
-    if (frame == 0 && m_player.clip() && m_player.clip()->loop)
+    if (frame == 0 && m_player.loop())
         std::fill(m_firedEvents.begin(), m_firedEvents.end(), 0);
     if (frame < 0 || frame >= (int)m_firedEvents.size() || m_firedEvents[frame])
         return;
@@ -132,7 +132,8 @@ bool JZAnimatedSprite::playAction(const std::string& name)
     if (!action || !action->clip || action->clip->isEmpty())
         return false;
 
-    setAnimation(action->clip.get(), true);    // 清掉旧动作状态, 从头播
+    setAnimation(action->clip, true);          // 清掉旧动作状态, 从头播
+    m_player.setLoop(action->loop);
     m_player.setSpeed(action->speed);
     m_actionName = name;
     m_firedEvents.assign((size_t)action->clip->frameCount(), 0);

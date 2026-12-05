@@ -61,10 +61,10 @@ private:
     JZAnimClip m_coinAnim;
     JZAnimClip m_enemyWalk;
 
-    std::shared_ptr<const JZAnimClip> m_walkClip;
-    std::shared_ptr<const JZAnimClip> m_jumpClip;
-    std::shared_ptr<const JZAnimClip> m_coinClip;
-    std::shared_ptr<const JZAnimClip> m_enemyClip;
+    const JZAnimClip* m_walkClip = nullptr;   // 借用上面场景自己持有的 clip
+    const JZAnimClip* m_jumpClip = nullptr;
+    const JZAnimClip* m_coinClip = nullptr;
+    const JZAnimClip* m_enemyClip = nullptr;
 
     JZSpriteLayer m_coins;
     JZSpriteLayer m_enemies;

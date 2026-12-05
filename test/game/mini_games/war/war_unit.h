@@ -71,7 +71,11 @@ struct WarUnit : public JZAnimatedSprite
 
     WarOrder order = WarOrder::Guard;
     WarCell guardCell{0, 0};
+    WarWorldPoint guardWorld{0, 0};      // 精确守卫点; 点击移动完成后停在这里
+    bool hasGuardWorld = false;
     WarCell moveTarget{0, 0};
+    WarWorldPoint moveTargetWorld{0, 0};  // 精确世界终点; AI/RL 格子命令退化为格心
+    bool hasWorldTarget = false;          // 点击命令使用精确坐标, 格子命令走原逻辑
     int chaseId = -1;
     int followId = -1;          // Order::Follow 跟随的友方单位
     int gatherMine = -1;        // Order::Gather 的矿索引
@@ -80,6 +84,7 @@ struct WarUnit : public JZAnimatedSprite
     // 玩家命令路径: 进攻移动的目标点 / 巡逻点序列。与 A* 的临时 path 分开,
     // 交战打断后还能回到原来的目标。
     std::vector<WarCell> commandPath;
+    std::vector<WarWorldPoint> commandPathWorld;  // 与 commandPath 平行的精确巡逻点
     size_t commandIndex = 0;
 
     double xp = 0;

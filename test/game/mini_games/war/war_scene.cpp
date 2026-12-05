@@ -652,28 +652,132 @@ bool WarScene::reachedMoveTarget(const WarUnit& u, WarCell goal) const
     return u.shapeWorld().intersects(JZShape2D::rect(body));
 }
 
+WarCell WarScene::cellOfWorld(const WarWorldPoint& p) const
+{
+    int col = 0, row = 0;
+    return m_map.cellAtWorld(p.first, p.second, col, row)
+        ? WarCell(col, row) : WarCell(-1, -1);
+}
+
+WarWorldPoint WarScene::snapWorldGoal(const WarUnit& u, const WarWorldPoint& goal) const
+{
+    const WarCell cell = cellOfWorld(goal);
+    if (cell.first >= 0 && walkableAt(cell.first, cell.second))
+        return goal;
+
+    // 点到不可走区域: 找最近可走格, 再把点击点夹进该格内的可站区域。
+    std::vector<WarCell> frontier;
+    if (cell.first >= 0)
+        frontier.push_back(cell);
+    std::vector<bool> seen(kCols * kRows, false);
+    if (cell.first >= 0)
+        seen[cell.second * kCols + cell.first] = true;
+
+    for (int ring = 0; ring < kCols + kRows && !frontier.empty(); ++ring) {
+        WarWorldPoint best{-1, -1};
+        double bestD = 1e100;
+        std::vector<WarCell> next;
+        for (const WarCell& cur : frontier) {
+            for (const auto& d : kRectNeighbors) {
+                const int nc = cur.first + d[0], nr = cur.second + d[1];
+                if (!inMap(nc, nr))
+                    continue;
+                const size_t idx = (size_t)(nr * kCols + nc);
+                if (seen[idx])
+                    continue;
+                seen[idx] = true;
+                if (!walkableAt(nc, nr)) {
+                    next.push_back(WarCell(nc, nr));
+                    continue;
+                }
+                const JZRectF body = m_map.tileBody(nc, nr);
+                const double r = u.hitRadius > 0 ? u.hitRadius : 12.0;
+                const double x = std::max(body.x() + r,
+                                          std::min(body.right() - r, goal.first));
+                const double y = std::max(body.y() + r,
+                                          std::min(body.bottom() - r, goal.second));
+                if (!canStandTerrain(u, x, y))
+                    continue;
+                const double dd = dist2(x, y, goal.first, goal.second);
+                if (dd < bestD) {
+                    bestD = dd;
+                    best = WarWorldPoint(x, y);
+                }
+            }
+        }
+        if (best.first >= 0)
+            return best;
+        frontier.swap(next);
+    }
+    return WarWorldPoint(u.x, u.y);
+}
+
 WarCell WarScene::movePathGoal(const WarUnit& u, WarCell goal) const
 {
     if (walkableAt(goal.first, goal.second))
         return goal;
     if (const WarCastle* c = castleAt(goal))
         return castleApproach(*c, u);
-    // 矿或其它实心格: 选离自己最近的可走相邻格
-    WarCell best{-1, -1};
-    double bestD = 1e100;
-    for (const auto& d : kRectNeighbors) {
-        const int nc = goal.first + d[0], nr = goal.second + d[1];
-        if (!walkableAt(nc, nr))
-            continue;
-        double x = 0, y = 0;
-        m_map.tileCenter(nc, nr, x, y);
-        const double dd = dist2(u.x, u.y, x, y);
-        if (dd < bestD) {
-            bestD = dd;
-            best = WarCell(nc, nr);
+
+    // 点到海/矿/障碍: 从点击格向外找最近可走格; 同一圈里选离单位最近的。
+    std::vector<WarCell> frontier;
+    frontier.push_back(goal);
+    std::vector<bool> seen(kCols * kRows, false);
+    if (inMap(goal.first, goal.second))
+        seen[goal.second * kCols + goal.first] = true;
+
+    for (int ring = 0; ring < kCols + kRows && !frontier.empty(); ++ring) {
+        WarCell best{-1, -1};
+        double bestD = 1e100;
+        std::vector<WarCell> next;
+        for (const WarCell& cell : frontier) {
+            for (const auto& d : kRectNeighbors) {
+                const int nc = cell.first + d[0], nr = cell.second + d[1];
+                if (!inMap(nc, nr))
+                    continue;
+                const size_t idx = (size_t)(nr * kCols + nc);
+                if (seen[idx])
+                    continue;
+                seen[idx] = true;
+                if (!walkableAt(nc, nr)) {
+                    next.push_back(WarCell(nc, nr));
+                    continue;
+                }
+                double x = 0, y = 0;
+                m_map.tileCenter(nc, nr, x, y);
+                const double dd = dist2(u.x, u.y, x, y);
+                if (dd < bestD) {
+                    bestD = dd;
+                    best = WarCell(nc, nr);
+                }
+            }
         }
+        if (best.first >= 0)
+            return best;
+        frontier.swap(next);
     }
-    return best.first >= 0 ? best : goal;
+    return u.cell;
+}
+
+bool WarScene::moveToWorld(WarUnit& u, const WarWorldPoint& goal, double dt)
+{
+    const WarCell cell = cellOfWorld(goal);
+    if (cell.first < 0)
+        return false;
+
+    // 格子 A* 只负责走到目标格; 到达格内后继续走到精确点击点。
+    const WarCell navCell = movePathGoal(u, cell);
+    const bool atNavCell = u.pathGoal == navCell && u.pathIndex >= u.path.size();
+    if (atNavCell) {
+        const double dx = goal.first - u.x, dy = goal.second - u.y;
+        if (dx * dx + dy * dy <= 2.0 * 2.0)
+            return true;
+        stepToward(u, goal.first, goal.second, dt);
+        return false;
+    }
+    if (moveTo(u, navCell, dt))
+        return false;
+    return u.pathGoal == navCell && u.pathIndex >= u.path.size();
 }
 
 bool WarScene::moveTo(WarUnit& u, WarCell goal, double dt)
@@ -683,14 +787,17 @@ bool WarScene::moveTo(WarUnit& u, WarCell goal, double dt)
     if (m_map.cellAtWorld(u.x, u.y, cc, cr))
         u.cell = WarCell(cc, cr);
 
-    if (reachedMoveTarget(u, goal)) {
+    const WarCell navGoal = movePathGoal(u, goal);
+    const bool goalChanged = u.pathGoal != navGoal;
+    const bool hasPath = !goalChanged && u.pathIndex < u.path.size();
+
+    // 还有路就继续走; 只有没路时才按目标碰撞体判"已经到了"。
+    if (!hasPath && reachedMoveTarget(u, goal)) {
         u.localPath.clear();
         u.localIndex = 0;
         return true;
     }
 
-    const WarCell navGoal = movePathGoal(u, goal);
-    const bool goalChanged = u.pathGoal != navGoal;
     // 局部微路径不挡全局重算: 它只改"怎么走", 不改"去哪"。
     if (goalChanged || u.path.empty() || u.pathIndex >= u.path.size() ||
         u.repathCd <= 0) {
@@ -806,8 +913,12 @@ bool WarScene::moveTo(WarUnit& u, WarCell goal, double dt)
 
 bool WarScene::inAttackRange(const WarUnit& u, const WarUnit& v) const
 {
+    // units.csv 的 range 是两个碰撞圆边缘之间的距离。
+    const double ur = u.hitRadius > 0 ? u.hitRadius : 12.0;
+    const double vr = v.hitRadius > 0 ? v.hitRadius : 12.0;
+    const double reach = WarUnitType::range(u.kind) + ur + vr;
     const double dx = v.x - u.x, dy = v.y - u.y;
-    return dx * dx + dy * dy <= WarUnitType::range(u.kind) * WarUnitType::range(u.kind);
+    return dx * dx + dy * dy <= reach * reach;
 }
 
 // 直接朝一个点走 (贴身追击用): 与 moveTo 同一套碰撞/滑动/卡住处理, 但不走格子路径。
@@ -821,8 +932,10 @@ void WarScene::stepToward(WarUnit& u, double tx, double ty, double dt)
 
     bool moved = false;
     if (d > 1e-6) {
-        const double nx = u.x + dx / d * step;
-        const double ny = u.y + dy / d * step;
+        // 最后一步只走到目标, 不越过; 否则下一帧会反向拉回, 出现抖动。
+        const double walk = std::min(step, d);
+        const double nx = u.x + dx / d * walk;
+        const double ny = u.y + dy / d * walk;
         if (canStand(u, nx, ny)) {
             u.x = nx;
             u.y = ny;
@@ -998,7 +1111,9 @@ bool WarScene::randomWalk(WarUnit& u)
 
 WarCell WarScene::approachCellFor(const WarUnit& u, const WarUnit& target) const
 {
-    const double range = WarUnitType::range(u.kind);
+    const double ur = u.hitRadius > 0 ? u.hitRadius : 12.0;
+    const double tr = target.hitRadius > 0 ? target.hitRadius : 12.0;
+    const double range = WarUnitType::range(u.kind) + ur + tr;
     WarCell best{-1, -1};
     double bestScore = 1e100;
     // 优先找“能站、且在攻击射程内”的邻格; 没有就退回任意可站邻格。
@@ -1098,6 +1213,16 @@ void WarScene::orderAttackMove(WarUnit& u, WarCell goal)
     WarUnitBehavior::orderAttackMove(u, goal);
 }
 
+void WarScene::orderMoveWorld(WarUnit& u, const WarWorldPoint& goal)
+{
+    WarUnitBehavior::orderMoveWorld(u, goal);
+}
+
+void WarScene::orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal)
+{
+    WarUnitBehavior::orderAttackMoveWorld(u, goal);
+}
+
 void WarScene::orderAttackUnit(WarUnit& u, int targetId)
 {
     WarUnitBehavior::orderAttackUnit(u, targetId);
@@ -1106,6 +1231,15 @@ void WarScene::orderAttackUnit(WarUnit& u, int targetId)
 void WarScene::orderPatrol(WarUnit& u, const std::vector<WarCell>& points)
 {
     WarUnitBehavior::orderPatrol(u, points);
+}
+
+void WarScene::orderPatrolWorld(WarUnit& u, const std::vector<WarWorldPoint>& points)
+{
+    std::vector<WarCell> cells;
+    cells.reserve(points.size());
+    for (const WarWorldPoint& p : points)
+        cells.push_back(cellOfWorld(p));
+    WarUnitBehavior::orderPatrolWorld(u, points, cells);
 }
 
 void WarScene::orderFollow(WarUnit& u, int targetId)
@@ -1122,6 +1256,9 @@ void WarScene::orderGather(WarUnit& u, int mineIndex)
 
 void WarScene::orderGuard(WarUnit& u)
 {
+    u.guardCell = u.cell;
+    u.guardWorld = WarWorldPoint(u.x, u.y);
+    u.hasGuardWorld = true;
     WarUnitBehavior::orderGuard(u);
 }
 
@@ -1143,23 +1280,17 @@ WarScene::PointCommand WarScene::heldPointCommand() const
 
 void WarScene::orderAtWorldPoint(const JZPoint& world, PointCommand cmd)
 {
-    int col = 0, row = 0;
-    if (!m_map.cellAtWorld(world.x(), world.y(), col, row))
-        return;
-    const WarCell goal(col, row);
+    const WarWorldPoint click(world.x(), world.y());
     const auto units = selectedUnits();
     setAutoPilot(false);
     for (WarUnit* u : units) {
-        const WarCell dest = movePathGoal(*u, goal);
-        if (dest.first < 0)
-            continue;
+        const WarWorldPoint dest = snapWorldGoal(*u, click);
         if (cmd == PointCommand::Patrol) {
-            if (dest != u->cell)
-                orderPatrol(*u, {u->cell, dest});
+            orderPatrolWorld(*u, {WarWorldPoint(u->x, u->y), dest});
         } else if (cmd == PointCommand::AttackMove) {
-            orderAttackMove(*u, dest);
+            orderAttackMoveWorld(*u, dest);
         } else {
-            orderMove(*u, dest);
+            orderMoveWorld(*u, dest);
         }
     }
 }
@@ -1868,6 +1999,8 @@ WarUnit* WarScene::spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell)
     u.guardCell = cell;
     u.order = WarOrder::Guard;
     m_map.tileCenter(cell.first, cell.second, u.x, u.y);
+    u.guardWorld = WarWorldPoint(u.x, u.y);
+    u.hasGuardWorld = true;
     // 组合式技能与初始生命: 由单位行为模块按兵种表实例化。
     WarUnitBehavior::applyKind(u, kind);
     // 显示尺寸取该动画文件统一的 sourceSize; 各帧 sourceColorRect 保留相对位移。
@@ -2368,12 +2501,14 @@ void WarScene::update(double dt)
             setAutoPilot(false);
             for (WarUnit* u : units)
                 orderHold(*u);
+            setSelection({});
         }
         if (justPressed(JZKey::Key_G)) {
             const auto units = selectedUnits();
             setAutoPilot(false);
             for (WarUnit* u : units)
                 orderGuard(*u);
+            setSelection({});
         }
     }
 
@@ -2767,6 +2902,7 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         // 右键反馈: 清掉旧命令路径/目标后, 在点击点放一个灰色小爆点。
         burstAt(wp.x(), wp.y(), 6, miniParticleArt().gray, 6, 0);
 
+        // 右键是目标命令, 下令后保持当前选择。
         if (WarUnit* enemy = unitAt(wp.x(), wp.y(), (int)WarTeam::Red)) {
             const auto units = selectedUnits();
             setAutoPilot(false);
@@ -2796,18 +2932,19 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         }
         const int castle = castleIndexAt(WarCell(col, row));
         if (castle >= 0 && m_castles[castle].team == WarTeam::Red) {
+            const WarWorldPoint click(wp.x(), wp.y());
             const auto units = selectedUnits();
             setAutoPilot(false);
             for (WarUnit* u : units)
-                orderAttackMove(*u, WarCell(col, row));
+                orderAttackMoveWorld(*u, snapWorldGoal(*u, click));
             return;
         }
-        if (walkableAt(col, row)) {
-            const auto units = selectedUnits();
-            setAutoPilot(false);
-            for (WarUnit* u : units)
-                orderMove(*u, WarCell(col, row));
-        }
+        // 普通空地/不可走地形: 吸附到最近可站世界点后移动。
+        const WarWorldPoint click(wp.x(), wp.y());
+        const auto units = selectedUnits();
+        setAutoPilot(false);
+        for (WarUnit* u : units)
+            orderMoveWorld(*u, snapWorldGoal(*u, click));
         return;
     }
     if (event->button != JZMouseEvent::LeftButton)
@@ -2844,6 +2981,7 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         const PointCommand cmd = heldPointCommand();
         if (cmd != PointCommand::None && !m_selectedIds.empty()) {
             orderAtWorldPoint(w, cmd);
+            setSelection({});
             return;
         }
         camera().setPosition(w.x(), w.y());
@@ -2885,21 +3023,27 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
                     setAutoPilot(false);
                     for (WarUnit* u : units)
                         orderAttackUnit(*u, enemy->id);
+                    // A 点敌人是目标命令, 保持选择; M 点敌人按点地命令处理后取消选择。
+                    if (cmd != PointCommand::AttackMove)
+                        setSelection({});
                     return;
                 }
                 int ec = 0, er = 0;
                 if (m_map.cellAtWorld(wp.x(), wp.y(), ec, er)) {
                     const int castle = castleIndexAt(WarCell(ec, er));
                     if (castle >= 0 && m_castles[castle].team == WarTeam::Red) {
+                        const WarWorldPoint click(wp.x(), wp.y());
                         const auto units = selectedUnits();
                         setAutoPilot(false);
                         for (WarUnit* u : units)
-                            orderAttackMove(*u, WarCell(ec, er));
+                            orderAttackMoveWorld(*u, snapWorldGoal(*u, click));
+                        setSelection({});
                         return;
                     }
                 }
             }
             orderAtWorldPoint(wp, cmd);
+            setSelection({});
         }
     }
 
@@ -2973,7 +3117,8 @@ void WarScene::sceneMouseReleaseEvent(JZSceneMouseEvent* event)
         return;
     }
 
-    // 左键单击空地不移动; 右键才下令。
+    // 左键单击空地: 取消选择, 不下令。
+    setSelection({});
 }
 
 std::string WarScene::debugText() const

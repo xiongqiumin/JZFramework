@@ -24,6 +24,7 @@ enum class WarOrder {
 };
 
 using WarCell = std::pair<int, int>;
+using WarWorldPoint = std::pair<double, double>;
 
 // 兵种纯数据访问: 所有值来自 WarSkills 读的 units.csv, 这里只加兜底。
 class WarUnitType

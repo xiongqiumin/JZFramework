@@ -63,6 +63,8 @@ void clearPath(WarUnit& u)
     // swing* 是动画 hit 帧的挂起目标, 不随命令切换清空。
     u.followId = -1;
     u.gatherMine = -1;
+    u.hasWorldTarget = false;
+    u.commandPathWorld.clear();
 }
 
 } // namespace
@@ -72,6 +74,7 @@ void WarUnitBehavior::orderMove(WarUnit& u, WarCell goal)
     u.hold = false;
     u.order = WarOrder::Move;
     u.moveTarget = goal;
+    u.hasWorldTarget = false;
     u.chaseId = -1;
     u.targetCastle = -1;
     u.commandPath.clear();
@@ -84,11 +87,26 @@ void WarUnitBehavior::orderAttackMove(WarUnit& u, WarCell goal)
     u.hold = false;
     u.order = WarOrder::AttackMove;
     u.moveTarget = goal;
+    u.hasWorldTarget = false;
     u.chaseId = -1;
     u.targetCastle = -1;
     u.commandPath.clear();
     u.commandIndex = 0;
     clearPath(u);
+}
+
+void WarUnitBehavior::orderMoveWorld(WarUnit& u, const WarWorldPoint& goal)
+{
+    orderMove(u, u.cell);
+    u.moveTargetWorld = goal;
+    u.hasWorldTarget = true;
+}
+
+void WarUnitBehavior::orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal)
+{
+    orderAttackMove(u, u.cell);
+    u.moveTargetWorld = goal;
+    u.hasWorldTarget = true;
 }
 
 void WarUnitBehavior::orderAttackUnit(WarUnit& u, int targetId)
@@ -105,13 +123,24 @@ void WarUnitBehavior::orderAttackUnit(WarUnit& u, int targetId)
 void WarUnitBehavior::orderPatrol(WarUnit& u, std::vector<WarCell> points)
 {
     u.hold = false;
+    u.hasWorldTarget = false;
     u.order = points.empty() ? WarOrder::Guard : WarOrder::Patrol;
     u.commandPath = std::move(points);
+    u.commandPathWorld.clear();
     u.commandIndex = 0;
     u.moveTarget = u.commandPath.empty() ? u.cell : u.commandPath[0];
     u.chaseId = -1;
     u.targetCastle = -1;
     clearPath(u);
+}
+
+void WarUnitBehavior::orderPatrolWorld(WarUnit& u, const std::vector<WarWorldPoint>& points,
+                                       const std::vector<WarCell>& cells)
+{
+    orderPatrol(u, cells);
+    u.commandPathWorld = points;
+    u.moveTargetWorld = points.empty() ? WarWorldPoint(u.x, u.y) : points[0];
+    u.hasWorldTarget = !points.empty();
 }
 
 void WarUnitBehavior::orderFollow(WarUnit& u, int targetId)
@@ -157,6 +186,8 @@ void WarUnitBehavior::orderHold(WarUnit& u)
     u.hold = false;
     u.order = WarOrder::Hold;
     u.guardCell = u.cell;
+    u.guardWorld = WarWorldPoint(u.x, u.y);
+    u.hasGuardWorld = true;
     u.chaseId = -1;
     u.targetCastle = -1;
     u.commandPath.clear();

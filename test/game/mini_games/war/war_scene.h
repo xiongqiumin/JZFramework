@@ -159,8 +159,11 @@ private:
     void setAction(WarUnit& u, const std::string& name);
     void repathTo(WarUnit& u, WarCell goal);
     bool moveTo(WarUnit& u, WarCell goal, double dt);     // true = 已到
+    bool moveToWorld(WarUnit& u, const WarWorldPoint& goal, double dt);
     bool reachedMoveTarget(const WarUnit& u, WarCell goal) const;  // 按目标碰撞体积判到达
     WarCell movePathGoal(const WarUnit& u, WarCell goal) const;        // 实心目标改走到邻格
+    WarWorldPoint snapWorldGoal(const WarUnit& u, const WarWorldPoint& goal) const;
+    WarCell cellOfWorld(const WarWorldPoint& p) const;
     void faceTo(WarUnit& u, double tx);
     bool inAttackRange(const WarUnit& u, const WarUnit& v) const;
     // 直接朝一个点走 (贴身追击): 与 moveTo 同一套碰撞/滑动/卡住处理, 不走格子路径
@@ -181,8 +184,11 @@ private:
     bool nearCastle(const WarUnit& u, const WarCastle& c) const;
     void orderMove(WarUnit& u, WarCell goal);
     void orderAttackMove(WarUnit& u, WarCell goal);
+    void orderMoveWorld(WarUnit& u, const WarWorldPoint& goal);
+    void orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal);
     void orderAttackUnit(WarUnit& u, int targetId);
     void orderPatrol(WarUnit& u, const std::vector<WarCell>& points);
+    void orderPatrolWorld(WarUnit& u, const std::vector<WarWorldPoint>& points);
     void orderFollow(WarUnit& u, int targetId);
     void orderGather(WarUnit& u, int mineIndex);
     void orderGuard(WarUnit& u);

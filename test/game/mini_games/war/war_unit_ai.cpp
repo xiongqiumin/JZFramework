@@ -115,18 +115,16 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
     }
 
     // 5) 兜底: 回守卫点, 到位后转回 Guard 等自动警戒。
-    root->add(new JZBehaviorAction([scene, selfOf](JZBehaviorTree&, double) {
+    root->add(new JZBehaviorAction([scene, selfOf](JZBehaviorTree&, double dt) {
         WarUnit* u = selfOf();
         if (!u)
             return JZBehaviorStatus::Failure;
         u->hold = false;
-        if (u->cell == u->guardCell) {
+        if (scene->moveToWorld(*u, u->guardWorld, dt)) {
             if (u->order != WarOrder::Guard)
-                WarUnitBehavior::stopToGuard(*u);
+                WarUnitBehavior::orderGuard(*u);
             return JZBehaviorStatus::Success;
         }
-        if (u->order != WarOrder::Move || u->moveTarget != u->guardCell)
-            scene->orderMove(*u, u->guardCell);
         return JZBehaviorStatus::Success;
     }, "回守卫点"));
 
@@ -183,7 +181,8 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
                                 u.order == WarOrder::Hold;
         if (u.hold || !autoEngage)
             return nullptr;
-        const double range = WarUnitType::range(u.kind);
+        const double ur = u.hitRadius > 0 ? u.hitRadius : 12.0;
+        const double range = WarUnitType::range(u.kind) + ur + 12.0;  // 目标半径默认 12
         const double search = (u.order == WarOrder::Hold) ? range : kAiAggro;
         WarUnit* target = scene->nearestEnemy(u, search);
         if (!target)
@@ -281,8 +280,7 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
                 return JZBehaviorStatus::Success;
             }
             const WarCell goal = scene->approachCellFor(*u, *leader);
-            if (goal.first < 0 || scene->reachedMoveTarget(*u, goal) ||
-                scene->moveTo(*u, goal, dt))
+            if (goal.first < 0 || scene->moveTo(*u, goal, dt))
                 idle(*u);
             return JZBehaviorStatus::Success;
         }, "贴到目标邻格"));
@@ -353,7 +351,12 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
             if (!u)
                 return JZBehaviorStatus::Failure;
             WarCell goal = u->guardCell;
+            WarWorldPoint goalWorld = WarWorldPoint(u->x, u->y);
             bool advancePatrol = false;
+            bool useWorldTarget = u->hasWorldTarget &&
+                (u->order == WarOrder::Move || u->order == WarOrder::AttackMove);
+            if (useWorldTarget)
+                goalWorld = u->moveTargetWorld;
             if (u->order == WarOrder::Move || u->order == WarOrder::AttackMove) {
                 goal = u->moveTarget;
             } else if (u->order == WarOrder::Patrol) {
@@ -364,11 +367,19 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
                     if (u->commandIndex >= u->commandPath.size())
                         u->commandIndex = 0;
                     goal = u->commandPath[u->commandIndex];
+                    if (u->hasWorldTarget &&
+                        u->commandIndex < u->commandPathWorld.size()) {
+                        goalWorld = u->commandPathWorld[u->commandIndex];
+                        useWorldTarget = true;
+                    }
                     advancePatrol = true;
                 }
             }
-            const bool atGoal = scene->reachedMoveTarget(*u, goal);
-            if (!atGoal && !scene->moveTo(*u, goal, dt))
+            // moveTo 自己判: 有路就继续走, 没路时才按目标碰撞体结束。
+            const bool reached = useWorldTarget
+                ? scene->moveToWorld(*u, goalWorld, dt)
+                : scene->moveTo(*u, goal, dt);
+            if (!reached)
                 return JZBehaviorStatus::Success;
 
             const int castle = scene->castleIndexAt(goal);
@@ -381,6 +392,8 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
                 u->commandIndex = (u->commandIndex + 1) % u->commandPath.size();
             } else if (u->order == WarOrder::Move || u->order == WarOrder::AttackMove) {
                 u->guardCell = goal;
+                u->guardWorld = useWorldTarget ? goalWorld : WarWorldPoint(u->x, u->y);
+                u->hasGuardWorld = true;
                 WarUnitBehavior::orderGuard(*u);
             }
             idle(*u);
@@ -401,11 +414,11 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
             WarUnit* u = selfOf();
             if (!u)
                 return JZBehaviorStatus::Failure;
-            if (scene->reachedMoveTarget(*u, u->guardCell)) {
+            const bool reached = u->hasGuardWorld
+                ? scene->moveToWorld(*u, u->guardWorld, dt)
+                : scene->moveTo(*u, u->guardCell, dt);
+            if (reached)
                 idle(*u);
-            } else {
-                scene->moveTo(*u, u->guardCell, dt);
-            }
             return JZBehaviorStatus::Success;
         }, "回守卫位"));
         root->add(seq);
@@ -478,7 +491,9 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
                 return;
             if (!WarUnitBehavior::isHurt(u, kCastleRetreatHp))
                 return;
-            if (scene->reachedMoveTarget(u, goal))
+            // 这里只看是否已经回到城堡范围; 有路时仍让命令树继续推进。
+            if (scene->reachedMoveTarget(u, goal) &&
+                u.order == WarOrder::Move && u.moveTarget == goal)
                 return;
             if (u.order != WarOrder::Move || u.moveTarget != goal)
                 scene->orderMove(u, goal);

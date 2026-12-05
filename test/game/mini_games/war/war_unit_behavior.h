@@ -19,8 +19,12 @@ public:
 
     static void orderMove(WarUnit& u, WarCell goal);
     static void orderAttackMove(WarUnit& u, WarCell goal);
+    static void orderMoveWorld(WarUnit& u, const WarWorldPoint& goal);
+    static void orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal);
     static void orderAttackUnit(WarUnit& u, int targetId);
     static void orderPatrol(WarUnit& u, std::vector<WarCell> points);
+    static void orderPatrolWorld(WarUnit& u, const std::vector<WarWorldPoint>& points,
+                                 const std::vector<WarCell>& cells);
     static void orderFollow(WarUnit& u, int targetId);
     static void orderGather(WarUnit& u, int mineIndex, WarCell mineCell);
     static void orderGuard(WarUnit& u);

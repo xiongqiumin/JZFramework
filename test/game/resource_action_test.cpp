@@ -209,15 +209,6 @@ int test_game_resource_action()
         check(b.x() == 24 && b.width() == 16, "flipX keeps the centered anchor in place");
     }
 
-    // 色相染色: 同一 key + delta 复用同一份结果 (只算一次), 不等同原图。
-    {
-        JZPixmap tinted = res->pixmapTinted("sheet", 140.0);
-        JZPixmap again = res->pixmapTinted("sheet", 140.0);
-        check(!tinted.isNull() && tinted.data() == again.data(),
-              "tinted pixmap is cached per (key, delta)");
-        check(tinted.data() != tex.data(), "tinted pixmap is a distinct bitmap");
-    }
-
     auto actions = res->actions("hero");
     check(actions && actions->find("attack") && actions->find("die"),
           "action set built from manifest");

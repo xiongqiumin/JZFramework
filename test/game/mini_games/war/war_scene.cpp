@@ -1910,11 +1910,11 @@ WarScene::Unit* WarScene::spawnUnitAt(Team team, UnitKind kind, Cell cell)
     u.hp = u.maxHp = unitHp(kind);
     // 组合式技能: 按兵种表实例化技能列表 (可多个), OnTick 冷却各自独立。
     u.skills = WarSkills::instance().makeSkillInstances(WarSkills::instance().unit((int)kind));
-    // 帧画布 224x256 (比例 0.875), 显示尺寸保持同比例; 整体缩到原来的 70%。
-    auto act_names = m_unitActions[(int)team][unitIndex(kind)]->names();
-    auto source_size = m_unitActions[(int)team][unitIndex(kind)]->find("idle")->clip->frames[0].source.size();
-    u.width = 224; // source_size.width() * 0.7;
-    u.height = 256; // source_size.height() * 0.7;
+    // 显示尺寸取该动画文件统一的 sourceSize; 各帧 sourceColorRect 保留相对位移。
+    const JZAnimFrame& idle_frame =
+        m_unitActions[(int)team][unitIndex(kind)]->find("idle")->clip->frames[0];
+    u.width = idle_frame.sourceW * 0.5;
+    u.height = idle_frame.sourceH * 0.5;
     u.faceLeft = (team == Team::Red);   // 红方在右上, 初始朝左
     u.flipX = u.faceLeft;
     u.z = 1;

@@ -38,12 +38,6 @@ public:
     // 按同一套路径规则读任意资源字节: JZResources 打包资源 -> manifest 所在目录。
     bool readFile(const std::string& rel, std::string& bytes) const;
 
-    // 色相染色: 只旋转 [hueMinDeg, hueMaxDeg] 区间内、饱和度足够的像素,
-    // 其余颜色 (皮肤/木头/金属) 保持不变。典型用法: 蓝队素材 -> 红队 (hueDelta≈140)。
-    // 结果按 (key, delta) 缓存, 只做一次; 之后绘制仍是零逐像素开销的贴图。
-    JZPixmap pixmapTinted(const std::string& key, double hueDeltaDeg,
-                          double hueMinDeg = 170.0, double hueMaxDeg = 290.0);
-
 private:
     struct PixDef {
         std::string file;

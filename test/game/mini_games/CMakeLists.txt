@@ -21,7 +21,10 @@ target_include_directories(test_game_mini_games PRIVATE ${CMAKE_CURRENT_SOURCE_D
 
 # war 资源: 按分组整目录拷 (data/ terrain/ castles/ units/ + manifest.json)。
 # 由 tools/gen_placeholder_assets.py 或 tools/export_assets.py 离线生成, 缺则启动时报错。
+# 先清空目标目录: copy_directory 不会删除源里已经没有的旧文件 (如旧 grid 帧条)。
 add_custom_command(TARGET test_game_mini_games POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E remove_directory
+            "$<TARGET_FILE_DIR:test_game_mini_games>/war_assets"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/war/assets"
             "$<TARGET_FILE_DIR:test_game_mini_games>/war_assets")

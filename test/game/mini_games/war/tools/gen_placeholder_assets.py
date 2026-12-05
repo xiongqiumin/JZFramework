@@ -302,10 +302,12 @@ def unit_frame_img(weapon, team_color, action, frame):
 
 def gen_unit_sheets(out_dir, units):
     """v2 结构: manifest 只做索引, 每个 (兵种,阵营) 一个 plist 动画目录。"""
-    from export_assets import center_frames, pack_frames, write_unit_plist
+    from export_assets import (cleanup_legacy_unit_pngs, pack_frames,
+                               unit_source_box, write_unit_plist)
 
     for sub in ('terrain', 'castles', 'units'):
         os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
+    cleanup_legacy_unit_pngs(os.path.join(out_dir, 'units'))
     manifest = {
         'version': 2,
         'data': dict((name[:-4], {'file': 'data/' + name})
@@ -383,9 +385,10 @@ def gen_unit_sheets(out_dir, units):
                 if hit:
                     act['events'] = {str(count - 1): 'hit'}
                 actions[action] = act
-            sheet, placed = pack_frames(center_frames(frames))
+            sheet, placed = pack_frames(frames)
             sheet.save(os.path.join(unit_dir, 'sheet.png'))
-            write_unit_plist(os.path.join(unit_dir, 'frames.plist'), placed)
+            write_unit_plist(os.path.join(unit_dir, 'frames.plist'), placed,
+                             unit_source_box(frames))
             anim_def = {'texture': 'sheet.png', 'plist': 'frames.plist',
                         'clips': clips, 'actionSets': {set_name: actions}}
             with open(os.path.join(unit_dir, 'animation.json'), 'w',

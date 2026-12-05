@@ -38,8 +38,8 @@ texture/plist 相对它自己所在目录; plist 的 textureFileName 相对 plis
 导出原则 (不要再加裁剪/补帧逻辑):
   1. 所有动作整组导出: DEF 的 group 里原来有多少帧就写多少帧, 一帧不裁、一帧不补。
   2. 保留 H3 原始体型: 取所有兵种全部动作的并集框, 全场共用同一个缩放系数;
-     再按每帧内容紧裁进 sheet.png, plist 的 sourceSize 保留 224x256 虚拟画布,
-     绘制时按 left/top 锚点还原, 不留透明空白也不抖动。
+     每个兵种再按自己所有帧的内容并集作为统一 sourceSize, 各帧 sourceColorRect/offset
+     保留动作间的相对位移, 不留透明空白也不逐帧抖动。
   3. 动作组号按 H3 实测: 0 行走 / 2 静止 / 5 死亡 / 11 近战向上攻击 /
      12 近战向下攻击 / 14 远程向上 / 15 远程向下。近战攻击用 g12, 远程攻击用 g15。
   4. 攻击帧间隔 = ATTACK_TOTAL_SECONDS(0.9s) / 组帧数; animations.csv 的 hit 列
@@ -594,29 +594,25 @@ def red_castle(img):
     return out
 
 
-def center_frames(frames):
-    """整组按自己的内容中心对齐到虚拟画布中心, flip 才绕人物中间翻转。
+def cleanup_legacy_unit_pngs(units_dir):
+    """删除旧 grid clip 留下的 <kind>_<team>_<action>.png。
 
-    全场共用一个 scale (体型比例不变), 但每个兵种有自己的内容中心; 之前用全场
-    并集中心贴图会让内容偏离画布中心, JZSprite 以画布中心为锚点翻转时就跳位。
+    新布局是 units/<kind>_<team>/{sheet.png,frames.plist,animation.json};
+    旧的平铺帧条 manifest 已不再引用, 留着只会重复占空间。
     """
-    # 锚点取 idle 组: 站立时翻转绕人物中心; 其它动作保留相对位移, 不逐帧居中。
-    idle = [(name, im) for name, im in frames if name.startswith('idle_')]
-    anchor_frames = idle or frames
-    boxes = [im.getbbox() for _, im in anchor_frames]
-    boxes = [b for b in boxes if b]
-    if not boxes:
-        return frames
-    cx = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) * 0.5
-    cy = (min(b[1] for b in boxes) + max(b[3] for b in boxes)) * 0.5
-    dx = int(round(SOURCE_W * 0.5 - cx))
-    dy = int(round(SOURCE_H * 0.5 - cy))
-    out = []
-    for name, im in frames:
-        canvas = Image.new('RGBA', (SOURCE_W, SOURCE_H), (0, 0, 0, 0))
-        canvas.paste(im, (dx, dy))
-        out.append((name, canvas))
-    return out
+    if not os.path.isdir(units_dir):
+        return 0
+    removed = 0
+    for name in os.listdir(units_dir):
+        path = os.path.join(units_dir, name)
+        if not os.path.isfile(path) or not name.endswith('.png'):
+            continue
+        if name.startswith('unit_'):
+            continue
+        if len(name[:-4].split('_')) >= 3:
+            os.remove(path)
+            removed += 1
+    return removed
 
 
 def pack_frames(frames):
@@ -645,8 +641,19 @@ def pack_frames(frames):
     return sheet, placed
 
 
-def write_unit_plist(path, placed):
-    """标准 Cocos2D plist: frame 是紧矩形, sourceSize 保留 224x256 虚拟画布。"""
+def unit_source_box(frames):
+    """整组帧的内容并集, 作为该动画文件的统一 sourceSize 画布。"""
+    boxes = [im.getbbox() for _, im in frames if im.getbbox()]
+    if not boxes:
+        return (0, 0, 1, 1)
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def write_unit_plist(path, placed, source_box):
+    """标准 plist: 同组帧共用一个 sourceSize (整组内容并集), 保留相对位移。"""
+    x0, y0, x1, y1 = source_box
+    sw, sh = max(1, x1 - x0), max(1, y1 - y0)
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -655,18 +662,19 @@ def write_unit_plist(path, placed):
         '  <key>frames</key>', '  <dict>',
     ]
     for name, crop, bbox, px, py in placed:
-        ox = bbox[0] + crop.width * 0.5 - SOURCE_W * 0.5
-        oy = bbox[1] + crop.height * 0.5 - SOURCE_H * 0.5
+        rx = bbox[0] - x0
+        ry = bbox[1] - y0
+        ox = rx + crop.width * 0.5 - sw * 0.5
+        oy = ry + crop.height * 0.5 - sh * 0.5
         lines += [
             '    <key>%s</key>' % escape(name),
             '    <dict>',
             '      <key>frame</key><string>{{%d,%d},{%d,%d}}</string>' %
             (px, py, crop.width, crop.height),
             '      <key>offset</key><string>{%g,%g}</string>' % (ox, oy),
-            '      <key>sourceSize</key><string>{%d,%d}</string>' %
-            (SOURCE_W, SOURCE_H),
+            '      <key>sourceSize</key><string>{%d,%d}</string>' % (sw, sh),
             '      <key>sourceColorRect</key><string>{{%d,%d},{%d,%d}}</string>' %
-            (bbox[0], bbox[1], crop.width, crop.height),
+            (rx, ry, crop.width, crop.height),
             '      <key>rotated</key><false/>',
             '    </dict>',
         ]
@@ -686,6 +694,9 @@ def export_units(unit_groups, out_dir, anims):
     """每个 (兵种, 阵营) 一个目录: sheet.png + frames.plist + animation.json。"""
     units_dir = os.path.join(out_dir, 'units')
     os.makedirs(units_dir, exist_ok=True)
+    legacy = cleanup_legacy_unit_pngs(units_dir)
+    if legacy:
+        print('units: removed %d legacy grid sheets' % legacy)
     textures, animations = {}, {}
     for key in UNIT_KEYS:
         groups = unit_groups[key]
@@ -720,9 +731,10 @@ def export_units(unit_groups, out_dir, anims):
                     act['events'] = {str(n - 1): 'hit'}
                 actions[clip_name] = act
 
-            sheet, placed = pack_frames(center_frames(frames))
+            sheet, placed = pack_frames(frames)
             sheet.save(os.path.join(unit_dir, 'sheet.png'))
-            write_unit_plist(os.path.join(unit_dir, 'frames.plist'), placed)
+            write_unit_plist(os.path.join(unit_dir, 'frames.plist'), placed,
+                             unit_source_box(frames))
             anim_def = {
                 'texture': 'sheet.png',
                 'plist': 'frames.plist',

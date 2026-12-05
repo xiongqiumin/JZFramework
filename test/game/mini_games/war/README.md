@@ -2,13 +2,20 @@
 
 ## 启动
 
-从 `test_game_mini_games` 主菜单选择 **Tile War**，或命令行启动：
+Tile War 现在是独立 exe，启动后窗口最大化：
 
 ```bash
-test_game_mini_games.exe --auto war
+test_game_war.exe
 ```
 
-`--auto war` 会直接开启托管，双方都由 AI 控制，适合自动验证。
+自动验证：
+
+```bash
+test_game_war.exe --auto
+test_game_war.exe --auto --shot out.png
+```
+
+`--auto` 会开启托管，双方都由 AI 控制。
 
 ## 胜负目标
 
@@ -167,7 +174,7 @@ test_game_mini_games.exe --auto war
 启动参数：
 
 ```bash
-test_game_mini_games.exe --war-env <port>
+test_game_war.exe --war-env <port>
 ```
 
 当前协议版本为 `9`。策略动作通过 `round_policy` 的 `actions` 数组下发。

@@ -81,6 +81,15 @@ else()
     add_library(JZFramework STATIC "")
 endif()
 
+# Windows GUI 子系统入口库 (类似 Qt 的 qtmain): 提供 WinMain -> app_main 转发。
+# 静态库形式链接到窗口 exe; exe 的 main/app_main 写法保持不变。
+if(WIN32)
+    add_library(JZAppMain STATIC
+        "${CMAKE_CURRENT_LIST_DIR}/JZCore/JZAppMain.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/JZCore/JZAppMain.h")
+    target_include_directories(JZAppMain PUBLIC "${CMAKE_CURRENT_LIST_DIR}/JZCore")
+endif()
+
 # Windows 下 Debug 产物加 d 后缀(JZFrameworkd.dll/.lib), 让 Debug/Release
 # 可以安装到同一个前缀而不互相覆盖(与 OpenCV 的命名习惯一致)。
 # Linux/macOS 保持单份, 同一前缀只保留最后一次安装的库。

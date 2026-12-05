@@ -1,6 +1,7 @@
 // JZGame 合集: 一个 JZGameView + 一个选择场景 + 多个玩法场景。
 //   test_game_mini_games.exe                 主菜单, 点击/Enter 进入, Esc 返回/退出
 //   test_game_mini_games.exe --auto mario    直接进对应玩法 (自动验证入口)
+// war 已拆成独立 exe: test_game_war.exe
 #include "JZApplication.h"
 #include "JZPlatform.h"   // JZ_GAME_FAST 环境变量
 #include "JZWindow.h"
@@ -18,8 +19,6 @@
 #include "danmaku/danmaku_scene.h"
 #include "shooter/shooter_scene.h"
 #include "mario/mario_scene.h"
-#include "war/war_scene.h"
-#include "war/war_loading_scene.h"
 #include "fruit/fruit_scene.h"
 
 #include <cctype>
@@ -30,11 +29,8 @@
 #include <string>
 
 namespace {
-int g_autoGame = -1;   // -1 菜单, 0 danmaku, 1 shooter, 2 mario, 3 war, 4 fruit
+int g_autoGame = -1;   // -1 菜单, 0 danmaku, 1 shooter, 2 mario, 3 fruit
 std::string g_shotPath;   // --shot <png>: 自动模式下抓一帧落盘 (冒烟验证用)
-bool g_warEnv = false;    // --war-env [port]: 直接进入 war 并启动 RL WebSocket 服务
-int g_warEnvPort = 8765;
-int g_warEnvWaitMs = 30000;  // 等 RL 客户端连接的超时时间
 }
 
 class GameItem : public JZListWidgetItem
@@ -99,9 +95,8 @@ public:
             "Danmaku     Arrow/WASD move, Space fire, Shift focus, R restart",
             "Shooter     Arrow/WASD move, Space fire, R restart",
             "Mario       Left/Right move, Space/Up jump, R restart",
-            "Tile War     left select/drag, right target, A+left attack-move, Ctrl+1..9 groups",
             "Fruit       Hold left mouse and swipe across fruit, R restart",
-            "Auto        --auto danmaku|shooter|mario|war|fruit enters a game directly",
+            "Auto        --auto danmaku|shooter|mario|fruit enters a game directly",
             "Debug       F3 toggles the FPS / scene stats overlay",
         };
         int y = 126;
@@ -133,18 +128,17 @@ public:
         m_list->appendItem(new GameItem("Danmaku", "弹幕 / 序列动画 / AABB 碰撞", "01"));
         m_list->appendItem(new GameItem("Shooter", "纵版射击 / 道具 / 矩阵变换", "02"));
         m_list->appendItem(new GameItem("Mario", "平台跳跃 / TileMap / 序列动画", "03"));
-        m_list->appendItem(new GameItem("Tile War", "方格战棋 / 随机地图 / 双城堡 / 自动出兵战斗", "04"));
-        m_list->appendItem(new GameItem("Fruit", "切水果 / 抛物运动学 / 刀线胶囊判定 / 半圆切口", "05"));
-        m_list->appendItem(new GameItem("Help", "按键说明 / 本示例结构", "06"));
+        m_list->appendItem(new GameItem("Fruit", "切水果 / 抛物运动学 / 刀线胶囊判定 / 半圆切口", "04"));
+        m_list->appendItem(new GameItem("Help", "按键说明 / 本示例结构", "05"));
         m_list->appendItem(new GameItem("Exit", "退出小游戏合集", "x"));
         m_list->setCurrentIndex(0);
         connect(&m_list->sigActivated, this, [this](int index) {
             JZGameView* v = view();
             if (!v)
                 return;
-            if (index == 5) {
+            if (index == 4) {
                 v->pushScene(new HelpScene());
-            } else if (index == 6) {
+            } else if (index == 5) {
                 if (JZWindow* w = v->window())
                     w->close();
             } else {
@@ -189,8 +183,7 @@ public:
 
     static JZGameScene* createGame(int index, bool autoMode)
     {
-        // 场景构造要轻量: war 素材改由 WarLoadingScene 分步加载, 构造本身不再读盘。
-        // 若构造耗时落在别的场景循环里, 固定定时器会把它算成"逻辑落后" -> 报错页。
+        // 场景构造要轻量: 若构造耗时落在别的场景循环里, 固定定时器会算成"逻辑落后"。
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         JZGameScene* scene = createGameInner(index, autoMode);
         const double ms = std::chrono::duration<double, std::milli>(
@@ -216,18 +209,6 @@ public:
             if (!g_shotPath.empty())
                 mario->setShotPath(g_shotPath);
             return mario;
-        }
-        if (index == 3) {
-            // war 素材改为加载画面分步读; 这里只返回加载场景, WarScene 的构造/配置延后。
-            return new WarLoadingScene([autoMode]() {
-                WarScene* war = new WarScene();
-                war->setAutoMode(autoMode);   // --auto: 蓝方一起交给托管
-                if (g_warEnv)
-                    war->setEnvServer(true, g_warEnvPort, g_warEnvWaitMs);  // RL: 等客户端连上才开局
-                if (!g_shotPath.empty())
-                    war->setShotPath(g_shotPath);
-                return war;
-            });
         }
         FruitScene* fruit = new FruitScene();
         fruit->setAutoMode(autoMode);
@@ -263,7 +244,7 @@ public:
 
         JZGameScene* menu = new SelectScene();
         JZGameScene* autoGame = (g_autoGame >= 0)
-            ? SelectScene::createGame(g_autoGame, !g_warEnv) : nullptr;
+            ? SelectScene::createGame(g_autoGame, true) : nullptr;
 
         addScene(menu);                       // 只注册, 不显示 (此时没有任何循环)
         if (autoGame)
@@ -298,31 +279,17 @@ private:
 
 int app_main(int argc, char* argv[])
 {
-    const std::string waitEnv = JZPlatform::getEnv("WAR_RL_WAIT_MS");
-    if (!waitEnv.empty())
-        g_warEnvWaitMs = (int)std::strtol(waitEnv.c_str(), nullptr, 10);
-
     for (int i = 1; i < argc; i++) {
-        if (!std::strcmp(argv[i], "--war-env")) {
-            g_warEnv = true;
-            g_autoGame = 3;
-            if (i + 1 < argc && std::isdigit((unsigned char)argv[i + 1][0]))
-                g_warEnvPort = (int)std::strtol(argv[++i], nullptr, 10);
-        } else if (!std::strcmp(argv[i], "--rl-timeout") && i + 1 < argc) {
-            g_warEnvWaitMs = (int)std::strtol(argv[++i], nullptr, 10);
-        } else if (!std::strcmp(argv[i], "--auto") && i + 1 < argc) {
+        if (!std::strcmp(argv[i], "--auto") && i + 1 < argc) {
             const std::string name = argv[++i];
             if (name == "danmaku") g_autoGame = 0;
             else if (name == "shooter") g_autoGame = 1;
             else if (name == "mario") g_autoGame = 2;
-            else if (name == "war") g_autoGame = 3;
-            else if (name == "fruit") g_autoGame = 4;
+            else if (name == "fruit") g_autoGame = 3;
         } else if (!std::strcmp(argv[i], "--shot") && i + 1 < argc) {
             g_shotPath = argv[++i];
         }
     }
-    if (g_warEnvWaitMs <= 0)
-        g_warEnvWaitMs = 30000;
 
     JZApplication app;
     JZWindow window(960, 600, "JZGame Mini Games");

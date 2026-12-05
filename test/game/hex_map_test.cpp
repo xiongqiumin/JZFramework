@@ -1,5 +1,5 @@
-// JZTileMap 六边形几何自检: 不依赖窗口/应用, 只验证坐标换算与碰撞判定的精确值。
-#include "JZTileMap.h"
+// JZHexMap 自检: axial(q,r) 主坐标 + Pointy/Flat 几何。
+#include "JZHexMap.h"
 #include "JZImage.h"
 #include "JZPixmap.h"
 
@@ -35,175 +35,122 @@ void checkBody(const JZRectF& b, double x, double y, double w, double h,
     eq(b.height(), h, what);
 }
 
-JZTileset makeTileset(int tw, int th)
+JZHexMap makeMap(JZHexMap::Orientation o)
 {
-    return JZTileset(JZPixmap::fromImage(JZImage::create(tw * 2, th)), tw, th);
-}
-
-JZTileMap makeMap(JZTileMap::Grid grid, JZTileMap::HexOffset offset =
-                  JZTileMap::HexOffset::Odd)
-{
-    JZTileMap m;
-    m.setTileset(makeTileset(40, 36));   // 尖顶/平顶都用 40x36 的外接矩形
-    m.setGrid(grid, offset);
-    m.setTiles(6, 5, std::vector<int>(6 * 5, 0));
+    JZHexMap m;
+    m.setTileset(JZTileset(JZPixmap::fromImage(JZImage::create(80, 36)), 40, 36));
+    m.setOrientation(o);
+    m.setTiles(0, 0, 5, 4, std::vector<int>(6 * 5, 0));
     return m;
 }
 
-// 所有格子的中心都必须反查回自己。
-void checkCenterRoundTrip(const JZTileMap& m, const char* what)
+void checkCenterRoundTrip(const JZHexMap& m, const char* what)
 {
-    for (int r = 0; r < m.rows(); ++r) {
-        for (int c = 0; c < m.columns(); ++c) {
-            double cx = 0, cy = 0;
-            m.tileCenter(c, r, cx, cy);
-            int col = -1, row = -1;
-            check(m.cellAtWorld(cx, cy, col, row) && col == c && row == r, what);
+    for (int r = m.rMin(); r <= m.rMax(); ++r) {
+        for (int q = m.qMin(); q <= m.qMax(); ++q) {
+            const JZPointF c = m.tileCenter(q, r);
+            const auto hit = m.cellAtWorld(c.x(), c.y());
+            check(hit.isOk() && hit.value() == JZPointF((double)q, (double)r), what);
         }
     }
 }
 
-// 六边形的 6 个邻居必须与自己各共享一条边 (= 两个顶点)。
-void checkNeighborEdges(const JZTileMap& m, const char* what)
+void checkNeighborEdges(const JZHexMap& m, const char* what)
 {
-    if (!m.isHex())
-        return;
-    for (int r = 1; r < m.rows() - 1; ++r) {
-        for (int c = 1; c < m.columns() - 1; ++c) {
+    for (int r = m.rMin() + 1; r < m.rMax(); ++r) {
+        for (int q = m.qMin() + 1; q < m.qMax(); ++q) {
             double va[6][2], vb[6][2];
-            m.hexVertices(c, r, va);
+            m.hexVertices(q, r, va);
             for (int dir = 0; dir < 6; ++dir) {
-                int nc = -1, nr = -1;
-                m.hexNeighbor(c, r, dir, nc, nr);
-                m.hexVertices(nc, nr, vb);
+                int nq = 0, nr = 0;
+                JZHexMap::neighbor(q, r, dir, nq, nr);
+                m.hexVertices(nq, nr, vb);
                 int shared = 0;
-                for (int i = 0; i < 6; ++i)
-                    for (int j = 0; j < 6; ++j)
+                for (int i = 0; i < 6; ++i) {
+                    for (int j = 0; j < 6; ++j) {
                         if (std::fabs(va[i][0] - vb[j][0]) < 1e-9 &&
                             std::fabs(va[i][1] - vb[j][1]) < 1e-9)
                             ++shared;
+                    }
+                }
                 check(shared == 2, what);
             }
         }
     }
 }
 
-void testRect()
+void testPointy()
 {
-    JZTileMap m = makeMap(JZTileMap::Grid::Rect);
-    check(m.grid() == JZTileMap::Grid::Rect, "default grid is Rect");
-    checkBody(m.tileBody(2, 3), 80, 108, 40, 36, "rect tileBody");
-    int col = -1, row = -1;
-    check(m.cellAtWorld(95, 130, col, row) && col == 2 && row == 3,
-          "rect cellAtWorld");
-    check(m.columnAtWorld(95) == 2 && m.rowAtWorld(130) == 3,
-          "rect single-axis lookup");
-}
+    JZHexMap m = makeMap(JZHexMap::Orientation::Pointy);
+    checkBody(m.tileBody(0, 0), 0, 0, 40, 36, "pointy (0,0)");
+    checkBody(m.tileBody(0, 1), 20, 27, 40, 36, "pointy (0,1) shifted by axial math");
+    checkBody(m.tileBody(1, 0), 40, 0, 40, 36, "pointy (1,0)");
 
-void testPointyOdd()
-{
-    JZTileMap m = makeMap(JZTileMap::Grid::HexPointy);
-    checkBody(m.tileBody(0, 0), 0, 0, 40, 36, "pointy odd (0,0)");
-    checkBody(m.tileBody(0, 1), 20, 27, 40, 36, "pointy odd (0,1) shifted right");
-    checkBody(m.tileBody(1, 0), 40, 0, 40, 36, "pointy odd (1,0)");
+    auto hit = m.cellAtWorld(20, 18);
+    check(hit.isOk() && hit.value() == JZPointF(0, 0), "pointy center (0,0)");
+    hit = m.cellAtWorld(40, 45);
+    check(hit.isOk() && hit.value() == JZPointF(0, 1), "pointy center (0,1)");
+    check(m.cellAtWorld(2, 2).isError(), "pointy AABB corner is outside hex");
 
-    int col = -1, row = -1;
-    check(m.cellAtWorld(20, 18, col, row) && col == 0 && row == 0,
-          "pointy odd center (0,0)");
-    check(m.cellAtWorld(40, 45, col, row) && col == 0 && row == 1,
-          "pointy odd center (0,1)");
-    check(!m.cellAtWorld(2, 2, col, row),
-          "pointy odd AABB corner is outside hex");
+    const auto axial = m.axialAtWorld(40, 45);
+    check(axial.isOk() && axial.value() == JZPointF(0, 1), "pointy axialAtWorld center");
+    const JZPointF back = m.worldFromAxial(JZPointF(0, 1));
+    eq(back.x(), 40, "pointy worldFromAxial x");
+    eq(back.y(), 45, "pointy worldFromAxial y");
 
     int hits = 0;
     m.forEachSolid(JZRectF(0, 0, 4, 4), [&](const JZRectF&, int) { ++hits; });
-    check(hits == 0, "pointy odd corner has no solid hit");
+    check(hits == 0, "pointy corner has no solid hit");
     hits = 0;
     m.forEachSolid(JZRectF(15, 15, 10, 10), [&](const JZRectF& b, int id) {
         ++hits;
-        check(id == 0 && b.x() == 0 && b.y() == 0, "pointy odd center hit payload");
+        check(id == 0 && b.x() == 0 && b.y() == 0, "pointy center hit payload");
     });
-    check(hits == 1, "pointy odd center has exactly one solid hit");
+    check(hits == 1, "pointy center has exactly one solid hit");
 
-    int q = 9, r = 9;
-    m.hexToAxial(3, 4, q, r);
-    check(q == 1 && r == 4, "pointy odd axial conversion");
-    int c = -1, rr = -1;
-    m.hexFromAxial(q, r, c, rr);
-    check(c == 3 && rr == 4, "pointy odd axial round trip");
-    m.hexNeighbor(3, 4, 0, c, rr);
-    check(c == 4 && rr == 4, "pointy odd east neighbor");
-    m.hexNeighbor(0, 1, 3, c, rr);
-    check(c == -1 && rr == 1, "pointy odd west neighbor on shifted row");
-
-    checkCenterRoundTrip(m, "pointy odd center round trip");
-    checkNeighborEdges(m, "pointy odd neighbor shares an edge");
+    checkCenterRoundTrip(m, "pointy center round trip");
+    checkNeighborEdges(m, "pointy neighbor shares an edge");
 }
 
-void testPointyEven()
+void testFlat()
 {
-    JZTileMap m = makeMap(JZTileMap::Grid::HexPointy,
-                          JZTileMap::HexOffset::Even);
-    checkBody(m.tileBody(0, 0), 20, 0, 40, 36, "pointy even (0,0) shifted right");
-    checkBody(m.tileBody(0, 1), 0, 27, 40, 36, "pointy even (0,1)");
-    int col = -1, row = -1;
-    check(m.cellAtWorld(40, 18, col, row) && col == 0 && row == 0,
-          "pointy even center (0,0)");
-    checkCenterRoundTrip(m, "pointy even center round trip");
-    checkNeighborEdges(m, "pointy even neighbor shares an edge");
+    JZHexMap m = makeMap(JZHexMap::Orientation::Flat);
+    checkBody(m.tileBody(0, 0), 0, 0, 40, 36, "flat (0,0)");
+    checkBody(m.tileBody(1, 0), 30, 18, 40, 36, "flat (1,0) shifted by axial math");
+    checkBody(m.tileBody(0, 1), 0, 36, 40, 36, "flat (0,1)");
+
+    auto hit = m.cellAtWorld(20, 18);
+    check(hit.isOk() && hit.value() == JZPointF(0, 0), "flat center (0,0)");
+    hit = m.cellAtWorld(50, 36);
+    check(hit.isOk() && hit.value() == JZPointF(1, 0), "flat center (1,0)");
+    check(m.cellAtWorld(2, 2).isError(), "flat AABB corner is outside hex");
+
+    const auto axial = m.axialAtWorld(50, 36);
+    check(axial.isOk() && axial.value() == JZPointF(1, 0), "flat axialAtWorld center");
+    const JZPointF back = m.worldFromAxial(JZPointF(1, 0));
+    eq(back.x(), 50, "flat worldFromAxial x");
+    eq(back.y(), 36, "flat worldFromAxial y");
+
+    checkCenterRoundTrip(m, "flat center round trip");
+    checkNeighborEdges(m, "flat neighbor shares an edge");
 }
 
-void testFlatOdd()
+void testAxialMath()
 {
-    JZTileMap m = makeMap(JZTileMap::Grid::HexFlat);
-    checkBody(m.tileBody(0, 0), 0, 0, 40, 36, "flat odd (0,0)");
-    checkBody(m.tileBody(1, 0), 30, 18, 40, 36, "flat odd (1,0) shifted down");
-    checkBody(m.tileBody(0, 1), 0, 36, 40, 36, "flat odd (0,1)");
-
-    int col = -1, row = -1;
-    check(m.cellAtWorld(20, 18, col, row) && col == 0 && row == 0,
-          "flat odd center (0,0)");
-    check(m.cellAtWorld(50, 36, col, row) && col == 1 && row == 0,
-          "flat odd center (1,0)");
-    check(!m.cellAtWorld(2, 2, col, row), "flat odd AABB corner is outside hex");
-
-    int hits = 0;
-    m.forEachSolid(JZRectF(0, 0, 4, 4), [&](const JZRectF&, int) { ++hits; });
-    check(hits == 0, "flat odd corner has no solid hit");
-
-    int q = 9, r = 9;
-    m.hexToAxial(3, 4, q, r);
-    check(q == 3 && r == 3, "flat odd axial conversion");
-    int c = -1, rr = -1;
-    m.hexFromAxial(q, r, c, rr);
-    check(c == 3 && rr == 4, "flat odd axial round trip");
-
-    checkCenterRoundTrip(m, "flat odd center round trip");
-    checkNeighborEdges(m, "flat odd neighbor shares an edge");
-}
-
-void testFlatEven()
-{
-    JZTileMap m = makeMap(JZTileMap::Grid::HexFlat,
-                          JZTileMap::HexOffset::Even);
-    checkBody(m.tileBody(0, 0), 0, 18, 40, 36, "flat even (0,0) shifted down");
-    checkBody(m.tileBody(1, 0), 30, 0, 40, 36, "flat even (1,0)");
-    int col = -1, row = -1;
-    check(m.cellAtWorld(20, 36, col, row) && col == 0 && row == 0,
-          "flat even center (0,0)");
-    checkCenterRoundTrip(m, "flat even center round trip");
-    checkNeighborEdges(m, "flat even neighbor shares an edge");
+    check(JZHexMap::distance(0, 0, 3, 0) == 3, "axial distance along q");
+    check(JZHexMap::distance(0, 0, 0, 3) == 3, "axial distance along r");
+    check(JZHexMap::distance(0, 0, 2, -1) == 2, "axial distance mixed");
+    const JZPointF rounded = JZHexMap::cubeRound(1.1, -0.9);
+    check(rounded == JZPointF(1, -1), "cubeRound keeps sum zero");
 }
 
 } // namespace
 
 int test_game_hex_map()
 {
-    testRect();
-    testPointyOdd();
-    testPointyEven();
-    testFlatOdd();
-    testFlatEven();
+    testPointy();
+    testFlat();
+    testAxialMath();
     std::printf("hex_map_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

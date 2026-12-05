@@ -6,6 +6,7 @@
 //           本列会是 0 —— 这只说明"没刷新纪录", 不代表本用例没分配内存。
 //           要拿某个用例的干净峰值, 用 "--case N" 单独起一个进程跑。
 #include "JZTilePathFinder.h"
+#include "JZHexPathFinder.h"
 #include "JZImage.h"
 #include "JZPixmap.h"
 
@@ -38,12 +39,10 @@ MemSample sampleMem()
     return out;
 }
 
-JZTileMap makeMap(int cols, int rows, JZTileMap::Grid grid,
-                  JZTileMap::HexOffset offset, int pattern)
+JZTileMap makeMap(int cols, int rows, int pattern)
 {
     JZTileMap m;
     m.setTileset(JZTileset(JZPixmap::fromImage(JZImage::create(8, 8)), 8, 8));
-    m.setGrid(grid, offset);
 
     std::vector<int> tiles((size_t)cols * rows, -1);
     if (pattern == 1) {
@@ -68,8 +67,8 @@ JZTileMap makeMap(int cols, int rows, JZTileMap::Grid grid,
 struct Case {
     const char* name;
     int n;
-    JZTileMap::Grid grid;
-    JZTileMap::HexOffset offset;
+    bool hex;
+    bool pointy;
     bool diagonal;
     int pattern;
     int reps;
@@ -78,27 +77,50 @@ struct Case {
 void runCase(int index, const Case& c, size_t previousPeakKB)
 {
     const MemSample before = sampleMem();
-    JZTileMap map = makeMap(c.n, c.n, c.grid, c.offset, c.pattern);
-    JZTilePathFinder::Options opt;
-    opt.rectDiagonal = c.diagonal;
-    JZTilePathFinder finder(map, opt);
-
-    std::vector<JZTilePathFinder::Cell> path;
     double best = 0;
     double total = 0;
-    for (int i = 0; i < c.reps; ++i) {
-        std::vector<JZTilePathFinder::Cell> one;
-        const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = finder.find(0, 0, c.n - 1, c.n - 1, one);
-        const auto t1 = std::chrono::steady_clock::now();
-        const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        if (!ok)
-            one.clear();
-        if (i == 0 || ms < best)
-            best = ms;
-        total += ms;
-        if (i == 0)
-            path = std::move(one);
+    size_t pathSize = 0;
+
+    if (c.hex) {
+        JZHexMap map;
+        map.setTileset(JZTileset(JZPixmap::fromImage(JZImage::create(8, 8)), 8, 8));
+        map.setOrientation(c.pointy ? JZHexMap::Orientation::Pointy
+                                     : JZHexMap::Orientation::Flat);
+        map.setTiles(0, 0, c.n - 1, c.n - 1, std::vector<int>((size_t)c.n * c.n, -1));
+        JZHexPathFinder finder(map);
+        for (int i = 0; i < c.reps; ++i) {
+            std::vector<JZHexPathFinder::Cell> one;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool ok = finder.find(0, 0, c.n - 1, c.n - 1, one);
+            const auto t1 = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            if (!ok)
+                one.clear();
+            if (i == 0 || ms < best)
+                best = ms;
+            total += ms;
+            if (i == 0)
+                pathSize = one.size();
+        }
+    } else {
+        JZTileMap map = makeMap(c.n, c.n, c.pattern);
+        JZTilePathFinder::Options opt;
+        opt.rectDiagonal = c.diagonal;
+        JZTilePathFinder finder(map, opt);
+        for (int i = 0; i < c.reps; ++i) {
+            std::vector<JZTilePathFinder::Cell> one;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool ok = finder.find(0, 0, c.n - 1, c.n - 1, one);
+            const auto t1 = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            if (!ok)
+                one.clear();
+            if (i == 0 || ms < best)
+                best = ms;
+            total += ms;
+            if (i == 0)
+                pathSize = one.size();
+        }
     }
 
     const MemSample mem = sampleMem();
@@ -106,7 +128,7 @@ void runCase(int index, const Case& c, size_t previousPeakKB)
     const long long dPriv = (long long)mem.privKB - (long long)before.privKB;
     std::printf("%2d %-22s %6d %5d %9.3f %9.3f %6zu %9lld %9zu\n",
                 index, c.name, c.n * c.n, c.reps, best, total / c.reps,
-                path.size(), dPriv, dPeak);
+                pathSize, dPriv, dPeak);
 }
 
 } // namespace
@@ -127,15 +149,14 @@ int main(int argc, char* argv[])
                 "#", "case", "cells", "reps", "min_ms", "avg_ms", "path", "dPrivKB", "dPeakKB");
 
     const std::vector<Case> cases = {
-        {"rect4 open 64",      64,  JZTileMap::Grid::Rect,     JZTileMap::HexOffset::Odd,  false, 0, 5},
-        {"rect4 open 256",    256,  JZTileMap::Grid::Rect,     JZTileMap::HexOffset::Odd,  false, 0, 3},
-        {"rect4 open 1024",  1024,  JZTileMap::Grid::Rect,     JZTileMap::HexOffset::Odd,  false, 0, 1},
-        {"rect4 wall 256",    256,  JZTileMap::Grid::Rect,     JZTileMap::HexOffset::Odd,  false, 1, 3},
-        {"rect4 blocks 256",  256,  JZTileMap::Grid::Rect,     JZTileMap::HexOffset::Odd,  false, 2, 3},
-        {"rect8 open 256",    256,  JZTileMap::Grid::Rect,     JZTileMap::HexOffset::Odd,  true,  0, 3},
-        {"hex pointy 256",    256,  JZTileMap::Grid::HexPointy, JZTileMap::HexOffset::Odd,  false, 0, 3},
-        {"hex flat 256",      256,  JZTileMap::Grid::HexFlat,   JZTileMap::HexOffset::Odd,  false, 0, 3},
-        {"hex pointy blocks", 256,  JZTileMap::Grid::HexPointy, JZTileMap::HexOffset::Odd,  false, 2, 3},
+        {"rect4 open 64",      64,  false, false, false, 0, 5},
+        {"rect4 open 256",    256,  false, false, false, 0, 3},
+        {"rect4 open 1024",  1024,  false, false, false, 0, 1},
+        {"rect4 wall 256",    256,  false, false, false, 1, 3},
+        {"rect4 blocks 256",  256,  false, false, false, 2, 3},
+        {"rect8 open 256",    256,  false, false, true,  0, 3},
+        {"hex pointy 256",    256,  true,  true,  false, 0, 3},
+        {"hex flat 256",      256,  true,  false, false, 0, 3},
     };
     size_t peakKB = sampleMem().peakKB;
     for (size_t i = 0; i < cases.size(); ++i) {

@@ -55,15 +55,7 @@ int JZTileAutoTiler::maskAt(const JZTileMap& terrain, int col, int row) const
 
     const bool eight = m_neighbors == Neighbors::Eight;
     int mask = 0;
-    if (terrain.isHex()) {
-        // 六边形地形按 6 邻走 (与 JZTileAutoTiler 的 hex 位序一致)
-        for (int d = 0; d < 6; ++d) {
-            int nc = col, nr = row;
-            terrain.hexNeighbor(col, row, d, nc, nr);
-            if (sameAt(nc, nr))
-                mask |= 1 << d;
-        }
-    } else if (eight) {
+    if (eight) {
         static const int dx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
         static const int dy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
         for (int d = 0; d < 8; ++d) {
@@ -79,8 +71,8 @@ int JZTileAutoTiler::maskAt(const JZTileMap& terrain, int col, int row) const
         }
     }
 
-    // 角位归并是矩形 8 邻 blob47 的规则; 六边形地图走 6 邻位序, 不能拿 8 邻角位清它。
-    if (eight && !terrain.isHex() && m_cornerMerge) {
+    // 角位归并是矩形 8 邻 blob47 的规则。
+    if (eight && m_cornerMerge) {
         // 47-blob 的角位归并: 斜角只有在**两条相邻边都连通**时才算连通,
         // 任一条边断掉, 这个角位就不成立 (与 blob47Index 的合法性判定一致)。
         if (!(mask & (1 << 0)) || !(mask & (1 << 2)))

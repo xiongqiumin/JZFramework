@@ -23,16 +23,6 @@ bool JZTilePathFinder::walkable(int col, int row) const
 void JZTilePathFinder::neighbors(int col, int row, std::vector<Cell>& out) const
 {
     out.clear();
-    if (m_map.isHex()) {
-        for (int dir = 0; dir < 6; ++dir) {
-            int nc = 0, nr = 0;
-            m_map.hexNeighbor(col, row, dir, nc, nr);
-            if (walkable(nc, nr))
-                out.emplace_back(nc, nr);
-        }
-        return;
-    }
-
     static const int kDirs[8][2] = {
         {1, 0}, {-1, 0}, {0, 1}, {0, -1},
         {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
@@ -52,16 +42,6 @@ void JZTilePathFinder::neighbors(int col, int row, std::vector<Cell>& out) const
 
 double JZTilePathFinder::heuristic(int col, int row, int gc, int gr) const
 {
-    if (m_map.isHex()) {
-        int q1 = 0, r1 = 0, q2 = 0, r2 = 0;
-        m_map.hexToAxial(col, row, q1, r1);
-        m_map.hexToAxial(gc, gr, q2, r2);
-        const int dq = q1 - q2;
-        const int dr = r1 - r2;
-        // axial hex 距离 = (|dq| + |dr| + |dq+dr|) / 2
-        return (std::abs(dq) + std::abs(dr) + std::abs(dq + dr)) * 0.5;
-    }
-
     const int dx = std::abs(col - gc);
     const int dy = std::abs(row - gr);
     if (!m_opt.rectDiagonal)
@@ -166,8 +146,7 @@ bool JZTilePathFinder::find(int sc, int sr, int tc, int tr,
             if (m_closedStamp[nk] == gen)
                 continue;
             double cost = 1.0;
-            if (!m_map.isHex() && m_opt.rectDiagonal &&
-                n.first != c && n.second != r)
+            if (m_opt.rectDiagonal && n.first != c && n.second != r)
                 cost = std::sqrt(2.0);
             const double ng = cur.g + cost;
             if (m_opt.maxCost > 0 && ng > m_opt.maxCost + kEps)

@@ -53,22 +53,14 @@ private:
 //   Iso      45° 俯视: 一格一个菱形 (tileW 宽, tileH 高, 2:1 时 tileH = tileW/2)。
 //            素材直接是菱形 PNG (四角透明), 引擎只算位置: 中心 = ((c-r)*w/2, (c+r)*h/2);
 //            draw() 按 c+r (屏幕纵深) 从后往前画, 否则相邻菱形会互相覆盖。
-// 两种六边形朝向都支持:
-//   HexFlat  平顶/"横着的" (上下是平边, 左右是尖角, 常见于策略/棋盘游戏);
-//   HexPointy 尖顶/"竖着的" (上下是尖角, 左右是平边)。
-//   数据仍用 offset 坐标 (col,row) 存, 内部按 axial 做邻居换算。
-//   tileW/tileH 是六边形的**外接矩形**: 尖顶 = 宽对边距/高角距, 平顶反过来。
-//   尖顶行距 = 0.75*tileH, 平顶列距 = 0.75*tileW; 奇/偶行(尖顶)或列(平顶)
-//   错开半格, 由 HexOffset 指定。
-//   图集每格需自己在四角留透明 (六边形形状), 相邻外接矩形会互相覆盖。
+//
+// 六边形已拆到 JZHexMap: 那里用标准 axial(q,r) 存储, 不再在本类里混 offset 兼容。
 // ============================================================================
 class JZGAME_API JZTileMap
 {
 public:
     // Iso = 45° 俯视 (等距菱形): 素材本身就是菱形, 引擎只做排列, 不做旋转/缩放。
-    enum class Grid { Rect, HexPointy, HexFlat, Iso };
-    // Odd = 奇数行(尖顶)/列(平顶)右移/下移半格; Even = 偶数行/列。
-    enum class HexOffset { Odd, Even };
+    enum class Grid { Rect, Iso };
 
     void setTileset(const JZTileset& ts);
     const JZTileset& tileset() const { return m_tileset; }
@@ -88,16 +80,14 @@ public:
     void setSolid(int id, bool solid);
 
     // ---- 网格形状 ----
-    void setGrid(Grid grid, HexOffset offset = HexOffset::Odd);
+    void setGrid(Grid grid) { m_grid = grid; }
     Grid grid() const { return m_grid; }
-    HexOffset hexOffset() const { return m_hexOffset; }
-    bool isHex() const { return m_grid == Grid::HexPointy || m_grid == Grid::HexFlat; }
     bool isIso() const { return m_grid == Grid::Iso; }
 
-    // 格子在世界坐标里的 AABB (六边形 = 外接矩形)。
+    // 格子在世界坐标里的 AABB。
     JZRectF tileBody(int col, int row) const;
     void tileCenter(int col, int row, double& cx, double& cy) const;
-    // 世界/场景坐标 -> 格子。六边形用点在多边形内做精确判定 (不落在该格返回 false)。
+    // 世界/场景坐标 -> 格子。Iso 也按外接矩形换算。
     // (场景坐标 == 世界坐标, 可直接喂 JZSceneMouseEvent::scenePos)
     bool cellAtWorld(double x, double y, int& col, int& row) const;
     bool cellAtWorld(const JZPoint& world, int& col, int& row) const
@@ -108,7 +98,6 @@ public:
     JZPoint cellCenter(int col, int row) const;
 
     // 存储下标 (行优先: row * columns + col) 与命中判定。
-    // 注意这是**数据下标**, 不是六边形的 axial (q,r) 编号 —— 后者见 hexToAxial (q 可为负)。
     bool containsCell(int col, int row) const
     {
         return col >= 0 && row >= 0 && col < m_cols && row < m_rows;
@@ -117,25 +106,17 @@ public:
     {
         return containsCell(col, row) ? row * m_cols + col : -1;
     }
-    // 仅 Rect 网格有意义 (按单轴直接换算); 六边形请用 cellAtWorld。
+    // 仅 Rect 网格有意义 (按单轴直接换算)。
     int columnAtWorld(double x) const;
     int rowAtWorld(double y) const;
 
-    // 六边形 axial 互转与邻居。dir 0..5 对应 axial 增量
-    // (1,0),(1,-1),(0,-1),(-1,0),(-1,1),(0,1)。非六边形网格不改输出。
-    void hexToAxial(int col, int row, int& q, int& r) const;
-    void hexFromAxial(int q, int r, int& col, int& row) const;
-    void hexNeighbor(int col, int row, int dir, int& nc, int& nr) const;
-    // 六边形 6 个顶点 (世界坐标, 顺时针), 供调用方画选中框/调试网格。
-    void hexVertices(int col, int row, double v[6][2]) const;
-    // 菱形 (Iso) 4 个顶点 (上/右/下/左, 世界坐标), 用途同上。
+    // 菱形 (Iso) 4 个顶点 (上/右/下/左, 世界坐标), 用于选中框/调试网格。
     void diamondVertices(int col, int row, double v[4][2]) const;
 
     // 绘制可见部分 (view 为世界坐标; 调用前 painter 已施加相机变换)。
     void draw(JZPainter* painter, const JZRectF& view) const;
 
     // 与 area 重叠的实心砖块回调 f(const JZRectF&, int id)。
-    // 六边形会在 AABB 粗筛后做一次精确的多边形重叠判定, 不会误报外接矩形四角。
     template <class F>
     void forEachSolid(const JZRectF& area, F&& f) const
     {
@@ -151,8 +132,6 @@ public:
                 const JZRectF b = tileBody(c, r);
                 if (!b.intersects(area))   // 范围只是粗筛, 必须再做一次真重叠
                     continue;
-                if (isHex() && !hexOverlaps(c, r, area))
-                    continue;
                 if (m_grid == Grid::Iso && !diamondOverlaps(c, r, area))
                     continue;
                 f(b, id);
@@ -161,21 +140,14 @@ public:
     }
 
 private:
-    // area 覆盖的格子索引范围 (已夹到图内); 六边形按错开后的外接矩形放宽。
+    // area 覆盖的格子索引范围 (已夹到图内)。
     void queryCells(const JZRectF& area, int& c0, int& c1, int& r0, int& r1) const;
-    bool shifted(int index) const;   // 行(尖顶)/列(平顶)是否错开半格
-    void hexCenter(int col, int row, double& cx, double& cy) const;
-    bool hexContains(int col, int row, double x, double y) const;
-    bool hexOverlaps(int col, int row, const JZRectF& area) const;
     // Iso: 菱形中心 = ((c-r)*tw/2 + tw/2, (c+r)*th/2 + th/2), (0,0) 的 AABB 落在原点。
     void isoCenter(int col, int row, double& cx, double& cy) const;
     bool diamondOverlaps(int col, int row, const JZRectF& area) const;
-    static int floorDiv2(int n) { return n >= 0 ? n / 2 : -((-n + 1) / 2); }
-    static int ceilDiv2(int n) { return -floorDiv2(-n); }
 
     JZTileset m_tileset;
     Grid m_grid = Grid::Rect;
-    HexOffset m_hexOffset = HexOffset::Odd;
     int m_cols = 0;
     int m_rows = 0;
     std::vector<int> m_tiles;

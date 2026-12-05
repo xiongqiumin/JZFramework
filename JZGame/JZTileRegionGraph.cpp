@@ -25,15 +25,6 @@ void JZTileRegionGraph::collectNeighbors(int col, int row,
                                          std::vector<Cell>& out) const
 {
     out.clear();
-    if (m_map.isHex()) {
-        for (int dir = 0; dir < 6; ++dir) {
-            int nc = 0, nr = 0;
-            m_map.hexNeighbor(col, row, dir, nc, nr);
-            if (walkableCell(nc, nr))
-                out.emplace_back(nc, nr);
-        }
-        return;
-    }
     static const int kDirs[8][2] = {
         {1, 0}, {-1, 0}, {0, 1}, {0, -1},
         {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
@@ -157,8 +148,7 @@ bool JZTileRegionGraph::build()
     for (size_t pi = 0; pi < m_portals.size(); ++pi) {
         const Portal& p = m_portals[pi];
         double cost = 1.0;
-        if (!m_map.isHex() && m_opt.rectDiagonal &&
-            p.colA != p.colB && p.rowA != p.rowB)
+        if (m_opt.rectDiagonal && p.colA != p.colB && p.rowA != p.rowB)
             cost = std::sqrt(2.0);
         Edge ab;
         ab.to = p.regionB;

@@ -1,5 +1,6 @@
-// JZTilePathFinder 自检: 逐格 A* 在矩形 4/8 向与六边形 6 向上的路径有效性。
+// JZTilePathFinder / JZHexPathFinder 自检: 矩形 4/8 向与六边形 6 向。
 #include "JZTilePathFinder.h"
+#include "JZHexPathFinder.h"
 #include "JZImage.h"
 #include "JZPixmap.h"
 
@@ -23,14 +24,20 @@ void check(bool ok, const char* what)
     }
 }
 
-JZTileMap makeMap(int cols, int rows, const std::vector<int>& tiles,
-                  JZTileMap::Grid grid = JZTileMap::Grid::Rect,
-                  JZTileMap::HexOffset offset = JZTileMap::HexOffset::Odd)
+JZTileMap makeMap(int cols, int rows, const std::vector<int>& tiles)
 {
     JZTileMap m;
     m.setTileset(JZTileset(JZPixmap::fromImage(JZImage::create(8, 8)), 8, 8));
-    m.setGrid(grid, offset);
     m.setTiles(cols, rows, tiles);
+    return m;
+}
+
+JZHexMap makeHexMap(JZHexMap::Orientation o, const std::vector<int>& tiles)
+{
+    JZHexMap m;
+    m.setTileset(JZTileset(JZPixmap::fromImage(JZImage::create(8, 8)), 8, 8));
+    m.setOrientation(o);
+    m.setTiles(0, 0, 5, 4, tiles);
     return m;
 }
 
@@ -44,20 +51,9 @@ void expectPath(const JZTileMap& m, const std::vector<Cell>& path,
         check(finder.walkable(path[i].first, path[i].second), what);
         if (i == 0)
             continue;
-        if (m.isHex()) {
-            bool adjacent = false;
-            for (int d = 0; d < 6; ++d) {
-                int nc = 0, nr = 0;
-                m.hexNeighbor(path[i - 1].first, path[i - 1].second, d, nc, nr);
-                if (nc == path[i].first && nr == path[i].second)
-                    adjacent = true;
-            }
-            check(adjacent, what);
-        } else {
-            check(std::abs(path[i].first - path[i - 1].first) <= 1 &&
-                  std::abs(path[i].second - path[i - 1].second) <= 1 &&
-                  path[i] != path[i - 1], what);
-        }
+        check(std::abs(path[i].first - path[i - 1].first) <= 1 &&
+              std::abs(path[i].second - path[i - 1].second) <= 1 &&
+              path[i] != path[i - 1], what);
     }
 }
 
@@ -106,21 +102,30 @@ void testRectEight()
           "rect8 cutCorners allows the diagonal");
 }
 
-void testHexGrid(JZTileMap::Grid grid, JZTileMap::HexOffset offset,
-                 const char* what)
+void testHexGrid(JZHexMap::Orientation o, const char* what)
 {
-    JZTileMap m = makeMap(6, 5, std::vector<int>(6 * 5, -1), grid, offset);
-    JZTilePathFinder finder(m);
+    JZHexMap m = makeHexMap(o, std::vector<int>(6 * 5, -1));
+    JZHexPathFinder finder(m);
     std::vector<Cell> path;
     check(finder.find(0, 2, 5, 2, path), what);
     check(path.size() == 6, what);
-    expectPath(m, path, 0, 2, 5, 2, what);
+    check(!path.empty() && path.front() == Cell(0, 2) && path.back() == Cell(5, 2), what);
+    for (size_t i = 1; i < path.size(); ++i) {
+        bool adjacent = false;
+        for (int d = 0; d < 6; ++d) {
+            int nq = 0, nr = 0;
+            JZHexMap::neighbor(path[i - 1].first, path[i - 1].second, d, nq, nr);
+            if (nq == path[i].first && nr == path[i].second)
+                adjacent = true;
+        }
+        check(adjacent, what);
+    }
 
     std::vector<int> isolated(6 * 5, 0);   // 全实心, 只留起点/终点空格
     isolated[2 * 6 + 0] = -1;
     isolated[2 * 6 + 5] = -1;
-    JZTileMap isoMap = makeMap(6, 5, isolated, grid, offset);
-    JZTilePathFinder isoFinder(isoMap);
+    JZHexMap isoMap = makeHexMap(o, isolated);
+    JZHexPathFinder isoFinder(isoMap);
     check(!isoFinder.find(0, 2, 5, 2, path), what);
 }
 
@@ -183,8 +188,8 @@ int test_game_tile_path()
 {
     testRectFour();
     testRectEight();
-    testHexGrid(JZTileMap::Grid::HexPointy, JZTileMap::HexOffset::Odd, "hex pointy path");
-    testHexGrid(JZTileMap::Grid::HexFlat, JZTileMap::HexOffset::Odd, "hex flat path");
+    testHexGrid(JZHexMap::Orientation::Pointy, "hex pointy path");
+    testHexGrid(JZHexMap::Orientation::Flat, "hex flat path");
     testEdges();
     testMaxCost();
     std::printf("tile_path_test: %d checks, %d failed\n", g_checks, g_failed);

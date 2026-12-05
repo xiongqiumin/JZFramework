@@ -1,6 +1,7 @@
 // JZTileRegionGraph 自检: 自动分区、门户关键点、两级寻路。
 #include "JZTileRegionGraph.h"
 #include "JZTilePathFinder.h"
+#include "JZHexRegionGraph.h"
 #include "JZImage.h"
 #include "JZPixmap.h"
 
@@ -22,12 +23,10 @@ void check(bool ok, const char* what)
     }
 }
 
-JZTileMap makeMap(int cols, int rows, const std::vector<int>& tiles,
-                  JZTileMap::Grid grid = JZTileMap::Grid::Rect)
+JZTileMap makeMap(int cols, int rows, const std::vector<int>& tiles)
 {
     JZTileMap m;
     m.setTileset(JZTileset(JZPixmap::fromImage(JZImage::create(8, 8)), 8, 8));
-    m.setGrid(grid);
     m.setTiles(cols, rows, tiles);
     return m;
 }
@@ -115,20 +114,22 @@ void testRegionTag()
 
 void testHex()
 {
-    const int cols = 32, rows = 8;
-    JZTileMap map = makeMap(cols, rows, std::vector<int>(cols * rows, -1),
-                            JZTileMap::Grid::HexPointy);
-    JZTileRegionGraph::Options o = opts(16);
-    o.regionTag = [](int c, int, int) { return c < 16 ? 0 : 1; };
-    JZTileRegionGraph graph(map, o);
+    const int q0 = 0, q1 = 31, r0 = 0, r1 = 7;
+    JZHexMap map;
+    map.setTileset(JZTileset(JZPixmap::fromImage(JZImage::create(8, 8)), 8, 8));
+    map.setTiles(q0, r0, q1, r1, std::vector<int>(32 * 8, -1));
+    JZHexRegionGraph::Options o;
+    o.clusterSize = 16;
+    o.regionTag = [](int q, int, int) { return q < 16 ? 0 : 1; };
+    JZHexRegionGraph graph(map, o);
     check(graph.build(), "hex graph builds");
     check(graph.regionCount() == 2, "hex tagged regions are two");
     check(graph.portalCount() > 0, "hex regions have cross-boundary portals");
 
-    std::vector<JZTileRegionGraph::Cell> path;
+    std::vector<JZHexRegionGraph::Cell> path;
     check(graph.find(1, 4, 30, 4, path), "hex hierarchical path found");
-    check(!path.empty() && path.front() == JZTileRegionGraph::Cell(1, 4) &&
-          path.back() == JZTileRegionGraph::Cell(30, 4),
+    check(!path.empty() && path.front() == JZHexRegionGraph::Cell(1, 4) &&
+          path.back() == JZHexRegionGraph::Cell(30, 4),
           "hex hierarchical path has correct endpoints");
 }
 

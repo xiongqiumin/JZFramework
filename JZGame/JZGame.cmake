@@ -40,15 +40,22 @@ set(JZGame_SOURCES
     # 瓦片地图: 图集取块 + 一层网格 + 实心标记 (绘制 / 碰撞查询)
     JZTileMap.h
     JZTileMap.cpp
-    # 邻接自动选砖: 语义图 -> 渲染 tile id (道路 16 / 区域过渡 8邻-47 / 六边形 64)
+    # 六边形地图: 标准 axial(q,r) 存储 + Pointy/Flat 几何 (与 Rect/Iso 分开)
+    JZHexMap.h
+    JZHexMap.cpp
+    # 邻接自动选砖: 语义图 -> 渲染 tile id (道路 16 / 区域过渡 8邻-47)
     JZTileAutoTiler.h
     JZTileAutoTiler.cpp
-    # 逐格 A* 寻路 (矩形 4/8 向 / 六边形 6 向)
+    # 逐格 A* 寻路 (矩形 4/8 向 + 六边形 6 向独立实现)
     JZTilePathFinder.h
     JZTilePathFinder.cpp
-    # 大地图自动分区 + 门户关键点 + 两级寻路
+    JZHexPathFinder.h
+    JZHexPathFinder.cpp
+    # 大地图自动分区 + 门户关键点 + 两级寻路 (Rect/Iso + Hex 两套)
     JZTileRegionGraph.h
     JZTileRegionGraph.cpp
+    JZHexRegionGraph.h
+    JZHexRegionGraph.cpp
     # 行为树: 黑板(世界认知) + 节点(Sequence/Selector/效用) + 执行器(思考节流)
     JZBehaviorBoard.h
     JZBehaviorBoard.cpp

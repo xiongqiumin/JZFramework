@@ -15,15 +15,13 @@
 //   * 渲染层: 另一张 JZTileMap, 由本类按**邻居掩码**查表决定画哪块砖;
 //   * 一个地形一个 tiler (setTerrainId), 输出一层; 多层地形叠几张渲染层即可。
 //
-// 三种掩码模式:
+// 两种掩码模式 (六边形已拆到独立的 hex tiler, 后续按需补):
 //   Four  (Rect 4 邻, 16 case) —— 道路的直/弯/丁字/十字/端点
 //   Eight (Rect 8 邻, 256 case, cornerMerge 后归并到 47 blob) —— 区域过渡 (草/水/沙)
-//   Hex   (六边形 6 邻, 64 case) —— 战棋/率土六边形地图
 //
 // 位序表:
 //   Four : bit0=N 1=E 2=S 3=W
 //   Eight: bit0=N 1=NE 2=E 3=SE 4=S 5=SW 6=W 7=NW
-//   Hex  : bit d = hexNeighbor(dir=d)
 // table[mask] 就是该掩码对应的 tile id; 表里 -1 (或表太短) 时用 fallback。
 //
 // 用法:
@@ -38,7 +36,7 @@
 class JZGAME_API JZTileAutoTiler
 {
 public:
-    enum class Neighbors { Four, Eight, Hex };
+    enum class Neighbors { Four, Eight };
 
     void setTerrainId(int id) { m_terrainId = id; }   // 只处理语义图里 == 它的格子
     int terrainId() const { return m_terrainId; }
@@ -47,7 +45,6 @@ public:
     void setOtherTile(int id) { m_otherTile = id; }
     int otherTile() const { return m_otherTile; }
 
-    // Hex 模式下按 terrain.isHex() 走 6 邻 (terrain 不是六边形时自动退回 4 邻)。
     void setNeighbors(Neighbors n) { m_neighbors = n; }
     Neighbors neighbors() const { return m_neighbors; }
 
@@ -67,7 +64,7 @@ public:
     void setOutOfBounds(OutOfBounds mode) { m_oob = mode; }
     OutOfBounds outOfBounds() const { return m_oob; }
 
-    // 长度 = 16 (Four) / 256 (Eight) / 64 (Hex); 可只填用到的项, 其余留 -1。
+    // 长度 = 16 (Four) / 256 (Eight); 可只填用到的项, 其余留 -1。
     void setTable(std::vector<int> tilesByMask) { m_table = std::move(tilesByMask); }
     const std::vector<int>& table() const { return m_table; }
 
@@ -91,14 +88,10 @@ public:
     }
     const std::vector<int>& variantPool() const { return m_variants; }
 
-    // 该模式最多多少种掩码 (16 / 256 / 64), 便于校验表长度。
+    // 该模式最多多少种掩码 (16 / 256), 便于校验表长度。
     int expectedTableSize() const
     {
-        switch (m_neighbors) {
-        case Neighbors::Eight: return 256;
-        case Neighbors::Hex:   return 64;
-        default:               return 16;
-        }
+        return m_neighbors == Neighbors::Eight ? 256 : 16;
     }
 
     // 取某格的邻居掩码 (越界策略与 cornerMerge 都已应用)。非本 terrain 的格子返回 0。

@@ -9,7 +9,8 @@
 #include <utility>
 #include <vector>
 
-// 基于 JZTileMap 的逐格 A* 寻路。
+// 基于 JZTileMap 的逐格 A* 寻路 (Rect 4/8 向 / Iso 4 向)。
+// 六边形请用 JZHexPathFinder。
 //
 // 当前是"一个格子一个格子"扩展: 每次查询按需取邻居、判可走, 不做预处理。
 // 静态地图上若同一个 map 要跑很多次查询, 可在外层先 flood fill 出连通区域,
@@ -24,10 +25,10 @@ public:
     using Cell = std::pair<int, int>;   // (col, row)
 
     struct Options {
-        bool rectDiagonal = false;      // Rect: 8 方向 (默认 4 方向); 六边形恒为 6 邻居
+        bool rectDiagonal = false;      // Rect: 8 方向 (默认 4 方向)
         bool cutCorners = false;        // Rect 斜向能否穿过两个实心正交邻居之间
         int maxVisits = 0;              // 0 = 不限制; >0 = 扩展节点上限 (防卡死)
-        // g 上限 (搜索半径): 0 = 不限制。4 向/六边形每步 1, 8 向斜步 sqrt(2)。
+        // g 上限 (搜索半径): 0 = 不限制。4 向每步 1, 8 向斜步 sqrt(2)。
         // 超过该代价的路径不再扩展; open 最小 f 超过它时立即失败。
         double maxCost = 0;
         // 自定义可走判定, 返回 true = 可走。为空时默认 "空格 或 非实心 id"。

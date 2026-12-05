@@ -136,18 +136,6 @@ void JZTileMap::setSolid(int id, bool solid)
     m_solid[id] = solid;
 }
 
-void JZTileMap::setGrid(Grid grid, HexOffset offset)
-{
-    m_grid = grid;
-    m_hexOffset = offset;
-}
-
-bool JZTileMap::shifted(int index) const
-{
-    const int parity = m_hexOffset == HexOffset::Odd ? 1 : 0;
-    return (index & 1) == parity;
-}
-
 void JZTileMap::isoCenter(int col, int row, double& cx, double& cy) const
 {
     // (c-r) 决定横向, (c+r) 决定纵向: 相邻格沿"右下 / 左下"两个方向铺开。
@@ -179,22 +167,6 @@ bool JZTileMap::diamondOverlaps(int col, int row, const JZRectF& area) const
     return polyIntersectsBox(poly, 4, area);
 }
 
-void JZTileMap::hexCenter(int col, int row, double& cx, double& cy) const
-{
-    const double tw = m_tileset.tileWidth();
-    const double th = m_tileset.tileHeight();
-    if (m_grid == Grid::HexPointy) {
-        // 尖顶: 水平步距 = tw, 垂直步距 = 0.75*th, 被错开的行右移半格。
-        // 两个 +0.5 让 (0,0) 的外接矩形左上角落在世界原点。
-        cx = tw * (col + (shifted(row) ? 0.5 : 0.0) + 0.5);
-        cy = 0.75 * th * row + 0.5 * th;
-    } else {
-        // 平顶: 垂直步距 = th, 水平步距 = 0.75*tw, 被错开的列下移半格。
-        cx = 0.75 * tw * col + 0.5 * tw;
-        cy = th * (row + (shifted(col) ? 0.5 : 0.0)) + 0.5 * th;
-    }
-}
-
 JZRectF JZTileMap::tileBody(int col, int row) const
 {
     const double tw = m_tileset.tileWidth();
@@ -202,10 +174,7 @@ JZRectF JZTileMap::tileBody(int col, int row) const
     if (m_grid == Grid::Rect)
         return JZRectF(col * tw, row * th, tw, th);
     double cx = 0, cy = 0;
-    if (m_grid == Grid::Iso)
-        isoCenter(col, row, cx, cy);
-    else
-        hexCenter(col, row, cx, cy);
+    isoCenter(col, row, cx, cy);
     return JZRectF(cx - 0.5 * tw, cy - 0.5 * th, tw, th);
 }
 
@@ -214,10 +183,8 @@ void JZTileMap::tileCenter(int col, int row, double& cx, double& cy) const
     if (m_grid == Grid::Rect) {
         cx = col * (double)m_tileset.tileWidth() + 0.5 * m_tileset.tileWidth();
         cy = row * (double)m_tileset.tileHeight() + 0.5 * m_tileset.tileHeight();
-    } else if (m_grid == Grid::Iso) {
-        isoCenter(col, row, cx, cy);
     } else {
-        hexCenter(col, row, cx, cy);
+        isoCenter(col, row, cx, cy);
     }
 }
 
@@ -226,50 +193,6 @@ JZPoint JZTileMap::cellCenter(int col, int row) const
     double cx = 0, cy = 0;
     tileCenter(col, row, cx, cy);
     return JZPoint(cx, cy);
-}
-
-void JZTileMap::hexVertices(int col, int row, double v[6][2]) const
-{
-    double cx = 0, cy = 0;
-    hexCenter(col, row, cx, cy);
-    const double hw = 0.5 * m_tileset.tileWidth();
-    const double hh = 0.5 * m_tileset.tileHeight();
-
-    if (m_grid == Grid::HexPointy) {
-        v[0][0] = cx;       v[0][1] = cy - hh;
-        v[1][0] = cx + hw;  v[1][1] = cy - 0.5 * hh;
-        v[2][0] = cx + hw;  v[2][1] = cy + 0.5 * hh;
-        v[3][0] = cx;       v[3][1] = cy + hh;
-        v[4][0] = cx - hw;  v[4][1] = cy + 0.5 * hh;
-        v[5][0] = cx - hw;  v[5][1] = cy - 0.5 * hh;
-    } else {
-        v[0][0] = cx - hw;      v[0][1] = cy;
-        v[1][0] = cx - 0.5 * hw; v[1][1] = cy - hh;
-        v[2][0] = cx + 0.5 * hw; v[2][1] = cy - hh;
-        v[3][0] = cx + hw;      v[3][1] = cy;
-        v[4][0] = cx + 0.5 * hw; v[4][1] = cy + hh;
-        v[5][0] = cx - 0.5 * hw; v[5][1] = cy + hh;
-    }
-}
-
-bool JZTileMap::hexContains(int col, int row, double x, double y) const
-{
-    double v[6][2];
-    hexVertices(col, row, v);
-    HexPt poly[6];
-    for (int i = 0; i < 6; ++i)
-        poly[i] = {v[i][0], v[i][1]};
-    return pointInConvex(poly, 6, x, y);
-}
-
-bool JZTileMap::hexOverlaps(int col, int row, const JZRectF& area) const
-{
-    double v[6][2];
-    hexVertices(col, row, v);
-    HexPt poly[6];
-    for (int i = 0; i < 6; ++i)
-        poly[i] = {v[i][0], v[i][1]};
-    return polyIntersectsBox(poly, 6, area);
 }
 
 void JZTileMap::queryCells(const JZRectF& area, int& c0, int& c1,
@@ -303,18 +226,6 @@ void JZTileMap::queryCells(const JZRectF& area, int& c0, int& c1,
         c1 = (int)std::ceil(cmax) + 2;
         r0 = (int)std::floor(rmin) - 2;
         r1 = (int)std::ceil(rmax) + 2;
-    } else if (m_grid == Grid::HexPointy) {
-        const double stepY = 0.75 * th;
-        c0 = (int)std::floor(area.x() / tw) - 2;
-        c1 = (int)std::ceil((area.x() + area.width()) / tw) + 2;
-        r0 = (int)std::floor(area.y() / stepY) - 2;
-        r1 = (int)std::ceil((area.y() + area.height()) / stepY) + 2;
-    } else {
-        const double stepX = 0.75 * tw;
-        c0 = (int)std::floor(area.x() / stepX) - 2;
-        c1 = (int)std::ceil((area.x() + area.width()) / stepX) + 2;
-        r0 = (int)std::floor(area.y() / th) - 2;
-        r1 = (int)std::ceil((area.y() + area.height()) / th) + 2;
     }
     c0 = std::max(0, c0);
     r0 = std::max(0, r0);
@@ -368,90 +279,7 @@ bool JZTileMap::cellAtWorld(double x, double y, int& col, int& row) const
         return true;
     }
 
-    if (m_grid == Grid::HexPointy) {
-        const int rMid = (int)std::floor(y / (0.75 * th));
-        for (int r = rMid - 1; r <= rMid + 1; ++r) {
-            if (r < 0 || r >= m_rows)
-                continue;
-            const double shift = shifted(r) ? 0.5 : 0.0;
-            const int cMid = (int)std::floor(x / tw - shift);
-            for (int c = cMid - 1; c <= cMid + 1; ++c) {
-                if (c < 0 || c >= m_cols)
-                    continue;
-                if (hexContains(c, r, x, y)) {
-                    col = c;
-                    row = r;
-                    return true;
-                }
-            }
-        }
-    } else {
-        const int cMid = (int)std::floor(x / (0.75 * tw));
-        for (int c = cMid - 1; c <= cMid + 1; ++c) {
-            if (c < 0 || c >= m_cols)
-                continue;
-            const double shift = shifted(c) ? 0.5 : 0.0;
-            const int rMid = (int)std::floor(y / th - shift);
-            for (int r = rMid - 1; r <= rMid + 1; ++r) {
-                if (r < 0 || r >= m_rows)
-                    continue;
-                if (hexContains(c, r, x, y)) {
-                    col = c;
-                    row = r;
-                    return true;
-                }
-            }
-        }
-    }
     return false;
-}
-
-void JZTileMap::hexToAxial(int col, int row, int& q, int& r) const
-{
-    if (!isHex()) {
-        q = col;
-        r = row;
-        return;
-    }
-    const bool odd = m_hexOffset == HexOffset::Odd;
-    if (m_grid == Grid::HexPointy) {
-        r = row;
-        q = col - (odd ? floorDiv2(row) : ceilDiv2(row));
-    } else {
-        q = col;
-        r = row - (odd ? floorDiv2(col) : ceilDiv2(col));
-    }
-}
-
-void JZTileMap::hexFromAxial(int q, int r, int& col, int& row) const
-{
-    if (!isHex()) {
-        col = q;
-        row = r;
-        return;
-    }
-    const bool odd = m_hexOffset == HexOffset::Odd;
-    if (m_grid == Grid::HexPointy) {
-        row = r;
-        col = q + (odd ? floorDiv2(r) : ceilDiv2(r));
-    } else {
-        col = q;
-        row = r + (odd ? floorDiv2(q) : ceilDiv2(q));
-    }
-}
-
-void JZTileMap::hexNeighbor(int col, int row, int dir, int& nc, int& nr) const
-{
-    nc = col;
-    nr = row;
-    if (!isHex() || dir < 0 || dir > 5)
-        return;
-    static const int kDelta[6][2] = {
-        {1, 0}, {1, -1}, {0, -1}, {-1, 0}, {-1, 1}, {0, 1}
-    };
-    int q = 0, r = 0;
-    hexToAxial(col, row, q, r);
-    hexFromAxial(q + kDelta[dir][0], r + kDelta[dir][1], nc, nr);
 }
 
 void JZTileMap::draw(JZPainter* painter, const JZRectF& view) const

@@ -13,6 +13,10 @@
 //     在同一张拥挤度表上跑两遍 A* (一偏左一偏右) 得到两条候选;
 //     按代价反比加权随机选一条, 再做视线化简交给 moveTo。
 //
+// 决策层: **每个单位挂一棵自己的 JZBehaviorTree**(Selector 当决策树), 每帧 tick 一次,
+//   从上到下判条件: 已到达 -> 重规划 -> 原地等待 -> 卡住绕行 -> 局部规划 -> 前进。
+//   树只发"做什么"的动作, 具体"怎么走"仍由 moveTo/UnitLocalPath 执行。
+//
 // 用法:
 //   test_game_path_cross                     窗口里跑 (R 重开, 自动判定)
 //   test_game_path_cross --auto               判定完自己关窗 (退出码 0/1)
@@ -22,11 +26,25 @@
 //   test_game_path_cross --seed 7             换随机种子 (同一 seed 轨迹完全一样)
 //   test_game_path_cross --timeout 40         超时秒数 (默认按人数算)
 //   test_game_path_cross --shot out.png --shot-time 3.1
+//   test_game_path_cross --json scene.json --auto    从 JSON 读障碍/单位/目标
+//
+// JSON 格式 (坐标是格子 [col,row], 单位位置/目标可用小数格坐标精确定位):
+// {"size":{"cols":12,"rows":7},"blocked":[[3,2],[3,3]],
+//  "units":[
+//    {"side":"blue","at":[1,3],"mode":"hold"},
+//    {"side":"red","at":[10,3],"mode":"move","goal":[1,3]},
+//    {"side":"blue","at":[2,5],"mode":"patrol","points":[[2,5],[8,5],[8,1]]}]}
+// mode: hold = 不动; move = 走到 goal; patrol = 沿 points 循环巡逻。
+// 默认红蓝对穿也是同一套配置, 只是由 makeDefaultConfig() 在内部构造 JSON。
+// JSON 模式下 patrol 会一直跑到超时, 超时不算失败 (有 move 没到达才算)。
 // ============================================================================
 #include "JZApplication.h"
 #include "JZWindow.h"
 #include "JZGameView.h"
 #include "JZGameScene.h"
+#include "JZJson/JZJson.h"
+#include "JZBehaviorTree.h"
+#include "JZBehaviorNode.h"
 #include "JZTileMap.h"
 #include "JZTilePathFinder.h"
 #include "JZShape2D.h"
@@ -51,7 +69,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -99,6 +119,54 @@ JZColor sideColor(Side s)
     return s == Side::Blue ? JZColor(90, 170, 255) : JZColor(255, 110, 110);
 }
 
+enum class UnitMode { Hold, Move, Patrol };
+
+const char* modeName(UnitMode m)
+{
+    if (m == UnitMode::Hold)
+        return "hold";
+    return m == UnitMode::Patrol ? "patrol" : "move";
+}
+
+// 格子坐标 [col,row]: 障碍格必须是整数; 单位位置/目标允许小数 (内部默认场景就靠它精确定位)。
+using GridPos = std::pair<double, double>;
+
+bool parseCell(const Json::Value& v, std::pair<int, int>& out)
+{
+    if (!v.isArray() || v.size() < 2 || !v[0].isInt() || !v[1].isInt())
+        return false;
+    out.first = v[0].asInt();
+    out.second = v[1].asInt();
+    return true;
+}
+
+bool parsePos(const Json::Value& v, GridPos& out)
+{
+    if (!v.isArray() || v.size() < 2 ||
+        !v[0].isNumeric() || !v[1].isNumeric())
+        return false;
+    out.first = v[0].asDouble();
+    out.second = v[1].asDouble();
+    return true;
+}
+
+std::pair<int, int> posCell(const GridPos& p)
+{
+    return std::make_pair((int)std::floor(p.first), (int)std::floor(p.second));
+}
+
+std::string lowerAscii(const std::string& s)
+{
+    std::string out = s;
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+    }
+    return out;
+}
+
+const int kBlockedTile = 1;   // >=0 的 id 默认实心, 专门给 JSON 障碍格用
+
 // 场地在窗口里的落点 (只是画面居中, 世界坐标不变)
 const int kMapLeft = 96;
 const int kMapTop = 6;
@@ -116,20 +184,49 @@ class CrossScene : public JZGameScene
 public:
     using Cell = std::pair<int, int>;
 
+    struct UnitConfig {
+        Side side = Side::Blue;
+        GridPos at{0, 0};
+        UnitMode mode = UnitMode::Move;
+        GridPos goal{0, 0};
+        std::vector<GridPos> patrol;
+        double speed = kSpeed;
+    };
+
     CrossScene();
+
+    // JSON 模式: 读障碍/单位配置, 失败时 err 写原因。
+    bool loadJson(const std::string& file, std::string& err);
+    // 默认的红蓝对穿场景也走同一条 JSON 管线, 只是配置在内部构造。
+    void loadDefaultConfig();
 
     void setShotPath(const std::string& path) { m_shotPath = path; }
     void setShotTime(double t) { m_shotTime = t; }
     void setAuto(bool on) { m_auto = on; }
     // 红方起点纵向错开多少像素 (0 = 正对; 用来验证不是只有"正对"这一种相遇)
-    void setStagger(double px) { m_stagger = px; }
+    void setStagger(double px)
+    {
+        m_stagger = px;
+        if (!m_jsonMode)
+            loadDefaultConfig();
+    }
     void setSeed(uint32_t seed) { m_rng = seed ? seed : 1u; }
     // 选路先验: 0 = 纯随机; 越大越倾向"各走各的右边" (冲突更少)
     void setSidePrior(double v) { m_sidePrior = v; }
     // 每边几个人 (默认 5; 1 = 原来的一对一)
-    void setPerSide(int n) { m_perSide = std::max(1, n); }
+    void setPerSide(int n)
+    {
+        m_perSide = std::max(1, n);
+        if (!m_jsonMode)
+            loadDefaultConfig();
+    }
     // 每列最多几个人 (默认 10): 50 人 = 5 列 x 10
-    void setMaxPerCol(int n) { m_maxPerCol = std::max(1, n); }
+    void setMaxPerCol(int n)
+    {
+        m_maxPerCol = std::max(1, n);
+        if (!m_jsonMode)
+            loadDefaultConfig();
+    }
     // 场地尺寸 (--size COLSxROWS); 世界坐标不变, 大场地整体画小。
     // 立刻重建地图/寻路器: 建大图 + prepare() 是"初始化耗时", 必须在 addScene/开始
     // 跑循环之前做完 —— 拖到 onShow 里做会被固定定时器算成逻辑落后 (容差 ~480ms)。
@@ -137,7 +234,10 @@ public:
     {
         m_cols = std::max(4, cols);
         m_rows = std::max(3, rows);
-        buildMap();
+        if (!m_jsonMode)
+            loadDefaultConfig();
+        else
+            buildMap();
     }
     // 超时 (秒); <=0 = 按人数自动算
     void setTimeout(double s) { m_timeoutOverride = s; }
@@ -161,6 +261,10 @@ private:
     struct Mover {
         int id = 0;
         Side side = Side::Blue;
+        UnitMode mode = UnitMode::Move;
+        std::vector<Cell> patrolPoints;     // 寻路用的整数格
+        std::vector<GridPos> patrolPos;     // 到达判定用的小数格坐标
+        size_t patrolIndex = 0;
         double x = 0, y = 0;
         double speed = kSpeed;
         double hitRadius = kHitRadius;
@@ -180,6 +284,7 @@ private:
         double localWait = 0;    // >0: 被彻底围住, 原地等一下再重算 (别硬顶)
         int jitterCount = 0;     // 随机抖动触发了几次
         Cell goal{0, 0};
+        GridPos goalPos{0, 0};   // 真实目标位置 (可为小数格), 到达判定用它
         bool arrived = false;
         int localPlans = 0;      // 局部规划跑了几次
         int altPicks = 0;        // 其中随机选中"另一条候选 (偏左)"的次数
@@ -190,14 +295,20 @@ private:
         double maxDeviation = 0; // 轨迹到"起点->终点"直线的最大垂距
         double startX = 0, startY = 0, endX = 0, endY = 0, baseline = 0;
         std::vector<std::pair<double, double>> trail;   // 实际走过的位置 (画轨迹用)
+        std::unique_ptr<JZBehaviorTree> ai;            // 每个单位一棵, 不共享
     };
 
+    bool applyConfig(const Json::Value& root, std::string& err, bool jsonMode);
+    Json::Value makeDefaultConfig() const;
     void reset();
+    Mover* findMover(int id);
+    void attachTree(Mover& u);
     void pushLog(const std::string& s);
     void buildMap();
     bool walkableAt(int c, int r) const;
     bool canStand(const Mover& u, double x, double y) const;
     bool canStandTerrain(const Mover& u, double x, double y) const;
+    bool reachedGoal(const Mover& u) const;   // 单位圆与目标圆按碰撞半径重合
     // 局部寻路: 算法在 unit_local_path.cpp (与 war 共用), 这里只做适配
     bool planLocal(Mover& u);
     bool randomWalk(Mover& u);
@@ -205,15 +316,19 @@ private:
     void collectBlockers(const Mover& u, std::vector<UnitLocalPath::Blocker>& out) const;
     bool anyUnitNear(const Mover& u, double radius) const;
     void repathTo(Mover& u, Cell goal);
-    bool moveTo(Mover& u, Cell goal, double dt);
+    bool moveTo(Mover& u, double dt);
 
     void stepSim(double dt);
     void finish(bool pass);
+    bool unitDone(const Mover& u) const;
     std::string stateText(const Mover& u) const;
 
-    JZTileMap m_map;                                   // 空地: 只用来换算格心/格子
+    JZTileMap m_map;                                   // 空地/JSON 障碍: 格心换算 + 实心判定
     std::unique_ptr<JZTilePathFinder> m_finder;
+    std::vector<int> m_tiles;                          // -1 = 空地, kBlockedTile = 障碍
     std::vector<Mover> m_movers;
+    std::vector<UnitConfig> m_configUnits;             // JSON 模式下的单位定义
+    bool m_jsonMode = false;
     std::vector<UnitLocalPath::Blocker> m_blockers;    // 复用缓冲 (每次规划重填)
 
     double m_time = 0;
@@ -261,7 +376,7 @@ private:
 
 CrossScene::CrossScene()
 {
-    buildMap();
+    loadDefaultConfig();
 
     // 场景出错 (逻辑落后太多) 时框架会切报错页 + 5 秒后关窗;
     // 这里只把现场数据留下, 并把退出码设成 2 (区别于"没走到终点"的 1)。
@@ -274,13 +389,214 @@ CrossScene::CrossScene()
     });
 }
 
-// 空地地图 + 寻路器; 尺寸变了 (--size) 就重建一次
+bool CrossScene::loadJson(const std::string& file, std::string& err)
+{
+    std::ifstream in(file.c_str(), std::ios::binary);
+    if (!in) {
+        err = "cannot open " + file;
+        return false;
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    Json::Value root;
+    Json::Reader reader;
+    if (!reader.parse(ss.str(), root) || !root.isObject()) {
+        err = "invalid JSON in " + file;
+        return false;
+    }
+    return applyConfig(root, err, true);
+}
+
+bool CrossScene::applyConfig(const Json::Value& root, std::string& err, bool jsonMode)
+{
+    int cols = m_cols, rows = m_rows;
+    if (root.isMember("size")) {
+        const Json::Value& size = root["size"];
+        if (!size.isObject()) {
+            err = "'size' must be an object";
+            return false;
+        }
+        if (size.isMember("cols") && size["cols"].isInt())
+            cols = std::max(4, size["cols"].asInt());
+        if (size.isMember("rows") && size["rows"].isInt())
+            rows = std::max(3, size["rows"].asInt());
+    }
+
+    std::vector<int> tiles((size_t)cols * rows, -1);
+    if (root.isMember("blocked")) {
+        const Json::Value& blocked = root["blocked"];
+        if (!blocked.isArray()) {
+            err = "'blocked' must be an array of [col,row]";
+            return false;
+        }
+        for (Json::ArrayIndex i = 0; i < blocked.size(); ++i) {
+            Cell c;
+            if (!parseCell(blocked[i], c) || c.first < 0 || c.second < 0 ||
+                c.first >= cols || c.second >= rows) {
+                err = "bad blocked cell at index " + std::to_string(i);
+                return false;
+            }
+            tiles[(size_t)c.second * cols + c.first] = kBlockedTile;
+        }
+    }
+
+    const Json::Value& units = root["units"];
+    if (!units.isArray() || units.empty()) {
+        err = "'units' must be a non-empty array";
+        return false;
+    }
+    std::vector<UnitConfig> configs;
+    configs.reserve(units.size());
+    for (Json::ArrayIndex i = 0; i < units.size(); ++i) {
+        const Json::Value& v = units[i];
+        UnitConfig cfg;
+        if (v.isMember("side")) {
+            const std::string side = lowerAscii(v["side"].asString());
+            if (side == "red")
+                cfg.side = Side::Red;
+            else if (side != "blue") {
+                err = "unit " + std::to_string(i) + ": side must be blue or red";
+                return false;
+            }
+        }
+        if (!v.isMember("at") || !parsePos(v["at"], cfg.at)) {
+            err = "unit " + std::to_string(i) + ": missing/invalid 'at'";
+            return false;
+        }
+        if (cfg.at.first < 0 || cfg.at.second < 0 ||
+            cfg.at.first >= cols || cfg.at.second >= rows) {
+            err = "unit " + std::to_string(i) + ": 'at' out of map";
+            return false;
+        }
+        const std::string mode = v.isMember("mode")
+            ? lowerAscii(v["mode"].asString()) : std::string("move");
+        if (mode == "hold") {
+            cfg.mode = UnitMode::Hold;
+        } else if (mode == "move") {
+            cfg.mode = UnitMode::Move;
+            if (!v.isMember("goal") || !parsePos(v["goal"], cfg.goal) ||
+                cfg.goal.first < 0 || cfg.goal.second < 0 ||
+                cfg.goal.first >= cols || cfg.goal.second >= rows) {
+                err = "unit " + std::to_string(i) + ": move needs valid 'goal'";
+                return false;
+            }
+        } else if (mode == "patrol") {
+            cfg.mode = UnitMode::Patrol;
+            if (!v.isMember("points") || !v["points"].isArray() || v["points"].empty()) {
+                err = "unit " + std::to_string(i) + ": patrol needs 'points'";
+                return false;
+            }
+            for (Json::ArrayIndex j = 0; j < v["points"].size(); ++j) {
+                GridPos p;
+                if (!parsePos(v["points"][j], p) || p.first < 0 || p.second < 0 ||
+                    p.first >= cols || p.second >= rows) {
+                    err = "unit " + std::to_string(i) + ": bad patrol point";
+                    return false;
+                }
+                cfg.patrol.push_back(p);
+            }
+        } else {
+            err = "unit " + std::to_string(i) + ": unknown mode " + mode;
+            return false;
+        }
+        if (v.isMember("speed") && v["speed"].isNumeric())
+            cfg.speed = v["speed"].asDouble();
+        configs.push_back(cfg);
+    }
+
+    m_cols = cols;
+    m_rows = rows;
+    m_tiles = std::move(tiles);
+    m_configUnits = std::move(configs);
+    m_jsonMode = jsonMode;
+    buildMap();
+    return true;
+}
+
+// 默认的红蓝对穿也编成一份 JSON: 位置用小数格子坐标, 保持原来的像素布局。
+Json::Value CrossScene::makeDefaultConfig() const
+{
+    Json::Value root(Json::objectValue);
+    Json::Value size(Json::objectValue);
+    size["cols"] = m_cols;
+    size["rows"] = m_rows;
+    root["size"] = size;
+    root["blocked"] = Json::Value(Json::arrayValue);
+
+    const int n = std::max(1, m_perSide);
+    const int perCol = std::min(std::max(1, m_maxPerCol), n);
+    const int colCount = (n + perCol - 1) / perCol;
+    const double mapW = (double)m_cols * kTile;
+    const double mapH = (double)m_rows * kTile;
+    const double marginX = 16.0;
+    const double marginY = 20.0;
+    double colStep = 44.0;
+    const double maxSpan = mapW * 0.30;
+    if (colCount > 1 && (colCount - 1) * colStep > maxSpan)
+        colStep = maxSpan / (colCount - 1);
+    const double rowSpan = std::max(1.0, mapH - marginY * 2.0);
+    const auto rowOf = [this](double y) {
+        return std::min(m_rows - 1, std::max(0, (int)std::floor(y / kTile)));
+    };
+
+    Json::Value units(Json::arrayValue);
+    for (int i = 0; i < n; ++i) {
+        const int col = i / perCol;
+        const int k = i % perCol;
+        const int countInCol = std::min(perCol, n - col * perCol);
+        const double slot = (k + 0.5) + (perCol - countInCol) * 0.5;
+        const double y = marginY + slot * rowSpan / (double)perCol;
+        const double xBlue = marginX + col * colStep;
+        const double xRed = mapW - marginX - col * colStep;
+
+        Json::Value blue(Json::objectValue);
+        blue["side"] = "blue";
+        Json::Value blueAt(Json::arrayValue);
+        blueAt.append(xBlue / kTile);
+        blueAt.append(y / kTile);
+        blue["at"] = blueAt;
+        blue["mode"] = "move";
+        Json::Value blueGoal(Json::arrayValue);
+        blueGoal.append(m_cols - 1);
+        blueGoal.append(rowOf(y));
+        blue["goal"] = blueGoal;
+        units.append(blue);
+
+        Json::Value red(Json::objectValue);
+        red["side"] = "red";
+        Json::Value redAt(Json::arrayValue);
+        redAt.append(xRed / kTile);
+        redAt.append((y + m_stagger) / kTile);
+        red["at"] = redAt;
+        red["mode"] = "move";
+        Json::Value redGoal(Json::arrayValue);
+        redGoal.append(0);
+        redGoal.append(rowOf(y + m_stagger));
+        red["goal"] = redGoal;
+        units.append(red);
+    }
+    root["units"] = units;
+    return root;
+}
+
+void CrossScene::loadDefaultConfig()
+{
+    std::string err;
+    if (!applyConfig(makeDefaultConfig(), err, false))
+        std::printf("[cross] 内部默认配置错误: %s\n", err.c_str());
+}
+
+// 地图 + 寻路器; 尺寸变了 (--size) 或 JSON 配置换了就重建一次
 void CrossScene::buildMap()
 {
-    // 空地: 全部 id < 0 (空格)。tileset 必须有, 否则 tileCenter/tileBody 拿不到格宽。
+    if ((int)m_tiles.size() != m_cols * m_rows)
+        m_tiles.assign((size_t)m_cols * m_rows, -1);
+
+    // tileset 必须有, 否则 tileCenter/tileBody 拿不到格宽; id>=0 默认实心。
     JZTileset ts(JZPixmap::fromImage(JZImage::create(kTile, kTile)), kTile, kTile);
     m_map.setTileset(ts);
-    m_map.setTiles(m_cols, m_rows, std::vector<int>((size_t)m_cols * m_rows, -1));
+    m_map.setSolid(kBlockedTile, true);
+    m_map.setTiles(m_cols, m_rows, m_tiles);
     m_map.setGrid(JZTileMap::Grid::Rect);
 
     JZTilePathFinder::Options opt;
@@ -308,46 +624,36 @@ void CrossScene::reset()
     if (m_mapCols != m_cols || m_mapRows != m_rows)
         buildMap();     // --size 改了: 重建地图与寻路器
 
-    // 每边 m_perSide 人, 按"列"排: 每列最多 m_maxPerCol 人, 列内沿 y 均分。
-    // (以前是"一人一个格心", 人一多就全挤在同一格里 —— 50 人只有 7 行, 根本铺不开。)
-    const int n = std::max(1, m_perSide);
-    const int perCol = std::min(std::max(1, m_maxPerCol), n);
-    const int cols = (n + perCol - 1) / perCol;
+    // 默认对穿与 --json 都走同一份 m_configUnits, 只是默认配置是内部构造的。
+    const int n = (int)m_configUnits.size();
+    const int perCol = m_jsonMode ? n : std::min(std::max(1, m_maxPerCol), m_perSide);
+    const int cols = m_jsonMode ? 1 : (m_perSide + perCol - 1) / perCol;
 
-    const double mapW = (double)m_cols * kTile;
-    const double mapH = (double)m_rows * kTile;
-    const double marginX = 16.0;
-    const double marginY = 20.0;
-    // 两方各占这么多宽度, 中间留出来给"对穿"
-    double colStep = 44.0;
-    const double maxSpan = mapW * 0.30;
-    if (cols > 1 && (cols - 1) * colStep > maxSpan)
-        colStep = maxSpan / (cols - 1);
-    const double rowSpan = std::max(1.0, mapH - marginY * 2.0);
-
-    for (int i = 0; i < n; ++i) {
-        const int col = i / perCol;
-        const int k = i % perCol;
-        const int countInCol = std::min(perCol, n - col * perCol);
-        // 列内均分, 不满一列时居中
-        const double slot = (k + 0.5) + (perCol - countInCol) * 0.5;
-        const double y = marginY + slot * rowSpan / (double)perCol;
-        const double xBlue = marginX + col * colStep;
-        const double xRed = mapW - marginX - col * colStep;
-
-        Mover blue;
-        blue.id = (int)m_movers.size() + 1;
-        blue.side = Side::Blue;
-        blue.x = xBlue;
-        blue.y = y;
-        m_movers.push_back(blue);
-
-        Mover red;
-        red.id = (int)m_movers.size() + 1;
-        red.side = Side::Red;
-        red.x = xRed;
-        red.y = y + m_stagger;   // 错开起点, 覆盖"不是正对"的相遇
-        m_movers.push_back(red);
+    m_movers.reserve((size_t)n);
+    for (const UnitConfig& cfg : m_configUnits) {
+        m_movers.emplace_back();
+        Mover& u = m_movers.back();
+        u.id = (int)m_movers.size();
+        u.side = cfg.side;
+        u.mode = cfg.mode;
+        u.speed = cfg.speed;
+        u.patrolIndex = 0;
+        // JSON 坐标是格子坐标 (可为小数): 直接乘格宽换成世界坐标。
+        u.x = cfg.at.first * kTile;
+        u.y = cfg.at.second * kTile;
+        if (cfg.mode == UnitMode::Move) {
+            u.goalPos = cfg.goal;
+            u.goal = posCell(cfg.goal);
+        } else if (cfg.mode == UnitMode::Patrol) {
+            u.patrolPos = cfg.patrol;
+            for (const GridPos& p : cfg.patrol)
+                u.patrolPoints.push_back(posCell(p));
+            u.goalPos = cfg.patrol.front();
+            u.goal = u.patrolPoints.front();
+        } else {
+            u.goalPos = cfg.at;
+            u.goal = posCell(cfg.at);
+        }
     }
 
     int cc = 0, cr = 0;
@@ -355,25 +661,221 @@ void CrossScene::reset()
         // 起点 -> 终点 = 对面同高度的那一格 (走的是"横穿整张图")
         if (m_map.cellAtWorld(u.x, u.y, cc, cr))
             u.cell = Cell(cc, cr);
-        u.goal = Cell(u.side == Side::Blue ? m_cols - 1 : 0, u.cell.second);
         u.trail.emplace_back(u.x, u.y);
         u.progressX = u.x;
         u.progressY = u.y;
-        // 指标基准线 = 起点 -> 终点格心
+        // 指标基准线 = 起点 -> 真实目标 (支持小数格坐标)
         u.startX = u.x;
         u.startY = u.y;
-        m_map.tileCenter(u.goal.first, u.goal.second, u.endX, u.endY);
+        u.endX = u.goalPos.first * kTile;
+        u.endY = u.goalPos.second * kTile;
         u.baseline = std::sqrt(dist2(u.startX, u.startY, u.endX, u.endY));
     }
 
-    // 超时按规模放大: 50v50 挤过去比 5v5 慢得多
+    // 每个单位一棵独立的决策树: 节点带 Running 记忆, 不能跨单位共享。
+    for (Mover& u : m_movers)
+        attachTree(u);
+
+    // 超时按规模放大: 50v50 挤过去比 5v5 慢得多; JSON 模式巡逻靠超时收尾。
+    // n 是总单位数; 默认场景按每边人数算, 与原版一致。
+    const double scale = (double)(m_jsonMode ? n : n / 2);
     m_timeout = m_timeoutOverride > 0.0
         ? m_timeoutOverride
-        : std::max(20.0, 10.0 + 0.5 * (double)n);
+        : m_jsonMode ? std::max(20.0, 5.0 + 2.0 * scale)
+                     : std::max(20.0, 10.0 + 0.5 * scale);
 
-    std::printf("[cross] 空地 %dx%d 格 / %dpx; 蓝 %d 人 x 红 %d 人 (每列最多 %d, 共 %d 列), 超时 %.0fs\n",
-                m_cols, m_rows, kTile, n, n, perCol, cols, m_timeout);
+    if (m_jsonMode) {
+        int blocked = 0;
+        for (int id : m_tiles) {
+            if (id == kBlockedTile)
+                ++blocked;
+        }
+        std::printf("[cross] JSON 模式 %dx%d 格 / %dpx; %d 单位, %d 障碍格, 超时 %.0fs\n",
+                    m_cols, m_rows, kTile, n, blocked, m_timeout);
+    } else {
+        const int perSideCount = n / 2;
+        std::printf("[cross] 空地 %dx%d 格 / %dpx; 蓝 %d 人 x 红 %d 人 (每列最多 %d, 共 %d 列), 超时 %.0fs\n",
+                    m_cols, m_rows, kTile, perSideCount, perSideCount, perCol, cols, m_timeout);
+    }
     std::fflush(stdout);
+}
+
+CrossScene::Mover* CrossScene::findMover(int id)
+{
+    for (Mover& u : m_movers) {
+        if (u.id == id)
+            return &u;
+    }
+    return nullptr;
+}
+
+// 每个单位一棵树: 节点有 Running 记忆, 不能跨单位共享。
+// 这里用 Selector 当决策树 —— 从上往下判条件, 命中就执行对应动作;
+// 所有动作都是一次性(Success), 所以下一帧会从头重新决策。
+void CrossScene::attachTree(Mover& unit)
+{
+    const int uid = unit.id;
+    JZBehaviorTree* tree = new JZBehaviorTree();
+    tree->setThinkInterval(0.0);
+
+    // 回调不持有 Mover*: reset() 会换掉整批单位, 用 id 现查最安全。
+    const auto selfOf = [this, uid]() -> Mover* { return findMover(uid); };
+    const auto mark = [](JZBehaviorTree& t, const char* name) {
+        t.blackboard().setString("decision", name);
+    };
+
+    JZBehaviorSelector* root = new JZBehaviorSelector("单位决策");
+
+    // 0) 驻守: 完全不动, 也不参与重规划/局部绕路。
+    {
+        auto* seq = new JZBehaviorSequence("驻守");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const Mover* u = selfOf();
+            return u && u->mode == UnitMode::Hold;
+        }, "mode = hold"));
+        seq->add(new JZBehaviorAction([selfOf, mark](JZBehaviorTree& t, double) {
+            mark(t, "hold");
+            return JZBehaviorStatus::Success;
+        }, "原地不动"));
+        root->add(seq);
+    }
+
+    // 1) 已到达: move 停住; patrol 换下一个路点继续走。
+    {
+        auto* seq = new JZBehaviorSequence("已到达");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const Mover* u = selfOf();
+            return u && u->arrived;
+        }, "到达目标格"));
+        seq->add(new JZBehaviorAction([this, selfOf, mark](JZBehaviorTree& t, double) {
+            Mover* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            if (u->mode == UnitMode::Patrol && !u->patrolPoints.empty()) {
+                u->patrolIndex = (u->patrolIndex + 1) % u->patrolPoints.size();
+                u->goal = u->patrolPoints[u->patrolIndex];
+                u->goalPos = u->patrolPos[u->patrolIndex];
+                u->arrived = false;
+                u->path.clear();
+                u->pathGoal = Cell(-1, -1);
+                u->pathIndex = 0;
+                u->localPath.clear();
+                u->localIndex = 0;
+                u->repathCd = 0;
+                u->endX = u->goalPos.first * kTile;
+                u->endY = u->goalPos.second * kTile;
+                u->baseline = std::sqrt(dist2(u->startX, u->startY, u->endX, u->endY));
+                mark(t, "patrol");
+            } else {
+                mark(t, "arrived");
+            }
+            return JZBehaviorStatus::Success;
+        }, "停在终点 / 切巡逻点"));
+        root->add(seq);
+    }
+
+    // 2) 路径失效/冷却到: 先重算整条大格 A* 路。
+    {
+        auto* seq = new JZBehaviorSequence("重新规划");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const Mover* u = selfOf();
+            return u && !u->arrived &&
+                   (u->pathGoal != u->goal || u->path.empty() ||
+                    u->pathIndex >= u->path.size() || u->repathCd <= 0);
+        }, "路径失效 / 冷却到"));
+        seq->add(new JZBehaviorAction([this, selfOf, mark](JZBehaviorTree& t, double) {
+            Mover* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            mark(t, "repath");
+            repathTo(*u, u->goal);
+            return u->path.empty() ? JZBehaviorStatus::Failure
+                                   : JZBehaviorStatus::Success;
+        }, "A* 重算整条路"));
+        root->add(seq);
+    }
+
+    // 3) 被彻底围住: 原地等一下, 别朝正前方硬顶。
+    {
+        auto* seq = new JZBehaviorSequence("原地等待");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const Mover* u = selfOf();
+            return u && !u->arrived && u->localWait > 0;
+        }, "局部规划报无路"));
+        seq->add(new JZBehaviorAction([selfOf, mark](JZBehaviorTree& t, double dt) {
+            Mover* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            mark(t, "wait");
+            u->localWait = std::max(0.0, u->localWait - dt);
+            u->blocked = true;
+            return JZBehaviorStatus::Success;
+        }, "等一小会儿"));
+        root->add(seq);
+    }
+
+    // 4) 顶住一段时间: 随机挪一步打散对称僵局 (再规划一次是出不来的)。
+    {
+        auto* seq = new JZBehaviorSequence("卡住绕行");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const Mover* u = selfOf();
+            return u && !u->arrived && u->stuckTimer >= kStuckDetourTime;
+        }, "连续没真前进"));
+        seq->add(new JZBehaviorAction([this, selfOf, mark](JZBehaviorTree& t, double) {
+            Mover* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            mark(t, "unstuck");
+            u->stuckTimer = 0;
+            u->progressX = u->x;
+            u->progressY = u->y;
+            u->localPath.clear();
+            u->localIndex = 0;
+            u->localRepathCd = 0;
+            ++u->stuckCount;
+            randomWalk(*u);
+            return JZBehaviorStatus::Success;
+        }, "随机游走解僵局"));
+        root->add(seq);
+    }
+
+    // 5) 附近有单位: 跑一次细网格局部规划, 得到几条连续微路径。
+    {
+        auto* seq = new JZBehaviorSequence("局部绕路");
+        seq->add(new JZBehaviorCondition([this, selfOf](JZBehaviorTree&) {
+            const Mover* u = selfOf();
+            return u && !u->arrived && !(u->cell == u->goal) &&
+                   u->localIndex >= u->localPath.size() &&
+                   u->localRepathCd <= 0 &&
+                   anyUnitNear(*u, kLocalNearRadius);
+        }, "微路径用完 / 附近有单位"));
+        seq->add(new JZBehaviorAction([this, selfOf, mark](JZBehaviorTree& t, double) {
+            Mover* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            mark(t, "local");
+            u->localRepathCd = kLocalRepathTime;
+            if (!planLocal(*u)) {
+                u->localPath.clear();
+                u->localIndex = 0;
+            }
+            return JZBehaviorStatus::Success;
+        }, "按拥挤度选左右候选"));
+        root->add(seq);
+    }
+
+    // 6) 兜底: 沿当前路点走一步。卡住判定留在移动层, 下帧由分支 4 决策。
+    root->add(new JZBehaviorAction([this, selfOf, mark](JZBehaviorTree& t, double dt) {
+        Mover* u = selfOf();
+        if (!u || u->arrived)
+            return JZBehaviorStatus::Failure;
+        mark(t, "move");
+        moveTo(*u, dt);
+        return JZBehaviorStatus::Success;
+    }, "沿路前进"));
+
+    tree->setRoot(root);
+    unit.ai.reset(tree);
 }
 
 void CrossScene::pushLog(const std::string& s)
@@ -408,6 +910,16 @@ bool CrossScene::canStandTerrain(const Mover& u, double x, double y) const
             blocked = true;
     });
     return !blocked;
+}
+
+// 到达 = 单位圆与目标圆按同一碰撞半径相交 (中心距 <= 2*r)。
+bool CrossScene::reachedGoal(const Mover& u) const
+{
+    const double gx = u.goalPos.first * kTile;
+    const double gy = u.goalPos.second * kTile;
+    const double r = u.hitRadius > 0 ? u.hitRadius : 12.0;
+    return JZShape2D::circle(u.x, u.y, r)
+        .intersects(JZShape2D::circle(gx, gy, r));
 }
 
 // 与 WarScene::canStand 同构: 地形 + 单位圆
@@ -451,51 +963,26 @@ void CrossScene::repathTo(Mover& u, Cell goal)
     u.pathIndex = u.path.size() > 1 ? 1 : 0;
 }
 
-bool CrossScene::moveTo(Mover& u, Cell goal, double dt)
+// 只负责"走一步": 何时重规划/等待/绕路/解僵局都由单位自己的树决定。
+bool CrossScene::moveTo(Mover& u, double dt)
 {
     // 脚下格每帧同步: 走在两格之间时 u.cell 是"身后"那格, 拿它当起点/圆心会倒退。
     int cc = 0, cr = 0;
     if (m_map.cellAtWorld(u.x, u.y, cc, cr))
         u.cell = Cell(cc, cr);
 
-    if (u.cell == goal) {
+    if (reachedGoal(u)) {
         u.localPath.clear();
         u.localIndex = 0;
+        u.arrived = true;
         return true;
     }
 
-    const bool goalChanged = u.pathGoal != goal;
-    if (goalChanged || u.path.empty() || u.pathIndex >= u.path.size() ||
-        u.repathCd <= 0) {
-        if (goalChanged) {
-            u.localPath.clear();
-            u.localIndex = 0;
-        }
-        repathTo(u, goal);
-        if (u.path.empty() || u.pathIndex >= u.path.size())
-            return false;
-    }
-
-    // 被彻底围住: 原地等 (别朝正前方硬顶, 顶只会把僵局顶得更死)
-    if (u.localWait > 0) {
-        u.localWait -= dt;
+    const bool usingLocal = u.localIndex < u.localPath.size();
+    if (!usingLocal && (u.path.empty() || u.pathIndex >= u.path.size())) {
         u.blocked = true;
         return false;
     }
-
-    // 附近有人才跑局部规划 (空地上跟以前完全一致), 每 kLocalRepathTime 一次
-    if (u.localRepathCd > 0)
-        u.localRepathCd -= dt;
-    if (u.localIndex >= u.localPath.size() && u.localRepathCd <= 0 &&
-        anyUnitNear(u, kLocalNearRadius)) {
-        u.localRepathCd = kLocalRepathTime;
-        if (!planLocal(u)) {
-            u.localPath.clear();
-            u.localIndex = 0;
-        }
-    }
-
-    const bool usingLocal = u.localIndex < u.localPath.size();
     double tx = 0, ty = 0;
     if (usingLocal) {
         tx = u.localPath[u.localIndex].first;
@@ -525,9 +1012,8 @@ bool CrossScene::moveTo(Mover& u, Cell goal, double dt)
                     u.repathCd = 0;
                 }
             } else {
+                // 路点用完只说明该重规划; 是否到达仍由 reachedGoal() 的碰撞重合决定。
                 ++u.pathIndex;
-                if (u.pathIndex >= u.path.size())
-                    return true;
             }
         }
     } else {
@@ -563,17 +1049,7 @@ bool CrossScene::moveTo(Mover& u, Cell goal, double dt)
     } else {
         u.stuckTimer += dt;
     }
-    if (u.stuckTimer >= kStuckDetourTime) {
-        // 顶住了: 先随机挪一步 (对称僵局靠"再规划一次"是出不来的), 挪不了再等。
-        u.stuckTimer = 0;
-        u.progressX = u.x;
-        u.progressY = u.y;
-        u.localPath.clear();
-        u.localIndex = 0;
-        u.localRepathCd = 0;
-        ++u.stuckCount;
-        randomWalk(u);
-    }
+    // 不在这里解僵局: 累计到阈值后, 下一帧由树里的"卡住绕行"分支决策。
     return false;
 }
 
@@ -676,6 +1152,15 @@ bool CrossScene::randomWalk(Mover& u)
     return true;
 }
 
+bool CrossScene::unitDone(const Mover& u) const
+{
+    if (u.mode == UnitMode::Hold)
+        return true;                  // 驻守单位天然完成
+    if (u.mode == UnitMode::Patrol)
+        return false;                 // 巡逻一直跑到超时
+    return u.arrived;
+}
+
 void CrossScene::stepSim(double dt)
 {
     if (m_finished)
@@ -686,20 +1171,24 @@ void CrossScene::stepSim(double dt)
     int blockedCount = 0;       // 本步被顶住的人数
     int arrivedCount = 0;
     for (Mover& u : m_movers) {
+        const bool wasArrived = u.arrived;
+        const double bx = u.x, by = u.y;
+        // 两个冷却都在这里走表; 树里的条件只读, 动作只重置。
+        u.repathCd -= dt;
+        u.localRepathCd -= dt;
+        // 每单位一棵树: 观察当前状态 -> 选一个一次性动作执行。
+        if (u.ai)
+            u.ai->tick(dt);
+
         if (u.arrived) {
             ++arrivedCount;
-            continue;
-        }
-        u.repathCd -= dt;
-        const double bx = u.x, by = u.y;
-        if (moveTo(u, u.goal, dt)) {
-            u.arrived = true;
-            ++arrivedCount;
-            char buf[160];
-            std::snprintf(buf, sizeof(buf), "t=%.2f %s#%d 到达 (%d,%d)",
-                          m_time, sideName(u.side), u.id,
-                          u.goal.first, u.goal.second);
-            pushLog(buf);
+            if (!wasArrived) {
+                char buf[160];
+                std::snprintf(buf, sizeof(buf), "t=%.2f %s#%d 到达 (%.2f,%.2f)",
+                              m_time, sideName(u.side), u.id,
+                              u.goalPos.first, u.goalPos.second);
+                pushLog(buf);
+            }
         }
         if (u.blocked)
             ++blockedCount;
@@ -736,12 +1225,25 @@ void CrossScene::stepSim(double dt)
         std::fflush(stdout);
     }
 
-    if (arrivedCount >= (int)m_movers.size()) {
+    bool allDone = true;
+    for (const Mover& u : m_movers) {
+        if (!unitDone(u)) {
+            allDone = false;
+            break;
+        }
+    }
+    if (allDone) {
         finish(true);
         return;
     }
     if (m_time >= m_timeout) {
-        finish(false);
+        bool moveFailed = false;
+        for (const Mover& u : m_movers) {
+            if (u.mode == UnitMode::Move && !u.arrived)
+                moveFailed = true;
+        }
+        // JSON 模式下巡逻/驻守单位本来就不"到达", 超时只是结束时刻。
+        finish(m_jsonMode ? !moveFailed : false);
         return;
     }
 }
@@ -751,14 +1253,21 @@ void CrossScene::finish(bool pass)
     if (m_finished)
         return;
 
-    int arrivedBlue = 0, arrivedRed = 0, stuckTotal = 0, plansTotal = 0, callsTotal = 0;
-    int jitterTotal = 0;
+    int arrivedBlue = 0, arrivedRed = 0, totalBlue = 0, totalRed = 0;
+    int stuckTotal = 0, plansTotal = 0, callsTotal = 0, jitterTotal = 0;
     double devMax = 0, ratioMax = 0, ratioSum = 0, planUs = 0;
     for (const Mover& u : m_movers) {
         // 验收指标: 绕行率 = 实走距离 / 起终点直线距离; 侧偏峰值 = 轨迹到该直线的最大垂距
         const double ratio = u.baseline > 1.0 ? u.travelled / u.baseline : 1.0;
-        if (u.arrived)
-            (u.side == Side::Blue ? arrivedBlue : arrivedRed) += 1;
+        if (u.side == Side::Blue) {
+            ++totalBlue;
+            if (u.arrived)
+                ++arrivedBlue;
+        } else {
+            ++totalRed;
+            if (u.arrived)
+                ++arrivedRed;
+        }
         jitterTotal += u.jitterCount;
         stuckTotal += u.stuckCount;
         plansTotal += u.localPlans;
@@ -769,10 +1278,10 @@ void CrossScene::finish(bool pass)
         ratioSum += ratio;
     }
     std::printf("[cross] ===== %s (t=%.2fs) =====\n",
-                pass ? "PASS 全部走到终点" : "FAIL 超时未完成", m_time);
+                pass ? (m_jsonMode ? "PASS" : "PASS 全部走到终点") : "FAIL 超时未完成",
+                m_time);
     std::printf("[cross]   到达 蓝 %d/%d, 红 %d/%d;  顶住重规划共 %d 次\n",
-                arrivedBlue, (int)m_movers.size() / 2,
-                arrivedRed, (int)m_movers.size() / 2, stuckTotal);
+                arrivedBlue, totalBlue, arrivedRed, totalRed, stuckTotal);
     std::printf("[cross]   绕行率 平均 %.2fx / 最大 %.2fx;  侧偏峰值最大 %.0fpx\n",
                 m_movers.empty() ? 1.0 : ratioSum / (double)m_movers.size(),
                 ratioMax, devMax);
@@ -788,16 +1297,18 @@ void CrossScene::finish(bool pass)
                 m_fallBehind);
     if (!pass) {
         int shown = 0;
+        int failed = 0;
         for (const Mover& u : m_movers) {
-            if (u.arrived)
+            if (u.mode != UnitMode::Move || u.arrived)
                 continue;
             if (shown++ >= 5) {      // 人多了别刷屏
-                std::printf("[cross]   未到达: ... (共 %d 人)\n",
-                            (int)(m_movers.size()) - arrivedBlue - arrivedRed);
+                std::printf("[cross]   未到达: ...\n");
                 break;
             }
             std::printf("[cross]   未到达: %s %s\n", sideName(u.side), stateText(u).c_str());
+            ++failed;
         }
+        (void)failed;
     }
     std::fflush(stdout);
 
@@ -815,7 +1326,7 @@ void CrossScene::finish(bool pass)
 
 std::string CrossScene::stateText(const Mover& u) const
 {
-    char buf[256];
+    char buf[320];
     const Cell next = u.pathIndex < u.path.size() ? u.path[u.pathIndex] : Cell(-1, -1);
     char local[32] = "-";
     if (u.localIndex < u.localPath.size()) {
@@ -824,12 +1335,16 @@ std::string CrossScene::stateText(const Mover& u) const
                       u.localPath[u.localIndex].second,
                       (int)(u.localPath.size() - u.localIndex));
     }
+    const std::string decision = u.ai
+        ? u.ai->blackboard().stringValue("decision", "-") : std::string("-");
     std::snprintf(buf, sizeof(buf),
-                  "%s pos=(%.0f,%.0f) cell=(%d,%d) idx=%d/%d next=(%d,%d) "
-                  "local=%s blocked=%d",
-                  sideName(u.side), u.x, u.y, u.cell.first, u.cell.second,
+                  "%s mode=%s pos=(%.0f,%.0f) cell=(%d,%d) idx=%d/%d next=(%d,%d) "
+                  "local=%s blocked=%d decision=%s",
+                  sideName(u.side), modeName(u.mode),
+                  u.x, u.y, u.cell.first, u.cell.second,
                   (int)u.pathIndex, (int)u.path.size(),
-                  next.first, next.second, local, u.blocked ? 1 : 0);
+                  next.first, next.second, local, u.blocked ? 1 : 0,
+                  decision.c_str());
     return std::string(buf);
 }
 
@@ -954,6 +1469,14 @@ void CrossScene::renderWorld(JZPainter* p)
         p->scale(m_viewScale, m_viewScale);   // 大场地整体画小 (world 坐标不变)
     p->fillRect(0, 0, mapW, mapH, JZColor(30, 38, 52));
 
+    // JSON 配置里的障碍格
+    for (int r = 0; r < m_rows; ++r) {
+        for (int c = 0; c < m_cols; ++c) {
+            if (m_tiles[(size_t)r * m_cols + c] == kBlockedTile)
+                p->fillRect(c * kTile, r * kTile, kTile, kTile, JZColor(78, 84, 102));
+        }
+    }
+
     // 格线 + 列/行号
     JZFont tiny(10);
     p->setFont(tiny);
@@ -977,6 +1500,18 @@ void CrossScene::renderWorld(JZPainter* p)
         if (u.arrived)
             continue;
         const JZColor col = sideColor(u.side);
+
+        // 巡逻路线: 按配置顺序连起来, 看得出来在绕哪几个点。
+        if (u.mode == UnitMode::Patrol && u.patrolPos.size() > 1) {
+            p->setPen(JZPen(JZColor(col.red(), col.green(), col.blue(), 80), 1));
+            for (size_t i = 1; i < u.patrolPos.size(); ++i) {
+                const double ax = u.patrolPos[i - 1].first * kTile;
+                const double ay = u.patrolPos[i - 1].second * kTile;
+                const double bx = u.patrolPos[i].first * kTile;
+                const double by = u.patrolPos[i].second * kTile;
+                p->drawLine((int)ax, (int)ay, (int)bx, (int)by);
+            }
+        }
 
         // 轨迹隔几个点画一段: 人一多就是几万个点, 逐点画能把渲染吃掉几十 ms
         // (渲染一慢, 逻辑拍就排队, 正是"固定定时器追不上"的来源之一)
@@ -1011,9 +1546,9 @@ void CrossScene::renderWorld(JZPainter* p)
             }
         }
 
-        // 目标格
-        double gx = 0, gy = 0;
-        m_map.tileCenter(u.goal.first, u.goal.second, gx, gy);
+        // 目标 (支持小数格坐标)
+        const double gx = u.goalPos.first * kTile;
+        const double gy = u.goalPos.second * kTile;
         p->setPen(JZPen(JZColor(col.red(), col.green(), col.blue(), 160), 2));
         p->drawRect((int)(gx - 24), (int)(gy - 24), 48, 48);
 
@@ -1058,7 +1593,9 @@ void CrossScene::renderHud(JZPainter* p)
     JZFont small(12);
     p->setFont(small);
     p->setPen(JZPen(JZColor(150, 170, 200)));
-    p->drawText(12, top + 20, "蓝: 左 -> 右    红: 右 -> 左    R 重开    (轨迹=实际走过, 方框=目标格, 黄线=局部微路径)");
+    p->drawText(12, top + 20, m_jsonMode
+        ? "JSON 模式: hold 不动 / move 到目标 / patrol 循环    R 重开    (灰块=障碍, 方框=目标格)"
+        : "蓝: 左 -> 右    红: 右 -> 左    R 重开    (轨迹=实际走过, 方框=目标格, 黄线=局部微路径)");
 
     int y = top + 44;
     for (const std::string& line : m_lines) {
@@ -1078,6 +1615,7 @@ std::string CrossScene::debugText() const
 int main(int argc, char* argv[])
 {
     std::string shot;
+    std::string jsonPath;
     double shotTime = 2.0;
     double stagger = 0;
     double prior = 0;
@@ -1091,7 +1629,9 @@ int main(int argc, char* argv[])
     uint32_t seed = 12345u;
     bool autoQuit = false;
     for (int i = 1; i < argc; i++) {
-        if (std::strcmp(argv[i], "--shot") == 0 && i + 1 < argc)
+        if (std::strcmp(argv[i], "--json") == 0 && i + 1 < argc)
+            jsonPath = argv[++i];
+        else if (std::strcmp(argv[i], "--shot") == 0 && i + 1 < argc)
             shot = argv[++i];
         else if (std::strcmp(argv[i], "--shot-time") == 0 && i + 1 < argc)
             shotTime = std::atof(argv[++i]);
@@ -1153,7 +1693,17 @@ int main(int argc, char* argv[])
     view.setGeometry(0, 0, window.width(), window.height());
 
     CrossScene* scene = new CrossScene();
-    scene->setSize(sizeCols, sizeRows);
+    if (!jsonPath.empty()) {
+        std::string err;
+        if (!scene->loadJson(jsonPath, err)) {
+            std::printf("[cross] JSON 配置错误: %s\n", err.c_str());
+            std::fflush(stdout);
+            delete scene;
+            return 2;
+        }
+    } else {
+        scene->setSize(sizeCols, sizeRows);
+    }
     scene->setShotPath(shot);
     scene->setShotTime(shotTime);
     scene->setStagger(stagger);

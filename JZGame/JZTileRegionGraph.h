@@ -10,7 +10,8 @@
 #include <utility>
 #include <vector>
 
-// 大地图自动分区 + 两级寻路 (HPA* 风格)。
+// 大地图自动分区 + 两级寻路 (HPA* 风格) —— Rect/Iso。
+// 六边形请用 JZHexRegionGraph。
 //
 // 建图: 按 clusterSize 切簇; 簇内对可走格 flood fill 形成区域; 区域之间相邻的
 // 格子对就是"关键点/门户"(过桥、窄口天然只产生一个门户)。regionTag 可额外

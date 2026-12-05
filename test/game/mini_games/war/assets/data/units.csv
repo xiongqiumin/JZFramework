@@ -1,12 +1,13 @@
-# 兵种基础表. 字段: kind,name,icon,cost,hp,damage,range,speed,weapon,gem
+# 兵种基础表. 字段: kind,name,icon,cost,hp,damage,range,speed,weapon,gem,attack_type
 # weapon: sword/bow/lance/staff/cross —— 决定 SVG 外形与图标 (fallback 美术用)
 # gem: 颜色标记 (仅 SVG 装饰点用, var(--team) 仍决定阵营色)
+# attack_type: melee / ranged —— 近战/远程配置, 必填
 # skills: 基础技能 ID 列表, 分号分隔, 引用 skills.csv —— 一个兵种挂多个拼成组合
 #   顺序有意义: 修饰类(crit_mod)排在伤害类(base_melee/base_arrow)前面才生效
 # 升星见 stars.csv, 动画见 animations.csv, 特效见 effects.csv
-kind,name,icon,cost,hp,damage,range,speed,weapon,gem,skills
-Sword,Sword,unit_sword,30,120,16,36,58,sword,silver,crit_mod;base_melee
-Archer,Archer,unit_archer,45,80,12,217,48,bow,brown,crit_mod;base_arrow
-Knight,Knight,unit_knight,70,180,22,44,74,lance,silver,charge_mod;base_melee;splash_mod
-Mage,Mage,unit_mage,85,70,18,180,44,staff,cyan,base_melee;splash_mod;burn_mod
-Priest,Priest,unit_priest,60,90,6,150,50,cross,gold,heal_mod;regen_mod
+kind,name,icon,cost,hp,damage,range,speed,weapon,gem,attack_type,skills
+Sword,Sword,unit_sword,30,120,16,36,58,sword,silver,melee,crit_mod;base_melee
+Archer,Archer,unit_archer,45,80,12,217,48,bow,brown,ranged,crit_mod;base_arrow
+Knight,Knight,unit_knight,70,180,22,64,74,lance,silver,melee,charge_mod;base_melee;splash_mod
+Mage,Mage,unit_mage,85,70,18,180,44,staff,cyan,ranged,base_melee;splash_mod;burn_mod
+Priest,Priest,unit_priest,60,90,6,150,50,cross,gold,ranged,heal_mod;regen_mod

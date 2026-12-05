@@ -17,22 +17,37 @@ std::string trim(const std::string& s)
     return s.substr(a, b - a);
 }
 
-double toDouble(const std::string& s, double def = 0.0)
+bool parseDouble(const std::string& s, double& out)
 {
-    if (s.empty()) return def;
+    const std::string v = trim(s);
+    if (v.empty())
+        return false;
     char* end = nullptr;
-    const double v = std::strtod(s.c_str(), &end);
-    return end == s.c_str() ? def : v;
+    const double d = std::strtod(v.c_str(), &end);
+    if (end == v.c_str() || *end != '\0')
+        return false;
+    out = d;
+    return true;
 }
 
-int toInt(const std::string& s, int def = 0)
+bool parseInt(const std::string& s, int& out)
 {
-    return (int)toDouble(s, def);
+    const std::string v = trim(s);
+    if (v.empty())
+        return false;
+    char* end = nullptr;
+    const long n = std::strtol(v.c_str(), &end, 10);
+    if (end == v.c_str() || *end != '\0')
+        return false;
+    out = (int)n;
+    return true;
 }
 
-bool toBool(const std::string& s)
+bool parseBool(const std::string& s, bool& out)
 {
-    return s == "1" || s == "true" || s == "True";
+    if (s == "1") { out = true; return true; }
+    if (s == "0") { out = false; return true; }
+    return false;
 }
 
 WarEffectType effectType(const std::string& s)
@@ -85,16 +100,28 @@ void WarSkills::loadUnits(const std::string& text)
     m_unitSkillIds.clear();
     for (size_t r = 0; r < rows.size(); ++r) {
         const auto& cols = rows[r];
-        if (cols.empty() || cols[0] == "kind" || cols.size() < 8) continue;
+        if (cols.empty() || cols[0] == "kind") continue;
+        if (cols.size() < 12) {
+            rowIssue("units.csv", r + 1, "needs 12 columns");
+            continue;
+        }
         WarUnitDef d;
         d.kind = cols[0]; d.name = cols[1]; d.icon = cols[2];
-        d.cost = toInt(cols[3]); d.hp = toDouble(cols[4]);
-        d.damage = toDouble(cols[5]); d.range = toDouble(cols[6]);
-        d.speed = toDouble(cols[7]);
-        d.weapon = cols.size() > 8 ? cols[8] : "sword";
-        d.gem = cols.size() > 9 ? cols[9] : "silver";
+        bool ok = parseInt(cols[3], d.cost) && parseDouble(cols[4], d.hp) &&
+                  parseDouble(cols[5], d.damage) && parseDouble(cols[6], d.range) &&
+                  parseDouble(cols[7], d.speed);
+        d.weapon = cols[8]; d.gem = cols[9]; d.attackType = cols[10];
+        const auto ids = splitIds(cols[11]);
+        if (d.kind.empty() || d.name.empty() || d.icon.empty() || d.weapon.empty() ||
+            d.attackType != "melee" && d.attackType != "ranged" || ids.empty()) {
+            ok = false;
+        }
+        if (!ok) {
+            rowIssue("units.csv", r + 1, "invalid or missing field");
+            continue;
+        }
         m_units.push_back(d);
-        m_unitSkillIds.push_back(cols.size() > 10 ? splitIds(cols[10]) : std::vector<std::string>());
+        m_unitSkillIds.push_back(ids);
     }
 }
 
@@ -104,15 +131,21 @@ void WarSkills::loadSkillEffects(const std::string& text)
     m_skillEffects.clear();
     for (size_t r = 0; r < rows.size(); ++r) {
         const auto& cols = rows[r];
-        if (cols.empty() || cols[0] == "id" || cols.size() < 3) continue;
+        if (cols.empty() || cols[0] == "id") continue;
+        if (cols.size() < 6) {
+            rowIssue("skill_effects.csv", r + 1, "needs 6 columns");
+            continue;
+        }
         WarSkillEffectDef d;
         d.id = cols[0];
         d.type = effectType(cols[1]);
-        if (d.type == WarEffectType::None) continue;
-        d.p1 = toDouble(cols[2]);
-        d.p2 = cols.size() > 3 ? toDouble(cols[3]) : 0.0;
-        d.p3 = cols.size() > 4 ? toDouble(cols[4]) : 0.0;
-        d.s1 = cols.size() > 5 ? cols[5] : std::string();
+        if (d.id.empty() || d.type == WarEffectType::None ||
+            !parseDouble(cols[2], d.p1) || !parseDouble(cols[3], d.p2) ||
+            !parseDouble(cols[4], d.p3)) {
+            rowIssue("skill_effects.csv", r + 1, "invalid or missing field");
+            continue;
+        }
+        d.s1 = cols[5];
         m_skillEffects.push_back(d);
     }
 }
@@ -124,14 +157,22 @@ void WarSkills::loadSkills(const std::string& text)
     m_skillFxIds.clear();
     for (size_t r = 0; r < rows.size(); ++r) {
         const auto& cols = rows[r];
-        if (cols.empty() || cols[0] == "id" || cols.size() < 3) continue;
+        if (cols.empty() || cols[0] == "id") continue;
+        if (cols.size() < 4) {
+            rowIssue("skills.csv", r + 1, "needs 4 columns");
+            continue;
+        }
         WarSkillDef d;
         d.id = cols[0];
         d.trigger = triggerType(cols[1]);
-        if (d.trigger == WarTrigger::None) continue;
-        d.interval = toDouble(cols[2]);
+        const auto ids = splitIds(cols[3]);
+        if (d.id.empty() || d.trigger == WarTrigger::None ||
+            !parseDouble(cols[2], d.interval) || ids.empty()) {
+            rowIssue("skills.csv", r + 1, "invalid or missing field");
+            continue;
+        }
         m_skills.push_back(d);
-        m_skillFxIds.push_back(cols.size() > 3 ? splitIds(cols[3]) : std::vector<std::string>());
+        m_skillFxIds.push_back(ids);
     }
 }
 
@@ -143,22 +184,30 @@ void WarSkills::loadBuffs(const std::string& text)
     m_buffTickIds.clear();
     for (size_t r = 0; r < rows.size(); ++r) {
         const auto& cols = rows[r];
-        if (cols.empty() || cols[0] == "id" || cols.size() < 8) continue;
+        if (cols.empty() || cols[0] == "id") continue;
+        if (cols.size() < 11) {
+            rowIssue("buffs.csv", r + 1, "needs 11 columns");
+            continue;
+        }
         WarBuffDef d;
         d.id = cols[0];
-        d.duration = toDouble(cols[1]);
-        d.damage.add = toDouble(cols[2]);
-        d.damage.mul = cols[3].empty() ? 1.0 : toDouble(cols[3], 1.0);
-        d.moveSpeed.add = toDouble(cols[4]);
-        d.moveSpeed.mul = cols[5].empty() ? 1.0 : toDouble(cols[5], 1.0);
-        d.consumeOnHit = toBool(cols[6]);
-        d.tickInterval = toDouble(cols[7]);
+        const bool ok = parseDouble(cols[1], d.duration) &&
+                        parseDouble(cols[2], d.damage.add) &&
+                        parseDouble(cols[3], d.damage.mul) &&
+                        parseDouble(cols[4], d.moveSpeed.add) &&
+                        parseDouble(cols[5], d.moveSpeed.mul) &&
+                        parseBool(cols[6], d.consumeOnHit) &&
+                        parseDouble(cols[7], d.tickInterval);
+        if (!ok || d.id.empty()) {
+            rowIssue("buffs.csv", r + 1, "invalid or missing field");
+            continue;
+        }
         d.onApply = {};   // ID -> 指针在 linkRefs 里绑
         d.onTick = {};
+        d.vfx = cols[10];
         m_buffs.push_back(d);
-        m_buffApplyIds.push_back(cols.size() > 8 ? splitIds(cols[8]) : std::vector<std::string>());
-        m_buffTickIds.push_back(cols.size() > 9 ? splitIds(cols[9]) : std::vector<std::string>());
-        m_buffs.back().vfx = cols.size() > 10 ? cols[10] : std::string();
+        m_buffApplyIds.push_back(splitIds(cols[8]));
+        m_buffTickIds.push_back(splitIds(cols[9]));
     }
 }
 
@@ -168,10 +217,17 @@ void WarSkills::loadStars(const std::string& text)
     m_stars.clear();
     for (size_t r = 0; r < rows.size(); ++r) {
         const auto& cols = rows[r];
-        if (cols.empty() || cols[0] == "star" || cols.size() < 4) continue;
+        if (cols.empty() || cols[0] == "star") continue;
+        if (cols.size() < 4) {
+            rowIssue("stars.csv", r + 1, "needs 4 columns");
+            continue;
+        }
         WarStarTier t;
-        t.star = toInt(cols[0]); t.xpRequired = toDouble(cols[1]);
-        t.hpBonus = toDouble(cols[2]); t.damageBonus = toDouble(cols[3]);
+        if (!parseInt(cols[0], t.star) || !parseDouble(cols[1], t.xpRequired) ||
+            !parseDouble(cols[2], t.hpBonus) || !parseDouble(cols[3], t.damageBonus)) {
+            rowIssue("stars.csv", r + 1, "invalid or missing field");
+            continue;
+        }
         m_stars.push_back(t);
     }
     std::sort(m_stars.begin(), m_stars.end(),
@@ -184,13 +240,23 @@ void WarSkills::loadAnims(const std::string& text)
     m_anims.clear();
     for (size_t r = 0; r < rows.size(); ++r) {
         const auto& cols = rows[r];
-        if (cols.empty() || cols[0] == "action" || cols.size() < 6) continue;
+        if (cols.empty() || cols[0] == "action") continue;
+        if (cols.size() < 6) {
+            rowIssue("animations.csv", r + 1, "needs 6 columns");
+            continue;
+        }
         WarAnimDef d;
-        d.name = cols[0]; d.frames = toInt(cols[1]);
-        d.firstDuration = toDouble(cols[2]); d.duration = toDouble(cols[3]);
-        d.loop = toInt(cols[4]) != 0;
-        // hit 列只配"有没有"; 命中帧统一在 C++ 层取最后一帧 (近战/远程一致)。
-        d.hitFrame = (toInt(cols[5]) != 0) ? d.frames - 1 : -1;
+        d.name = cols[0];
+        bool loop = false, hit = false;
+        if (!parseInt(cols[1], d.frames) || !parseDouble(cols[2], d.firstDuration) ||
+            !parseDouble(cols[3], d.duration) || !parseBool(cols[4], loop) ||
+            !parseBool(cols[5], hit) || d.name.empty() || d.frames <= 0) {
+            rowIssue("animations.csv", r + 1, "invalid or missing field");
+            continue;
+        }
+        d.loop = loop;
+        // hit 列只配"有没有"; 命中帧由表里的 frames 决定。
+        d.hitFrame = hit ? d.frames - 1 : -1;
         m_anims.push_back(d);
     }
 }
@@ -201,177 +267,36 @@ void WarSkills::loadVfx(const std::string& text)
     m_vfx.clear();
     for (size_t r = 0; r < rows.size(); ++r) {
         const auto& cols = rows[r];
-        if (cols.empty() || cols[0] == "key" || cols.size() < 5) continue;
+        if (cols.empty() || cols[0] == "key") continue;
+        if (cols.size() < 5) {
+            rowIssue("effects.csv", r + 1, "needs 5 columns");
+            continue;
+        }
         WarVfxDef d;
         d.key = cols[0]; d.frame = cols[1];
-        d.count = toInt(cols[2]); d.size = toDouble(cols[3]); d.gravity = toDouble(cols[4]);
+        if (!parseInt(cols[2], d.count) || !parseDouble(cols[3], d.size) ||
+            !parseDouble(cols[4], d.gravity) || d.key.empty() || d.frame.empty()) {
+            rowIssue("effects.csv", r + 1, "invalid or missing field");
+            continue;
+        }
         m_vfx.push_back(d);
     }
 }
 
-void WarSkills::fillDefaults()
-{
-    // 效果表: 与 skill_effects.csv 同值
-    if (m_skillEffects.empty()) {
-        auto addEffect = [this](const char* id, WarEffectType type,
-                                double p1, double p2, double p3, const char* s1) {
-            WarSkillEffectDef e;
-            e.id = id; e.type = type; e.p1 = p1; e.p2 = p2; e.p3 = p3; e.s1 = s1;
-            m_skillEffects.push_back(e);
-        };
-        addEffect("crit_roll",    WarEffectType::RollMul,         0.20, 2.0, 0, "");
-        addEffect("deal_damage",  WarEffectType::DealDamage,      0, 0, 0, "");
-        addEffect("dot_burn",     WarEffectType::DealDamage,      6, 0, 0, "");
-        addEffect("hot_regen",    WarEffectType::Heal,            8, 0, 0, "");
-        addEffect("aoe_splash",   WarEffectType::AreaDamage,      80, 0.8, 0, "");
-        addEffect("heal_pulse",   WarEffectType::AreaHeal,        120, 18, 0, "");
-        addEffect("charge_buff",  WarEffectType::ApplyBuff,       0, 0, 0, "charge");
-        addEffect("burn_buff",    WarEffectType::ApplyBuff,       0, 0, 0, "burn");
-        addEffect("regen_buff",   WarEffectType::ApplyBuff,       0, 0, 0, "regen");
-        addEffect("multi_arrow",  WarEffectType::SpawnProjectile, 2, 14, 1.0, "");
-        addEffect("vfx_critical", WarEffectType::Vfx,             0, 0, 0, "critical");
-        addEffect("vfx_multishot",WarEffectType::Vfx,             0, 0, 0, "multishot");
-        addEffect("vfx_aoe",      WarEffectType::Vfx,             0, 0, 0, "aoe");
-        addEffect("vfx_heal",     WarEffectType::Vfx,             0, 0, 0, "heal");
-    }
-    if (m_skills.empty()) {
-        auto addSkill = [this](const char* id, WarTrigger trigger, double interval) {
-            WarSkillDef s;
-            s.id = id; s.trigger = trigger; s.interval = interval;
-            m_skills.push_back(s);
-        };
-        addSkill("base_melee",  WarTrigger::OnHit,    0);
-        addSkill("base_arrow",  WarTrigger::OnHit,    0);
-        addSkill("crit_mod",    WarTrigger::OnHit,    0);
-        addSkill("splash_mod",  WarTrigger::OnHit,    0);
-        addSkill("charge_mod",  WarTrigger::OnAttack, 0);
-        addSkill("heal_mod",    WarTrigger::OnTick,   1.5);
-        addSkill("burn_mod",    WarTrigger::OnHit,    0);
-        addSkill("regen_mod",   WarTrigger::OnAttack, 0);
-    }
-    if (m_buffs.empty()) {
-        std::vector<std::string> emptyIds;
-        WarBuffDef charge;
-        charge.id = "charge"; charge.duration = 0.6;
-        charge.damage.mul = 1.8; charge.moveSpeed.mul = 1.4;
-        charge.consumeOnHit = true; charge.vfx = "charge";
-        m_buffs.push_back(charge);
-        m_buffApplyIds.push_back(emptyIds);
-        m_buffTickIds.push_back(emptyIds);
-
-        WarBuffDef burn;
-        burn.id = "burn"; burn.duration = 3.0;
-        burn.tickInterval = 0.5; burn.vfx = "critical";
-        m_buffs.push_back(burn);
-        m_buffApplyIds.push_back(emptyIds);
-        std::vector<std::string> burnTicks;
-        burnTicks.push_back("dot_burn");
-        m_buffTickIds.push_back(burnTicks);
-
-        WarBuffDef regen;
-        regen.id = "regen"; regen.duration = 6.0;
-        regen.tickInterval = 1.0; regen.vfx = "heal";
-        m_buffs.push_back(regen);
-        m_buffApplyIds.push_back(emptyIds);
-        std::vector<std::string> regenTicks;
-        regenTicks.push_back("hot_regen");
-        m_buffTickIds.push_back(regenTicks);
-    }
-    if (m_units.empty()) {
-        struct D { const char* kind; int cost; double hp, dmg, range, speed; const char* weapon; const char* gem; const char* skills; };
-        static const D kDefs[] = {
-            { "Sword", 30, 120, 16, 36, 58, "sword", "silver", "crit_mod;base_melee" },
-            { "Archer", 45, 80, 12, 217, 48, "bow", "brown", "crit_mod;base_arrow" },
-            { "Knight", 70, 180, 22, 44, 74, "lance", "silver", "charge_mod;base_melee;splash_mod" },
-            { "Mage", 85, 70, 18, 180, 44, "staff", "cyan", "base_melee;splash_mod;burn_mod" },
-            { "Priest", 60, 90, 6, 150, 50, "cross", "gold", "heal_mod;regen_mod" },
-        };
-        for (const auto& d : kDefs) {
-            WarUnitDef u;
-            u.kind = d.kind; u.name = d.kind; u.icon = std::string("unit_") + d.kind;
-            u.cost = d.cost; u.hp = d.hp; u.damage = d.dmg;
-            u.range = d.range; u.speed = d.speed;
-            u.weapon = d.weapon; u.gem = d.gem;
-            m_units.push_back(u);
-            m_unitSkillIds.push_back(splitIds(d.skills));
-        }
-    }
-    if (m_stars.empty()) {
-        static const double kXp[] = { 40, 100, 180 };
-        static const double kHp[] = { 0.20, 0.40, 0.60 };
-        static const double kDmg[] = { 0.15, 0.30, 0.45 };
-        for (int i = 0; i < 3; ++i) {
-            WarStarTier t;
-            t.star = i + 1; t.xpRequired = kXp[i];
-            t.hpBonus = kHp[i]; t.damageBonus = kDmg[i];
-            m_stars.push_back(t);
-        }
-    }
-    if (m_anims.empty()) {
-        auto addAnim = [this](const char* name, int frames,
-                              double first, double dur, bool loop) {
-            WarAnimDef a;
-            a.name = name; a.frames = frames;
-            a.firstDuration = first; a.duration = dur; a.loop = loop;
-            a.hitFrame = (std::string(name) == "attack") ? frames - 1 : -1;
-            m_anims.push_back(a);
-        };
-        addAnim("idle",   2, 0.30, 0.30, true);
-        addAnim("move",   4, 0.15, 0.15, true);
-        addAnim("attack", 3, 0.45, 0.225, false);
-        addAnim("die",    2, 0.20, 0.20, false);
-    }
-    if (m_vfx.empty()) {
-        auto addVfx = [this](const char* key, const char* frame,
-                             int count, double size, double gravity) {
-            WarVfxDef v;
-            v.key = key; v.frame = frame;
-            v.count = count; v.size = size; v.gravity = gravity;
-            m_vfx.push_back(v);
-        };
-        addVfx("critical",  "orange",  6, 4, -20);
-        addVfx("multishot", "gray",    3, 3, 20);
-        addVfx("charge",    "yellow",  8, 5, -15);
-        addVfx("aoe",       "cyan",   14, 6, -20);
-        addVfx("heal",      "green",   6, 4, -20);
-        addVfx("starup",    "yellow", 10, 5, -30);
-    }
-}
 
 void WarSkills::linkRefs()
 {
-    static const struct { const char* skill; const char* fx[3]; } kSkillFx[] = {
-        { "base_melee",  { "deal_damage", nullptr, nullptr } },
-        { "base_arrow",  { "multi_arrow", "vfx_multishot", nullptr } },
-        { "crit_mod",    { "crit_roll", "vfx_critical", nullptr } },
-        { "splash_mod",  { "aoe_splash", "vfx_aoe", nullptr } },
-        { "charge_mod",  { "charge_buff", nullptr, nullptr } },
-        { "heal_mod",    { "heal_pulse", "vfx_heal", nullptr } },
-        { "burn_mod",    { "burn_buff", "vfx_aoe", nullptr } },
-        { "regen_mod",   { "regen_buff", "vfx_heal", nullptr } },
-    };
+    // 技能 -> 效果: 只按 skills.csv 第 4 列绑定, 没有内置组合。
     for (size_t i = 0; i < m_skills.size(); ++i) {
         WarSkillDef& s = m_skills[i];
-        // 优先用 skills.csv 第 4 列的效果 ID 列表
-        if (i < m_skillFxIds.size() && !m_skillFxIds[i].empty()) {
-            for (const std::string& id : m_skillFxIds[i]) {
-                if (const WarSkillEffectDef* e = skillEffect(id)) {
-                    s.effects.push_back(e);
-                } else {
-                    char buf[160];
-                    std::snprintf(buf, sizeof(buf), "skill '%s' references unknown effect '%s'",
-                                  s.id.c_str(), id.c_str());
-                    issue(WarResourceIssue::Error, "skills.csv", buf);
-                }
-            }
-        } else {   // 表里没写才用默认组合
-            for (const auto& combo : kSkillFx) {
-                if (std::string(combo.skill) != s.id) continue;
-                for (const char* f : combo.fx) {
-                    if (!f) break;
-                    if (const WarSkillEffectDef* e = skillEffect(f)) s.effects.push_back(e);
-                }
-                break;
+        for (const std::string& id : m_skillFxIds[i]) {
+            if (const WarSkillEffectDef* e = skillEffect(id)) {
+                s.effects.push_back(e);
+            } else {
+                char buf[160];
+                std::snprintf(buf, sizeof(buf), "skill '%s' references unknown effect '%s'",
+                              s.id.c_str(), id.c_str());
+                issue(WarResourceIssue::Error, "skills.csv", buf);
             }
         }
     }
@@ -423,17 +348,24 @@ void WarSkills::load()
         { "data/effects.csv",        &WarSkills::loadVfx },
     };
     m_issues.clear();
-    m_usedDefaults = false;
+    m_skillEffects.clear();
+    m_skills.clear();
+    m_skillFxIds.clear();
+    m_buffs.clear();
+    m_buffApplyIds.clear();
+    m_buffTickIds.clear();
+    m_units.clear();
+    m_unitSkillIds.clear();
+    m_stars.clear();
+    m_anims.clear();
+    m_vfx.clear();
     for (const Table& t : kTables) {
         std::string bytes;
-        if (readTable(t.path, bytes)) {
+        if (readTable(t.path, bytes))
             (this->*t.parser)(bytes);
-        } else {
-            m_usedDefaults = true;
-            issue(WarResourceIssue::Warning, t.path, "missing table, using built-in defaults");
-        }
+        else
+            issue(WarResourceIssue::Error, t.path, "missing required table");
     }
-    fillDefaults();
     linkRefs();
     validate();
     std::printf("[war] data tables: units=%d effectDefs=%d skills=%d buffs=%d stars=%d anims=%d vfx=%d\n",
@@ -523,6 +455,13 @@ void WarSkills::issue(WarResourceIssue::Severity sev, const char* table, const s
     WarResourceIssue i;
     i.severity = sev; i.table = table; i.message = msg;
     m_issues.push_back(i);
+}
+
+void WarSkills::rowIssue(const char* table, size_t row, const std::string& msg)
+{
+    char buf[192];
+    std::snprintf(buf, sizeof(buf), "row %zu: %s", row, msg.c_str());
+    issue(WarResourceIssue::Error, table, buf);
 }
 
 int WarSkills::errorCount() const

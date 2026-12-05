@@ -69,6 +69,17 @@ test_game_mini_games.exe --auto war
 
 也可以点底部招募栏。`1-9` 已用于编组，不再用于招募。
 
+兵种数值在 `assets/data/units.csv`：
+
+| 字段 | 含义 |
+|---|---|
+| `range` | 攻击距离，按单位中心点判定 |
+| `attack_type` | 必填，`melee` / `ranged`，决定近战/远程类型 |
+| `speed` | 移动速度 |
+| `skills` | 基础技能组合 |
+
+骑士当前射程为 `64`，长枪可以在一个格子外打到目标。
+
 ### 编组
 
 | 按键 | 行为 |
@@ -109,6 +120,8 @@ test_game_mini_games.exe --auto war
 - `war_unit_types.*`：兵种/队伍/指令类型与属性查询。
 - `war_unit.*` / `war_unit_behavior.*`：单位实体与纯行为逻辑。
 - `war_castle.*`：城堡状态、数值规则、出生/靠近/碰撞几何与城堡渲染。
+- `JZSprite` 子精灵：z 只排同父子项；父子树整体按父 z 参与层排序，父先画、子后画，子可设置 `stackBehindParent` 画在父后。质量条与星级是 `WarUnit` 的子精灵。
+- `war_skills.*`：CSV 数据加载与引用校验；没有内置默认数据，缺表/缺列/非法值均为配置错误。
 
 ## 命令语义
 

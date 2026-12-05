@@ -18,8 +18,8 @@ class JZGameResourceManager;
 //
 // 表: units.csv / skill_effects.csv / skills.csv / buffs.csv / stars.csv
 //     animations.csv / effects.csv (表现层粒子)
-// 经 JZGameResourceManager::readFile 读; 缺表时各表独立用默认数据。
-// 本文件是玩法示例自己的数据, 不往 JZGame 加通用基类。
+// 经 JZGameResourceManager::readFile 读; 缺表/缺列/非法值都是配置错误。
+// 本文件不保存任何内置兵种/技能/Buff 默认值, 玩法数值完全由 CSV 决定。
 // ============================================================================
 
 // ---- 可复用的效果单元 ----
@@ -109,9 +109,10 @@ struct WarUnitDef
     std::string name;
     std::string icon;
     int cost = 0;
-    double hp = 100, damage = 10, range = 40, speed = 50;
+    double hp = 0, damage = 0, range = 0, speed = 0;
     std::string weapon;
     std::string gem;
+    std::string attackType;             // units.csv: melee / ranged
     std::vector<const WarSkillDef*> skills;   // 技能 ID 列表 (可多个)
 };
 
@@ -127,9 +128,9 @@ struct WarStarTier
 struct WarAnimDef
 {
     std::string name;
-    int frames = 1;
-    double firstDuration = 0.1;
-    double duration = 0.1;
+    int frames = 0;
+    double firstDuration = 0;
+    double duration = 0;
     bool loop = false;
     // animations.csv 的 hit 列只配"有没有"; hitFrame 由 C++ 统一取 frames-1。
     int hitFrame = -1;
@@ -191,9 +192,9 @@ private:
     void loadAnims(const std::string& text);
     void loadVfx(const std::string& text);
     void linkRefs();          // ID -> 指针 关联 (表加载顺序无关)
-    void fillDefaults();
     void validate();
     void issue(WarResourceIssue::Severity sev, const char* table, const std::string& msg);
+    void rowIssue(const char* table, size_t row, const std::string& msg);
     std::vector<std::string> splitIds(const std::string& s) const;
 
     std::vector<WarSkillEffectDef> m_skillEffects;
@@ -210,7 +211,6 @@ private:
     std::vector<std::vector<std::string>> m_buffTickIds;
     std::vector<WarResourceIssue> m_issues;
     JZGameResourceManager* m_res = nullptr;   // 调用方持有
-    bool m_usedDefaults = false;   // 有表缺失 → 自检报 Warning
 };
 
 #endif // WAR_SKILLS_H_

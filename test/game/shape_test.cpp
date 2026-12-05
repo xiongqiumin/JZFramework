@@ -1,15 +1,31 @@
 // JZShape2D 精确碰撞自检: Rect/Circle/Capsule 的包含与相交,
 // 以及"精灵两层判定" (body 粗筛 -> shapeWorld 精确)。
+#include "JZImage.h"
+#include "JZPainter.h"
 #include "JZShape2D.h"
 #include "JZSpriteItems.h"
 #include "JZSpriteLayer.h"
 
 #include <cstdio>
+#include <string>
+#include <vector>
 
 namespace {
 
 int g_checks = 0;
 int g_failed = 0;
+
+struct RecordSprite : public JZSprite
+{
+    std::vector<std::string>* log = nullptr;
+    std::string tag;
+
+    void onDraw(JZPainter*) const override
+    {
+        if (log)
+            log->push_back(tag);
+    }
+};
 
 void check(bool ok, const char* what)
 {
@@ -127,6 +143,52 @@ int test_game_shape()
     t.text.clear();
     const JZRectF te = t.body();
     check(te.width() == 0 && te.height() == 0, "empty text has no extent");
+
+    // ---- 父子精灵: 子 z 只排兄弟, 父子树整体跟随父 z ----
+    JZImage image = JZImage::create(8, 8);
+    JZPainter painter(image);
+    JZSpriteLayer tree;
+    std::vector<std::string> order;
+
+    JZSprite& parentA = tree.create<RecordSprite>();
+    JZSprite& parentB = tree.create<RecordSprite>();
+    static_cast<RecordSprite&>(parentA).log = &order;
+    static_cast<RecordSprite&>(parentA).tag = "A";
+    static_cast<RecordSprite&>(parentB).log = &order;
+    static_cast<RecordSprite&>(parentB).tag = "B";
+    parentB.z = 10;
+
+    JZSprite& childLow = parentA.createChild<RecordSprite>();
+    JZSprite& childHigh = parentA.createChild<RecordSprite>();
+    static_cast<RecordSprite&>(childLow).log = &order;
+    static_cast<RecordSprite&>(childLow).tag = "A-low";
+    static_cast<RecordSprite&>(childHigh).log = &order;
+    static_cast<RecordSprite&>(childHigh).tag = "A-high";
+    childLow.z = -1;
+    childHigh.z = 1;
+
+    JZSprite& behind = parentA.createChild<RecordSprite>();
+    static_cast<RecordSprite&>(behind).log = &order;
+    static_cast<RecordSprite&>(behind).tag = "A-behind";
+    behind.stackBehindParent = true;
+    behind.z = 100;
+
+    JZSprite& childB = parentB.createChild<RecordSprite>();
+    static_cast<RecordSprite&>(childB).log = &order;
+    static_cast<RecordSprite&>(childB).tag = "B-child";
+    childB.z = -100;
+
+    check(childLow.parent() == &parentA && parentA.childCount() == 3,
+          "sprite children are owned by parent");
+    tree.draw(&painter);
+    check(order.size() == 6 && order[0] == "A-behind" && order[1] == "A" &&
+          order[2] == "A-low" && order[3] == "A-high" &&
+          order[4] == "B" && order[5] == "B-child",
+          "child z sorts siblings and parent z keeps whole subtree together");
+
+    std::unique_ptr<JZSprite> detached = parentA.takeChild(&childHigh);
+    check(detached.get() == &childHigh && !childHigh.hasParent() && parentA.childCount() == 2,
+          "takeChild transfers ownership and clears parent");
 
     std::printf("shape_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

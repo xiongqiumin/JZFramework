@@ -1,3 +1,4 @@
+#include "JZCore/JZGlobal.h"
 #include "war_unit_types.h"
 #include "war_skills.h"
 
@@ -8,7 +9,15 @@ namespace {
 
 const WarUnitDef* defOf(WarUnitKind kind)
 {
-    return WarSkills::instance().unit((int)kind);
+    const WarUnitDef* def = WarSkills::instance().unit((int)kind);
+    JZ_ASSERT(def && "unit kind is missing from units.csv");
+    return def;
+}
+
+const char* emptyString()
+{
+    static const std::string s;
+    return s.c_str();
 }
 
 } // namespace
@@ -16,16 +25,16 @@ const WarUnitDef* defOf(WarUnitKind kind)
 const char* WarUnitType::name(WarUnitKind kind)
 {
     const WarUnitDef* def = defOf(kind);
-    return def ? def->name.c_str() : "Unknown";
+    return def ? def->name.c_str() : emptyString();
 }
 
 const char* WarUnitType::resName(WarUnitKind kind)
 {
     // units.csv 的 icon 形如 "unit_sword"; 素材 key 用小写去前缀。
     const WarUnitDef* def = defOf(kind);
-    static std::string buf;
     if (!def)
-        return "sword";
+        return emptyString();
+    static std::string buf;
     const std::string& icon = def->icon;
     const size_t p = icon.find("unit_");
     buf = (p == 0) ? icon.substr(5) : icon;
@@ -37,37 +46,38 @@ const char* WarUnitType::resName(WarUnitKind kind)
 int WarUnitType::cost(WarUnitKind kind)
 {
     const WarUnitDef* d = defOf(kind);
-    return d ? d->cost : 30;
+    return d ? d->cost : 0;
 }
 
 double WarUnitType::hp(WarUnitKind kind)
 {
     const WarUnitDef* d = defOf(kind);
-    return d ? d->hp : 100;
+    return d ? d->hp : 0;
 }
 
 double WarUnitType::damage(WarUnitKind kind)
 {
     const WarUnitDef* d = defOf(kind);
-    return d ? d->damage : 10;
+    return d ? d->damage : 0;
 }
 
 double WarUnitType::range(WarUnitKind kind)
 {
     const WarUnitDef* d = defOf(kind);
-    return d ? d->range : 40;
+    return d ? d->range : 0;
 }
 
 double WarUnitType::speed(WarUnitKind kind)
 {
     const WarUnitDef* d = defOf(kind);
-    return d ? d->speed : 50;
+    return d ? d->speed : 0;
 }
 
 int WarUnitType::index(WarUnitKind kind)
 {
     const int n = (int)kind;
-    return n < 0 || n >= WarSkills::instance().unitCount() ? 0 : n;
+    JZ_ASSERT(n >= 0 && n < WarSkills::instance().unitCount());
+    return n;
 }
 
 const char* WarUnitType::teamName(WarTeam team)
@@ -94,7 +104,11 @@ const char* WarUnitType::orderName(WarOrder order)
 bool WarUnitType::isRanged(WarUnitKind kind)
 {
     const WarUnitDef* d = defOf(kind);
-    if (!d)
-        return false;
-    return d->weapon == "bow" || d->weapon == "crossbow";
+    return d && d->attackType == "ranged";
+}
+
+bool WarUnitType::isMelee(WarUnitKind kind)
+{
+    const WarUnitDef* d = defOf(kind);
+    return d && d->attackType == "melee";
 }

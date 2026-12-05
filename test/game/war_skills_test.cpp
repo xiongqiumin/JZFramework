@@ -122,6 +122,12 @@ int test_war_skills()
 
     const WarUnitDef* knight = skills.unit("Knight");
     check(knight && knight->skills.size() == 3, "knight combines 3 blocks");
+    check(knight && knight->attackType == "melee", "knight is configured as melee");
+    check(knight && knight->range >= 64, "knight lance has extended attack range");
+    const WarUnitDef* archerCfg = skills.unit("Archer");
+    check(archerCfg && archerCfg->attackType == "ranged" &&
+          archerCfg->attackType != knight->attackType,
+          "attack type comes from units.csv, not weapon fallback");
     check(skillIndex(knight, "charge_mod") >= 0 &&
           skillIndex(knight, "base_melee") >= 0 &&
           skillIndex(knight, "splash_mod") >= 0,

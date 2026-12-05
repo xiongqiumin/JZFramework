@@ -8,18 +8,19 @@
 #   applyBuff       s1=buff id                         —— 挂 Buff
 #   spawnProjectile p1=箭数 p2=散布(度) p3=伤害比例    —— 连射
 #   vfx             s1=effects.csv 的 key              —— 粒子表现
+# 数值列必须显式填写, 空值视为配置错误。
 id,type,p1,p2,p3,s1
-crit_roll,rollMul,0.20,2.0,,
-deal_damage,dealDamage,,,,
-dot_burn,dealDamage,6,,,
-hot_regen,heal,8,,,
-aoe_splash,areaDamage,80,0.8,,
-heal_pulse,areaHeal,120,18,,
-charge_buff,applyBuff,,,,charge
-burn_buff,applyBuff,,,,burn
-regen_buff,applyBuff,,,,regen
+crit_roll,rollMul,0.20,2.0,0,
+deal_damage,dealDamage,0,0,0,
+dot_burn,dealDamage,6,0,0,
+hot_regen,heal,8,0,0,
+aoe_splash,areaDamage,80,0.8,0,
+heal_pulse,areaHeal,120,18,0,
+charge_buff,applyBuff,0,0,0,charge
+burn_buff,applyBuff,0,0,0,burn
+regen_buff,applyBuff,0,0,0,regen
 multi_arrow,spawnProjectile,2,14,1.0,
-vfx_critical,vfx,,,,critical
-vfx_multishot,vfx,,,,multishot
-vfx_aoe,vfx,,,,aoe
-vfx_heal,vfx,,,,heal
+vfx_critical,vfx,0,0,0,critical
+vfx_multishot,vfx,0,0,0,multishot
+vfx_aoe,vfx,0,0,0,aoe
+vfx_heal,vfx,0,0,0,heal

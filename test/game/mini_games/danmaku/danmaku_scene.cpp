@@ -305,7 +305,13 @@ void DanmakuScene::firePlayer()
     m_playerShots.motion.back().vy = -13;
 
     auto& s2 = m_playerShots.create<JZPixmapSprite>();
-    s2 = s;                                 // 同一份配置, 只改 x
+    s2.texture = m_texShot;
+    s2.width = 6;
+    s2.height = 18;
+    s2.hitRadius = 5.0;
+    s2.anchorX = 0.5;
+    s2.anchorY = 0.5;
+    s2.z = 1;
     s2.x = m_px + 10;
     m_playerShots.motion.back().vy = -13;
 

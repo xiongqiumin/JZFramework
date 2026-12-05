@@ -31,18 +31,17 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
 
     JZBehaviorSelector* root = new JZBehaviorSelector("电脑方决策");
 
-    // 1) 外部 Move 命令优先执行: 城堡战略下发回城命令后, 单位树不抢走控制权。
-    //    到达判定按目标碰撞体积, 不要求走到格心。
+    // 1) 已有命令优先: A 过去/巡逻/跟随/采集/回城等都由命令树执行,
+    //    决策树不半路改成 AttackUnit, 否则 AttackMove 会丢掉原路径。
     {
-        JZBehaviorSequence* seq = new JZBehaviorSequence("执行移动命令");
-        seq->add(new JZBehaviorCondition([scene, selfOf](JZBehaviorTree&) {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("执行已有命令");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
             const WarUnit* u = selfOf();
-            return u && u->order == WarOrder::Move &&
-                   !scene->reachedMoveTarget(*u, u->moveTarget);
-        }, "仍有移动目标"));
+            return u && u->order != WarOrder::Guard;
+        }, "已有命令"));
         seq->add(new JZBehaviorAction([](JZBehaviorTree&, double) {
-            return JZBehaviorStatus::Success;   // 只占位, updateUnits 负责走
-        }, "保持移动命令"));
+            return JZBehaviorStatus::Success;   // 命令执行树每帧推进
+        }, "保持命令"));
         root->add(seq);
     }
 
@@ -155,6 +154,12 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
     };
     const auto attackOrChase = [scene, idle](WarUnit& u, WarUnit& target,
                                              bool canChase, double dt) {
+        // 近战攻击一旦起手, 目标就挂在 targetId 上, 动画 hit 帧统一结算。
+        // 期间不能因为命令树重算而切回 move/idle, 否则动画被打断 = 攻击丢失。
+        if (u.targetId == target.id && u.action == "attack" && u.isAnimPlaying()) {
+            scene->faceTo(u, target.x);
+            return;
+        }
         if (scene->inAttackRange(u, target)) {
             scene->faceTo(u, target.x);
             scene->attackUnit(u, target);
@@ -178,16 +183,15 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
                                 u.order == WarOrder::Hold;
         if (u.hold || !autoEngage)
             return nullptr;
-        const double search = (u.order == WarOrder::Hold)
-            ? WarUnitType::range(u.kind) : kAiAggro;
+        const double range = WarUnitType::range(u.kind);
+        const double search = (u.order == WarOrder::Hold) ? range : kAiAggro;
         WarUnit* target = scene->nearestEnemy(u, search);
         if (!target)
             return nullptr;
         if (u.order == WarOrder::Guard || u.order == WarOrder::Hold) {
             double gx = 0, gy = 0;
             scene->m_map.tileCenter(u.guardCell.first, u.guardCell.second, gx, gy);
-            const double leash = (u.order == WarOrder::Hold)
-                ? WarUnitType::range(u.kind) : kAiAggro;
+            const double leash = (u.order == WarOrder::Hold) ? range : kAiAggro;
             const double dx = target->x - gx, dy = target->y - gy;
             if (dx * dx + dy * dy > leash * leash)
                 return nullptr;
@@ -196,6 +200,20 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
     };
 
     JZBehaviorSelector* root = new JZBehaviorSelector("命令执行");
+
+    // 0) 起手攻击未到 hit 帧: 保持动作, 不被后续命令/移动清掉。
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("结算中的近战攻击");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const WarUnit* u = selfOf();
+            return u && u->action == "attack" && u->isAnimPlaying() &&
+                   (u->swingTargetId >= 0 || u->swingCastle >= 0);
+        }, "攻击动画进行中"));
+        seq->add(new JZBehaviorAction([selfOf](JZBehaviorTree&, double) {
+            return selfOf() ? JZBehaviorStatus::Success : JZBehaviorStatus::Failure;
+        }, "等待 hit 帧"));
+        root->add(seq);
+    }
 
     // 1) 攻击指定目标
     {

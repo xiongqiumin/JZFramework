@@ -40,8 +40,9 @@ public:
     static const char* teamName(WarTeam team);
     static const char* orderName(WarOrder order);
 
-    // 由 units.csv 的 weapon 派生, 不再写死 kind == Archer。
+    // units.csv 的 attack_type 是唯一来源。
     static bool isRanged(WarUnitKind kind);
+    static bool isMelee(WarUnitKind kind);
 };
 
 #endif // WAR_UNIT_TYPES_H_

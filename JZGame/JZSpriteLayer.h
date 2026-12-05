@@ -72,8 +72,8 @@ public:
     template <class F>
     void forEach(F&& f) const { for (const auto& s : m_sprites) f(*s); }
 
-    // 推进所有精灵的序列动画 (逻辑步调用, 不在 draw 里推进)。
-    void advanceAnimations(double dt) { for (auto& s : m_sprites) s->advance(dt); }
+    // 推进所有根精灵及其子树 (逻辑步调用, 不在 draw 里推进)。
+    void advanceAnimations(double dt) { for (auto& s : m_sprites) s->advanceTree(dt); }
 
     void draw(JZPainter* painter) const;
     void drawVisible(JZPainter* painter, const JZRectF& view) const;

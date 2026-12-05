@@ -31,6 +31,8 @@ struct WarEffectContext
 // ============================================================================
 struct WarUnit : public JZAnimatedSprite
 {
+    WarUnit();
+
     JZShape2D shapeWorld() const override
     {
         return JZShape2D::circle(x, y, hitRadius > 0 ? hitRadius : 12.0);
@@ -63,6 +65,9 @@ struct WarUnit : public JZAnimatedSprite
     bool remove = false;
     int targetId = -1;
     int targetCastle = -1;
+    // 起手后等动画 hit 帧结算的目标; 命令切换也不清, 避免近战攻击丢失。
+    int swingTargetId = -1;
+    int swingCastle = -1;
 
     WarOrder order = WarOrder::Guard;
     WarCell guardCell{0, 0};

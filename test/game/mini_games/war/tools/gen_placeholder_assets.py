@@ -438,11 +438,10 @@ def main():
         import csv
         with open(units_path, newline='', encoding='utf-8') as f:
             for row in csv.DictReader((l for l in f if not l.startswith('#'))):
-                units.append({'kind': row['kind'], 'weapon': row.get('weapon', 'sword')})
+                units.append({'kind': row['kind'], 'weapon': row['weapon'],
+                              'attack_type': row['attack_type']})
     if not units:
-        units = [{'kind': k, 'weapon': w} for k, w in
-                 [('Sword', 'sword'), ('Archer', 'bow'), ('Knight', 'lance'),
-                  ('Mage', 'staff'), ('Priest', 'cross')]]
+        raise SystemExit('units.csv missing or empty: ' + units_path)
 
     os.makedirs(os.path.join(args.out, 'terrain'), exist_ok=True)
     gen_terrain(os.path.join(args.out, 'terrain', 'terrain.png'))

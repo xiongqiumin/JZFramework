@@ -60,6 +60,7 @@ void clearPath(WarUnit& u)
     // 切命令时取消上一条命令残留的命中/攻城目标, 防止 hit 帧打到旧目标。
     u.targetId = -1;
     u.targetCastle = -1;
+    // swing* 是动画 hit 帧的挂起目标, 不随命令切换清空。
     u.followId = -1;
     u.gatherMine = -1;
 }

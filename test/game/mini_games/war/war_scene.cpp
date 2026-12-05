@@ -290,10 +290,11 @@ bool WarScene::loadNextStep()
         // 或 tools/export_assets.py 离线生成。退出码非 0 让脚本能区分"跑完 vs 缺素材"。
         const bool terrainOk = hasManifest && !res->pixmap("terrain").isNull();
         const bool mineOk = hasManifest && !res->pixmap("gold_mine").isNull();
-        if (!hasManifest || !terrainOk || !mineOk) {
-            std::printf("[war] FATAL: manifest=%d terrain=%d gold_mine=%d. "
+        const bool dataOk = WarSkills::instance().errorCount() == 0;
+        if (!hasManifest || !terrainOk || !mineOk || !dataOk) {
+            std::printf("[war] FATAL: manifest=%d terrain=%d gold_mine=%d data=%d. "
                         "Run tools/gen_placeholder_assets.py or tools/export_assets.py first.\n",
-                        (int)hasManifest, (int)terrainOk, (int)mineOk);
+                        (int)hasManifest, (int)terrainOk, (int)mineOk, (int)dataOk);
             std::fflush(stdout);
             if (jzApp) jzApp->exit(2);
             return false;
@@ -1052,6 +1053,8 @@ void WarScene::attackUnit(WarUnit& u, WarUnit& v)
                         std::sqrt(dist2(u.x, u.y, v.x, v.y)));
         u.targetId = v.id;
         u.targetCastle = -1;
+        u.swingTargetId = v.id;   // hit 帧兜底, 命令切换也不丢这一击
+        u.swingCastle = -1;
         // OnAttack 触发器: 效果链决定挂什么 Buff / 做什么准备 (冲锋等)。
         WarEffectContext ctx;
         ctx.target = &v;
@@ -1088,6 +1091,8 @@ void WarScene::attackCastle(WarUnit& u, int castleIndex)
     if (u.atkCd <= 0) {
         u.targetCastle = castleIndex;
         u.targetId = -1;
+        u.swingCastle = castleIndex;
+        u.swingTargetId = -1;
         u.action.clear();
         setAction(u, "attack");
         u.atkCd = 1.1;
@@ -1213,6 +1218,8 @@ void WarScene::onUnitEvent(int id, const std::string& event)
     // hit 帧: 统一走 OnHit 触发器, 效果链决定"直接伤害 / 发射箭矢 / AOE / 特效"。
     // targetId 可能被上次 hit 清掉或目标死亡 → chaseId 兜底。
     int victimId = attacker->targetId;
+    if (victimId < 0)
+        victimId = attacker->swingTargetId;
     if (victimId < 0 && attacker->order == WarOrder::AttackUnit)
         victimId = attacker->chaseId;
     WarUnit* victim = victimId >= 0 ? findUnit(victimId) : nullptr;
@@ -1235,9 +1242,10 @@ void WarScene::onUnitEvent(int id, const std::string& event)
     }
 
     // 攻城: 城堡不是 WarUnit, 不进技能效果链, 单独结算 (仍吃星级/Buff 加成)。
-    if (attacker->targetCastle >= 0 &&
-        attacker->targetCastle < (int)m_castles.size())
-        damageCastle(attacker->targetCastle, baseDamage, attacker->team);
+    const int castleTarget = attacker->targetCastle >= 0
+        ? attacker->targetCastle : attacker->swingCastle;
+    if (castleTarget >= 0 && castleTarget < (int)m_castles.size())
+        damageCastle(castleTarget, baseDamage, attacker->team);
     if (getenv("WAR_TRACE") && m_hitTotal % 40 == 0) {
         std::printf("[war] hit 累计 %d (近战 %d, 落空 %d)\n",
                     m_hitTotal, m_meleeHits, m_hitOrphan);
@@ -1245,6 +1253,8 @@ void WarScene::onUnitEvent(int id, const std::string& event)
     }
     attacker->targetId = -1;
     attacker->targetCastle = -1;
+    attacker->swingTargetId = -1;
+    attacker->swingCastle = -1;
 }
 
 // ---- 成长 / 技能 / Buff ----
@@ -2469,13 +2479,7 @@ void WarScene::renderWorld(JZPainter* p)
             return;
         if (!isWorldVisible(u.body(), 40))
             return;
-        // 血条
-        p->fillRect((int)(u.x - 18), (int)(u.y - 26), 36, 4, JZColor(16, 20, 30));
-        p->fillRect((int)(u.x - 18), (int)(u.y - 26),
-                    (int)(36 * std::max(0.0, u.hp) / u.maxHp), 4, teamColor(u.team));
-        // 星级: 血条上方黄色小点 (0..3 星)
-        for (int s = 0; s < u.star; ++s)
-            p->fillRect((int)(u.x - 12 + s * 9), (int)(u.y - 34), 6, 5, JZColor(255, 220, 90));
+        // 血条与星级由 WarUnit 的子 Sprite 绘制, 随单位子树一起排序。
 
         // 回血中: 头顶一个绿色小十字 (在自家城堡范围内且没满血)
         if (u.hp < u.maxHp && nearCastle(u, m_castles[(int)u.team])) {

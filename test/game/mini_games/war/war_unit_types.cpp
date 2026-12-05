@@ -70,6 +70,27 @@ int WarUnitType::index(WarUnitKind kind)
     return n < 0 || n >= WarSkills::instance().unitCount() ? 0 : n;
 }
 
+const char* WarUnitType::teamName(WarTeam team)
+{
+    return team == WarTeam::Blue ? "BLUE" : "RED";
+}
+
+const char* WarUnitType::orderName(WarOrder order)
+{
+    switch (order) {
+    case WarOrder::Move:         return "Move";
+    case WarOrder::AttackMove:   return "AttackMove";
+    case WarOrder::AttackUnit:   return "AttackTarget";
+    case WarOrder::AttackCastle: return "Siege";
+    case WarOrder::Patrol:       return "Patrol";
+    case WarOrder::Hold:         return "Hold";
+    case WarOrder::Follow:       return "Follow";
+    case WarOrder::Gather:       return "Gather";
+    case WarOrder::Guard:
+    default:                     return "Guard";
+    }
+}
+
 bool WarUnitType::isRanged(WarUnitKind kind)
 {
     const WarUnitDef* d = defOf(kind);

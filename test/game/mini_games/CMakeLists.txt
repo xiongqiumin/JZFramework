@@ -5,6 +5,7 @@ add_executable(test_game_mini_games
     shooter/shooter_scene.cpp
     mario/mario_scene.cpp
     war/war_scene.cpp
+    war/war_castle.cpp
     war/war_unit.cpp
     war/war_unit_types.cpp
     war/war_unit_behavior.cpp

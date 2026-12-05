@@ -8,14 +8,13 @@
 namespace {
 const double kTile = 64.0;
 const double kAiInterval = 0.25;      // 决策间隔 (秒)
-const double kAiRetreatHp = 0.35;     // 血量比例低于此值开始撤退
-const double kAiRearmHp = 0.75;       // 回到这个比例才算养好, 才重新出战
 const double kAiAggro = 5.0 * kTile;  // 警戒半径 (世界像素)
 const double kAiMineRange = 12.0;     // 抢矿搜索半径 (格)
 const int kAiPushUnits = 4;           // 存活单位到这么多才主动攻城
 
-const double kStrategyInterval = 2.2;
 const double kStrategyInertia = 0.08;
+// 城堡战略层的残血回城阈值: 只发 Move 命令, 回城后交给城堡回血。
+const double kCastleRetreatHp = 0.35;
 } // namespace
 
 std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
@@ -32,36 +31,18 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
 
     JZBehaviorSelector* root = new JZBehaviorSelector("电脑方决策");
 
-    // 1) 撤退疗伤: 滞回避免卡在阈值边缘来回撤/回。
+    // 1) 外部 Move 命令优先执行: 城堡战略下发回城命令后, 单位树不抢走控制权。
+    //    到达判定按目标碰撞体积, 不要求走到格心。
     {
-        JZBehaviorSequence* seq = new JZBehaviorSequence("撤退疗伤");
-        seq->add(new JZBehaviorCondition([scene, selfOf](JZBehaviorTree& t) {
-            WarUnit* u = selfOf();
-            if (!u)
-                return false;
-            const bool waiting = t.blackboard().boolValue("retreating", false);
-            if (waiting && u->hp >= u->maxHp * kAiRearmHp) {
-                t.blackboard().setBool("retreating", false);
-                return false;
-            }
-            return waiting || WarUnitBehavior::isHurt(*u, kAiRetreatHp);
-        }, "血量低 / 疗伤中"));
-        seq->add(new JZBehaviorAction([scene, selfOf](JZBehaviorTree& t, double) {
-            WarUnit* u = selfOf();
-            if (!u)
-                return JZBehaviorStatus::Failure;
-            t.blackboard().setBool("retreating", true);
-            if (scene->nearCastle(*u, scene->m_castles[(int)u->team])) {
-                u->hold = true;
-                if (u->order != WarOrder::Guard)
-                    WarUnitBehavior::stopToGuard(*u);
-                return JZBehaviorStatus::Success;
-            }
-            const WarCell goal = scene->castleApproach(scene->m_castles[(int)u->team], *u);
-            if (u->order != WarOrder::Move || u->moveTarget != goal)
-                scene->orderMove(*u, goal);
-            return JZBehaviorStatus::Success;
-        }, "回城堡疗伤"));
+        JZBehaviorSequence* seq = new JZBehaviorSequence("执行移动命令");
+        seq->add(new JZBehaviorCondition([scene, selfOf](JZBehaviorTree&) {
+            const WarUnit* u = selfOf();
+            return u && u->order == WarOrder::Move &&
+                   !scene->reachedMoveTarget(*u, u->moveTarget);
+        }, "仍有移动目标"));
+        seq->add(new JZBehaviorAction([](JZBehaviorTree&, double) {
+            return JZBehaviorStatus::Success;   // 只占位, updateUnits 负责走
+        }, "保持移动命令"));
         root->add(seq);
     }
 
@@ -122,8 +103,13 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
             if (!u)
                 return JZBehaviorStatus::Failure;
             const int enemyCastle = (u->team == WarTeam::Blue) ? 1 : 0;
-            if (u->order != WarOrder::AttackCastle || u->targetCastle != enemyCastle)
-                scene->orderAttackCastle(*u, enemyCastle);
+            const WarCastle& c = scene->m_castles[enemyCastle];
+            if (c.cells.empty())
+                return JZBehaviorStatus::Failure;
+            // 城堡只是 A 过去的目标: 沿路照常自动交战, 到城堡身边再打城堡。
+            const WarCell goal = c.cells.front();
+            if (u->order != WarOrder::AttackMove || u->moveTarget != goal)
+                scene->orderAttackMove(*u, goal);
             return JZBehaviorStatus::Success;
         }, "推敌方城堡"));
         root->add(seq);
@@ -144,6 +130,277 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
             scene->orderMove(*u, u->guardCell);
         return JZBehaviorStatus::Success;
     }, "回守卫点"));
+
+    tree->setRoot(root);
+    return tree;
+}
+
+std::unique_ptr<JZBehaviorTree> WarUnitAi::attachOrders(const WarUnit& unit)
+{
+    WarScene* scene = m_scene;
+    const int uid = unit.id;
+    std::unique_ptr<JZBehaviorTree> tree(new JZBehaviorTree());
+    tree->setThinkInterval(0.0);   // 命令执行每帧重新决策
+
+    const auto selfOf = [scene, uid]() -> WarUnit* {
+        WarUnit* self = scene->findUnit(uid);
+        return (self && !self->dead) ? self : nullptr;
+    };
+    const auto idle = [scene](WarUnit& u) {
+        u.path.clear();
+        u.pathIndex = 0;
+        u.localPath.clear();
+        u.localIndex = 0;
+        scene->setAction(u, "idle");
+    };
+    const auto attackOrChase = [scene, idle](WarUnit& u, WarUnit& target,
+                                             bool canChase, double dt) {
+        if (scene->inAttackRange(u, target)) {
+            scene->faceTo(u, target.x);
+            scene->attackUnit(u, target);
+            return;
+        }
+        if (!canChase) {
+            idle(u);
+            return;
+        }
+        const double dx = target.x - u.x, dy = target.y - u.y;
+        const double chase2 = kTile * 2.5;
+        if (dx * dx + dy * dy <= chase2 * chase2)
+            scene->stepToward(u, target.x, target.y, dt);
+        else
+            scene->moveTo(u, scene->approachCellFor(u, target), dt);
+    };
+    const auto autoTarget = [scene](const WarUnit& u) -> WarUnit* {
+        const bool autoEngage = u.order == WarOrder::Guard ||
+                                u.order == WarOrder::AttackMove ||
+                                u.order == WarOrder::Patrol ||
+                                u.order == WarOrder::Hold;
+        if (u.hold || !autoEngage)
+            return nullptr;
+        const double search = (u.order == WarOrder::Hold)
+            ? WarUnitType::range(u.kind) : kAiAggro;
+        WarUnit* target = scene->nearestEnemy(u, search);
+        if (!target)
+            return nullptr;
+        if (u.order == WarOrder::Guard || u.order == WarOrder::Hold) {
+            double gx = 0, gy = 0;
+            scene->m_map.tileCenter(u.guardCell.first, u.guardCell.second, gx, gy);
+            const double leash = (u.order == WarOrder::Hold)
+                ? WarUnitType::range(u.kind) : kAiAggro;
+            const double dx = target->x - gx, dy = target->y - gy;
+            if (dx * dx + dy * dy > leash * leash)
+                return nullptr;
+        }
+        return target;
+    };
+
+    JZBehaviorSelector* root = new JZBehaviorSelector("命令执行");
+
+    // 1) 攻击指定目标
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("攻击指定目标");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const WarUnit* u = selfOf();
+            return u && u->order == WarOrder::AttackUnit;
+        }, "AttackUnit"));
+        seq->add(new JZBehaviorAction([scene, selfOf, idle, attackOrChase]
+                                      (JZBehaviorTree&, double dt) {
+            WarUnit* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            WarUnit* target = scene->findUnit(u->chaseId);
+            if (!target || target->dead || target->hp <= 0 || target->team == u->team) {
+                u->chaseId = -1;
+                WarUnitBehavior::orderGuard(*u);
+                idle(*u);
+                return JZBehaviorStatus::Success;
+            }
+            attackOrChase(*u, *target, true, dt);
+            return JZBehaviorStatus::Success;
+        }, "追击/攻击目标"));
+        root->add(seq);
+    }
+
+    // 2) 自动交战: Guard/AttackMove/Patrol/Hold 按各自警戒范围索敌
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("自动交战");
+        seq->add(new JZBehaviorCondition([selfOf, autoTarget](JZBehaviorTree&) {
+            const WarUnit* u = selfOf();
+            return u && autoTarget(*u) != nullptr;
+        }, "警戒范围内有敌人"));
+        seq->add(new JZBehaviorAction([scene, selfOf, autoTarget, attackOrChase]
+                                      (JZBehaviorTree&, double dt) {
+            WarUnit* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            WarUnit* target = autoTarget(*u);
+            if (!target)
+                return JZBehaviorStatus::Failure;
+            attackOrChase(*u, *target, u->order != WarOrder::Hold, dt);
+            return JZBehaviorStatus::Success;
+        }, "追击/攻击敌人"));
+        root->add(seq);
+    }
+
+    // 3) 跟随
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("跟随");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const WarUnit* u = selfOf();
+            return u && u->order == WarOrder::Follow;
+        }, "Follow"));
+        seq->add(new JZBehaviorAction([scene, selfOf, idle]
+                                      (JZBehaviorTree&, double dt) {
+            WarUnit* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            WarUnit* leader = scene->findUnit(u->followId);
+            if (!leader || leader->dead || leader->hp <= 0 || leader->team != u->team) {
+                u->followId = -1;
+                WarUnitBehavior::orderGuard(*u);
+                idle(*u);
+                return JZBehaviorStatus::Success;
+            }
+            const WarCell goal = scene->approachCellFor(*u, *leader);
+            if (goal.first < 0 || scene->reachedMoveTarget(*u, goal) ||
+                scene->moveTo(*u, goal, dt))
+                idle(*u);
+            return JZBehaviorStatus::Success;
+        }, "贴到目标邻格"));
+        root->add(seq);
+    }
+
+    // 4) 采集/占矿
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("采集");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const WarUnit* u = selfOf();
+            return u && u->order == WarOrder::Gather;
+        }, "Gather"));
+        seq->add(new JZBehaviorAction([scene, selfOf, idle]
+                                      (JZBehaviorTree&, double dt) {
+            WarUnit* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            const int idx = u->gatherMine;
+            if (idx < 0 || idx >= (int)scene->m_mines.size()) {
+                WarUnitBehavior::orderGuard(*u);
+                idle(*u);
+                return JZBehaviorStatus::Success;
+            }
+            const WarScene::Mine& mine = scene->m_mines[idx];
+            if (std::max(std::abs(mine.cell.first - u->cell.first),
+                         std::abs(mine.cell.second - u->cell.second)) <= 1) {
+                idle(*u);
+                return JZBehaviorStatus::Success;
+            }
+            const WarCell goal = scene->aiMineApproach(mine, *u);
+            if (goal.first < 0 || scene->moveTo(*u, goal, dt))
+                idle(*u);
+            return JZBehaviorStatus::Success;
+        }, "去矿边"));
+        root->add(seq);
+    }
+
+    // 5) 原地不动
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("原地不动");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const WarUnit* u = selfOf();
+            return u && u->order == WarOrder::Hold;
+        }, "Hold"));
+        seq->add(new JZBehaviorAction([selfOf, idle](JZBehaviorTree&, double) {
+            WarUnit* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            idle(*u);
+            return JZBehaviorStatus::Success;
+        }, "站着"));
+        root->add(seq);
+    }
+
+    // 6) 路径命令: Move / AttackMove / Patrol
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("路径命令");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const WarUnit* u = selfOf();
+            return u && (u->order == WarOrder::Move ||
+                         u->order == WarOrder::AttackMove ||
+                         u->order == WarOrder::Patrol);
+        }, "Move/AttackMove/Patrol"));
+        seq->add(new JZBehaviorAction([scene, selfOf, idle]
+                                      (JZBehaviorTree&, double dt) {
+            WarUnit* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            WarCell goal = u->guardCell;
+            bool advancePatrol = false;
+            if (u->order == WarOrder::Move || u->order == WarOrder::AttackMove) {
+                goal = u->moveTarget;
+            } else if (u->order == WarOrder::Patrol) {
+                if (u->commandPath.empty()) {
+                    WarUnitBehavior::orderGuard(*u);
+                    goal = u->guardCell;
+                } else {
+                    if (u->commandIndex >= u->commandPath.size())
+                        u->commandIndex = 0;
+                    goal = u->commandPath[u->commandIndex];
+                    advancePatrol = true;
+                }
+            }
+            const bool atGoal = scene->reachedMoveTarget(*u, goal);
+            if (!atGoal && !scene->moveTo(*u, goal, dt))
+                return JZBehaviorStatus::Success;
+
+            const int castle = scene->castleIndexAt(goal);
+            if (u->order == WarOrder::AttackMove && castle >= 0 &&
+                scene->m_castles[castle].team != u->team) {
+                scene->attackCastle(*u, castle);   // A 到城堡后打城堡
+                return JZBehaviorStatus::Success;
+            }
+            if (advancePatrol) {
+                u->commandIndex = (u->commandIndex + 1) % u->commandPath.size();
+            } else if (u->order == WarOrder::Move || u->order == WarOrder::AttackMove) {
+                u->guardCell = goal;
+                WarUnitBehavior::orderGuard(*u);
+            }
+            idle(*u);
+            return JZBehaviorStatus::Success;
+        }, "走路径"));
+        root->add(seq);
+    }
+
+    // 7) Guard: 没敌人就回守卫点, 到位后待命
+    {
+        JZBehaviorSequence* seq = new JZBehaviorSequence("回守卫点");
+        seq->add(new JZBehaviorCondition([selfOf](JZBehaviorTree&) {
+            const WarUnit* u = selfOf();
+            return u && u->order == WarOrder::Guard;
+        }, "Guard"));
+        seq->add(new JZBehaviorAction([scene, selfOf, idle]
+                                      (JZBehaviorTree&, double dt) {
+            WarUnit* u = selfOf();
+            if (!u)
+                return JZBehaviorStatus::Failure;
+            if (scene->reachedMoveTarget(*u, u->guardCell)) {
+                idle(*u);
+            } else {
+                scene->moveTo(*u, u->guardCell, dt);
+            }
+            return JZBehaviorStatus::Success;
+        }, "回守卫位"));
+        root->add(seq);
+    }
+
+    // 8) 兜底: 待命
+    root->add(new JZBehaviorAction([scene, selfOf, idle](JZBehaviorTree&, double) {
+        WarUnit* u = selfOf();
+        if (!u)
+            return JZBehaviorStatus::Failure;
+        idle(*u);
+        return JZBehaviorStatus::Success;
+    }, "待命"));
 
     tree->setRoot(root);
     return tree;
@@ -181,6 +438,33 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
         });
         return n;
     };
+    // 城堡战略动作: 残血单位只收到普通 Move 命令, 回城途中不再特殊处理。
+    const auto retreatNeed = [scene, team]() {
+        int n = 0;
+        scene->m_units.forEach([&](const JZSprite& s) {
+            const WarUnit& u = static_cast<const WarUnit&>(s);
+            if (!u.dead && u.team == team && WarUnitBehavior::isHurt(u, kCastleRetreatHp))
+                ++n;
+        });
+        return n <= 0 ? 0.0 : std::min(1.0, n / 4.0);
+    };
+    const auto retreatWounded = [scene, team]() {
+        const WarCastle& castle = scene->m_castles[(int)team];
+        if (castle.cells.empty())
+            return;
+        const WarCell goal = castle.cells.front();
+        scene->m_units.forEach([&](JZSprite& s) {
+            WarUnit& u = static_cast<WarUnit&>(s);
+            if (u.dead || u.team != team)
+                return;
+            if (!WarUnitBehavior::isHurt(u, kCastleRetreatHp))
+                return;
+            if (scene->reachedMoveTarget(u, goal))
+                return;
+            if (u.order != WarOrder::Move || u.moveTarget != goal)
+                scene->orderMove(u, goal);
+        });
+    };
     const auto populationCount = [scene, team]() {
         return scene->unitCount(team);
     };
@@ -192,8 +476,13 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
     };
 
     std::unique_ptr<JZUtilityAI> ai(new JZUtilityAI());
-    ai->setThinkInterval(kStrategyInterval);
+    ai->setThinkInterval(WarCastleRules::spawnInterval());
     ai->setInertia(kStrategyInertia);
+
+    {
+        JZUtilityAction& act = ai->addAction("RetreatWounded", retreatWounded, 2.4);
+        act.add("wounded", retreatNeed, JZUtilityCurve::Smooth, 1.4);
+    }
 
     auto addShortage = [&](const char* name, WarUnitKind k,
                            double divisor, double weight, const char* label,

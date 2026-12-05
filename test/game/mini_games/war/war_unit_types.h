@@ -10,6 +10,7 @@ enum class WarTeam { Blue = 0, Red = 1 };
 enum class WarUnitKind { Sword, Archer, Knight, Mage, Priest, Count };
 // 数值只追加, 保持 RL 状态里旧 order 编号不变。
 // Guard = 待机; Hold = 原地不动; AttackMove = A+地点进攻移动。
+// AttackCastle=3 保留旧编号兼容, 不再下发: 攻城就是 AttackMove 到城堡格。
 enum class WarOrder {
     Guard = 0,
     Move = 1,
@@ -36,6 +37,8 @@ public:
     static double range(WarUnitKind kind);
     static double speed(WarUnitKind kind);
     static int index(WarUnitKind kind);
+    static const char* teamName(WarTeam team);
+    static const char* orderName(WarOrder order);
 
     // 由 units.csv 的 weapon 派生, 不再写死 kind == Archer。
     static bool isRanged(WarUnitKind kind);

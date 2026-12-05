@@ -45,8 +45,9 @@ protected:
     class NetWorker;
     Json::Value buildState(const char* cmd, int seq) const;
     void applyAction(const Json::Value& action, Json::Value& errors);
+    // 单位级动作必须显式带 unit 或 units; recruit 是唯一的城堡级动作。
     void forEachUnit(const Json::Value& action, Json::Value& errors,
-                     const std::function<void(WarScene::Unit*)>& fn);
+                     const std::function<void(WarUnit*)>& fn);
 
 private:
     Json::Value postEvent(WarEnvEvent::Kind kind, int seq, unsigned int seed = 0,

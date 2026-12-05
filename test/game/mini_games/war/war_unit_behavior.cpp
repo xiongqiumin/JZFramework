@@ -57,6 +57,9 @@ void clearPath(WarUnit& u)
     u.localRepathCd = 0;
     u.blocked = false;
     u.stuckTimer = 0;
+    // 切命令时取消上一条命令残留的命中/攻城目标, 防止 hit 帧打到旧目标。
+    u.targetId = -1;
+    u.targetCastle = -1;
     u.followId = -1;
     u.gatherMine = -1;
 }
@@ -93,17 +96,6 @@ void WarUnitBehavior::orderAttackUnit(WarUnit& u, int targetId)
     u.order = WarOrder::AttackUnit;
     u.chaseId = targetId;
     u.targetCastle = -1;
-    u.commandPath.clear();
-    u.commandIndex = 0;
-    clearPath(u);
-}
-
-void WarUnitBehavior::orderAttackCastle(WarUnit& u, int castleIndex)
-{
-    u.hold = false;
-    u.order = WarOrder::AttackCastle;
-    u.targetCastle = castleIndex;
-    u.chaseId = -1;
     u.commandPath.clear();
     u.commandIndex = 0;
     clearPath(u);

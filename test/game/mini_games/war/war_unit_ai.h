@@ -20,6 +20,8 @@ public:
         : m_scene(scene) {}
 
     std::unique_ptr<JZBehaviorTree> attach(const WarUnit& unit);
+    // 命令执行树: 每单位一棵, 负责按 order 选择目标/路径并调用场景结算接口。
+    std::unique_ptr<JZBehaviorTree> attachOrders(const WarUnit& unit);
 
 private:
     WarScene* m_scene = nullptr;

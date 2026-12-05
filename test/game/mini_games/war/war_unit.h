@@ -81,7 +81,8 @@ struct WarUnit : public JZAnimatedSprite
     int star = 0;
     std::vector<WarSkillInstance> skills;
     std::vector<WarBuffInstance> buffs;
-    std::unique_ptr<JZBehaviorTree> ai;
+    std::unique_ptr<JZBehaviorTree> ai;       // 电脑方决策
+    std::unique_ptr<JZBehaviorTree> orders;   // 命令执行 (所有单位)
 };
 
 // 箭矢: 二次贝塞尔弧线 + 有限范围追踪。

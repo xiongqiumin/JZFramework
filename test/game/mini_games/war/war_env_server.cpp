@@ -108,7 +108,7 @@ protected:
             ack["seq"] = seq;
             ack["ok"] = true;
             if (cmd == "hello") {
-                ack["protocol"] = 8;
+                ack["protocol"] = 9;
                 ack["flow"] = "connect -> start(seed) -> round_begin -> round_policy (no actions = no policy)";
             }
             reply(ack);
@@ -270,7 +270,7 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
     root["ok"] = true;
     root["cmd"] = cmd;
     root["seq"] = seq;
-    root["protocol"] = 8;
+    root["protocol"] = 9;
     root["seed"] = m_scene->m_seed;
     root["elapsed"] = m_scene->m_elapsed;
     root["finished"] = m_scene->m_finished;
@@ -298,7 +298,7 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
 
     Json::Value castles(Json::arrayValue);
     for (size_t i = 0; i < m_scene->m_castles.size(); ++i) {
-        const WarScene::Castle& c = m_scene->m_castles[i];
+        const WarCastle& c = m_scene->m_castles[i];
         Json::Value o(Json::objectValue);
         o["team"] = (int)c.team;
         o["hp"] = c.hp;
@@ -307,7 +307,7 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
         o["strategy"] = c.strategyChoice;
         o["strategy_score"] = c.strategyScore;
         Json::Value cells(Json::arrayValue);
-        for (const WarScene::Cell& cell : c.cells)
+        for (const WarCell& cell : c.cells)
             cells.append(cellJson(cell));
         o["cells"] = cells;
         castles.append(o);
@@ -324,15 +324,15 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
     }
     root["mines"] = mines;
 
-    const int kinds = (int)WarScene::UnitKind::Count;
+    const int kinds = (int)WarUnitKind::Count;
     int blueCount[8] = {0}, redCount[8] = {0};
     Json::Value units(Json::arrayValue);
     m_scene->m_units.forEach([&](JZSprite& s) {
-        WarScene::Unit& u = static_cast<WarScene::Unit&>(s);
+        WarUnit& u = static_cast<WarUnit&>(s);
         const int k = (int)u.kind;
         if (!u.dead) {
-            if (u.team == WarScene::Team::Blue && k < 8) ++blueCount[k];
-            if (u.team == WarScene::Team::Red && k < 8) ++redCount[k];
+            if (u.team == WarTeam::Blue && k < 8) ++blueCount[k];
+            if (u.team == WarTeam::Red && k < 8) ++redCount[k];
         }
         Json::Value o(Json::objectValue);
         o["id"] = u.id;
@@ -345,7 +345,9 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
         o["cell"] = cellJson(u.cell);
         o["guard_cell"] = cellJson(u.guardCell);
         o["move_target"] = cellJson(u.moveTarget);
-        o["order"] = (int)u.order;
+        // Order::AttackCastle 只保留历史编号, 不再作为有效命令下发。
+        o["order"] = (int)(u.order == WarOrder::AttackCastle
+                           ? WarOrder::AttackMove : u.order);
         o["chase_id"] = u.chaseId;
         o["follow_id"] = u.followId;
         o["gather_mine"] = u.gatherMine;
@@ -376,46 +378,43 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
 
     Json::Value legal(Json::objectValue);
     Json::Value recruitable(Json::arrayValue);
-    const double gold = m_scene->m_castles[(int)WarScene::Team::Blue].gold;
+    const double gold = m_scene->m_castles[(int)WarTeam::Blue].gold;
     for (int i = 0; i < kinds; ++i) {
         const int cost = WarUnitType::cost((WarUnitKind)i);
-        if (m_scene->unitCount(WarScene::Team::Blue) < 20 && gold >= cost)
+        if (m_scene->unitCount(WarTeam::Blue) < 20 && gold >= cost)
             recruitable.append(i);
     }
     legal["recruit"] = recruitable;
-    Json::Value selectable(Json::arrayValue);
-    m_scene->m_units.forEach([&](JZSprite& s) {
-        WarScene::Unit& u = static_cast<WarScene::Unit&>(s);
-        if (!u.dead && u.team == WarScene::Team::Blue)
-            selectable.append(u.id);
-    });
-    legal["selectable"] = selectable;
+    // unit 命令必须显式带 unit/units; 状态不再暴露 selectable。
     root["legal"] = legal;
 
     return root;
 }
 
 void WarEnvServer::forEachUnit(const Json::Value& action, Json::Value& errors,
-                               const std::function<void(WarScene::Unit*)>& fn)
+                               const std::function<void(WarUnit*)>& fn)
 {
     auto one = [&](int id) {
-        WarScene::Unit* u = m_scene ? m_scene->findUnit(id) : nullptr;
-        if (!u || u->dead || u->team != WarScene::Team::Blue) {
+        WarUnit* u = m_scene ? m_scene->findUnit(id) : nullptr;
+        if (!u || u->dead || u->team != WarTeam::Blue) {
             errors.append("invalid or dead blue unit id");
             return;
         }
         fn(u);
     };
 
-    if (action.isMember("ids") && action["ids"].isArray()) {
-        for (Json::ArrayIndex i = 0; i < action["ids"].size(); ++i)
-            one(action["ids"][i].asInt());
-    } else if (action.isMember("id")) {
-        one(action["id"].asInt());
-    } else if (m_scene && m_scene->m_selectedId >= 0) {
-        one(m_scene->m_selectedId);
+    // 命令必须显式指定执行单位: unit=单个 id, units=id 数组。
+    // 不再使用当前 GUI 选择, A/M/H/P 等都是单位级命令而非全局命令。
+    if (action.isMember("units") && action["units"].isArray()) {
+        const Json::Value& ids = action["units"];
+        if (ids.empty())
+            errors.append("units is empty");
+        for (Json::ArrayIndex i = 0; i < ids.size(); ++i)
+            one(ids[i].asInt());
+    } else if (action.isMember("unit")) {
+        one(action["unit"].asInt());
     } else {
-        errors.append("no unit id / no selection");
+        errors.append("unit command needs unit or units");
     }
 }
 
@@ -429,19 +428,10 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
 
     if (type == "recruit") {
         const int kind = action.get("kind", -1).asInt();
-        if (kind < 0 || kind >= (int)WarScene::UnitKind::Count)
+        if (kind < 0 || kind >= (int)WarUnitKind::Count)
             errors.append("kind out of range");
-        else if (!m_scene->recruit(WarScene::Team::Blue, (WarScene::UnitKind)kind))
+        else if (!m_scene->recruit(WarTeam::Blue, (WarUnitKind)kind))
             errors.append("recruit failed (gold / cap / finished)");
-    } else if (type == "select") {
-        const int id = action.get("id", -1).asInt();
-        WarScene::Unit* u = m_scene->findUnit(id);
-        if (!u || u->dead || u->team != WarScene::Team::Blue)
-            errors.append("cannot select that unit");
-        else
-            m_scene->setSelection({id}, id);
-    } else if (type == "select_none") {
-        m_scene->setSelection({});
     } else if (type == "move") {
         if (!action.isMember("cell") || !action["cell"].isArray() || action["cell"].size() < 2)
             errors.append("move needs cell [col,row]");
@@ -451,8 +441,8 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
             if (!m_scene->walkableAt(col, row))
                 errors.append("cell not walkable");
             else
-                forEachUnit(action, errors, [&](WarScene::Unit* u) {
-                    m_scene->orderMove(*u, WarScene::Cell(col, row));
+                forEachUnit(action, errors, [&](WarUnit* u) {
+                    m_scene->orderMove(*u, WarCell(col, row));
                 });
         }
     } else if (type == "attack_move") {
@@ -464,26 +454,26 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
             if (!m_scene->walkableAt(col, row))
                 errors.append("cell not walkable");
             else
-                forEachUnit(action, errors, [&](WarScene::Unit* u) {
-                    m_scene->orderAttackMove(*u, WarScene::Cell(col, row));
+                forEachUnit(action, errors, [&](WarUnit* u) {
+                    m_scene->orderAttackMove(*u, WarCell(col, row));
                 });
         }
     } else if (type == "attack_unit") {
         const int targetId = action.get("target", -1).asInt();
-        WarScene::Unit* target = m_scene->findUnit(targetId);
-        if (!target || target->dead || target->team != WarScene::Team::Red)
+        WarUnit* target = m_scene->findUnit(targetId);
+        if (!target || target->dead || target->team != WarTeam::Red)
             errors.append("invalid red target id");
         else
-            forEachUnit(action, errors, [&](WarScene::Unit* u) {
+            forEachUnit(action, errors, [&](WarUnit* u) {
                 m_scene->orderAttackUnit(*u, targetId);
             });
     } else if (type == "follow") {
         const int targetId = action.get("target", -1).asInt();
-        WarScene::Unit* target = m_scene->findUnit(targetId);
-        if (!target || target->dead || target->team != WarScene::Team::Blue)
+        WarUnit* target = m_scene->findUnit(targetId);
+        if (!target || target->dead || target->team != WarTeam::Blue)
             errors.append("invalid blue target id");
         else
-            forEachUnit(action, errors, [&](WarScene::Unit* u) {
+            forEachUnit(action, errors, [&](WarUnit* u) {
                 if (u->id != targetId)
                     m_scene->orderFollow(*u, targetId);
             });
@@ -497,7 +487,7 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
             if (mine < 0)
                 errors.append("cell is not a mine");
             else
-                forEachUnit(action, errors, [&](WarScene::Unit* u) {
+                forEachUnit(action, errors, [&](WarUnit* u) {
                     m_scene->orderGather(*u, mine);
                 });
         }
@@ -505,7 +495,7 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
         if (!action.isMember("points") || !action["points"].isArray() || action["points"].empty())
             errors.append("patrol needs points [[col,row],...]");
         else {
-            std::vector<WarScene::Cell> points;
+            std::vector<WarCell> points;
             bool ok = true;
             for (unsigned int i = 0; i < action["points"].size(); ++i) {
                 const Json::Value& p = action["points"][i];
@@ -518,31 +508,35 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
                     ok = false;
                     break;
                 }
-                points.push_back(WarScene::Cell(col, row));
+                points.push_back(WarCell(col, row));
             }
             if (!ok)
                 errors.append("patrol point not walkable");
             else
-                forEachUnit(action, errors, [&](WarScene::Unit* u) {
+                forEachUnit(action, errors, [&](WarUnit* u) {
                     m_scene->orderPatrol(*u, points);
                 });
         }
     } else if (type == "hold") {
-        forEachUnit(action, errors, [&](WarScene::Unit* u) {
+        forEachUnit(action, errors, [&](WarUnit* u) {
             m_scene->orderHold(*u);
         });
     } else if (type == "guard") {
-        forEachUnit(action, errors, [&](WarScene::Unit* u) {
+        forEachUnit(action, errors, [&](WarUnit* u) {
             m_scene->orderGuard(*u);
         });
     } else if (type == "attack_castle") {
+        // 协议保留旧动作名, 实际下发 AttackMove 到敌城格。
         const int castle = action.get("castle", 1).asInt();
-        if (castle != 1 || castle >= (int)m_scene->m_castles.size())
+        if (castle != 1 || castle >= (int)m_scene->m_castles.size() ||
+            m_scene->m_castles[castle].cells.empty())
             errors.append("castle must be 1 (red)");
-        else
-            forEachUnit(action, errors, [&](WarScene::Unit* u) {
-                m_scene->orderAttackCastle(*u, castle);
+        else {
+            const WarCell goal = m_scene->m_castles[castle].cells.front();
+            forEachUnit(action, errors, [&](WarUnit* u) {
+                m_scene->orderAttackMove(*u, goal);
             });
+        }
     } else {
         errors.append("unknown action type: " + type);
     }

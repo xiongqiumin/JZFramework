@@ -18,6 +18,7 @@
 #include "JZPixmap.h"
 
 #include "unit_local_path.h"   // 局部寻路 (与 test_game_path_cross 共用同一份实现)
+#include "war_castle.h"
 #include "war_skills.h"
 #include "war_stats.h"        // 玩法数据: CSV 兵种/技能/升星 + Buff
 #include "war_unit.h"         // 兵种类型 + 运行时单位实体
@@ -60,25 +61,18 @@ public:
 //   * 40x26 随机大地图 (河/桥/道路/金矿每局重生成, 城堡固定) + 相机滚动 + 小地图
 //   * 语义图 (草/路/河) 经 JZTileAutoTiler 按四邻掩码自动选砖; 素材取自 H3 DEF
 //   * 双方城堡 + 4 座金矿资源建筑 (相邻占领, 每秒产出)
-//   * 出兵要钱: 1/2/3 或点底部按钮招募 (扣金), 红方 AI 自动招募
+//   * 出兵要钱: Z/X/C/V/B 或点底部按钮招募 (扣金), 红方 AI 自动招募
 //   * 命令参考星际: M 移动(不攻击) / A 进攻移动(沿途打, 没敌继续走) /
 //     P 巡逻(沿途打, 没敌继续巡逻) / G 待机(打附近, 超范围回原位) /
-//     H 原地不动(不移动, 只打射程内) / 点敌人=攻击指定目标 / 点敌城=攻城
-//   * 单位 = 逻辑实体 (id/hp/cell/path/order) + JZSprite 表现; 决策仍在 updateUnits
-// 注意: 这是"玩法示例", 逻辑实体结构写在本文件里, 不往 JZGame 加通用实体基类。
+//     H 原地不动(不移动, 只打射程内) / 点敌人=攻击指定目标 / 点敌城=A 过去
+//   * 单位 = war_unit.* 的实体/数据/行为; 城堡 = war_castle.* 的状态/规则/渲染;
+//     行为树按 order 选择目标, WarScene 只负责精灵生命周期、输入、渲染与结算。
 // ============================================================================
 class WarScene : public JZGameScene
 {
 public:
-    // 兵种/阵营/指令与运行时单位已拆到 war_unit.h / war_unit_types.h。
-    // 保留这些别名: 场景 API、WarEnvServer 与外部调用仍用 WarScene::* 形式。
-    using Team = WarTeam;
-    using UnitKind = WarUnitKind;
-    using Order = WarOrder;
-    using Cell = WarCell;
-    using Unit = WarUnit;
-    using Arrow = WarArrow;
-    using WarEffectContext = ::WarEffectContext;
+    // 兵种/阵营/指令与运行时单位定义见 war_unit.h / war_unit_types.h。
+
 
     WarScene();     // 构造不做重活; 素材由 WarLoadingScene 分步 loadNextStep()
 
@@ -115,11 +109,12 @@ protected:
 
 private:
     void setSelection(const std::vector<int>& ids, int primary = -1);
-    void selectUnit(Unit* u, bool additive);
-    void selectSameKindNear(Unit* u);
+    void playSelectEffect(const WarUnit& u);
+    void selectUnit(WarUnit* u, bool additive);
+    void selectSameKindNear(WarUnit* u);
     void selectInRect(const JZRectF& rect, bool additive);
     bool isSelected(int id) const;
-    std::vector<Unit*> selectedUnits();
+    std::vector<WarUnit*> selectedUnits();
     void assignControlGroup(int index);
     void selectControlGroup(int index);
     void focusSelection();
@@ -128,23 +123,9 @@ private:
     friend class WarUnitAi;       // 直接查询场景状态
     friend class WarUnitStrategy; // 直接查询城堡/单位与招募
 
-    struct Castle {
-        Team team = Team::Blue;
-        std::vector<Cell> cells;
-        int hp = 300;
-        int maxHp = 300;
-        double gold = 0;
-        double spawnTimer = 0;
-        int spawnCount = 0;         // 已造兵数 (兵种轮换用, 见 updateSpawning)
-        JZPixmap art;
-        // 战略层: 城堡自己决定造什么兵/攒钱 (效用决策); 单位层行为树不受影响。
-        std::unique_ptr<JZUtilityAI> strategy;
-        std::string strategyChoice;  // 最近一次决策名 (HUD/调试)
-        double strategyScore = 0;
-    };
 
     struct Mine {
-        Cell cell{0, 0};
+        WarCell cell{0, 0};
         int owner = -1;             // -1 中立, 0 蓝, 1 红
         double capture = 0;         // 占领读条
     };
@@ -159,61 +140,65 @@ private:
     bool inMap(int c, int r) const;
     bool walkableAt(int c, int r) const;
     bool castleOccupies(int c, int r) const;
+    const WarCastle* castleAt(WarCell cell) const;
+    int castleIndexAt(WarCell cell) const;    // -1 = 该格不是城堡
     bool mineOccupies(int c, int r) const;
     int mineIndexAt(int c, int r) const;   // -1 = 该格不是矿
-    std::vector<Cell> footprint(int anchorC, int anchorR) const;
-    Cell spawnCell(const Castle& c) const;
-    Cell castleApproach(const Castle& c, const Unit& u) const;
-    Unit* findUnit(int id);
-    Unit* unitAt(double x, double y, int team = -1);
-    Unit* nearestEnemy(const Unit& u, double maxDist);
-    int unitCount(Team team) const;
+    std::vector<WarCell> footprint(int anchorC, int anchorR) const;
+    WarCell spawnCell(const WarCastle& c) const;
+    WarCell castleApproach(const WarCastle& c, const WarUnit& u) const;
+    WarUnit* findUnit(int id);
+    WarUnit* unitAt(double x, double y, int team = -1);
+    WarUnit* nearestEnemy(const WarUnit& u, double maxDist);
+    int unitCount(WarTeam team) const;
     int mineOwnerAt(int c, int r) const;
-    void castleCenter(const Castle& c, double& x, double& y) const;
+    void castleCenter(const WarCastle& c, double& x, double& y) const;
 
     // ---- 单位行为 ----
-    void setAction(Unit& u, const std::string& name);
-    void repathTo(Unit& u, Cell goal);
-    bool moveTo(Unit& u, Cell goal, double dt);     // true = 已到
-    void faceTo(Unit& u, double tx);
-    bool inAttackRange(const Unit& u, const Unit& v) const;
+    void setAction(WarUnit& u, const std::string& name);
+    void repathTo(WarUnit& u, WarCell goal);
+    bool moveTo(WarUnit& u, WarCell goal, double dt);     // true = 已到
+    bool reachedMoveTarget(const WarUnit& u, WarCell goal) const;  // 按目标碰撞体积判到达
+    WarCell movePathGoal(const WarUnit& u, WarCell goal) const;        // 实心目标改走到邻格
+    void faceTo(WarUnit& u, double tx);
+    bool inAttackRange(const WarUnit& u, const WarUnit& v) const;
     // 直接朝一个点走 (贴身追击): 与 moveTo 同一套碰撞/滑动/卡住处理, 不走格子路径
-    void stepToward(Unit& u, double tx, double ty, double dt);
-    bool canStand(const Unit& u, double x, double y) const;
+    void stepToward(WarUnit& u, double tx, double ty, double dt);
+    bool canStand(const WarUnit& u, double x, double y) const;
     // 只查地形 (瓦片 + 城堡/金矿)、不含单位: 局部寻路的"硬障碍"口径。
-    bool canStandTerrain(const Unit& u, double x, double y) const;
+    bool canStandTerrain(const WarUnit& u, double x, double y) const;
     // 局部寻路: 算法在 test/game/unit_local_path.cpp (与 test_game_path_cross 共用),
-    // 这里只把 Unit 的情况翻译成它的输入, 结果写进 u.localPath。
-    bool planLocal(Unit& u);
-    bool randomWalk(Unit& u);       // 顶死时随机挪一步 (打散对称僵局)
-    void makeLocalInput(const Unit& u, UnitLocalPath::Input& in);
-    void collectBlockers(const Unit& u, std::vector<UnitLocalPath::Blocker>& out) const;
-    bool anyUnitNear(const Unit& u, double radius) const;
-    Cell approachCellFor(const Unit& u, const Unit& target) const;
-    void attackUnit(Unit& u, Unit& v);
-    void attackCastle(Unit& u, int castleIndex);
-    bool nearCastle(const Unit& u, const Castle& c) const;
-    void orderMove(Unit& u, Cell goal);
-    void orderAttackMove(Unit& u, Cell goal);
-    void orderAttackUnit(Unit& u, int targetId);
-    void orderAttackCastle(Unit& u, int castleIndex);
-    void orderPatrol(Unit& u, const std::vector<Cell>& points);
-    void orderFollow(Unit& u, int targetId);
-    void orderGather(Unit& u, int mineIndex);
-    void orderGuard(Unit& u);
-    void orderHold(Unit& u);
+    // 这里只把 WarUnit 的情况翻译成它的输入, 结果写进 u.localPath。
+    bool planLocal(WarUnit& u);
+    bool randomWalk(WarUnit& u);       // 顶死时随机挪一步 (打散对称僵局)
+    void makeLocalInput(const WarUnit& u, UnitLocalPath::Input& in);
+    void collectBlockers(const WarUnit& u, std::vector<UnitLocalPath::Blocker>& out) const;
+    bool anyUnitNear(const WarUnit& u, double radius) const;
+    WarCell approachCellFor(const WarUnit& u, const WarUnit& target) const;
+    void attackUnit(WarUnit& u, WarUnit& v);
+    void attackCastle(WarUnit& u, int castleIndex);
+    bool nearCastle(const WarUnit& u, const WarCastle& c) const;
+    void orderMove(WarUnit& u, WarCell goal);
+    void orderAttackMove(WarUnit& u, WarCell goal);
+    void orderAttackUnit(WarUnit& u, int targetId);
+    void orderPatrol(WarUnit& u, const std::vector<WarCell>& points);
+    void orderFollow(WarUnit& u, int targetId);
+    void orderGather(WarUnit& u, int mineIndex);
+    void orderGuard(WarUnit& u);
+    void orderHold(WarUnit& u);
 
     // ---- 战略层 (效用决策, 城堡级) ----
     // 只决定"造什么兵/攒钱", 不下发单位指令 —— 单位层仍是各自的行为树。
-    void attachStrategy(Castle& c);
+    void attachStrategy(WarCastle& c);
     void updateStrategy(double dt);
 
     // ---- 电脑方 AI (行为树) ----
     // 一个单位一棵树: 节点里带 Running 位置记忆, 所以结构不能跨单位共享;
     // 但"怎么搭"是同一个函数, 差异全在参数与黑板里。
-    void attachAi(Unit& u);
-    Cell aiMineApproach(const Mine& m, const Unit& u) const;
-    const Mine* aiNearestFreeMine(const Unit& u, double maxDist) const;
+    void attachAi(WarUnit& u);
+    void attachOrders(WarUnit& u);
+    WarCell aiMineApproach(const Mine& m, const WarUnit& u) const;
+    const Mine* aiNearestFreeMine(const WarUnit& u, double maxDist) const;
 
     // ---- 系统 ----
     void updateEconomy(double dt);
@@ -222,34 +207,34 @@ private:
     void updateBuffs(double dt);        // 技能 Buff 计时与周期效果 (牧师治疗)
     void updateUnits(double dt);
     void updateCameraControl(double dt);
-    bool recruit(Team team, UnitKind kind, bool free = false);
-    Unit* spawnUnitAt(Team team, UnitKind kind, Cell cell);
+    bool recruit(WarTeam team, WarUnitKind kind, bool free = false);
+    WarUnit* spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell);
     void spawnInitialGuards();
     void onUnitEvent(int id, const std::string& event);
     void onUnitFinished(int id, const std::string& action);
-    void damageUnit(Unit& victim, double amount, Unit* attacker,
+    void damageUnit(WarUnit& victim, double amount, WarUnit* attacker,
                     const std::string& effect = "basic");  // 统一伤害结算 (经验/统计归属)
     // ---- 音频 (素材缺失时静默跳过) ----
     void initAudio();
     void updateAudio();
     void stopBattleLayer(int fadeMs);
     void playSelectSound();
-    void playHitSound(const Unit& victim);
-    void addXp(Unit& u, double amount);
+    void playHitSound(const WarUnit& victim);
+    void addXp(WarUnit& u, double amount);
     // 组合式效果执行: 一个效果按 type 分派, 修改 ctx (可被多个效果串起来)
     void executeEffect(const WarSkillEffectDef& fx, WarEffectContext& ctx);
     // 触发单位身上匹配 trigger 的所有技能, 依次执行其效果列表
-    void fireTriggers(Unit& u, WarTrigger trigger, WarEffectContext& ctx);
+    void fireTriggers(WarUnit& u, WarTrigger trigger, WarEffectContext& ctx);
     // Buff 修饰: 先加后乘两段式 (遍历单位 buffs 累加)
-    WarStatMod buffDamageMod(const Unit& u) const;
-    WarStatMod buffMoveMod(const Unit& u) const;
-    void applyBuff(Unit& u, const WarBuffDef& def, int applierId = -1);
-    void consumeHitBuffs(Unit& u);
-    void tickBuff(Unit& u, WarBuffInstance& b, double dt);
-    void damageCastle(int index, double amount, Team byTeam);
-    void spawnArrows(Unit& u, int shots, double spread, double scale, double baseDamage);
+    WarStatMod buffDamageMod(const WarUnit& u) const;
+    WarStatMod buffMoveMod(const WarUnit& u) const;
+    void applyBuff(WarUnit& u, const WarBuffDef& def, int applierId = -1);
+    void consumeHitBuffs(WarUnit& u);
+    void tickBuff(WarUnit& u, WarBuffInstance& b, double dt);
+    void damageCastle(int index, double amount, WarTeam byTeam);
+    void spawnArrows(WarUnit& u, int shots, double spread, double scale, double baseDamage);
     void updateArrows(double dt);
-    void resolveArrowHit(Arrow& a);
+    void resolveArrowHit(WarArrow& a);
     void burstAt(double x, double y, int count, int frame, double size, double gravity);
     // 按 effects.csv 的 key 生成粒子特效 (技能表现与规则分离)。
     void effectBurst(const std::string& key, double x, double y);
@@ -264,7 +249,6 @@ private:
     JZRect minimapRect() const;
     JZPoint minimapToWorld(const JZPoint& screen) const;
     void drawMinimap(JZPainter* p);
-    void drawCastle(JZPainter* p, const Castle& c) const;
     void drawMine(JZPainter* p, const Mine& m) const;
     void outline(JZPainter* p, int col, int row,
                  const JZColor& color, int width) const;
@@ -294,19 +278,19 @@ private:
     int m_hitOrphan = 0;                                  // 其中目标已失效的次数
     int m_swings = 0;                                     // 出手次数 (atkCd 到期的一次) (诊断)
     std::vector<UnitLocalPath::Blocker> m_localBlockers;   // 复用缓冲 (每次规划重填)
-    std::vector<Cell> m_blueGuards;
-    std::vector<Cell> m_redGuards;
+    std::vector<WarCell> m_blueGuards;
+    std::vector<WarCell> m_redGuards;
     std::vector<int> m_bridgeRows;
     int m_riverCenter = 0;
     int m_riverWidth = 0;
-    JZPixmap m_castleArt[2];
-    JZPixmap m_unitIcons[(int)UnitKind::Count];
-    const JZSpriteActionSet* m_unitActions[2][(int)UnitKind::Count] = {};
+    WarCastleRenderer m_castleRenderer;
+    JZPixmap m_unitIcons[(int)WarUnitKind::Count];
+    const JZSpriteActionSet* m_unitActions[2][(int)WarUnitKind::Count] = {};
 
     JZSpriteLayer m_units;
     JZSpriteLayer m_arrows;
     JZParticleSystem m_particles;
-    std::vector<Castle> m_castles;
+    WarCastleState m_castles;
     std::vector<Mine> m_mines;
     int m_selectedId = -1;          // 主选中单位 (RL/单单位详情沿用)
     std::vector<int> m_selectedIds; // 多选集合
@@ -326,9 +310,9 @@ private:
     int m_lastClickKind = -1;
 
     PendingCommand m_pendingCommand = PendingCommand::None;
-    std::vector<Cell> m_patrolDraft;   // P 命令: 点击一次加一个巡逻点
+    std::vector<WarCell> m_patrolDraft;   // P 命令: 点击一次加一个巡逻点
     bool m_autoPilot = false;       // 托管: 蓝方也交给行为树 (--auto 自动开)
-    Team m_winner = Team::Blue;
+    WarTeam m_winner = WarTeam::Blue;
     bool m_finished = false;
     int m_nextId = 1;
     double m_elapsed = 0;

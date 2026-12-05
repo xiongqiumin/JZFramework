@@ -3,6 +3,7 @@
 //   test_game_war.exe --auto           自动验证 (蓝方托管)
 //   test_game_war.exe --war-env <port> RL 服务, 等策略连上后开局
 //   test_game_war.exe --shot <png>     自动抓一帧
+//   test_game_war.exe --map <json>     固定地图 (不传则随机地图)
 #include "JZAppMain.h"
 #include "JZApplication.h"
 #include "JZCommandLineParser.h"
@@ -28,6 +29,7 @@ bool g_warEnv = false;
 int g_warEnvPort = 8765;
 int g_warEnvWaitMs = 30000;
 std::string g_shotPath;
+std::string g_mapPath;
 
 bool logicFastMode()
 {
@@ -77,6 +79,8 @@ protected:
                 war->setEnvServer(true, g_warEnvPort, g_warEnvWaitMs);
             if (!g_shotPath.empty())
                 war->setShotPath(g_shotPath);
+            if (!g_mapPath.empty())
+                war->setMapConfigPath(g_mapPath);
             if (JZPlatform::getEnv("JZ_GAME_FAST") == "1")
                 war->setLogicFastMode(true);
             return war;
@@ -120,6 +124,7 @@ int app_main(int argc, char* argv[])
     parser.addOption("--war-env", &g_warEnvPort);
     parser.addOption("--rl-timeout", &g_warEnvWaitMs);
     parser.addOption("--shot", &g_shotPath);
+    parser.addOption("--map,-m", &g_mapPath);
     if (!parser.parse(argc, argv)) {
         std::fprintf(stderr, "%s\n", parser.errorString().c_str());
         return 1;

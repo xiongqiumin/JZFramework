@@ -378,7 +378,8 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
 
     Json::Value legal(Json::objectValue);
     Json::Value recruitable(Json::arrayValue);
-    const double gold = m_scene->m_castles[(int)WarTeam::Blue].gold;
+    const double gold = m_scene->m_castles.empty()
+        ? 0 : m_scene->m_castles[(int)WarTeam::Blue].gold;
     for (int i = 0; i < kinds; ++i) {
         const int cost = WarUnitType::cost((WarUnitKind)i);
         if (m_scene->unitCount(WarTeam::Blue) < 20 && gold >= cost)

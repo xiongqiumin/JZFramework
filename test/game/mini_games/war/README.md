@@ -13,15 +13,82 @@ test_game_war.exe
 ```bash
 test_game_war.exe --auto
 test_game_war.exe --auto --shot out.png
+test_game_war.exe --map maps/blue_only.json
 ```
 
 `--auto` 会开启托管，双方都由 AI 控制。
+
+不传 `--map` 时使用随机地图；传 `--map <json>` 时读取固定地图。固定地图 JSON 格式参考 `maps/blue_only.json`：
+
+```json
+{
+  "name": "blue only",
+  "size": { "cols": 24, "rows": 16 },
+  "seed": 7,
+  "blocked": [[8, 6], [8, 7]],
+  "road": [[3, 12], [4, 12]],
+  "mines": [[10, 8], [13, 8]],
+  "castles": {
+    "blue": [[1, 13], [2, 13], [1, 14], [2, 14]],
+    "red": []
+  },
+  "units": [
+    {
+      "team": "blue",
+      "kind": "Knight",
+      "at": [4.5, 11.5],
+      "command": { "type": "move", "goal": [9.5, 11.5] }
+    }
+  ]
+}
+```
+
+- 坐标单位是格，可带小数；内部世界坐标 = 格坐标 × 64。
+- `castles` 可只写 `blue` 或 `red`，没有红城堡时 HUD 显示 `RED none` 且红方不自动造兵。
+- `units[].command.type` 支持：
+  - `guard` / `hold`
+  - `move` / `attack_move`：需要 `goal`
+  - `patrol`：至少需要两个 `points`
+  - `attack_unit` / `follow`：需要 `target`，填 `units` 数组下标
+  - `gather`：需要 `mine` 下标
+  - `attack_castle`：可选 `castle` 下标，默认红方城堡
+
+## 胜利目标
+
+通过 `victory` 配置：
+
+```json
+"victory": {
+  "type": "survive_time",
+  "team": "blue",
+  "seconds": 60
+}
+```
+
+支持四种目标：
+
+| `type` | 附加字段 | 含义 |
+|---|---|---|
+| `destroy_building` | `castle` | 摧毁指定城堡；不填则选敌方城堡 |
+| `eliminate_all` | 无 | 消灭所有敌方单位 |
+| `reach_point` | `goal`, `radius` | 任一胜利方单位进入目标点半径；单位是格 |
+| `survive_time` | `seconds` | 坚持到指定秒数 |
+
+- `team` 是胜利方，省略时单阵营地图自动使用该阵营，双阵营默认蓝方。
+- 随机地图保持默认规则：摧毁敌方城堡获胜。
+- 固定地图省略 `victory` 时：
+  - 有敌方城堡 → 摧毁敌方城堡；
+  - 只有敌方单位 → 消灭所有敌人；
+  - 单阵营地图 → 坚持 60 秒。
+- 单阵营地图不能设置 `eliminate_all`，配置会直接报错。
+
+`maps/blue_only.json` 使用 `survive_time` 示例。
 
 ## 胜负目标
 
 蓝方对抗红方 AI：
 
-- 双方各有一座城堡；
+- 随机地图双方各有一座城堡；固定地图可只配置蓝方城堡；
 - 地图上有金矿，单位站在矿相邻格即可占领，占领后持续产出金币；
 - 用金币招募部队，摧毁敌方城堡获胜；
 - 城堡会自动产生基础金币，占领矿会增加收入。

@@ -1,4 +1,5 @@
 // war 组合式玩法数据层自检: CSV / 基础技能组合 / Buff / 升星 / 表现层。
+#include "war_map_config.h"
 #include "war_skills.h"
 #include "JZDocument/JZCsv.h"
 #include "JZGameResourceManager.h"
@@ -171,6 +172,35 @@ int test_war_skills()
           "vfx table drives particle color");
     check(sword && sword->weapon == "sword" && mage && mage->weapon == "staff",
           "unit weapon shape comes from table");
+
+    // 固定地图: 蓝方单阵营 + 单位初始命令 (参考 path_cross_demo 的格子坐标)
+    WarMapConfig fixed;
+    std::string mapErr;
+    const char* fixedJson =
+        "{\"name\":\"blue only\",\"size\":{\"cols\":20,\"rows\":12},"
+        "\"blocked\":[[5,5]],\"mines\":[[8,6]],"
+        "\"castles\":{\"blue\":[[1,10],[2,10],[1,11],[2,11]]},"
+        "\"units\":[{\"team\":\"blue\",\"kind\":\"Knight\",\"at\":[3.5,9.5],"
+        "\"command\":{\"type\":\"move\",\"goal\":[7.5,9.5]}}]}";
+    check(parseWarMapConfig(fixedJson, fixed, mapErr), "fixed map json parses");
+    check(fixed.cols == 20 && fixed.rows == 12 && fixed.tiles.size() == 240,
+          "fixed map keeps size and semantic tiles");
+    check(fixed.castles.size() == 2 && fixed.castles[0].team == WarTeam::Blue &&
+          fixed.castles[1].cells.empty(),
+          "fixed map allows blue-only castle setup");
+    check(fixed.units.size() == 1 &&
+          fixed.units[0].command.type == WarMapUnitCommand::Type::Move,
+          "fixed map parses initial unit command");
+
+    WarMapConfig eliminated;
+    std::string eliminatedErr;
+    const char* singlePlayerEliminate =
+        "{\"size\":{\"cols\":10,\"rows\":8},"
+        "\"castles\":{\"blue\":[[1,6],[2,6],[1,7],[2,7]]},"
+        "\"victory\":{\"type\":\"eliminate_all\",\"team\":\"blue\"}}";
+    check(!parseWarMapConfig(singlePlayerEliminate, eliminated, eliminatedErr) &&
+          eliminatedErr.find("opposing team") != std::string::npos,
+          "single-team map rejects eliminate_all");
 
     // 启动资源自检: 当前 assets 应零错误
     check(skills.errorCount() == 0, "assets pass resource self-check (no errors)");

@@ -102,6 +102,8 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
             if (!u)
                 return JZBehaviorStatus::Failure;
             const int enemyCastle = (u->team == WarTeam::Blue) ? 1 : 0;
+            if (enemyCastle >= (int)scene->m_castles.size())
+                return JZBehaviorStatus::Failure;
             const WarCastle& c = scene->m_castles[enemyCastle];
             if (c.cells.empty())
                 return JZBehaviorStatus::Failure;
@@ -481,6 +483,8 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
         return n <= 0 ? 0.0 : std::min(1.0, n / 4.0);
     };
     const auto retreatWounded = [scene, team]() {
+        if ((int)scene->m_castles.size() <= (int)team)
+            return;
         const WarCastle& castle = scene->m_castles[(int)team];
         if (castle.cells.empty())
             return;
@@ -503,6 +507,8 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
         return scene->unitCount(team);
     };
     const auto goldRatio = [scene, team](WarUnitKind k) {
+        if ((int)scene->m_castles.size() <= (int)team)
+            return 0.0;
         return scene->m_castles[(int)team].gold / (double)WarUnitType::cost(k);
     };
     const auto recruit = [scene, team](WarUnitKind k) {

@@ -26,6 +26,8 @@ add_executable(test_game_war
     war/rect_map_gen.cpp
     war/war_skills.cpp
     war/war_stats.cpp
+    war/war_map_config.cpp
+    war/war_map_config.h
     ../unit_local_path.cpp
 )
 target_link_libraries(test_game_war JZGame JZAppMain)
@@ -40,4 +42,7 @@ add_custom_command(TARGET test_game_war POST_BUILD
             "$<TARGET_FILE_DIR:test_game_war>/war_assets"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/war/assets"
-            "$<TARGET_FILE_DIR:test_game_war>/war_assets")
+            "$<TARGET_FILE_DIR:test_game_war>/war_assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/war/maps"
+            "$<TARGET_FILE_DIR:test_game_war>/maps")

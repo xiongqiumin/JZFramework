@@ -95,16 +95,18 @@ void WarUnitBehavior::orderAttackMove(WarUnit& u, WarCell goal)
     clearPath(u);
 }
 
-void WarUnitBehavior::orderMoveWorld(WarUnit& u, const WarWorldPoint& goal)
+void WarUnitBehavior::orderMoveWorld(WarUnit& u, const WarWorldPoint& goal,
+                                     WarCell semanticGoal)
 {
-    orderMove(u, u.cell);
+    orderMove(u, semanticGoal.first >= 0 ? semanticGoal : u.cell);
     u.moveTargetWorld = goal;
     u.hasWorldTarget = true;
 }
 
-void WarUnitBehavior::orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal)
+void WarUnitBehavior::orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal,
+                                           WarCell semanticGoal)
 {
-    orderAttackMove(u, u.cell);
+    orderAttackMove(u, semanticGoal.first >= 0 ? semanticGoal : u.cell);
     u.moveTargetWorld = goal;
     u.hasWorldTarget = true;
 }

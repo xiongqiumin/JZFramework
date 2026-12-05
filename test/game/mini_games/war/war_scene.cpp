@@ -31,8 +31,6 @@
 
 namespace {
 const int kTile = 64;          // H3 原砖 32x32, 放大 2 倍
-const int kCols = 40;
-const int kRows = 26;
 // 语义: 0 草 / 1 路 / 2 海; 图集布局与掩码表来自 terrain/terrain.json
 const int kSemGrass = rectmap::Grass;
 const int kSemRoad = rectmap::Road;
@@ -139,12 +137,12 @@ void WarScene::onHide()
 
 JZRectF WarScene::mapExtent() const
 {
-    return JZRectF(0, 0, kCols * kTile, kRows * kTile);
+    return JZRectF(0, 0, m_cols * kTile, m_rows * kTile);
 }
 
 bool WarScene::inMap(int c, int r) const
 {
-    return c >= 0 && r >= 0 && c < kCols && r < kRows;
+    return c >= 0 && r >= 0 && c < m_cols && r < m_rows;
 }
 
 std::vector<WarCell> WarScene::footprint(int anchorC, int anchorR) const
@@ -160,18 +158,55 @@ std::vector<WarCell> WarScene::footprint(int anchorC, int anchorR) const
     return out;
 }
 
+void WarScene::loadMapConfig()
+{
+    m_fixedMap = false;
+    if (m_mapConfigPath.empty())
+        return;
+    std::string err;
+    if (!loadWarMapConfig(m_mapConfigPath, m_mapConfig, err)) {
+        std::printf("[war] FATAL fixed map: %s\n", err.c_str());
+        std::fflush(stdout);
+        if (jzApp) jzApp->exit(2);
+        return;
+    }
+    m_fixedMap = true;
+}
+
 void WarScene::buildMap(uint32_t seed)
 {
-    // seed=0 保留旧的"每局随机"语义; RL 的 reset(seed) 传非 0 值保证可复现。
-    const rectmap::Result gen = rectmap::generate(
-        kCols, kRows, seed ? seed : rectmap::randomSeed());
-    m_seed = gen.seed;
+    loadMapConfig();
+
+    rectmap::Result gen;
+    std::vector<int> tiles;
+    std::vector<WarCell> mines;
+    if (m_fixedMap) {
+        m_cols = m_mapConfig.cols;
+        m_rows = m_mapConfig.rows;
+        m_seed = m_mapConfig.seed;
+        gen.seed = m_seed;
+        gen.tiles = m_mapConfig.tiles;
+        mines = m_mapConfig.mines;
+        gen.bridgeRows.clear();
+        gen.riverCenter = 0;
+        gen.riverWidth = 0;
+        gen.blueGuards.clear();
+        gen.redGuards.clear();
+    } else {
+        // seed=0 保留旧的"每局随机"语义; RL 的 reset(seed) 传非 0 值保证可复现。
+        m_cols = 40;
+        m_rows = 26;
+        gen = rectmap::generate(m_cols, m_rows, seed ? seed : rectmap::randomSeed());
+        m_seed = gen.seed;
+        mines = gen.mines;
+    }
     m_rngState = m_seed ? m_seed : 1u;   // 同一张地图 -> 同一串局部让路选择 (可复现)
     m_bridgeRows = gen.bridgeRows;
     m_riverCenter = gen.riverCenter;
     m_riverWidth = gen.riverWidth;
     m_blueGuards = gen.blueGuards;
     m_redGuards = gen.redGuards;
+    tiles = std::move(gen.tiles);
 
     // 语义层: 玩法碰撞只看这张图; 三张渲染层由自动选砖器从语义图生成。
     m_terrain.setTileset(m_tileset);
@@ -180,7 +215,7 @@ void WarScene::buildMap(uint32_t seed)
     m_terrain.setSolid(kSemGrass, false);
     m_terrain.setSolid(kSemRoad, false);
     m_terrain.setSolid(kSemSea, true);
-    m_terrain.setTiles(kCols, kRows, gen.tiles);
+    m_terrain.setTiles(m_cols, m_rows, tiles);
 
     // 寻路工作缓冲跟着地图走: 地图定了就分配一次, 之后每次重寻路只换 Options。
     m_finder.reset(new JZTilePathFinder(m_terrain));
@@ -223,14 +258,26 @@ void WarScene::buildMap(uint32_t seed)
     road.apply(m_terrain, m_roadMap);
     sea.apply(m_terrain, m_seaMap);
 
-    // 城堡位置固定 (各占 2x2 格); 随机生成器已保证城堡及其外圈是草地。
+    // 城堡: 固定地图用 JSON 配置; 随机地图沿用 2x2 默认位置。
     m_castles.clear();
-    m_castles.add(WarTeam::Blue, rectmap::castleCells(kCols, kRows, 0));
-    m_castles.add(WarTeam::Red,  rectmap::castleCells(kCols, kRows, 1));
+    if (m_fixedMap) {
+        // 保留按 team 索引的两项; 缺失阵营用空 cells 表示不存在。
+        m_castles.add(WarTeam::Blue, std::vector<WarCell>());
+        m_castles.add(WarTeam::Red, std::vector<WarCell>());
+        for (const WarMapCastleConfig& c : m_mapConfig.castles) {
+            if (c.cells.empty())
+                continue;
+            WarCastle& slot = m_castles[(int)c.team];
+            slot.team = c.team;
+            slot.cells = c.cells;
+        }
+    } else {
+        m_castles.add(WarTeam::Blue, rectmap::castleCells(m_cols, m_rows, 0));
+        m_castles.add(WarTeam::Red,  rectmap::castleCells(m_cols, m_rows, 1));
+    }
 
-    // 金矿: 中心对称的 4 座, 谁先派兵站到旁边归谁。
     m_mines.clear();
-    for (const rectmap::Cell& mc : gen.mines) {
+    for (const WarCell& mc : mines) {
         Mine m;
         m.cell = mc;
         m.owner = -1;
@@ -238,7 +285,8 @@ void WarScene::buildMap(uint32_t seed)
         m_mines.push_back(m);
     }
 
-    std::printf("[war] map seed %u  bridges %zu (", m_seed, m_bridgeRows.size());
+    std::printf("[war] %s seed %u  bridges %zu (", m_fixedMap ? "fixed map" : "random map",
+                m_seed, m_bridgeRows.size());
     for (size_t i = 0; i < m_bridgeRows.size(); ++i) {
         // 堤道是 3 格宽 (中心行 ±1), 这里打出来方便核对
         std::printf("%s%d-%d", i ? ", " : "",
@@ -280,6 +328,15 @@ bool WarScene::loadNextStep()
         const bool terrainOk = hasManifest && !res->pixmap("terrain").isNull();
         const bool mineOk = hasManifest && !res->pixmap("gold_mine").isNull();
         const bool dataOk = WarSkills::instance().errorCount() == 0;
+        if (!m_mapConfigPath.empty()) {
+            std::string err;
+            if (!loadWarMapConfig(m_mapConfigPath, m_mapConfig, err)) {
+                std::printf("[war] FATAL fixed map: %s\n", err.c_str());
+                std::fflush(stdout);
+                if (jzApp) jzApp->exit(2);
+                return false;
+            }
+        }
         if (!hasManifest || !terrainOk || !mineOk || !dataOk) {
             std::printf("[war] FATAL: manifest=%d terrain=%d gold_mine=%d data=%d. "
                         "Run tools/gen_placeholder_assets.py or tools/export_assets.py first.\n",
@@ -445,6 +502,7 @@ void WarScene::resetBattle(uint32_t seed)
     m_nextId = 1;
     m_elapsed = 0;
     m_finished = false;
+    m_victory = m_fixedMap ? m_mapConfig.victory : WarMapVictoryConfig();
     m_stats.reset();
     m_minimapDrag = false;
     stopBattleLayer(0);
@@ -452,14 +510,28 @@ void WarScene::resetBattle(uint32_t seed)
     m_lastHitSound = -1.0;
     for (WarCastle& c : m_castles) {
         WarCastleRules::reset(c, c.team, c.cells);
+        if (m_fixedMap) {
+            for (const WarMapCastleConfig& cfg : m_mapConfig.castles) {
+                if (cfg.team != c.team)
+                    continue;
+                if (cfg.hasHp)
+                    c.hp = c.maxHp = cfg.hp;
+                if (cfg.hasGold)
+                    c.gold = cfg.gold;
+                break;
+            }
+        }
         attachStrategy(c);              // 战略效用: 每局重建 (闭包绑定当前 team 索引)
     }
     for (Mine& m : m_mines) {
         m.owner = -1;
         m.capture = 0;
     }
-    // 开局在桥头放 4 个驻守单位 (免费), 不操作也能看到"自动交战 + 打完回位"
-    spawnInitialGuards();
+    // 固定地图用 JSON 单位; 随机地图仍在桥头放驻守单位。
+    if (m_fixedMap)
+        spawnConfiguredUnits();
+    else
+        spawnInitialGuards();
 
     // 相机先对准地图中部 (两座桥的战场), 蓝方城堡在左下, 可用小地图/方向键过去
     const JZRectF ext = mapExtent();
@@ -669,11 +741,11 @@ WarWorldPoint WarScene::snapWorldGoal(const WarUnit& u, const WarWorldPoint& goa
     std::vector<WarCell> frontier;
     if (cell.first >= 0)
         frontier.push_back(cell);
-    std::vector<bool> seen(kCols * kRows, false);
+    std::vector<bool> seen((size_t)m_cols * m_rows, false);
     if (cell.first >= 0)
-        seen[cell.second * kCols + cell.first] = true;
+        seen[(size_t)cell.second * m_cols + cell.first] = true;
 
-    for (int ring = 0; ring < kCols + kRows && !frontier.empty(); ++ring) {
+    for (int ring = 0; ring < m_cols + m_rows && !frontier.empty(); ++ring) {
         WarWorldPoint best{-1, -1};
         double bestD = 1e100;
         std::vector<WarCell> next;
@@ -682,7 +754,7 @@ WarWorldPoint WarScene::snapWorldGoal(const WarUnit& u, const WarWorldPoint& goa
                 const int nc = cur.first + d[0], nr = cur.second + d[1];
                 if (!inMap(nc, nr))
                     continue;
-                const size_t idx = (size_t)(nr * kCols + nc);
+                const size_t idx = (size_t)nr * m_cols + nc;
                 if (seen[idx])
                     continue;
                 seen[idx] = true;
@@ -722,11 +794,11 @@ WarCell WarScene::movePathGoal(const WarUnit& u, WarCell goal) const
     // 点到海/矿/障碍: 从点击格向外找最近可走格; 同一圈里选离单位最近的。
     std::vector<WarCell> frontier;
     frontier.push_back(goal);
-    std::vector<bool> seen(kCols * kRows, false);
+    std::vector<bool> seen((size_t)m_cols * m_rows, false);
     if (inMap(goal.first, goal.second))
-        seen[goal.second * kCols + goal.first] = true;
+        seen[(size_t)goal.second * m_cols + goal.first] = true;
 
-    for (int ring = 0; ring < kCols + kRows && !frontier.empty(); ++ring) {
+    for (int ring = 0; ring < m_cols + m_rows && !frontier.empty(); ++ring) {
         WarCell best{-1, -1};
         double bestD = 1e100;
         std::vector<WarCell> next;
@@ -735,7 +807,7 @@ WarCell WarScene::movePathGoal(const WarUnit& u, WarCell goal) const
                 const int nc = cell.first + d[0], nr = cell.second + d[1];
                 if (!inMap(nc, nr))
                     continue;
-                const size_t idx = (size_t)(nr * kCols + nc);
+                const size_t idx = (size_t)nr * m_cols + nc;
                 if (seen[idx])
                     continue;
                 seen[idx] = true;
@@ -984,11 +1056,11 @@ bool WarScene::canStandTerrain(const WarUnit& u, double x, double y) const
     if (blocked)
         return false;
 
-    const int c0 = std::max(0, std::min(kCols - 1, (int)std::floor(area.x() / kTile)));
-    const int c1 = std::max(0, std::min(kCols - 1,
+    const int c0 = std::max(0, std::min(m_cols - 1, (int)std::floor(area.x() / kTile)));
+    const int c1 = std::max(0, std::min(m_cols - 1,
                    (int)std::floor((area.x() + area.width()) / kTile)));
-    const int r0 = std::max(0, std::min(kRows - 1, (int)std::floor(area.y() / kTile)));
-    const int r1 = std::max(0, std::min(kRows - 1,
+    const int r0 = std::max(0, std::min(m_rows - 1, (int)std::floor(area.y() / kTile)));
+    const int r1 = std::max(0, std::min(m_rows - 1,
                    (int)std::floor((area.y() + area.height()) / kTile)));
     for (int row = r0; row <= r1; ++row) {
         for (int col = c0; col <= c1; ++col) {
@@ -1213,14 +1285,14 @@ void WarScene::orderAttackMove(WarUnit& u, WarCell goal)
     WarUnitBehavior::orderAttackMove(u, goal);
 }
 
-void WarScene::orderMoveWorld(WarUnit& u, const WarWorldPoint& goal)
+void WarScene::orderMoveWorld(WarUnit& u, const WarWorldPoint& goal, WarCell semanticGoal)
 {
-    WarUnitBehavior::orderMoveWorld(u, goal);
+    WarUnitBehavior::orderMoveWorld(u, goal, semanticGoal);
 }
 
-void WarScene::orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal)
+void WarScene::orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal, WarCell semanticGoal)
 {
-    WarUnitBehavior::orderAttackMoveWorld(u, goal);
+    WarUnitBehavior::orderAttackMoveWorld(u, goal, semanticGoal);
 }
 
 void WarScene::orderAttackUnit(WarUnit& u, int targetId)
@@ -1288,9 +1360,9 @@ void WarScene::orderAtWorldPoint(const JZPoint& world, PointCommand cmd)
         if (cmd == PointCommand::Patrol) {
             orderPatrolWorld(*u, {WarWorldPoint(u->x, u->y), dest});
         } else if (cmd == PointCommand::AttackMove) {
-            orderAttackMoveWorld(*u, dest);
+            orderAttackMoveWorld(*u, dest, cellOfWorld(click));
         } else {
-            orderMoveWorld(*u, dest);
+            orderMoveWorld(*u, dest, cellOfWorld(click));
         }
     }
 }
@@ -1618,6 +1690,25 @@ void WarScene::consumeHitBuffs(WarUnit& u)
     }
 }
 
+void WarScene::finishBattle(WarTeam winner, const char* reason)
+{
+    if (m_finished)
+        return;
+    m_finished = true;
+    m_winner = winner;
+    std::printf("[war] VICTORY %s (%s) elapsed=%.2f\n",
+                WarUnitType::teamName(winner), reason, m_elapsed);
+    m_stats.finish((int)winner, m_elapsed);
+    const char* detailEnv = getenv("WAR_STATS_DETAIL");
+    m_stats.report(stdout, detailEnv && detailEnv[0] == '0' ? 0 : 1);
+    // WAR_STATS_FILE=path 导出 JSON, 便于批量跑参数后脚本对比。
+    if (const char* path = getenv("WAR_STATS_FILE")) {
+        if (!m_stats.writeJson(path))
+            std::printf("[war] WARN: cannot write stats to %s\n", path);
+    }
+    std::fflush(stdout);
+}
+
 void WarScene::damageCastle(int index, double amount, WarTeam byTeam)
 {
     // 胜负已定: 飞行中的箭矢/多个单位的命中帧还会到达, 别再结算 (否则 VICTORY 刷屏)。
@@ -1642,21 +1733,20 @@ void WarScene::damageCastle(int index, double amount, WarTeam byTeam)
     burstAt(cx, cy, 5, miniParticleArt().gray, 5, -15);
     m_combatUntil = m_elapsed + kCombatTail;
     m_stats.recordCastleDamage((int)byTeam, dealt);
-    if (result.destroyed) {
-        burstAt(cx, cy, 18, miniParticleArt().orange, 7, -20);
-        m_finished = true;
-        m_winner = byTeam;
-        std::printf("[war] VICTORY %s elapsed=%.2f\n", WarUnitType::teamName(byTeam), m_elapsed);
-        m_stats.finish((int)byTeam, m_elapsed);
-        const char* detailEnv = getenv("WAR_STATS_DETAIL");
-        m_stats.report(stdout, detailEnv && detailEnv[0] == '0' ? 0 : 1);
-        // WAR_STATS_FILE=path 导出 JSON, 便于批量跑参数后脚本对比。
-        if (const char* path = getenv("WAR_STATS_FILE")) {
-            if (!m_stats.writeJson(path))
-                std::printf("[war] WARN: cannot write stats to %s\n", path);
-        }
-        std::fflush(stdout);
+    if (!result.destroyed)
+        return;
+
+    burstAt(cx, cy, 18, miniParticleArt().orange, 7, -20);
+    if (!m_fixedMap) {
+        finishBattle(byTeam, "destroy_enemy_castle");
+        return;
     }
+    if (m_victory.type != WarMapVictoryConfig::Type::DestroyBuilding)
+        return;
+    const int target = m_victory.building >= 0 && m_victory.building < (int)m_castles.size()
+        ? m_victory.building : (int)m_castles.size() - 1;
+    if (index == target)
+        finishBattle(m_victory.team, "destroy_building");
 }
 
 void WarScene::spawnArrows(WarUnit& u, int shots, double spread, double scale, double baseDamage)
@@ -1989,8 +2079,11 @@ void WarScene::onUnitFinished(int id, const std::string& action)
     std::fflush(stdout);
 }
 
-WarUnit* WarScene::spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell)
+WarUnit* WarScene::spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell,
+                               const WarWorldPoint* exact)
 {
+    if (!inMap(cell.first, cell.second) || !walkableAt(cell.first, cell.second))
+        return nullptr;
     WarUnit& u = m_units.create<WarUnit>();
     u.id = m_nextId++;
     u.team = team;
@@ -1998,7 +2091,12 @@ WarUnit* WarScene::spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell)
     u.cell = cell;
     u.guardCell = cell;
     u.order = WarOrder::Guard;
-    m_map.tileCenter(cell.first, cell.second, u.x, u.y);
+    if (exact) {
+        u.x = exact->first;
+        u.y = exact->second;
+    } else {
+        m_map.tileCenter(cell.first, cell.second, u.x, u.y);
+    }
     u.guardWorld = WarWorldPoint(u.x, u.y);
     u.hasGuardWorld = true;
     // 组合式技能与初始生命: 由单位行为模块按兵种表实例化。
@@ -2155,7 +2253,7 @@ void WarScene::setEnvServer(bool on, int port, int waitMs)
 
 bool WarScene::recruit(WarTeam team, WarUnitKind kind, bool free)
 {
-    if (m_finished)
+    if (m_finished || (int)team >= (int)m_castles.size() || m_castles[(int)team].cells.empty())
         return false;
     WarCastle& c = m_castles[(int)team];
     if (!WarCastleRules::canRecruit(c, kind, unitCount(team), free))
@@ -2172,6 +2270,82 @@ bool WarScene::recruit(WarTeam team, WarUnitKind kind, bool free)
                 WarUnitType::teamName(team), WarUnitType::name(kind), c.gold, unitCount(team));
     std::fflush(stdout);
     return true;
+}
+
+void WarScene::applyUnitCommand(WarUnit& u, const WarMapUnitCommand& cmd,
+                                const std::vector<WarUnit*>& spawned)
+{
+    const double tile = (double)WarCastleRules::tileSize();
+    switch (cmd.type) {
+    case WarMapUnitCommand::Type::Guard:
+        orderGuard(u);
+        break;
+    case WarMapUnitCommand::Type::Hold:
+        orderHold(u);
+        break;
+    case WarMapUnitCommand::Type::Move:
+        orderMoveWorld(u, WarWorldPoint(cmd.goal.first * tile, cmd.goal.second * tile),
+                       WarCell((int)std::floor(cmd.goal.first), (int)std::floor(cmd.goal.second)));
+        break;
+    case WarMapUnitCommand::Type::AttackMove:
+        orderAttackMoveWorld(u, WarWorldPoint(cmd.goal.first * tile, cmd.goal.second * tile),
+                             WarCell((int)std::floor(cmd.goal.first), (int)std::floor(cmd.goal.second)));
+        break;
+    case WarMapUnitCommand::Type::Patrol: {
+        std::vector<WarWorldPoint> points;
+        points.reserve(cmd.points.size());
+        for (const WarWorldPoint& p : cmd.points)
+            points.push_back(WarWorldPoint(p.first * tile, p.second * tile));
+        orderPatrolWorld(u, points);
+        break;
+    }
+    case WarMapUnitCommand::Type::AttackUnit:
+        if (cmd.target >= 0 && cmd.target < (int)spawned.size() && spawned[cmd.target])
+            orderAttackUnit(u, spawned[cmd.target]->id);
+        break;
+    case WarMapUnitCommand::Type::Follow:
+        if (cmd.target >= 0 && cmd.target < (int)spawned.size() && spawned[cmd.target])
+            orderFollow(u, spawned[cmd.target]->id);
+        break;
+    case WarMapUnitCommand::Type::Gather:
+        if (cmd.mine >= 0 && cmd.mine < (int)m_mines.size())
+            orderGather(u, cmd.mine);
+        break;
+    case WarMapUnitCommand::Type::AttackCastle:
+        if (cmd.castle >= 0 && cmd.castle < (int)m_castles.size() &&
+            !m_castles[cmd.castle].cells.empty()) {
+            double cx = 0, cy = 0;
+            castleCenter(m_castles[cmd.castle], cx, cy);
+            orderAttackMoveWorld(u, snapWorldGoal(u, WarWorldPoint(cx, cy)),
+                                 m_castles[cmd.castle].cells.front());
+        }
+        break;
+    case WarMapUnitCommand::Type::None:
+    default:
+        break;
+    }
+}
+
+void WarScene::spawnConfiguredUnits()
+{
+    const double tile = (double)WarCastleRules::tileSize();
+    std::vector<WarUnit*> spawned(m_mapConfig.units.size(), nullptr);
+    for (size_t i = 0; i < m_mapConfig.units.size(); ++i) {
+        const WarMapUnitConfig& cfg = m_mapConfig.units[i];
+        const WarCell cell((int)std::floor(cfg.at.first), (int)std::floor(cfg.at.second));
+        const WarWorldPoint exact(cfg.at.first * tile, cfg.at.second * tile);
+        WarUnit* u = spawnUnitAt(cfg.team, cfg.kind, cell, &exact);
+        if (!u) {
+            std::printf("[war] WARN fixed map unit %zu at (%.2f,%.2f) is not walkable\n",
+                        i, cfg.at.first, cfg.at.second);
+            continue;
+        }
+        spawned[i] = u;
+    }
+    for (size_t i = 0; i < m_mapConfig.units.size(); ++i) {
+        if (spawned[i])
+            applyUnitCommand(*spawned[i], m_mapConfig.units[i].command, spawned);
+    }
 }
 
 void WarScene::spawnInitialGuards()
@@ -2226,8 +2400,57 @@ void WarScene::updateEconomy(double dt)
         } else {
             m.capture = 0;
         }
-        if (m.owner >= 0)
+        if (m.owner >= 0 && m.owner < (int)m_castles.size() &&
+            !m_castles[m.owner].cells.empty())
             WarCastleRules::addMineIncome(m_castles[m.owner], dt);
+    }
+}
+
+void WarScene::checkVictory()
+{
+    if (m_finished || !m_fixedMap)
+        return;
+
+    const WarTeam winner = m_victory.team;
+    switch (m_victory.type) {
+    case WarMapVictoryConfig::Type::DestroyBuilding: {
+        const int target = m_victory.building;
+        if (target >= 0 && target < (int)m_castles.size() &&
+            m_castles[target].hp <= 0)
+            finishBattle(winner, "destroy_building");
+        break;
+    }
+    case WarMapVictoryConfig::Type::EliminateAll: {
+        bool enemyAlive = false;
+        m_units.forEach([&](JZSprite& s) {
+            const WarUnit& u = static_cast<const WarUnit&>(s);
+            if (!u.dead && u.team != winner && u.hp > 0) {
+                enemyAlive = true;
+                return;
+            }
+        });
+        if (!enemyAlive)
+            finishBattle(winner, "eliminate_all");
+        break;
+    }
+    case WarMapVictoryConfig::Type::ReachPoint: {
+        const double tx = m_victory.goal.first * kTile;
+        const double ty = m_victory.goal.second * kTile;
+        const double rr = m_victory.radius * kTile;
+        const double rr2 = rr * rr;
+        m_units.forEach([&](JZSprite& s) {
+            const WarUnit& u = static_cast<const WarUnit&>(s);
+            if (u.dead || u.team != winner || u.hp <= 0 || m_finished)
+                return;
+            if (dist2(u.x, u.y, tx, ty) <= rr2)
+                finishBattle(winner, "reach_point");
+        });
+        break;
+    }
+    case WarMapVictoryConfig::Type::SurviveTime:
+        if (m_elapsed >= m_victory.seconds)
+            finishBattle(winner, "survive_time");
+        break;
     }
 }
 
@@ -2236,10 +2459,12 @@ void WarScene::updateSpawning(double dt)
     if (m_finished)
         return;
 
-    // 托管时蓝方也自动造兵, 否则只有小兵在动、家里不产兵, 托了个寂寞。
+    // 托管时蓝方也自动造兵; 没有城堡的阵营不造。
     const int teams = m_autoPilot ? 2 : 1;
     for (int t = 0; t < teams; ++t) {
         const WarTeam team = (t == 0) ? WarTeam::Red : WarTeam::Blue;
+        if ((int)m_castles.size() <= (int)team || m_castles[(int)team].cells.empty())
+            continue;
         WarCastle& c = m_castles[(int)team];
         c.spawnTimer += dt;
         if (c.spawnTimer < WarCastleRules::spawnInterval())
@@ -2273,6 +2498,8 @@ void WarScene::updateStrategy(double dt)
     const int teams = m_autoPilot ? 2 : 1;
     for (int t = 0; t < teams; ++t) {
         const WarTeam team = (t == 0) ? WarTeam::Red : WarTeam::Blue;
+        if ((int)m_castles.size() <= (int)team || m_castles[(int)team].cells.empty())
+            continue;
         WarCastle& c = m_castles[(int)team];
         if (!c.strategy)
             continue;
@@ -2327,6 +2554,8 @@ void WarScene::updateHealing(double dt)
     m_units.forEach([&](JZSprite& s) {
         WarUnit& u = static_cast<WarUnit&>(s);
         if (u.dead || u.hp >= u.maxHp)
+            return;
+        if ((int)m_castles.size() <= (int)u.team || m_castles[(int)u.team].cells.empty())
             return;
         if (!nearCastle(u, m_castles[(int)u.team]))
             return;
@@ -2530,6 +2759,7 @@ void WarScene::update(double dt)
         updateBuffs(dt);                // Buff 计时 + 牧师范围治疗
         updateHealing(dt);
         updateUnits(dt);
+        checkVictory();
     }
 
     m_particles.update(dt);
@@ -2602,7 +2832,9 @@ void WarScene::renderWorld(JZPainter* p)
         // 血条与星级由 WarUnit 的子 Sprite 绘制, 随单位子树一起排序。
 
         // 回血中: 头顶一个绿色小十字 (在自家城堡范围内且没满血)
-        if (u.hp < u.maxHp && nearCastle(u, m_castles[(int)u.team])) {
+        const bool ownCastle = (int)m_castles.size() > (int)u.team &&
+                               !m_castles[(int)u.team].cells.empty();
+        if (u.hp < u.maxHp && ownCastle && nearCastle(u, m_castles[(int)u.team])) {
             p->fillRect((int)u.x - 1, (int)u.y - 47, 3, 11, JZColor(90, 220, 120));
             p->fillRect((int)u.x - 5, (int)u.y - 43, 11, 3, JZColor(90, 220, 120));
         }
@@ -2674,10 +2906,10 @@ void WarScene::drawMinimap(JZPainter* p)
 
     // 道路与河流: 逐格读语义层。格子尺寸必须按**小地图**尺寸算,
     // 不是世界砖尺寸 (否则每格画 64px, 整块面板糊成一团色块)。
-    const double cellW = (double)iw / kCols;
-    const double cellH = (double)ih / kRows;
-    for (int r = 0; r < kRows; ++r) {
-        for (int c = 0; c < kCols; ++c) {
+    const double cellW = (double)iw / m_cols;
+    const double cellH = (double)ih / m_rows;
+    for (int r = 0; r < m_rows; ++r) {
+        for (int c = 0; c < m_cols; ++c) {
             const int id = m_terrain.tileAt(c, r);
             if (id != kSemRoad && id != kSemSea)
                 continue;
@@ -2709,6 +2941,8 @@ void WarScene::drawMinimap(JZPainter* p)
     }
     // 城堡
     for (const WarCastle& c : m_castles) {
+        if (c.cells.empty())
+            continue;
         double cx = 0, cy = 0;
         WarCastleRules::center(c, m_map, cx, cy);
         double mx = 0, my = 0;
@@ -2744,16 +2978,20 @@ void WarScene::renderHud(JZPainter* p)
 {
     JZFont small(14);
     JZFont title(18);
+    char titleBuf[96];
 
-    // ---- 顶部信息面板 ----
-    p->fillRoundRect(12, 10, 372, 84, 8, JZColor(12, 18, 30, 218));
+    p->fillRoundRect(12, 10, 372, 104, 8, JZColor(12, 18, 30, 218));
     p->setPen(JZPen(JZColor(64, 86, 120), 1));
-    p->drawRoundRect(12, 10, 372, 84, 8);
+    p->drawRoundRect(12, 10, 372, 104, 8);
 
+    if (m_fixedMap) {
+        std::snprintf(titleBuf, sizeof(titleBuf), "Tile War - fixed map  %s",
+                      m_mapConfig.name.empty() ? "custom" : m_mapConfig.name.c_str());
+    } else {
+        std::snprintf(titleBuf, sizeof(titleBuf), "Tile War - random map  seed %u", m_seed);
+    }
     p->setFont(title);
     p->setPen(JZPen(JZColor(232, 240, 255)));
-    char titleBuf[96];
-    std::snprintf(titleBuf, sizeof(titleBuf), "Tile War - random map  seed %u", m_seed);
     p->drawText(26, 18, titleBuf);
 
     p->setFont(small);
@@ -2765,10 +3003,42 @@ void WarScene::renderHud(JZPainter* p)
                   (int)m_castles[0].gold, blue, m_castles[0].strategyChoice.c_str());
     p->setPen(JZPen(teamColor(WarTeam::Blue)));
     p->drawText(26, 44, buf);
-    std::snprintf(buf, sizeof(buf), "RED   gold %4d  units %2zu  ai:%s",
-                  (int)m_castles[1].gold, red, m_castles[1].strategyChoice.c_str());
-    p->setPen(JZPen(teamColor(WarTeam::Red)));
-    p->drawText(26, 64, buf);
+    if (m_castles.size() > 1 && !m_castles[1].cells.empty()) {
+        std::snprintf(buf, sizeof(buf), "RED   gold %4d  units %2zu  ai:%s",
+                      (int)m_castles[1].gold, red, m_castles[1].strategyChoice.c_str());
+        p->setPen(JZPen(teamColor(WarTeam::Red)));
+        p->drawText(26, 64, buf);
+    } else {
+        p->setPen(JZPen(JZColor(120, 130, 150)));
+        p->drawText(26, 64, "RED   none");
+    }
+
+    // ---- 胜利目标 ----
+    {
+        char goal[160];
+        const char* teamName = WarUnitType::teamName(m_victory.team);
+        switch (m_victory.type) {
+        case WarMapVictoryConfig::Type::DestroyBuilding:
+            std::snprintf(goal, sizeof(goal), "GOAL %s: destroy castle %d",
+                          teamName, m_victory.building);
+            break;
+        case WarMapVictoryConfig::Type::EliminateAll:
+            std::snprintf(goal, sizeof(goal), "GOAL %s: eliminate all enemies", teamName);
+            break;
+        case WarMapVictoryConfig::Type::ReachPoint:
+            std::snprintf(goal, sizeof(goal), "GOAL %s: reach (%.1f,%.1f) r%.1f",
+                          teamName, m_victory.goal.first, m_victory.goal.second,
+                          m_victory.radius);
+            break;
+        case WarMapVictoryConfig::Type::SurviveTime:
+            std::snprintf(goal, sizeof(goal), "GOAL %s: survive %.0fs  (%.0f/%.0f)",
+                          teamName, m_victory.seconds,
+                          std::min(m_elapsed, m_victory.seconds), m_victory.seconds);
+            break;
+        }
+        p->setPen(JZPen(JZColor(240, 215, 130)));
+        p->drawText(26, 84, goal);
+    }
 
     // ---- 选中信息 ----
     if (m_selectedIds.size() > 1) {
@@ -2782,10 +3052,10 @@ void WarScene::renderHud(JZPainter* p)
                       sel->commandPath.empty() ? 0 : sel->commandIndex + 1,
                       sel->commandPath.size(), sel->star, sel->xp);
         p->setPen(JZPen(JZColor(255, 225, 120)));
-        p->drawText(26, 84, buf);
+        p->drawText(26, 102, buf);
     } else {
         p->setPen(JZPen(JZColor(150, 170, 200)));
-        p->drawText(26, 84, "no unit selected");
+        p->drawText(26, 102, "no unit selected");
     }
 
     // ---- 操作提示 ----
@@ -2812,7 +3082,7 @@ void WarScene::renderHud(JZPainter* p)
     for (int i = 0; i < (int)WarUnitKind::Count; ++i) {
         const JZRect r = unitButtonRect(i);
         const int cost = WarUnitType::cost((WarUnitKind)i);
-        const bool afford = m_castles[0].gold >= cost;
+        const bool afford = !m_castles.empty() && m_castles[0].gold >= cost;
         p->fillRect(r.x(), r.y(), r.width(), r.height(),
                     afford ? JZColor(30, 44, 68) : JZColor(26, 30, 40));
         p->setPen(JZPen(afford ? JZColor(96, 140, 200) : JZColor(60, 66, 80), 1));
@@ -2936,7 +3206,7 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
             const auto units = selectedUnits();
             setAutoPilot(false);
             for (WarUnit* u : units)
-                orderAttackMoveWorld(*u, snapWorldGoal(*u, click));
+                orderAttackMoveWorld(*u, snapWorldGoal(*u, click), WarCell(col, row));
             return;
         }
         // 普通空地/不可走地形: 吸附到最近可站世界点后移动。
@@ -2944,7 +3214,7 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         const auto units = selectedUnits();
         setAutoPilot(false);
         for (WarUnit* u : units)
-            orderMoveWorld(*u, snapWorldGoal(*u, click));
+            orderMoveWorld(*u, snapWorldGoal(*u, click), WarCell(col, row));
         return;
     }
     if (event->button != JZMouseEvent::LeftButton)
@@ -3036,7 +3306,8 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
                         const auto units = selectedUnits();
                         setAutoPilot(false);
                         for (WarUnit* u : units)
-                            orderAttackMoveWorld(*u, snapWorldGoal(*u, click));
+                            orderAttackMoveWorld(*u, snapWorldGoal(*u, click),
+                                                 WarCell(ec, er));
                         setSelection({});
                         return;
                     }
@@ -3128,13 +3399,20 @@ std::string WarScene::debugText() const
         if (m.owner >= 0 && m.owner < 2)
             ++owned[m.owner];
     char buf[320];
+    const int redHp = (m_castles.size() > 1 && !m_castles[1].cells.empty())
+        ? std::max(0, m_castles[1].hp) : 0;
+    const int blueHp = (!m_castles.empty() && !m_castles[0].cells.empty())
+        ? std::max(0, m_castles[0].hp) : 0;
     std::snprintf(buf, sizeof(buf),
                   "\nSeed %u  bridges %zu  Units %zu  WarCastle %d/%d  Mine %d/%d  Cam %.0f,%.0f"
-                  "\nStrat RED %s %.2f  BLUE %s %.2f",
-                  m_seed, m_bridgeRows.size(), m_units.size(),
-                  std::max(0, m_castles[1].hp), std::max(0, m_castles[0].hp),
+                  "\nGoal %s team=%s  Strat RED %s %.2f  BLUE %s %.2f",
+                  m_seed, m_bridgeRows.size(), m_units.size(), redHp, blueHp,
                   owned[0], owned[1], camera().x(), camera().y(),
-                  m_castles[1].strategyChoice.c_str(), m_castles[1].strategyScore,
-                  m_castles[0].strategyChoice.c_str(), m_castles[0].strategyScore);
+                  m_fixedMap ? "fixed" : "destroy_enemy_castle",
+                  WarUnitType::teamName(m_victory.team),
+                  (m_castles.size() > 1) ? m_castles[1].strategyChoice.c_str() : "",
+                  (m_castles.size() > 1) ? m_castles[1].strategyScore : 0.0,
+                  (!m_castles.empty()) ? m_castles[0].strategyChoice.c_str() : "",
+                  (!m_castles.empty()) ? m_castles[0].strategyScore : 0.0);
     return JZGameScene::debugText() + buf;
 }

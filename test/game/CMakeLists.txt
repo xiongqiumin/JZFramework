@@ -21,7 +21,8 @@ add_executable(test_game
     war_skills_test.cpp
     war_stats_test.cpp
     mini_games/war/war_skills.cpp
-    mini_games/war/war_stats.cpp)
+    mini_games/war/war_stats.cpp
+    mini_games/war/war_map_config.cpp)
 target_include_directories(test_game PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/mini_games/war
                                               ${CMAKE_CURRENT_SOURCE_DIR}/mini_games)
 target_link_libraries(test_game JZGame)

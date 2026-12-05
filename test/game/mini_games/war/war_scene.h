@@ -22,6 +22,7 @@
 #include "war_skills.h"
 #include "war_stats.h"        // 玩法数据: CSV 兵种/技能/升星 + Buff
 #include "war_unit.h"         // 兵种类型 + 运行时单位实体
+#include "war_map_config.h"
 #include "war_unit_types.h"
 
 #include <array>
@@ -87,6 +88,8 @@ public:
     void setAutoMode(bool on) { m_autoPilot = on; }
     // 冒烟验证: 跑到 ~2s 时抓一帧落盘 (与 mario/fruit 同一约定)
     void setShotPath(const std::string& path) { m_shotPath = path; }
+    // 不给路径 = 随机地图; 给 JSON = 固定地图。
+    void setMapConfigPath(const std::string& path) { m_mapConfigPath = path; }
     // RL 环境服务: 启动后场景时间由 step 命令推进, 键盘输入不再生效。
     void setEnvServer(bool on, int port = 8765, int waitMs = 30000);
 
@@ -133,6 +136,7 @@ private:
 
     // ---- 初始化 ----
     // seed=0 表示沿用旧的随机种子行为; RL 通过 reset(seed) 传入固定值。
+    void loadMapConfig();
     void buildMap(uint32_t seed = 0);
     void resetBattle(uint32_t seed = 0);
 
@@ -184,8 +188,8 @@ private:
     bool nearCastle(const WarUnit& u, const WarCastle& c) const;
     void orderMove(WarUnit& u, WarCell goal);
     void orderAttackMove(WarUnit& u, WarCell goal);
-    void orderMoveWorld(WarUnit& u, const WarWorldPoint& goal);
-    void orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal);
+    void orderMoveWorld(WarUnit& u, const WarWorldPoint& goal, WarCell semanticGoal = WarCell(-1, -1));
+    void orderAttackMoveWorld(WarUnit& u, const WarWorldPoint& goal, WarCell semanticGoal = WarCell(-1, -1));
     void orderAttackUnit(WarUnit& u, int targetId);
     void orderPatrol(WarUnit& u, const std::vector<WarCell>& points);
     void orderPatrolWorld(WarUnit& u, const std::vector<WarWorldPoint>& points);
@@ -211,14 +215,19 @@ private:
 
     // ---- 系统 ----
     void updateEconomy(double dt);
+    void checkVictory();
     void updateSpawning(double dt);
     void updateHealing(double dt);      // 在自家城堡范围内回血
     void updateBuffs(double dt);        // 技能 Buff 计时与周期效果 (牧师治疗)
     void updateUnits(double dt);
     void updateCameraControl(double dt);
     bool recruit(WarTeam team, WarUnitKind kind, bool free = false);
-    WarUnit* spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell);
+    WarUnit* spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell,
+                         const WarWorldPoint* exact = nullptr);
     void spawnInitialGuards();
+    void spawnConfiguredUnits();
+    void applyUnitCommand(WarUnit& u, const WarMapUnitCommand& cmd,
+                          const std::vector<WarUnit*>& spawned);
     void onUnitEvent(int id, const std::string& event);
     void onUnitFinished(int id, const std::string& action);
     void damageUnit(WarUnit& victim, double amount, WarUnit* attacker,
@@ -240,6 +249,7 @@ private:
     void applyBuff(WarUnit& u, const WarBuffDef& def, int applierId = -1);
     void consumeHitBuffs(WarUnit& u);
     void tickBuff(WarUnit& u, WarBuffInstance& b, double dt);
+    void finishBattle(WarTeam winner, const char* reason);
     void damageCastle(int index, double amount, WarTeam byTeam);
     void spawnArrows(WarUnit& u, int shots, double spread, double scale, double baseDamage);
     void updateArrows(double dt);
@@ -325,6 +335,12 @@ private:
     double m_elapsed = 0;
     std::string m_shotPath;
     bool m_shotDone = false;
+    std::string m_mapConfigPath;
+    WarMapConfig m_mapConfig;
+    bool m_fixedMap = false;
+    WarMapVictoryConfig m_victory;
+    int m_cols = 40;
+    int m_rows = 26;
     WarBattleStats m_stats;         // 调参统计: 队伍/兵种/效果三维聚合
     bool m_minimapDrag = false;
 

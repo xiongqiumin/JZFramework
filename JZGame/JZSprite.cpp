@@ -44,12 +44,6 @@ void JZSprite::clearChildren()
         removeChild(m_children.back().get());
 }
 
-void JZSprite::effectiveSize(double& w, double& h) const
-{
-    w = width;
-    h = height;
-}
-
 void JZSprite::draw(JZPainter* p) const
 {
     if (!p || !visible || alpha <= 0.0)
@@ -67,10 +61,8 @@ void JZSprite::draw(JZPainter* p) const
     if (flipX)
         p->scale(-1.0, 1.0);
 
-    double w = 0, h = 0;
-    effectiveSize(w, h);
     drawChildren(p, true);
-    if (w > 0 && h > 0)
+    if (width > 0 && height > 0)
         onDraw(p);
     drawChildren(p, false);
 
@@ -143,12 +135,9 @@ bool JZSprite::collidesWith(const JZSprite& other) const
 
 JZRectF JZSprite::body() const
 {
-    double w = 0, h = 0;
-    effectiveSize(w, h);
-
     // 局部矩形四角逐点映射: 同时处理锚点/负缩放/flipX/旋转/父链。
-    const double lx = -anchorX * w, rx = (1.0 - anchorX) * w;
-    const double ty = -anchorY * h, by = (1.0 - anchorY) * h;
+    const double lx = -anchorX * width, rx = (1.0 - anchorX) * width;
+    const double ty = -anchorY * height, by = (1.0 - anchorY) * height;
 
     double x0 = lx, y0 = ty;
     double x1 = rx, y1 = ty;

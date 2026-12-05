@@ -142,9 +142,6 @@ protected:
     // (中心锚 (0.5,0.5) 直接以 (0,0) 为中心画)。
     virtual void onDraw(JZPainter* painter) const = 0;
 
-    // 有效绘制尺寸: 默认 width/height; 贴图/动画子类重写 (退到纹理/帧尺寸)。
-    virtual void effectiveSize(double& w, double& h) const;
-
 private:
     void drawChildren(JZPainter* painter, bool behind) const;
     // 当前精灵局部点映射到父坐标系 (含自己的 x/y/旋转/缩放/翻转), 父再递归映射。

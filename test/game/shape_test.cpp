@@ -134,15 +134,18 @@ int test_game_shape()
     ln.rotation = 90;
     check(ln.shapeWorld().intersects(JZShape2D::circle(0, 50, 1)), "rotated line follows transform");
 
-    // ---- 文字: 未显式给尺寸时按字体度量取 ----
+    // ---- 文字: width/height 即可绘制区域 ----
     JZTextSprite t;
     t.text = "Hello";
     t.font = JZFont(16);
+    t.width = 50;
+    t.height = 20;
     const JZRectF tb = t.body();
-    check(tb.width() > 0 && tb.height() > 0, "text auto size from font metrics");
-    t.text.clear();
+    check(tb.width() == 50 && tb.height() == 20, "text uses explicit width/height");
+    t.width = 0;
+    t.height = 0;
     const JZRectF te = t.body();
-    check(te.width() == 0 && te.height() == 0, "empty text has no extent");
+    check(te.width() == 0 && te.height() == 0, "zero drawable area has no extent");
 
     // ---- 父子精灵: 子 z 只排兄弟, 父子树整体跟随父 z ----
     JZImage image = JZImage::create(8, 8);

@@ -70,7 +70,6 @@ public:
 
 protected:
     void onDraw(JZPainter* painter) const override;
-    void effectiveSize(double& w, double& h) const override;
 };
 
 // ---- 单张纹理 (Boss / 座机 / 静态贴图) ----
@@ -83,28 +82,19 @@ public:
 
 protected:
     void onDraw(JZPainter* painter) const override;
-    void effectiveSize(double& w, double& h) const override;   // 退到纹理原始尺寸
 };
 
 // ---- 单行文字 (伤害数字 / 城名 / 单位标签) ----
-// width/height <= 0 时用字体度量自动取尺寸; 换行/富文本不在这里 (归控件层)。
+// width/height 就是可绘制区域; 换行/富文本不在这里 (归控件层)。
 class JZGAME_API JZTextSprite : public JZSprite
 {
 public:
-    // 文字默认按内容自适应尺寸 (width/height = 0 => effectiveSize 用字体度量)。
-    JZTextSprite()
-    {
-        width = 0;
-        height = 0;
-    }
-
     std::string text;
     JZFont font;
     JZColor color = JZColor::White;
 
 protected:
     void onDraw(JZPainter* painter) const override;
-    void effectiveSize(double& w, double& h) const override;
 };
 
 #endif // !JZ_GAME_SPRITE_ITEMS_H_

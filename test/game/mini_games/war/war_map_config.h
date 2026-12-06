@@ -48,7 +48,8 @@ struct WarMapUnitConfig
     WarTeam team = WarTeam::Blue;
     WarUnitKind kind = WarUnitKind::Sword;
     WarWorldPoint at{0.0, 0.0};        // 格中心坐标
-    WarMapUnitCommand command;
+    WarMapUnitCommand command;                    // 首条命令 (普通固定图用)
+    std::vector<WarMapUnitCommand> commands;      // 全部命令, 按 step 调度
 };
 
 struct WarMapVictoryConfig

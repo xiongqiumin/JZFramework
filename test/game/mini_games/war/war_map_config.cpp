@@ -353,25 +353,41 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
             return false;
         }
         unit.at = at;
-        if (!readCommand(value, unit.command, cfg, err)) {
-            err = "unit " + std::to_string(i) + ": " + err;
-            return false;
+        if (value.isMember("commands") && value["commands"].isArray()) {
+            const Json::Value& list = value["commands"];
+            for (Json::ArrayIndex k = 0; k < list.size(); ++k) {
+                WarMapUnitCommand cmd;
+                if (!readCommand(list[k], cmd, cfg, err)) {
+                    err = "unit " + std::to_string(i) + " command " + std::to_string(k) + ": " + err;
+                    return false;
+                }
+                unit.commands.push_back(cmd);
+            }
+            if (!unit.commands.empty())
+                unit.command = unit.commands.front();
+        } else {
+            if (!readCommand(value, unit.command, cfg, err)) {
+                err = "unit " + std::to_string(i) + ": " + err;
+                return false;
+            }
+            unit.commands.push_back(unit.command);
         }
         cfg.units.push_back(unit);
     }
     for (const WarMapUnitConfig& u : cfg.units) {
-        const WarMapUnitCommand& c = u.command;
-        if (c.target >= (int)cfg.units.size()) {
-            err = "unit command target out of range";
-            return false;
-        }
-        if (c.mine >= (int)cfg.mines.size()) {
-            err = "unit command mine out of range";
-            return false;
-        }
-        if (c.castle >= (int)cfg.castles.size()) {
-            err = "unit command castle out of range";
-            return false;
+        for (const WarMapUnitCommand& c : u.commands) {
+            if (c.target >= (int)cfg.units.size()) {
+                err = "unit command target out of range";
+                return false;
+            }
+            if (c.mine >= (int)cfg.mines.size()) {
+                err = "unit command mine out of range";
+                return false;
+            }
+            if (c.castle >= (int)cfg.castles.size()) {
+                err = "unit command castle out of range";
+                return false;
+            }
         }
     }
     // 纯地形基础图 (check 的 base): 没有单位也没有城堡, 不做胜负校验。

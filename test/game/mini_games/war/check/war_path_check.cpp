@@ -227,16 +227,20 @@ bool WarPathCheck::loadCurrentCase(WarMapConfig& cfg)
     // 命令抽到内部调度表, 出生时不下发, 由 step() 按 step 号执行。
     m_commands.clear();
     for (const WarMapUnitConfig& u : cfg.units) {
-        if (u.command.type == WarMapUnitCommand::Type::None && u.command.step == 0)
-            continue;
-        CommandEntry e;
-        e.moverId = u.id;
-        e.step = u.command.step;
-        e.cmd = u.command;
-        m_commands.push_back(e);
+        for (const WarMapUnitCommand& cmd : u.commands) {
+            if (cmd.type == WarMapUnitCommand::Type::None && cmd.step == 0)
+                continue;
+            CommandEntry e;
+            e.moverId = u.id;
+            e.step = cmd.step;
+            e.cmd = cmd;
+            m_commands.push_back(e);
+        }
     }
-    for (WarMapUnitConfig& u : cfg.units)
+    for (WarMapUnitConfig& u : cfg.units) {
         u.command = WarMapUnitCommand();
+        u.commands.clear();
+    }
     m_currentCaseName = entry.name;
     return true;
 }
@@ -257,12 +261,7 @@ void WarPathCheck::beginCase(const WarMapConfig& cfg)
             check(false, err.c_str());
             return;
         }
-        for (const CheckTarget& prev : m_targets) {
-            if (prev.moverId == t.moverId) {
-                check(false, "same mover used by multiple check entries");
-                return;
-            }
-        }
+        // 同一个 mover 可以有多条 check: 各自按 fromStep/maxSteps 观察不同阶段。
         m_targets.push_back(t);
     }
     if (m_targets.empty()) {
@@ -292,6 +291,10 @@ void WarPathCheck::finishCaseTargets()
             continue;
         t.done = true;
         t.ok = (t.expect == "stuck");
+        if (t.unit) {
+            t.doneX = t.unit->x;
+            t.doneY = t.unit->y;
+        }
     }
 }
 
@@ -327,6 +330,8 @@ void WarPathCheck::observe()
     for (CheckTarget& t : m_targets) {
         if (t.done || m_step < t.fromStep)
             continue;
+        t.doneX = t.unit->x;
+        t.doneY = t.unit->y;
         if (t.steps >= t.maxSteps) {
             t.done = true;
             t.ok = (t.expect == "stuck");
@@ -371,8 +376,9 @@ void WarPathCheck::reportCase()
         check(t.ok, t.expect == "pass" ? "passes waypoint"
              : t.expect == "stuck" ? "stays stuck as expected"
              : "reaches goal after stopping");
-        std::printf("  mover %d  steps %d  at (%.1f,%.1f)  expect=%s  fromStep=%d  %s\n",
-                    t.moverId, t.steps, t.unit->x, t.unit->y,
+        std::printf("  mover %d  steps %d  at (%.1f,%.1f)  goal (%d,%d)  expect=%s  fromStep=%d  %s\n",
+                    t.moverId, t.steps, t.doneX, t.doneY,
+                    t.goal.first, t.goal.second,
                     t.expect.c_str(), t.fromStep, t.ok ? "PASS" : "FAIL");
     }
     std::printf("[check] case %s %s\n", m_currentCaseName.c_str(),

@@ -32,6 +32,8 @@ public:
         bool ok = false;
         bool offTerrain = false;
         int steps = 0;
+        double doneX = 0.0;            // 完成时的位置, 便于看各阶段结果
+        double doneY = 0.0;
     };
 
     struct CommandEntry {

@@ -177,17 +177,18 @@ int test_war_skills()
     WarMapConfig fixed;
     std::string mapErr;
     const char* fixedJson =
-        "{\"name\":\"blue only\",\"size\":{\"cols\":20,\"rows\":12},"
+        "{\"name\":\"blue only\",\"players\":1,\"size\":{\"cols\":20,\"rows\":12},"
         "\"blocked\":[[5,5]],\"mines\":[[8,6]],"
-        "\"castles\":{\"blue\":[[1,10],[2,10],[1,11],[2,11]]},"
-        "\"units\":[{\"team\":\"blue\",\"kind\":\"Knight\",\"at\":[3.5,9.5],"
+        "\"units\":[{\"id\":1,\"team\":\"blue\","
+        "\"kind\":\"Castle\",\"at\":[1.5,10.5]},"
+        "{\"id\":2,\"team\":\"blue\",\"kind\":\"Knight\",\"at\":[3.5,9.5],"
         "\"command\":{\"type\":\"move\",\"goal\":[7.5,9.5]}}]}";
     check(parseWarMapConfig(fixedJson, fixed, mapErr), "fixed map json parses");
     check(fixed.cols == 20 && fixed.rows == 12 && fixed.tiles.size() == 240,
           "fixed map keeps size and semantic tiles");
-    check(fixed.castles.size() == 2 && fixed.castles[0].team == WarTeam::Blue &&
-          fixed.castles[1].cells.empty(),
-          "fixed map allows blue-only castle setup");
+    check(fixed.players == 1 && fixed.castles.size() == 1 &&
+          fixed.castles[0].team == WarTeam::Blue,
+          "fixed map declares one player and one castle unit");
     check(fixed.units.size() == 1 &&
           fixed.units[0].command.type == WarMapUnitCommand::Type::Move,
           "fixed map parses initial unit command");
@@ -195,8 +196,8 @@ int test_war_skills()
     WarMapConfig eliminated;
     std::string eliminatedErr;
     const char* singlePlayerEliminate =
-        "{\"size\":{\"cols\":10,\"rows\":8},"
-        "\"castles\":{\"blue\":[[1,6],[2,6],[1,7],[2,7]]},"
+        "{\"size\":{\"cols\":10,\"rows\":8},\"players\":1,"
+        "\"units\":[{\"id\":1,\"team\":\"blue\",\"kind\":\"Castle\",\"at\":[1.5,6.5]}],"
         "\"victory\":{\"type\":\"eliminate_all\",\"team\":\"blue\"}}";
     check(!parseWarMapConfig(singlePlayerEliminate, eliminated, eliminatedErr) &&
           eliminatedErr.find("opposing team") != std::string::npos,

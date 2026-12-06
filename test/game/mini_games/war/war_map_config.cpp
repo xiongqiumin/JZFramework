@@ -10,9 +10,9 @@
 
 namespace {
 
-const int Grass = 0;
-const int Road = 1;
-const int Sea = 2;
+const int Grass = WarMapTile::Grass;
+const int Road = WarMapTile::Road;
+const int Sea = WarMapTile::Sea;
 
 std::string lowerAscii(const std::string& s)
 {
@@ -87,6 +87,11 @@ bool parseKind(const Json::Value& v, WarUnitKind& out)
     return true;
 }
 
+bool isCastleKind(const Json::Value& v)
+{
+    return v.isString() && lowerAscii(v.asString()) == "castle";
+}
+
 bool parseCommandType(const Json::Value& v, WarMapUnitCommand::Type& out)
 {
     if (!v.isString())
@@ -152,8 +157,14 @@ bool readCommand(const Json::Value& src, WarMapUnitCommand& cmd,
                  const WarMapConfig& cfg, std::string& err)
 {
     const Json::Value& v = src.isMember("command") ? src["command"] : src;
-    if (!v.isMember("type") && !v.isMember("mode"))
-        return true;                       // 没写命令 = Guard
+    if (!v.isMember("type") && !v.isMember("mode")) {
+        // 没写 type = Guard; 但 step 仍可单独写 (延迟到某步执行)。
+        if (v.isMember("step") && v["step"].isInt())
+            cmd.step = std::max(0, v["step"].asInt());
+        return true;
+    }
+    if (v.isMember("step") && v["step"].isInt())
+        cmd.step = std::max(0, v["step"].asInt());
 
     const Json::Value& typeValue = v.isMember("type") ? v["type"] : v["mode"];
     if (!parseCommandType(typeValue, cmd.type)) {
@@ -236,6 +247,13 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
     WarMapConfig cfg;
     if (root.isMember("name") && root["name"].isString())
         cfg.name = root["name"].asString();
+    if (root.isMember("players") && root["players"].isInt()) {
+        cfg.players = root["players"].asInt();
+        if (cfg.players < 1 || cfg.players > 2) {
+            err = "'players' must be 1 or 2";
+            return false;
+        }
+    }
 
     if (!root.isMember("size") || !root["size"].isObject()) {
         err = "'size' must be an object";
@@ -277,93 +295,70 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
             return false;
     }
 
-    const Json::Value& castles = root["castles"];
-    if (!castles.isObject()) {
-        err = "'castles' must be an object with blue/red";
+    const Json::Value& units = root["units"];
+    if (!units.isNull() && !units.isArray()) {
+        err = "'units' must be an array";
         return false;
     }
-    for (const char* teamName : {"blue", "red"}) {
-        // 按阵营固定下标: blue=0, red=1; 缺席阵营留空 cells。
-        WarMapCastleConfig castle;
-        castle.team = (std::strcmp(teamName, "blue") == 0) ? WarTeam::Blue : WarTeam::Red;
-        if (!castles.isMember(teamName)) {
-            cfg.castles.push_back(castle);
-            continue;
+    for (Json::ArrayIndex i = 0; i < units.size(); ++i) {
+        const Json::Value& value = units[i];
+        if (!value.isObject()) {
+            err = "unit " + std::to_string(i) + " must be an object";
+            return false;
         }
-        const Json::Value& value = castles[teamName];
-        if (value.isArray()) {
-            if (!readCellList(value, cfg, castle.cells, err, teamName))
-                return false;
-        } else if (value.isObject()) {
-            if (!value.isMember("cells") ||
-                !readCellList(value["cells"], cfg, castle.cells, err, teamName))
-                return false;
+        const Json::Value& teamValue = value.isMember("team") ? value["team"] : value["side"];
+        WarTeam team = WarTeam::Blue;
+        if (teamValue.isNull() || !parseTeam(teamValue, team)) {
+            err = "unit " + std::to_string(i) + " needs team blue/red";
+            return false;
+        }
+        if (!value.isMember("id") || !value["id"].isInt() || value["id"].asInt() < 0) {
+            err = "unit " + std::to_string(i) + " needs a non-negative integer id";
+            return false;
+        }
+        const int id = value["id"].asInt();
+        if (!value.isMember("kind")) {
+            err = "unit " + std::to_string(i) + " needs kind";
+            return false;
+        }
+        WarWorldPoint at(0.0, 0.0);
+        if (!parsePos(value["at"], at) ||
+            at.first < 0 || at.second < 0 ||
+            at.first >= cfg.cols || at.second >= cfg.rows) {
+            err = "unit " + std::to_string(i) + " needs valid 'at'";
+            return false;
+        }
+        if (isCastleKind(value["kind"])) {
+            // 城堡也是 unit, 只有一个位置; 占地由城堡自身规则决定。
+            WarMapCastleConfig castle;
+            castle.id = id;
+            castle.team = team;
+            castle.at = at;
             if (value.isMember("hp") && value["hp"].isInt()) {
                 castle.hasHp = true;
                 castle.hp = value["hp"].asInt();
                 if (castle.hp <= 0) {
-                    err = std::string("castle '") + teamName + "' hp must be positive";
+                    err = "castle hp must be positive";
                     return false;
                 }
             }
-            if (value.isMember("gold") && value["gold"].isNumeric()) {
-                castle.hasGold = true;
-                castle.gold = value["gold"].asDouble();
-            }
-        } else {
-            err = std::string("castle '") + teamName + "' must be object or array";
+            cfg.castles.push_back(castle);
+            continue;
+        }
+        WarMapUnitConfig unit;
+        unit.id = id;
+        unit.team = team;
+        if (!parseKind(value["kind"], unit.kind)) {
+            err = "unit " + std::to_string(i) + " needs valid kind";
             return false;
         }
-        // 空数组表示该阵营没有城堡 (允许只有蓝方)。
-        cfg.castles.push_back(castle);
-    }
-    bool hasCastle = false;
-    for (const WarMapCastleConfig& c : cfg.castles) {
-        if (!c.cells.empty()) {
-            hasCastle = true;
-            break;
+        unit.at = at;
+        if (!readCommand(value, unit.command, cfg, err)) {
+            err = "unit " + std::to_string(i) + ": " + err;
+            return false;
         }
+        cfg.units.push_back(unit);
     }
-    if (!hasCastle) {
-        err = "'castles' needs at least one non-empty castle";
-        return false;
-    }
-
-    const Json::Value& units = root["units"];
-    if (units.isArray()) {
-        for (Json::ArrayIndex i = 0; i < units.size(); ++i) {
-            const Json::Value& value = units[i];
-            if (!value.isObject()) {
-                err = "unit " + std::to_string(i) + " must be an object";
-                return false;
-            }
-            WarMapUnitConfig unit;
-            const Json::Value& teamValue = value.isMember("team") ? value["team"] : value["side"];
-            if (teamValue.isNull() || !parseTeam(teamValue, unit.team)) {
-                err = "unit " + std::to_string(i) + " needs team blue/red";
-                return false;
-            }
-            if (!value.isMember("kind") || !parseKind(value["kind"], unit.kind)) {
-                err = "unit " + std::to_string(i) + " needs valid kind";
-                return false;
-            }
-            if (!value.isMember("at") || !parsePos(value["at"], unit.at) ||
-                unit.at.first < 0 || unit.at.second < 0 ||
-                unit.at.first >= cfg.cols || unit.at.second >= cfg.rows) {
-                err = "unit " + std::to_string(i) + " needs valid 'at'";
-                return false;
-            }
-            if (!readCommand(value, unit.command, cfg, err)) {
-                err = "unit " + std::to_string(i) + ": " + err;
-                return false;
-            }
-            cfg.units.push_back(unit);
-        }
-    } else if (!units.isNull()) {
-        err = "'units' must be an array";
-        return false;
-    }
-
     for (const WarMapUnitConfig& u : cfg.units) {
         const WarMapUnitCommand& c = u.command;
         if (c.target >= (int)cfg.units.size()) {
@@ -378,6 +373,12 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
             err = "unit command castle out of range";
             return false;
         }
+    }
+    // 纯地形基础图 (check 的 base): 没有单位也没有城堡, 不做胜负校验。
+    if (cfg.units.empty() && cfg.castles.empty()) {
+        out = std::move(cfg);
+        err.clear();
+        return true;
     }
 
     bool victorySpecified = root.isMember("victory");
@@ -423,8 +424,6 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
     if (!victoryTeamSpecified) {
         bool hasBlue = false, hasRed = false;
         for (const WarMapCastleConfig& c : cfg.castles) {
-            if (c.cells.empty())
-                continue;
             if (c.team == WarTeam::Blue) hasBlue = true;
             else hasRed = true;
         }
@@ -441,7 +440,7 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
     if (!victorySpecified) {
         bool enemyCastle = false, enemyUnits = false, ownUnits = false;
         for (const WarMapCastleConfig& c : cfg.castles) {
-            if (!c.cells.empty() && c.team != cfg.victory.team)
+            if (c.team != cfg.victory.team)
                 enemyCastle = true;
         }
         for (const WarMapUnitConfig& u : cfg.units) {
@@ -465,15 +464,13 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
     case WarMapVictoryConfig::Type::DestroyBuilding:
         if (cfg.victory.building >= 0) {
             if (cfg.victory.building >= (int)cfg.castles.size() ||
-                cfg.castles[cfg.victory.building].cells.empty() ||
                 cfg.castles[cfg.victory.building].team == cfg.victory.team) {
-                err = "victory castle index out of range, empty or friendly";
+                err = "victory castle index out of range or friendly";
                 return false;
             }
         } else {
             for (size_t i = 0; i < cfg.castles.size(); ++i) {
-                if (cfg.castles[i].team != cfg.victory.team &&
-                    !cfg.castles[i].cells.empty()) {
+                if (cfg.castles[i].team != cfg.victory.team) {
                     cfg.victory.building = (int)i;
                     break;
                 }
@@ -515,7 +512,7 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
             }
         }
         for (const WarMapCastleConfig& c : cfg.castles) {
-            if (c.team != cfg.victory.team && !c.cells.empty()) {
+            if (c.team != cfg.victory.team) {
                 hasEnemy = true;
                 break;
             }

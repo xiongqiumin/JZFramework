@@ -303,9 +303,6 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
         o["team"] = (int)c.team;
         o["hp"] = c.hp;
         o["max_hp"] = c.maxHp;
-        o["gold"] = c.gold;
-        o["strategy"] = c.strategyChoice;
-        o["strategy_score"] = c.strategyScore;
         Json::Value cells(Json::arrayValue);
         for (const WarCell& cell : c.cells)
             cells.append(cellJson(cell));
@@ -313,6 +310,19 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
         castles.append(o);
     }
     root["castles"] = castles;
+
+    Json::Value players(Json::arrayValue);
+    for (const WarPlayer& p : m_scene->m_players) {
+        Json::Value o(Json::objectValue);
+        o["id"] = p.id;
+        o["team"] = (int)p.team;
+        o["human"] = p.human;
+        o["gold"] = p.gold;
+        o["strategy"] = p.strategyChoice;
+        o["strategy_score"] = p.strategyScore;
+        players.append(o);
+    }
+    root["players"] = players;
 
     Json::Value mines(Json::arrayValue);
     for (const WarScene::Mine& m : m_scene->m_mines) {
@@ -378,8 +388,8 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
 
     Json::Value legal(Json::objectValue);
     Json::Value recruitable(Json::arrayValue);
-    const double gold = m_scene->m_castles.empty()
-        ? 0 : m_scene->m_castles[(int)WarTeam::Blue].gold;
+    const WarPlayer* bluePlayer = m_scene->playerForTeam(WarTeam::Blue);
+    const double gold = bluePlayer ? bluePlayer->gold : 0;
     for (int i = 0; i < kinds; ++i) {
         const int cost = WarUnitType::cost((WarUnitKind)i);
         if (m_scene->unitCount(WarTeam::Blue) < 20 && gold >= cost)

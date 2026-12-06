@@ -58,56 +58,13 @@ double WarCastleRules::mineIncomePerSecond() { return kMineIncome; }
 double WarCastleRules::spawnInterval() { return kSpawnInterval; }
 double WarCastleRules::healRate() { return kHealRate; }
 double WarCastleRules::tileSize() { return kTile; }
+int WarCastleRules::footprint() { return 2; }
 
 void WarCastleRules::reset(WarCastle& c, WarTeam team, std::vector<WarCell> cells)
 {
     c.team = team;
     c.cells = std::move(cells);
     c.hp = c.maxHp = kCastleHp;
-    c.gold = kStartGold;
-    c.spawnTimer = 0;
-    c.spawnCount = 0;
-    c.strategyChoice.clear();
-    c.strategyScore = 0;
-}
-
-bool WarCastleRules::canRecruit(const WarCastle& c, WarUnitKind kind,
-                                int unitCount, bool free)
-{
-    if (free)
-        return true;
-    return c.gold >= WarUnitType::cost(kind) && unitCount < kMaxUnits;
-}
-
-void WarCastleRules::payRecruit(WarCastle& c, WarUnitKind kind, bool free)
-{
-    if (free)
-        return;
-    c.gold -= WarUnitType::cost(kind);
-}
-
-WarUnitKind WarCastleRules::nextSpawnKind(const WarCastle& c)
-{
-    static const WarUnitKind kPlan[4] = {
-        WarUnitKind::Sword, WarUnitKind::Archer,
-        WarUnitKind::Sword, WarUnitKind::Knight
-    };
-    for (int i = 0; i < 4; ++i) {
-        const WarUnitKind kind = kPlan[(c.spawnCount + (size_t)i) % 4];
-        if (c.gold >= WarUnitType::cost(kind))
-            return kind;
-    }
-    return WarUnitKind::Sword;
-}
-
-void WarCastleRules::addBaseIncome(WarCastle& c, double dt)
-{
-    c.gold += kBaseIncome * dt;
-}
-
-void WarCastleRules::addMineIncome(WarCastle& c, double dt)
-{
-    c.gold += kMineIncome * dt;
 }
 
 WarCastleRules::DamageResult WarCastleRules::applyDamage(
@@ -206,7 +163,7 @@ void WarCastleRenderer::draw(JZPainter* p, const WarCastle& c,
     p->setFont(f);
     p->setPen(JZPen(JZColor::White));
     char buf[64];
-    std::snprintf(buf, sizeof(buf), "%s %d  %dg",
-                  WarUnitType::teamName(c.team), std::max(0, c.hp), (int)c.gold);
+    std::snprintf(buf, sizeof(buf), "%s %d",
+                  WarUnitType::teamName(c.team), std::max(0, c.hp));
     p->drawText((int)(cx - bw / 2), (int)(cy - 76), buf);
 }

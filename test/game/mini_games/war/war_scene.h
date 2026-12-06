@@ -23,6 +23,7 @@
 #include "war_stats.h"        // 玩法数据: CSV 兵种/技能/升星 + Buff
 #include "war_unit.h"         // 兵种类型 + 运行时单位实体
 #include "war_map_config.h"
+#include "war_player.h"
 #include "war_unit_types.h"
 
 #include <array>
@@ -59,7 +60,8 @@ public:
 
 // ============================================================================
 // 方格冒险沙盘 (H3 大地图形制, 演示用最小闭环):
-//   * 40x26 随机大地图 (河/桥/道路/金矿每局重生成, 城堡固定) + 相机滚动 + 小地图
+//   * 地图统一由 WarMapConfig 描述: 不给 JSON 时由 war_random_map 生成一张随机图,
+//     语义/城堡/单位/胜负走同一条路径 (河/桥/道路/金矿每局重生成, 城堡固定)
 //   * 语义图 (草/路/河) 经 JZTileAutoTiler 按四邻掩码自动选砖; 素材取自 H3 DEF
 //   * 双方城堡 + 4 座金矿资源建筑 (相邻占领, 每秒产出)
 //   * 出兵要钱: Z/X/C/V/B 或点底部按钮招募 (扣金), 红方 AI 自动招募
@@ -86,6 +88,13 @@ public:
 
     // --auto 启动时自动开托管 (和 MarioScene::setAutoMode 同一个约定)
     void setAutoMode(bool on) { m_autoPilot = on; }
+    // --test 启动: 跑 war/check 下的寻路用例, 跑完打印 PASS/FAIL 并重启地图。
+    // caseFilter 为逗号分隔的通配符, 对应 check/cases.jsonl 里的 name。
+    void setCheckMode(bool on, const std::string& caseFilter = std::string())
+    {
+        m_checkMode = on;
+        m_checkCaseFilter = caseFilter;
+    }
     // 冒烟验证: 跑到 ~2s 时抓一帧落盘 (与 mario/fruit 同一约定)
     void setShotPath(const std::string& path) { m_shotPath = path; }
     // 不给路径 = 随机地图; 给 JSON = 固定地图。
@@ -126,6 +135,7 @@ private:
     friend class WarEnvServer;
     friend class WarUnitAi;       // 直接查询场景状态
     friend class WarUnitStrategy; // 直接查询城堡/单位与招募
+    friend class WarPathCheck;    // --test: 直接驱动私有寻路 API
 
 
     struct Mine {
@@ -136,9 +146,13 @@ private:
 
     // ---- 初始化 ----
     // seed=0 表示沿用旧的随机种子行为; RL 通过 reset(seed) 传入固定值。
-    void loadMapConfig();
+    // 随机图在这里生成成一张 WarMapConfig, 之后和 JSON 固定图共用同一条建图路径。
+    void loadMapConfig(uint32_t seed);
     void buildMap(uint32_t seed = 0);
+    void buildMapFromConfig();         // 后半段: 只读 m_mapConfig 建地形/城堡/矿
     void resetBattle(uint32_t seed = 0);
+    void resetBattleState();           // resetBattle 里除 buildMap 之外的部分
+    void prepareCheckMap(const WarMapConfig& cfg);  // --test: 直接喂一张配置图
 
     // ---- 查询 ----
     JZRectF mapExtent() const;
@@ -200,10 +214,12 @@ private:
     // 小地图世界点 -> 单位命令 (A/M/P 待命时按待命命令, 否则普通移动)。
     void orderAtWorldPoint(const JZPoint& world, PointCommand cmd);
 
-    // ---- 战略层 (效用决策, 城堡级) ----
-    // 只决定"造什么兵/攒钱", 不下发单位指令 —— 单位层仍是各自的行为树。
-    void attachStrategy(WarCastle& c);
+    // ---- 战略层 (效用决策, player 级) ----
+    // 每个 player 一棵战略树; 只决定"造什么兵/攒钱", 不下发单位指令。
+    void attachStrategy();
     void updateStrategy(double dt);
+    WarPlayer* playerForTeam(WarTeam team);
+    const WarPlayer* playerForTeam(WarTeam team) const;
 
     // ---- 电脑方 AI (行为树) ----
     // 一个单位一棵树: 节点里带 Running 位置记忆, 所以结构不能跨单位共享;
@@ -223,8 +239,7 @@ private:
     void updateCameraControl(double dt);
     bool recruit(WarTeam team, WarUnitKind kind, bool free = false);
     WarUnit* spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell,
-                         const WarWorldPoint* exact = nullptr);
-    void spawnInitialGuards();
+                         const WarWorldPoint* exact = nullptr, int forcedId = -1);
     void spawnConfiguredUnits();
     void applyUnitCommand(WarUnit& u, const WarMapUnitCommand& cmd,
                           const std::vector<WarUnit*>& spawned);
@@ -297,12 +312,11 @@ private:
     int m_hitOrphan = 0;                                  // 其中目标已失效的次数
     int m_swings = 0;                                     // 出手次数 (atkCd 到期的一次) (诊断)
     std::vector<UnitLocalPath::Blocker> m_localBlockers;   // 复用缓冲 (每次规划重填)
-    std::vector<WarCell> m_blueGuards;
-    std::vector<WarCell> m_redGuards;
     std::vector<int> m_bridgeRows;
     int m_riverCenter = 0;
     int m_riverWidth = 0;
     WarCastleRenderer m_castleRenderer;
+    std::vector<WarPlayer> m_players;   // 战略/经济归 player, 不归城堡
     JZPixmap m_unitIcons[(int)WarUnitKind::Count];
     const JZSpriteActionSet* m_unitActions[2][(int)WarUnitKind::Count] = {};
 
@@ -329,6 +343,9 @@ private:
     int m_lastClickKind = -1;
 
     bool m_autoPilot = false;       // 托管: 蓝方也交给行为树 (--auto 自动开)
+    bool m_checkMode = false;       // --test: 跑寻路用例, 不进正常对局
+    bool m_checkDone = false;       // 只跑一次, 等 app 退出
+    std::string m_checkCaseFilter;  // --case: 逗号分隔通配符
     WarTeam m_winner = WarTeam::Blue;
     bool m_finished = false;
     int m_nextId = 1;
@@ -336,8 +353,7 @@ private:
     std::string m_shotPath;
     bool m_shotDone = false;
     std::string m_mapConfigPath;
-    WarMapConfig m_mapConfig;
-    bool m_fixedMap = false;
+    WarMapConfig m_mapConfig;     // 固定图 = 从 JSON 读; 随机图 = 生成器填 (见 war_random_map)
     WarMapVictoryConfig m_victory;
     int m_cols = 40;
     int m_rows = 26;

@@ -14,37 +14,44 @@ test_game_war.exe
 test_game_war.exe --auto
 test_game_war.exe --auto --shot out.png
 test_game_war.exe --map maps/blue_only.json
+test_game_war.exe --test
 ```
 
 `--auto` 会开启托管，双方都由 AI 控制。
+
+`--test` 跑寻路用例：`base_all_grass.json` 只给 20×12 全草地和玩家数；用例引用它，叠加 `block` 禁格并在自己的 `units` 里定义单位（含城堡），按 `check.mover` 的整数 id 指名单位驱动 `WarScene::moveTo`。用例列表在 `check/cases.jsonl`，每行 `{"name": "straight", "file": "maps/straight.json"}`，`file` 是相对 `check/` 的路径。构建时整棵 `war/check/` 拷到 exe 同级的 `check/`；运行时清单固定读 `<exe>/check/cases.jsonl`，用例文件按 `file` 拼到 `<exe>/check/` 下。`--test --case 'straight,pass_*'` 按列表里的 `name` 用逗号分隔通配符（`* ?`，区分大小写）过滤，不匹配的用例文件根本不打开。用例一次性同步跑完（不是每帧检测），打印 PASS/FAIL 后重启地图、留在场景里继续运行，不退出进程。数据构建时拷到 exe 同级的 `check_maps/`，实现见 `check/`。
+
+**命令与断言分开**：移动目标写在 `units[].command.goal`，`command.step` 指定第几步下发（0 = 出生即执行）；`check` 里也显式写 `goal` 作为断言目标，不从命令推导。`check` 是数组，可以放多个目标；地图只加载一次，所有命令按各自 `step` 在同一个循环里下发并一起推进。`check.fromStep` 是起始帧号，之前不做判定；`maxSteps` 默认 3600 步，从 `fromStep` 算起，超时即失败。同一 mover 不能出现在多个目标里。`check.expect` 三种判定：
+
+- `arrive`（默认）：等 `moveTo` 走停后再判断是否落在 `goal` 上（`straight.json`）。
+- `pass`：经过 `check.pass` 里任一格就算通过，不要求停下；没写 `pass` 时用 `goal` 当路过点（`pass_through.json`）。
+- `stuck`：预期走不到目标。
 
 不传 `--map` 时使用随机地图；传 `--map <json>` 时读取固定地图。固定地图 JSON 格式参考 `maps/blue_only.json`：
 
 ```json
 {
   "name": "blue only",
+  "players": 1,
   "size": { "cols": 24, "rows": 16 },
   "seed": 7,
   "blocked": [[8, 6], [8, 7]],
   "road": [[3, 12], [4, 12]],
   "mines": [[10, 8], [13, 8]],
-  "castles": {
-    "blue": [[1, 13], [2, 13], [1, 14], [2, 14]],
-    "red": []
-  },
   "units": [
+    { "id": 1, "team": "blue", "kind": "Castle", "at": [1.5, 13.5] },
     {
-      "team": "blue",
-      "kind": "Knight",
-      "at": [4.5, 11.5],
+      "id": 2, "team": "blue", "kind": "Knight", "at": [4.5, 11.5],
       "command": { "type": "move", "goal": [9.5, 11.5] }
     }
   ]
 }
 ```
 
+- `players` 是玩家数量（1 或 2），player i 对应 team i（0=blue, 1=red）。每个 player 一棵战略树，金币与招募都归 player。
+- `units[].id` 是非负整数，直接作为运行时单位 id；`m_nextId` 从地图里最大 id + 1 开始，招募/临时单位不会撞号。`check.mover` 也用这个整数 id。
+- 城堡也是 `units` 里的一项，`kind: "Castle"`，只有一个 `at`；占地由城堡自身 footprint（2×2）决定。没有红方城堡时 HUD 显示 `RED none`。
 - 坐标单位是格，可带小数；内部世界坐标 = 格坐标 × 64。
-- `castles` 可只写 `blue` 或 `red`，没有红城堡时 HUD 显示 `RED none` 且红方不自动造兵。
 - `units[].command.type` 支持：
   - `guard` / `hold`
   - `move` / `attack_move`：需要 `goal`

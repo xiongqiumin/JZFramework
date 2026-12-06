@@ -97,7 +97,7 @@
 
 - `JZTileMap` 是单格 id、等宽图集；`JZTileAutoTiler` 逐格掩码，已支持 4/8/Hex、blob47、变体池，**地形过渡本身已有**。
 - war 已分离语义层 `m_terrain` 与渲染层 `m_map`/`m_roadMap`/`m_seaMap`；但地形态配置仍硬编码在 `war_scene.cpp`/`terrain_tiles.h`。
-- `rect_map_gen` 是 war 专用生成器（0 草 / 1 路 / 2 河），不是通用随机地图。
+- `war_random_map` 是 war 专用生成器（0 草 / 1 路 / 2 海），不是通用随机地图。
 - 多格固定图（例如 2×1 草丛）**还没有**：`JZTileMap` 不支持“一格宽 2 格”的 tile，也不应该支持。
 
 **设计口径**
@@ -152,7 +152,7 @@ struct JZTilePatternDef {
 - `game.*` 全过，war 可正常寻路/交战。
 
 **动哪里**：`JZGame/JZTilePattern.{h,cpp}`（新增）、`JZGame/JZTileMap.*`（原则上不改）、
-`test/game/mini_games/war/war_scene.cpp`、`rect_map_gen.*`、`tools/export_assets.py`、`terrain_tiles.h`、
+`test/game/mini_games/war/war_scene.cpp`、`war_random_map.*`、`tools/export_assets.py`、`terrain_tiles.h`、
 `test/game/`（新增 pattern 测试）。
 
 ---

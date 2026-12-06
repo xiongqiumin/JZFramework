@@ -4,6 +4,8 @@
 //   test_game_war.exe --war-env <port> RL 服务, 等策略连上后开局
 //   test_game_war.exe --shot <png>     自动抓一帧
 //   test_game_war.exe --map <json>     固定地图 (不传则随机地图)
+//   test_game_war.exe --test           跑 check/ 下的寻路用例, 跑完重启地图继续
+//   test_game_war.exe --test --case 'straight,pass_*'  只跑匹配的用例 (* ? 通配)
 #include "JZAppMain.h"
 #include "JZApplication.h"
 #include "JZCommandLineParser.h"
@@ -25,6 +27,8 @@
 
 namespace {
 bool g_auto = false;
+bool g_test = false;
+std::string g_caseFilter;
 bool g_warEnv = false;
 int g_warEnvPort = 8765;
 int g_warEnvWaitMs = 30000;
@@ -74,7 +78,8 @@ protected:
 
         WarLoadingScene* loading = new WarLoadingScene([]() {
             WarScene* war = new WarScene();
-            war->setAutoMode(g_auto && !g_warEnv);
+            war->setAutoMode(g_auto && !g_warEnv && !g_test);
+            war->setCheckMode(g_test, g_caseFilter);
             if (g_warEnv)
                 war->setEnvServer(true, g_warEnvPort, g_warEnvWaitMs);
             if (!g_shotPath.empty())
@@ -121,6 +126,8 @@ int app_main(int argc, char* argv[])
     JZCommandLineParser parser;
     parser.setDescription("Tile War - JZGame standalone");
     parser.addOption("--auto,-a", &g_auto);
+    parser.addOption("--test,-t", &g_test);
+    parser.addOption("--case,-c", &g_caseFilter);
     parser.addOption("--war-env", &g_warEnvPort);
     parser.addOption("--rl-timeout", &g_warEnvWaitMs);
     parser.addOption("--shot", &g_shotPath);

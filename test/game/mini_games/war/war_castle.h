@@ -5,11 +5,8 @@
 #include "JZPixmap.h"
 #include "JZRectF.h"
 #include "JZTileMap.h"
-#include "JZUtilityAI.h"
 #include "war_unit_types.h"
 
-#include <memory>
-#include <string>
 #include <vector>
 
 class JZPainter;
@@ -21,12 +18,6 @@ struct WarCastle
     std::vector<WarCell> cells;
     int hp = 300;
     int maxHp = 300;
-    double gold = 0;
-    double spawnTimer = 0;
-    int spawnCount = 0;         // 已造兵数 (兵种轮换用)
-    std::unique_ptr<JZUtilityAI> strategy;
-    std::string strategyChoice;
-    double strategyScore = 0;
 };
 
 // 城堡集合: 替代 std::vector<WarCastle>, 集中占格查询。
@@ -64,15 +55,9 @@ public:
     static double spawnInterval();
     static double healRate();
     static double tileSize();
+    static int footprint();             // 城堡自身占地边长 (footprint x footprint)
 
     static void reset(WarCastle& c, WarTeam team, std::vector<WarCell> cells);
-    static bool canRecruit(const WarCastle& c, WarUnitKind kind,
-                           int unitCount, bool free);
-    static void payRecruit(WarCastle& c, WarUnitKind kind, bool free);
-    static WarUnitKind nextSpawnKind(const WarCastle& c);
-
-    static void addBaseIncome(WarCastle& c, double dt);
-    static void addMineIncome(WarCastle& c, double dt);
 
     struct DamageResult {
         int dealt = 0;

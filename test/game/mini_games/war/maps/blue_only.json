@@ -1,39 +1,31 @@
 {
   "name": "blue only",
+  "players": 1,
   "size": { "cols": 24, "rows": 16 },
   "seed": 7,
   "blocked": [[8, 6], [8, 7], [8, 8], [15, 6], [15, 7], [15, 8]],
   "road": [[3, 12], [4, 12], [5, 12], [6, 12], [7, 12]],
   "mines": [[10, 8], [13, 8]],
-  "castles": {
-    "blue": [[1, 13], [2, 13], [1, 14], [2, 14]],
-    "red": []
-  },
   "victory": {
     "type": "survive_time",
     "team": "blue",
     "seconds": 12
   },
   "units": [
+    { "id": 1, "team": "blue", "kind": "Castle", "at": [1.5, 13.5] },
     {
-      "team": "blue",
-      "kind": "Knight",
-      "at": [4.5, 11.5],
+      "id": 2, "team": "blue", "kind": "Knight", "at": [4.5, 11.5],
       "command": { "type": "move", "goal": [9.5, 11.5] }
     },
     {
-      "team": "blue",
-      "kind": "Archer",
-      "at": [5.5, 12.5],
+      "id": 3, "team": "blue", "kind": "Archer", "at": [5.5, 12.5],
       "command": {
         "type": "patrol",
         "points": [[5.5, 12.5], [10.5, 12.5], [5.5, 12.5]]
       }
     },
     {
-      "team": "blue",
-      "kind": "Priest",
-      "at": [3.5, 12.5],
+      "id": 4, "team": "blue", "kind": "Priest", "at": [3.5, 12.5],
       "command": { "type": "hold" }
     }
   ]

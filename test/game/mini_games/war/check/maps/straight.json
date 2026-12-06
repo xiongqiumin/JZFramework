@@ -1,0 +1,27 @@
+{
+  "name": "straight",
+  "base": "base_all_grass.json",
+  "block": [],
+  "units": [
+    {
+      "id": 2, "team": "blue", "kind": "Sword", "at": [1.5, 6.5],
+      "command": { "type": "move", "goal": [18.5, 6.5], "step": 0 }
+    },
+    {
+      "id": 3, "team": "blue", "kind": "Archer", "at": [1.5, 8.5],
+      "command": { "type": "move", "goal": [10.5, 8.5], "step": 30 }
+    },
+    { "id": 1, "team": "blue", "kind": "Castle", "at": [1.5, 10.5] }
+  ],
+  "check": [
+    { "mover": 2, "goal": [18.5, 6.5], "expect": "arrive", "fromStep": 0, "maxSteps": 3600 },
+    {
+      "mover": 3,
+      "goal": [10.5, 8.5],
+      "pass": [[10, 8]],
+      "expect": "pass",
+      "fromStep": 30,
+      "maxSteps": 3600
+    }
+  ]
+}

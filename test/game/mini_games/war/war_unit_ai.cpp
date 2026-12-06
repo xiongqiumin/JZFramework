@@ -507,9 +507,8 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
         return scene->unitCount(team);
     };
     const auto goldRatio = [scene, team](WarUnitKind k) {
-        if ((int)scene->m_castles.size() <= (int)team)
-            return 0.0;
-        return scene->m_castles[(int)team].gold / (double)WarUnitType::cost(k);
+        const WarPlayer* p = scene->playerForTeam(team);
+        return p ? p->gold / (double)WarUnitType::cost(k) : 0.0;
     };
     const auto recruit = [scene, team](WarUnitKind k) {
         scene->recruit(team, k);

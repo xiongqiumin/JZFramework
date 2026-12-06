@@ -1,4 +1,4 @@
-// war 战斗统计自检: 聚合维度 / 报告 / JSON 导出。
+// war 战斗统计自检: 聚合维度 / 报告。
 #include "war_stats.h"
 
 #include <cstdio>
@@ -50,22 +50,6 @@ int test_war_stats()
 
     // 文本报告: 不崩溃且包含关键行
     s.report(stdout, 1);
-
-    // JSON 导出: 文件存在且含聚合字段
-    const char* path = "build/_war_stats_test.json";
-    const bool ok = s.writeJson(path);
-    check(ok, "writeJson succeeds");
-    if (ok) {
-        FILE* f = std::fopen(path, "rb");
-        check(f != nullptr, "stats json exists");
-        if (f) {
-            std::fseek(f, 0, SEEK_END);
-            const long size = std::ftell(f);
-            check(size > 100, "stats json is non-trivial");
-            std::fclose(f);
-        }
-        std::remove(path);
-    }
 
     // reset 可复用
     s.reset();

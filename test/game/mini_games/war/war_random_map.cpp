@@ -1,4 +1,4 @@
-#include "rect_map_gen.h"
+#include "war_random_map.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,8 +8,26 @@
 #include <queue>
 #include <random>
 
-namespace rectmap {
 namespace {
+
+// ---------------------------------------------------------------------------
+// 随机图生成器: 纯数据, 不依赖 JZGame。只在本文件内使用, 产物统一转成 WarMapConfig。
+// 城堡位置固定, 河/桥/道路/金矿/开局守卫点随机, 并保证两城 8 邻连通。
+// ---------------------------------------------------------------------------
+using Cell = WarCell;
+
+struct Result {
+    int cols = 0;
+    int rows = 0;
+    uint32_t seed = 0;
+    std::vector<int> tiles;          // 行优先, Grass / Road / Sea
+    std::vector<Cell> mines;
+    std::vector<Cell> blueGuards;
+    std::vector<Cell> redGuards;
+    std::vector<int> bridgeRows;
+    int riverCenter = 0;
+    int riverWidth = 0;
+};
 
 inline int index(int c, int r, int cols) { return r * cols + c; }
 inline bool inside(int c, int r, int cols, int rows)
@@ -36,8 +54,6 @@ int chebyshev(int c1, int r1, int c2, int r2)
 {
     return std::max(std::abs(c1 - c2), std::abs(r1 - r2));
 }
-
-} // namespace
 
 std::vector<Cell> castleCells(int cols, int rows, int team)
 {
@@ -75,7 +91,7 @@ Result generate(int cols, int rows, uint32_t seed)
         return std::uniform_int_distribution<int>(lo, hi)(rng);
     };
 
-    std::vector<int> tiles((size_t)cols * rows, Grass);
+    std::vector<int> tiles((size_t)cols * rows, WarMapTile::Grass);
     const auto put = [&](int c, int r, int id) {
         if (inside(c, r, cols, rows))
             tiles[index(c, r, cols)] = id;
@@ -110,7 +126,7 @@ Result generate(int cols, int rows, uint32_t seed)
         for (int d = -w / 2; d <= (w - 1) / 2; ++d) {
             const int c = centerByRow[r] + d;
             if (!castleOccupies(c, r))
-                put(c, r, River);
+                put(c, r, WarMapTile::Sea);
         }
     }
 
@@ -140,16 +156,16 @@ Result generate(int cols, int rows, uint32_t seed)
                  c <= riverCenter + riverWidth + 4; ++c) {
                 if (castleOccupies(c, r))
                     continue;
-                put(c, r, Road);
+                put(c, r, WarMapTile::Road);
             }
         }
     }
 
     // 2) 道路 (b): 城堡 -> 海岸 -> 堤道。城堡格子本身不铺路, 道路固定从城堡下方出来。
     const auto road = [&](int c, int r) {
-        if (inside(c, r, cols, rows) && tiles[index(c, r, cols)] != River &&
+        if (inside(c, r, cols, rows) && tiles[index(c, r, cols)] != WarMapTile::Sea &&
             !castleOccupies(c, r))
-            put(c, r, Road);
+            put(c, r, WarMapTile::Road);
     };
     const int blueExitRow = rows - 2;   // 蓝城占 rows-4 / rows-3, 下沿是 rows-2
     const int redExitRow = 4;           // 红城占 2 / 3, 下沿是 4
@@ -165,13 +181,13 @@ Result generate(int cols, int rows, uint32_t seed)
         for (int r = std::min(redExitRow, br); r <= std::max(redExitRow, br); ++r)
             road(eastCol, r);
         for (int c = westCol; c <= eastCol; ++c)
-            put(c, br, Road);
+            put(c, br, WarMapTile::Road);
     }
 
     // 3) 城堡与金矿: 城堡 2x2 强制草地 (不占道路), 只从下沿接出道路。
     for (const auto* list : {&castleCellsBlue, &castleCellsRed}) {
         for (const Cell& cell : *list)
-            put(cell.first, cell.second, Grass);
+            put(cell.first, cell.second, WarMapTile::Grass);
     }
     road(2, blueExitRow);
     road(3, blueExitRow);
@@ -182,11 +198,11 @@ Result generate(int cols, int rows, uint32_t seed)
     std::vector<Cell> candidates;
     for (int r = 1; r < rows - 1; ++r) {
         for (int c = 1; c < cols - 1; ++c) {
-            if (tiles[index(c, r, cols)] != Grass || castleOccupies(c, r))
+            if (tiles[index(c, r, cols)] != WarMapTile::Grass || castleOccupies(c, r))
                 continue;
             bool nearRoad = false;
             forEachNeighbor(c, r, cols, rows, [&](int nc, int nr) {
-                if (tiles[index(nc, nr, cols)] == Road)
+                if (tiles[index(nc, nr, cols)] == WarMapTile::Road)
                     nearRoad = true;
             });
             if (nearRoad)
@@ -222,7 +238,7 @@ Result generate(int cols, int rows, uint32_t seed)
         return false;
     };
     const auto walkable = [&](int c, int r) {
-        return inside(c, r, cols, rows) && tiles[index(c, r, cols)] != River &&
+        return inside(c, r, cols, rows) && tiles[index(c, r, cols)] != WarMapTile::Sea &&
                !castleOccupies(c, r) && !mineOccupies(c, r);
     };
 
@@ -288,7 +304,7 @@ Result generate(int cols, int rows, uint32_t seed)
         for (int br : bridges) {
             for (int c = 0; c < cols; ++c)
                 if (!mineOccupies(c, br))
-                    put(c, br, Road);
+                    put(c, br, WarMapTile::Road);
         }
     }
     if (!connected()) {
@@ -296,7 +312,7 @@ Result generate(int cols, int rows, uint32_t seed)
             for (int c = riverCenter - riverWidth - 1;
                  c <= riverCenter + riverWidth + 1; ++c)
                 if (!mineOccupies(c, r))
-                    put(c, r, Grass);
+                    put(c, r, WarMapTile::Grass);
         }
     }
 
@@ -310,4 +326,63 @@ Result generate(int cols, int rows, uint32_t seed)
     return res;
 }
 
-} // namespace rectmap
+const int kDefaultCols = 40;
+const int kDefaultRows = 26;
+
+WarMapUnitConfig guardUnit(int id, WarTeam team, WarUnitKind kind, const Cell& cell)
+{
+    WarMapUnitConfig u;
+    u.id = id;
+    u.team = team;
+    u.kind = kind;
+    // at 与固定图 JSON 同口径: 格中心坐标 (整格索引 + 0.5)。
+    u.at = WarWorldPoint((double)cell.first + 0.5, (double)cell.second + 0.5);
+    // spawnUnitAt 默认就是 Guard, 这里留 None 不再重复下发命令。
+    u.command.type = WarMapUnitCommand::Type::None;
+    return u;
+}
+
+} // namespace
+
+WarMapConfig generateRandomWarMap(uint32_t seed)
+{
+    const uint32_t resolved = seed ? seed : randomSeed();
+    const Result gen = generate(kDefaultCols, kDefaultRows, resolved);
+
+    WarMapConfig cfg;
+    cfg.name = "random";
+    cfg.cols = gen.cols;
+    cfg.rows = gen.rows;
+    cfg.seed = gen.seed;
+    cfg.tiles = gen.tiles;
+    cfg.mines.assign(gen.mines.begin(), gen.mines.end());
+    // 诊断字段: 日志/调试面板用, 不参与玩法。
+    cfg.bridgeRows = gen.bridgeRows;
+    cfg.riverCenter = gen.riverCenter;
+    cfg.riverWidth = gen.riverWidth;
+
+    // 城堡沿用 2x2 默认位置; 按 team 固定下标 blue=0 / red=1。
+    cfg.players = 2;
+    int nextId = 1;
+    for (int team = 0; team < 2; ++team) {
+        WarMapCastleConfig castle;
+        castle.id = nextId++;
+        castle.team = (team == 0) ? WarTeam::Blue : WarTeam::Red;
+        const std::vector<Cell> cells = castleCells(gen.cols, gen.rows, team);
+        castle.at = WarWorldPoint((double)cells.front().first + 0.5,
+                                  (double)cells.front().second + 0.5);
+        cfg.castles.push_back(castle);
+    }
+
+    // 桥头守卫: 蓝方剑士 / 红方弓手, 与旧 spawnInitialGuards() 一致。
+    for (const Cell& c : gen.blueGuards)
+        cfg.units.push_back(guardUnit(nextId++, WarTeam::Blue, WarUnitKind::Sword, c));
+    for (const Cell& c : gen.redGuards)
+        cfg.units.push_back(guardUnit(nextId++, WarTeam::Red, WarUnitKind::Archer, c));
+
+    // 胜负统一走配置: 拆掉红城(下标 1), 等价于旧随机图的 destroy_enemy_castle。
+    cfg.victory.type = WarMapVictoryConfig::Type::DestroyBuilding;
+    cfg.victory.team = WarTeam::Blue;
+    cfg.victory.building = 1;
+    return cfg;
+}

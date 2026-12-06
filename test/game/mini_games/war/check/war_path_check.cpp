@@ -70,18 +70,24 @@ bool parseTarget(const Json::Value& v, WarPathCheck::CheckTarget& t, std::string
         return false;
     }
     t.moverId = v["mover"].asInt();
-    if (!v.isMember("goal") || !v["goal"].isArray() || v["goal"].size() < 2 ||
-        !v["goal"][0].isNumeric() || !v["goal"][1].isNumeric()) {
-        err = "check entry needs numeric goal";
-        return false;
-    }
-    t.goal = WarCell((int)std::floor(v["goal"][0].asDouble()),
-                     (int)std::floor(v["goal"][1].asDouble()));
     if (v.isMember("expect") && v["expect"].isString())
         t.expect = v["expect"].asString();
-    if (t.expect != "arrive" && t.expect != "pass" && t.expect != "stuck") {
-        err = "expect must be arrive, pass or stuck";
+    if (t.expect != "arrive" && t.expect != "pass" && t.expect != "stuck" &&
+        t.expect != "dead" && t.expect != "alive") {
+        err = "expect must be arrive, pass, stuck, dead or alive";
         return false;
+    }
+    if (t.expect == "dead" || t.expect == "alive") {
+        // 存活/死亡检查不需要目标格; 给个哨兵值便于统一打印。
+        t.goal = WarCell(-1, -1);
+    } else {
+        if (!v.isMember("goal") || !v["goal"].isArray() || v["goal"].size() < 2 ||
+            !v["goal"][0].isNumeric() || !v["goal"][1].isNumeric()) {
+            err = "check entry needs numeric goal";
+            return false;
+        }
+        t.goal = WarCell((int)std::floor(v["goal"][0].asDouble()),
+                         (int)std::floor(v["goal"][1].asDouble()));
     }
     if (v.isMember("fromStep") && v["fromStep"].isInt()) {
         t.fromStep = v["fromStep"].asInt();
@@ -169,6 +175,7 @@ bool WarPathCheck::loadCurrentCase(WarMapConfig& cfg)
     if (m_caseIndex >= m_cases.size())
         return false;
     const CaseEntry& entry = m_cases[m_caseIndex];
+    m_currentCaseName = entry.name;
     const std::string path = m_dataDir + "/check/" + entry.file;
     std::printf("[check] case %s (%s)\n", entry.name.c_str(), path.c_str());
     if (!readJsonFile(path, m_caseRoot)) {
@@ -191,7 +198,7 @@ bool WarPathCheck::loadCurrentCase(WarMapConfig& cfg)
         check(false, "cannot read base JSON");
         return false;
     }
-    for (const char* key : {"name", "units", "victory"}) {
+    for (const char* key : {"name", "players", "ai", "units", "commands", "victory"}) {
         if (m_caseRoot.isMember(key))
             baseRoot[key] = m_caseRoot[key];
     }
@@ -236,6 +243,15 @@ bool WarPathCheck::loadCurrentCase(WarMapConfig& cfg)
             e.cmd = cmd;
             m_commands.push_back(e);
         }
+    }
+    for (const WarMapUnitCommand& cmd : cfg.commands) {
+        if (cmd.type == WarMapUnitCommand::Type::None && cmd.step == 0)
+            continue;
+        CommandEntry e;
+        e.moverId = cmd.unit;
+        e.step = cmd.step;
+        e.cmd = cmd;
+        m_commands.push_back(e);
     }
     for (WarMapUnitConfig& u : cfg.units) {
         u.command = WarMapUnitCommand();
@@ -290,7 +306,8 @@ void WarPathCheck::finishCaseTargets()
         if (t.done)
             continue;
         t.done = true;
-        t.ok = (t.expect == "stuck");
+        t.ok = (t.expect == "stuck") ||
+               (t.expect == "alive" && t.unit && !t.unit->dead);
         if (t.unit) {
             t.doneX = t.unit->x;
             t.doneY = t.unit->y;
@@ -330,11 +347,29 @@ void WarPathCheck::observe()
     for (CheckTarget& t : m_targets) {
         if (t.done || m_step < t.fromStep)
             continue;
+        // 单位死亡后会被移出精灵层, 每帧重新取, 别用可能失效的旧指针。
+        WarUnit* live = m_scene->findUnit(t.moverId);
+        if (!live) {
+            // 单位已被移除: dead 成立, 也不可能是"走到了终点"。
+            t.done = true;
+            t.ok = (t.expect == "dead" || t.expect == "stuck");
+            continue;
+        }
+        t.unit = live;
         t.doneX = t.unit->x;
         t.doneY = t.unit->y;
+        if (t.expect == "dead") {
+            ++t.steps;
+            if (t.unit->dead) {
+                t.done = true;
+                t.ok = true;
+            }
+            continue;
+        }
         if (t.steps >= t.maxSteps) {
             t.done = true;
-            t.ok = (t.expect == "stuck");
+            t.ok = (t.expect == "stuck") ||
+                   (t.expect == "alive" && !t.unit->dead);
             continue;
         }
         ++t.steps;
@@ -375,6 +410,8 @@ void WarPathCheck::reportCase()
         check(!t.offTerrain, "never steps onto blocked terrain");
         check(t.ok, t.expect == "pass" ? "passes waypoint"
              : t.expect == "stuck" ? "stays stuck as expected"
+             : t.expect == "dead" ? "unit dies"
+             : t.expect == "alive" ? "unit stays alive"
              : "reaches goal after stopping");
         std::printf("  mover %d  steps %d  at (%.1f,%.1f)  goal (%d,%d)  expect=%s  fromStep=%d  %s\n",
                     t.moverId, t.steps, t.doneX, t.doneY,

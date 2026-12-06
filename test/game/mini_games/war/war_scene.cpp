@@ -546,7 +546,9 @@ void WarScene::resetBattleState()
         WarPlayer p;
         p.id = i;
         p.team = (i == 0) ? WarTeam::Blue : WarTeam::Red;
-        p.human = (i == 0 && !m_autoPilot);
+        const bool mapAi = i < (int)m_mapConfig.playerAi.size()
+            ? m_mapConfig.playerAi[i] : (i != 0);
+        p.human = !mapAi && !(m_autoPilot && i == 0);
         p.gold = WarCastleRules::startGold();
         m_players.push_back(std::move(p));
     }
@@ -2141,8 +2143,9 @@ WarUnit* WarScene::spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell,
         onUnitFinished(id, action);
     });
     attachOrders(u);          // 所有单位都挂命令执行树
-    if (team == WarTeam::Red || m_autoPilot)
-        attachAi(u);          // 电脑方 / 托管中的蓝方: 再挂一棵决策树
+    const WarPlayer* owner = playerForTeam(team);
+    if ((owner && !owner->human) || (m_autoPilot && team == WarTeam::Blue))
+        attachAi(u);          // AI player / 托管中的蓝方: 再挂一棵决策树
     setAction(u, "idle");
     return &u;
 }
@@ -2368,8 +2371,18 @@ void WarScene::spawnConfiguredUnits()
         spawned[i] = u;
     }
     for (size_t i = 0; i < m_mapConfig.units.size(); ++i) {
-        if (spawned[i])
-            applyUnitCommand(*spawned[i], m_mapConfig.units[i].command, spawned);
+        if (!spawned[i])
+            continue;
+        for (const WarMapUnitCommand& cmd : m_mapConfig.units[i].commands)
+            applyUnitCommand(*spawned[i], cmd, spawned);
+    }
+    for (const WarMapUnitCommand& cmd : m_mapConfig.commands) {
+        for (size_t i = 0; i < m_mapConfig.units.size(); ++i) {
+            if (m_mapConfig.units[i].id == cmd.unit && spawned[i]) {
+                applyUnitCommand(*spawned[i], cmd, spawned);
+                break;
+            }
+        }
     }
 }
 

@@ -1,0 +1,21 @@
+{
+  "name": "chase kill",
+  "base": "base_all_grass.json",
+  "players": 2,
+  "ai": [false, false],
+  "block": [],
+  "units": [
+    { "id": 1, "team": "blue", "kind": "Castle", "at": [1.5, 10.5] },
+    { "id": 2, "team": "blue", "kind": "Knight", "at": [3.5, 6.5] },
+    { "id": 3, "team": "red", "kind": "Archer", "at": [4.5, 6.5] }
+  ],
+  "commands": [
+    { "unit": 2, "type": "attack_unit", "target": 3, "step": 0 },
+    { "unit": 3, "type": "move", "goal": [18.5, 6.5], "step": 0 }
+  ],
+  "check": [
+    { "mover": 3, "expect": "dead", "fromStep": 0, "maxSteps": 1200 },
+    { "mover": 3, "goal": [18.5, 6.5], "expect": "stuck", "fromStep": 0, "maxSteps": 1200 },
+    { "mover": 2, "expect": "alive", "fromStep": 0, "maxSteps": 1200 }
+  ]
+}

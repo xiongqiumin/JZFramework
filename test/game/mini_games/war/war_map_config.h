@@ -34,10 +34,12 @@ struct WarMapUnitCommand
     };
 
     Type type = Type::None;
+    int unit = -1;                            // 执行者 unit id (顶层 commands 用)
     int step = 0;                             // 到达该逻辑步才执行 (0 = 出生即执行)
     WarWorldPoint goal{0.0, 0.0};             // move / attack_move
     std::vector<WarWorldPoint> points;         // patrol
-    int target = -1;                           // attack_unit / follow: units 数组下标
+    int targetId = -1;                         // attack_unit / follow: 目标 unit id
+    int target = -1;                           // 解析后换算出的 units 数组下标
     int mine = -1;                             // gather
     int castle = -1;                           // attack_castle: castles 数组下标
 };
@@ -83,6 +85,7 @@ struct WarMapConfig
 {
     std::string name;
     int players = 2;                           // player i 对应 team i (0=blue, 1=red)
+    std::vector<bool> playerAi;                // 每个 player 是否由 AI 控制; 空则沿用默认
     int cols = 40;
     int rows = 26;
     unsigned int seed = 0;
@@ -90,6 +93,7 @@ struct WarMapConfig
     std::vector<WarCell> mines;
     std::vector<WarMapCastleConfig> castles;
     std::vector<WarMapUnitConfig> units;
+    std::vector<WarMapUnitCommand> commands;   // 顶层命令: unit id + type + step
     WarMapVictoryConfig victory;
 
     // 诊断字段: 随机图生成器填充, JSON 固定图可留空。只用于日志/调试显示。

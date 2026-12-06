@@ -208,10 +208,10 @@ bool readCommand(const Json::Value& src, WarMapUnitCommand& cmd,
         cmd.type == WarMapUnitCommand::Type::Follow) {
         if (!v.isMember("target") || !v["target"].isInt() ||
             v["target"].asInt() < 0) {
-            err = "attack_unit/follow needs 'target' unit index";
+            err = "attack_unit/follow needs 'target' unit id";
             return false;
         }
-        cmd.target = v["target"].asInt();
+        cmd.targetId = v["target"].asInt();
         return true;
     }
     if (cmd.type == WarMapUnitCommand::Type::Gather) {
@@ -272,6 +272,16 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
         return false;
     }
 
+    if (root.isMember("ai") && root["ai"].isArray()) {
+        const Json::Value& ai = root["ai"];
+        for (Json::ArrayIndex i = 0; i < ai.size(); ++i) {
+            if (!ai[i].isBool()) {
+                err = "'ai' entries must be booleans";
+                return false;
+            }
+            cfg.playerAi.push_back(ai[i].asBool());
+        }
+    }
     if (root.isMember("seed") && root["seed"].isInt())
         cfg.seed = (unsigned int)root["seed"].asInt();
     cfg.tiles.assign((size_t)cfg.cols * cfg.rows, Grass);
@@ -374,22 +384,61 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
         }
         cfg.units.push_back(unit);
     }
-    for (const WarMapUnitConfig& u : cfg.units) {
-        for (const WarMapUnitCommand& c : u.commands) {
-            if (c.target >= (int)cfg.units.size()) {
-                err = "unit command target out of range";
+    // 顶层 commands 与 units 并列: unit 指执行者 id, target 指目标单位 id。
+    if (root.isMember("commands") && root["commands"].isArray()) {
+        const Json::Value& list = root["commands"];
+        for (Json::ArrayIndex i = 0; i < list.size(); ++i) {
+            const Json::Value& v = list[i];
+            if (!v.isObject() || !v.isMember("unit") || !v["unit"].isInt()) {
+                err = "command needs integer 'unit' id";
                 return false;
             }
-            if (c.mine >= (int)cfg.mines.size()) {
-                err = "unit command mine out of range";
+            WarMapUnitCommand cmd;
+            cmd.unit = v["unit"].asInt();
+            if (!readCommand(v, cmd, cfg, err)) {
+                err = "command " + std::to_string(i) + ": " + err;
                 return false;
             }
-            if (c.castle >= (int)cfg.castles.size()) {
-                err = "unit command castle out of range";
+            cfg.commands.push_back(cmd);
+        }
+    }
+    // targetId -> units 下标, 并校验所有命令 (unit 内嵌 + 顶层)。
+    const auto validCommand = [&](WarMapUnitCommand& c) -> bool {
+        if (c.targetId >= 0) {
+            c.target = -1;
+            for (size_t k = 0; k < cfg.units.size(); ++k) {
+                if (cfg.units[k].id == c.targetId) {
+                    c.target = (int)k;
+                    break;
+                }
+            }
+            if (c.target < 0) {
+                err = "command target unit id not found";
                 return false;
             }
         }
+        if (c.target >= (int)cfg.units.size()) {
+            err = "unit command target out of range";
+            return false;
+        }
+        if (c.mine >= (int)cfg.mines.size()) {
+            err = "unit command mine out of range";
+            return false;
+        }
+        if (c.castle >= (int)cfg.castles.size()) {
+            err = "unit command castle out of range";
+            return false;
+        }
+        return true;
+    };
+    for (WarMapUnitConfig& u : cfg.units) {
+        for (WarMapUnitCommand& c : u.commands)
+            if (!validCommand(c))
+                return false;
     }
+    for (WarMapUnitCommand& c : cfg.commands)
+        if (!validCommand(c))
+            return false;
     // 纯地形基础图 (check 的 base): 没有单位也没有城堡, 不做胜负校验。
     if (cfg.units.empty() && cfg.castles.empty()) {
         out = std::move(cfg);

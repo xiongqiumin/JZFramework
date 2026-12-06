@@ -3,28 +3,17 @@
   "base": "base_all_grass.json",
   "block": [[6, 4], [8, 4], [10, 4]],
   "units": [
-    {
-      "id": 2, "team": "blue", "kind": "Knight", "at": [1.5, 6.5],
-      "commands": [
-        { "type": "move", "goal": [7.5, 4.5], "step": 0 },
-        { "type": "move", "goal": [9.5, 4.5], "step": 500 },
-        { "type": "move", "goal": [11.5, 4.5], "step": 1000 }
-      ]
-    },
+    { "id": 2, "team": "blue", "kind": "Knight", "at": [1.5, 6.5] },
     { "id": 1, "team": "blue", "kind": "Castle", "at": [1.5, 10.5] }
   ],
+  "commands": [
+    { "unit": 2, "type": "move", "goal": [7.5, 4.5], "step": 0 },
+    { "unit": 2, "type": "move", "goal": [9.5, 4.5], "step": 500 },
+    { "unit": 2, "type": "move", "goal": [11.5, 4.5], "step": 1000 }
+  ],
   "check": [
-    {
-      "mover": 2, "goal": [7.5, 4.5], "expect": "arrive",
-      "fromStep": 0, "maxSteps": 450
-    },
-    {
-      "mover": 2, "goal": [9.5, 4.5], "expect": "arrive",
-      "fromStep": 500, "maxSteps": 450
-    },
-    {
-      "mover": 2, "goal": [11.5, 4.5], "expect": "arrive",
-      "fromStep": 1000, "maxSteps": 1200
-    }
+    { "mover": 2, "goal": [7.5, 4.5], "expect": "arrive", "fromStep": 0, "maxSteps": 450 },
+    { "mover": 2, "goal": [9.5, 4.5], "expect": "arrive", "fromStep": 500, "maxSteps": 450 },
+    { "mover": 2, "goal": [11.5, 4.5], "expect": "arrive", "fromStep": 1000, "maxSteps": 1200 }
   ]
 }

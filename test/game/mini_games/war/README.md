@@ -26,6 +26,8 @@ test_game_war.exe --test
 - `arrive`（默认）：等 `moveTo` 走停后再判断是否落在 `goal` 上（`straight.json`）。
 - `pass`：经过 `check.pass` 里任一格就算通过，不要求停下；没写 `pass` 时用 `goal` 当路过点（`pass_through.json`）。
 - `stuck`：预期走不到目标。
+- `dead`：预期单位死亡，不需要写 `goal`（`unit_death.json`）。
+- `alive`：到期时目标仍在且未死亡即通过，不需要写 `goal`（`chase_kill.json` 里的蓝骑）。
 
 不传 `--map` 时使用随机地图；传 `--map <json>` 时读取固定地图。固定地图 JSON 格式参考 `maps/blue_only.json`：
 
@@ -49,15 +51,17 @@ test_game_war.exe --test
 ```
 
 - `players` 是玩家数量（1 或 2），player i 对应 team i（0=blue, 1=red）。每个 player 一棵战略树，金币与招募都归 player。
+- `ai` 可选布尔数组，按 player 指定是否由 AI 控制；不写时沿用默认（蓝方玩家、红方 AI）。`chase_kill.json` 用 `"ai": [false, false]` 让红蓝都是玩家。
 - `units[].id` 是非负整数，直接作为运行时单位 id；`m_nextId` 从地图里最大 id + 1 开始，招募/临时单位不会撞号。`check.mover` 也用这个整数 id。
 - 城堡也是 `units` 里的一项，`kind: "Castle"`，只有一个 `at`；占地由城堡自身 footprint（2×2）决定。没有红方城堡时 HUD 显示 `RED none`。
 - 坐标单位是格，可带小数；内部世界坐标 = 格坐标 × 64。
-- `units[].commands` 可给一个单位配多条带 `step` 的命令，按帧依次下发；只写单条时仍用 `units[].command`。
-- `units[].command.type` / `units[].commands[].type` 支持：
+- `commands` 与 `units` 并列：`units` 只负责初始化（id/team/kind/at），命令全部写在顶层 `commands`，每条用 `unit` 指执行者 id、`step` 指定第几步下发；`attack_unit/follow` 的 `target` 也是单位 id。
+- `units[].command` / `units[].commands` 仍可写（普通固定图的简写），check 用例统一用顶层 `commands`。
+- `command.type` 支持：
   - `guard` / `hold`
   - `move` / `attack_move`：需要 `goal`
   - `patrol`：至少需要两个 `points`
-  - `attack_unit` / `follow`：需要 `target`，填 `units` 数组下标
+  - `attack_unit` / `follow`：需要 `target`，填目标单位的 `id`
   - `gather`：需要 `mine` 下标
   - `attack_castle`：可选 `castle` 下标，默认红方城堡
 

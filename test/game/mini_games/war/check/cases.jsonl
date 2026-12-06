@@ -1,2 +1,4 @@
 {"name": "straight", "file": "maps/straight.json"}
 {"name": "pass_through", "file": "maps/pass_through.json"}
+{"name": "unit_death", "file": "maps/unit_death.json"}
+{"name": "chase_kill", "file": "maps/chase_kill.json"}

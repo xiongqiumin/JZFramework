@@ -88,8 +88,11 @@ public:
     // 新建一个任务对象(不复用); wantRoot 是这条任务的工作目录(空 = m_config.rootDir),
     // wantModel 是这条任务选的模型(空 = m_config.model.name)。
     // 到 task.queues 上限时先丢掉已结束的对象; 还满就返回 nullptr 让调用方排队。
+    // bot: 非空时按它的 dir/tools/model/persona 覆盖这条任务的配置(群聊派活用)
     JZAgentCliTask *acquireTask(const std::string &wantRoot, const std::string &wantModel,
-                                std::string &error);
+                                const JZCliBotConfig *bot, std::string &error);
+    // 任务请求里的 bot id(群里 @ 到的那个); 空/查不到 = 不覆盖
+    const JZCliBotConfig *resolveBot(const Json::Value &req) const;
     // 任务结束: 从池里摘掉并 deleteLater(一次性对象)
     void releaseTask(JZAgentCliTask *task);
     // 任务请求里的 rootDir(网页上切换目录): 空 = 用配置; 不是目录则返回空并给 error
@@ -192,6 +195,8 @@ protected:
         std::string taskId;
         std::string rootDir;      // 这条任务的工作目录(入队时已解析校验)
         std::string modelName;    // 这条任务选的模型(入队时已解析校验)
+        std::string botId;        // 群聊 bot(空 = 普通任务); 出队时按它重新查配置
+
         std::function<void(const Json::Value &)> respond;
         std::function<void(JZAgentCliTask *)> onReady;   // 派发前回调, 供宿主接 agent 信号
     };

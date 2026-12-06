@@ -94,6 +94,14 @@ JZAgentTaskStore::~JZAgentTaskStore()
     close();
 }
 
+void JZAgentTaskStore::setDataDir(const std::string &dataDir)
+{
+    if (m_db)
+        return;                     // 已打开就不动: 换库要走 close() -> open()
+    m_dataDir = dataDir;
+    m_dbFile = dataDir + "/tasks.db";
+}
+
 bool JZAgentTaskStore::open(std::string *error)
 {
     close();

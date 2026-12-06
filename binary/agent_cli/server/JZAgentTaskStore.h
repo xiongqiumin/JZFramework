@@ -47,6 +47,10 @@ public:
     explicit JZAgentTaskStore(const std::string &dataDir);
     ~JZAgentTaskStore();
 
+    // 改数据目录(必须在 open() 之前): 配置里的 dataDir 是 init() 时才知道的,
+    // 而成员对象的构造发生在读配置之前。
+    void setDataDir(const std::string &dataDir);
+
     bool open(std::string *error = nullptr);
     void close();
     bool isOpen() const { return m_db != nullptr; }

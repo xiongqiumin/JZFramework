@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>注册 · JZ Agent</title>
+<link rel="stylesheet" href="/ui/tokens.css">
+<link rel="stylesheet" href="/ui/base.css">
+<link rel="stylesheet" href="/ui/components.css">
+<style>
+  html, body { height: 100%; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    background: var(--jz-bg, #0f1115); margin: 0;
+  }
+  .reg-card {
+    width: 380px; max-width: calc(100vw - 32px);
+    background: var(--jz-card-bg, #171a21);
+    border: 1px solid var(--jz-border, #2a2f3a);
+    border-radius: 12px;
+    padding: 28px 24px 22px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.45);
+  }
+  .reg-card h1 { font-size: 18px; margin: 0 0 4px; }
+  .reg-card p  { font-size: 12px; color: var(--jz-text-dim, #8b93a3); margin: 0 0 20px; }
+  .reg-err { color: var(--jz-danger, #e05555); font-size: 12px; min-height: 16px; margin-top: 10px; }
+  .reg-card .jz-btn { width: 100%; justify-content: center; }
+  .reg-foot { margin-top: 16px; font-size: 11px; color: var(--jz-text-dim, #8b93a3); }
+  .reg-foot a { color: #7ea6ff; }
+</style>
+</head>
+<body>
+  <form class="reg-card" id="regForm" autocomplete="off">
+    <h1>加入 JZ Agent</h1>
+    <p>设置一个名字就能开始（管理员会把你拉进群聊）</p>
+
+    <div class="jz-field">
+      <label class="jz-label" for="name">你的名字</label>
+      <input class="jz-input" id="name" name="name" maxlength="32"
+             placeholder="例如：张三" spellcheck="false" autofocus>
+    </div>
+
+    <div class="reg-err" id="err"></div>
+
+    <div class="jz-field" style="margin-top:10px">
+      <button class="jz-btn jz-btn--primary" type="submit" id="submitBtn">创建账号并进入</button>
+    </div>
+
+    <div class="reg-foot">
+      已有账号？<a href="/login">用 token 登录</a>
+    </div>
+  </form>
+
+<script src="/register.js"></script>
+</body>
+</html>

@@ -5,13 +5,17 @@
 
     Heroes3 目录可以给根目录也可以直接给 Data 目录 (里面要有 H3sprite.lod)。
     不给时用环境变量 H3_DATA; 找不到 H3 数据会直接报错退出。
-    运行时没有素材时由 war 场景用 JZSvg 现场生成占位图形, 本脚本只负责真素材导出。
+    没有 H3 数据就没有素材 (war 启动会报错), 本脚本是唯一的素材来源。
 
 输出目录默认是同级的 assets/ (mini_games/war/assets), 可用 -o 或环境变量 HEX_ASSETS 覆盖。
 素材本身不入库 (见 assets/.gitignore), 换机器就用这个脚本重建。
 
-输出布局与 gen_placeholder_assets.py 完全一致 (v2 分级资源):
+输出布局 (v2 分级资源):
     data/*.csv                    玩法/表现数据表 (仓库内维护, 本脚本不生成)
+    data/h3_asset_index.xml       H3sprite.lod 全量素材索引 (生成物, 不入库;
+                                  只记有哪些 DEF/MSK, 不作为导出取值的来源)
+    data/h3_creatures.csv         H3 生物属性表 (H3bitmap.lod/CRTRAITS.TXT 转出,
+                                  生成物, 不入库; 兵种数值由它提供)
     manifest.json                 总览: 版本/data/textures/terrain/animations 索引
     terrain/terrain.png           地形图集; terrain/terrain.json 描述掩码表
     terrain/gold_mine.png
@@ -21,6 +25,11 @@
         sheet.png                 紧裁帧图集 (无空白)
         frames.plist              标准 Cocos2D plist: 帧矩形/sourceSize/offset
         animation.json            本文件自己的 clips/loop/时长/actionSets
+    flags/flags.json              玩家颜色旗帜索引 (色序/帧尺寸/文件/组矩形)
+    flags/flag_<color>.png        8 个玩家色的旗子 (红蓝棕绿橙紫青粉)
+    flags/flag_small_<dir>.png    左右小旗 6 帧横条 (城堡/中立建筑头顶)
+    flags/abf0?_<color>.png       建筑上的玩家色旗帜: ABF01/02/03 x 8 色,
+                                  行 = 10 种旗形/锚点, 列 = 8 帧摆动
     audio/*.wav                   BGM/战斗层/选中/3 种命中音 (war_scene.cpp 按名加载)
 
 路径规则: manifest 里的路径相对 manifest 所在目录; animation.json 里的
@@ -32,8 +41,8 @@ texture/plist 相对它自己所在目录; plist 的 textureFileName 相对 plis
     BUTTON -> select.wav; SWRDWNCE/CAVAWNCE/MONKWNCE -> hit1/2/3.wav。
   * MP3/GRASS.MP3、MP3/COMBAT01.MP3 取一段转成单声道 22050Hz PCM WAV, 并给循环层
     两端做淡入淡出, 避免接缝爆音。
-  * 用 ffmpeg (PATH / FFMPEG 环境变量 / 本机 E:\\libs\\ffmpeg); 找不到就退回
-    gen_placeholder_assets.gen_audio 的合成音, 保证六个文件齐全 (缺音频则静音)。
+  * 用 ffmpeg (PATH / FFMPEG 环境变量 / 本机 E:\\libs\\ffmpeg); 找不到或提取失败
+    就不产出该文件, 游戏侧按"文件不存在"静音, 不再合成兜底音。
 
 导出原则 (不要再加裁剪/补帧逻辑):
   1. 所有动作整组导出: DEF 的 group 里原来有多少帧就写多少帧, 一帧不裁、一帧不补。
@@ -76,7 +85,6 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 import deffmt
 import lodfmt
-import gen_placeholder_assets as placeholder
 
 # 默认输出到脚本上一级的 assets/ (即 mini_games/war/assets), 跟着仓库走
 DEFAULT_OUT = os.path.join(os.path.dirname(BASE), 'assets')
@@ -85,10 +93,11 @@ SOURCE_W, SOURCE_H = 224, 256
 # 全场共用一个缩放框: 先按所有兵种的并集算出唯一 scale, 再统一套用,
 # 这样相对体型与 H3 一致, 又不会留一大片空白。
 BOX_W, BOX_H = 210, 240
-UNIT_W, UNIT_H = placeholder.UNIT_W, placeholder.UNIT_H
-TEAM_COLORS = placeholder.TEAM_COLORS
-UNIT_WEAPONS = {'sword': 'sword', 'archer': 'bow', 'knight': 'lance',
-                'mage': 'staff', 'priest': 'cross'}
+# 阵营色: H3 的 DEF 里, 这些颜色替掉调色板里的蓝色项, 同一份素材烘出两队。
+TEAM_COLORS = {'blue': '#5aaaff', 'red': '#ff6e6e'}
+# 仓库存的玩法数据表: manifest 的 data 索引按这些文件名生成。
+DATA_FILES = ('units.csv', 'skill_effects.csv', 'skills.csv', 'buffs.csv',
+              'stars.csv', 'animations.csv', 'effects.csv')
 
 TILE_SRC, TILE_DST = 32, 64
 TERRAIN_COLS = 48       # 海面一行要放 blob47 的 47 张合成砖
@@ -103,6 +112,19 @@ GOLD_MINE_DEF = 'OVMINES.def'
 GOLD_MINE_FRAME = 6       # PrMinGld
 CASTLE_DEF = 'AVCCAST0.def'      # 冒险地图城堡 (不是城镇界面大图)
 
+# ---- 玩家颜色旗帜 ----
+# 1) itgflags.def: 8 帧 = 8 个玩家色的旗子 (H3 玩家色序: 红蓝棕绿橙紫青粉)
+FLAG_DEF = 'itgflags.def'
+FLAG_COLORS = ('red', 'blue', 'tan', 'green', 'orange', 'purple', 'teal', 'pink')
+# 2) CMFLAGL/R: 17x15 6 帧的左右小旗 (城堡/中立建筑头顶那种)
+SMALL_FLAG_DEFS = (('left', 'CMFLAGL.def'), ('right', 'CMFLAGR.def'))
+# 3) ABF01/02/03 + 颜色字母: 贴在建筑上的玩家色旗帜 (真正标识归属的那面旗)
+#    每个 DEF 10 组 = 10 种旗形/锚点, 每组 8 帧摆动; 三族是同一批旗形在三个高度上。
+FLAG_FAMILIES = ('ABF01', 'ABF02', 'ABF03')
+# 文件名后缀 -> 玩家色 (实测: B 橙 / D 绿 / G 蓝 / K 粉 / L 红 / P 紫 / R 棕 / W 青)
+FLAG_DEF_COLORS = (('B', 'orange'), ('D', 'green'), ('G', 'blue'), ('K', 'pink'),
+                   ('L', 'red'), ('P', 'purple'), ('R', 'tan'), ('W', 'teal'))
+
 # ---- 音频: 文件名与 war_scene.cpp 的 kAudio* 一一对应 ----
 SND_FILE = 'Heroes3.snd'
 SND_SELECT = 'BUTTON'                                 # UI 按钮音 -> 选中单位
@@ -115,28 +137,13 @@ AUDIO_LOOPS = {'bgm.wav': (12.0, 8.0), 'battle.wav': (8.0, 4.0)}
 AUDIO_GAIN = {'bgm.wav': 0.55, 'battle.wav': 0.70}
 LOOP_FADE_SECONDS = 0.20
 # H3 曲子不同段落响度差很大: 直接截取的一段可能只有 -30dB RMS, 听感像没声音。
-# 循环层统一抬到与占位音相当的 RMS, 同时留峰值余量防爆音。
+# 循环层统一抬到目标 RMS, 同时留峰值余量防爆音。
 AUDIO_TARGET_RMS = 0.080
 AUDIO_PEAK_CAP = 0.70
 
-# 名称, LOD 条目, idle组, move组, attack组, die组
-# 组号**按素材实测**, 不要照抄 deffmt.CREATURE_GROUP_NAMES (那张表对这些文件是错的):
-#   g0 = 移动 (迈步, 包围盒宽: 剑士 69x81)
-#   g1 = 站立 (静止, 又窄又高: 剑士 35x89)
-#   g2 = 静止, g5 = 死亡
-#   g11/g12 = 近战向上/向下攻击 —— 近战用 g12
-#   g14/g15 = 远程向上/向下攻击 —— 远程用 g15 (用户逐帧确认的命名)
-# 牧师在 H3 里叫 Monk, DEF 是 Cmonkk.def (没有 CPRIEST.def)。
-# 若本机 H3 版本缺某个 DEF, 会回退到 gen_placeholder_assets 的占位帧,
-# 保证 manifest 里五个兵种两个阵营的 actionSet 都齐全 (war_scene 缺一个就退出)。
-UNITS = [
-    ('sword',  'Csword.def',  2, 0, 12, 5),   # 近战: g12 向下攻击
-    ('archer', 'CLCBOW.def',  2, 0, 15, 5),   # 远程: g15 向下攻击
-    ('knight', 'CCAVLR.def',  2, 0, 12, 5),   # 近战: g12 向下攻击
-    ('mage',   'CMAGE.def',   2, 0, 15, 5),   # 远程: g15 向下攻击
-    ('priest', 'Cmonkk.def',  2, 0, 15, 5),   # 远程: g15 向下攻击
-]
-UNIT_KEYS = [u[0] for u in UNITS]
+# 兵种素材来源: data/units.csv 的 def 列 (仓库内维护), 脚本里不写死 'Csword.def'
+# 这类名字; 阵营色不区分, 同一份 DEF 烘蓝/红两套。
+
 # 非攻击动作每帧显示秒数 (绝对时间, 不随帧数缩放)。
 # die 用 0.15: 死亡组是 6~8 帧, 0.4 会拖到 2s 以上。
 FRAME_SECONDS = {'idle': 0.15, 'walk': 0.15, 'die': 0.15}
@@ -208,9 +215,14 @@ BLOB_MASKS = blob47_masks()
 
 
 # ---- def/LOD 读取 ---------------------------------------------------------
+def find_entry(lod, name):
+    """按 DEF 名在 LOD 里查条目 (大小写不敏感)。"""
+    return next((e for e in lod['entries']
+                 if e['name'].lower() == name.lower()), None)
+
+
 def load_def(lod, name):
-    entry = next((e for e in lod['entries']
-                  if e['name'].lower() == name.lower()), None)
+    entry = find_entry(lod, name)
     if entry is None:
         raise RuntimeError('LOD 中找不到 %s' % name)
     data = lodfmt.extract_entry(lod, entry)
@@ -258,6 +270,207 @@ def green_ratio(img):
     return green / max(1, opaque)
 
 
+# ---- 兵种取帧规格 (代码知识) + 素材索引 (扫描产物) -------------------------
+# H3 生物 DEF 的动作组号: idle/move/die 在全部 C*.def 上实测一致 (g2 静止 / g0 移动 /
+# g5 死亡), 攻击组按近战/远程分 (g12 近战向下 / g15 远程向下)。这是"导出某个兵种该
+# 取哪些帧"的取帧知识, 不属于 LOD 素材本身, 所以不进索引, 只在导出时用。
+CREATURE_GROUPS = (('idle', 2), ('move', 0), ('die', 5))
+ATTACK_GROUPS = {'melee': 12, 'ranged': 15}
+INDEX_FILE = 'h3_asset_index.xml'
+
+# ---- H3 生物属性表 (CRTRAITS.TXT -> data/h3_creatures.csv) -----------------
+# H3bitmap.lod 里的 CRTRAITS.TXT 是 H3 的生物属性表 (GBK, tab 分隔, 前两行表头)。
+# 兵种的 hp/攻防/伤害/速度/造价/产量一律从它来, units.csv 只留项目自己的配置。
+H3_CREATURES_FILE = 'h3_creatures.csv'
+CRTRAITS_LOD = 'H3bitmap.lod'
+CRTRAITS_ENTRY = 'CRTRAITS.TXT'
+# (输出列名, CRTRAITS.TXT 的列下标); 前 9 列是游戏读的, 后面留着做参照。
+# CRTRAITS 列: 0 名字 1 复数 2-7 资源造价 8 金币 9 战力 10 AI值 11 产量 12 巢产量
+#              13 HP 14 速度 15 攻 16 防 17 伤害低 18 伤害高 19 弹药 20 法术
+#              21/22 冒险地图 23 特技说明 24 属性标记
+CRTRAITS_FIELDS = (
+    ('name', 0), ('hp', 13), ('speed', 14), ('attack', 15), ('defense', 16),
+    ('damage_min', 17), ('damage_max', 18), ('cost', 8), ('growth', 11),
+    ('shots', 19), ('fight_value', 9), ('ai_value', 10), ('abilities', 23),
+)
+
+
+def data_file_path(out_dir, name):
+    """数据表查找顺序: 导出目录自带的 data/ 优先, 其次仓库维护的 assets/data/。"""
+    for base in (out_dir, DEFAULT_OUT):
+        path = os.path.join(base, 'data', name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def unit_list_from_csv(out_dir, lod):
+    """兵种导出顺序与素材来源: units.csv 的 icon/def/attack_type + 取帧常量。
+
+    返回 [{'kind','def','groups'(idle,move,attack,die)}], 顺序即导出顺序。
+    kind 取 icon 去 'unit_' 前缀 (与 WarUnitType::resName 同一口径), DEF 取 def 列。
+    没有占位美术了: DEF 不存在或动作组缺失直接报错。
+    """
+    csv_path = data_file_path(out_dir, 'units.csv')
+    if not csv_path:
+        raise RuntimeError('缺少玩法数据表 data/units.csv, 无法确定兵种素材来源')
+    units, seen = [], set()
+    with open(csv_path, newline='', encoding='utf-8') as f:
+        rows = csv.DictReader(line for line in f if not line.startswith('#'))
+        for row in rows:
+            icon = (row.get('icon') or '').strip()
+            kind = icon[5:] if icon.startswith('unit_') else icon
+            kind = (kind or (row.get('kind') or '')).strip().lower()
+            def_name = (row.get('def') or '').strip()
+            if not kind or not def_name:
+                continue   # 不导出素材的行 (如 Hero, 复用别的兵种 actionSet)
+            if not def_name.lower().endswith('.def'):
+                def_name += '.def'
+            if kind in seen:
+                raise RuntimeError('%s: kind 重复 (%s), 每行 icon 必须唯一'
+                                   % (csv_path, kind))
+            seen.add(kind)
+            attack_type = (row.get('attack_type') or '').strip()
+            if attack_type not in ATTACK_GROUPS:
+                raise RuntimeError('%s: 兵种 %s 的 attack_type 必须是 melee/ranged'
+                                   % (csv_path, kind))
+            if find_entry(lod, def_name) is None:
+                missing_asset(kind, def_name, 'DEF 不在 LOD 里')
+            groups = dict(CREATURE_GROUPS, attack=ATTACK_GROUPS[attack_type])
+            units.append({'kind': kind, 'def': def_name,
+                          'groups': (groups['idle'], groups['move'],
+                                     groups['attack'], groups['die'])})
+    if not units:
+        raise RuntimeError('%s 里没有任何带 def 的兵种行' % csv_path)
+    return units
+
+
+def scan_asset_index(lod):
+    """扫 H3sprite.lod 全量条目: def 记画布/帧数/组号表, msk 只记名字。
+
+    只收原始事实 (名字/尺寸/帧数/组号), 不含"哪组是 idle"这类取帧判断。
+    """
+    defs, masks, bad = [], [], []
+    for entry in lod['entries']:
+        name = entry['name']
+        low = name.lower()
+        if low.endswith('.msk'):
+            masks.append(name)
+            continue
+        if not low.endswith('.def'):
+            continue
+        try:
+            d = deffmt.parse_def(lodfmt.extract_entry(lod, entry))
+        except Exception:       # 少数条目结构不是标准 DEF, 单独列出来
+            bad.append(name)
+            continue
+        groups = ' '.join('%d:%d' % (g['group_id'], len(g['frames']))
+                          for g in d['groups'])
+        defs.append((name, d['width'], d['height'],
+                     sum(len(g['frames']) for g in d['groups']), groups))
+    defs.sort()
+    masks.sort()
+    bad.sort()
+    return defs, masks, bad
+
+
+def write_asset_index(path, lod):
+    """把全量素材索引写成 XML (生成物, 不入库)。"""
+    defs, masks, bad = scan_asset_index(lod)
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!--',
+        '  Heroes3 素材索引: H3sprite.lod 全量扫描结果, 只说明"有哪些素材"。',
+        '  不参与导出取值 —— 兵种取哪个 DEF 在 data/units.csv 的 def 列, 取哪些组',
+        '  由 tools/export_assets.py 的取帧常量决定。本文件由导出脚本生成, 不入库。',
+        '    <def name width height frames groups="组号:帧数 ..."/>  动画素材',
+        '    <mask name/>  地形掩码图;   <bad name/>  非标准 DEF 结构的条目',
+        '-->',
+        '<assetIndex version="1" defs="%d" masks="%d" bad="%d">'
+        % (len(defs), len(masks), len(bad)),
+        '  <defs>',
+    ]
+    for name, w, h, frames, groups in defs:
+        lines.append('    <def name="%s" width="%d" height="%d" frames="%d" '
+                     'groups="%s"/>' % (escape(name), w, h, frames, groups))
+    lines += ['  </defs>', '  <masks>']
+    for name in masks:
+        lines.append('    <mask name="%s"/>' % escape(name))
+    lines += ['  </masks>', '  <bad>']
+    for name in bad:
+        lines.append('    <bad name="%s"/>' % escape(name))
+    lines += ['  </bad>', '</assetIndex>', '']
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(lines))
+    print('素材索引: %d defs / %d masks / %d bad -> %s'
+          % (len(defs), len(masks), len(bad), path))
+
+
+def ensure_asset_index(out_dir, lod, lod_path):
+    """索引缺了或比 LOD 旧就重扫 (全量约 1 秒, 生成的索引不入库)。"""
+    path = os.path.join(out_dir, 'data', INDEX_FILE)
+    if (os.path.isfile(path) and
+            os.path.getmtime(path) >= os.path.getmtime(lod_path)):
+        return path
+    write_asset_index(path, lod)
+    return path
+
+
+# ---- H3 生物属性: CRTRAITS.TXT -> data/h3_creatures.csv -------------------
+def read_crtraits(data_dir):
+    """从 H3bitmap.lod 取 CRTRAITS.TXT (GBK) 并解析成生物属性行。"""
+    lod_path = os.path.join(data_dir, CRTRAITS_LOD)
+    if not os.path.isfile(lod_path):
+        raise RuntimeError('找不到 %s (H3 生物属性表 CRTRAITS.TXT 在里面)'
+                           % lod_path)
+    lod = lodfmt.read_lod(lod_path)
+    entry = find_entry(lod, CRTRAITS_ENTRY)
+    if entry is None:
+        raise RuntimeError('%s 里没有 %s' % (CRTRAITS_LOD, CRTRAITS_ENTRY))
+    text = lodfmt.extract_entry(lod, entry).decode('gbk', 'replace')
+    rows = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue                      # 阵营之间的空行
+        cols = [c.strip() for c in line.split('\t')]
+        if cols[0] in ('Name', 'Singular'):
+            continue                      # 两行表头
+        if len(cols) < 24 or not cols[0]:
+            continue
+        if cols[0].startswith('NOT USED'):
+            continue                      # 预留位, 没有生物
+        # 战争机器/箭塔这类不是可招募兵种 (产量 0), 不进兵种表。
+        if not cols[13].isdigit() or int(cols[13]) <= 0 or not cols[11].isdigit() \
+                or int(cols[11]) <= 0:
+            continue
+        rows.append(cols)
+    if not rows:
+        raise RuntimeError('%s 没有解析出任何生物行' % CRTRAITS_ENTRY)
+    return rows
+
+
+def export_h3_creatures(out_dir, data_dir):
+    """把 H3 原表的兵种数值导成 data/h3_creatures.csv (生成物, 不入库)。
+
+    游戏侧 WarSkills 按 units.csv 的 h3 列 (生物名) 到这张表取 hp/攻防/伤害/
+    速度/造价/产量; 名字对不上就是配置错误, 启动直接报错。
+    """
+    rows = read_crtraits(data_dir)
+    path = os.path.join(out_dir, 'data', H3_CREATURES_FILE)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', newline='', encoding='utf-8') as f:
+        f.write('# H3 生物属性: 由 tools/export_assets.py 从 %s/%s 导出, 不入库。\n'
+                % (CRTRAITS_LOD, CRTRAITS_ENTRY))
+        f.write('# units.csv 的 h3 列按 name 查这张表; 数值要改请改 H3 原表。\n')
+        w = csv.writer(f, lineterminator='\n')
+        w.writerow([name for name, _ in CRTRAITS_FIELDS])
+        for cols in rows:
+            w.writerow([cols[i] for _, i in CRTRAITS_FIELDS])
+    print('H3 生物属性: %d 行 -> %s' % (len(rows), path))
+    return path
+
+
 # ---- 动画规格 (animations.csv 是权威) -------------------------------------
 def read_anims(out_dir):
     """读仓库维护的 animations.csv, 缺失时用内置默认值。"""
@@ -281,17 +494,11 @@ def read_anims(out_dir):
     return out
 
 
-def fallback_frames(key, team, anims):
-    """DEF 缺失时的占位帧, 与 gen_placeholder_assets 的形状/动作一致。"""
-    out = {}
-    for action, clip_name, _ in ACTIONS:
-        # 占位图没有原始组, 帧数才取 animations.csv; 真 DEF 路径整组导出、不裁不补。
-        n = anims[clip_name][0]
-        src_action = 'move' if action == 'walk' else action
-        out[action] = [placeholder.unit_frame_img(
-            UNIT_WEAPONS[key], TEAM_COLORS[team], src_action, i)
-            for i in range(n)]
-    return out
+def missing_asset(kind, def_name, why):
+    """素材缺失/动作组不全一律报错: 不再有用占位图顶替的分支。"""
+    raise RuntimeError('兵种 %s 的素材不可用 (%s): %s\n'
+                       '检查 units.csv 的 def 列与 H3 数据是否完整。'
+                       % (kind, def_name, why))
 
 
 # ---- 旋转 / 规范件烘焙 -----------------------------------------------------
@@ -423,8 +630,8 @@ def build_table(baked, table_size, base):
 
 
 # ---- 素材来源: H3 数据 ----------------------------------------------------
-def collect_from_h3(lod, anims):
-    """读三套地形 def + 兵种 + 城堡 + 金矿。"""
+def collect_from_h3(lod, units):
+    """读三套地形 def + 兵种 (DEF 名来自 units.csv 的 def 列) + 城堡 + 金矿。"""
     src = {'grass': [], 'road': [], 'sea': [],
            'units': {}, 'castle': None, 'mine': None}
 
@@ -447,15 +654,14 @@ def collect_from_h3(lod, anims):
     # 先扫一遍所有兵种的全部动作, 取内容并集。后面所有帧共用这个窗口和缩放,
     # 只做一次全局归一化 -> 兵种间相对大小与 H3 一致, 整体又填满帧画布。
     boxes = []
-    for key, def_name, idle_g, move_g, atk_g, die_g in UNITS:
-        entry = next((e for e in lod['entries']
-                      if e['name'].lower() == def_name.lower()), None)
+    for u in units:
+        entry = find_entry(lod, u['def'])
         if entry is None:
             continue
         data = lodfmt.extract_entry(lod, entry)
         d = deffmt.parse_def(data)
         for g in d['groups']:
-            if g['group_id'] in (idle_g, move_g, atk_g, die_g):
+            if g['group_id'] in u['groups']:
                 for fr in g['frames']:
                     b = frame_image(data, d, fr).getbbox()
                     if b:
@@ -469,17 +675,14 @@ def collect_from_h3(lod, anims):
         gbox, min(BOX_W / max(1, gbox[2] - gbox[0]),
                   BOX_H / max(1, gbox[3] - gbox[1]))))
 
-    for key, def_name, idle_g, move_g, atk_g, die_g in UNITS:
-        entry = next((e for e in lod['entries']
-                      if e['name'].lower() == def_name.lower()), None)
+    for u in units:
+        key, def_name, groups = u['kind'], u['def'], u['groups']
+        idle_g, move_g, atk_g, die_g = groups
+        entry = find_entry(lod, def_name)
         if entry is None:
-            print('  %-7s DEF %s 不在 LOD, 用占位帧' % (key, def_name))
-            src['units'][key] = {team: fallback_frames(key, team, anims)
-                                 for team in TEAM_COLORS}
-            continue
+            missing_asset(key, def_name, 'DEF 不在 LOD 里')
         data = lodfmt.extract_entry(lod, entry)
         d = deffmt.parse_def(data)
-        groups = (idle_g, move_g, atk_g, die_g)
         teams = {}
         for team, color in TEAM_COLORS.items():
             raw = {
@@ -489,9 +692,9 @@ def collect_from_h3(lod, anims):
                 'die': raw_group_frames(data, d, die_g, color),
             }
             if any(not raw[a] for a in ('idle', 'walk', 'attack', 'die')):
-                print('  %-7s DEF %s 动作组缺失, 用占位帧' % (key, def_name))
-                teams[team] = fallback_frames(key, team, anims)
-                continue
+                missing_asset(key, def_name,
+                              '动作组缺失, 现有组 %s'
+                              % sorted(g['group_id'] for g in d['groups']))
             # 全场同一个 gbox + scale, 不逐兵种归一化。
             flat = [im for action, _, _ in ACTIONS for im in raw[action]]
             fitted = iter(fit_frames(flat, gbox))
@@ -516,6 +719,107 @@ def collect_from_h3(lod, anims):
         mine = mine.crop(box)
     src['mine'] = mine.resize((mine.width * 2, mine.height * 2), Image.NEAREST)
     return src
+
+
+# ---- 玩家颜色旗帜 ----------------------------------------------------------
+def export_flags(lod, out_dir):
+    """导出玩家颜色旗帜 (城堡/中立建筑头顶那个标识身份的小旗)。
+
+        flags/flags.json            色序 + 帧尺寸 + 文件索引
+        flags/flag_<color>.png      8 个玩家色静态旗 (整帧不裁, 保留旗杆位置)
+        flags/flag_small_<dir>.png  左右朝向的小旗, 6 帧横向拼一条
+    """
+    flags_dir = os.path.join(out_dir, 'flags')
+    os.makedirs(flags_dir, exist_ok=True)
+    data, d = load_def(lod, FLAG_DEF)
+    ims = [frame_image(data, d, fr) for fr in d['groups'][0]['frames']]
+    if len(ims) < len(FLAG_COLORS):
+        raise RuntimeError('%s 只有 %d 帧, 需要 %d 个玩家色'
+                           % (FLAG_DEF, len(ims), len(FLAG_COLORS)))
+    colors = []
+    for name, im in zip(FLAG_COLORS, ims):
+        file_name = 'flag_%s.png' % name
+        im.save(os.path.join(flags_dir, file_name))
+        colors.append({'name': name, 'file': file_name})
+    defs = {'frameSize': [ims[0].width, ims[0].height], 'colors': colors}
+    print('flags: %d 个玩家色 <- %s' % (len(colors), FLAG_DEF))
+
+    small = {}
+    for direction, def_name in SMALL_FLAG_DEFS:
+        data, d = load_def(lod, def_name)
+        frames = [frame_image(data, d, fr) for fr in d['groups'][0]['frames']]
+        if not frames:
+            raise RuntimeError('%s 没有帧' % def_name)
+        w = max(im.width for im in frames)
+        h = max(im.height for im in frames)
+        sheet = Image.new('RGBA', (w * len(frames), h), (0, 0, 0, 0))
+        for i, im in enumerate(frames):
+            sheet.paste(im, (i * w, 0), im)
+        file_name = 'flag_small_%s.png' % direction
+        sheet.save(os.path.join(flags_dir, file_name))
+        small[direction] = {'file': file_name, 'frameSize': [w, h],
+                            'frames': len(frames)}
+        print('flags: 小旗 %-5s %d 帧 <- %s' % (direction, len(frames), def_name))
+    defs['small'] = small
+    defs['banners'] = export_banner_flags(lod, flags_dir)
+
+    path = os.path.join(flags_dir, 'flags.json')
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(defs, f, ensure_ascii=False, indent=2)
+        f.write('\n')
+    print('flags def ->', path)
+    return defs
+
+
+def export_banner_flags(lod, flags_dir):
+    """贴建筑上的玩家色旗帜: ABF01/02/03 × 8 色, 每族每色一张表。
+
+    表布局: 行 = 组 (10 种旗形/锚点), 列 = 帧 (8 帧摆动), 单元格左上对齐;
+    groups 里记每组在 96x64 画布里的矩形, 画的时候按对象位置把内容贴上去。
+    """
+    files = []
+    for family in FLAG_FAMILIES:
+        for code, color in FLAG_DEF_COLORS:
+            def_name = '%s%s.def' % (family, code)
+            entry = find_entry(lod, def_name)
+            if entry is None:
+                raise RuntimeError('缺少玩家色旗帜 %s' % def_name)
+            data = lodfmt.extract_entry(lod, entry)
+            d = deffmt.parse_def(data)
+            rows = []
+            for g in sorted(d['groups'], key=lambda g: g['group_id']):
+                ims = [frame_image(data, d, fr) for fr in g['frames']]
+                boxes = [im.getbbox() for im in ims if im.getbbox()]
+                if not boxes:
+                    continue
+                box = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                       max(b[2] for b in boxes), max(b[3] for b in boxes))
+                rows.append((g['group_id'], box,
+                             [im.crop(box) for im in ims]))
+            if not rows:
+                raise RuntimeError('%s 没有可用的帧' % def_name)
+            cols = max(len(r[2]) for r in rows)
+            cw = max(c.width for r in rows for c in r[2])
+            ch = max(c.height for r in rows for c in r[2])
+            sheet = Image.new('RGBA', (cw * cols, ch * len(rows)), (0, 0, 0, 0))
+            groups = []
+            for ri, (gid, box, cells) in enumerate(rows):
+                for ci, im in enumerate(cells):
+                    sheet.paste(im, (ci * cw, ri * ch), im)
+                groups.append({'id': gid, 'frames': len(cells),
+                               'rect': [box[0], box[1],
+                                        box[2] - box[0], box[3] - box[1]]})
+            file_name = '%s_%s.png' % (family.lower(), color)
+            sheet.save(os.path.join(flags_dir, file_name))
+            files.append({'family': family.lower(), 'color': color,
+                          'def': def_name, 'file': file_name,
+                          'canvas': [d['width'], d['height']],
+                          'cellSize': [cw, ch], 'cols': cols,
+                          'groups': groups})
+    print('flags: 建筑旗帜 %d 张表 (%s x %d 色, 每张 10 组 x 8 帧)'
+          % (len(files), '/'.join(FLAG_FAMILIES), len(FLAG_DEF_COLORS)))
+    return {'cellNote': 'row=group, col=frame, 左上对齐; rect 是该组在原画布里的位置',
+            'files': files}
 
 
 # ---- 写地形图集 + 掩码表头 ------------------------------------------------
@@ -690,15 +994,19 @@ def write_unit_plist(path, placed, source_box):
         f.write('\n'.join(lines))
 
 
-def export_units(unit_groups, out_dir, anims):
-    """每个 (兵种, 阵营) 一个目录: sheet.png + frames.plist + animation.json。"""
+def export_units(unit_groups, out_dir, anims, units):
+    """每个 (兵种, 阵营) 一个目录: sheet.png + frames.plist + animation.json。
+
+    兵种顺序与 set 名都按 units 表来 (表里不区分红蓝, 阵营色只是调色板烘法)。
+    """
     units_dir = os.path.join(out_dir, 'units')
     os.makedirs(units_dir, exist_ok=True)
     legacy = cleanup_legacy_unit_pngs(units_dir)
     if legacy:
         print('units: removed %d legacy grid sheets' % legacy)
     textures, animations = {}, {}
-    for key in UNIT_KEYS:
+    for u in units:
+        key = u['kind']
         groups = unit_groups[key]
         icon = make_icon(groups['blue']['idle'][0])
         icon.save(os.path.join(units_dir, 'unit_%s.png' % key))
@@ -750,13 +1058,14 @@ def export_units(unit_groups, out_dir, anims):
     return textures, animations
 
 
-def build_manifest(unit_groups, out_dir):
-    """v2 manifest 只做总览: 数据/贴图/地形描述/动画文件索引。"""
+def build_manifest(unit_groups, out_dir, units, flags):
+    """v2 manifest 只做总览: 数据/贴图/地形描述/旗帜/动画文件索引。"""
     man = {
         'version': 2,
         'data': dict((name[:-4], {'file': 'data/' + name})
-                     for name in placeholder.DATA_FILES),
+                     for name in DATA_FILES),
         'terrain': 'terrain/terrain.json',
+        'flags': 'flags/flags.json',
         'textures': {
             'terrain': {'file': 'terrain/terrain.png'},
             'gold_mine': {'file': 'terrain/gold_mine.png'},
@@ -765,8 +1074,16 @@ def build_manifest(unit_groups, out_dir):
         },
         'animations': {},
     }
+    # 玩家颜色旗帜: 每个色一个纹理 key, 小旗按朝向一个 key (6 帧横条)。
+    for c in flags['colors']:
+        man['textures']['flag_%s' % c['name']] = {'file': 'flags/' + c['file']}
+    for direction, info in flags['small'].items():
+        man['textures']['flag_small_%s' % direction] = {'file': 'flags/' + info['file']}
+    for item in flags['banners']['files']:
+        man['textures']['flag_%s_%s' % (item['family'], item['color'])] = \
+            {'file': 'flags/' + item['file']}
     textures, animations = export_units(
-        unit_groups, out_dir, read_anims(out_dir))
+        unit_groups, out_dir, read_anims(out_dir), units)
     man['textures'].update(textures)
     man['animations'].update(animations)
     return man
@@ -885,13 +1202,12 @@ def normalize_wav(path, target_rms=AUDIO_TARGET_RMS, peak_cap=AUDIO_PEAK_CAP):
 
 
 def export_audio(out_dir, data_dir):
-    """先写合成兜底音, 再用 H3 真素材覆盖能提取的部分。"""
+    """从 H3 素材里转出引擎能播的 PCM WAV (提不出来的就缺文件, 游戏侧静音)。"""
     audio_dir = os.path.join(out_dir, 'audio')
     os.makedirs(audio_dir, exist_ok=True)
-    placeholder.gen_audio(out_dir)
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
-        print('audio: 未找到 ffmpeg, 全部用合成音')
+        print('audio: 未找到 ffmpeg, 跳过音频导出 (游戏侧静音)')
         return
 
     got = []
@@ -923,7 +1239,7 @@ def export_audio(out_dir, data_dir):
             fade_loop_wav(dst)
             normalize_wav(dst)
             got.append('%s<-%s' % (target, source))
-    print('audio: %d/6 来自 H3 (%s), 其余为合成音' %
+    print('audio: %d/6 来自 H3 (%s), 缺的静音' %
           (len(got), ', '.join(got) if got else '无'))
 
 
@@ -942,26 +1258,31 @@ def main(argv=None):
     data_dir = resolve_h3_data(args.h3_data)
     if not data_dir:
         parser.error('找不到 H3 数据 (H3sprite.lod): %s\n'
-                     '运行时无素材会由 war 场景用 SVG 现场生成, 本脚本不再生成占位素材。'
+                     '没有 H3 数据就导不出素材, war 启动会直接报错。'
                      % (args.h3_data or '<未指定>'))
     print('H3 数据:', data_dir)
 
     out_dir = args.out
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(os.path.join(out_dir, 'castles'), exist_ok=True)
-    anims = read_anims(out_dir)   # 数据表由仓库维护, 这里只读
-    src = collect_from_h3(lodfmt.read_lod(
-        os.path.join(data_dir, 'H3sprite.lod')), anims)
+    lod_path = os.path.join(data_dir, 'H3sprite.lod')
+    lod = lodfmt.read_lod(lod_path)
+    # 兵种素材来源在 units.csv 的 def 列; 素材索引是纯扫描产物, 缺/旧就重扫。
+    units = unit_list_from_csv(out_dir, lod)
+    ensure_asset_index(out_dir, lod, lod_path)
+    export_h3_creatures(out_dir, data_dir)   # 兵种数值表 (H3 原表, 不入库)
+    src = collect_from_h3(lod, units)
 
     src['castle'].save(os.path.join(out_dir, 'castles', 'castle_blue.png'))
     red_castle(src['castle']).save(
         os.path.join(out_dir, 'castles', 'castle_red.png'))
     export_terrain(src, out_dir)
+    flags = export_flags(lod, out_dir)
     export_audio(out_dir, data_dir)
 
     manifest_path = os.path.join(out_dir, 'manifest.json')
     with open(manifest_path, 'w', encoding='utf-8') as f:
-        json.dump(build_manifest(src['units'], out_dir), f,
+        json.dump(build_manifest(src['units'], out_dir, units, flags), f,
                   ensure_ascii=False, indent=2)
         f.write('\n')
     print('manifest ->', manifest_path)

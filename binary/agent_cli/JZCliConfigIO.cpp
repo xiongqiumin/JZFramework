@@ -532,6 +532,59 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         }
     }
 
+    // bots[]: 群聊里的 bot 定义(**唯一真源**在 cli 配置, server 只读)。
+    //   id 必填且 cli 内唯一 —— 群里 @ 就是按它找人的, 重名会派给错的 bot。
+    const Json::Value *bots = findConfigMember(root, "", "bots");
+    if (bots && !bots->isNull())
+    {
+        if (!bots->isArray())
+        {
+            error = "bots 必须是数组";
+            return false;
+        }
+        for (Json::ArrayIndex i = 0; i < bots->size(); ++i)
+        {
+            const Json::Value &v = (*bots)[i];
+            if (!v.isObject())
+            {
+                error = "bots[" + std::to_string(i) + "] 必须是对象";
+                return false;
+            }
+            JZCliBotConfig bc;
+            JZJsonStream bs(&v);
+            bs.readMemberDefault("id", bc.id, std::string());
+            bs.readMemberDefault("name", bc.name, std::string());
+            bs.readMemberDefault("description", bc.description, std::string());
+            bs.readMemberDefault("dir", bc.dir, std::string());
+            bs.readMemberDefault("model", bc.model, std::string());
+            if (bc.id.empty())
+            {
+                error = "bots[" + std::to_string(i) + "].id 不能为空";
+                return false;
+            }
+            if (bc.name.empty())
+                bc.name = bc.id;
+            const Json::Value *tools = v.isMember("tools") ? &v["tools"] : nullptr;
+            if (tools && tools->isArray())
+            {
+                for (Json::ArrayIndex k = 0; k < tools->size(); ++k)
+                {
+                    if ((*tools)[k].isString() && !(*tools)[k].asString().empty())
+                        bc.tools.push_back((*tools)[k].asString());
+                }
+            }
+            for (const JZCliBotConfig &old : config.bots)
+            {
+                if (old.id == bc.id)
+                {
+                    error = "bots[" + std::to_string(i) + "].id 重复: " + bc.id;
+                    return false;
+                }
+            }
+            config.bots.push_back(bc);
+        }
+    }
+
     // 日志(全局项, 不归终端)
     cfg.str("logFile", config.logFile);
     cfg.flag("logRotateDaily", config.logRotateDaily);

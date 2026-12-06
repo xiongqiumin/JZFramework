@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "JZAgentChatStore.h"    // 账号/协作空间/群聊: SQLite(chat.db)
 #include "JZAgentCliTask.h"      // JZCliConfig: 内置 agent 与 cli 共用配置
 #include "JZAgentTaskStore.h"    // 任务历史: SQLite 摘要库
 #include "JZJson.h"
@@ -31,9 +32,9 @@ class JZHttpRequest;
 // ---------------------------------------------------------------------------
 
 // 后台网页 / 管理 API 配置
-//   HTTPS 只做加密(单向 TLS: 客户端不认证)。客户端证书(mTLS)那一套已于 2026-11-14 移除,
-//   应用层鉴权(登录 / token)后续再做 —— 在那之前, 谁能连上这个端口谁就能管理,
-//   所以默认只绑 127.0.0.1, 对外开放必须靠网络隔离。
+//   HTTPS 只做加密(单向 TLS: 客户端不认证)。
+//   鉴权只有一种: 账号(**users 表**), token 既是登录凭据也是免登陆凭据。
+//   默认只绑 127.0.0.1, 对外开放必须靠网络隔离。
 //   只有显式 ssl.enabled=false 才会退回明文(启动时打警告)。
 struct JZCliServerHttpConfig
 {
@@ -49,18 +50,8 @@ struct JZCliServerHttpConfig
     // 只报 TCP 对端, 不替应用改来源地址。
     bool trustProxy = false;
 
-    // 应用层鉴权口令。**sslEnabled=true 时必填**(否则启动失败): TLS 只加密, 不认证
-    // 调用方 —— 端口一旦不可信网络可达, 谁都能起停 agent、下发任务。
-    // 校验范围: /api/* (静态页/JS 不需要, 否则连登录入口都加载不出来)。
-    // 来源优先级: cookie "jz_token" > X-JZ-Token > Authorization: Bearer。
-    // ⚠ 不支持 ?token=<...> —— URL 会进浏览器历史 / Referer / 反向代理 access log,
-    //   HTTPS 保护不了这些记录(脚本/调试请用上面两个头)。
-    std::string token;
-
-    // 失败封禁: 同一 IP 在 5 分钟窗口内**带错** authMaxFails 次 → 封 authBanSeconds 秒。
-    // ⚠ 只统计"带了 token 但不匹配"的请求: 浏览器第一次打开页面必然先打几条 /api/*
-    //   (那时还没输入 token), 把它们算成爆破会让正常用户被自己封掉。
-    // 目的是挡"对着 token 爆破"的脚本; 真人偶发输错不该被锁, 所以默认 5 次/5 分钟。
+    // 登录失败封禁: 同一 IP 在 5 分钟窗口内**带错 token** authMaxFails 次 → 封 authBanSeconds 秒。
+    // 只作用于登录接口; 其它接口带错 token 直接 401, 不计数(否则刷新页面就把自己封了)。
     int authMaxFails = 5;
     int authBanSeconds = 300;
 
@@ -111,6 +102,7 @@ struct JZCliServerOnlineAgent
     int contextWindow = 0;        // 当前模型上下文窗口(cli 上报)
     std::string modelWindows;     // 各模型窗口 JSON 对象字符串(cli 上报)
     std::string nodes;         // 节点清单 JSON 数组字符串(cli 上报)
+    std::string bots;          // bot 清单 JSON 数组字符串(cli 配置里的 bots[])
     bool busy = false;
     int round = 0;
     std::string taskId;
@@ -127,6 +119,13 @@ struct JZCliServerConfig
     // logRotateDaily=true 时按天切成 Server-yyyyMMdd.log。
     std::string logFile;
     bool logRotateDaily = false;
+
+    // 数据目录(任务库 / 群聊库 / ctx / agents.json 都在它下面); 空 = <exeDir>/data
+    // 2026-12-06 之前这些路径是硬编码 applicationDirPath()+"/data", 多实例部署会互相踩。
+    std::string dataDir;
+
+    // 体验页根目录(agent 产出的静态 html, 群聊里内嵌快照也读它); 空 = <dataDir>/sites
+    std::string sitesDir;
 
     // 后台网页 / 管理 API
     JZCliServerHttpConfig http;
@@ -214,7 +213,86 @@ public:
     void servePage(JZHttpServerClient *client, const JZHttpRequest &req, const std::string &name);
     void onDashboard(JZHttpServerClient *client, const JZHttpRequest &req);
 
+    // -----------------------------------------------------------------------
+    // 账号 / 群聊 / 协作空间(2026-12-06)
+    //   鉴权模型: token = 凭据, cookie = 同一个 token(免登陆)。
+    //   普通用户只进群聊; 管理员额外能进管理台(/manage 与现有 agent/task API)。
+    // -----------------------------------------------------------------------
+    struct JZChatSession
+    {
+        std::string userId;
+        std::string name;
+        std::string role;        // admin / member
+        bool valid = false;
+        bool isAdmin() const { return valid && role == "admin"; }
+    };
+
+    // ---- 登录 ----
+    void onApiAuthLogin(JZHttpServerClient *client, const JZHttpRequest &req);
+    void onApiAuthLogout(JZHttpServerClient *client, const JZHttpRequest &req);
+    void onApiAuthMe(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 用邀请码注册: 管理员生成链接, 用户自己填名字建号并直接登录
+    void onApiAuthRegister(JZHttpServerClient *client, const JZHttpRequest &req);
+
+    // ---- 后台(仅 admin) ----
+    void onApiAdminUsers(JZHttpServerClient *client, const JZHttpRequest &req);      // GET 列表
+    // 注册邀请: GET 列表 / POST 生成一条新链接
+    void onApiAdminInvites(JZHttpServerClient *client, const JZHttpRequest &req);
+    void onApiAdminUserUpdate(JZHttpServerClient *client, const JZHttpRequest &req); // 改角色/禁用/重置 token
+    void onApiAdminSpaces(JZHttpServerClient *client, const JZHttpRequest &req);     // GET 列表 / POST 新建
+    void onApiAdminSpaceDetail(JZHttpServerClient *client, const JZHttpRequest &req);
+    void onApiAdminSpaceMembers(JZHttpServerClient *client, const JZHttpRequest &req);
+    void onApiAdminBots(JZHttpServerClient *client, const JZHttpRequest &req);       // 在线 cli 上报的 bot 清单
+
+    // ---- 群聊(登录用户) ----
+    void onApiChannels(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 列表 / POST 新建
+    void onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 拉取 / POST 发送
+    void onApiMessageDelete(JZHttpServerClient *client, const JZHttpRequest &req);
+    void onApiSpaceMembersView(JZHttpServerClient *client, const JZHttpRequest &req); // 右侧成员列表
+
+    // ---- 体验页(同源, 强制 CSP sandbox) ----
+    void onSiteFile(JZHttpServerClient *client, const JZHttpRequest &req);
+
 private:
+    // 登录守卫: 取会话 / 校验; 返回 false 表示已经回过包。
+    JZChatSession sessionOf(const JZHttpRequest &req) const;
+    // /api/* 的鉴权总闸(挂在 setAuthFilter 上): 白名单放行, 其余按登录/角色判定
+    bool httpAuthGuard(JZHttpServerClient *client, const JZHttpRequest &req);
+    bool adminGuard(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 登录失败计数(只给 /api/auth/login 用)
+    bool loginBanned(JZHttpServerClient *client, const JZHttpRequest &req, int &retryAfterSec);
+    void noteLoginFail(const std::string &ip);
+    void noteLoginOk(const std::string &ip);
+
+    std::string dataDir() const;
+    std::string sitesDir() const;
+
+    // ---- 群聊内部 ----
+    void chatDispatchMentions(const JZChatMessage &msg, const Json::Value &mentions,
+                              const JZChatSession &who, const std::string &channelId,
+                              const std::string &spaceId);
+    // task 事件回流(只收 reply / 终态; 工具与思考只更新 typing)
+    void chatOnTaskEvent(const std::string &taskId, const std::string &type,
+                         const Json::Value &data);
+    // 任务收尾: 把累积的 reply 落成一条 bot 消息并清掉 typing
+    void chatFinishRun(const std::string &taskId);
+    void chatBroadcast(const std::string &spaceId, const std::string &event, const Json::Value &v);
+    void chatTyping(const std::string &spaceId, const std::string &channelId,
+                    const std::string &botKey, const std::string &botName, bool on);
+    std::string chatSpaceOfChannel(const std::string &channelId) const;
+    bool chatCanSeeChannel(const JZChatSession &s, const std::string &channelId,
+                           std::string &spaceId) const;
+    void chatInvalidateMembers(const std::string &spaceId);
+    void chatLoadMembers(const std::string &spaceId);
+    // bot 清单: agentId -> JSON 数组字符串(hello 上报, 离线保留最后一份)
+    std::string botsOfAgent(const std::string &agentId) const;
+    bool findBot(const std::string &botKey, Json::Value &bot, std::string &agentId,
+                 std::string &botId) const;
+    Json::Value allBotsJson() const;
+    void saveBotCache();
+    void loadBotCache();
+
+
     bool startHttp(std::string &error);
     bool startHub(std::string &error);   // 起控制面(JZNetServer)
     // 这个 agentId 是否还值得打开(在线/内置/离线档案/本地子进程) —— 首页按 cookie 跳转前校验
@@ -253,8 +331,6 @@ private:
     };
     std::map<std::string, AuthFailRecord> m_authFails;
     JZMutex m_authMutex;
-    // 鉴权总闸: 返回 false 表示"已经回过包(401/403)", 请求到此为止
-    bool httpAuthGuard(JZHttpServerClient *client, const JZHttpRequest &req);
     void pruneAuthFails();         // 由 5s 巡检调用, 防 map 无限长
 
     // ---- 控制面 ----
@@ -279,11 +355,34 @@ private:
     //   agent 快照(event: agents)、删除通知(event: deleted)。事件名已经能区分类型,
     //   拆成两条连接只是多占一个同域连接 + 多一份保活/回收逻辑, 没有收益。
     //   上行(提交/取消/删除)仍是普通 POST —— SSE 单向。
-    std::vector<JZHttpServerClient*> m_pageStreams;    // GET /api/events
-    void openPageStream(JZHttpServerClient *client);
+    struct PageStream
+    {
+        JZHttpServerClient *client = nullptr;
+        std::string userId;
+        std::string role;
+    };
+    std::vector<PageStream> m_pageStreams;    // GET /api/events
+    void openPageStream(JZHttpServerClient *client, const JZHttpRequest &req);
     void removePageStream(JZHttpServerClient *client);
     void broadcastPageEvent(const std::string &name, const Json::Value &v);
     void broadcastAgentEvent();
+
+    // ---- 账号 / 群聊(chat.db) ----
+    JZAgentChatStore *m_chat = nullptr;
+    // 在跑的 bot 回帖: taskId -> 上下文(只用于把 reply 落到哪条消息/哪个频道)
+    struct ChatRun
+    {
+        std::string taskId, channelId, spaceId, botKey, agentId, botName, text;
+        long long startedAt = 0;
+        long long lastTypingMs = 0;
+        bool failed = false;
+    };
+    std::map<std::string, ChatRun> m_chatRuns;
+    // cli 上报的 bot 清单: agentId -> bots JSON 数组字符串
+    std::map<std::string, std::string> m_botCache;
+    std::string m_botCacheFile;
+    // 空间 -> 用户 id 列表(广播时按它过滤; 成员变更时失效)
+    std::map<std::string, std::vector<std::string> > m_spaceUsers;
 
     // ---- 远端文件操作(文件树 / 目录选择器) ----
     // 目标 agent 跑在本进程时直接读盘; 跑在别的机器上时经控制面把 op 转给 cli,

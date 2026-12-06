@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理后台 · JZ Agent</title>
+<link rel="stylesheet" href="/ui/tokens.css">
+<link rel="stylesheet" href="/ui/base.css">
+<link rel="stylesheet" href="/ui/components.css">
+<style>
+  body { margin: 0; background: var(--jz-bg, #0f1115); color: var(--jz-text, #dfe4ee); }
+  #top {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 20px; border-bottom: 1px solid var(--jz-border, #2a2f3a);
+  }
+  #top .title { font-size: 14px; font-weight: 600; }
+  #top .who { font-size: 12px; color: var(--jz-text-dim, #8b93a3); }
+  #top .sp { flex: 1; }
+  #tabs { display: flex; gap: 4px; padding: 12px 20px 0; }
+  .tab {
+    padding: 7px 14px; border-radius: 6px 6px 0 0; cursor: pointer;
+    font-size: 13px; color: var(--jz-text-dim, #8b93a3);
+  }
+  .tab.is-active { background: rgba(90,140,255,.16); color: #fff; }
+  #body { padding: 16px 20px 40px; }
+  .panel { display: none; }
+  .panel.is-active { display: block; }
+  .bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .bar .sp { flex: 1; }
+  .grid2 { display: grid; grid-template-columns: 300px minmax(0,1fr); gap: 16px; }
+  .list-item {
+    padding: 9px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  }
+  .list-item:hover { background: rgba(255,255,255,.05); }
+  .list-item.is-active { background: rgba(90,140,255,.16); }
+  .list-item .sub { font-size: 11px; color: var(--jz-text-dim, #8b93a3); margin-top: 2px; }
+  .kv { font-size: 12.5px; line-height: 1.9; }
+  .kv b { display: inline-block; min-width: 74px; color: var(--jz-text-dim, #8b93a3); font-weight: 400; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 12px;
+    padding: 3px 8px; border-radius: 12px; background: rgba(255,255,255,.06);
+  }
+  .chip .x { cursor: pointer; opacity: .55; }
+  .chip .x:hover { opacity: 1; color: #e05555; }
+  .token-box {
+    font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+    background: rgba(0,0,0,.35); padding: 10px; border-radius: 6px;
+    word-break: break-all; user-select: all; margin: 8px 0;
+  }
+  .jz-dialog { position: fixed; inset: 0; margin: auto; width: 460px; height: fit-content;
+    background: #1b1f27; border: 1px solid var(--jz-border, #2a2f3a); border-radius: 10px;
+    z-index: 50; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+  .empty { color: var(--jz-text-dim, #8b93a3); font-size: 12.5px; padding: 20px 0; }
+</style>
+</head>
+<body>
+<div id="top">
+  <span class="title">管理后台</span>
+  <span class="who" id="who"></span>
+  <span class="sp"></span>
+  <a class="jz-btn jz-btn--ghost jz-btn--sm" href="/chat">进入群聊</a>
+  <a class="jz-btn jz-btn--ghost jz-btn--sm" href="/">Agent 管理台</a>
+  <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnLogout">退出</button>
+</div>
+
+<div id="tabs">
+  <div class="tab is-active" data-tab="users">用户</div>
+  <div class="tab" data-tab="spaces">协作空间</div>
+  <div class="tab" data-tab="bots">Bot</div>
+</div>
+
+<div id="body">
+
+  <!-- 用户 -->
+  <div class="panel is-active" data-panel="users">
+    <div class="bar">
+      <span class="jz-label" style="margin:0">用户自己用邀请链接注册；注册完成后到「协作空间」把他加进群聊</span>
+      <span class="sp"></span>
+      <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewInvite">+ 生成邀请链接</button>
+    </div>
+    <div class="jz-table-wrap">
+      <table class="jz-table" id="userTable">
+        <thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建</th><th>最近登录</th><th class="jz-table__num">操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <h3 style="font-size:13px;margin:22px 0 8px">注册邀请</h3>
+    <div class="jz-table-wrap">
+      <table class="jz-table" id="inviteTable">
+        <thead><tr><th>邀请链接</th><th>状态</th><th>有效期</th><th class="jz-table__num">操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- 空间 -->
+  <div class="panel" data-panel="spaces">
+    <div class="bar">
+      <span class="jz-label" style="margin:0">协作空间 = 成员(人 + bot)的权限边界，空间内可以有多个群聊</span>
+      <span class="sp"></span>
+      <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewSpace">+ 新建空间</button>
+    </div>
+    <div class="grid2">
+      <div id="spaceList"></div>
+      <div id="spaceDetail"><div class="empty">选择左侧空间查看成员</div></div>
+    </div>
+  </div>
+
+  <!-- bot -->
+  <div class="panel" data-panel="bots">
+    <div class="bar">
+      <span class="jz-label" style="margin:0">bot 定义在 cli 配置的 <code>bots[]</code> 里；这里只列出已上报的</span>
+      <span class="sp"></span>
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshBots">刷新</button>
+    </div>
+    <div class="jz-table-wrap">
+      <table class="jz-table" id="botTable">
+        <thead><tr><th>名称</th><th>id</th><th>所属 cli</th><th>目录</th><th>工具</th><th>状态</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+</div>
+
+<!-- 通用弹窗 -->
+<div class="jz-dialog" id="dlg" hidden>
+  <div class="jz-dialog__hd">
+    <span class="jz-dialog__title" id="dlgTitle"></span>
+    <button class="jz-dialog__x" id="dlgX">×</button>
+  </div>
+  <div class="jz-dialog__bd" id="dlgBody"></div>
+  <div class="jz-dialog__ft" id="dlgFoot"></div>
+</div>
+
+<script src="/common.js"></script>
+<script src="/manage.js"></script>
+</body>
+</html>

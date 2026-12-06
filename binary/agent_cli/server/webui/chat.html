@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>群聊 · JZ Agent</title>
+<link rel="stylesheet" href="/ui/tokens.css">
+<link rel="stylesheet" href="/ui/base.css">
+<link rel="stylesheet" href="/ui/components.css">
+<link rel="stylesheet" href="/chat.css">
+</head>
+<body data-page="chat">
+<div id="layout">
+
+  <!-- 左: 空间 + 群聊 -->
+  <aside id="side">
+    <div class="side-top">
+      <div class="brand">JZ Agent</div>
+      <div class="me" id="meName"></div>
+    </div>
+    <div class="side-scroll" id="spaceList"></div>
+    <div class="side-foot">
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnNewChannel">+ 新建群聊</button>
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnLogout">退出</button>
+    </div>
+  </aside>
+
+  <!-- 中: 消息流 -->
+  <main id="main">
+    <header id="head">
+      <div class="head-title">
+        <span id="channelName">选择一个群聊</span>
+        <span class="head-sub" id="channelSub"></span>
+      </div>
+      <div class="head-actions">
+        <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnMembers">成员</button>
+      </div>
+    </header>
+
+    <div id="thread"></div>
+
+    <div id="composer">
+      <div id="mentionPop" class="mention-pop" hidden></div>
+      <textarea id="input" rows="1" placeholder="输入消息，@ 可提及成员或 bot…"></textarea>
+      <div class="composer-bar">
+        <span class="composer-tip" id="composerTip"></span>
+        <button class="jz-btn jz-btn--primary" id="btnSend">发送</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- 右: 成员列表 -->
+  <aside id="members">
+    <div class="members-hd">成员</div>
+    <div id="memberList" class="members-list"></div>
+  </aside>
+
+</div>
+
+<div id="dlgChannel" class="jz-dialog" hidden>
+  <div class="jz-dialog__hd"><span class="jz-dialog__title">新建群聊</span>
+    <button class="jz-dialog__x" data-close="1">×</button></div>
+  <div class="jz-dialog__bd">
+    <div class="jz-field">
+      <label class="jz-label">群名</label>
+      <input class="jz-input" id="dlgChannelName" placeholder="例如：注册流程设计">
+    </div>
+    <div class="jz-field">
+      <label class="jz-label">所属空间</label>
+      <select class="jz-input" id="dlgChannelSpace"></select>
+    </div>
+  </div>
+  <div class="jz-dialog__ft">
+    <button class="jz-btn jz-btn--ghost" data-close="1">取消</button>
+    <button class="jz-btn jz-btn--primary" id="dlgChannelOk">创建</button>
+  </div>
+</div>
+
+<script src="/common.js"></script>
+<script src="/chat.js"></script>
+</body>
+</html>

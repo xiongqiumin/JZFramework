@@ -10,14 +10,11 @@
 
    约定:
      - 管理台的"任务日志"只列 origin=user(人下发的); agent 内部派活不算一条用户任务。
-     - 网页提交验证链路临时下线: 设置里的验证命令不再保存/不再随任务提交; 后端能力保留。
-     - token: server 的 http.token 校验 /api/*。网页把输入框的值写进 cookie `jz_token`,
-       浏览器之后**每个请求**(fetch / EventSource / 静态资源)都会自动带上。401 会弹出输入框。
-       ⚠ 不支持 ?token=<...>: URL 会进浏览器历史 / Referer / 反向代理 access log, HTTPS 拦不住;
-         脚本请用 X-JZ-Token / Authorization: Bearer 头。
+     - 鉴权: 账号体系, 身份是登录接口下发的 HttpOnly cookie(浏览器每请求自动带)。
+       401 一律跳 /login; 403(不是管理员)跳 /chat。这里不碰 token。
    ========================================================================== */
 
-const PAGE = document.body.dataset.page || 'agents';
+const PAGE = document.body.dataset.page || 'agent';
 const api = (p) => '/api/' + p;
 const QS = new URLSearchParams(location.search);
 // URL 里的这个哨兵表示"当前是新建任务态", 刷新/窗口隐藏恢复都不能被历史任务顶掉。
@@ -57,119 +54,16 @@ const WORKING = [S.SUBMITTED, S.WORKING, S.INPUT_REQUIRED, S.AUTH_REQUIRED];
 
 /* ---------------- 基础工具 ---------------- */
 
-const TOKEN_KEY = 'jz.http.token';
-const TOKEN_COOKIE = 'jz_token';          // 与服务端 checkHttpToken 约定的 cookie 名
-const VERIFY_KEY = 'jz.http.verifyCmd';
 const MODEL_KEY = 'jz.http.modelName';    // 本次任务选的模型; 空 = 跟随 agent 配置
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
-function cookieGet(name) {
-  const all = document.cookie ? document.cookie.split(';') : [];
-  for (const kv of all) {
-    const i = kv.indexOf('=');
-    if (i < 0) continue;
-    if (kv.slice(0, i).trim() === name) return decodeURIComponent(kv.slice(i + 1).trim());
-  }
-  return '';
-}
-function cookieSet(name, value, days) {
-  // Secure 只在 https 下加: 明文 http(本机调试)加 Secure 浏览器会直接丢掉这条 cookie
-  const secure = location.protocol === 'https:' ? '; Secure' : '';
-  // SameSite=Strict 而不是 Lax: token 是身份凭据, 不能让"别的站点的顶层 GET 导航"
-  // 借浏览器之手自动带上(那是 CSRF; Lax 恰恰放行顶层 GET)。页面 HTML 本身不鉴权,
-  // 从外部链接点进来照样能打开 —— 之后页内 fetch/EventSource 都是同源, cookie 照发。
-  document.cookie = name + '=' + encodeURIComponent(value) +
-    '; Path=/; Max-Age=' + (days > 0 ? days * 86400 : 0) + '; SameSite=Strict' + secure;
-}
-function authToken() { return cookieGet(TOKEN_COOKIE) || lsGet(TOKEN_KEY); }
-function setAuthToken(t) {
-  t = (t || '').trim();
-  lsSet(TOKEN_KEY, t);
-  cookieSet(TOKEN_COOKIE, t, t ? 30 : 0);   // 30 天; 空值 = 删除
-}
-/* token 只走 cookie(浏览器每请求自动带), **不再支持 ?token=<...>**:
-   token 一旦进 URL 就会落到浏览器历史、Referer, 以及反向代理的 access log 里 ——
-   HTTPS 只保证"路上"看不到, 拦不住这些记录。脚本请用 X-JZ-Token / Bearer 头。
-   EventSource 不能设请求头, 所以 SSE 靠同源 cookie(不受此影响)。 */
 
-/* token 输入浮层: 401 时出现; 保存后写 cookie 再 reload。
-   为什么不放在设置弹窗里就完事: 设置入口本身就在页面上, 而没 token 时页面数据全是空的,
-   用户根本不知道该去点齿轮 —— 直接在请求失败时把人拦住最省事。 */
-/* 鉴权被拒(401 / 403 banned)统一入口: 返回 true 表示"已经给人看过了", 调用方别再报网络错。 */
-function authDenied(status, j) {
-  j = j || {};
-  if (status === 403 && j.banned) { showBanNotice(j.retryAfterSec || 60, j.error); return true; }
-  if (status === 401) { showTokenGate(j.error || '这台 server 需要 token'); return true; }
+/* 鉴权被拒统一入口: 返回 true 表示"已经处理过了", 调用方别再报网络错。
+   身份就是登录接口下发的 HttpOnly cookie(浏览器每请求自动带), 前端不碰 token。 */
+function authDenied(status) {
+  if (status === 401) { location.replace('/login'); return true; }
+  if (status === 403) { location.replace('/chat'); return true; }   // 不是管理员: 普通用户只有群聊
   return false;
-}
-
-/* 连错太多次被临时封禁: 只提示, 别再让人输(输了也是 403)。到点自动 reload 重试。 */
-let BAN_NOTICE = null;
-function showBanNotice(sec, why) {
-  sec = Math.max(1, parseInt(sec, 10) || 60);
-  if (BAN_NOTICE) return;
-  const box = document.createElement('div');
-  box.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;' +
-    'justify-content:center;background:rgba(0,0,0,.55);font:14px/1.6 system-ui,sans-serif';
-  const card = document.createElement('div');
-  card.style.cssText = 'background:#fff;color:#222;border-radius:10px;padding:20px 22px;' +
-    'max-width:360px;box-shadow:0 10px 40px rgba(0,0,0,.35)';
-  const title = document.createElement('div');
-  title.style.cssText = 'font-weight:600;margin-bottom:6px';
-  title.textContent = '尝试次数过多';
-  const body = document.createElement('div');
-  body.style.cssText = 'color:#666';
-  card.appendChild(title);
-  card.appendChild(body);
-  box.appendChild(card);
-  document.body.appendChild(box);
-  BAN_NOTICE = box;
-  let left = sec;
-  const tick = () => {
-    body.textContent = (why || 'token 连续错误，已临时封禁') +
-      '；' + left + ' 秒后自动重试。';
-    if (left-- <= 0) { location.reload(); return; }
-    setTimeout(tick, 1000);
-  };
-  tick();
-}
-
-let TOKEN_GATE = null;
-function showTokenGate(msg) {
-  if (TOKEN_GATE) { TOKEN_GATE.style.display = 'flex'; return; }
-  const box = document.createElement('div');
-  box.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;' +
-    'justify-content:center;background:rgba(0,0,0,.55);font:14px/1.6 system-ui,sans-serif';
-  const card = document.createElement('div');
-  card.style.cssText = 'background:#fff;color:#222;border-radius:10px;padding:20px 22px;' +
-    'min-width:320px;box-shadow:0 10px 40px rgba(0,0,0,.35)';
-  card.innerHTML = '<div style="font-weight:600;margin-bottom:6px">需要访问 token</div>' +
-    '<div style="color:#666;margin-bottom:10px">' + (msg || '') +
-    '<br>token 由 server.json 的 <code>http.token</code> 配置。</div>';
-  const input = document.createElement('input');
-  input.type = 'password';
-  input.placeholder = '粘贴 token';
-  input.value = authToken();
-  input.style.cssText = 'width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #ccc;' +
-    'border-radius:6px;margin-bottom:10px;font:inherit';
-  const btn = document.createElement('button');
-  btn.textContent = '保存并进入';
-  btn.style.cssText = 'padding:8px 14px;border:0;border-radius:6px;background:#2f6feb;color:#fff;' +
-    'font:inherit;cursor:pointer';
-  const go = () => {
-    const v = (input.value || '').trim();
-    if (!v) { input.focus(); return; }
-    setAuthToken(v);
-    location.reload();
-  };
-  btn.addEventListener('click', go);
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
-  card.appendChild(input);
-  card.appendChild(btn);
-  box.appendChild(card);
-  document.body.appendChild(box);
-  TOKEN_GATE = box;
-  setTimeout(() => input.focus(), 0);
 }
 
 function showFatal(text) {
@@ -2106,9 +2000,6 @@ function toggleModelMenu(e) {
 /* ---- 设置弹窗 ---- */
 function openSettings() {
   const dlg = document.getElementById('dlgSettings');
-  // 网页提交验证链路临时下线: 不再回填验证命令
-  // document.getElementById('fVerify').value = lsGet(VERIFY_KEY);
-  document.getElementById('fToken').value = authToken();
   const fModel = document.getElementById('fModel');
   if (fModel) {
     fModel.value = selectedModel();
@@ -2123,9 +2014,6 @@ function closeSettings() {
   if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
 }
 function saveSettings() {
-  // 网页提交验证链路临时下线: 不再保存验证命令
-  // lsSet(VERIFY_KEY, document.getElementById('fVerify').value.trim());
-  setAuthToken(document.getElementById('fToken').value);
   const fModel = document.getElementById('fModel');
   if (fModel) lsSet(MODEL_KEY, fModel.value.trim());
   closeSettings();
@@ -3458,11 +3346,7 @@ function initMobile() {
 
 /* ============================ 启动 ============================ */
 
-if (PAGE === 'agents') {
-  loadAgentsPage();
-  const btn = document.getElementById('btnRefresh');
-  if (btn) btn.onclick = loadAgentsPage;
-} else if (PAGE === 'agent') {
+if (PAGE === 'agent') {
   initChatPage();
   if (IS_MOBILE) initMobile();
 } else if (PAGE === 'tasks') {

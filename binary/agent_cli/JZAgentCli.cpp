@@ -301,10 +301,37 @@ std::string JZAgentCli::resolveModelName(const Json::Value &req, std::string &er
     return want;
 }
 
-JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::string &wantModel,
-                                        std::string &error)
+const JZCliBotConfig *JZAgentCli::resolveBot(const Json::Value &req) const
 {
-    const std::string root = wantRoot.empty() ? m_config.rootDir : wantRoot;
+    if (!req.isObject() || !req.isMember("bot") || !req["bot"].isString())
+        return nullptr;
+    const std::string id = req["bot"].asString();
+    if (id.empty())
+        return nullptr;
+    for (const JZCliBotConfig &b : m_config.bots)
+    {
+        if (b.id == id)
+            return &b;
+    }
+    jzWarning() << "任务请求里的 bot 不在配置中, 已按普通任务执行:" << id.c_str();
+    return nullptr;
+}
+
+static bool isAbsPath(const std::string &p)
+{
+    return !p.empty() && (p[0] == '/' || p[0] == '\\' || (p.size() > 1 && p[1] == ':'));
+}
+
+JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::string &wantModel,
+                                        const JZCliBotConfig *bot, std::string &error)
+{
+    std::string root = wantRoot.empty() ? m_config.rootDir : wantRoot;
+    // bot 有独立目录时以它为准(相对 rootDir 展开) —— "每个 bot 一个目录"的落点。
+    if (bot && !bot->dir.empty())
+    {
+        root = isAbsPath(bot->dir) ? bot->dir : (root + "/" + bot->dir);
+        root = codeNormalizePath(root);
+    }
     // **不复用任务对象**: 一个任务 = 一个全新的 JZAgent + 终端 + 工具表 + 系统提示。
     // 重建就是 new 几个对象(毫秒级), 省这点开销不值得冒"残留状态串到下一轮"的风险;
     // 工作目录/模型/技能这些也天然不会串。所以这里只处理"腾位置 + 新建"。
@@ -330,6 +357,16 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
     cfg.rootDir = root;
     if (!wantModel.empty())
         cfg.selectedModel = wantModel;   // 一次性的任务对象, 改这里不会串到别的任务
+    // bot 覆盖: 人格 + 工具白名单 + 模型。三者都只作用于这条任务的任务对象。
+    if (bot)
+    {
+        if (!bot->description.empty())
+            cfg.persona = bot->description;
+        if (!bot->tools.empty())
+            cfg.toolAllow = bot->tools;
+        if (!bot->model.empty())
+            cfg.selectedModel = bot->model;
+    }
     if (!t->init(cfg, error))
     {
         t->deleteLater();
@@ -431,7 +468,20 @@ void JZAgentCli::pumpQueue()
     while (!m_pending.empty())
     {
         std::string error;
-        JZAgentCliTask *t = acquireTask(m_pending.front().rootDir, m_pending.front().modelName, error);
+        const JZCliBotConfig *bot = nullptr;
+        if (!m_pending.front().botId.empty())
+        {
+            for (const JZCliBotConfig &b : m_config.bots)
+            {
+                if (b.id == m_pending.front().botId)
+                {
+                    bot = &b;
+                    break;
+                }
+            }
+        }
+        JZAgentCliTask *t = acquireTask(m_pending.front().rootDir, m_pending.front().modelName,
+                                        bot, error);
         if (!t)
             break;
         QueuedTask q = m_pending.front();
@@ -466,10 +516,11 @@ void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Jso
         if (respond) respond(e);
         return;
     }
+    const JZCliBotConfig *bot = resolveBot(req);
     if (m_pending.empty())
     {
         std::string error;
-        JZAgentCliTask *t = acquireTask(root, model, error);
+        JZAgentCliTask *t = acquireTask(root, model, bot, error);
         if (t)
         {
             if (onReady)
@@ -502,6 +553,7 @@ void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Jso
     q.taskId = taskId;
     q.rootDir = root;
     q.modelName = model;
+    q.botId = bot ? bot->id : std::string();
     q.respond = respond;
     q.onReady = onReady;
     m_pending.push_back(q);
@@ -720,6 +772,27 @@ void JZAgentCli::startServerLink()
     cfg.modelWindows = Json::FastWriter().write(modelWindowsJson());
     while (!cfg.modelWindows.empty() && (cfg.modelWindows.back() == '\n' || cfg.modelWindows.back() == '\r'))
         cfg.modelWindows.pop_back();
+    // bot 清单: 群里能邀请的就是这里面的项。服务器只读不写, 定义始终以 cli 配置为准。
+    {
+        Json::Value arr(Json::arrayValue);
+        for (const JZCliBotConfig &b : m_config.bots)
+        {
+            Json::Value o(Json::objectValue);
+            o["id"] = b.id;
+            o["name"] = b.name.empty() ? b.id : b.name;
+            o["description"] = b.description;
+            o["dir"] = b.dir;
+            o["model"] = b.model;
+            Json::Value tools(Json::arrayValue);
+            for (const std::string &t : b.tools)
+                tools.append(t);
+            o["tools"] = tools;
+            arr.append(o);
+        }
+        cfg.bots = Json::FastWriter().write(arr);
+        while (!cfg.bots.empty() && (cfg.bots.back() == '\n' || cfg.bots.back() == '\r'))
+            cfg.bots.pop_back();
+    }
     cfg.host = m_config.server.host;
     cfg.port = m_config.server.port;
     cfg.token = m_config.server.token;

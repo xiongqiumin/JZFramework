@@ -1,10 +1,16 @@
 # 玩法数据表 (data/*.csv) 与 manifest.json 入库。
-# 图片/音频由 war/tools/gen_placeholder_assets.py (占位) 或 export_assets.py (H3 真素材) 生成, 不入库:
-#   python ../tools/gen_placeholder_assets.py
+# 图片/音频由 war/tools/export_assets.py 从 H3 数据导出, 不入库:
+#   python ../tools/export_assets.py "F:\xiong\游戏\Heroes3"
 # clone 后先跑一次生成图片/音频, 否则 war 启动缺 manifest 引用的贴图会报错 (缺音频则静音)。
 *.png
 *.wav
 *.plist
 terrain/terrain.json
+flags/flags.json
 **/animation.json
+# H3 素材索引由 export_assets.py 扫 H3sprite.lod 全量生成 (只做索引, 不参与取值), 不入库。
+data/h3_asset_index.xml
+# H3 生物属性表 (hp/攻防/伤害/速度/造价/产量) 由 export_assets.py 从 H3bitmap.lod 的
+# CRTRAITS.TXT 导出, 游戏启动时读它; 不入库 (H3 原始数据), 换机器重跑导出即可。
+data/h3_creatures.csv
 !.gitignore

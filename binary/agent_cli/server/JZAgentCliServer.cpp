@@ -1,6 +1,7 @@
 #include "JZAgentCliServer.h"
 
 #include "JZNet/JZNetServer.h"   // 控制面(hub): cli 出站连进来的 JZNetServer
+#include "JZAgentAuth.h"          // token 哈希 / 登录 cookie
 #include "JZAgentHubPacket.h"    // 控制面协议(cli <-> server)
 #include "JZHttpServer.h"        // 后台网页 / 管理 API
 #include "JZHttpStaticFiles.h"
@@ -373,6 +374,39 @@ private:
     std::string m_file;
 };
 
+// 账号 / 群聊 / 后台的 handler: 形状与上面完全一致, 用一个宏避免十几份复制粘贴
+#define JZ_CHAT_HANDLER(NAME, METHOD)                                              \
+    class NAME : public JZHttpHandler                                              \
+    {                                                                              \
+    public:                                                                        \
+        explicit NAME(JZAgentCliServer *s) : m_s(s) {}                              \
+        void handle(JZHttpServerClient *c, const JZHttpRequest &r) override         \
+        {                                                                          \
+            m_s->METHOD(c, r);                                                     \
+        }                                                                          \
+    private:                                                                       \
+        JZAgentCliServer *m_s;                                                     \
+    };
+
+JZ_CHAT_HANDLER(ApiAuthLoginHandler, onApiAuthLogin)
+JZ_CHAT_HANDLER(ApiAuthLogoutHandler, onApiAuthLogout)
+JZ_CHAT_HANDLER(ApiAuthMeHandler, onApiAuthMe)
+JZ_CHAT_HANDLER(ApiAuthRegisterHandler, onApiAuthRegister)
+JZ_CHAT_HANDLER(ApiAdminInvitesHandler, onApiAdminInvites)
+JZ_CHAT_HANDLER(ApiAdminUsersHandler, onApiAdminUsers)
+JZ_CHAT_HANDLER(ApiAdminUserUpdateHandler, onApiAdminUserUpdate)
+JZ_CHAT_HANDLER(ApiAdminSpacesHandler, onApiAdminSpaces)
+JZ_CHAT_HANDLER(ApiAdminSpaceDetailHandler, onApiAdminSpaceDetail)
+JZ_CHAT_HANDLER(ApiAdminSpaceMembersHandler, onApiAdminSpaceMembers)
+JZ_CHAT_HANDLER(ApiAdminBotsHandler, onApiAdminBots)
+JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
+JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
+JZ_CHAT_HANDLER(ApiMessageDeleteHandler, onApiMessageDelete)
+JZ_CHAT_HANDLER(ApiSpaceMembersViewHandler, onApiSpaceMembersView)
+JZ_CHAT_HANDLER(SiteFileHandler, onSiteFile)
+
+#undef JZ_CHAT_HANDLER
+
 class ApiTaskCancelHandler : public JZHttpHandler
 {
 public:
@@ -609,33 +643,22 @@ static void respondText(JZHttpServerClient *client, const JZHttpRequest &req, in
 
 // 任务回包是**异步**的(等 cli 跑完), 那时请求对象早没了 —— 只能用 buffer 版本。
 // ---------------------------------------------------------------------------
-// /api/* 的应用层鉴权(见 JZCliServerHttpConfig::token)
+// /api/* 的应用层鉴权(见 JZAgentAuth.h)
 //
-// 为什么只护 /api/*: 静态页 / app.js / css 是"拿到也没用"的东西, 而登录框本身要靠它们
+// 为什么只护 /api/*: 静态页 / JS / css 是"拿到也没用"的东西, 而登录页本身要靠它们
 // 才能加载出来 —— 把静态资源也护上, 用户永远看不到可以输入 token 的界面。
 //
 // token 来源优先级:
-//   1) cookie  jz_token=...   ← 网页把输入框里的值写进 cookie, 浏览器之后**每个请求**都带
-//   2) header  X-JZ-Token: ...
+//   1) cookie  jz_user=...    ← 登录成功后由服务端下发(HttpOnly); 浏览器之后**每个请求**都带
+//   2) header  X-JZ-Token: ...   ← 脚本/自动化
 //   3) header  Authorization: Bearer ...
 // ⚠ **不支持** ?token=<...>: URL 会进浏览器历史 / Referer / 反向代理的 access log,
 //   HTTPS 只保护传输过程, 保护不了这些记录。脚本/调试请改用上面两个头。
 // ---------------------------------------------------------------------------
-static bool tokenEquals(const string &a, const string &b)
-{
-    // 常量时间比较: 别让"第几个字节开始不同"从响应时间上泄漏出去
-    if (a.size() != b.size())
-        return false;
-    unsigned char diff = 0;
-    for (size_t i = 0; i < a.size(); i++)
-        diff |= (unsigned char)(a[i] ^ b[i]);
-    return diff == 0;
-}
-
 // 从请求里取 token(cookie > query > 头); 取不到返回空串
 static string tokenFromRequest(const JZHttpRequest &req)
 {
-    string tk = req.cookie("jz_token");
+    string tk = req.cookie(jzAuthCookieName());
     if (tk.empty())
         tk = req.header("X-JZ-Token");
     if (tk.empty())
@@ -963,7 +986,7 @@ static Json::Value agentToJson(JZCliServerAgentInstance *inst)
 // ===========================================================================
 JZAgentCliServer::JZAgentCliServer(JZObject *parent)
     : JZObject(parent)
-    , m_taskStore(JZPlatform::applicationDirPath() + "/data")
+    , m_taskStore(std::string())
 {
     m_taskStore.setPayloadBuilder([this](TaskRecord &r) {
         ensureTaskDetail(r);
@@ -995,6 +1018,8 @@ JZAgentCliServer::~JZAgentCliServer()
         delete kv.second;
     }
     m_agents.clear();
+    delete m_chat;
+    m_chat = nullptr;
 }
 
 // 整文件读成文本(证书/私钥/CA 都是 PEM 文本); 读不到返回 false
@@ -1013,6 +1038,28 @@ static bool readTextFile(const string &path, string &out)
 bool JZAgentCliServer::init(const JZCliServerConfig &config, std::string &error)
 {
     m_config = config;
+
+    // 数据目录: 空 = <exeDir>/data。任务库/群聊库/ctx/agents.json 全在它下面。
+    // 成员对象在构造时还不知道配置, 所以这里再设一次(必须在 open 之前)。
+    m_taskStore.setDataDir(dataDir());
+    m_botCacheFile = dataDir() + "/bots.json";
+
+    // 账号 + 群聊库: 打不开就直接失败 —— 没有它就是"未初始化", 起来也只能登录不了。
+    {
+        JZDir dbDir;
+        dbDir.mkpath(dataDir());
+        m_chat = new JZAgentChatStore(dataDir());
+        string chatError;
+        if (!m_chat->open(chatError))
+        {
+            error = "群聊库打开失败(" + m_chat->dbFile() + "): " + chatError +
+                    " —— 请先运行 tools/init_db.py 初始化";
+            return false;
+        }
+        loadBotCache();
+        if (m_chat->countUsers() == 0)
+            jzWarning() << "账号库为空: 先运行 tools/init_db.py 创建管理员, 否则无法登录";
+    }
 
     // HTTPS 证书: 页面/API 默认走 TLS(只加密, 不认证客户端), 所以这里先把服务器证书读进内存。
     // 读不到直接失败(而不是退回明文 HTTP): 静默降级等于把"起停 agent + 下发任务"的执行权
@@ -1172,9 +1219,15 @@ void JZAgentCliServer::onHubPacket(uint64_t conn, JZNetPackPtr pack)
         agent.contextWindow = hello->contextWindow;
         agent.modelWindows = hello->modelWindows;
         agent.nodes = hello->nodes;
+        agent.bots = hello->bots;
         agent.lastSeen = now;
         m_onlineByConn[conn] = agent;
         m_connByAgent[agent.agentId] = conn;
+
+        // bot 清单: cli 配置里的 bots[](id/name/description/dir/tools)。
+        // 群聊邀请的就是这里面的项, 所以上线就缓存下来(离线保留最后一份)。
+        m_botCache[agent.agentId] = hello->bots;
+        saveBotCache();
 
         // 记进"曾经连过"的档案(离线后列表仍然认得出这台)
         KnownAgent known;
@@ -1235,6 +1288,14 @@ void JZAgentCliServer::onHubPacket(uint64_t conn, JZNetPackPtr pack)
         agent.lastEventType = ev->type;
         agent.lastEventData = data;
         recordEvent(ev->taskId, ev->type, data);   // A2A: 事件进 Task.events + SSE 广播
+        {
+            // 群聊要按字段取值(reply.text / error.text), 所以这里解一次 JSON;
+            // 解不开就当成一段纯文本事件传下去。
+            Json::Value evData;
+            if (!parseJsonText(data, evData))
+                evData = Json::Value(data);
+            chatOnTaskEvent(ev->taskId, ev->type, evData);
+        }
         return;
     }
 
@@ -1260,6 +1321,8 @@ void JZAgentCliServer::onHubPacket(uint64_t conn, JZNetPackPtr pack)
         // 先落记录: 即使提交方早就断了(超时/异步模式), 历史也要留全。
         // 上下文已由 context_history 增量落盘, task_end 不再带全量 context。
         recordEnd(end->taskId, result);
+        // 群聊派出去的活: 把累积的 reply 落成一条 bot 消息(不在这里就永远只在 typing)
+        chatFinishRun(end->taskId);
 
         auto pit = m_pendingTasks.find(end->taskId);
         if (pit == m_pendingTasks.end())
@@ -1611,7 +1674,7 @@ Json::Value JZAgentCliServer::onlineAgentsJson() const
 // ---------------------------------------------------------------------------
 void JZAgentCliServer::loadTaskStore()
 {
-    const string dir = JZPlatform::applicationDirPath() + "/data";
+    const string dir = dataDir();
     m_ctxDir = dir + "/ctx";
     JZDir dataDir;
     dataDir.mkpath(m_ctxDir);
@@ -1944,7 +2007,7 @@ void JZAgentCliServer::rewriteTaskStore()
 // ---------------------------------------------------------------------------
 void JZAgentCliServer::loadAgentStore()
 {
-    m_agentFile = JZPlatform::applicationDirPath() + "/data/agents.json";
+    m_agentFile = dataDir() + "/agents.json";
 
     ifstream ifs(m_agentFile, ios::binary);
     if (!ifs)
@@ -2517,7 +2580,7 @@ void JZAgentCliServer::broadcastTaskEvent(const string &taskId, const string &ev
 }
 
 // ---- 网页常连(下行) ----
-void JZAgentCliServer::openPageStream(JZHttpServerClient *client)
+void JZAgentCliServer::openPageStream(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     JZHttpRespone resp;
     resp.setStatusCode(200);
@@ -2528,28 +2591,40 @@ void JZAgentCliServer::openPageStream(JZHttpServerClient *client)
     resp.setHeader("Transfer-Encoding", "chunked");
     client->write(resp.toHeadByteArray(0, false), false);
 
-    m_pageStreams.push_back(client);
+    // 记下是谁在听: 群聊帧要按"这条消息所在空间的成员"过滤, 不能推给所有人。
+    const JZChatSession s = sessionOf(req);
+    PageStream ps;
+    ps.client = client;
+    ps.userId = s.userId;
+    ps.role = s.role;
+    m_pageStreams.push_back(ps);
     connect(static_cast<JZSignal<JZObject*>*>(&client->sigDestroyed), this,
             [this, client](JZObject *) { removePageStream(client); });
 
     // 握手帧: 连上先给一份当前快照(重连后不必等下一次变化)
+    // ⚠ agent 清单(含 rootDir/model)只给管理员: 普通用户只有群聊, 不该看到机器信息。
     Json::Value hello(Json::objectValue);
     hello["kind"] = "hello";
     hello["at"] = (Json::Int64)JZDateTime::currentMSecsSinceEpoch();
-    hello["agents"] = onlineAgentsJson();
+    hello["agents"] = s.isAdmin() ? onlineAgentsJson() : Json::Value(Json::arrayValue);
     const string chunk = sseChunk(makeSseFrame("hello", toJsonLine(hello)));
     client->write(chunk.data(), (int)chunk.size(), false);
 }
 
-void JZAgentCliServer::onApiEvents(JZHttpServerClient *client, const JZHttpRequest &)
+void JZAgentCliServer::onApiEvents(JZHttpServerClient *client, const JZHttpRequest &req)
 {
-    openPageStream(client);
+    openPageStream(client, req);
 }
 
 void JZAgentCliServer::removePageStream(JZHttpServerClient *client)
 {
-    m_pageStreams.erase(std::remove(m_pageStreams.begin(), m_pageStreams.end(), client),
-                        m_pageStreams.end());
+    for (auto it = m_pageStreams.begin(); it != m_pageStreams.end();)
+    {
+        if (it->client == client)
+            it = m_pageStreams.erase(it);
+        else
+            ++it;
+    }
 }
 
 void JZAgentCliServer::broadcastPageEvent(const string &name, const Json::Value &v)
@@ -2557,9 +2632,9 @@ void JZAgentCliServer::broadcastPageEvent(const string &name, const Json::Value 
     if (m_pageStreams.empty())
         return;
     const string chunk = sseChunk(makeSseFrame(name, toJsonLine(v)));
-    const vector<JZHttpServerClient*> clients = m_pageStreams;   // 拷贝: 写失败可能回收
-    for (JZHttpServerClient *c : clients)
-        c->write(chunk.data(), (int)chunk.size(), false);
+    const vector<PageStream> streams = m_pageStreams;   // 拷贝: 写失败可能回收
+    for (const PageStream &ps : streams)
+        ps.client->write(chunk.data(), (int)chunk.size(), false);
 }
 
 void JZAgentCliServer::broadcastAgentEvent()
@@ -2569,7 +2644,14 @@ void JZAgentCliServer::broadcastAgentEvent()
     Json::Value v(Json::objectValue);
     v["kind"] = "agents";
     v["agents"] = onlineAgentsJson();
-    broadcastPageEvent("agents", v);
+    // 只推给管理员(群聊页不需要, 也不该暴露机器的目录/模型)
+    const string chunk = sseChunk(makeSseFrame("agents", toJsonLine(v)));
+    const vector<PageStream> streams = m_pageStreams;
+    for (const PageStream &ps : streams)
+    {
+        if (ps.role == "admin")
+            ps.client->write(chunk.data(), (int)chunk.size(), false);
+    }
 }
 
 // 记录被删了: 正在跟这条任务的网页收到一帧 deleted 后关流, 免得它们等一个永远不来的终态
@@ -3562,6 +3644,12 @@ int JZAgentCliServer::submitTask(const Json::Value &body, JZHttpServerClient *wa
     if (!wantRoot.empty())
         cliBody["rootDir"] = wantRoot;
 
+    // 群聊 bot: cli 按 id 找自己配置里的 bots[], 覆盖人格/目录/工具白名单。
+    // 这里只透传, 不做校验 —— 定义的真源在 cli, server 多一道校验反而会两边不一致。
+    const string wantBot = body.get("bot", "").asString();
+    if (!wantBot.empty())
+        cliBody["bot"] = wantBot;
+
     // 「接着说」: 请求里带 taskId 就复用那条任务 —— 同一个任务号接着写, 前端聊天区天然连续。
     // 不带(或查不到)就照旧新建一条。
     TaskRecord *contRec = nullptr;
@@ -3864,21 +3952,49 @@ void JZAgentCliServer::onApiTaskDelete(JZHttpServerClient *client, const JZHttpR
 // ---------------------------------------------------------------------------
 // 后台网页 + 管理 API
 // ---------------------------------------------------------------------------
-// /api/* 的鉴权总闸: 失败计数 + 临时封禁(按客户端 IP) + token 校验。
-// 返回 false 表示已经回过包(401/403), 调用方直接结束本次请求。
+// 会话: cookie jz_user / X-JZ-Token / Authorization: Bearer 里带的就是 token,
+// 校验方式是拿 sha256(token) 去 users 表换一行 —— token 同时是"密码"和"免登陆凭据"。
+JZAgentCliServer::JZChatSession JZAgentCliServer::sessionOf(const JZHttpRequest &req) const
+{
+    JZChatSession s;
+    const string tk = tokenFromRequest(req);
+    if (tk.empty() || !m_chat)
+        return s;
+    JZChatUser u;
+    if (!m_chat->findUserByToken(jzAuthHashToken(tk), u))
+        return s;
+    if (u.status != "active")
+        return s;
+    s.userId = u.id;
+    s.name = u.name;
+    s.role = u.role;
+    s.valid = true;
+    return s;
+}
+
+// /api/* 的鉴权总闸。
+// 白名单放行的只有群聊那几个接口: 普通用户登录后就该看到自己的群聊, 不该因为
+// "没有管理台权限"连消息都发不出去。其余一律按角色判 —— 默认拒绝比"漏一条"安全。
+static bool isMemberApi(const string &path)
+{
+    if (path.compare(0, 10, "/api/auth/") == 0)
+        return true;
+    if (path == "/api/channels") return true;
+    if (path == "/api/messages" || path == "/api/messages/delete") return true;
+    if (path == "/api/space/members") return true;
+    if (path == "/api/events") return true;        // 群聊也用这条常连(任务帧只有 admin 页面消费)
+    if (path == "/api/site/link") return true;     // 群聊里解析体验页链接
+    return false;
+}
+
 bool JZAgentCliServer::httpAuthGuard(JZHttpServerClient *client, const JZHttpRequest &req)
 {
-    // 保护范围: /api/*(数据与动作) + /app.js(前端逻辑与接口约定)。
-    // 不保护: 页面 HTML、css、图片、以及 boot.js —— 这些"拿到也没用", 而"输入 token"
-    // 的界面本身要靠它们(boot.js 内联自足)才能加载, 护上就等于把人锁在门外看不到提示。
     const string &path = req.path();
-    const bool isApi = (path.compare(0, 5, "/api/") == 0);
-    if (!isApi && path != "/app.js")
-        return true;
+    if (path.compare(0, 5, "/api/") != 0)
+        return true;                     // 静态页/JS/CSS 放行(内容不含数据)
 
-    // ⓪ CSRF: 跨站请求直接拒, 且**不进封禁计数** —— 它带的是受害者的正确 token,
-    //   记成"失败"只会把受害者自己封掉。放在 token 校验之前, 因为它和"token 对不对"无关。
-    if (isApi && isCrossSiteRequest(req))
+    // ⓪ CSRF: 跨站请求直接拒。cookie 即凭据的模型下, 这是最重要的一道。
+    if (isCrossSiteRequest(req))
     {
         jzWarning() << ("跨站请求已拒绝: " + path).c_str();
         Json::Value body(Json::objectValue);
@@ -3888,85 +4004,94 @@ bool JZAgentCliServer::httpAuthGuard(JZHttpServerClient *client, const JZHttpReq
         return false;
     }
 
-    // 客户端 IP: 按 http.trustProxy 这个部署策略算(框架只报 TCP 对端)
-    const string ip = clientIpOf(req, client ? client->peerIp() : string(),
-                                 m_config.http.trustProxy);
-    const int64_t now = JZPlatform::getTickCountMs();
-
-    // ① 封禁中: 直接 403, 连 token 都不比(否则爆破脚本还能继续试)
-    {
-        JZMutexLocker lock(&m_authMutex);
-        auto it = m_authFails.find(ip);
-        if (it != m_authFails.end() && it->second.banUntil > now)
-        {
-            const int64_t leftSec = (it->second.banUntil - now + 999) / 1000;
-            Json::Value body(Json::objectValue);
-            body["error"] = "token 连续错误, 已临时封禁 " + to_string((long long)leftSec) + " 秒";
-            body["banned"] = true;
-            body["retryAfterSec"] = (Json::Int64)leftSec;
-            respondJson(client, req, 403, body);
-            return false;
-        }
-    }
-
-    // ② token 正确: 清掉这台 IP 的失败记录
-    const string tk = tokenFromRequest(req);
-    if (tokenEquals(tk, m_config.http.token))
-    {
-        JZMutexLocker lock(&m_authMutex);
-        m_authFails.erase(ip);
+    // 登录/注册自己处理失败计数, 这里只做 CSRF
+    if (path == "/api/auth/login" || path == "/api/auth/register")
         return true;
-    }
 
-    // ②.5 "压根没带 token" 不算失败: 浏览器第一次打开页面必然先打几条 /api/*,
-    //     把它们算成爆破会让正常用户在输入 token 之前就被自己的刷新封掉。
-    //     爆破的特征是"一直带着不同 token 来试", 那种才计数。
-    if (tk.empty())
+    const JZChatSession s = sessionOf(req);
+    if (!s.valid)
     {
         Json::Value body(Json::objectValue);
-        body["error"] = "需要 token";
-        body["needToken"] = true;
+        body["error"] = "未登录或 token 已失效";
+        body["needLogin"] = true;
         respondJson(client, req, 401, body);
         return false;
     }
 
-    // ③ 带错了 token: 记一次失败; 到阈值就开始封
-    int banSeconds = 0;
+    if (!isMemberApi(path) && !s.isAdmin())
     {
-        JZMutexLocker lock(&m_authMutex);
-        AuthFailRecord &r = m_authFails[ip];
-        const int64_t windowMs = 5 * 60 * 1000;
-        if (r.windowStart == 0 || now - r.windowStart > windowMs)
-        {
-            r.windowStart = now;
-            r.fails = 0;
-        }
-        r.fails++;
-        if (r.fails >= m_config.http.authMaxFails && m_config.http.authBanSeconds > 0)
-        {
-            r.banUntil = now + (int64_t)m_config.http.authBanSeconds * 1000;
-            r.fails = 0;
-            r.windowStart = now;
-            banSeconds = m_config.http.authBanSeconds;
-        }
-    }
-
-    if (banSeconds > 0)
-    {
-        jzWarning() << ("API token 连续错误, 临时封禁 " + ip + " " + to_string(banSeconds) + " 秒").c_str();
         Json::Value body(Json::objectValue);
-        body["error"] = "token 连续错误, 已临时封禁 " + to_string(banSeconds) + " 秒";
-        body["banned"] = true;
-        body["retryAfterSec"] = banSeconds;
+        body["error"] = "需要管理员权限";
+        body["forbidden"] = true;
         respondJson(client, req, 403, body);
         return false;
     }
+    return true;
+}
 
-    Json::Value body(Json::objectValue);
-    body["error"] = "token 不正确";
-    body["needToken"] = true;
-    respondJson(client, req, 401, body);
-    return false;
+bool JZAgentCliServer::adminGuard(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    const JZChatSession s = sessionOf(req);
+    if (!s.valid)
+    {
+        Json::Value body(Json::objectValue);
+        body["error"] = "未登录或 token 已失效";
+        body["needLogin"] = true;
+        respondJson(client, req, 401, body);
+        return false;
+    }
+    if (!s.isAdmin())
+    {
+        Json::Value body(Json::objectValue);
+        body["error"] = "需要管理员权限";
+        body["forbidden"] = true;
+        respondJson(client, req, 403, body);
+        return false;
+    }
+    return true;
+}
+
+// 登录失败封禁: 只作用于登录接口。命中返回 true 并已回包。
+bool JZAgentCliServer::loginBanned(JZHttpServerClient *client, const JZHttpRequest &req,
+                                   int &retryAfterSec)
+{
+    retryAfterSec = 0;
+    const string ip = clientIpOf(req, client ? client->peerIp() : string(), m_config.http.trustProxy);
+    const int64_t now = JZPlatform::getTickCountMs();
+    JZMutexLocker lock(&m_authMutex);
+    auto it = m_authFails.find(ip);
+    if (it == m_authFails.end() || it->second.banUntil <= now)
+        return false;
+    retryAfterSec = (int)((it->second.banUntil - now + 999) / 1000);
+    return true;
+}
+
+void JZAgentCliServer::noteLoginFail(const string &ip)
+{
+    const int64_t now = JZPlatform::getTickCountMs();
+    JZMutexLocker lock(&m_authMutex);
+    AuthFailRecord &r = m_authFails[ip];
+    const int64_t windowMs = 5 * 60 * 1000;
+    if (r.windowStart == 0 || now - r.windowStart > windowMs)
+    {
+        r.windowStart = now;
+        r.fails = 0;
+    }
+    r.fails++;
+    if (r.fails >= m_config.http.authMaxFails && m_config.http.authBanSeconds > 0)
+    {
+        r.banUntil = now + (int64_t)m_config.http.authBanSeconds * 1000;
+        r.fails = 0;
+        r.windowStart = now;
+        jzWarning().noquote().nospace() << "登录连续失败, 临时封禁 " << ip << " "
+                                        << m_config.http.authBanSeconds << " 秒";
+    }
+}
+
+void JZAgentCliServer::noteLoginOk(const string &ip)
+{
+    JZMutexLocker lock(&m_authMutex);
+    m_authFails.erase(ip);
 }
 
 // 定期丢过期记录: 否则被扫过的 IP 会一直留在 map 里(内网端口被公网扫是常态)
@@ -4011,15 +4136,12 @@ bool JZAgentCliServer::startHttp(std::string &error)
     if (m_config.http.trustProxy)
         jzWarning() << "http.trustProxy=true: 客户端 IP 取自 X-Forwarded-For, "
                        "请确认端口只对反向代理可达(否则按 IP 的失败封禁可被伪造绕过)";
-    // 应用层鉴权: 只护 /api/*(静态页/JS 不护, 否则连输入 token 的界面都拿不到)。
+    // 应用层鉴权: 只护 /api/*(静态页/JS 不护, 否则连登录页都打不开)。
     // TLS 只保证"路上没人看", 不保证"对面是谁", 所以这两层必须同时开。
-    if (!m_config.http.token.empty())
+    m_http->setAuthFilter([this](JZHttpServerClient *client, const JZHttpRequest &req)
     {
-        m_http->setAuthFilter([this](JZHttpServerClient *client, const JZHttpRequest &req)
-        {
-            return httpAuthGuard(client, req);
-        });
-    }
+        return httpAuthGuard(client, req);
+    });
 
     // 任务记录 + agent 档案: 先载盘, 否则重启后历史全丢
     loadTaskStore();
@@ -4034,8 +4156,8 @@ bool JZAgentCliServer::startHttp(std::string &error)
             for (JZHttpServerClient *c : kv.second)
                 c->write(chunk.data(), (int)chunk.size(), false);
         // 常连也要保活: 空转 15s 一个注释帧, 代理/浏览器不会把空闲连接掐掉
-        for (JZHttpServerClient *c : m_pageStreams)
-            c->write(chunk.data(), (int)chunk.size(), false);
+        for (const PageStream &ps : m_pageStreams)
+            ps.client->write(chunk.data(), (int)chunk.size(), false);
         // agent 状态每 15s 兜一次快照(上线/下线本来有即时推送, 这里防丢帧)
         broadcastAgentEvent();
     });
@@ -4065,6 +4187,25 @@ bool JZAgentCliServer::startHttp(std::string &error)
     m_http->addRoute("/api/agents/stop", new ApiAgentActionHandler(this, "stop"));
     m_http->addRoute("/api/agents/restart", new ApiAgentActionHandler(this, "restart"));
 
+    // ---- 账号 / 群聊 / 协作空间(2026-12-06) ----
+    m_http->addRoute("/api/auth/login", new ApiAuthLoginHandler(this));
+    m_http->addRoute("/api/auth/logout", new ApiAuthLogoutHandler(this));
+    m_http->addRoute("/api/auth/me", new ApiAuthMeHandler(this));
+    m_http->addRoute("/api/auth/register", new ApiAuthRegisterHandler(this));
+    m_http->addRoute("/api/admin/users", new ApiAdminUsersHandler(this));
+    m_http->addRoute("/api/admin/invites", new ApiAdminInvitesHandler(this));
+    m_http->addRoute("/api/admin/user/update", new ApiAdminUserUpdateHandler(this));
+    m_http->addRoute("/api/admin/spaces", new ApiAdminSpacesHandler(this));
+    m_http->addRoute("/api/admin/space/detail", new ApiAdminSpaceDetailHandler(this));
+    m_http->addRoute("/api/admin/space/members", new ApiAdminSpaceMembersHandler(this));
+    m_http->addRoute("/api/admin/bots", new ApiAdminBotsHandler(this));
+    m_http->addRoute("/api/channels", new ApiChannelsHandler(this));
+    m_http->addRoute("/api/messages", new ApiMessagesHandler(this));
+    m_http->addRoute("/api/messages/delete", new ApiMessageDeleteHandler(this));
+    m_http->addRoute("/api/space/members", new ApiSpaceMembersViewHandler(this));
+    // 体验页: 同源静态, 响应头强制 CSP sandbox(见 onSiteFile)
+    m_http->addRoute("/site/<path:path>", new SiteFileHandler(this));
+
     // 管理台页面资源: 全部来自 <exeDir>/server_web/
     //   CMake 从 binary/agent_cli/server/webui + web/ui 拷过来
     //   /app.css /app.js   页面自己的样式与脚本
@@ -4079,6 +4220,13 @@ bool JZAgentCliServer::startHttp(std::string &error)
     // (app.js 被保护, 而"输入 token"的界面不能写在 app.js 里)。
     m_http->addRoute("/boot.js", webFiles);
     m_http->addRoute("/mobile.css", webFiles);   // 手机页专属样式
+    // 群聊 / 登录 / 后台: 每个页面一份独立脚本(不改 app.js 那 3000 行)
+    m_http->addRoute("/chat.js", webFiles);
+    m_http->addRoute("/chat.css", webFiles);
+    m_http->addRoute("/login.js", webFiles);
+    m_http->addRoute("/register.js", webFiles);
+    m_http->addRoute("/manage.js", webFiles);
+    m_http->addRoute("/common.js", webFiles);
     m_http->addRoute("/ui/<path:path>", webFiles);
     // /vendor/*  第三方前端库(highlight.js 等), 全是本地文件 —— 不走 CDN
     m_http->addRoute("/vendor/<path:path>", webFiles);
@@ -4090,6 +4238,11 @@ bool JZAgentCliServer::startHttp(std::string &error)
     m_http->addRoute("/agent", new PageHandler(this, "index.html"));
     m_http->addRoute("/mobile.html", new PageHandler(this, "mobile.html"));
     m_http->addRoute("/tasks", new PageHandler(this, "tasks.html"));
+    // 三个新入口: 登录(全员) / 群聊(全员) / 后台(仅 admin; 页面本身不拦, 数据接口全拦)
+    m_http->addRoute("/login", new PageHandler(this, "login.html"));
+    m_http->addRoute("/register", new PageHandler(this, "register.html"));
+    m_http->addRoute("/chat", new PageHandler(this, "chat.html"));
+    m_http->addRoute("/manage", new PageHandler(this, "manage.html"));
 
     // 首页 + 兜底(未知路径也回首页, 方便深链); 同样按 UA 分流
     m_http->addRoute("/", new DashboardHandler(this));
@@ -4375,6 +4528,31 @@ void JZAgentCliServer::onApiAgentAction(JZHttpServerClient *client, const JZHttp
 
 void JZAgentCliServer::onDashboard(JZHttpServerClient *client, const JZHttpRequest &req)
 {
+    // 首页按角色分流: 没登录 → /login; 普通用户 → /chat(他们只有群聊); 管理员 → 管理台。
+    // 只对真正的首页(/)做, 未知路径兜底不该被跳走。
+    if (req.path() == "/")
+    {
+        const JZChatSession s = sessionOf(req);
+        if (!s.valid)
+        {
+            JZHttpRespone resp;
+            resp.setStatusCode(302);
+            resp.setHeader("Location", "/login");
+            resp.setHeader("Cache-Control", "no-store");
+            client->response(resp, req);
+            return;
+        }
+        if (!s.isAdmin())
+        {
+            JZHttpRespone resp;
+            resp.setStatusCode(302);
+            resp.setHeader("Location", "/chat");
+            resp.setHeader("Cache-Control", "no-store");
+            client->response(resp, req);
+            return;
+        }
+    }
+
     // 默认打开用户上次打开的那台 agent: 地址里没带 id 时, 按 cookie 302 过去。
     // 不这么做的话, JS 只能"挑第一台在线的", 每个浏览器看到的都是同一台。
     // 只对真正的首页(/)做: 未知路径也走这个 handler 兜底, 它们不该被 302 成首页。
@@ -4411,5 +4589,25 @@ void JZAgentCliServer::onDashboard(JZHttpServerClient *client, const JZHttpReque
 string JZAgentCliServer::dashboardDir() const
 {
     return JZPlatform::applicationDirPath() + "/server_web";
+}
+
+// 数据目录: 配置里的 dataDir(相对路径按 exeDir 展开) 或 <exeDir>/data
+string JZAgentCliServer::dataDir() const
+{
+    if (m_config.dataDir.empty())
+        return JZPlatform::applicationDirPath() + "/data";
+    const string &d = m_config.dataDir;
+    const bool isAbs = d[0] == '/' || d[0] == '\\' || (d.size() > 1 && d[1] == ':');
+    return isAbs ? d : JZPlatform::applicationDirPath() + "/" + d;
+}
+
+// 体验页根目录: 配置里的 sitesDir 或 <dataDir>/sites
+string JZAgentCliServer::sitesDir() const
+{
+    if (m_config.sitesDir.empty())
+        return dataDir() + "/sites";
+    const string &d = m_config.sitesDir;
+    const bool isAbs = d[0] == '/' || d[0] == '\\' || (d.size() > 1 && d[1] == ':');
+    return isAbs ? d : dataDir() + "/" + d;
 }
 

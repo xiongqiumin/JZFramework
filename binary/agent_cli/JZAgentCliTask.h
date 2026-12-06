@@ -110,9 +110,28 @@ struct JZCliModelConfig
     }
 };
 
+// 一个 bot = 一套"人格 + 工作目录 + 工具白名单", 定义只存在 cli 配置里(server 只是邀请)。
+// 群里 @ 到的就是这个 id; 同一时刻多个群在聊 = 同一个 bot 的多个 agent 实例(各自一条任务)。
+struct JZCliBotConfig
+{
+    std::string id;              // cli 内唯一, 也是派活时的锚点
+    std::string name;            // 展示名(群里显示的就是它)
+    std::string description;     // 人格描述, 拼进 system prompt 头部
+    std::string dir;             // 独立目录(相对 rootDir; 空 = 继承 rootDir)
+    std::vector<std::string> tools;   // 工具白名单(空 = 不限, 继承 cli 配置)
+    std::string model;           // 空 = 继承 selectedModel
+};
+
 struct JZCliConfig
 {
     std::string agentName = "agent_cli";
+
+    // cli 配置里的 bots[](唯一真源)。server 通过 hello 拿到清单并让人邀请进群。
+    std::vector<JZCliBotConfig> bots;
+
+    // 工具名白名单(运行时覆盖用, 不来自配置文件): 空 = 不限。
+    // 由 acquireTask 按 bot.tools 填, setupAgent 按名字过滤。
+    std::vector<std::string> toolAllow;
     std::string version = "1.0.0";
 
     // 配置驱动的额外工具名(extraTools[] / agents[].tools[])。
@@ -146,6 +165,10 @@ struct JZCliConfig
     bool memoryEnabled = true;
     std::string memoryFile;
     int memoryMaxBytes = 8192;
+
+    // bot 人格(运行时覆盖, 不来自顶层配置): 群聊派活时由 bots[].description 填。
+    // 放在 system prompt **最前面** —— 它是"你是谁", 应该压过后面那一大段通用规则。
+    std::string persona;
 
     std::string systemExtra;
     std::string systemExtraFile;

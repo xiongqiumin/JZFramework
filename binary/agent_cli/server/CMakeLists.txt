@@ -9,6 +9,11 @@ add_executable(agent_cli_server
     JZAgentCliServer.cpp
     JZAgentTaskStore.h
     JZAgentTaskStore.cpp
+    JZAgentChatStore.h
+    JZAgentChatStore.cpp
+    JZAgentAuth.h
+    JZAgentAuth.cpp
+    JZAgentChatService.cpp
     JZInprocCli.h
     JZInprocCli.cpp
     JZServerExtraTools.h
@@ -30,6 +35,16 @@ add_custom_command(TARGET agent_cli_server POST_BUILD
         ${JZFRAMEWORK_ROOT_DIR}/web/ui
         $<TARGET_FILE_DIR:agent_cli_server>/server_web/ui
     COMMENT "copy server web (server_web/ + shared ui/)")
+
+# 初始化账号库: 随 exe 拷到 <exeDir>/tools/, 现场直接
+#   python tools/init_db.py --data <exeDir>/data
+add_custom_command(TARGET agent_cli_server POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        $<TARGET_FILE_DIR:agent_cli_server>/tools
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/init_db.py
+        $<TARGET_FILE_DIR:agent_cli_server>/tools/init_db.py
+    COMMENT "copy init_db.py")
 
 # 与 agent_cli 同一套静态资源预压缩(见 cmake/precompress_static.py)。
 find_package(Python3 COMPONENTS Interpreter QUIET)

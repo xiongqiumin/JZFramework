@@ -1005,9 +1005,29 @@ void JZAgentCliTask::setupAgent()
     if (m_config.recycleSec > 0)
         m_termPool->setRecycleMs(m_config.recycleSec * 1000);
 
-    auto addTool = [this](JZCodeTool *tool)
+    // 工具白名单(bot 的 tools[]): 空 = 不限。按**注册名**过滤, 不是按能力组 ——
+    // bot 只想给 read_file/web_fetch 时, 不该因为 allowFileTools=true 就连写文件一起给。
+    const bool gated = !m_config.toolAllow.empty();
+    auto allowedTool = [this, gated](const std::string &name)
     {
-        tool->setHost(&m_host);
+        if (!gated)
+            return true;
+        for (const std::string &n : m_config.toolAllow)
+            if (n == name)
+                return true;
+        return false;
+    };
+
+    auto addTool = [this, &allowedTool](const std::string &name, JZAgentTool *tool)
+    {
+        if (!allowedTool(name))
+        {
+            delete tool;
+            return;
+        }
+        // 文件类工具要拿宿主做路径审核; remote_ssh 这类不吃 host, 跳过一个 dynamic_cast 即可。
+        if (JZCodeTool *codeTool = dynamic_cast<JZCodeTool *>(tool))
+            codeTool->setHost(&m_host);
         m_agent->addTool(tool);
         m_tools.push_back(tool);
     };
@@ -1021,21 +1041,21 @@ void JZAgentCliTask::setupAgent()
         //   模型在里面敲 `tsc` 只会得到 "'tsc' 不是内部或外部命令"。执行面统一收敛到 terminal_run。
         //   ⚠ 也不再注册 terminal_open/list/close：执行是无状态的(只有 cwd 跨命令保留),
         //   没有会话要开/查/关, 那两个工具只是让模型多绕一步。
-        addTool(new JZTerminalRunTool(m_termPool));
-        addTool(new JZTerminalCancelTool(m_termPool));
+        addTool("terminal_run", new JZTerminalRunTool(m_termPool));
+        addTool("terminal_cancel", new JZTerminalCancelTool(m_termPool));
     }
 
     if (m_config.allowFileTools)
     {
         // 文件工具: 读带行号/分段、写整文件、局部精确替换(校验唯一匹配)、按名找文件、搜内容、时间。
         // 这些 shell 给不了(sed 不校验唯一匹配), 所以不走终端。
-        addTool(new JZReadFileTool());
-        addTool(new JZWriteFileTool());
-        addTool(new JZAppendFileTool());
-        addTool(new JZModifyFileTool());
-        addTool(new JZSearchFileTool());      // 按文件名/路径找文件(如 "*.d.ts")
-        addTool(new JZSearchContextTool());   // 搜文本/正则(原 search_file, 已改名)
-        addTool(new JZGetDateTimeTool());
+        addTool("read_file", new JZReadFileTool());
+        addTool("write_file", new JZWriteFileTool());
+        addTool("append_file", new JZAppendFileTool());
+        addTool("modify_file", new JZModifyFileTool());
+        addTool("search_file", new JZSearchFileTool());      // 按文件名/路径找文件(如 "*.d.ts")
+        addTool("search_context", new JZSearchContextTool()); // 搜文本/正则(原 search_file, 已改名)
+        addTool("get_datetime", new JZGetDateTimeTool());
     }
 
     if (m_config.allowNetworkTools)
@@ -1062,11 +1082,11 @@ void JZAgentCliTask::setupAgent()
         if (!m_config.webSearchUrl.empty())
             searchTool->setSearchUrlTemplate(m_config.webSearchUrl);
         searchTool->setNetworkAccessManager(m_netMan);
-        addTool(searchTool);
+        addTool("web_search", searchTool);
 
         auto *fetchTool = new JZWebFetchTool();
         fetchTool->setNetworkAccessManager(m_netMan);
-        addTool(fetchTool);
+        addTool("web_fetch", fetchTool);
     }
 
     if (m_config.memoryEnabled)
@@ -1076,7 +1096,8 @@ void JZAgentCliTask::setupAgent()
         // 这个工具不参与路径审核; 配到工作区外就等于授权它往那儿写。
         m_memory = new JZMemoryTool();
         m_memory->setup(memoryFilePath(), m_config.memoryMaxBytes);
-        addTool(m_memory);
+        if (allowedTool("memory"))
+            addTool("memory", m_memory);
     }
 
     if (!m_config.nodes.empty())
@@ -1093,12 +1114,13 @@ void JZAgentCliTask::setupAgent()
         // worker 不自己连 node: 借用 master 的那批连接(host 必填, 没有默认节点)
         auto *ssh = new JZRemoteSshTool(
             [this](const std::string &host) { return m_cli->nodeLink(host); }, list, this);
-        m_agent->addTool(ssh);
-        m_tools.push_back(ssh);
+        addTool("remote_ssh", ssh);
     }
 
     // 配置驱动的额外工具: 由宿主(server 等)注册工厂, 只在 internal worker 的配置里出现。
     for (const std::string &name : m_config.extraTools) {
+        if (!allowedTool(name))
+            continue;
         JZAgentTool *tool = jzCreateCliExtraTool(name, this);
         if (!tool) {
             jzWarning() << "额外工具未注册, 已跳过:" << name.c_str();
@@ -1116,6 +1138,9 @@ void JZAgentCliTask::setupAgent()
 string JZAgentCliTask::buildSystemPrompt() const
 {
     string text;
+    // bot 人格(群里 @ 到的那个 bot): 放在最前面, 它决定"你是谁/怎么说话"。
+    if (!m_config.persona.empty())
+        text += m_config.persona + "\n\n";
     text += "You are an autonomous coding agent running on the user's machine, driven "
             "by a server control plane (tasks are dispatched over the local hub).\n";
     text += "Working directory: " + m_config.rootDir + "  —— 相对路径以它为基准。\n";

@@ -54,7 +54,7 @@ test_game_war.exe --test
 - `ai` 可选布尔数组，按 player 指定是否由 AI 控制；不写时沿用默认（蓝方玩家、红方 AI）。`chase_kill.json` 用 `"ai": [false, false]` 让红蓝都是玩家。
 - `fog` 可选布尔值控制迷雾，`fogVision` 控制己方单位/城堡视野半径（默认 6 格）。迷雾只影响显示与玩家点击：未探索格在世界和小地图上盖黑，点击移动/攻击/采集无效；己方单位走过就永久打开，不再重新关闭，寻路和 AI 仍按真实地图工作。
 - `units[].id` 是非负整数，直接作为运行时单位 id；`m_nextId` 从地图里最大 id + 1 开始，招募/临时单位不会撞号。`check.mover` 也用这个整数 id。
-- 战斗按 HoMM3 口径：`units.csv` 提供单体 `hp/attack/defense/damage_min/damage_max/growth`；攻击差 `k=A-D`，`k>=0` 时系数 `min(3,1+0.05k)`，`k<0` 时 `max(0.3,1-0.025(-k))`；每击伤害 = 栈数量 × 单体伤害骰 × Buff × 攻防系数，超载部分折算死亡数，右下角小方格显示数量。
+- 战斗按 HoMM3 口径：单体 `hp/attack/defense/damage_min/damage_max/growth` 来自 H3 原表（`units.csv` 的 `h3` 列 -> `h3_creatures.csv`）；攻击差 `k=A-D`，`k>=0` 时系数 `min(3,1+0.05k)`，`k<0` 时 `max(0.3,1-0.025(-k))`；每击伤害 = 栈数量 × 单体伤害骰 × Buff × 攻防系数，超载部分折算死亡数，右下角小方格显示数量。
 - 星级保留显示但不参与数值；游戏时间 1 天 10 秒、7 天一周（70 秒）、4 周一月（280 秒）。城堡和矿按**游戏日**结算金币（城堡 4/天，每座矿 2.5/天）；城堡每周按 `growth` 累加一次产量库存，没用完会累计。点击己方城堡显示出兵界面，点击一次只出一周产量，有钱但库存不足也不能出。
 - 城堡有兵种建筑：默认只解锁 Sword/Archer（1/2 级兵），其它兵种要先造对应建筑才能出兵；逻辑见 `WarCastleRules::buildUnitBuilding()` / `WarScene::buildUnitBuilding()`，暂不接建造 UI。
 - HUD 已拆到 `war/ui/` 下的 JWidget 子控件（`WarStatusHud/WarRecruitHud/WarMinimapHud/WarOverlayHud`），鼠标事件转发回 WarScene。
@@ -159,26 +159,26 @@ test_game_war.exe --test
 
 ### 招募
 
-招募顺序与 `assets/data/units.csv` 一致：
+招募顺序与 `assets/data/units.csv` 一致（花费取 H3 原表，见下）：
 
-| 按键 | 兵种 | 花费 |
-|---|---|---:|
-| `Z` | Sword / 剑士 | 30 |
-| `X` | Archer / 弓手 | 45 |
-| `C` | Knight / 骑士 | 70 |
-| `V` | Mage / 法师 | 85 |
-| `B` | Priest / 牧师 | 60 |
+| 按键 | 兵种 |
+|---|---|
+| `Z` | Sword / 剑士 |
+| `X` | Archer / 弓手 |
+| `C` | Knight / 骑士 |
+| `V` | Mage / 法师 |
+| `B` | Priest / 僧侣 |
 
 也可以点底部招募栏。`1-9` 已用于编组，不再用于招募。
 
-兵种数值在 `assets/data/units.csv`：
+兵种表分成两半：
 
-| 字段 | 含义 |
-|---|---|
-| `range` | 攻击距离，按两个单位碰撞圆边缘判定；中心距判定为 `range + 双方 hitRadius` |
-| `attack_type` | 必填，`melee` / `ranged`，决定近战/远程类型 |
-| `speed` | 移动速度 |
-| `skills` | 基础技能组合 |
+- `assets/data/units.csv`（入库）只放项目自己的配置：
+  `kind` / `name` / `icon` / `h3`（对应 H3 生物名）/ `def`（素材导出用）/ `range` / `morale` / `luck` / `weapon` / `gem` / `attack_type` / `skills`。
+  `range` 按两个单位碰撞圆边缘判定，中心距判定为 `range + 双方 hitRadius`。
+- `assets/data/h3_creatures.csv`（**不入库**，`tools/export_assets.py` 从 H3 的
+  `H3bitmap.lod/CRTRAITS.TXT` 导出）提供 `hp` / 攻 / 防 / 伤害 / `speed` / `cost` / `growth`。
+  `units.csv` 的 `h3` 列按名字去它里面查，名字对不上启动直接报错。
 
 骑士当前射程为 `64`，按双方碰撞圆边缘计算；默认 `hitRadius = 12` 时中心距可达 `88`。
 

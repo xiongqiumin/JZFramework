@@ -103,15 +103,31 @@ struct WarResourceIssue
 };
 
 // ---- 兵种 ----
+// H3 生物属性 (生成表 h3_creatures.csv, 来自 H3bitmap.lod/CRTRAITS.TXT, 不入库)。
+// 兵种的 hp/攻防/伤害/速度/造价/产量一律由它提供, units.csv 不再手写这些数值。
+struct WarH3Creature
+{
+    std::string name;           // H3 生物名 (units.csv 的 h3 列按它查)
+    int cost = 0, growth = 0;
+    double hp = 0, speed = 0;
+    int attack = 0, defense = 0;
+    double damageMin = 0, damageMax = 0;
+    int shots = 0;
+    std::string abilities;      // 特技说明 (参照用, 不参与逻辑)
+};
+
 struct WarUnitDef
 {
     std::string kind;
     std::string name;
     std::string icon;
+    std::string h3Name;                 // units.csv: h3 列, 去 h3_creatures.csv 查数值
+    std::string defName;                // units.csv: def 列, 素材导出用 (游戏不读)
+    // 以下数值全部来自 h3_creatures.csv (linkRefs 里合并)
     int cost = 0;
     double hp = 0, damage = 0, range = 0, speed = 0;
     int attack = 0, defense = 0, growth = 0;
-    int morale = 0, luck = 0;                 // -3..3
+    int morale = 0, luck = 0;                 // -3..3 (units.csv)
     double damageMin = 0, damageMax = 0;
     std::string weapon;
     std::string gem;
@@ -174,6 +190,9 @@ public:
     const WarUnitDef* unit(int kindIndex) const;
     const WarUnitDef* unit(const std::string& kind) const;
     int unitCount() const { return (int)m_units.size(); }
+    // H3 生物属性 (按生物名查, 只查不建)
+    const WarH3Creature* h3Creature(const std::string& name) const;
+    size_t h3CreatureCount() const { return m_h3Creatures.size(); }
 
     const WarHeroDef* hero(const std::string& id) const;
     const WarHeroDef* hero(int index) const;
@@ -206,6 +225,7 @@ public:
 
 private:
     WarSkills() = default;
+    void loadH3Creatures(const std::string& text);
     void loadUnits(const std::string& text);
     void loadHeroes(const std::string& text);
     void loadSkillEffects(const std::string& text);
@@ -223,6 +243,7 @@ private:
     std::vector<WarSkillEffectDef> m_skillEffects;
     std::vector<WarSkillDef> m_skills;
     std::vector<WarBuffDef> m_buffs;
+    std::vector<WarH3Creature> m_h3Creatures;
     std::vector<WarUnitDef> m_units;
     std::vector<WarHeroDef> m_heroes;
     std::vector<WarStarTier> m_stars;

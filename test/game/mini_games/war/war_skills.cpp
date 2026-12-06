@@ -93,33 +93,62 @@ std::vector<std::string> WarSkills::splitIds(const std::string& s) const
     return out;
 }
 
+void WarSkills::loadH3Creatures(const std::string& text)
+{
+    // 生成表: name,hp,speed,attack,defense,damage_min,damage_max,cost,growth,
+    //         shots,fight_value,ai_value,abilities  (后 4 列只有 shots 用到)
+    const auto rows = jzParseCsv(text);
+    m_h3Creatures.clear();
+    for (size_t r = 0; r < rows.size(); ++r) {
+        const auto& cols = rows[r];
+        if (cols.empty() || cols[0] == "name") continue;
+        if (cols.size() < 9) {
+            rowIssue("h3_creatures.csv", r + 1, "needs 9 columns");
+            continue;
+        }
+        WarH3Creature c;
+        c.name = cols[0];
+        bool ok = parseDouble(cols[1], c.hp) && parseDouble(cols[2], c.speed) &&
+                  parseInt(cols[3], c.attack) && parseInt(cols[4], c.defense) &&
+                  parseDouble(cols[5], c.damageMin) && parseDouble(cols[6], c.damageMax) &&
+                  parseInt(cols[7], c.cost) && parseInt(cols[8], c.growth);
+        if (cols.size() > 9)
+            parseInt(cols[9], c.shots);
+        if (cols.size() > 12)
+            c.abilities = cols[12];
+        if (!ok || c.name.empty() || c.hp <= 0 || c.damageMin <= 0 ||
+            c.damageMax < c.damageMin || c.growth <= 0) {
+            rowIssue("h3_creatures.csv", r + 1, "invalid or missing field");
+            continue;
+        }
+        m_h3Creatures.push_back(c);
+    }
+}
+
 void WarSkills::loadUnits(const std::string& text)
 {
+    // units.csv 只放项目自己的配置; hp/攻防/伤害/速度/造价/产量由 h3 列到
+    // h3_creatures.csv 里取 (linkRefs 合并), 数值不再手写在这张表。
     const auto rows = jzParseCsv(text);
     m_units.clear();
     m_unitSkillIds.clear();
     for (size_t r = 0; r < rows.size(); ++r) {
         const auto& cols = rows[r];
         if (cols.empty() || cols[0] == "kind") continue;
-        if (cols.size() < 19) {
-            rowIssue("units.csv", r + 1, "needs 19 columns");
+        if (cols.size() < 12) {
+            rowIssue("units.csv", r + 1, "needs 12 columns");
             continue;
         }
         WarUnitDef d;
-        d.kind = cols[0]; d.name = cols[1]; d.icon = cols[2];
-        bool ok = parseInt(cols[3], d.cost) && parseDouble(cols[4], d.hp) &&
-                  parseDouble(cols[5], d.damage) && parseDouble(cols[6], d.range) &&
-                  parseDouble(cols[7], d.speed) &&
-                  parseInt(cols[8], d.attack) && parseInt(cols[9], d.defense) &&
-                  parseDouble(cols[10], d.damageMin) && parseDouble(cols[11], d.damageMax) &&
-                  parseInt(cols[12], d.growth) &&
-                  parseInt(cols[13], d.morale) && parseInt(cols[14], d.luck);
-        d.weapon = cols[15]; d.gem = cols[16]; d.attackType = cols[17];
-        const auto ids = splitIds(cols[18]);
+        d.kind = cols[0]; d.name = cols[1]; d.icon = cols[2]; d.h3Name = cols[3];
+        d.defName = cols[4];
+        bool ok = parseDouble(cols[5], d.range) &&
+                  parseInt(cols[6], d.morale) && parseInt(cols[7], d.luck);
+        d.weapon = cols[8]; d.gem = cols[9]; d.attackType = cols[10];
+        const auto ids = splitIds(cols[11]);
         if (d.kind.empty() || d.name.empty() || d.icon.empty() || d.weapon.empty() ||
             d.attackType != "melee" && d.attackType != "ranged" || ids.empty() ||
-            d.damageMin <= 0 || d.damageMax < d.damageMin || d.growth <= 0 ||
-            d.morale < -3 || d.morale > 3 || d.luck < -3 || d.luck > 3) {
+            d.range < 0 || d.morale < -3 || d.morale > 3 || d.luck < -3 || d.luck > 3) {
             ok = false;
         }
         if (!ok) {
@@ -356,6 +385,32 @@ void WarSkills::linkRefs()
                        "unit '" + m_units[i].kind + "' references unknown skill '" + id + "'");
         }
     }
+    // 单位 -> H3 生物属性: hp/攻防/伤害/速度/造价/产量全部来自 h3_creatures.csv。
+    // 名字对不上就是配置错误 (启动会因此报错退出), 不做任何兜底。
+    for (WarUnitDef& u : m_units) {
+        if (u.h3Name.empty()) {
+            if (u.kind != "Hero")
+                issue(WarResourceIssue::Error, "units.csv",
+                      "unit '" + u.kind + "' has empty h3 column");
+            continue;
+        }
+        const WarH3Creature* c = h3Creature(u.h3Name);
+        if (!c) {
+            issue(WarResourceIssue::Error, "units.csv",
+                  "unit '" + u.kind + "' references unknown h3 creature '" + u.h3Name +
+                  "' (data/h3_creatures.csv)");
+            continue;
+        }
+        u.cost = c->cost;
+        u.hp = c->hp;
+        u.speed = c->speed;
+        u.attack = c->attack;
+        u.defense = c->defense;
+        u.damageMin = c->damageMin;
+        u.damageMax = c->damageMax;
+        u.damage = (c->damageMin + c->damageMax) * 0.5;
+        u.growth = c->growth;
+    }
 }
 
 void WarSkills::setResourceManager(JZGameResourceManager* res)
@@ -371,6 +426,7 @@ void WarSkills::load()
     };
     struct Table { const char* path; void (WarSkills::*parser)(const std::string&); };
     static const Table kTables[] = {
+        { "data/h3_creatures.csv",   &WarSkills::loadH3Creatures },   // 兵种数值来源
         { "data/units.csv",          &WarSkills::loadUnits },
         { "data/heroes.csv",         &WarSkills::loadHeroes },
         { "data/skill_effects.csv",  &WarSkills::loadSkillEffects },
@@ -387,6 +443,7 @@ void WarSkills::load()
     m_buffs.clear();
     m_buffApplyIds.clear();
     m_buffTickIds.clear();
+    m_h3Creatures.clear();
     m_units.clear();
     m_unitSkillIds.clear();
     m_heroes.clear();
@@ -402,9 +459,11 @@ void WarSkills::load()
     }
     linkRefs();
     validate();
-    std::printf("[war] data tables: units=%d effectDefs=%d skills=%d buffs=%d stars=%d anims=%d vfx=%d\n",
-                (int)m_units.size(), (int)m_skillEffects.size(), (int)m_skills.size(),
-                (int)m_buffs.size(), (int)m_stars.size(), (int)m_anims.size(), (int)m_vfx.size());
+    std::printf("[war] data tables: units=%d h3creatures=%d effectDefs=%d skills=%d "
+                "buffs=%d stars=%d anims=%d vfx=%d\n",
+                (int)m_units.size(), (int)m_h3Creatures.size(), (int)m_skillEffects.size(),
+                (int)m_skills.size(), (int)m_buffs.size(), (int)m_stars.size(),
+                (int)m_anims.size(), (int)m_vfx.size());
     std::printf("[war] resource check: %d error(s), %d warning(s)\n", errorCount(), warningCount());
     for (const WarResourceIssue& i : m_issues)
         std::printf("[war]   %s %s: %s\n",
@@ -421,6 +480,12 @@ const WarUnitDef* WarSkills::unit(int kindIndex) const
 const WarUnitDef* WarSkills::unit(const std::string& kind) const
 {
     for (const auto& u : m_units) if (u.kind == kind) return &u;
+    return nullptr;
+}
+
+const WarH3Creature* WarSkills::h3Creature(const std::string& name) const
+{
+    for (const auto& c : m_h3Creatures) if (c.name == name) return &c;
     return nullptr;
 }
 

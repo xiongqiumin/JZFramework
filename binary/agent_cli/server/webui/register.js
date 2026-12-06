@@ -1,0 +1,52 @@
+// 注册页: 邀请链接里带 code, 填个名字就建号并直接登录。
+(function () {
+  'use strict';
+
+  const form = document.getElementById('regForm');
+  const nameInput = document.getElementById('name');
+  const errBox = document.getElementById('err');
+  const btn = document.getElementById('submitBtn');
+  const code = new URLSearchParams(location.search).get('invite') || '';
+
+  function showErr(msg) { errBox.textContent = msg || ''; }
+
+  if (!code) {
+    showErr('这个地址缺少邀请码。请让管理员在「管理后台 · 用户」里生成一条邀请链接。');
+    btn.disabled = true;
+    btn.textContent = '需要邀请链接';
+    return;
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    const name = (nameInput.value || '').trim();
+    if (!name) { showErr('请填写名字'); nameInput.focus(); return; }
+
+    showErr('');
+    btn.disabled = true;
+    btn.textContent = '创建中…';
+
+    fetch('/api/auth/register', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code, name: name })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        return { ok: r.ok, status: r.status, j: j };
+      });
+    }).then(function (res) {
+      if (!res.ok) {
+        btn.disabled = false;
+        btn.textContent = '创建账号并进入';
+        showErr(res.j.error || ('注册失败 (HTTP ' + res.status + ')'));
+        return;
+      }
+      location.replace('/chat');
+    }).catch(function (err) {
+      btn.disabled = false;
+      btn.textContent = '创建账号并进入';
+      showErr('网络错误: ' + err);
+    });
+  });
+})();

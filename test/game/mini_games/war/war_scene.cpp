@@ -48,11 +48,7 @@ const int kRectNeighbors[8][2] = {
 // 城堡数值规则见 WarCastleRules (war_castle.h/.cpp)
 const double kAggro = 5.0 * kTile;     // 警戒半径 (世界像素)
 
-const int kCostSword = 30;
-const int kCostArcher = 45;
-const int kCostKnight = 70;
-
-// ---- 音频: 素材不存在就是静音 (路径与 gen_placeholder_assets.py 一致) ----
+// ---- 音频: 素材不存在就是静音 (路径与 tools/export_assets.py 导出的一致) ----
 const char* const kAudioBgm = "audio/bgm.wav";
 const char* const kAudioBattle = "audio/battle.wav";
 const char* const kAudioSelect = "audio/select.wav";
@@ -405,8 +401,8 @@ bool WarScene::loadNextStep()
         WarSkills::instance().setResourceManager(res);
         JZGameAudio::instance()->setResourceManager(res);
         initAudio();   // 只探测一次, 缺文件后续完全静音 (不打 warning)
-        // 无素材直接报错退出 (不再运行时生成 SVG): 素材由 tools/gen_placeholder_assets.py
-        // 或 tools/export_assets.py 离线生成。退出码非 0 让脚本能区分"跑完 vs 缺素材"。
+        // 无素材直接报错退出 (不再运行时生成 SVG): 素材由 tools/export_assets.py
+        // 从 H3 数据离线导出。退出码非 0 让脚本能区分"跑完 vs 缺素材"。
         const bool terrainOk = hasManifest && !res->pixmap("terrain").isNull();
         const bool mineOk = hasManifest && !res->pixmap("gold_mine").isNull();
         const bool dataOk = WarSkills::instance().errorCount() == 0;
@@ -421,7 +417,7 @@ bool WarScene::loadNextStep()
         }
         if (!hasManifest || !terrainOk || !mineOk || !dataOk) {
             std::printf("[war] FATAL: manifest=%d terrain=%d gold_mine=%d data=%d. "
-                        "Run tools/gen_placeholder_assets.py or tools/export_assets.py first.\n",
+                        "Run tools/export_assets.py <Heroes3 dir> first.\n",
                         (int)hasManifest, (int)terrainOk, (int)mineOk, (int)dataOk);
             std::fflush(stdout);
             if (jzApp) jzApp->exit(2);

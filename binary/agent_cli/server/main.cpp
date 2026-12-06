@@ -39,18 +39,18 @@ using namespace std;
 //              按 IP 的失败封禁(http.auth.*)就形同虚设。
 //   http.ssl.* HTTPS 默认开启(单向 TLS, 只加密不认证客户端); 证书路径相对配置文件目录。
 //              要跑起来必须先备好 certs/{server.crt,server.key}; 缺文件时 server 直接启动失败,
-//              不会退回明文。客户端证书(mTLS)已于 2026-11-14 移除, 应用层鉴权改为
-//              http.token: 开了 TLS 就**必须**配(见 loadConfig 里的校验), 校验范围 /api/*。
+//              不会退回明文。应用层鉴权是账号体系(users 表 + token), 见 tools/init_db.py。
 //   agents[]   被管理的一系列 agent_cli(各作为一个子进程拉起并监管)。
 //   内网穿透不在本进程内: 需要时用独立的 jzfrps / jzfrpc 进程。
 // ===========================================================================
 static const char *kDefaultConfigJson = R"json({
     "logFile":        "",
     "logRotateDaily": false,
+    "dataDir":        "",
+    "sitesDir":       "",
     "http": {
         "bind":   "127.0.0.1",
         "port":   8088,
-        "token":  "",
         "trustProxy": false,
         "auth": { "maxFails": 5, "banSeconds": 300 },
         "ssl": {
@@ -219,13 +219,10 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     readInt(root, "http", "port", "httpPort", config.http.port);
 
     // http.ssl: HTTPS(默认开, 单向 TLS)。证书路径相对配置文件目录。
-    //   ssl.caFile / ssl.requireClientCert 是旧的双向认证字段, 已于 2026-11-14 移除;
-    //   老配置里留着它们也不报错, 只是不再生效(应用层鉴权用 http.token)。
     readBool(root, "http", "ssl.enabled", "httpSslEnabled", config.http.sslEnabled);
     // 反向代理后面才打开: 客户端 IP 取 X-Forwarded-For 而不是 TCP 对端。
     // 默认关 —— 开着而端口又直接暴露在外 = 谁都能伪造 IP, 按 IP 的失败封禁失效。
     readBool(root, "http", "trustProxy", "httpTrustProxy", config.http.trustProxy);
-    readString(root, "http", "token", "httpToken", config.http.token);
     readInt(root, "http", "auth.maxFails", "httpAuthMaxFails", config.http.authMaxFails);
     readInt(root, "http", "auth.banSeconds", "httpAuthBanSec", config.http.authBanSeconds);
     if (config.http.authMaxFails < 1)
@@ -234,15 +231,6 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
         config.http.authBanSeconds = 0;
     readString(root, "http", "ssl.certFile", "httpSslCert", config.http.certFile);
     readString(root, "http", "ssl.keyFile", "httpSslKey", config.http.keyFile);
-
-    // HTTPS 只保证"路上没人看", 不保证"对面是谁" —— 端口一旦从不可信网络可达, 谁都能
-    // 起停 agent / 下发任务。所以开 TLS 就必须带应用层 token; 想裸奔请显式关掉 ssl。
-    if (config.http.sslEnabled && config.http.token.empty())
-    {
-        error = "http.ssl.enabled=true 时必须配置 http.token(应用层鉴权); "
-                "只用 TLS 不认证调用方。要么填 http.token, 要么显式设 http.ssl.enabled=false";
-        return false;
-    }
 
     if (config.http.certFile.empty())
         config.http.certFile = "certs/server.crt";
@@ -255,6 +243,14 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     if (root.isMember("logFile") && root["logFile"].isString() && !root["logFile"].asString().empty())
         config.logFile = resolvePath(cfgDir, root["logFile"].asString());
     readBool(root, "", "logRotateDaily", "logRotateDaily", config.logRotateDaily);
+
+    // dataDir / sitesDir: 空 = <exeDir>/data 与 <dataDir>/sites; 相对路径按配置文件目录展开
+    readString(root, "", "dataDir", "dataDir", config.dataDir);
+    readString(root, "", "sitesDir", "sitesDir", config.sitesDir);
+    if (!config.dataDir.empty())
+        config.dataDir = resolvePath(cfgDir, config.dataDir);
+    if (!config.sitesDir.empty())
+        config.sitesDir = resolvePath(cfgDir, config.sitesDir);
 
     config.http.certFile = resolvePath(cfgDir, config.http.certFile);
     config.http.keyFile = resolvePath(cfgDir, config.http.keyFile);
@@ -289,7 +285,6 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
                 for (Json::ArrayIndex k = 0; k < tools->size(); ++k)
                     if ((*tools)[k].isString())
                         ac.tools.push_back((*tools)[k].asString());
-            // 兼容旧配置: cmd / mode 已取消(cli 一律源码引用跑在本进程的线程里), 读到也不用
             const Json::Value *args = a.isMember("args") ? &a["args"] : nullptr;
             if (args && args->isArray())
                 for (Json::ArrayIndex k = 0; k < args->size(); ++k)
@@ -309,7 +304,7 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
     fprintf(stderr, "配置文件: %s\n", configPath.c_str());
     fprintf(stderr, "  角色      agent_cli 管理服务器(控制面 + 后台网页 + agent 监管)\n");
 
-    // http 网页 / API(HTTPS 只加密; /api/* 由 http.token 鉴权)
+    // http 网页 / API(HTTPS 只加密; /api/* 由账号 token 鉴权)
     fprintf(stderr, "  网页      %s://%s:%d\n",
             config.http.sslEnabled ? "https" : "http", config.http.bind.c_str(),
             config.http.port);
@@ -324,11 +319,10 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
     {
         // ⚠ 先拼成 std::string 再 .c_str(): 三元表达式两支类型不同(const char* / string)
         //   会统一成 std::string, 直接把 string 交给 %s 就是未定义行为(实测打出乱码)。
-        const string auth = config.http.token.empty()
-            ? string("无 token(仅限完全可信的隔离网络; 且只绑 127.0.0.1)")
-            : ("token(校验 /api/* 与 /app.js, 来源: cookie jz_token / X-JZ-Token / Bearer; "
-               "5 分钟内错 " + std::to_string(config.http.authMaxFails) + " 次封 " +
-               std::to_string(config.http.authBanSeconds) + " 秒)");
+        const string auth = "账号体系(users 表; token = 登录凭据, cookie jz_user; "
+                            "来源: cookie / X-JZ-Token / Bearer; "
+                            "登录失败 5 分钟内 " + std::to_string(config.http.authMaxFails) +
+                            " 次封 " + std::to_string(config.http.authBanSeconds) + " 秒)";
         fprintf(stderr, "    鉴权     %s\n", auth.c_str());
     }
     // 客户端 IP 从哪来: 决定"按 IP 的失败封禁"是否可信

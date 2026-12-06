@@ -24,6 +24,7 @@
     }
   },
   "terrain": "terrain/terrain.json",
+  "flags": "flags/flags.json",
   "textures": {
     "terrain": {
       "file": "terrain/terrain.png"
@@ -36,6 +37,108 @@
     },
     "castle_red": {
       "file": "castles/castle_red.png"
+    },
+    "flag_red": {
+      "file": "flags/flag_red.png"
+    },
+    "flag_blue": {
+      "file": "flags/flag_blue.png"
+    },
+    "flag_tan": {
+      "file": "flags/flag_tan.png"
+    },
+    "flag_green": {
+      "file": "flags/flag_green.png"
+    },
+    "flag_orange": {
+      "file": "flags/flag_orange.png"
+    },
+    "flag_purple": {
+      "file": "flags/flag_purple.png"
+    },
+    "flag_teal": {
+      "file": "flags/flag_teal.png"
+    },
+    "flag_pink": {
+      "file": "flags/flag_pink.png"
+    },
+    "flag_small_left": {
+      "file": "flags/flag_small_left.png"
+    },
+    "flag_small_right": {
+      "file": "flags/flag_small_right.png"
+    },
+    "flag_abf01_orange": {
+      "file": "flags/abf01_orange.png"
+    },
+    "flag_abf01_green": {
+      "file": "flags/abf01_green.png"
+    },
+    "flag_abf01_blue": {
+      "file": "flags/abf01_blue.png"
+    },
+    "flag_abf01_pink": {
+      "file": "flags/abf01_pink.png"
+    },
+    "flag_abf01_red": {
+      "file": "flags/abf01_red.png"
+    },
+    "flag_abf01_purple": {
+      "file": "flags/abf01_purple.png"
+    },
+    "flag_abf01_tan": {
+      "file": "flags/abf01_tan.png"
+    },
+    "flag_abf01_teal": {
+      "file": "flags/abf01_teal.png"
+    },
+    "flag_abf02_orange": {
+      "file": "flags/abf02_orange.png"
+    },
+    "flag_abf02_green": {
+      "file": "flags/abf02_green.png"
+    },
+    "flag_abf02_blue": {
+      "file": "flags/abf02_blue.png"
+    },
+    "flag_abf02_pink": {
+      "file": "flags/abf02_pink.png"
+    },
+    "flag_abf02_red": {
+      "file": "flags/abf02_red.png"
+    },
+    "flag_abf02_purple": {
+      "file": "flags/abf02_purple.png"
+    },
+    "flag_abf02_tan": {
+      "file": "flags/abf02_tan.png"
+    },
+    "flag_abf02_teal": {
+      "file": "flags/abf02_teal.png"
+    },
+    "flag_abf03_orange": {
+      "file": "flags/abf03_orange.png"
+    },
+    "flag_abf03_green": {
+      "file": "flags/abf03_green.png"
+    },
+    "flag_abf03_blue": {
+      "file": "flags/abf03_blue.png"
+    },
+    "flag_abf03_pink": {
+      "file": "flags/abf03_pink.png"
+    },
+    "flag_abf03_red": {
+      "file": "flags/abf03_red.png"
+    },
+    "flag_abf03_purple": {
+      "file": "flags/abf03_purple.png"
+    },
+    "flag_abf03_tan": {
+      "file": "flags/abf03_tan.png"
+    },
+    "flag_abf03_teal": {
+      "file": "flags/abf03_teal.png"
     },
     "unit_sword": {
       "file": "units/unit_sword.png"

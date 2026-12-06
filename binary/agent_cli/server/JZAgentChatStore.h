@@ -1,0 +1,153 @@
+#ifndef JZ_AGENT_CHAT_STORE_H_
+#define JZ_AGENT_CHAT_STORE_H_
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include "JZJson.h"
+
+class JZSqlDatabase;
+
+// ---------------------------------------------------------------------------
+// JZAgentChatStore —— 账号 / 协作空间 / 群聊消息的落盘层(data/chat.db)
+//
+// 与 JZAgentTaskStore 同一套约定:
+//   · 打开失败不退化成内存库, 直接报错(群聊存不住就没有意义);
+//   · 表结构在 open() 里 CREATE TABLE IF NOT EXISTS, 幂等;
+//   · 所有时间都是 epoch 毫秒。
+//
+// 为什么不用 JSON 文件: 消息是追加型的, 每次整体重写会随消息数线性变慢;
+// 而且"按 channel + seq 增量拉"正是 SQLite 的主键索引能直接满足的形状。
+// ---------------------------------------------------------------------------
+
+struct JZChatUser
+{
+    std::string id;
+    std::string name;
+    std::string role;        // admin / member
+    std::string status;      // active / disabled
+    long long createdAt = 0;
+    long long lastLoginAt = 0;
+    std::string createdBy;
+};
+
+// 注册邀请: 管理员生成一条带 code 的链接, 谁拿着它就能自己注册一个普通用户。
+// 一次性: usedBy 非空即作废; expiresAt = 0 表示不过期。
+struct JZChatInvite
+{
+    std::string id;
+    std::string code;
+    std::string createdBy;
+    long long createdAt = 0;
+    long long expiresAt = 0;
+    std::string usedBy;
+    long long usedAt = 0;
+};
+
+struct JZChatSpace
+{
+    std::string id;
+    std::string name;
+    std::string ownerId;
+    long long createdAt = 0;
+};
+
+struct JZChatChannel
+{
+    std::string id;
+    std::string spaceId;
+    std::string name;
+    std::string kind;        // default / topic
+    long long createdAt = 0;
+};
+
+struct JZChatMessage
+{
+    std::string id;
+    std::string channelId;
+    long long seq = 0;
+    std::string senderKind;  // user / bot / system
+    std::string senderId;    // userId, 或 "agentId#botId"
+    std::string senderName;
+    std::string text;
+    std::string taskId;
+    std::string mentionsJson;   // [{kind,id,name}]
+    std::string linksJson;      // [{url,title}]  html 快照条目
+    long long createdAt = 0;
+    bool deleted = false;
+};
+
+class JZAgentChatStore
+{
+public:
+    explicit JZAgentChatStore(const std::string &dataDir);
+    ~JZAgentChatStore();
+
+    bool open(std::string &error);
+    void close();
+    bool isOpen() const;
+    const std::string &dbFile() const { return m_dbFile; }
+
+    // ---- 账号 ----
+    bool createUser(const JZChatUser &u, const std::string &tokenHash, std::string &error);
+    bool findUserByToken(const std::string &tokenHash, JZChatUser &out) const;
+    bool findUser(const std::string &id, JZChatUser &out) const;
+    bool findUserByName(const std::string &name, JZChatUser &out) const;
+    std::vector<JZChatUser> listUsers() const;
+    // 只用于"注册时邀请被并发抢走"这种回滚, 正常删账号请走 status=disabled
+    bool deleteUser(const std::string &id);
+    bool setUserRole(const std::string &id, const std::string &role);
+    bool setUserStatus(const std::string &id, const std::string &status);
+    bool setUserToken(const std::string &id, const std::string &tokenHash);
+    bool touchUserLogin(const std::string &id);
+    int countUsers() const;
+
+    // ---- 注册邀请 ----
+    std::string createInvite(const std::string &code, const std::string &createdBy,
+                             long long expiresAt);
+    bool findInvite(const std::string &code, JZChatInvite &out) const;
+    bool consumeInvite(const std::string &code, const std::string &userId);
+    std::vector<JZChatInvite> listInvites(int limit) const;
+
+    // ---- 协作空间 ----
+    std::string createSpace(const std::string &name, const std::string &ownerId);
+    bool findSpace(const std::string &id, JZChatSpace &out) const;
+    std::vector<JZChatSpace> listSpaces() const;
+    std::vector<JZChatSpace> spacesOfUser(const std::string &userId) const;
+    bool deleteSpace(const std::string &id);
+    // 成员: kind = user / bot, refId 对 bot 是 "agentId#botId"
+    bool addMember(const std::string &spaceId, const std::string &kind, const std::string &refId);
+    bool removeMember(const std::string &spaceId, const std::string &kind, const std::string &refId);
+    std::vector<std::pair<std::string, std::string> > spaceMembers(const std::string &spaceId) const;
+    bool isSpaceMember(const std::string &spaceId, const std::string &userId) const;
+
+    // ---- 群聊 ----
+    std::string createChannel(const std::string &spaceId, const std::string &name,
+                              const std::string &kind);
+    bool findChannel(const std::string &id, JZChatChannel &out) const;
+    std::vector<JZChatChannel> listChannels(const std::string &spaceId) const;
+    bool deleteChannel(const std::string &id);
+
+    // 追加一条消息: 内部按 channel 取 max(seq)+1, 返回带 id/seq/createdAt 的完整记录
+    bool addMessage(JZChatMessage &msg, std::string &error);
+    // afterSeq >= 0: 增量; beforeSeq > 0: 往前翻; 都是升序返回
+    std::vector<JZChatMessage> listMessages(const std::string &channelId, long long afterSeq,
+                                            long long beforeSeq, int limit) const;
+    bool findMessage(const std::string &id, JZChatMessage &out) const;
+    bool deleteMessage(const std::string &id);
+    int messageCount(const std::string &channelId) const;
+
+private:
+    std::string nextId(const char *prefix);
+
+    JZSqlDatabase *m_db = nullptr;
+    std::string m_dataDir;
+    std::string m_dbFile;
+    int m_seq = 0;
+};
+
+// 生成 "u<毫秒>-<序号>" 形状的 id(与任务号同一风格, 便于日志里肉眼对齐)
+std::string jzChatNewId(const char *prefix);
+
+#endif // !JZ_AGENT_CHAT_STORE_H_

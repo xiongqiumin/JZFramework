@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · JZ Agent</title>
+<link rel="stylesheet" href="/ui/tokens.css">
+<link rel="stylesheet" href="/ui/base.css">
+<link rel="stylesheet" href="/ui/components.css">
+<style>
+  html, body { height: 100%; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    background: var(--jz-bg, #0f1115);
+    margin: 0;
+  }
+  .login-card {
+    width: 360px; max-width: calc(100vw - 32px);
+    background: var(--jz-card-bg, #171a21);
+    border: 1px solid var(--jz-border, #2a2f3a);
+    border-radius: 12px;
+    padding: 28px 24px 22px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.45);
+  }
+  .login-card h1 { font-size: 18px; margin: 0 0 4px; }
+  .login-card p  { font-size: 12px; color: var(--jz-text-dim, #8b93a3); margin: 0 0 20px; }
+  .login-card input {
+    width: 100%; box-sizing: border-box;
+    font-family: ui-monospace, Consolas, monospace;
+    letter-spacing: .3px;
+  }
+  .login-err {
+    color: var(--jz-danger, #e05555); font-size: 12px;
+    min-height: 16px; margin-top: 10px; word-break: break-all;
+  }
+  .login-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .login-actions .jz-btn { flex: 1; justify-content: center; }
+  .login-foot { margin-top: 18px; font-size: 11px; color: var(--jz-text-dim, #8b93a3); line-height: 1.6; }
+</style>
+</head>
+<body>
+  <form class="login-card" id="loginForm" autocomplete="off">
+    <h1>JZ Agent</h1>
+    <p>输入管理员给你的一次性 token(登录后浏览器会记住)</p>
+
+    <div class="jz-field">
+      <label class="jz-label" for="token">登录 token</label>
+      <input class="jz-input" id="token" name="token" type="password"
+             placeholder="32 位十六进制字符串" spellcheck="false" autofocus>
+    </div>
+
+    <div class="login-err" id="err"></div>
+
+    <div class="login-actions">
+      <button class="jz-btn jz-btn--primary" type="submit" id="submitBtn">登录</button>
+    </div>
+
+    <div class="login-foot">
+      还没有账号？向管理员要一条<strong>邀请链接</strong>，打开后自己填名字即可注册。<br>
+      token 是你注册/登录后拿到的那串十六进制；脚本调用可带
+      <code>Authorization: Bearer &lt;token&gt;</code>。
+    </div>
+  </form>
+
+<script src="/login.js"></script>
+</body>
+</html>

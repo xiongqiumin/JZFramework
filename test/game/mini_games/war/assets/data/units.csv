@@ -1,15 +1,23 @@
-# 兵种基础表. 字段: kind,name,icon,cost,hp,damage,range,speed,attack,defense,damage_min,damage_max,growth,morale,luck,weapon,gem,attack_type,skills
-# hp/damage_min/damage_max 都是**单个生物**的数值; growth 为城堡每周产量; morale/luck 取 -3..3。
-# weapon: sword/bow/lance/staff/cross —— 决定 SVG 外形与图标 (fallback 美术用)
+# 兵种表: 只放项目自己的配置, H3 有的数值一律不写在这里。
+# 字段: kind,name,icon,h3,def,range,morale,luck,weapon,gem,attack_type,skills
+# kind/name/icon: kind 是内部 ID; icon 形如 unit_sword, 素材 key 取去前缀的小写 (sword)
+# h3: 对应 H3 生物名, 按它去 data/h3_creatures.csv (由 tools/export_assets.py 从
+#   H3bitmap.lod/CRTRAITS.TXT 导出, 不入库) 取 hp/attack/defense/damage_min/
+#   damage_max/speed/cost/growth —— 名字对不上就是配置错误, 启动直接报错。
+#   留空表示该行没有 H3 数值 (只有 Hero 这种非战斗单位可以留空)。
+# def: H3sprite.lod 里的 DEF 名, 只给素材导出用; 留空表示不导出兵种素材。
+# range: 两个碰撞圆边缘之间的距离 (格), 项目自定 (H3 无射程概念)
+# morale/luck: -3..3, 项目自定
+# weapon: sword/bow/lance/staff/cross
 # gem: 颜色标记 (仅 SVG 装饰点用, var(--team) 仍决定阵营色)
-# attack_type: melee / ranged —— 近战/远程配置, 必填
-# skills: 基础技能 ID 列表, 分号分隔, 引用 skills.csv —— 一个兵种挂多个拼成组合
-#   顺序有意义: 修饰类(crit_mod)排在伤害类(base_melee/base_arrow)前面才生效
+# attack_type: melee / ranged —— 近战取 g12 攻击组, 远程取 g15 (素材导出用)
+# skills: 基础技能 ID 列表, 分号分隔, 引用 skills.csv; 顺序有意义: 修饰类(crit_mod)
+#   排在伤害类(base_melee/base_arrow)前面才生效
 # 升星见 stars.csv, 动画见 animations.csv, 特效见 effects.csv
-kind,name,icon,cost,hp,damage,range,speed,attack,defense,damage_min,damage_max,growth,morale,luck,weapon,gem,attack_type,skills
-Sword,Sword,unit_sword,30,120,16,36,58,10,12,12,20,12,1,0,sword,silver,melee,crit_mod;base_melee
-Archer,Archer,unit_archer,45,80,12,217,48,9,5,10,14,9,0,0,bow,brown,ranged,crit_mod;base_arrow
-Knight,Knight,unit_knight,70,180,22,64,74,16,16,18,26,4,1,0,lance,silver,melee,charge_mod;base_melee;splash_mod
-Mage,Mage,unit_mage,85,70,18,180,44,14,8,16,22,4,0,-1,staff,cyan,ranged,base_melee;splash_mod;burn_mod
-Priest,Priest,unit_priest,60,90,6,150,50,10,10,8,12,3,2,1,cross,gold,ranged,heal_mod;regen_mod
-Hero,Hero,unit_knight,0,0,1,0,74,0,0,1,1,1,0,0,lance,silver,melee,base_melee
+kind,name,icon,h3,def,range,morale,luck,weapon,gem,attack_type,skills
+Sword,Sword,unit_sword,剑士,Csword.def,36,1,0,sword,silver,melee,crit_mod;base_melee
+Archer,Archer,unit_archer,弓箭手,CLCBOW.def,217,0,0,bow,brown,ranged,crit_mod;base_arrow
+Knight,Knight,unit_knight,骑士,CCAVLR.def,64,1,0,lance,silver,melee,charge_mod;base_melee;splash_mod
+Mage,Mage,unit_mage,法师,CMAGE.def,180,0,-1,staff,cyan,ranged,base_melee;splash_mod;burn_mod
+Priest,Priest,unit_priest,僧侣,Cmonkk.def,150,2,1,cross,gold,ranged,heal_mod;regen_mod
+Hero,Hero,unit_knight,,,0,0,0,lance,silver,melee,base_melee

@@ -25,6 +25,7 @@
 #include "war_map_config.h"
 #include "war_player.h"
 #include "war_unit_types.h"
+#include "check/war_path_check.h"
 
 #include <array>
 #include <chrono>
@@ -88,7 +89,7 @@ public:
 
     // --auto 启动时自动开托管 (和 MarioScene::setAutoMode 同一个约定)
     void setAutoMode(bool on) { m_autoPilot = on; }
-    // --test 启动: 跑 war/check 下的寻路用例, 跑完打印 PASS/FAIL 并重启地图。
+    // --test 启动: 跑 war/check 下的寻路用例, 跑完打印 PASS/FAIL 并退出程序。
     // caseFilter 为逗号分隔的通配符, 对应 check/cases.jsonl 里的 name。
     void setCheckMode(bool on, const std::string& caseFilter = std::string())
     {
@@ -343,9 +344,9 @@ private:
     int m_lastClickKind = -1;
 
     bool m_autoPilot = false;       // 托管: 蓝方也交给行为树 (--auto 自动开)
-    bool m_checkMode = false;       // --test: 跑寻路用例, 不进正常对局
-    bool m_checkDone = false;       // 只跑一次, 等 app 退出
-    std::string m_checkCaseFilter;  // --case: 逗号分隔通配符
+    bool m_checkMode = false;              // --test: 跑寻路用例, 不进正常对局
+    std::string m_checkCaseFilter;         // --case: 逗号分隔通配符
+    std::unique_ptr<WarPathCheck> m_check; // 场景生命周期内逐图推进
     WarTeam m_winner = WarTeam::Blue;
     bool m_finished = false;
     int m_nextId = 1;

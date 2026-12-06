@@ -19,7 +19,7 @@ test_game_war.exe --test
 
 `--auto` 会开启托管，双方都由 AI 控制。
 
-`--test` 跑寻路用例：`base_all_grass.json` 只给 20×12 全草地和玩家数；用例引用它，叠加 `block` 禁格并在自己的 `units` 里定义单位（含城堡），按 `check.mover` 的整数 id 指名单位驱动 `WarScene::moveTo`。用例列表在 `check/cases.jsonl`，每行 `{"name": "straight", "file": "maps/straight.json"}`，`file` 是相对 `check/` 的路径。构建时整棵 `war/check/` 拷到 exe 同级的 `check/`；运行时清单固定读 `<exe>/check/cases.jsonl`，用例文件按 `file` 拼到 `<exe>/check/` 下。`--test --case 'straight,pass_*'` 按列表里的 `name` 用逗号分隔通配符（`* ?`，区分大小写）过滤，不匹配的用例文件根本不打开。用例一次性同步跑完（不是每帧检测），打印 PASS/FAIL 后重启地图、留在场景里继续运行，不退出进程。数据构建时拷到 exe 同级的 `check_maps/`，实现见 `check/`。
+`--test` 跑寻路用例：`base_all_grass.json` 只给 20×12 全草地和玩家数；用例引用它，叠加 `block` 禁格并在自己的 `units` 里定义单位（含城堡），按 `check.mover` 的整数 id 指名单位驱动 `WarScene::moveTo`。用例列表在 `check/cases.jsonl`，每行 `{"name": "straight", "file": "maps/straight.json"}`，`file` 是相对 `check/` 的路径。构建时整棵 `war/check/` 拷到 exe 同级的 `check/`；运行时清单固定读 `<exe>/check/cases.jsonl`，用例文件按 `file` 拼到 `<exe>/check/` 下。`--test --case 'straight,pass_*'` 按列表里的 `name` 用逗号分隔通配符（`* ?`，区分大小写）过滤，不匹配的用例文件根本不打开。筛选在进入场景、创建地图时就完成；每帧在逻辑推进前只按 `step` 下发用例命令，正常 `updateUnits` 照常驱兵，**所有逻辑推进完之后再做 check 判定**。检查结束打印 PASS/FAIL 后切到下一张用例图，全部跑完打印汇总并调用 `jzApp->quit()` 直接退出程序。数据构建时拷到 exe 同级的 `check_maps/`，实现见 `check/`。
 
 **命令与断言分开**：移动目标写在 `units[].command.goal`，`command.step` 指定第几步下发（0 = 出生即执行）；`check` 里也显式写 `goal` 作为断言目标，不从命令推导。`check` 是数组，可以放多个目标；地图只加载一次，所有命令按各自 `step` 在同一个循环里下发并一起推进。`check.fromStep` 是起始帧号，之前不做判定；`maxSteps` 默认 3600 步，从 `fromStep` 算起，超时即失败。同一 mover 不能出现在多个目标里。`check.expect` 三种判定：
 

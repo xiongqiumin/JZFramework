@@ -4,7 +4,7 @@
 //   test_game_war.exe --war-env <port> RL 服务, 等策略连上后开局
 //   test_game_war.exe --shot <png>     自动抓一帧
 //   test_game_war.exe --map <json>     固定地图 (不传则随机地图)
-//   test_game_war.exe --test           跑 check/ 下的寻路用例, 跑完重启地图继续
+//   test_game_war.exe --test           跑 check/ 下的寻路用例, 跑完退出
 //   test_game_war.exe --test --case 'straight,pass_*'  只跑匹配的用例 (* ? 通配)
 #include "JZAppMain.h"
 #include "JZApplication.h"

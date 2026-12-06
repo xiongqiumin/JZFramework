@@ -115,6 +115,12 @@ void WarScene::onShow()
     // 建一局完整的初始状态供渲染/相机用。RL 模式下这局不算"开始":
     // update 会因 sessionActive()==false 挂起逻辑, 真正开局由 start 命令触发。
     setFocus();
+    if (m_checkMode) {
+        // 进入场景时就筛选用例, 之后建图只认命中的列表。
+        const std::string dir = jzApp ? jzApp->applicationDirPath() : std::string(".");
+        m_check.reset(new WarPathCheck(this, dir, m_checkCaseFilter));
+        m_check->loadCases();
+    }
     resetBattle();
     camera().setWorldBounds(mapExtent());
     camera().setZoom(1.0);
@@ -485,6 +491,15 @@ void WarScene::playHitSound(const WarUnit& victim)
 
 void WarScene::resetBattle(uint32_t seed)
 {
+    // --test: 建图时就加载当前用例 (已按 name 筛过), 检查结束再切下一张。
+    if (m_checkMode && m_check && m_check->hasCases()) {
+        WarMapConfig cfg;
+        if (m_check->loadCurrentCase(cfg)) {
+            prepareCheckMap(cfg);
+            m_check->beginCase(cfg);
+            return;
+        }
+    }
     buildMap(seed);              // R 键重开 = 换一张随机地图; RL 可传固定 seed
     resetBattleState();
 }
@@ -2684,21 +2699,6 @@ void WarScene::updateCameraControl(double dt)
 
 void WarScene::update(double dt)
 {
-    // --test: 只加载一次场景, 用例同步跑完后重启地图, 继续留在本场景里。
-    if (m_checkMode) {
-        if (m_checkDone)
-            return;
-        m_checkDone = true;
-        const std::string dir = jzApp ? jzApp->applicationDirPath() : std::string(".");
-        WarPathCheck check(this, m_checkCaseFilter);
-        const bool ok = check.runAll(dir);
-        std::printf("[check] %s\n", ok ? "ALL PASS" : "HAS FAIL");
-        std::fflush(stdout);
-        m_checkMode = false;
-        resetBattle();     // 重启地图, 不退出场景/进程
-        return;
-    }
-
     // RL 模式: 每个逻辑步开始先走回合事件循环, 没拿到策略就不推进逻辑。
     if (m_envServer && !beginRlRound())
         return;   // 本轮只有 get_state/start/reset/断线
@@ -2706,7 +2706,7 @@ void WarScene::update(double dt)
     JZGameScene::update(dt);
     // RL 模式: 蓝方完全由策略控制, 键盘一律不生效 —— 尤其 R 会用随机 seed
     // 重开, 破坏可复现性; 1-5/T 会和外部策略抢蓝方的招募/托管权。
-    if (!m_envServer) {
+    if (!m_envServer && !m_checkMode) {
         if (justPressed(JZKey::Key_R))
             resetBattle();
         // Z/X/C/V/B 招募对应 units.csv 顺序; 1-9 留给编组。
@@ -2775,6 +2775,10 @@ void WarScene::update(double dt)
         return;
     }
 
+    // --test: 在所有对局逻辑推进前, 只下发本步到点的用例命令。
+    if (m_checkMode && m_check)
+        m_check->beginStep();
+
     m_elapsed += dt;
     updateAudio();
     m_units.advanceAnimations(dt);   // hit 帧事件在这里触发弓箭手发射
@@ -2787,7 +2791,8 @@ void WarScene::update(double dt)
         updateBuffs(dt);                // Buff 计时 + 牧师范围治疗
         updateHealing(dt);
         updateUnits(dt);
-        checkVictory();
+        if (!m_checkMode)     // check 自己按帧判定, 不让常规胜负提前结算
+            checkVictory();
     }
 
     m_particles.update(dt);
@@ -2799,6 +2804,29 @@ void WarScene::update(double dt)
                     m_shotPath.c_str(), img.width(), img.height());
         std::fflush(stdout);
         m_shotDone = true;
+    }
+
+    // --test: 所有逻辑推进完后再判定; 本例结束则切下一张图。
+    if (m_checkMode && m_check) {
+        if (!m_check->hasCases()) {
+            m_check->reportAll();
+            m_checkMode = false;
+            m_check.reset();
+            if (jzApp) jzApp->quit();
+            return;
+        }
+        m_check->observe();
+        if (m_check->caseFinished()) {
+            m_check->reportCase();
+            if (m_check->nextCase()) {
+                resetBattle();     // 进入下一张用例图
+            } else {
+                m_check->reportAll();
+                m_checkMode = false;
+                m_check.reset();
+                if (jzApp) jzApp->quit();   // 全部用例跑完, 直接退出程序
+            }
+        }
     }
 }
 

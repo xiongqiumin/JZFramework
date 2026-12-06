@@ -198,7 +198,8 @@ bool WarPathCheck::loadCurrentCase(WarMapConfig& cfg)
         check(false, "cannot read base JSON");
         return false;
     }
-    for (const char* key : {"name", "players", "ai", "units", "commands", "victory"}) {
+    for (const char* key : {"name", "players", "ai", "fog", "fogVision",
+                            "units", "commands", "victory"}) {
         if (m_caseRoot.isMember(key))
             baseRoot[key] = m_caseRoot[key];
     }

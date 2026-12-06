@@ -1,18 +1,88 @@
 #include "war_unit_behavior.h"
 
+#include <algorithm>
+
 void WarUnitBehavior::applyKind(WarUnit& u, WarUnitKind kind)
 {
     u.kind = kind;
-    u.hp = u.maxHp = WarUnitType::hp(kind);
-    u.skills = WarSkills::instance().makeSkillInstances(
-        WarSkills::instance().unit(WarUnitType::index(kind)));
+    u.maxHp = WarUnitType::hp(kind);
+    u.hp = u.maxHp;
+    u.count = u.startCount = 1;
+    u.isHero = kind == WarUnitKind::Hero;
+    const WarUnitDef* def = WarSkills::instance().unit(WarUnitType::index(kind));
+    u.morale = def ? def->morale : 0;
+    u.luck = def ? def->luck : 0;
+    u.skills = WarSkills::instance().makeSkillInstances(def);
+    if (!u.isHero) {
+        u.heroDef = nullptr;
+        u.heroId.clear();
+        u.auraRadius = 0;
+        u.auraAttack = u.auraDefense = 0;
+        u.auraOffense = u.auraArmorer = u.auraArchery = 0;
+    }
 }
 
-double WarUnitBehavior::baseDamage(const WarUnit& u)
+double WarUnitBehavior::totalHp(const WarUnit& u)
 {
-    double hpBonus = 0, dmgBonus = 0;
-    WarSkills::instance().starBonus(u.star, hpBonus, dmgBonus);
-    return damageMod(u).apply(WarUnitType::damage(u.kind) * (1.0 + dmgBonus));
+    if (u.count <= 0)
+        return 0;
+    return (double)(u.count - 1) * u.maxHp + u.hp;
+}
+
+double WarUnitBehavior::maxTotalHp(const WarUnit& u)
+{
+    return (double)u.startCount * u.maxHp;
+}
+
+int WarUnitBehavior::effectiveAttack(const WarUnit& u)
+{
+    return WarUnitType::attack(u.kind) + u.auraAttack;
+}
+
+int WarUnitBehavior::effectiveDefense(const WarUnit& u)
+{
+    return WarUnitType::defense(u.kind) + u.auraDefense;
+}
+
+double WarUnitBehavior::attackDefenseMultValues(int attack, int defense)
+{
+    const int k = attack - defense;
+    if (k >= 0)
+        return std::min(3.0, 1.0 + 0.05 * k);
+    return std::max(0.3, 1.0 - 0.025 * (-k));
+}
+
+double WarUnitBehavior::attackDefenseMult(const WarUnit& u, const WarUnit* target)
+{
+    return attackDefenseMultValues(effectiveAttack(u),
+                                   target ? effectiveDefense(*target) : 0);
+}
+
+double WarUnitBehavior::baseDamageRaw(const WarUnit& u, uint32_t& rngState)
+{
+    // 星级不参与; 单体伤害掷骰; 幸运按 -3..3 直接给 0.5x/1.5x; 攻击术/箭术按光环等级。
+    rngState = rngState * 1664525u + 1013904223u;
+    const double t = (double)(rngState >> 8) / (double)(1u << 24);
+    const double lo = WarUnitType::damageMin(u.kind);
+    const double hi = WarUnitType::damageMax(u.kind);
+    const double roll = lo + t * (hi - lo);
+    double raw = (double)u.count * roll;
+    double skillMul = 1.0;
+    if (WarUnitType::isRanged(u.kind)) {
+        static const double kArchery[] = { 1.0, 1.1, 1.25, 1.5 };
+        const int lv = std::min(3, std::max(0, u.auraArchery));
+        skillMul *= kArchery[lv];
+    } else {
+        skillMul *= 1.0 + 0.1 * std::min(3, std::max(0, u.auraOffense));
+    }
+    if (u.luck > 0) skillMul *= 1.5;
+    else if (u.luck < 0) skillMul *= 0.5;
+    return damageMod(u).apply(raw) * skillMul;
+}
+
+double WarUnitBehavior::baseDamage(const WarUnit& u, const WarUnit* target, uint32_t& rngState)
+{
+    return baseDamageRaw(u, rngState) * attackDefenseMult(u, target);
 }
 
 WarStatMod WarUnitBehavior::damageMod(const WarUnit& u)
@@ -41,7 +111,8 @@ WarStatMod WarUnitBehavior::moveMod(const WarUnit& u)
 
 bool WarUnitBehavior::isHurt(const WarUnit& u, double retreatHp)
 {
-    return u.maxHp > 0 && u.hp / u.maxHp < retreatHp;
+    const double total = maxTotalHp(u);
+    return total > 0 && totalHp(u) / total < retreatHp;
 }
 
 namespace {

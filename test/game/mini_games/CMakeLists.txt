@@ -25,6 +25,8 @@ add_executable(test_game_war
     war/war_env_server.h
     war/war_random_map.cpp
     war/war_random_map.h
+    war/ui/war_hud.cpp
+    war/ui/war_hud.h
     war/war_skills.cpp
     war/war_stats.cpp
     war/war_map_config.cpp

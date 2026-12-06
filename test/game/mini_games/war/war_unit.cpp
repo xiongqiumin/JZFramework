@@ -1,8 +1,11 @@
 #include "war_unit.h"
 
 #include "JZColor.h"
+#include "JZFont.h"
 #include "JZPen.h"
 #include "JZPainter.h"
+
+#include <cstdio>
 
 namespace {
 
@@ -38,7 +41,9 @@ protected:
         const int w = (int)width;
         const int h = (int)height;
         p->fillRect(-w / 2, 0, w, h, JZColor(16, 20, 30));
-        const int fill = (int)(w * std::max(0.0, u->hp) / u->maxHp);
+        const double total = u->count > 0 ? (double)(u->count - 1) * u->maxHp + u->hp : 0.0;
+        const double full = (double)u->startCount * u->maxHp;
+        const int fill = full > 0 ? (int)(w * std::max(0.0, total) / full) : 0;
         if (fill > 0)
             p->fillRect(-w / 2, 0, fill, h, warTeamColor(u->team));
     }
@@ -66,12 +71,44 @@ protected:
     }
 };
 
+// 右下小方格: H3 风格的生物数量徽标。
+class WarUnitCountSprite : public JZSprite
+{
+public:
+    WarUnitCountSprite()
+    {
+        width = 22;
+        height = 18;
+        x = 12;
+        y = 10;
+        z = 3;
+    }
+
+protected:
+    void onDraw(JZPainter* p) const override
+    {
+        const WarUnit* u = hudUnit(*this);
+        if (!u || u->dead || u->count <= 0)
+            return;
+        p->fillRect(0, 0, (int)width, (int)height, JZColor(10, 14, 24, 220));
+        p->setPen(JZPen(warTeamColor(u->team), 1));
+        p->drawRect(0, 0, (int)width, (int)height);
+        JZFont font(12);
+        p->setFont(font);
+        p->setPen(JZPen(JZColor::White));
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%d", u->count);
+        p->drawText(3, 3, buf);
+    }
+};
+
 } // namespace
 
 WarUnit::WarUnit()
 {
     createChild<WarUnitHpSprite>();
     createChild<WarUnitStarSprite>();
+    createChild<WarUnitCountSprite>();
 }
 
 void WarArrow::onDraw(JZPainter* p) const

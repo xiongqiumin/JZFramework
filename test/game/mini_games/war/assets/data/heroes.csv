@@ -1,0 +1,3 @@
+# 英雄表. 英雄本体无 HP; 四维=魔力/知识/攻击/防御; 技能等级 0..3; auraRadius 单位=格
+id,name,power,knowledge,attack,defense,offense,armorer,archery,auraRadius
+hero_1,Hero,2,2,3,3,1,0,0,3

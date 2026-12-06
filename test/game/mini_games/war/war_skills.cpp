@@ -101,19 +101,25 @@ void WarSkills::loadUnits(const std::string& text)
     for (size_t r = 0; r < rows.size(); ++r) {
         const auto& cols = rows[r];
         if (cols.empty() || cols[0] == "kind") continue;
-        if (cols.size() < 12) {
-            rowIssue("units.csv", r + 1, "needs 12 columns");
+        if (cols.size() < 19) {
+            rowIssue("units.csv", r + 1, "needs 19 columns");
             continue;
         }
         WarUnitDef d;
         d.kind = cols[0]; d.name = cols[1]; d.icon = cols[2];
         bool ok = parseInt(cols[3], d.cost) && parseDouble(cols[4], d.hp) &&
                   parseDouble(cols[5], d.damage) && parseDouble(cols[6], d.range) &&
-                  parseDouble(cols[7], d.speed);
-        d.weapon = cols[8]; d.gem = cols[9]; d.attackType = cols[10];
-        const auto ids = splitIds(cols[11]);
+                  parseDouble(cols[7], d.speed) &&
+                  parseInt(cols[8], d.attack) && parseInt(cols[9], d.defense) &&
+                  parseDouble(cols[10], d.damageMin) && parseDouble(cols[11], d.damageMax) &&
+                  parseInt(cols[12], d.growth) &&
+                  parseInt(cols[13], d.morale) && parseInt(cols[14], d.luck);
+        d.weapon = cols[15]; d.gem = cols[16]; d.attackType = cols[17];
+        const auto ids = splitIds(cols[18]);
         if (d.kind.empty() || d.name.empty() || d.icon.empty() || d.weapon.empty() ||
-            d.attackType != "melee" && d.attackType != "ranged" || ids.empty()) {
+            d.attackType != "melee" && d.attackType != "ranged" || ids.empty() ||
+            d.damageMin <= 0 || d.damageMax < d.damageMin || d.growth <= 0 ||
+            d.morale < -3 || d.morale > 3 || d.luck < -3 || d.luck > 3) {
             ok = false;
         }
         if (!ok) {
@@ -122,6 +128,32 @@ void WarSkills::loadUnits(const std::string& text)
         }
         m_units.push_back(d);
         m_unitSkillIds.push_back(ids);
+    }
+}
+
+void WarSkills::loadHeroes(const std::string& text)
+{
+    const auto rows = jzParseCsv(text);
+    m_heroes.clear();
+    for (size_t r = 0; r < rows.size(); ++r) {
+        const auto& cols = rows[r];
+        if (cols.empty() || cols[0] == "id") continue;
+        if (cols.size() < 10) {
+            rowIssue("heroes.csv", r + 1, "needs 10 columns");
+            continue;
+        }
+        WarHeroDef d;
+        d.id = cols[0]; d.name = cols[1];
+        bool ok = parseInt(cols[2], d.power) && parseInt(cols[3], d.knowledge) &&
+                  parseInt(cols[4], d.attack) && parseInt(cols[5], d.defense) &&
+                  parseInt(cols[6], d.offense) && parseInt(cols[7], d.armorer) &&
+                  parseInt(cols[8], d.archery) && parseDouble(cols[9], d.auraRadius);
+        if (d.id.empty() || d.auraRadius <= 0) ok = false;
+        if (!ok) {
+            rowIssue("heroes.csv", r + 1, "invalid or missing field");
+            continue;
+        }
+        m_heroes.push_back(d);
     }
 }
 
@@ -340,6 +372,7 @@ void WarSkills::load()
     struct Table { const char* path; void (WarSkills::*parser)(const std::string&); };
     static const Table kTables[] = {
         { "data/units.csv",          &WarSkills::loadUnits },
+        { "data/heroes.csv",         &WarSkills::loadHeroes },
         { "data/skill_effects.csv",  &WarSkills::loadSkillEffects },
         { "data/skills.csv",         &WarSkills::loadSkills },
         { "data/buffs.csv",          &WarSkills::loadBuffs },
@@ -356,6 +389,7 @@ void WarSkills::load()
     m_buffTickIds.clear();
     m_units.clear();
     m_unitSkillIds.clear();
+    m_heroes.clear();
     m_stars.clear();
     m_anims.clear();
     m_vfx.clear();
@@ -388,6 +422,17 @@ const WarUnitDef* WarSkills::unit(const std::string& kind) const
 {
     for (const auto& u : m_units) if (u.kind == kind) return &u;
     return nullptr;
+}
+
+const WarHeroDef* WarSkills::hero(const std::string& id) const
+{
+    for (const auto& h : m_heroes) if (h.id == id) return &h;
+    return nullptr;
+}
+
+const WarHeroDef* WarSkills::hero(int index) const
+{
+    return index >= 0 && index < (int)m_heroes.size() ? &m_heroes[index] : nullptr;
 }
 
 const WarSkillEffectDef* WarSkills::skillEffect(const std::string& id) const

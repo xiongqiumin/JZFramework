@@ -52,7 +52,14 @@ test_game_war.exe --test
 
 - `players` 是玩家数量（1 或 2），player i 对应 team i（0=blue, 1=red）。每个 player 一棵战略树，金币与招募都归 player。
 - `ai` 可选布尔数组，按 player 指定是否由 AI 控制；不写时沿用默认（蓝方玩家、红方 AI）。`chase_kill.json` 用 `"ai": [false, false]` 让红蓝都是玩家。
+- `fog` 可选布尔值控制迷雾，`fogVision` 控制己方单位/城堡视野半径（默认 6 格）。迷雾只影响显示与玩家点击：未探索格在世界和小地图上盖黑，点击移动/攻击/采集无效；己方单位走过就永久打开，不再重新关闭，寻路和 AI 仍按真实地图工作。
 - `units[].id` 是非负整数，直接作为运行时单位 id；`m_nextId` 从地图里最大 id + 1 开始，招募/临时单位不会撞号。`check.mover` 也用这个整数 id。
+- 战斗按 HoMM3 口径：`units.csv` 提供单体 `hp/attack/defense/damage_min/damage_max/growth`；攻击差 `k=A-D`，`k>=0` 时系数 `min(3,1+0.05k)`，`k<0` 时 `max(0.3,1-0.025(-k))`；每击伤害 = 栈数量 × 单体伤害骰 × Buff × 攻防系数，超载部分折算死亡数，右下角小方格显示数量。
+- 星级保留显示但不参与数值；游戏时间 1 天 10 秒、7 天一周（70 秒）、4 周一月（280 秒）。城堡和矿按**游戏日**结算金币（城堡 4/天，每座矿 2.5/天）；城堡每周按 `growth` 累加一次产量库存，没用完会累计。点击己方城堡显示出兵界面，点击一次只出一周产量，有钱但库存不足也不能出。
+- 城堡有兵种建筑：默认只解锁 Sword/Archer（1/2 级兵），其它兵种要先造对应建筑才能出兵；逻辑见 `WarCastleRules::buildUnitBuilding()` / `WarScene::buildUnitBuilding()`，暂不接建造 UI。
+- HUD 已拆到 `war/ui/` 下的 JWidget 子控件（`WarStatusHud/WarRecruitHud/WarMinimapHud/WarOverlayHud`），鼠标事件转发回 WarScene。
+- 英雄：`kind: "Hero"`、`hero: <heroes.csv id>`，无 HP、不能攻击；四维为魔力/知识/攻击/防御，攻击术/防御术/箭术按半径光环作用附近友军。每队最多 4 个英雄，每个 Ctrl 编组最多 8 个单位且最多 1 个英雄。英雄受击时平分给附近友军，没有友军则死亡。
+- 士气/幸运在 `units.csv` 的 `morale/luck` 列（-3..3）：幸运正负直接给 0.5x/1.5x 伤害；高士气命中后立即清攻击冷却，低士气攻击时有概率短暂无法行动。攻击冷却已有（`WarUnit::atkCd`）。
 - 城堡也是 `units` 里的一项，`kind: "Castle"`，只有一个 `at`；占地由城堡自身 footprint（2×2）决定。没有红方城堡时 HUD 显示 `RED none`。
 - 坐标单位是格，可带小数；内部世界坐标 = 格坐标 × 64。
 - `commands` 与 `units` 并列：`units` 只负责初始化（id/team/kind/at），命令全部写在顶层 `commands`，每条用 `unit` 指执行者 id、`step` 指定第几步下发；`attack_unit/follow` 的 `target` 也是单位 id。

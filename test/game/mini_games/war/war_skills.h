@@ -110,10 +110,28 @@ struct WarUnitDef
     std::string icon;
     int cost = 0;
     double hp = 0, damage = 0, range = 0, speed = 0;
+    int attack = 0, defense = 0, growth = 0;
+    int morale = 0, luck = 0;                 // -3..3
+    double damageMin = 0, damageMax = 0;
     std::string weapon;
     std::string gem;
     std::string attackType;             // units.csv: melee / ranged
     std::vector<const WarSkillDef*> skills;   // 技能 ID 列表 (可多个)
+};
+
+// 英雄四维 + 光环技能. hero_id 对应 units.csv 里 kind=Hero 的 hero_id。
+struct WarHeroDef
+{
+    std::string id;
+    std::string name;
+    int power = 0;
+    int knowledge = 0;
+    int attack = 0;
+    int defense = 0;
+    int offense = 0;      // 攻击术等级 0..3
+    int armorer = 0;      // 防御术等级 0..3
+    int archery = 0;      // 箭术等级 0..3
+    double auraRadius = 0;  // 格
 };
 
 struct WarStarTier
@@ -157,6 +175,10 @@ public:
     const WarUnitDef* unit(const std::string& kind) const;
     int unitCount() const { return (int)m_units.size(); }
 
+    const WarHeroDef* hero(const std::string& id) const;
+    const WarHeroDef* hero(int index) const;
+    int heroCount() const { return (int)m_heroes.size(); }
+
     const WarSkillEffectDef* skillEffect(const std::string& id) const;
     const WarSkillDef* skill(const std::string& id) const;
     const WarBuffDef* buff(const std::string& id) const;
@@ -185,6 +207,7 @@ public:
 private:
     WarSkills() = default;
     void loadUnits(const std::string& text);
+    void loadHeroes(const std::string& text);
     void loadSkillEffects(const std::string& text);
     void loadSkills(const std::string& text);
     void loadBuffs(const std::string& text);
@@ -201,6 +224,7 @@ private:
     std::vector<WarSkillDef> m_skills;
     std::vector<WarBuffDef> m_buffs;
     std::vector<WarUnitDef> m_units;
+    std::vector<WarHeroDef> m_heroes;
     std::vector<WarStarTier> m_stars;
     std::vector<WarAnimDef> m_anims;
     std::vector<WarVfxDef> m_vfx;

@@ -61,6 +61,36 @@ double WarUnitType::damage(WarUnitKind kind)
     return d ? d->damage : 0;
 }
 
+double WarUnitType::damageMin(WarUnitKind kind)
+{
+    const WarUnitDef* d = defOf(kind);
+    return d ? d->damageMin : 0;
+}
+
+double WarUnitType::damageMax(WarUnitKind kind)
+{
+    const WarUnitDef* d = defOf(kind);
+    return d ? d->damageMax : 0;
+}
+
+int WarUnitType::attack(WarUnitKind kind)
+{
+    const WarUnitDef* d = defOf(kind);
+    return d ? d->attack : 0;
+}
+
+int WarUnitType::defense(WarUnitKind kind)
+{
+    const WarUnitDef* d = defOf(kind);
+    return d ? d->defense : 0;
+}
+
+int WarUnitType::growth(WarUnitKind kind)
+{
+    const WarUnitDef* d = defOf(kind);
+    return d ? d->growth : 0;
+}
+
 double WarUnitType::range(WarUnitKind kind)
 {
     const WarUnitDef* d = defOf(kind);

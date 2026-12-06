@@ -7,6 +7,7 @@
 #include "JZTileMap.h"
 #include "war_unit_types.h"
 
+#include <array>
 #include <vector>
 
 class JZPainter;
@@ -18,6 +19,10 @@ struct WarCastle
     std::vector<WarCell> cells;
     int hp = 300;
     int maxHp = 300;
+    // 本周各兵种可出兵数量; 每周一累加 units.csv 的 growth。
+    std::array<int, (int)WarUnitKind::Count> weekStock{};
+    // 兵种建筑: 造了才能出该兵。默认 1/2 级兵(Sword/Archer)已解锁。
+    std::array<bool, (int)WarUnitKind::Count> unitBuildings{};
 };
 
 // 城堡集合: 替代 std::vector<WarCastle>, 集中占格查询。
@@ -50,14 +55,18 @@ public:
     static int maxHp();
     static int startGold();
     static int maxUnits();
-    static double baseIncomePerSecond();
-    static double mineIncomePerSecond();
+    static double baseIncomePerDay();
+    static double mineIncomePerDay();
     static double spawnInterval();
     static double healRate();
     static double tileSize();
     static int footprint();             // 城堡自身占地边长 (footprint x footprint)
 
     static void reset(WarCastle& c, WarTeam team, std::vector<WarCell> cells);
+    static void refreshWeekStock(WarCastle& c);   // 新的一周: 累加 growth
+    static bool hasUnitBuilding(const WarCastle& c, WarUnitKind kind);
+    static double unitBuildingCost(WarUnitKind kind);
+    static bool buildUnitBuilding(WarCastle& c, WarUnitKind kind, double& gold);
 
     struct DamageResult {
         int dealt = 0;

@@ -40,6 +40,10 @@ struct JZSceneMouseEvent;
 class WarEnvServer;
 class WarUnitAi;
 class WarUnitStrategy;
+class WarStatusHud;
+class WarRecruitHud;
+class WarMinimapHud;
+class WarOverlayHud;
 
 // 网络线程 post 给 WarScene 的自定义事件 (type >= JZEvent_user 才进 customEvent)。
 // 只作跨线程传输载体: customEvent 里把内容拷到普通结构体, 框架随后 delete 事件对象。
@@ -96,6 +100,9 @@ public:
         m_checkMode = on;
         m_checkCaseFilter = caseFilter;
     }
+    // 概念层 API (不接 HUD): 合兵/分兵。
+    bool mergeStacks(int targetId, int sourceId);
+    bool splitStack(int unitId);
     // 冒烟验证: 跑到 ~2s 时抓一帧落盘 (与 mario/fruit 同一约定)
     void setShotPath(const std::string& path) { m_shotPath = path; }
     // 不给路径 = 随机地图; 给 JSON = 固定地图。
@@ -120,6 +127,7 @@ protected:
     void sceneMouseMoveEvent(JZSceneMouseEvent* event) override;
     void sceneMouseReleaseEvent(JZSceneMouseEvent* event) override;
     void customEvent(JZEvent* event) override;   // RL: 游戏线程收网络命令
+    void resizeEvent(JZResizeEvent* event) override;
 
 private:
     void setSelection(const std::vector<int>& ids, int primary = -1);
@@ -129,6 +137,18 @@ private:
     void selectInRect(const JZRectF& rect, bool additive);
     bool isSelected(int id) const;
     std::vector<WarUnit*> selectedUnits();
+    // ---- 迷雾: 只影响显示与玩家点击; 寻路/AI 仍按真实地图工作 ----
+    bool fogEnabled() const { return m_fogEnabled; }
+    bool isExplored(int col, int row) const;
+    bool isWorldExplored(double wx, double wy) const;
+    bool canOrderAt(double wx, double wy) const
+    {
+        return !m_fogEnabled || isWorldExplored(wx, wy);
+    }
+    void updateFog();
+    void drawFog(JZPainter* p, const JZRectF& view);
+
+    bool validControlGroup(const std::vector<int>& ids) const;
     void assignControlGroup(int index);
     void selectControlGroup(int index);
     void focusSelection();
@@ -137,6 +157,10 @@ private:
     friend class WarUnitAi;       // 直接查询场景状态
     friend class WarUnitStrategy; // 直接查询城堡/单位与招募
     friend class WarPathCheck;    // --test: 直接驱动私有寻路 API
+    friend class WarStatusHud;    // HUD 控件只读场景状态
+    friend class WarRecruitHud;
+    friend class WarMinimapHud;
+    friend class WarOverlayHud;
 
 
     struct Mine {
@@ -200,6 +224,7 @@ private:
     WarCell approachCellFor(const WarUnit& u, const WarUnit& target) const;
     void attackUnit(WarUnit& u, WarUnit& v);
     void attackCastle(WarUnit& u, int castleIndex);
+    void updateHeroAuras();             // 按半径刷新四维/技能光环
     bool nearCastle(const WarUnit& u, const WarCastle& c) const;
     void orderMove(WarUnit& u, WarCell goal);
     void orderAttackMove(WarUnit& u, WarCell goal);
@@ -239,15 +264,21 @@ private:
     void updateUnits(double dt);
     void updateCameraControl(double dt);
     bool recruit(WarTeam team, WarUnitKind kind, bool free = false);
+    bool recruit(WarCastle& castle, WarUnitKind kind, bool free = false);
+    bool buildUnitBuilding(WarTeam team, WarUnitKind kind);
     WarUnit* spawnUnitAt(WarTeam team, WarUnitKind kind, WarCell cell,
                          const WarWorldPoint* exact = nullptr, int forcedId = -1);
+    void spawnStackAt(WarTeam team, WarUnitKind kind, WarCell cell, int count);
     void spawnConfiguredUnits();
     void applyUnitCommand(WarUnit& u, const WarMapUnitCommand& cmd,
                           const std::vector<WarUnit*>& spawned);
     void onUnitEvent(int id, const std::string& event);
     void onUnitFinished(int id, const std::string& action);
     void damageUnit(WarUnit& victim, double amount, WarUnit* attacker,
-                    const std::string& effect = "basic");  // 统一伤害结算 (经验/统计归属)
+                    const std::string& effect = "basic", bool applyArmor = true);
+    void damageHero(WarUnit& hero, double amount, WarUnit* attacker,
+                    const std::string& effect);
+    void healUnit(WarUnit& u, double amount);              // 先补当前生物, 再复活整只
     // ---- 音频 (素材缺失时静默跳过) ----
     void initAudio();
     void updateAudio();
@@ -302,6 +333,9 @@ private:
     JZTileMap m_roadMap;            // 道路叠加层 (H3 dirtrd)
     JZTileMap m_seaMap;             // 海面层 (H3 Watrtl, 自带海岸过渡)
     JZTileMap m_terrain;            // 语义层: 0 草 / 1 路 / 2 河, 碰撞只查这层
+    bool m_fogEnabled = false;
+    int m_fogVision = 6;
+    std::vector<uint8_t> m_fogExplored;  // 1 = 探索过, 永久打开
     // 寻路器整个场景复用一个: 工作缓冲跟着地图走 (buildMap 里重建 + prepare),
     // 每帧重寻路只换 Options, 不再分配。
     std::unique_ptr<JZTilePathFinder> m_finder;
@@ -317,6 +351,10 @@ private:
     int m_riverCenter = 0;
     int m_riverWidth = 0;
     WarCastleRenderer m_castleRenderer;
+    WarStatusHud* m_statusHud = nullptr;
+    WarRecruitHud* m_recruitHud = nullptr;
+    WarMinimapHud* m_minimapHud = nullptr;
+    WarOverlayHud* m_overlayHud = nullptr;
     std::vector<WarPlayer> m_players;   // 战略/经济归 player, 不归城堡
     JZPixmap m_unitIcons[(int)WarUnitKind::Count];
     const JZSpriteActionSet* m_unitActions[2][(int)WarUnitKind::Count] = {};
@@ -351,6 +389,12 @@ private:
     bool m_finished = false;
     int m_nextId = 1;
     double m_elapsed = 0;
+    int m_lastIncomeDay = 0;        // 已结算收入的游戏日
+    int m_gameWeek = 1;             // 7 天一周
+    int m_gameDay = 1;
+    int m_gameMonth = 1;            // 4 周一个月
+    bool m_weekNew = false;         // 本帧刚跨周: AI 本周只出一次兵
+    int m_selectedCastle = -1;      // 选中的己方城堡; -1 = 未选
     std::string m_shotPath;
     bool m_shotDone = false;
     std::string m_mapConfigPath;

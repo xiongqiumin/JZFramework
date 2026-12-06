@@ -3,6 +3,7 @@
 #include "JZTileAutoTiler.h"
 #include "war_random_map.h"
 #include "check/war_path_check.h"
+#include "ui/war_hud.h"
 #include "war_env_server.h"
 #include "war_unit_ai.h"
 #include "war_unit_behavior.h"
@@ -32,6 +33,10 @@
 
 namespace {
 const int kTile = 64;          // H3 原砖 32x32, 放大 2 倍
+// H3 时间口径: 1 天 10 秒, 7 天一周(70s), 4 周一个月(280s)。
+const double kSecondsPerDay = 10.0;
+const int kDaysPerWeek = 7;
+const int kWeeksPerMonth = 4;
 // 语义: 0 草 / 1 路 / 2 海; 图集布局与掩码表来自 terrain/terrain.json
 const int kSemGrass = WarMapTile::Grass;
 const int kSemRoad = WarMapTile::Road;
@@ -107,6 +112,11 @@ JZColor teamColor(WarTeam team)
 
 WarScene::WarScene()
 {
+    // HUD 分段做成 JWidget 子控件; 鼠标事件由基类转发回场景。
+    m_statusHud = new WarStatusHud(this, this);
+    m_recruitHud = new WarRecruitHud(this, this);
+    m_minimapHud = new WarMinimapHud(this, this);
+    m_overlayHud = new WarOverlayHud(this, this);
     // 素材由 WarLoadingScene 分步加载; 构造保持轻量, 避免卡住加载画面。
 }
 
@@ -150,6 +160,74 @@ JZRectF WarScene::mapExtent() const
 bool WarScene::inMap(int c, int r) const
 {
     return c >= 0 && r >= 0 && c < m_cols && r < m_rows;
+}
+
+bool WarScene::isExplored(int col, int row) const
+{
+    if (!m_fogEnabled)
+        return true;
+    if (!inMap(col, row))
+        return false;
+    return m_fogExplored[(size_t)row * m_cols + col] != 0;
+}
+
+bool WarScene::isWorldExplored(double wx, double wy) const
+{
+    int col = 0, row = 0;
+    if (!m_map.cellAtWorld(wx, wy, col, row))
+        return false;
+    return isExplored(col, row);
+}
+
+void WarScene::updateFog()
+{
+    if (!m_fogEnabled)
+        return;
+    // 探索是永久的: 只置 1, 不清除旧格子。
+    const auto reveal = [&](double wx, double wy) {
+        int cc = 0, cr = 0;
+        if (!m_map.cellAtWorld(wx, wy, cc, cr))
+            return;
+        const int r2 = m_fogVision * m_fogVision;
+        for (int dr = -m_fogVision; dr <= m_fogVision; ++dr) {
+            for (int dc = -m_fogVision; dc <= m_fogVision; ++dc) {
+                if (dc * dc + dr * dr > r2 || !inMap(cc + dc, cr + dr))
+                    continue;
+                m_fogExplored[(size_t)(cr + dr) * m_cols + (cc + dc)] = 1;
+            }
+        }
+    };
+
+    // 己方单位与城堡提供视野; 敌人不帮玩家开图。
+    m_units.forEach([&](JZSprite& s) {
+        WarUnit& u = static_cast<WarUnit&>(s);
+        if (!u.dead && u.team == WarTeam::Blue)
+            reveal(u.x, u.y);
+    });
+    for (const WarCastle& c : m_castles) {
+        if (c.team != WarTeam::Blue || c.cells.empty())
+            continue;
+        double cx = 0, cy = 0;
+        WarCastleRules::center(c, m_map, cx, cy);
+        reveal(cx, cy);
+    }
+}
+
+void WarScene::drawFog(JZPainter* p, const JZRectF& view)
+{
+    if (!p || !m_fogEnabled)
+        return;
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
+            if (isExplored(col, row))
+                continue;
+            const JZRectF body = m_map.tileBody(col, row);
+            if (!body.intersects(view))
+                continue;
+            p->fillRect((int)body.x(), (int)body.y(), (int)body.width(), (int)body.height(),
+                        JZColor(6, 9, 16));
+        }
+    }
 }
 
 std::vector<WarCell> WarScene::footprint(int anchorC, int anchorR) const
@@ -196,6 +274,9 @@ void WarScene::buildMapFromConfig()
     m_rows = m_mapConfig.rows;
     m_seed = m_mapConfig.seed;
     m_rngState = m_seed ? m_seed : 1u;   // 同一张地图 -> 同一串局部让路选择 (可复现)
+    m_fogEnabled = m_mapConfig.fog;
+    m_fogVision = std::max(1, m_mapConfig.fogVision);
+    m_fogExplored.assign((size_t)m_cols * m_rows, 0);
     m_bridgeRows = m_mapConfig.bridgeRows;
     m_riverCenter = m_mapConfig.riverCenter;
     m_riverWidth = m_mapConfig.riverWidth;
@@ -523,6 +604,10 @@ void WarScene::resetBattleState()
     m_dragSelecting = false;
     m_nextId = m_mapConfig.nextUnitId();   // 地图 id 空间之后接着分配 (招募/临时单位)
     m_elapsed = 0;
+    m_lastIncomeDay = 0;
+    m_gameWeek = m_gameDay = m_gameMonth = 1;
+    m_weekNew = false;
+    m_selectedCastle = -1;
     m_finished = false;
     m_victory = m_mapConfig.victory;
     m_stats.reset();
@@ -539,6 +624,8 @@ void WarScene::resetBattleState()
                 c.hp = c.maxHp = cfg.hp;
             break;
         }
+        if (!c.cells.empty())
+            WarCastleRules::refreshWeekStock(c);
     }
     // player i 对应 team i; 经济和战略都归 player, 每局重建。
     m_players.clear();
@@ -559,6 +646,7 @@ void WarScene::resetBattleState()
     }
     // 桥头守卫也是配置里的单位 (随机图由 war_random_map 写入), 不再单开一条路径。
     spawnConfiguredUnits();
+    updateFog();              // 初始视野: 己方出生点周围先打开
 
     // 相机先对准地图中部 (两座桥的战场), 蓝方城堡在左下, 可用小地图/方向键过去
     const JZRectF ext = mapExtent();
@@ -1240,11 +1328,24 @@ WarCell WarScene::approachCellFor(const WarUnit& u, const WarUnit& target) const
 
 void WarScene::attackUnit(WarUnit& u, WarUnit& v)
 {
+    if (u.isHero)                // 英雄不能攻击
+        return;
     u.blocked = false;
     u.stuckTimer = 0;
     u.localPath.clear();
     u.localIndex = 0;
     if (u.atkCd <= 0) {
+        // 低落: 攻击时有 -morale*10% 概率丢掉这一轮, 短暂无法行动。
+        if (u.morale < 0) {
+            m_rngState = m_rngState * 1664525u + 1013904223u;
+            const double roll = (double)(m_rngState >> 8) / (double)(1u << 24);
+            if (roll < std::min(0.3, 0.1 * (-u.morale))) {
+                u.moraleStun = 0.8;
+                u.atkCd = 0.9;
+                setAction(u, "idle");
+                return;
+            }
+        }
         ++m_swings;
         m_stats.recordSwing((int)u.team, (int)u.kind);
         if (getenv("WAR_TRACE") && m_swings % 10 == 1)
@@ -1276,6 +1377,8 @@ bool WarScene::nearCastle(const WarUnit& u, const WarCastle& c) const
 
 void WarScene::attackCastle(WarUnit& u, int castleIndex)
 {
+    if (u.isHero)                // 英雄不能攻击
+        return;
     u.blocked = false;
     u.stuckTimer = 0;
     u.localPath.clear();
@@ -1477,7 +1580,10 @@ void WarScene::onUnitEvent(int id, const std::string& event)
     if (victim && victim->dead)
         victim = nullptr;
 
-    const double baseDamage = WarUnitBehavior::baseDamage(*attacker);
+    // 英雄承伤在 damageHero() 里按附近最高防御重算, 这里只给裸伤害。
+    const double baseDamage = victim && victim->isHero
+        ? WarUnitBehavior::baseDamageRaw(*attacker, m_rngState)
+        : WarUnitBehavior::baseDamage(*attacker, victim, m_rngState);
 
     WarEffectContext ctx;
     ctx.target = victim;
@@ -1486,6 +1592,8 @@ void WarScene::onUnitEvent(int id, const std::string& event)
     ctx.y = victim ? victim->y : attacker->y;
     fireTriggers(*attacker, WarTrigger::OnHit, ctx);
     consumeHitBuffs(*attacker);   // 冲锋等一次性 Buff 命中后移除
+    if (attacker->morale > 0)
+        attacker->atkCd = 0;      // 高士气: 命中后立即结束攻击冷却
 
     if (!victim && attacker->targetId < 0) {
         ++m_hitOrphan;            // 目标确实没了 → 这一击落空, 属正常
@@ -1517,12 +1625,7 @@ void WarScene::addXp(WarUnit& u, double amount)
     const int newStar = WarSkills::instance().starForXp(u.xp);
     if (newStar > u.star) {
         u.star = newStar;
-        double hpB = 0, dmgB = 0;
-        WarSkills::instance().starBonus(u.star, hpB, dmgB);
-        // 升星: 按表的累计比例放大最大生命, 当前生命同步补上差额。
-        const double oldMax = u.maxHp;
-        u.maxHp = WarUnitType::hp(u.kind) * (1.0 + hpB);
-        u.hp += std::max(0.0, u.maxHp - oldMax);
+        // 星级暂不参与数值计算, 只保留等级展示。
         effectBurst("starup", u.x, u.y - 20);
         std::printf("[war] %s#%d star up -> %d (xp %.0f)\n",
                     WarUnitType::teamName(u.team), u.id, u.star, u.xp);
@@ -1531,18 +1634,34 @@ void WarScene::addXp(WarUnit& u, double amount)
 }
 
 void WarScene::damageUnit(WarUnit& victim, double amount, WarUnit* attacker,
-                          const std::string& effect)
+                          const std::string& effect, bool applyArmor)
 {
-    if (victim.dead || victim.hp <= 0 || amount <= 0)
+    if (victim.dead || victim.count <= 0 || amount <= 0)
         return;
-    victim.hp -= amount;
+    if (victim.isHero) {
+        damageHero(victim, amount, attacker, effect);
+        return;
+    }
+    // 防御术: 每级减伤 5%, 直接作用在英雄光环覆盖到的兵种栈上。
+    if (applyArmor)
+        amount *= std::max(0.25, 1.0 - 0.05 * std::min(3, std::max(0, victim.auraArmorer)));
+    // 栈伤害: 先填当前生物的缺口, 溢出部分折算成整只死亡。
+    const double hpPer = victim.maxHp > 0 ? victim.maxHp : WarUnitType::hp(victim.kind);
+    const double total = victim.hp + amount;
+    const int killed = (int)std::floor(total / hpPer);
+    victim.hp = total - (double)killed * hpPer;
+    victim.count -= killed;
+    if (victim.count > 0 && victim.hp <= 0)
+        victim.hp = hpPer;              // 下一只满血接上
     m_combatUntil = m_elapsed + kCombatTail;
     playHitSound(victim);
     if (attacker && !attacker->dead) {
         m_stats.recordDamage((int)attacker->team, (int)attacker->kind, effect, amount);
         // 命中给攻击者一点经验, 击杀给更多 (见 stars.csv 阈值)。
         addXp(*attacker, 3.0);
-        if (victim.hp <= 0) {
+        if (victim.count <= 0) {
+            victim.count = 0;
+            victim.hp = 0;
             addXp(*attacker, 25.0);
             m_stats.recordKill((int)attacker->team, (int)attacker->kind);
             if (m_envServer) {
@@ -1553,6 +1672,85 @@ void WarScene::damageUnit(WarUnit& victim, double amount, WarUnit* attacker,
             }
         }
     }
+}
+
+void WarScene::healUnit(WarUnit& u, double amount)
+{
+    if (u.dead || u.count <= 0 || amount <= 0)
+        return;
+    const double hpPer = u.maxHp > 0 ? u.maxHp : WarUnitType::hp(u.kind);
+    const double cap = WarUnitBehavior::maxTotalHp(u) - WarUnitBehavior::totalHp(u);
+    const double gain = std::min(amount, std::max(0.0, cap));
+    double cur = u.hp + gain;
+    while (cur > hpPer && u.count < u.startCount) {
+        cur -= hpPer;
+        ++u.count;
+    }
+    u.hp = std::min(cur, hpPer);
+}
+
+void WarScene::updateHeroAuras()
+{
+    m_units.forEach([&](JZSprite& s) {
+        WarUnit& u = static_cast<WarUnit&>(s);
+        u.auraAttack = u.auraDefense = 0;
+        u.auraOffense = u.auraArmorer = u.auraArchery = 0;
+    });
+    const double tile = (double)WarCastleRules::tileSize();
+    m_units.forEach([&](JZSprite& s) {
+        WarUnit& hero = static_cast<WarUnit&>(s);
+        if (!hero.isHero || hero.dead || !hero.heroDef)
+            return;
+        const double r2 = hero.heroDef->auraRadius * tile;
+        const double rr = r2 * r2;
+        m_units.forEach([&](JZSprite& other) {
+            WarUnit& u = static_cast<WarUnit&>(other);
+            if (u.dead || u.team != hero.team)
+                return;
+            if (!u.isHero && dist2(hero.x, hero.y, u.x, u.y) > rr)
+                return;
+            u.auraAttack += hero.heroDef->attack;
+            u.auraDefense += hero.heroDef->defense;
+            u.auraOffense = std::max(u.auraOffense, hero.heroDef->offense);
+            u.auraArmorer = std::max(u.auraArmorer, hero.heroDef->armorer);
+            u.auraArchery = std::max(u.auraArchery, hero.heroDef->archery);
+        });
+    });
+}
+
+void WarScene::damageHero(WarUnit& hero, double amount, WarUnit* attacker,
+                          const std::string& effect)
+{
+    if (hero.dead || !hero.heroDef || amount <= 0)
+        return;
+    const double tile = (double)WarCastleRules::tileSize();
+    const double rr = hero.heroDef->auraRadius * tile;
+    std::vector<WarUnit*> guards;
+    int bestDefense = 0;
+    m_units.forEach([&](JZSprite& s) {
+        WarUnit& u = static_cast<WarUnit&>(s);
+        if (u.dead || u.isHero || u.team != hero.team || u.count <= 0)
+            return;
+        if (dist2(hero.x, hero.y, u.x, u.y) > rr * rr)
+            return;
+        guards.push_back(&u);
+        bestDefense = std::max(bestDefense, WarUnitBehavior::effectiveDefense(u));
+    });
+    if (guards.empty()) {
+        hero.dead = true;
+        hero.action.clear();
+        setAction(hero, "die");
+        std::printf("[war] hero %d (%s) down: no guards\n", hero.id,
+                    WarUnitType::teamName(hero.team));
+        std::fflush(stdout);
+        return;
+    }
+    const int attack = attacker ? WarUnitBehavior::effectiveAttack(*attacker) : 0;
+    double dmg = amount * WarUnitBehavior::attackDefenseMultValues(attack, bestDefense);
+    dmg *= std::max(0.25, 1.0 - 0.05 * std::min(3, hero.heroDef->armorer));
+    const double share = dmg / (double)guards.size();
+    for (WarUnit* u : guards)
+        damageUnit(*u, share, attacker, effect, false);   // 防御术已在英雄层结算
 }
 
 void WarScene::executeEffect(const WarSkillEffectDef& fx, WarEffectContext& ctx)
@@ -1590,8 +1788,9 @@ void WarScene::executeEffect(const WarSkillEffectDef& fx, WarEffectContext& ctx)
         // HoT: target 空时回退到 source (自己治疗自己)
         WarUnit* who = ctx.target ? ctx.target : ctx.source;
         if (who && !who->dead) {
-            const double healed = std::min(fx.p1, who->maxHp - who->hp);
-            who->hp = std::min(who->maxHp, who->hp + fx.p1);
+            const double before = WarUnitBehavior::totalHp(*who);
+            healUnit(*who, fx.p1);
+            const double healed = WarUnitBehavior::totalHp(*who) - before;
             if (ctx.source)
                 m_stats.recordHealing((int)ctx.source->team, (int)ctx.source->kind,
                                       fx.id, healed);
@@ -1603,11 +1802,13 @@ void WarScene::executeEffect(const WarSkillEffectDef& fx, WarEffectContext& ctx)
         const double r2 = fx.p1 * fx.p1;
         m_units.forEach([&](JZSprite& s) {
             WarUnit& friend_ = static_cast<WarUnit&>(s);
-            if (friend_.dead || friend_.team != ctx.source->team || friend_.hp >= friend_.maxHp)
+            if (friend_.dead || friend_.team != ctx.source->team ||
+                WarUnitBehavior::totalHp(friend_) >= WarUnitBehavior::maxTotalHp(friend_))
                 return;
             if (dist2(ctx.source->x, ctx.source->y, friend_.x, friend_.y) <= r2) {
-                const double healed = std::min(fx.p2, friend_.maxHp - friend_.hp);
-                friend_.hp = std::min(friend_.maxHp, friend_.hp + fx.p2);
+                const double before = WarUnitBehavior::totalHp(friend_);
+                healUnit(friend_, fx.p2);
+                const double healed = WarUnitBehavior::totalHp(friend_) - before;
                 m_stats.recordHealing((int)ctx.source->team, (int)ctx.source->kind,
                                       fx.id, healed);
             }
@@ -2049,14 +2250,33 @@ void WarScene::selectInRect(const JZRectF& rect, bool additive)
     }
 }
 
+bool WarScene::validControlGroup(const std::vector<int>& ids) const
+{
+    if (ids.size() > 8)
+        return false;
+    int heroes = 0;
+    for (int id : ids) {
+        const WarUnit* u = const_cast<WarScene*>(this)->findUnit(id);
+        if (u && u->isHero)
+            ++heroes;
+    }
+    return heroes <= 1;
+}
+
 void WarScene::assignControlGroup(int index)
 {
     if (index < 0 || index >= (int)m_controlGroups.size())
         return;
     const auto units = selectedUnits();
-    m_controlGroups[index].clear();
+    std::vector<int> ids;
     for (WarUnit* u : units)
-        m_controlGroups[index].push_back(u->id);
+        ids.push_back(u->id);
+    if (!validControlGroup(ids)) {
+        std::printf("[war] group %d rejected: max 8 units / 1 hero\n", index + 1);
+        std::fflush(stdout);
+        return;
+    }
+    m_controlGroups[index] = std::move(ids);
     std::printf("[war] group %d = %zu units\n", index + 1, m_controlGroups[index].size());
     std::fflush(stdout);
 }
@@ -2277,25 +2497,104 @@ void WarScene::setEnvServer(bool on, int port, int waitMs)
     std::fflush(stdout);
 }
 
-bool WarScene::recruit(WarTeam team, WarUnitKind kind, bool free)
+bool WarScene::mergeStacks(int targetId, int sourceId)
+{
+    WarUnit* target = findUnit(targetId);
+    WarUnit* source = findUnit(sourceId);
+    if (!target || !source || target == source || target->dead || source->dead)
+        return false;
+    if (target->isHero || source->isHero || target->team != source->team ||
+        target->kind != source->kind || source->count <= 0)
+        return false;
+    target->count += source->count;
+    target->startCount += source->count;
+    source->count = 0;
+    source->hp = 0;
+    source->remove = true;
+    return true;
+}
+
+bool WarScene::splitStack(int unitId)
+{
+    WarUnit* u = findUnit(unitId);
+    if (!u || u->dead || u->isHero || u->count < 2)
+        return false;
+    for (const auto& d : kRectNeighbors) {
+        const WarCell cell(u->cell.first + d[0], u->cell.second + d[1]);
+        WarUnit* other = spawnUnitAt(u->team, u->kind, cell);
+        if (!other)
+            continue;
+        const int half = u->count / 2;
+        u->count -= half;
+        u->startCount = std::max(1, u->count);
+        other->count = other->startCount = half;
+        other->hp = other->maxHp;
+        other->order = u->order;
+        return true;
+    }
+    return false;
+}
+
+bool WarScene::buildUnitBuilding(WarTeam team, WarUnitKind kind)
 {
     WarPlayer* player = playerForTeam(team);
-    if (m_finished || !player || (int)team >= (int)m_castles.size() ||
-        m_castles[(int)team].cells.empty())
+    const int idx = (int)team;
+    if (!player || idx < 0 || idx >= (int)m_castles.size() || m_castles[idx].cells.empty())
         return false;
-    const double cost = (double)WarUnitType::cost(kind);
-    if (!free && (player->gold < cost || unitCount(team) >= WarCastleRules::maxUnits()))
+    if (kind == WarUnitKind::Hero || kind == WarUnitKind::Count ||
+        WarCastleRules::hasUnitBuilding(m_castles[idx], kind))
+        return false;
+    return WarCastleRules::buildUnitBuilding(m_castles[idx], kind, player->gold);
+}
+
+bool WarScene::recruit(WarTeam team, WarUnitKind kind, bool free)
+{
+    const int i = (int)team;
+    if (i < 0 || i >= (int)m_castles.size())
+        return false;
+    return recruit(m_castles[i], kind, free);
+}
+
+void WarScene::spawnStackAt(WarTeam team, WarUnitKind kind, WarCell cell, int count)
+{
+    WarUnit* u = spawnUnitAt(team, kind, cell);
+    if (!u)
+        return;
+    u->count = u->startCount = std::max(1, count);
+    u->hp = u->maxHp;
+}
+
+bool WarScene::recruit(WarCastle& castle, WarUnitKind kind, bool free)
+{
+    if (m_finished || castle.cells.empty())
+        return false;
+    const int idx = (int)kind;
+    if (kind == WarUnitKind::Hero || idx < 0 || idx >= (int)WarUnitKind::Count)
+        return false;
+    if (!WarCastleRules::hasUnitBuilding(castle, kind))
+        return false;                       // 没造对应兵种建筑, 不能出兵
+    if (castle.weekStock[idx] <= 0)
+        return false;                       // 本周产量已用完, 有钱也不能出
+    WarPlayer* player = playerForTeam(castle.team);
+    if (!player)
+        return false;
+    // 点击一次只出一周产量; 库存够多也保留剩余, 等下次点击继续出。
+    const int batch = WarUnitType::growth(kind);
+    if (batch <= 0 || castle.weekStock[idx] < batch)
+        return false;
+    const double cost = (double)batch * WarUnitType::cost(kind);
+    if (!free && (player->gold < cost || unitCount(castle.team) >= WarCastleRules::maxUnits()))
         return false;
     if (!free) {
         player->gold -= cost;
-        m_stats.recordGoldSpent((int)team, cost);
+        m_stats.recordGoldSpent((int)castle.team, cost);
     }
-
-    spawnUnitAt(team, kind, spawnCell(m_castles[(int)team]));
-    m_stats.recordRecruit((int)team, (int)kind);
-    std::printf("[war] recruit %s %s  gold=%.0f  units=%d\n",
-                WarUnitType::teamName(team), WarUnitType::name(kind), player->gold,
-                unitCount(team));
+    castle.weekStock[idx] -= batch;
+    spawnStackAt(castle.team, kind, spawnCell(castle), batch);
+    m_stats.recordRecruit((int)castle.team, (int)kind);
+    std::printf("[war] recruit %s %s x%d  stock=%d  gold=%.0f\n",
+                WarUnitType::teamName(castle.team), WarUnitType::name(kind),
+                batch, castle.weekStock[idx], player->gold);
     std::fflush(stdout);
     return true;
 }
@@ -2358,8 +2657,18 @@ void WarScene::spawnConfiguredUnits()
 {
     const double tile = (double)WarCastleRules::tileSize();
     std::vector<WarUnit*> spawned(m_mapConfig.units.size(), nullptr);
+    int blueHeroes = 0, redHeroes = 0;
     for (size_t i = 0; i < m_mapConfig.units.size(); ++i) {
         const WarMapUnitConfig& cfg = m_mapConfig.units[i];
+        if (cfg.kind == WarUnitKind::Hero) {
+            int& n = cfg.team == WarTeam::Blue ? blueHeroes : redHeroes;
+            if (n >= 4) {
+                std::printf("[war] WARN hero limit reached for %s\n",
+                            WarUnitType::teamName(cfg.team));
+                continue;
+            }
+            ++n;
+        }
         const WarCell cell((int)std::floor(cfg.at.first), (int)std::floor(cfg.at.second));
         const WarWorldPoint exact(cfg.at.first * tile, cfg.at.second * tile);
         WarUnit* u = spawnUnitAt(cfg.team, cfg.kind, cell, &exact, cfg.id);
@@ -2369,6 +2678,14 @@ void WarScene::spawnConfiguredUnits()
             continue;
         }
         spawned[i] = u;
+        if (cfg.kind == WarUnitKind::Hero) {
+            u->heroId = cfg.heroId;
+            u->heroDef = u->heroId.empty()
+                ? WarSkills::instance().hero(0)
+                : WarSkills::instance().hero(u->heroId);
+            if (u->heroDef)
+                u->auraRadius = u->heroDef->auraRadius;
+        }
     }
     for (size_t i = 0; i < m_mapConfig.units.size(); ++i) {
         if (!spawned[i])
@@ -2388,9 +2705,6 @@ void WarScene::spawnConfiguredUnits()
 
 void WarScene::updateEconomy(double dt)
 {
-    for (WarPlayer& p : m_players)
-        p.gold += WarCastleRules::baseIncomePerSecond() * dt;
-
     for (Mine& m : m_mines) {
         // 谁有单位站在相邻格 (方格八邻), 就算谁在占领
         int t = -1;
@@ -2423,10 +2737,25 @@ void WarScene::updateEconomy(double dt)
         } else {
             m.capture = 0;
         }
-        if (m.owner >= 0) {
-            if (WarPlayer* owner = playerForTeam((WarTeam)m.owner))
-                owner->gold += WarCastleRules::mineIncomePerSecond() * dt;
-        }
+    }
+
+    // 每天结算一次: 城堡基础收入 + 每座归属矿的收入。
+    const int day = (int)std::floor(m_elapsed / kSecondsPerDay);
+    if (day <= m_lastIncomeDay)
+        return;
+    const int days = day - m_lastIncomeDay;
+    m_lastIncomeDay = day;
+    for (WarPlayer& p : m_players) {
+        const int team = (int)p.team;
+        if (team >= (int)m_castles.size() || m_castles[team].cells.empty())
+            continue;              // 没有城堡的 player 不拿基础收入
+        p.gold += days * WarCastleRules::baseIncomePerDay();
+    }
+    for (const Mine& m : m_mines) {
+        if (m.owner < 0)
+            continue;
+        if (WarPlayer* owner = playerForTeam((WarTeam)m.owner))
+            owner->gold += days * WarCastleRules::mineIncomePerDay();
     }
 }
 
@@ -2448,7 +2777,7 @@ void WarScene::checkVictory()
         bool enemyAlive = false;
         m_units.forEach([&](JZSprite& s) {
             const WarUnit& u = static_cast<const WarUnit&>(s);
-            if (!u.dead && u.team != winner && u.hp > 0) {
+            if (!u.dead && u.team != winner && (u.isHero || u.hp > 0)) {
                 enemyAlive = true;
                 return;
             }
@@ -2464,7 +2793,7 @@ void WarScene::checkVictory()
         const double rr2 = rr * rr;
         m_units.forEach([&](JZSprite& s) {
             const WarUnit& u = static_cast<const WarUnit&>(s);
-            if (u.dead || u.team != winner || u.hp <= 0 || m_finished)
+            if (u.dead || u.team != winner || (!u.isHero && u.hp <= 0) || m_finished)
                 return;
             if (dist2(u.x, u.y, tx, ty) <= rr2)
                 finishBattle(winner, "reach_point");
@@ -2480,38 +2809,35 @@ void WarScene::checkVictory()
 
 void WarScene::updateSpawning(double dt)
 {
-    if (m_finished)
+    (void)dt;
+    if (m_finished || !m_weekNew)
         return;
+    m_weekNew = false;
 
-    // 手动控制的 player 不自动造兵; AI player 没钱/没城堡/兵满时跳过。
+    // AI player 每周出一次兵: 在轮换表里挑首个"本周有产量且买得起"的兵种。
     for (WarPlayer& p : m_players) {
         if (p.human)
             continue;
         const int team = (int)p.team;
         if (team >= (int)m_castles.size() || m_castles[team].cells.empty())
             continue;
-        p.spawnTimer += dt;
-        if (p.spawnTimer < WarCastleRules::spawnInterval())
+        if (unitCount(p.team) >= WarCastleRules::maxUnits())
             continue;
-        if (unitCount(p.team) >= 12)
-            continue;
-        p.spawnTimer = 0;
-
-        // 兵种轮换: 近战/远程/近战/骑士, 钱不够顺延到下一档。
         ++p.spawnCount;
         static const WarUnitKind kPlan[4] = {
             WarUnitKind::Sword, WarUnitKind::Archer,
             WarUnitKind::Sword, WarUnitKind::Knight
         };
-        WarUnitKind kind = WarUnitKind::Sword;
         for (int i = 0; i < 4; ++i) {
             const WarUnitKind k = kPlan[(p.spawnCount + (size_t)i) % 4];
-            if (p.gold >= WarUnitType::cost(k)) {
-                kind = k;
+            const int stock = m_castles[team].weekStock[(int)k];
+            const int batch = WarUnitType::growth(k);
+            if (WarCastleRules::hasUnitBuilding(m_castles[team], k) &&
+                stock >= batch && p.gold >= (double)batch * WarUnitType::cost(k)) {
+                recruit(m_castles[team], k);
                 break;
             }
         }
-        recruit(p.team, kind);
     }
 }
 
@@ -2594,13 +2920,13 @@ void WarScene::updateHealing(double dt)
     // 站在自家城堡范围内慢慢回血: 给"撤退"一个真正的意义
     m_units.forEach([&](JZSprite& s) {
         WarUnit& u = static_cast<WarUnit&>(s);
-        if (u.dead || u.hp >= u.maxHp)
+        if (u.dead || WarUnitBehavior::totalHp(u) >= WarUnitBehavior::maxTotalHp(u))
             return;
         if ((int)m_castles.size() <= (int)u.team || m_castles[(int)u.team].cells.empty())
             return;
         if (!nearCastle(u, m_castles[(int)u.team]))
             return;
-        u.hp = std::min(u.maxHp, u.hp + WarCastleRules::healRate() * dt);
+        healUnit(u, WarCastleRules::healRate() * dt);
     });
 }
 
@@ -2610,6 +2936,12 @@ void WarScene::updateUnits(double dt)
         WarUnit& u = static_cast<WarUnit&>(s);
         if (u.dead) {
             setAction(u, "die");
+            return;
+        }
+        if (u.moraleStun > 0) {
+            u.moraleStun -= dt;
+            if (u.action != "attack")
+                setAction(u, "idle");
             return;
         }
         u.atkCd -= dt;
@@ -2626,7 +2958,7 @@ void WarScene::updateUnits(double dt)
     // 死亡在 JZSprite::advance 播完 die 后由完成回调标记 remove。
     m_units.forEach([&](JZSprite& s) {
         WarUnit& u = static_cast<WarUnit&>(s);
-        if (!u.dead && u.hp <= 0) {
+        if (!u.dead && !u.isHero && u.hp <= 0) {
             u.dead = true;
             u.path.clear();
             u.action.clear();
@@ -2725,9 +3057,13 @@ void WarScene::update(double dt)
         // Z/X/C/V/B 招募对应 units.csv 顺序; 1-9 留给编组。
         const JZKey recruitKeys[] = { JZKey::Key_Z, JZKey::Key_X, JZKey::Key_C,
                                       JZKey::Key_V, JZKey::Key_B };
-        for (int i = 0; i < (int)WarUnitKind::Count; ++i)
-            if (justPressed(recruitKeys[i]))
-                recruit(WarTeam::Blue, (WarUnitKind)i);
+        for (int i = 0; i < (int)WarUnitKind::Hero; ++i) {
+            if (!justPressed(recruitKeys[i]))
+                continue;
+            if (m_selectedCastle >= 0 &&
+                m_castles[m_selectedCastle].team == WarTeam::Blue)
+                recruit(m_castles[m_selectedCastle], (WarUnitKind)i);
+        }
         if (justPressed(JZKey::Key_T)) setAutoPilot(!m_autoPilot);
 
         // 编组参考星际: Ctrl+数字设组, Ctrl+Shift+数字追加, 数字选组, 双击数字定位。
@@ -2744,13 +3080,20 @@ void WarScene::update(double dt)
             if (ctrlDown) {
                 if (shiftDown) {
                     auto& group = m_controlGroups[i];
+                    std::vector<int> merged = group;
                     for (WarUnit* u : selectedUnits()) {
-                        if (std::find(group.begin(), group.end(), u->id) == group.end())
-                            group.push_back(u->id);
+                        if (std::find(merged.begin(), merged.end(), u->id) == merged.end())
+                            merged.push_back(u->id);
                     }
-                    std::printf("[war] group %d += %zu units\n",
-                                i + 1, m_controlGroups[i].size());
-                    std::fflush(stdout);
+                    if (!validControlGroup(merged)) {
+                        std::printf("[war] group %d += rejected: max 8 units / 1 hero\n", i + 1);
+                        std::fflush(stdout);
+                    } else {
+                        group = std::move(merged);
+                        std::printf("[war] group %d += %zu units\n",
+                                    i + 1, m_controlGroups[i].size());
+                        std::fflush(stdout);
+                    }
                 } else {
                     assignControlGroup(i);
                 }
@@ -2793,6 +3136,19 @@ void WarScene::update(double dt)
         m_check->beginStep();
 
     m_elapsed += dt;
+    // 7 天一周 / 4 周一月; 周一刷新每座城堡的本周产量。
+    const int totalDays = (int)std::floor(m_elapsed / kSecondsPerDay);
+    const int week = totalDays / kDaysPerWeek + 1;
+    if (week != m_gameWeek) {
+        m_gameWeek = week;
+        m_weekNew = true;
+        for (WarCastle& c : m_castles)
+            if (!c.cells.empty())
+                WarCastleRules::refreshWeekStock(c);
+    }
+    m_gameDay = totalDays % kDaysPerWeek + 1;
+    m_gameMonth = (m_gameWeek - 1) / kWeeksPerMonth + 1;
+    updateHeroAuras();
     updateAudio();
     m_units.advanceAnimations(dt);   // hit 帧事件在这里触发弓箭手发射
     updateArrows(dt);
@@ -2804,6 +3160,7 @@ void WarScene::update(double dt)
         updateBuffs(dt);                // Buff 计时 + 牧师范围治疗
         updateHealing(dt);
         updateUnits(dt);
+        updateFog();
         if (!m_checkMode)     // check 自己按帧判定, 不让常规胜负提前结算
             checkVictory();
     }
@@ -2922,6 +3279,7 @@ void WarScene::renderWorld(JZPainter* p)
     });
     m_arrows.draw(p);   // 箭矢画在单位之上, 弧线飞行可见
     m_particles.draw(p, view);
+    drawFog(p, view);   // 迷雾盖在最后: 未探索区域的单位/特效也不可见
 }
 
 JZRect WarScene::unitButtonRect(int index) const
@@ -2999,8 +3357,25 @@ void WarScene::drawMinimap(JZPainter* p)
                             id == kSemSea ? JZColor(44, 90, 140) : JZColor(150, 120, 70));
         }
     }
+    // 迷雾: 未探索格在小地图上盖黑, 标记也不画。
+    if (m_fogEnabled) {
+        for (int row = 0; row < m_rows; ++row) {
+            for (int col = 0; col < m_cols; ++col) {
+                if (isExplored(col, row))
+                    continue;
+                const int x0 = std::max(ix, (int)(ix + col * cellW));
+                const int y0 = std::max(iy, (int)(iy + row * cellH));
+                const int x1 = std::min(ix + iw, (int)std::ceil(ix + (col + 1) * cellW));
+                const int y1 = std::min(iy + ih, (int)std::ceil(iy + (row + 1) * cellH));
+                if (x1 > x0 && y1 > y0)
+                    p->fillRect(x0, y0, x1 - x0, y1 - y0, JZColor(6, 9, 16));
+            }
+        }
+    }
     // 金矿
     for (const Mine& m : m_mines) {
+        if (!isExplored(m.cell.first, m.cell.second))
+            continue;
         double cx = 0, cy = 0;
         m_map.tileCenter(m.cell.first, m.cell.second, cx, cy);
         double mx = 0, my = 0;
@@ -3010,7 +3385,7 @@ void WarScene::drawMinimap(JZPainter* p)
     }
     // 城堡
     for (const WarCastle& c : m_castles) {
-        if (c.cells.empty())
+        if (c.cells.empty() || !isExplored(c.cells.front().first, c.cells.front().second))
             continue;
         double cx = 0, cy = 0;
         WarCastleRules::center(c, m_map, cx, cy);
@@ -3021,7 +3396,7 @@ void WarScene::drawMinimap(JZPainter* p)
     // 部队
     m_units.forEach([&](JZSprite& s) {
         const WarUnit& u = static_cast<const WarUnit&>(s);
-        if (u.dead)
+        if (u.dead || !isWorldExplored(u.x, u.y))
             return;
         double mx = 0, my = 0;
         toM(u.x, u.y, mx, my);
@@ -3043,8 +3418,21 @@ void WarScene::drawMinimap(JZPainter* p)
     p->drawText(r.x() + 8, r.y() + 13, "MAP");
 }
 
+void WarScene::resizeEvent(JZResizeEvent* event)
+{
+    JZGameScene::resizeEvent(event);
+    const JZRect full(0, 0, width(), height());
+    if (m_statusHud) m_statusHud->setGeometry(full);
+    if (m_recruitHud) m_recruitHud->setGeometry(full);
+    if (m_minimapHud) m_minimapHud->setGeometry(full);
+    if (m_overlayHud) m_overlayHud->setGeometry(full);
+}
+
 void WarScene::renderHud(JZPainter* p)
 {
+    (void)p;
+    // HUD 已拆到 ui/war_hud.* 的 JWidget 子控件; 场景 paintEvent 不再直接绘制。
+#if 0
     JZFont small(14);
     JZFont title(18);
     char titleBuf[96];
@@ -3058,6 +3446,12 @@ void WarScene::renderHud(JZPainter* p)
     p->setFont(title);
     p->setPen(JZPen(JZColor(232, 240, 255)));
     p->drawText(26, 18, titleBuf);
+    char timeBuf[64];
+    std::snprintf(timeBuf, sizeof(timeBuf), "M%d W%d D%d/7",
+                  m_gameMonth, m_gameWeek, m_gameDay);
+    p->setFont(small);
+    p->setPen(JZPen(JZColor(180, 210, 240)));
+    p->drawText(268, 18, timeBuf);
 
     p->setFont(small);
     char buf[160];
@@ -3114,9 +3508,10 @@ void WarScene::renderHud(JZPainter* p)
                       m_selectedIds.size());
     } else if (WarUnit* sel = findUnit(m_selectedId)) {
         std::snprintf(buf, sizeof(buf),
-                      "%s  HP %d/%d  order %s  path %zu/%zu  star %d xp %.0f",
-                      WarUnitType::name(sel->kind), (int)std::max(0.0, sel->hp),
-                      (int)sel->maxHp, WarUnitType::orderName(sel->order),
+                      "%s  x%d  HP %d/%d  order %s  path %zu/%zu  star %d xp %.0f",
+                      WarUnitType::name(sel->kind), sel->count,
+                      (int)std::max(0.0, sel->hp), (int)sel->maxHp,
+                      WarUnitType::orderName(sel->order),
                       sel->commandPath.empty() ? 0 : sel->commandIndex + 1,
                       sel->commandPath.size(), sel->star, sel->xp);
         p->setPen(JZPen(JZColor(255, 225, 120)));
@@ -3145,26 +3540,35 @@ void WarScene::renderHud(JZPainter* p)
         p->drawRect(x0, y0, x1 - x0, y1 - y0);
     }
 
-    // ---- 底部招募栏 ----
+    // ---- 底部出兵栏: 选中己方城堡才显示, 数量 = 该城堡本周产量 ----
     p->fillRoundRect(16, height() - 94, width() - 32, 88, 10, JZColor(18, 24, 38));
-    for (int i = 0; i < (int)WarUnitKind::Count; ++i) {
-        const JZRect r = unitButtonRect(i);
-        const int cost = WarUnitType::cost((WarUnitKind)i);
-        const WarPlayer* p0 = playerForTeam(WarTeam::Blue);
-        const bool afford = p0 && p0->gold >= cost;
-        p->fillRect(r.x(), r.y(), r.width(), r.height(),
-                    afford ? JZColor(30, 44, 68) : JZColor(26, 30, 40));
-        p->setPen(JZPen(afford ? JZColor(96, 140, 200) : JZColor(60, 66, 80), 1));
-        p->drawRect(r.x(), r.y(), r.width(), r.height());
-        if (!m_unitIcons[i].isNull())
-            p->drawPixmap(m_unitIcons[i], r.x() + 4, r.y() + 6, 54, 54);
-        p->setFont(small);
-        p->setPen(JZPen(afford ? JZColor::White : JZColor(120, 128, 145)));
-        p->drawText(r.x() + 64, r.y() + 14, WarUnitType::name((WarUnitKind)i));
-        char tip[64];
-        std::snprintf(tip, sizeof(tip), "%d gold   key %c", cost, kRecruitKeys[i]);
-        p->setPen(JZPen(afford ? JZColor(235, 205, 120) : JZColor(110, 110, 120)));
-        p->drawText(r.x() + 64, r.y() + 40, tip);
+    if (m_selectedCastle >= 0 && m_castles[m_selectedCastle].team == WarTeam::Blue) {
+        const WarCastle& castle = m_castles[m_selectedCastle];
+        const WarPlayer* owner = playerForTeam(WarTeam::Blue);
+        for (int i = 0; i < (int)WarUnitKind::Hero; ++i) {
+            const JZRect r = unitButtonRect(i);
+            const int stock = castle.weekStock[i];
+            const int batch = WarUnitType::growth((WarUnitKind)i);
+            const int cost = batch * WarUnitType::cost((WarUnitKind)i);
+            const bool afford = stock >= batch && owner && owner->gold >= cost;
+            p->fillRect(r.x(), r.y(), r.width(), r.height(),
+                        afford ? JZColor(30, 44, 68) : JZColor(26, 30, 40));
+            p->setPen(JZPen(afford ? JZColor(96, 140, 200) : JZColor(60, 66, 80), 1));
+            p->drawRect(r.x(), r.y(), r.width(), r.height());
+            if (!m_unitIcons[i].isNull())
+                p->drawPixmap(m_unitIcons[i], r.x() + 4, r.y() + 6, 54, 54);
+            p->setFont(small);
+            p->setPen(JZPen(afford ? JZColor::White : JZColor(120, 128, 145)));
+            p->drawText(r.x() + 64, r.y() + 14, WarUnitType::name((WarUnitKind)i));
+            char tip[64];
+            std::snprintf(tip, sizeof(tip), "stock %d  +%d/click  %dg  key %c",
+                          stock, batch, cost, kRecruitKeys[i]);
+            p->setPen(JZPen(afford ? JZColor(235, 205, 120) : JZColor(110, 110, 120)));
+            p->drawText(r.x() + 64, r.y() + 40, tip);
+        }
+    } else {
+        p->setPen(JZPen(JZColor(120, 140, 170)));
+        p->drawText(28, height() - 66, "click your castle to recruit this week's growth");
     }
 
     // ---- 托管开关 (蓝方交给 AI, 和红方同一套行为树) ----
@@ -3197,6 +3601,7 @@ void WarScene::renderHud(JZPainter* p)
         p->setFont(small);
         p->drawText(width() / 2 - 120, height() / 2 + 14, "Press R to restart");
     }
+#endif
 }
 
 void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
@@ -3212,7 +3617,7 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         const JZPoint wp = event->scenePos;
 
         // 右键点在 UI 上不下令。
-        for (int i = 0; i < (int)WarUnitKind::Count; ++i) {
+        for (int i = 0; i < (int)WarUnitKind::Hero; ++i) {
             const JZRect r = unitButtonRect(i);
             if (sp.x() >= r.x() && sp.x() < r.x() + r.width() &&
                 sp.y() >= r.y() && sp.y() < r.y() + r.height())
@@ -3227,10 +3632,14 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
             sp.y() >= minimapUi.y() && sp.y() < minimapUi.y() + minimapUi.height()) {
             // 右键小地图: 选中单位直接移动到对应世界点。
             const JZPoint target = minimapToWorld(sp);
-            if (!m_selectedIds.empty())
+            if (!m_selectedIds.empty() && canOrderAt(target.x(), target.y()))
                 orderAtWorldPoint(target, PointCommand::Move);
             return;
         }
+
+        // 右键点到迷雾格: 不攻击/采集/移动, 也不给反馈。
+        if (!canOrderAt(wp.x(), wp.y()))
+            return;
 
         // 右键 = 取消上一条命令并给新目标:
         // 敌人→攻击, 友方→跟随, 矿→采集, 敌城→攻城, 空地→移动。
@@ -3293,11 +3702,13 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
     const JZPoint wp = event->scenePos;
 
     // 1) 底部招募按钮
-    for (int i = 0; i < (int)WarUnitKind::Count; ++i) {
+    for (int i = 0; i < (int)WarUnitKind::Hero; ++i) {
         const JZRect r = unitButtonRect(i);
         if (sp.x() >= r.x() && sp.x() < r.x() + r.width() &&
             sp.y() >= r.y() && sp.y() < r.y() + r.height()) {
-            recruit(WarTeam::Blue, (WarUnitKind)i);
+            if (m_selectedCastle >= 0 &&
+                m_castles[m_selectedCastle].team == WarTeam::Blue)
+                recruit(m_castles[m_selectedCastle], (WarUnitKind)i);
             return;
         }
     }
@@ -3319,10 +3730,13 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         const JZPoint w = minimapToWorld(sp);
         const PointCommand cmd = heldPointCommand();
         if (cmd != PointCommand::None && !m_selectedIds.empty()) {
-            orderAtWorldPoint(w, cmd);
-            setSelection({});
+            if (canOrderAt(w.x(), w.y())) {
+                orderAtWorldPoint(w, cmd);
+                setSelection({});
+            }
             return;
         }
+        // 迷雾格仍允许拖镜头看地形, 但不能作为移动目标。
         camera().setPosition(w.x(), w.y());
         m_minimapDrag = true;
         return;
@@ -3352,10 +3766,25 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         return;
     }
 
+    // 3.1) 点己方城堡 → 选中它, 底部显示出兵界面
+    {
+        int cc = 0, cr = 0;
+        if (m_map.cellAtWorld(wp.x(), wp.y(), cc, cr)) {
+            const int castle = castleIndexAt(WarCell(cc, cr));
+            if (castle >= 0 && m_castles[castle].team == WarTeam::Blue) {
+                m_selectedCastle = castle;
+                setSelection({});
+                return;
+            }
+        }
+    }
+
     // 3.2) 按住 A/M/P + 左键: 点地命令; A/M 点敌人则是强制攻击。
     {
         const PointCommand cmd = heldPointCommand();
         if (cmd != PointCommand::None && !m_selectedIds.empty()) {
+            if (!canOrderAt(wp.x(), wp.y()))
+                return;
             if (cmd != PointCommand::Patrol) {
                 if (WarUnit* enemy = unitAt(wp.x(), wp.y(), (int)WarTeam::Red)) {
                     const auto units = selectedUnits();

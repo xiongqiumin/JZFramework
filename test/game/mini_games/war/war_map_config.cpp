@@ -83,6 +83,7 @@ bool parseKind(const Json::Value& v, WarUnitKind& out)
     else if (s == "knight") out = WarUnitKind::Knight;
     else if (s == "mage") out = WarUnitKind::Mage;
     else if (s == "priest") out = WarUnitKind::Priest;
+    else if (s == "hero") out = WarUnitKind::Hero;
     else return false;
     return true;
 }
@@ -282,6 +283,15 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
             cfg.playerAi.push_back(ai[i].asBool());
         }
     }
+    if (root.isMember("fog") && root["fog"].isBool())
+        cfg.fog = root["fog"].asBool();
+    if (root.isMember("fogVision") && root["fogVision"].isInt()) {
+        cfg.fogVision = root["fogVision"].asInt();
+        if (cfg.fogVision < 1) {
+            err = "'fogVision' must be positive";
+            return false;
+        }
+    }
     if (root.isMember("seed") && root["seed"].isInt())
         cfg.seed = (unsigned int)root["seed"].asInt();
     cfg.tiles.assign((size_t)cfg.cols * cfg.rows, Grass);
@@ -358,6 +368,8 @@ bool parseWarMapConfig(const std::string& text, WarMapConfig& out, std::string& 
         WarMapUnitConfig unit;
         unit.id = id;
         unit.team = team;
+        if (value.isMember("hero") && value["hero"].isString())
+            unit.heroId = value["hero"].asString();
         if (!parseKind(value["kind"], unit.kind)) {
             err = "unit " + std::to_string(i) + " needs valid kind";
             return false;

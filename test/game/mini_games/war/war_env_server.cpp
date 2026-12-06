@@ -1,6 +1,7 @@
 #include "war_env_server.h"
 
 #include "war_scene.h"
+#include "war_unit_behavior.h"
 
 #include "JZDebug.h"
 #include "JZApplication.h"
@@ -350,6 +351,8 @@ Json::Value WarEnvServer::buildState(const char* cmd, int seq) const
         o["kind"] = k;
         o["hp"] = u.hp;
         o["max_hp"] = u.maxHp;
+        o["count"] = u.count;
+        o["total_hp"] = WarUnitBehavior::totalHp(u);
         o["x"] = u.x;
         o["y"] = u.y;
         o["cell"] = cellJson(u.cell);

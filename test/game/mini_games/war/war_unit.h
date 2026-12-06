@@ -41,8 +41,23 @@ struct WarUnit : public JZAnimatedSprite
     int id = 0;
     WarTeam team = WarTeam::Blue;
     WarUnitKind kind = WarUnitKind::Sword;
-    double hp = 100;
-    double maxHp = 100;
+    double hp = 100;                    // 当前生物的剩余血量 (伤害溢出后可能为 0)
+    double maxHp = 100;                 // 单体满血
+    int count = 1;                      // 栈内生物数量
+    int startCount = 1;                 // 初始数量 (治疗复活上限)
+    bool isHero = false;                // 英雄: 无 HP, 不能攻击
+    std::string heroId;                 // units.csv 里 kind=Hero 的 hero_id
+    const WarHeroDef* heroDef = nullptr;
+    int morale = 0;                     // -3..3
+    int luck = 0;                       // -3..3
+    double moraleStun = 0;              // 低落无法行动剩余秒数
+    // 由英雄光环每帧刷新; 非光环单位为 0。
+    int auraAttack = 0;
+    int auraDefense = 0;
+    int auraOffense = 0;
+    int auraArmorer = 0;
+    int auraArchery = 0;
+    double auraRadius = 0;              // 英雄光环半径(格), 非英雄为 0
     WarCell cell{0, 0};
     std::vector<WarCell> path;
     WarCell pathGoal{-1, -1};

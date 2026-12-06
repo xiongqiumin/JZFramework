@@ -466,7 +466,8 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
         int n = 0;
         scene->m_units.forEach([&](const JZSprite& s) {
             const WarUnit& u = static_cast<const WarUnit&>(s);
-            if (!u.dead && u.team == team && u.hp < u.maxHp * 0.8)
+            if (!u.dead && u.team == team &&
+                WarUnitBehavior::totalHp(u) < WarUnitBehavior::maxTotalHp(u) * 0.8)
                 ++n;
         });
         return n;

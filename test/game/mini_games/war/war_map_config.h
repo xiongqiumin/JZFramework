@@ -49,6 +49,7 @@ struct WarMapUnitConfig
     int id = -1;                       // 地图内唯一整数 id, 直接作为运行时单位 id
     WarTeam team = WarTeam::Blue;
     WarUnitKind kind = WarUnitKind::Sword;
+    std::string heroId;                // kind=Hero 时指向 heroes.csv 的 id
     WarWorldPoint at{0.0, 0.0};        // 格中心坐标
     WarMapUnitCommand command;                    // 首条命令 (普通固定图用)
     std::vector<WarMapUnitCommand> commands;      // 全部命令, 按 step 调度
@@ -86,6 +87,8 @@ struct WarMapConfig
     std::string name;
     int players = 2;                           // player i 对应 team i (0=blue, 1=red)
     std::vector<bool> playerAi;                // 每个 player 是否由 AI 控制; 空则沿用默认
+    bool fog = false;                          // 是否启用迷雾 (探索后永久打开)
+    int fogVision = 6;                         // 己方单位/城堡的视野半径(格)
     int cols = 40;
     int rows = 26;
     unsigned int seed = 0;

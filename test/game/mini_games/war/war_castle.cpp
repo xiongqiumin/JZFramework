@@ -53,8 +53,8 @@ const WarCastle* WarCastleState::at(WarCell cell) const
 int WarCastleRules::maxHp() { return kCastleHp; }
 int WarCastleRules::startGold() { return kStartGold; }
 int WarCastleRules::maxUnits() { return kMaxUnits; }
-double WarCastleRules::baseIncomePerSecond() { return kBaseIncome; }
-double WarCastleRules::mineIncomePerSecond() { return kMineIncome; }
+double WarCastleRules::baseIncomePerDay() { return kBaseIncome; }
+double WarCastleRules::mineIncomePerDay() { return kMineIncome; }
 double WarCastleRules::spawnInterval() { return kSpawnInterval; }
 double WarCastleRules::healRate() { return kHealRate; }
 double WarCastleRules::tileSize() { return kTile; }
@@ -65,6 +65,42 @@ void WarCastleRules::reset(WarCastle& c, WarTeam team, std::vector<WarCell> cell
     c.team = team;
     c.cells = std::move(cells);
     c.hp = c.maxHp = kCastleHp;
+    c.weekStock.fill(0);
+    c.unitBuildings.fill(false);
+    // 默认开放 1/2 级兵: Sword / Archer。
+    c.unitBuildings[(int)WarUnitKind::Sword] = true;
+    c.unitBuildings[(int)WarUnitKind::Archer] = true;
+}
+
+bool WarCastleRules::hasUnitBuilding(const WarCastle& c, WarUnitKind kind)
+{
+    const int i = (int)kind;
+    return i >= 0 && i < (int)WarUnitKind::Count && c.unitBuildings[i];
+}
+
+double WarCastleRules::unitBuildingCost(WarUnitKind kind)
+{
+    // 先按兵种单价 × 周产量定价; 以后可挪到 buildings.csv。
+    return 4.0 * WarUnitType::cost(kind) * std::max(1, WarUnitType::growth(kind));
+}
+
+bool WarCastleRules::buildUnitBuilding(WarCastle& c, WarUnitKind kind, double& gold)
+{
+    if (!hasUnitBuilding(c, kind) && kind != WarUnitKind::Hero) {
+        const double cost = unitBuildingCost(kind);
+        if (gold < cost)
+            return false;
+        gold -= cost;
+    }
+    c.unitBuildings[(int)kind] = true;
+    return true;
+}
+
+void WarCastleRules::refreshWeekStock(WarCastle& c)
+{
+    // 每周把该兵种的周产量累加进库存; 没点的周会留到以后, 不会清零。
+    for (int i = 0; i < (int)WarUnitKind::Count; ++i)
+        c.weekStock[i] += WarUnitType::growth((WarUnitKind)i);
 }
 
 WarCastleRules::DamageResult WarCastleRules::applyDamage(

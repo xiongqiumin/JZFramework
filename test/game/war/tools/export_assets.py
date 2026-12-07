@@ -1,4 +1,4 @@
-"""导出 JZGame mini_games/war 用的素材 (地形/兵种/城堡/金矿/音频 + manifest)。
+"""导出 JZGame war 用的素材 (地形/兵种/城堡/金矿/音频 + manifest)。
 
 用法:
     python export_assets.py [Heroes3 目录或 Data 目录] [-o 输出目录]
@@ -7,7 +7,7 @@
     不给时用环境变量 H3_DATA; 找不到 H3 数据会直接报错退出。
     没有 H3 数据就没有素材 (war 启动会报错), 本脚本是唯一的素材来源。
 
-输出目录默认是同级的 assets/ (mini_games/war/assets), 可用 -o 或环境变量 HEX_ASSETS 覆盖。
+输出目录默认是同级的 assets/ (war/assets), 可用 -o 或环境变量 HEX_ASSETS 覆盖。
 素材本身不入库 (见 assets/.gitignore), 换机器就用这个脚本重建。
 
 输出布局 (v2 分级资源):
@@ -86,7 +86,7 @@ sys.path.insert(0, BASE)
 import deffmt
 import lodfmt
 
-# 默认输出到脚本上一级的 assets/ (即 mini_games/war/assets), 跟着仓库走
+# 默认输出到脚本上一级的 assets/ (即 war/assets), 跟着仓库走
 DEFAULT_OUT = os.path.join(os.path.dirname(BASE), 'assets')
 
 SOURCE_W, SOURCE_H = 224, 256
@@ -1245,14 +1245,14 @@ def export_audio(out_dir, data_dir):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description='导出 mini_games/war 的素材 (必须有 H3 数据)')
+        description='导出 war 的素材 (必须有 H3 数据)')
     parser.add_argument('h3_data', nargs='?',
                         default=os.environ.get('H3_DATA'),
                         help='Heroes3 根目录或 Data 目录 (含 H3sprite.lod); '
                              '默认读环境变量 H3_DATA')
     parser.add_argument('-o', '--out', default=os.environ.get('HEX_ASSETS',
                                                              DEFAULT_OUT),
-                        help='输出目录 (默认 mini_games/war/assets)')
+                        help='输出目录 (默认 war/assets)')
     args = parser.parse_args(argv)
 
     data_dir = resolve_h3_data(args.h3_data)

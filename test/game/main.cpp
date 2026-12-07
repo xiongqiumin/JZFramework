@@ -13,8 +13,6 @@ extern int test_game_physics();
 extern int test_game_resource_action();
 extern int test_game_scene_stack();
 extern int test_game_timer();
-extern int test_war_skills();
-extern int test_war_stats();
 
 int main()
 {
@@ -34,8 +32,6 @@ int main()
         { "resource_action", test_game_resource_action },
         { "scene_stack", test_game_scene_stack },
         { "timer", test_game_timer },
-        { "war_skills", test_war_skills },
-        { "war_stats", test_war_stats },
     };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)

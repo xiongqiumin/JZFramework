@@ -13,7 +13,7 @@
 // UnitLocalPath —— 单位"局部绕路"的共用实现
 //
 // 使用方: test/game/path_cross_demo.cpp (CrossScene) 与
-//         test/game/mini_games/war/war_scene.cpp (WarScene)
+//         test/game/war/war_scene.cpp (WarScene)
 // 两边只提供"地形能不能站"和"周围有哪些单位", 算法只有这一份 ——
 // 以前各写一份, 改一边忘一边, 行为和参数就慢慢跑偏了。
 //

@@ -152,7 +152,7 @@ struct JZTilePatternDef {
 - `game.*` 全过，war 可正常寻路/交战。
 
 **动哪里**：`JZGame/JZTilePattern.{h,cpp}`（新增）、`JZGame/JZTileMap.*`（原则上不改）、
-`test/game/mini_games/war/war_scene.cpp`、`war_random_map.*`、`tools/export_assets.py`、`terrain_tiles.h`、
+`test/game/war/war_scene.cpp`、`war_random_map.*`、`tools/export_assets.py`、`terrain_tiles.h`、
 `test/game/`（新增 pattern 测试）。
 
 ---

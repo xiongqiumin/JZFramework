@@ -23,7 +23,7 @@
 #include "JZPainterPath.h"
 #include "JZPen.h"
 #include "JZSceneMouseEvent.h"
-#include "../particle_art.h"
+#include "../mini_games/particle_art.h"
 
 #include <algorithm>
 #include <cctype>

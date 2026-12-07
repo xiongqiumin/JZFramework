@@ -234,6 +234,9 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     // 群聊计费配额: 普通用户每天可 @bot 派活的次数; <=0 = 不限(管理员本来就不限)
     readInt(root, "http", "chat.memberDailyQuota", "httpChatMemberDailyQuota",
             config.http.chatMemberDailyQuota);
+    // 群聊单轮时长限制(毫秒): chat 任务超时仍在进行 → 发超时提示(禁工具+总结); <=0 不限
+    readInt(root, "http", "chat.turnTimeoutMs", "httpChatTurnTimeoutMs",
+            config.http.chatTurnTimeoutMs);
 
     if (config.http.certFile.empty())
         config.http.certFile = "certs/server.crt";

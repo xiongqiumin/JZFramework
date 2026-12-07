@@ -345,7 +345,29 @@ public:
     // image_url.url 发送(顺序即发送顺序)。
     void request(const std::string &text, const std::vector<std::string> &image_urls);
     const std::vector<JZAgentRequestPtr> &requestList() const;
+
+    // 工具调用开关(enable/disable 对称的一对): 禁用时模型请求工具也不执行, 返回"工具调用
+    // 已禁用"结果让它直接回复/总结; 只影响后续轮次, 不打断在途请求。
+    bool toolCallEnabled() const { return m_toolCallEnabled; }
+    void enableToolCall()                            // 恢复工具调用
+    {
+        m_toolCallEnabled = true;
+        m_toolCallDisableReason.clear();
+    }
+    void disableToolCall(const std::string &reason = std::string())   // 禁用 + 可选简短原因(拼进结果文本)
+    {
+        m_toolCallEnabled = false;
+        m_toolCallDisableReason = reason;
+    }
     void clearRequestList();
+
+    // ---- 运行期 pending 消息(Codex Queue 语义) ----
+    // 与 request() 的差别: request() 在 agent 运行中(WaitingReply / 工具调用)会被拒绝并丢弃;
+    // addPendingRequest 总是入队, 不打断当前轮、不改历史/上下文/请求前缀, 在下一个自然提交点
+    // (当前这轮的工具调用完成 / LLM 回复完成)与工具结果/回复一起作为用户消息提交 ——
+    // 只要还有 pending 就不算这一轮结束。空闲时没有当前轮可并, 直接拒绝(该用 request())。
+    void addPendingRequest(const std::string &user_prompt);
+    void addPendingRequest(const std::string &text, const std::vector<std::string> &image_urls);
 
     void compressHistory();
 
@@ -356,6 +378,10 @@ public:
 
     // 取消 = stop(UserCancelError, reason)
     void cancel(const std::string &reason = std::string());
+
+    // 硬中止: 关掉在途请求/在跑工具, 不记历史、不发信号(销毁/丢弃会话、超时中断等场景用)。
+    // 与 stop/cancel 不同: 不结束会话 —— abortRun 后仍可基于当前历史继续 request。
+    void abortRun();
 
     // 错误分类 -> 持久化字符串("cancel"/"connect"/"http"/"timeout"/"tool"/"loop"/
     // "maxRound"/"maxToken"/"custom"/"none"), 界面/终态判定用。
@@ -481,9 +507,6 @@ protected:
     void llmError(AgentError error, std::string error_string = std::string());
     // notify=false: 只做清理, 不发 sigFinished。
     void llmEnd(bool notify = true);
-    // 硬中止: 关掉在途请求, 不记历史、不发信号(销毁/丢弃会话这类场景用)。
-    void abortRun();
-
     // 往历史里记一条 error(只发 sigLLMHistory)。一轮只记一条, 重复调用忽略。
     void pushErrorHistory(AgentError code, const std::string &reason);
 
@@ -497,6 +520,8 @@ protected:
     // 否则"清空历史重开一个任务"会把流式/思考设置一起抹掉(第二个任务起悄悄退回非流式)。
     bool m_streamEnabled = false;            //是否流式传输
     ThinkMode m_thinkMode = ThinkMode::Auto; //思考开关(见 ThinkMode)
+    bool m_toolCallEnabled = true;           //工具调用开关(禁用时模型请求工具收到"已禁用"结果)
+    std::string m_toolCallDisableReason;     //禁用的简短原因(空 = 结果只写"工具调用已禁用")
 
     JZAgentTool *m_readSkill;
     LLMContext m_context;
@@ -505,6 +530,7 @@ protected:
 
     std::vector<JZAgentRequestPtr> m_requests;             // 常规请求队列(提交即发出)
     std::vector<JZAgentRequestPtr> m_transactionRequests;  // 事务期暂存的批次, commit() 时整批搬入 m_requests
+    std::vector<JZAgentRequestPtr> m_pendingRequests;      // 运行期 pending: 工具完成/回复完成的提交点并入 m_requests
     bool m_isActive;
     int m_currentRound;  //单词llm 请求的round
     State m_state;

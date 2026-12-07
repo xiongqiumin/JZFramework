@@ -59,6 +59,11 @@ struct JZCliServerHttpConfig
     // 管理员不限额; 所有人的派活都会记入 chat_billing(统计照做)。
     int chatMemberDailyQuota = 20;
 
+    // 群聊单轮时长限制(毫秒): chat 任务从开始跑超过该时长仍在进行 → 发一次"超时提示"给 cli,
+    // cli 收到后禁工具并注入"总结当前状态/困难/下一步"提示词(不取消任务, 只让 bot 收尾总结)。
+    // <=0 = 不限。
+    int chatTurnTimeoutMs = 0;
+
     std::string certFile;       // 服务器证书链(PEM); 空 = <配置文件目录>/certs/server.crt
     std::string keyFile;        // 服务器私钥(PEM);   空 = <配置文件目录>/certs/server.key
 };
@@ -405,12 +410,22 @@ private:
         std::string taskId;   // 失败那轮的任务(干预后重发/追溯)
     };
     std::map<std::string, ChatBotHealth> m_chatBotHealth;
+    // cli 回传的插队未命中: taskId -> 待补的文本(任务终态后 recordContinue 补上, 不丢弃)
+    std::map<std::string, std::vector<std::string> > m_missInputs;
+    void onHubTaskInputMiss(const std::string &taskId, const std::string &text);
+    void flushTaskMissInputs(const std::string &taskId, const std::string &onlyText = std::string());
+    // 已发过单轮超时提示的任务(同一任务只提示一次)
+    std::set<std::string> m_turnTimeoutNotified;
     // 群聊上下文当前代: key = channelId+\x1f+agentId+\x1f+botId, value = 当前 ctxId(带 -e<N>)
     std::map<std::string, std::string> m_chatCtxCurrent;
     // 群聊派活游标: key 同 m_chatCtxCurrent, value = 上次 @ 时已随提交带给 cli 的群消息 seq。
     // 派活只补该 seq 之后的群聊消息(之前的都在 bot 自己的 ctx 链里, 含压缩摘要); server 不改 ctx。
     std::map<std::string, long long> m_chatLastDispatchSeq;
     long long chatLastDispatchSeq(const std::string &seqKey) const;
+    // 群聊同 bot 复用 taskId: key = channelId+\x1f+botKey, value = 该链当前任务 taskId。
+    // 在跑→插队(addPendingRequest), 空闲→接着说(recordContinue), 无→新建。不同 bot 不同 key。
+    std::map<std::string, std::string> m_chatTaskIdCurrent;
+    std::string chatTaskIdFor(const std::string &channelId, const std::string &botKey);
     // cli 上报的 bot 清单: agentId -> bots JSON 数组字符串
     std::map<std::string, std::string> m_botCache;
     std::string m_botCacheFile;

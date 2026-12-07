@@ -31,6 +31,9 @@ enum
     HubPack_reset,                        // server -> cli: 重置(scope = task / history)
     HubPack_taskEvent,                    // cli -> server: 任务事件(thinking/reply/tool_call/...)
     HubPack_taskEnd,                      // cli -> server: 任务回包(status/agent_reply/...)
+    HubPack_taskInput,                    // server -> cli: 运行中任务追加 pending 用户消息(插队)
+    HubPack_taskInputMiss,                // cli -> server: taskInput 未命中在跑任务, 请 server 补 recordContinue
+    HubPack_taskTurnTimeout,              // server -> cli: 单轮时长超限, 提示 cli 禁工具并注入总结词
     HubPack_fsReq,                        // server -> cli: 文件操作(列目录/读/新建/改名/删)
     HubPack_fsRes,                        // cli -> server: 上述结果
 };
@@ -104,6 +107,44 @@ public:
 
 // server -> cli: 取消任务(等价 POST /reset scope=task)
 class JZHubPackTaskCancel : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string taskId;
+};
+
+// server -> cli: 运行中任务追加一条 pending 用户消息(群聊插队): cli 把它 feed 给在跑任务的
+// JZAgent::addPendingRequest, 随工具调用/LLM 回复完成后一起提交(Codex Queue 语义)。
+class JZHubPackTaskInput : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string taskId;
+    std::string text;
+};
+
+// cli -> server: taskInput 未命中在跑任务(竞态窗口, 任务已结束) —— 消息不丢弃,
+// 回传给 server, 由 server 在任务终态后补一次 recordContinue。
+class JZHubPackTaskInputMiss : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string taskId;
+    std::string text;
+};
+
+// server -> cli: 群聊单轮时长超限提示 —— cli 收到后对在跑任务禁工具 + 注入总结提示词,
+// 让 bot 停下干活转为"总结当前状态/困难/下一步"(不取消任务)。
+class JZHubPackTaskTurnTimeout : public JZNetPack
 {
 public:
     virtual int packetType() const;

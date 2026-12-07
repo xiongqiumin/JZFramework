@@ -168,6 +168,54 @@ void JZHubPackTaskCancel::loadFromStream(JZDataStream &s)
     s >> taskId;
 }
 
+// ---- taskInput(server -> cli: 运行中任务插队一条 pending 用户消息) ----
+int JZHubPackTaskInput::packetType() const
+{
+    return HubPack_taskInput;
+}
+
+void JZHubPackTaskInput::saveToStream(JZDataStream &s) const
+{
+    s << taskId << text;
+}
+
+void JZHubPackTaskInput::loadFromStream(JZDataStream &s)
+{
+    s >> taskId >> text;
+}
+
+// ---- taskInputMiss(cli -> server: 插队未命中, 请补 recordContinue) ----
+int JZHubPackTaskInputMiss::packetType() const
+{
+    return HubPack_taskInputMiss;
+}
+
+void JZHubPackTaskInputMiss::saveToStream(JZDataStream &s) const
+{
+    s << taskId << text;
+}
+
+void JZHubPackTaskInputMiss::loadFromStream(JZDataStream &s)
+{
+    s >> taskId >> text;
+}
+
+// ---- taskTurnTimeout(server -> cli: 单轮时长超限提示) ----
+int JZHubPackTaskTurnTimeout::packetType() const
+{
+    return HubPack_taskTurnTimeout;
+}
+
+void JZHubPackTaskTurnTimeout::saveToStream(JZDataStream &s) const
+{
+    s << taskId;
+}
+
+void JZHubPackTaskTurnTimeout::loadFromStream(JZDataStream &s)
+{
+    s >> taskId;
+}
+
 // ---- reset ----
 int JZHubPackReset::packetType() const
 {
@@ -306,6 +354,9 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackReset>(HubPack_reset);
         m->registPack<JZHubPackTaskEvent>(HubPack_taskEvent);
         m->registPack<JZHubPackTaskEnd>(HubPack_taskEnd);
+        m->registPack<JZHubPackTaskInput>(HubPack_taskInput);
+        m->registPack<JZHubPackTaskInputMiss>(HubPack_taskInputMiss);
+        m->registPack<JZHubPackTaskTurnTimeout>(HubPack_taskTurnTimeout);
         m->registPack<JZHubPackFsReq>(HubPack_fsReq);
         m->registPack<JZHubPackFsRes>(HubPack_fsRes);
     });

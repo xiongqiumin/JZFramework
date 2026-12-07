@@ -190,6 +190,7 @@ void JZAgent::reset()
 
     m_context.clear();  // 清空对话历史与累计 usage
     m_requests.clear();
+    m_pendingRequests.clear();
 
     // 循环检测按"一次 request 驱动的连续工作"计 —— 新任务从空窗口开始。
     m_loopDetector.reset();
@@ -499,6 +500,36 @@ void JZAgent::requestWithImages(const std::string &text, const std::vector<std::
     req->userPrompt = text;
     req->images = images;
     pushRequest(req);
+}
+
+// 运行期 pending 用户消息: 不打断当前轮, 在下一个自然提交点(工具调用完成 / LLM 回复完成)
+// 由 llmLoop 并入常规队列一起提交。空闲时等价普通 request()。
+void JZAgent::addPendingRequest(const std::string &user_prompt)
+{
+    // pending 专指"运行期排队"的消息: 空闲时没有当前轮可并, 该用 request() 提交。
+    if (!m_isActive && m_state != State::WaitingReply)
+    {
+        jzWarning() << "JZAgent: addPendingRequest 空闲时没有当前轮, 请用 request() 提交";
+        return;
+    }
+    JZAgentRequestPtr req = makeAgentParam(JZAgentRequest::UserPrompt);
+    req->userPrompt = user_prompt;
+    m_pendingRequests.push_back(req);
+    llmLoop();                  // 活跃时 llmLoop 会因在途/工具未齐而早退, 无副作用
+}
+
+void JZAgent::addPendingRequest(const std::string &text, const std::vector<std::string> &image_urls)
+{
+    if (!m_isActive && m_state != State::WaitingReply)
+    {
+        jzWarning() << "JZAgent: addPendingRequest 空闲时没有当前轮, 请用 request() 提交";
+        return;
+    }
+    JZAgentRequestPtr req = makeAgentParam(JZAgentRequest::UserPrompt);
+    req->userPrompt = text;
+    req->images = image_urls;
+    m_pendingRequests.push_back(req);
+    llmLoop();
 }
 
 const std::vector<JZAgentRequestPtr> &JZAgent::requestList() const
@@ -1492,6 +1523,7 @@ void JZAgent::llmEnd(bool notify)
     m_currentRound = 0;
     m_isActive = false;
     m_inTransaction = false;
+    m_pendingRequests.clear();   // 本轮结束(成功/错误/停止): 未消费的 pending 一并丢弃
 
     // 一次连续工作结束(含被循环检测中止): 循环窗口清零, 下次 request 重新开始统计。
     // 同一个模型的同一个坏习惯不该跨任务累积 —— 新任务里重复调用同一个工具的前几次
@@ -1617,8 +1649,24 @@ void JZAgent::finalizeResponse()
             batch->indexById[reply->toolRequest[i].id] = i;
         }
         m_pendingToolRound = batch;
-        for (auto& call : reply->toolRequest)
-            processToolCall(call);
+        for (auto &call : reply->toolRequest)
+        {
+            if (m_toolCallEnabled)
+            {
+                processToolCall(call);
+            }
+            else
+            {
+                // 工具已禁用(超时总结等): 不执行, 回一条"已禁用"结果, 让模型直接回复/总结。
+                ToolCallResult r;
+                r.id = call.id;
+                r.isOk = false;
+                r.result = "工具调用已禁用";
+                if (!m_toolCallDisableReason.empty())
+                    r.result += "：" + m_toolCallDisableReason;
+                onToolCallResult(r);
+            }
+        }
         // 工具可能全部同步失败/返回; 交给 llmLoop 统一 flush, 避免重入。
         JZTimer::singleShot(0, this, [this]{ llmLoop(); });
     }
@@ -1632,7 +1680,8 @@ void JZAgent::finalizeResponse()
         }
 
         m_context.recalcUsage();  // reply 已并入历史，重算累计 usage
-        if(m_requests.empty())
+        // 还有 pending(运行期新消息) 就不算这一轮结束: 由 llmLoop 并入下一轮继续提交。
+        if (m_requests.empty() && m_pendingRequests.empty())
             llmEnd();
         else
             llmLoop();
@@ -1773,6 +1822,14 @@ void JZAgent::llmLoop()
 {
     if (m_inTransaction)
         return;
+    // 运行期 pending 的自然提交点: 并入常规队列后与工具结果/下一轮一起提交
+    // (工具完成后的 llmLoop、回复完成后的 llmLoop 都会先到这里)。
+    if (!m_pendingRequests.empty())
+    {
+        for (auto &req : m_pendingRequests)
+            m_requests.push_back(req);
+        m_pendingRequests.clear();
+    }
     if (m_requests.empty())
         return;
     //正在请求 

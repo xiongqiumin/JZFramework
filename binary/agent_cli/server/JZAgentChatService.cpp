@@ -11,6 +11,7 @@
 
 #include "JZAgentCliServer.h"
 #include "JZAgentAuth.h"
+#include "JZAgentHubPacket.h"   // JZHubPackTaskInput(群聊插队: 在跑任务追加 pending 消息)
 
 #include "JZHttpServer.h"        // JZHttpServerClient(回包/SSE 写入)
 #include "JZDateTime.h"
@@ -1355,6 +1356,37 @@ long long JZAgentCliServer::chatLastDispatchSeq(const string &seqKey) const
     return it == m_chatLastDispatchSeq.end() ? 0 : it->second;
 }
 
+// 该链当前任务 taskId: 惰性从任务记录恢复该链最新一条 chat 任务的 taskId。
+// 一个群里的一个 bot = 一条任务(不同 bot 各自一条); 在跑→插队, 空闲→接着说, 无→新建。
+std::string JZAgentCliServer::chatTaskIdFor(const string &channelId, const string &botKey)
+{
+    const string key = channelId + "\x1f" + botKey;
+    auto it = m_chatTaskIdCurrent.find(key);
+    if (it != m_chatTaskIdCurrent.end())
+        return it->second;
+    string latest;
+    long long lastMs = 0;
+    vector<JZAgentTaskRecord> recs;
+    m_taskStore.loadBillingRows(recs);
+    for (size_t i = 0; i < recs.size(); ++i)
+    {
+        const JZAgentTaskRecord &r = recs[i];
+        if (r.origin != "chat" || !r.billing.isObject())
+            continue;
+        if (r.billing.get("channelId", "").asString() != channelId ||
+            r.billing.get("botKey", "").asString() != botKey)
+            continue;
+        if (latest.empty() || r.startMs >= lastMs)
+        {
+            latest = r.taskId;
+            lastMs = r.startMs;
+        }
+    }
+    if (!latest.empty())
+        m_chatTaskIdCurrent[key] = latest;
+    return latest;
+}
+
 // 重置 = 递增出新一代 ctxId: 旧代文件保持原名不动(可从任务记录回溯), 新派活用新代。
 string JZAgentCliServer::chatResetContextEpoch(const string &channelId, const string &botKey)
 {
@@ -1816,6 +1848,7 @@ void JZAgentCliServer::chatDispatchMentions(const JZChatMessage &msg, const Json
         body["contextId"] = ctxId;
         body["origin"] = "chat";
         body["taskTimeoutMs"] = 900000;
+        body["botKey"] = key;   // 完整 botKey(agent#bot): 计费/上下文聚合用它
         // 游标: 本次已带到 seq, 下次派活从这里开始补
         body["lastMsgSeq"] = (Json::Int64)msg.seq;
         m_chatLastDispatchSeq[seqKey] = msg.seq;
@@ -1826,6 +1859,33 @@ void JZAgentCliServer::chatDispatchMentions(const JZChatMessage &msg, const Json
         Json::Value part(Json::objectValue);
         part["text"] = prompt;
         body["message"]["parts"].append(part);
+
+        // 同 bot 复用 taskId: 一个群里的一个 bot = 一条任务(不同 bot 各自一条)。
+        // 在跑 → 插队(addPendingRequest, 随当前轮一起提交, 不新建任务);
+        // 空闲 → 同一 taskId 接着说(recordContinue); 没有 → 新建。多轮仍是一个完整轮次。
+        const string chainTaskId = chatTaskIdFor(channelId, key);
+        if (!chainTaskId.empty())
+        {
+            TaskRecord *rec = findTask(chainTaskId);
+            const bool chainBusy = rec && (rec->state == "TASK_STATE_SUBMITTED" ||
+                                           rec->state == "TASK_STATE_WORKING" ||
+                                           rec->state == "TASK_STATE_INPUT_REQUIRED" ||
+                                           rec->state == "TASK_STATE_AUTH_REQUIRED");
+            if (chainBusy)
+            {
+                auto ai = m_connByAgent.find(agentId);
+                if (ai != m_connByAgent.end())
+                {
+                    JZHubPackTaskInput input;
+                    input.taskId = chainTaskId;
+                    input.text = msg.text;
+                    sendPack(ai->second, &input);
+                }
+                m_chatLastDispatchSeq[seqKey] = msg.seq;   // 插队消息已进群, 游标推进
+                continue;
+            }
+            body["taskId"] = chainTaskId;   // 空闲: 同一 taskId 接着说
+        }
 
         Json::Value ack;
         string error;
@@ -1841,6 +1901,7 @@ void JZAgentCliServer::chatDispatchMentions(const JZChatMessage &msg, const Json
         const string taskId = ack.get("id", "").asString();
         if (taskId.empty())
             continue;
+        m_chatTaskIdCurrent[channelId + "\x1f" + key] = taskId;   // 同 bot 复用此任务
 
         ChatRun run;
         run.taskId = taskId;
@@ -2092,6 +2153,76 @@ std::string JZAgentCliServer::chatContextualPrompt(const std::string &taskId, co
             prompt += parts[0].get("text", "").asString();
     }
     return prompt;
+}
+
+// cli 回传的插队未命中: 该任务已不在跑(竞态窗口, 任务结束/未开始)。消息不丢弃 ——
+// 若 server 端任务还在跑(终态未到)先缓存, 任务终态后由 taskEnd/recordFail 补 recordContinue。
+void JZAgentCliServer::onHubTaskInputMiss(const string &taskId, const string &text)
+{
+    if (taskId.empty() || text.empty())
+        return;
+    TaskRecord *r = findTask(taskId);
+    if (!r)
+        return;
+    const bool working = (r->state == "TASK_STATE_SUBMITTED" || r->state == "TASK_STATE_WORKING" ||
+                          r->state == "TASK_STATE_INPUT_REQUIRED" || r->state == "TASK_STATE_AUTH_REQUIRED");
+    if (working || m_pendingTasks.count(taskId) > 0)
+    {
+        m_missInputs[taskId].push_back(text);   // 等终态再补
+        return;
+    }
+    flushTaskMissInputs(taskId, text);          // 已空闲: 立即补
+}
+
+// 把漏掉的插队消息补成一次 recordContinue(同一 taskId 接着追加轮次)。
+// 终态后批量调用(taskEnd/recordFail); 空闲时按单条调用。
+void JZAgentCliServer::flushTaskMissInputs(const string &taskId, const string &onlyText)
+{
+    TaskRecord *r = findTask(taskId);
+    if (!r)
+        return;
+    const string botKey = r->billing.isObject() ? r->billing.get("botKey", "").asString() : "";
+    string botId;
+    const size_t hash = botKey.find('#');
+    botId = hash != string::npos ? botKey.substr(hash + 1) : botKey;
+    if (botId.empty())
+        botId = r->agentId;
+
+    vector<string> texts;
+    if (!onlyText.empty())
+        texts.push_back(onlyText);
+    else
+    {
+        auto it = m_missInputs.find(taskId);
+        if (it != m_missInputs.end())
+        {
+            texts = it->second;
+            m_missInputs.erase(it);
+        }
+    }
+    for (const auto &text : texts)
+    {
+        Json::Value body(Json::objectValue);
+        body["agentId"] = r->agentId;
+        body["bot"] = botId;
+        body["taskId"] = taskId;
+        body["contextId"] = r->contextId;
+        body["submitter"] = r->submitterId;
+        body["taskTimeoutMs"] = 900000;
+        Json::Value part(Json::objectValue);
+        part["text"] = text;
+        body["message"]["parts"].append(part);
+        Json::Value ack;
+        string error;
+        const int code = submitTask(body, nullptr, ack, error, "chat");
+        if (code >= 400)
+        {
+            // 提交失败(如任务又被占用): 批量路径放回缓存不丢
+            if (onlyText.empty())
+                m_missInputs[taskId].push_back(text);
+            jzWarning().noquote().nospace() << "插队消息补提交失败(" << taskId << "): " << error;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

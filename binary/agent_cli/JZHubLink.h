@@ -47,6 +47,7 @@ public:
     // server 下发任务的入口(taskId 由 server 生成, 回包时要带回)
     typedef std::function<void(const std::string &taskId, const Json::Value &body)> SubmitHandler;
     typedef std::function<void(const std::string &taskId)> TaskIdHandler;
+    typedef std::function<void(const std::string &taskId, const std::string &text)> TaskInputHandler;
 
     // 远端文件操作(管理台的文件树/目录选择器): server 只给 op + JSON 参数,
     // 由 cli 在**自己这台机器**上执行 —— 所以文件树看到的是目标 agent 的文件系统。
@@ -76,6 +77,8 @@ public:
 
     void setTaskSubmitHandler(SubmitHandler h) { m_onSubmit = std::move(h); }
     void setTaskCancelHandler(TaskIdHandler h) { m_onCancel = std::move(h); }
+    void setTaskInputHandler(TaskInputHandler h) { m_onInput = std::move(h); }
+    void setTaskTurnTimeoutHandler(TaskIdHandler h) { m_onTurnTimeout = std::move(h); }
     void setResetHandler(std::function<void(const std::string &scope)> h) { m_onReset = std::move(h); }
     void setStateHandler(std::function<void()> h) { m_onState = std::move(h); }
 
@@ -86,6 +89,7 @@ public:
 
     void sendTaskEvent(const std::string &taskId, const std::string &type, const Json::Value &data);
     void sendTaskEnd(const std::string &taskId, const Json::Value &result);
+    void sendTaskInputMiss(const std::string &taskId, const std::string &text);
 
 protected:
     // 异步提交前先预检: 超限不让 formatPacket 触发 FATAL, 直接断开让 cli 重连。
@@ -119,6 +123,8 @@ protected:
     std::function<std::string()> m_nodesProvider;
     SubmitHandler m_onSubmit;
     TaskIdHandler m_onCancel;
+    TaskInputHandler m_onInput;
+    TaskIdHandler m_onTurnTimeout;
     FsHandler m_onFs;
     std::function<void(const std::string &)> m_onReset;
     std::function<void()> m_onState;

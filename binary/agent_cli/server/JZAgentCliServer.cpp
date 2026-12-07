@@ -1306,6 +1306,13 @@ void JZAgentCliServer::onHubPacket(uint64_t conn, JZNetPackPtr pack)
         return;
     }
 
+    if (type == HubPack_taskInputMiss)
+    {
+        JZHubPackTaskInputMiss *miss = (JZHubPackTaskInputMiss *)pack.get();
+        onHubTaskInputMiss(miss->taskId, miss->text);
+        return;
+    }
+
     if (type == HubPack_taskEnd)
     {
         JZHubPackTaskEnd *end = (JZHubPackTaskEnd *)pack.get();
@@ -1340,6 +1347,7 @@ void JZAgentCliServer::onHubPacket(uint64_t conn, JZNetPackPtr pack)
 
         PendingTask pt = pit->second;
         m_pendingTasks.erase(pit);
+        flushTaskMissInputs(end->taskId);   // 竞态窗口漏掉的插队消息: 任务已终态, 补 recordContinue
 
         // 同步等待方拿到的也是 A2A Task, 与 GetTask / SubscribeToTask 同一形状
         TaskRecord *rec = findTask(end->taskId);
@@ -1567,6 +1575,31 @@ void JZAgentCliServer::reapDeadAgents()
 // 粒度 = m_reapTimer 的 5s(15 分钟量级差 5s 无所谓)。
 void JZAgentCliServer::reapStuckTasks()
 {
+    // 群聊单轮时长提示: chat 任务跑得超过 turnTimeoutMs 仍在进行 → 发一次超时提示给 cli,
+    // cli 收到后禁工具并注入"总结当前状态/困难/下一步"提示词(不取消任务, 只让 bot 收尾总结)。
+    if (m_config.http.chatTurnTimeoutMs > 0)
+    {
+        const int64_t nowEpoch = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+        for (auto it = m_tasks.begin(); it != m_tasks.end(); ++it)
+        {
+            const TaskRecord &rec = it->second;
+            if (rec.origin != "chat" || !isWorkingState(rec.state))
+                continue;
+            if (m_turnTimeoutNotified.count(rec.taskId))
+                continue;
+            if (nowEpoch - rec.startMs < m_config.http.chatTurnTimeoutMs)
+                continue;
+            m_turnTimeoutNotified.insert(rec.taskId);
+            auto ai = m_connByAgent.find(rec.agentId);
+            if (ai != m_connByAgent.end() && m_hub)
+            {
+                JZHubPackTaskTurnTimeout tt;
+                tt.taskId = rec.taskId;
+                sendPack(ai->second, &tt);
+            }
+        }
+    }
+
     if (m_pendingTasks.empty())
         return;
     const int64_t now = JZPlatform::getTickCountMs();
@@ -2191,7 +2224,8 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     {
         Json::Value billing(Json::objectValue);
         billing["channelId"] = body.get("channelId", "").asString();
-        billing["botKey"] = body.get("bot", "").asString();
+        // botKey 用完整 key(agent#bot): 群聊显式带, 老入口 fallback body["bot"]
+        billing["botKey"] = body.get("botKey", body.get("bot", "")).asString();
         billing["lastMsgSeq"] = body.get("lastMsgSeq", (Json::Int64)0).asInt64();
         r.billing = billing;
     }
@@ -2278,6 +2312,13 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
     const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
 
     r->prompt = messageText(body);            // 侧栏/日志显示最新一句
+    // 群聊接着说: 游标推进(billing.lastMsgSeq 持久化, 重启能恢复)
+    if (body.isMember("lastMsgSeq"))
+    {
+        if (!r->billing.isObject())
+            r->billing = Json::Value(Json::objectValue);
+        r->billing["lastMsgSeq"] = body["lastMsgSeq"];
+    }
     r->verifyCmd = body.get("verifyCmd", r->verifyCmd).asString();
     r->state = kStateSubmitted;               // 上一轮已收尾, 重新进入执行态
     r->error.clear();
@@ -2478,6 +2519,7 @@ void JZAgentCliServer::recordFail(const string &taskId, const string &state, con
     saveTaskRecord(*r);
     broadcastTaskEvent(taskId, "task_end", toJsonLine(tail), r->eventSeq);
     finishTaskStreams(taskId);
+    flushTaskMissInputs(taskId);   // 竞态窗口漏掉的插队消息: 终态后补 recordContinue
 }
 
 void JZAgentCliServer::flushOpenSegment(TaskRecord *r)

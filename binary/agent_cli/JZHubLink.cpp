@@ -223,6 +223,22 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         return;
     }
 
+    if (type == HubPack_taskInput)
+    {
+        JZHubPackTaskInput *in = (JZHubPackTaskInput *)pack.get();
+        if (m_onInput)
+            m_onInput(in->taskId, in->text);
+        return;
+    }
+
+    if (type == HubPack_taskTurnTimeout)
+    {
+        JZHubPackTaskTurnTimeout *in = (JZHubPackTaskTurnTimeout *)pack.get();
+        if (m_onTurnTimeout)
+            m_onTurnTimeout(in->taskId);
+        return;
+    }
+
     if (type == HubPack_reset)
     {
         JZHubPackReset *in = (JZHubPackReset *)pack.get();
@@ -344,6 +360,16 @@ void JZHubLink::sendTaskEvent(const string &taskId, const string &type, const Js
     ev.type = type;
     ev.data = capPayload(data, kMaxEventBytes, ev.encoding);
     sendPack(&ev);
+}
+
+void JZHubLink::sendTaskInputMiss(const string &taskId, const string &text)
+{
+    if (!m_client || !m_online || taskId.empty())
+        return;
+    JZHubPackTaskInputMiss miss;
+    miss.taskId = taskId;
+    miss.text = text;
+    sendPack(&miss);
 }
 
 void JZHubLink::sendTaskEnd(const string &taskId, const Json::Value &result)

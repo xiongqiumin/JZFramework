@@ -17,19 +17,19 @@
   }
   $('dlgX').addEventListener('click', function () { $('dlg').hidden = true; });
 
-  function tokenDialog(title, token, extra) {
+  function passwordDialog(title, password, extra) {
     dialog(title,
       (extra ? '<div class="kv" style="margin-bottom:8px">' + extra + '</div>' : '') +
-      '<div class="jz-label">登录 token（只显示这一次，请立即复制）</div>' +
-      '<div class="token-box" id="tokBox">' + JZ.esc(token) + '</div>',
-      '<button class="jz-btn jz-btn--primary" id="tokCopy">复制</button>' +
+      '<div class="jz-label">新密码（只显示这一次，请立即复制）</div>' +
+      '<div class="token-box" id="pwBox">' + JZ.esc(password) + '</div>',
+      '<button class="jz-btn jz-btn--primary" id="pwCopy">复制</button>' +
       '<button class="jz-btn jz-btn--ghost" data-close="1">关闭</button>');
-    $('tokCopy').addEventListener('click', function () {
-      const text = $('tokBox').textContent;
+    $('pwCopy').addEventListener('click', function () {
+      const text = $('pwBox').textContent;
       if (navigator.clipboard) navigator.clipboard.writeText(text);
       else {
         const r = document.createRange();
-        r.selectNodeContents($('tokBox'));
+        r.selectNodeContents($('pwBox'));
         const sel = getSelection();
         sel.removeAllRanges();
         sel.addRange(r);
@@ -52,19 +52,19 @@
         '<td class="jz-table__mono">' + JZ.fmtTime(u.createdAt) + '</td>' +
         '<td class="jz-table__mono">' + (u.lastLoginAt ? JZ.fmtTime(u.lastLoginAt) : '—') + '</td>' +
         '<td class="jz-table__num">' +
-        '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-reset="' + JZ.esc(u.id) + '">重置 token</button> ' +
+        '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-resetpw="' + JZ.esc(u.id) + '">重置密码</button> ' +
         '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-toggle="' + JZ.esc(u.id) +
         '" data-status="' + JZ.esc(u.status) + '">' + (u.status === 'active' ? '禁用' : '启用') + '</button>' +
         '</td></tr>';
     }).join('') || '<tr><td colspan="6" class="empty">还没有用户</td></tr>';
 
-    Array.prototype.forEach.call(tb.querySelectorAll('[data-reset]'), function (el) {
+    Array.prototype.forEach.call(tb.querySelectorAll('[data-resetpw]'), function (el) {
       el.addEventListener('click', function () {
-        if (!confirm('重新生成 token? 旧 token 会立即失效。')) return;
+        if (!confirm('重置密码? 该用户的所有会话会立即失效。')) return;
         JZ.api('/api/admin/user/update', {
-          method: 'POST', body: { id: el.dataset.reset, resetToken: true }
+          method: 'POST', body: { id: el.dataset.resetpw, resetPassword: true }
         }).then(function (j) {
-          tokenDialog('新的登录 token', j.token);
+          passwordDialog('密码已重置', j.password);
           return loadUsers();
         }).catch(function (e) { JZ.toast(e.message, 'fail'); });
       });
@@ -327,6 +327,9 @@
       const panel = document.querySelector('.panel[data-panel="' + tab.dataset.tab + '"]');
       if (panel) panel.classList.add('is-active');
       if (tab.dataset.tab === 'bots') loadBots();
+      if (tab.dataset.tab === 'channels') loadChannelsAdmin();
+      if (tab.dataset.tab === 'ctx') loadCtx();
+      if (tab.dataset.tab === 'billing') loadBilling();
     });
   });
 
@@ -335,6 +338,151 @@
       location.replace('/login');
     }).catch(function () { location.replace('/login'); });
   });
+
+  // ---------------------------------------------------------------- 群聊管理
+  function loadChannelsAdmin() {
+    JZ.api('/api/admin/spaces').then(function (j) {
+      const spaces = j.spaces || [];
+      if (!spaces.length) {
+        $('channelAdmin').innerHTML = '<div class="empty">还没有群聊，去群聊页新建一个</div>';
+        return;
+      }
+      return Promise.all(spaces.map(function (sp) {
+        return JZ.api('/api/admin/space/detail?id=' + encodeURIComponent(sp.id));
+      })).then(function (rows) {
+        // 一空间一群: 全部群聊平铺，不显示空间分组
+        const items = [];
+        rows.forEach(function (d, i) {
+          (d.channels || []).forEach(function (c) {
+            items.push({ c: c, sp: spaces[i] });
+          });
+        });
+        $('channelAdmin').innerHTML =
+          items.map(function (it) {
+            return '<div class="ch-row">' +
+              '<span class="hash">#</span>' + JZ.esc(it.c.name) +
+              '<span class="sub">' + (it.sp.memberCount || 0) + ' 位成员</span>' +
+              '<a class="jz-btn jz-btn--ghost jz-btn--sm" href="/chat?channel=' +
+              encodeURIComponent(it.c.id) + '" target="_blank" rel="noopener">进入聊天</a>' +
+              '</div>';
+          }).join('') || '<div class="empty">还没有群聊</div>' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnNewChannelAdmin" style="margin-top:12px">+ 新建群聊</button>';
+        $('btnNewChannelAdmin').addEventListener('click', function () {
+          const name = prompt('群聊名字：', '');
+          if (!name || !name.trim()) return;
+          JZ.api('/api/channels', { method: 'POST', body: { name: name.trim() } })
+            .then(function () {
+              loadChannelsAdmin();
+              JZ.toast('已创建，去群聊页用「邀请成员」拉人进群', 'ok');
+            })
+            .catch(function (e) { JZ.toast(e.message, 'fail'); });
+        });
+      });
+    }).catch(function (e) {
+      $('channelAdmin').innerHTML = '<div class="empty">' + JZ.esc(e.message) + '</div>';
+    });
+  }
+
+  $('btnRefreshChannels').addEventListener('click', loadChannelsAdmin);
+
+  // ---------------------------------------------------------------- 计费(群聊 @bot 派活统计)
+  function fmtCount(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+    if (n >= 10000) return (n / 1000).toFixed(1) + 'k';
+    return String(n);
+  }
+
+  function loadBilling() {
+    JZ.api('/api/admin/billing').then(function (j) {
+      const quota = j.memberDailyQuota;
+      $('billingHint').textContent = '普通用户每天 @bot 上限 ' +
+        (quota > 0 ? quota + ' 次（' + j.dayKey + '）' : '不限') +
+        '；管理员不限；统计含所有人（一次 @bot = 一条任务 = 一次用户请求，成本在任务完成时按 packy_billing.py 口径算）';
+      const tb = $('billingTable').querySelector('tbody');
+      tb.innerHTML = (j.summary || []).map(function (u) {
+        return '<tr>' +
+          '<td>' + JZ.esc(u.name) + '</td>' +
+          '<td>' + (u.role === 'admin' ? '管理员' : '成员') + '</td>' +
+          '<td class="jz-table__num">' + u.todayCount + '</td>' +
+          '<td class="jz-table__num">' + u.totalCount + '</td>' +
+          '<td class="jz-table__num">' + (u.requests || 0) + '</td>' +
+          '<td class="jz-table__num">' + fmtCount(u.prompt) + ' / ' + fmtCount(u.cached) +
+          ' / ' + fmtCount(u.completion) + '</td>' +
+          '<td class="jz-table__num">' + Number(u.cost || 0).toFixed(4) + '</td>' +
+          '</tr>';
+      }).join('') || '<tr><td colspan="7" class="empty">还没有计费记录</td></tr>';
+
+      const stateLabel = {
+        TASK_STATE_COMPLETED: '已完成', TASK_STATE_FAILED: '失败',
+        TASK_STATE_CANCELED: '已取消', TASK_STATE_WORKING: '执行中',
+        TASK_STATE_SUBMITTED: '排队中'
+      };
+      const rb = $('billingRows').querySelector('tbody');
+      rb.innerHTML = (j.rows || []).map(function (r) {
+        const st = stateLabel[r.state] || r.state || '-';
+        return '<tr>' +
+          '<td class="jz-table__mono">' + JZ.fmtTime(r.startMs) + '</td>' +
+          '<td>' + JZ.esc(r.userName) + '</td>' +
+          '<td>' + JZ.esc(r.agentId || '-') + '</td>' +
+          '<td>' + JZ.esc(r.botKey || '-') + '</td>' +
+          '<td>' + st + '</td>' +
+          '<td class="jz-table__num">' + (r.requests || 0) + '</td>' +
+          '<td class="jz-table__num">' + fmtCount(r.prompt) + '</td>' +
+          '<td class="jz-table__num">' + fmtCount(r.cached) + '</td>' +
+          '<td class="jz-table__num">' + fmtCount(r.completion) + '</td>' +
+          '<td class="jz-table__num">' + Number(r.cost || 0).toFixed(4) + '</td>' +
+          '<td class="jz-table__mono">' + JZ.esc(r.taskId || '') + '</td>' +
+          '</tr>';
+      }).join('') || '<tr><td colspan="11" class="empty">还没有派活记录</td></tr>';
+    }).catch(function (e) {
+      $('billingHint').textContent = '加载失败: ' + e.message;
+    });
+  }
+
+  $('btnRefreshBilling').addEventListener('click', loadBilling);
+
+  // ---------------------------------------------------------------- 群聊上下文管理
+  function ctxAction(row, action) {
+    if (action === 'reset' && !confirm('重置该群聊上下文？旧上下文会归档，下次 @bot 从全新上下文开始。')) return;
+    JZ.api('/api/admin/chat/context', { method: 'POST', body: {
+      action: action, channelId: row.channelId, botKey: row.botKey
+    } }).then(function (j) {
+      JZ.toast(j.msg || (action === 'compress' ? '压缩任务已下发' : '已重置'), 'ok');
+      loadCtx();
+    }).catch(function (e) { JZ.toast(e.message, 'fail'); });
+  }
+
+  function loadCtx() {
+    JZ.api('/api/admin/chat/context').then(function (j) {
+      const tb = $('ctxTable').querySelector('tbody');
+      tb.innerHTML = (j.rows || []).map(function (r) {
+        return '<tr>' +
+          '<td>' + JZ.esc(r.channelName || r.channelId) + '</td>' +
+          '<td>' + JZ.esc(r.botName || r.botKey) + '</td>' +
+          '<td class="jz-table__num" title="' + JZ.esc(r.ctxId || '') + '">e' + (r.epoch || 1) + '</td>' +
+          '<td class="jz-table__num">' + (r.msgCount || 0) + '</td>' +
+          '<td class="jz-table__mono">' + (r.lastMs ? JZ.fmtTime(r.lastMs) : '—') + '</td>' +
+          '<td class="jz-table__num">' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-ctx="compress"' +
+          ' data-cid="' + JZ.esc(r.channelId) + '" data-bk="' + JZ.esc(r.botKey) + '">压缩</button> ' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-ctx="reset"' +
+          ' data-cid="' + JZ.esc(r.channelId) + '" data-bk="' + JZ.esc(r.botKey) + '">重置</button>' +
+          '</td></tr>';
+      }).join('') || '<tr><td colspan="6" class="empty">还没有群聊上下文（先让 bot 在群里派过活）</td></tr>';
+
+      Array.prototype.forEach.call(tb.querySelectorAll('[data-ctx]'), function (el) {
+        el.addEventListener('click', function () {
+          ctxAction({ channelId: el.dataset.cid, botKey: el.dataset.bk }, el.dataset.ctx);
+        });
+      });
+    }).catch(function (e) {
+      $('ctxTable').querySelector('tbody').innerHTML =
+        '<tr><td colspan="5" class="empty">' + JZ.esc(e.message) + '</td></tr>';
+    });
+  }
+
+  $('btnRefreshCtx').addEventListener('click', loadCtx);
 
   JZ.api('/api/auth/me').then(function (me) {
     if (me.role !== 'admin') {
@@ -346,11 +494,7 @@
     return loadUsers().then(function () {
       return loadInvites();
     }).then(function () {
-      return loadSpaces();
-    }).then(function () {
       return loadBots();
-    }).then(function () {
-      if (S.spaces.length) openSpace(S.spaces[0].id);
     });
   }).catch(function () {
     location.replace('/login');

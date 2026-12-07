@@ -408,6 +408,9 @@ protected:
     bool m_loopActive = false;
     // 外部 stop() 期间屏蔽 onFinished(避免重入重试/验证); sigError 仍照常推事件。
     bool m_suppressFinish = false;
+    // 主动压缩任务(req.compress_only): 只把上下文折叠成摘要, 不回复用户。
+    // 折叠完成由 onContextCompress(现有钩子)收尾, 失败则跳过重试直接按失败结束。
+    bool m_compressOnly = false;
     int m_loopRound = 0;
     int m_maxLoopRounds = 10;
     std::string m_verifyCmd;

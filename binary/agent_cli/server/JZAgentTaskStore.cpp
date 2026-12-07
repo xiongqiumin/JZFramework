@@ -74,12 +74,14 @@ const char *kTaskDbSchema =
     " rounds INTEGER DEFAULT 0, round INTEGER DEFAULT 0,"
     " start_ms INTEGER DEFAULT 0, end_ms INTEGER DEFAULT 0, status_ms INTEGER DEFAULT 0,"
     " event_seq INTEGER DEFAULT 0,"
+    " submitter_id TEXT, billing_json TEXT,"
     " usage_json TEXT, usage_turn_json TEXT, payload_json TEXT NOT NULL"
     ");"
     "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status_ms DESC);"
     "CREATE INDEX IF NOT EXISTS idx_tasks_agent_state ON tasks(agent_id, state);"
     "CREATE INDEX IF NOT EXISTS idx_tasks_context ON tasks(context_id);"
-    "CREATE INDEX IF NOT EXISTS idx_tasks_origin_status ON tasks(origin, status_ms DESC);";
+    "CREATE INDEX IF NOT EXISTS idx_tasks_origin_status ON tasks(origin, status_ms DESC);"
+    "CREATE INDEX IF NOT EXISTS idx_tasks_submit_origin ON tasks(submitter_id, origin, start_ms);";
 
 } // namespace
 
@@ -129,6 +131,7 @@ bool JZAgentTaskStore::open(std::string *error)
         m_db = nullptr;
         return false;
     }
+    // 不做老库兼容迁移: 结构变了直接删掉 data/tasks.db 让它重建。
     return true;
 }
 
@@ -151,7 +154,8 @@ bool JZAgentTaskStore::load(std::vector<JZAgentTaskRecord> &records, std::string
     if (!q.prepare(*m_db,
                    "SELECT task_id, agent_id, state, context_id, project, origin, parent_task_id,"
                    " prompt, verify_cmd, error, last_event_type, rounds, round,"
-                   " start_ms, end_ms, status_ms, event_seq, usage_json, usage_turn_json, payload_json"
+                   " start_ms, end_ms, status_ms, event_seq, submitter_id, billing_json,"
+                   " usage_json, usage_turn_json, payload_json"
                    " FROM tasks ORDER BY ord ASC")) {
         if (error)
             *error = q.lastError();
@@ -179,9 +183,11 @@ bool JZAgentTaskStore::load(std::vector<JZAgentTaskRecord> &records, std::string
         r.endMs = q.columnInt64(14);
         r.statusMs = q.columnInt64(15);
         r.eventSeq = q.columnInt(16);
-        r.usage = jsonFromStoredText(q.columnText(17));
-        r.usageTurn = jsonFromStoredText(q.columnText(18));
-        r.payloadJson = q.columnText(19);
+        r.submitterId = q.columnText(17);
+        r.billing = jsonFromStoredText(q.columnText(18));
+        r.usage = jsonFromStoredText(q.columnText(19));
+        r.usageTurn = jsonFromStoredText(q.columnText(20));
+        r.payloadJson = q.columnText(21);
         r.detailLoaded = false;
 
         // 上次进程没等到回包就退出了: 非终态一律按未完成取消处理。
@@ -236,6 +242,7 @@ void JZAgentTaskStore::upsert(JZAgentTaskRecord &r)
 
     const std::string usage = storedJsonText(r.usage);
     const std::string usageTurn = storedJsonText(r.usageTurn);
+    const std::string billing = storedJsonText(r.billing);
 
     auto bindColumns = [&](JZSqlQuery &q, int base) {
         q.bind(base++, r.agentId);
@@ -254,6 +261,8 @@ void JZAgentTaskStore::upsert(JZAgentTaskRecord &r)
         q.bind(base++, (int64_t)r.endMs);
         q.bind(base++, (int64_t)r.statusMs);
         q.bind(base++, r.eventSeq);
+        q.bind(base++, r.submitterId);
+        q.bind(base++, billing);
         q.bind(base++, usage);
         q.bind(base++, usageTurn);
         q.bind(base++, payload);
@@ -264,9 +273,10 @@ void JZAgentTaskStore::upsert(JZAgentTaskRecord &r)
                        "UPDATE tasks SET agent_id=?,state=?,context_id=?,project=?,origin=?,"
                        "parent_task_id=?,prompt=?,verify_cmd=?,error=?,last_event_type=?,"
                        "rounds=?,round=?,start_ms=?,end_ms=?,status_ms=?,event_seq=?,"
+                       "submitter_id=?,billing_json=?,"
                        "usage_json=?,usage_turn_json=?,payload_json=? WHERE task_id=?")) {
         bindColumns(update, 1);
-        update.bind(20, r.taskId);
+        update.bind(22, r.taskId);
         update.step();
         if (m_db->changes() > 0)
             return;
@@ -277,8 +287,9 @@ void JZAgentTaskStore::upsert(JZAgentTaskRecord &r)
                         "INSERT INTO tasks(task_id,agent_id,state,context_id,project,origin,"
                         "parent_task_id,prompt,verify_cmd,error,last_event_type,"
                         "rounds,round,start_ms,end_ms,status_ms,event_seq,"
+                        "submitter_id,billing_json,"
                         "usage_json,usage_turn_json,payload_json)"
-                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
         jzWarning() << "任务库写入准备失败:" << insert.lastError();
         return;
     }
@@ -319,4 +330,47 @@ void JZAgentTaskStore::prune(const std::set<std::string> &liveIds)
     }
     del.finalize();
     m_db->exec("COMMIT;");
+}
+
+int JZAgentTaskStore::countSubmits(const std::string &userId, const std::string &origin,
+                                   long long sinceMs) const
+{
+    if (!m_db || userId.empty())
+        return 0;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "SELECT COUNT(*) FROM tasks WHERE submitter_id=? AND origin=? AND start_ms>=?"))
+        return 0;
+    q.bind(1, userId);
+    q.bind(2, origin);
+    q.bind(3, sinceMs);
+    if (!q.step())
+        return 0;
+    return q.columnInt(0);
+}
+
+bool JZAgentTaskStore::loadBillingRows(std::vector<JZAgentTaskRecord> &out) const
+{
+    out.clear();
+    if (!m_db)
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "SELECT task_id, agent_id, state, context_id, origin, start_ms,"
+                   " submitter_id, billing_json FROM tasks ORDER BY ord ASC"))
+        return false;
+    while (q.step())
+    {
+        JZAgentTaskRecord r;
+        r.taskId = q.columnText(0);
+        r.agentId = q.columnText(1);
+        r.state = q.columnText(2);
+        r.contextId = q.columnText(3);
+        r.origin = q.columnText(4);
+        r.startMs = q.columnInt64(5);
+        r.submitterId = q.columnText(6);
+        r.billing = jsonFromStoredText(q.columnText(7));
+        out.push_back(std::move(r));
+    }
+    return true;
 }

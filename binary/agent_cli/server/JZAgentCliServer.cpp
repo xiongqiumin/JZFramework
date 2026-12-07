@@ -1,7 +1,7 @@
 #include "JZAgentCliServer.h"
 
 #include "JZNet/JZNetServer.h"   // 控制面(hub): cli 出站连进来的 JZNetServer
-#include "JZAgentAuth.h"          // token 哈希 / 登录 cookie
+#include "JZAgentAuth.h"          // 密码 KDF / 会话 token 哈希 / 登录 cookie
 #include "JZAgentHubPacket.h"    // 控制面协议(cli <-> server)
 #include "JZHttpServer.h"        // 后台网页 / 管理 API
 #include "JZHttpStaticFiles.h"
@@ -399,6 +399,8 @@ JZ_CHAT_HANDLER(ApiAdminSpacesHandler, onApiAdminSpaces)
 JZ_CHAT_HANDLER(ApiAdminSpaceDetailHandler, onApiAdminSpaceDetail)
 JZ_CHAT_HANDLER(ApiAdminSpaceMembersHandler, onApiAdminSpaceMembers)
 JZ_CHAT_HANDLER(ApiAdminBotsHandler, onApiAdminBots)
+JZ_CHAT_HANDLER(ApiAdminBillingHandler, onApiAdminBilling)
+JZ_CHAT_HANDLER(ApiAdminChatContextHandler, onApiAdminChatContext)
 JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
 JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
 JZ_CHAT_HANDLER(ApiMessageDeleteHandler, onApiMessageDelete)
@@ -646,16 +648,16 @@ static void respondText(JZHttpServerClient *client, const JZHttpRequest &req, in
 // /api/* 的应用层鉴权(见 JZAgentAuth.h)
 //
 // 为什么只护 /api/*: 静态页 / JS / css 是"拿到也没用"的东西, 而登录页本身要靠它们
-// 才能加载出来 —— 把静态资源也护上, 用户永远看不到可以输入 token 的界面。
+// 才能加载出来 —— 把静态资源也护上, 用户永远看不到可以输入用户名/密码的界面。
 //
-// token 来源优先级:
+// 会话 token(随机串, 不是密码)来源优先级:
 //   1) cookie  jz_user=...    ← 登录成功后由服务端下发(HttpOnly); 浏览器之后**每个请求**都带
 //   2) header  X-JZ-Token: ...   ← 脚本/自动化
 //   3) header  Authorization: Bearer ...
 // ⚠ **不支持** ?token=<...>: URL 会进浏览器历史 / Referer / 反向代理的 access log,
 //   HTTPS 只保护传输过程, 保护不了这些记录。脚本/调试请改用上面两个头。
 // ---------------------------------------------------------------------------
-// 从请求里取 token(cookie > query > 头); 取不到返回空串
+// 从请求里取会话 token(cookie > 头); 取不到返回空串
 static string tokenFromRequest(const JZHttpRequest &req)
 {
     string tk = req.cookie(jzAuthCookieName());
@@ -668,6 +670,11 @@ static string tokenFromRequest(const JZHttpRequest &req)
             tk = auth.substr(7);
     }
     return tk;
+}
+
+string JZAgentCliServer::sessionTokenOf(const JZHttpRequest &req) const
+{
+    return tokenFromRequest(req);
 }
 
 // ---------------------------------------------------------------------------
@@ -2179,6 +2186,15 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     r.origin = origin.empty() ? string(kOriginUser) : origin;
     r.parentTaskId = parentTaskId;
     r.state = kStateSubmitted;
+    r.submitterId = body.get("submitter", "").asString();   // 谁发起的(群聊=@bot 的人)
+    // 计费元信息: 创建时带上来源上下文(群聊=频道+bot), 任务完成时只补 token/成本。
+    {
+        Json::Value billing(Json::objectValue);
+        billing["channelId"] = body.get("channelId", "").asString();
+        billing["botKey"] = body.get("bot", "").asString();
+        billing["lastMsgSeq"] = body.get("lastMsgSeq", (Json::Int64)0).asInt64();
+        r.billing = billing;
+    }
     r.contextId = body.get("contextId", "").asString();
     if (r.contextId.empty())
         r.contextId = "ctx-" + taskId;   // 每条指令默认自成一个上下文; 前端可显式沿用
@@ -2245,6 +2261,18 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
     TaskRecord *r = findTask(taskId);
     if (!r)
         return;
+    // 控制台/接口对群聊任务接着说: 把管理员这轮输入同步成一条群消息,
+    // 这轮回复结束时由 chatFinishRun 回发(它从任务记录反查 channelId)。
+    {
+        const string ch = r->billing.isObject() ? r->billing.get("channelId", "").asString() : "";
+        if (!ch.empty())
+        {
+            const string submitter = body.get("submitter", "").asString();
+            const string text = messageText(body);
+            chatMirrorConsoleTurn(ch, submitter, text,
+                                  body.get("images", Json::Value(Json::arrayValue)));
+        }
+    }
     ensureTaskDetail(*r);
     flushOpenSegment(r);        // 上一轮最后那段先落, 别和新一轮搅在一起
     const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
@@ -2285,6 +2313,67 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
     saveTaskRecord(*r);
 }
 
+// ---- 计费口径(与 .codebuddy/skills/packy-billing/scripts/packy_billing.py 一致) ----
+// 高峰系数: 工作日(周一~五)本地 9-12 / 14-18 高峰 x2, 其余 1.0。
+static double chatPeakFactor()
+{
+    time_t t = time(nullptr);
+    struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
+    if (tmv.tm_wday == 0 || tmv.tm_wday == 6)
+        return 1.0;
+    const bool peak = (tmv.tm_hour >= 9 && tmv.tm_hour < 12) ||
+                      (tmv.tm_hour >= 14 && tmv.tm_hour < 18);
+    return peak ? 2.0 : 1.0;
+}
+
+// deepseek 计价(每百万 token 元): 输入未命中 0.50 / 命中 0.01 / 输出 2.00, 再乘高峰系数。
+static double chatCostCny(long long prompt, long long cached, long long completion, double factor)
+{
+    const double kInputUncached = 0.50, kInputCached = 0.01, kOutput = 2.00;
+    if (cached > prompt)
+        cached = prompt;
+    const long long uncached = prompt - cached;
+    return ((uncached * kInputUncached + cached * kInputCached + completion * kOutput) / 1e6) * factor;
+}
+
+// 单任务 token 总量 = 终态 usage 快照 + 历次 context_compress 事件(与脚本 usage_totals 同口径)。
+// ⚠ TaskRecord 是 JZAgentCliServer 的成员别名, 自由函数里要用本名 JZAgentTaskRecord。
+static void chatUsageTotals(const JZAgentTaskRecord &rec, long long &prompt, long long &cached,
+                            long long &completion)
+{
+    prompt = cached = completion = 0;
+    if (rec.usage.isObject())
+    {
+        prompt = (long long)rec.usage.get("prompt_tokens", 0).asInt64();
+        cached = (long long)rec.usage.get("cached_tokens", 0).asInt64();
+        completion = (long long)rec.usage.get("completion_tokens", 0).asInt64();
+    }
+    for (size_t i = 0; i < rec.events.size(); ++i)
+    {
+        Json::Value ev;
+        if (!parseJsonText(rec.events[i], ev) || !ev.isObject())
+            continue;
+        if (ev.get("type", "").asString() != "context_compress")
+            continue;
+        Json::Value data;
+        const Json::Value &raw = ev.get("data", Json::Value::null);
+        if (raw.isObject())
+            data = raw;
+        else if (raw.isString() && !parseJsonText(raw.asString(), data))
+            continue;
+        if (!data.isObject())
+            continue;
+        prompt += (long long)data.get("prompt_tokens", 0).asInt64();
+        cached += (long long)data.get("cached_tokens", 0).asInt64();
+        completion += (long long)data.get("completion_tokens", 0).asInt64();
+    }
+}
+
 void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result)
 {
     TaskRecord *r = findTask(taskId);
@@ -2304,6 +2393,30 @@ void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result
     r->error = result.get("error", "").asString();
     r->usage = result.get("usage", Json::Value());
     r->usageTurn = taskUsageTurn(*r);   // 本次提交: 最后一次 user_msg 之后的用量
+    // 计费: 任务完成算一次 —— token 总量(终态 usage + 历次 context_compress) + 用户请求数 + 估算成本。
+    {
+        long long p = 0, c = 0, o = 0;
+        chatUsageTotals(*r, p, c, o);
+        int requests = 0;
+        for (size_t i = 0; i < r->events.size(); ++i)
+        {
+            Json::Value ev;
+            if (parseJsonText(r->events[i], ev) && ev.isObject() &&
+                ev.get("type", "").asString() == "user_msg")
+                ++requests;
+        }
+        if (requests < 1)
+            requests = 1;   // 每条任务至少服务了一次用户请求
+        const double factor = chatPeakFactor();
+        Json::Value b = r->billing.isObject() ? r->billing : Json::Value(Json::objectValue);
+        b["prompt"] = (Json::Int64)p;
+        b["cached"] = (Json::Int64)c;
+        b["completion"] = (Json::Int64)o;
+        b["cost"] = chatCostCny(p, c, o, factor);
+        b["factor"] = factor;
+        b["requests"] = requests;
+        r->billing = b;
+    }
     r->endMs = r->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
 
     // A2A: 结果放 Artifact, 不要用 Message 传输出
@@ -2867,7 +2980,11 @@ Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &sta
         if (!origin.empty())
         {
             const string &o = ti->second.origin.empty() ? string(kOriginUser) : ti->second.origin;
-            if (o != origin)
+            // 群聊派活(origin=chat)也是"人下发的": 控制台按 origin=user 过滤时一并放行,
+            // 这样群里 @bot 的任务在控制台可见、可接着说(群聊 ⇄ 控制台等价)。
+            const bool match = (o == origin) ||
+                               (origin == kOriginUser && o == "chat");
+            if (!match)
                 continue;
         }
         // 列表按 history 过滤: SQLite 启动时只载摘要, 这里按需补出 history/events。
@@ -3131,7 +3248,7 @@ Json::Value JZAgentCliServer::agentCardJson(const string &id) const
         }
     }
     card["skills"] = skills;
-    // 不声明 securitySchemes: 客户端证书(mTLS)已移除, 应用层 token 鉴权还没接上。
+    // 不声明 securitySchemes: 客户端证书(mTLS)已移除; 会话 token 通过 cookie / Bearer 传递。
 
     Json::Value meta(Json::objectValue);
     meta["agentId"] = id;
@@ -3473,7 +3590,7 @@ void JZAgentCliServer::onApiAgentDetail(JZHttpServerClient *client, const JZHttp
 
     // 记住"最后打开的是哪台 agent": 下次访问 / 时由 onDashboard 直接 302 回来,
     // 不用等 JS 先拉一遍 projects 再猜(首屏也不会闪一下别的 agent)。
-    // 只影响"打开哪页", 不是身份凭据 —— 鉴权还没做(token 待接入)。
+    // 只影响"打开哪页", 不是身份凭据 —— 真正的鉴权在 /api/* 的会话 token。
     JZHttpCookie last("jz_agent", id);
     last.path = "/";
     last.httpOnly = true;
@@ -3727,7 +3844,21 @@ int JZAgentCliServer::submitTask(const Json::Value &body, JZHttpServerClient *wa
 
     // 先落记录: 后面任何一条退出路径都能查到它(接着说 = 往原记录里追加一轮)
     if (contRec)
-        recordContinue(taskId, body);
+    {
+        // 群聊来源任务: 像群里 @bot 一样给这轮补上"群聊背景 + 说话人身份",
+        // 控制台继续说 bot 也知道话是谁说的; cli 收到的文本用同一个。
+        const string ctxPrompt = chatContextualPrompt(contRec->taskId, body);
+        if (!ctxPrompt.empty())
+        {
+            Json::Value body2(body);
+            if (body2["message"]["parts"].isArray() && body2["message"]["parts"].size())
+                body2["message"]["parts"][0]["text"] = ctxPrompt;
+            cliBody["prompt"] = ctxPrompt;
+            recordContinue(taskId, body2);
+        }
+        else
+            recordContinue(taskId, body);
+    }
     else
         recordCreate(taskId, agentId, body, origin, parentTaskId);
 
@@ -3800,6 +3931,12 @@ void JZAgentCliServer::onApiTasks(JZHttpServerClient *client, const JZHttpReques
     }
     // HTTP 入口不接受任意执行命令: 记录与下发都不带 verify 字段。
     stripVerifyFields(body);
+    // 谁发起的: 会话里的用户(管理台/网页任务也计入统计)
+    {
+        const JZChatSession sess = sessionOf(req);
+        if (sess.valid)
+            body["submitter"] = sess.userId;
+    }
 
     JZHttpServerClient *waiter = body.get("returnImmediately", false).asBool() ? nullptr : client;
 
@@ -3952,8 +4089,8 @@ void JZAgentCliServer::onApiTaskDelete(JZHttpServerClient *client, const JZHttpR
 // ---------------------------------------------------------------------------
 // 后台网页 + 管理 API
 // ---------------------------------------------------------------------------
-// 会话: cookie jz_user / X-JZ-Token / Authorization: Bearer 里带的就是 token,
-// 校验方式是拿 sha256(token) 去 users 表换一行 —— token 同时是"密码"和"免登陆凭据"。
+// 会话: cookie jz_user / X-JZ-Token / Authorization: Bearer 里带的是**随机会话 token**。
+// 服务端只按 sha256(token) 查 sessions 表, 校验过期时间 + 用户状态; 改密/退出即删行。
 JZAgentCliServer::JZChatSession JZAgentCliServer::sessionOf(const JZHttpRequest &req) const
 {
     JZChatSession s;
@@ -3961,9 +4098,7 @@ JZAgentCliServer::JZChatSession JZAgentCliServer::sessionOf(const JZHttpRequest 
     if (tk.empty() || !m_chat)
         return s;
     JZChatUser u;
-    if (!m_chat->findUserByToken(jzAuthHashToken(tk), u))
-        return s;
-    if (u.status != "active")
+    if (!m_chat->findSessionUser(jzAuthHashToken(tk), u))
         return s;
     s.userId = u.id;
     s.name = u.name;
@@ -4012,7 +4147,7 @@ bool JZAgentCliServer::httpAuthGuard(JZHttpServerClient *client, const JZHttpReq
     if (!s.valid)
     {
         Json::Value body(Json::objectValue);
-        body["error"] = "未登录或 token 已失效";
+        body["error"] = "未登录或会话已失效, 请重新登录";
         body["needLogin"] = true;
         respondJson(client, req, 401, body);
         return false;
@@ -4035,7 +4170,7 @@ bool JZAgentCliServer::adminGuard(JZHttpServerClient *client, const JZHttpReques
     if (!s.valid)
     {
         Json::Value body(Json::objectValue);
-        body["error"] = "未登录或 token 已失效";
+        body["error"] = "未登录或会话已失效, 请重新登录";
         body["needLogin"] = true;
         respondJson(client, req, 401, body);
         return false;
@@ -4199,6 +4334,8 @@ bool JZAgentCliServer::startHttp(std::string &error)
     m_http->addRoute("/api/admin/space/detail", new ApiAdminSpaceDetailHandler(this));
     m_http->addRoute("/api/admin/space/members", new ApiAdminSpaceMembersHandler(this));
     m_http->addRoute("/api/admin/bots", new ApiAdminBotsHandler(this));
+    m_http->addRoute("/api/admin/billing", new ApiAdminBillingHandler(this));
+    m_http->addRoute("/api/admin/chat/context", new ApiAdminChatContextHandler(this));
     m_http->addRoute("/api/channels", new ApiChannelsHandler(this));
     m_http->addRoute("/api/messages", new ApiMessagesHandler(this));
     m_http->addRoute("/api/messages/delete", new ApiMessageDeleteHandler(this));
@@ -4216,8 +4353,8 @@ bool JZAgentCliServer::startHttp(std::string &error)
     webFiles->setCacheMaxAge(0);
     m_http->addRoute("/app.css", webFiles);
     m_http->addRoute("/app.js", webFiles);
-    // boot.js: 唯一**不鉴权**的脚本 —— 它先探一下 token, 通过了再动态加载 app.js
-    // (app.js 被保护, 而"输入 token"的界面不能写在 app.js 里)。
+    // boot.js: 唯一**不鉴权**的脚本 —— 它先探一下会话, 通过了再动态加载 app.js
+    // (app.js 被保护, 而"输入用户名/密码"的界面不能写在 app.js 里)。
     m_http->addRoute("/boot.js", webFiles);
     m_http->addRoute("/mobile.css", webFiles);   // 手机页专属样式
     // 群聊 / 登录 / 后台: 每个页面一份独立脚本(不改 app.js 那 3000 行)
@@ -4528,8 +4665,9 @@ void JZAgentCliServer::onApiAgentAction(JZHttpServerClient *client, const JZHttp
 
 void JZAgentCliServer::onDashboard(JZHttpServerClient *client, const JZHttpRequest &req)
 {
-    // 首页按角色分流: 没登录 → /login; 普通用户 → /chat(他们只有群聊); 管理员 → 管理台。
-    // 只对真正的首页(/)做, 未知路径兜底不该被跳走。
+    // 首页(/) = 群聊: 登录后所有人(管理员 + 普通用户)都落在这里。
+    // 管理员在群聊页顶栏另有 控制台(/agent) / 管理后台(/manage) / 任务记录(/tasks) 入口。
+    // 手机 UA 下管理员给 mobile.html(控制台壳), 普通用户给群聊页(mobile.html 是管理功能, 会员无权)。
     if (req.path() == "/")
     {
         const JZChatSession s = sessionOf(req);
@@ -4542,42 +4680,13 @@ void JZAgentCliServer::onDashboard(JZHttpServerClient *client, const JZHttpReque
             client->response(resp, req);
             return;
         }
-        if (!s.isAdmin())
-        {
-            JZHttpRespone resp;
-            resp.setStatusCode(302);
-            resp.setHeader("Location", "/chat");
-            resp.setHeader("Cache-Control", "no-store");
-            client->response(resp, req);
-            return;
-        }
+        const bool adminMobile = s.isAdmin() && isMobileBrowser(req);
+        servePage(client, req, adminMobile ? "mobile.html" : "chat.html");
+        return;
     }
 
-    // 默认打开用户上次打开的那台 agent: 地址里没带 id 时, 按 cookie 302 过去。
-    // 不这么做的话, JS 只能"挑第一台在线的", 每个浏览器看到的都是同一台。
-    // 只对真正的首页(/)做: 未知路径也走这个 handler 兜底, 它们不该被 302 成首页。
-    if (req.path() == "/" && req.queryParam("id").empty())
-    {
-        string last = req.cookie("jz_agent");
-        if (agentKnown(last))
-        {
-            string query = req.query();     // 保留原有参数(如 ?ui=mobile), 只补 id
-            string loc = "/?";
-            if (!query.empty())
-                loc += query + "&";
-            loc += "id=" + urlEncodeComponent(last);
-
-            JZHttpRespone resp;
-            resp.setStatusCode(302);
-            resp.setHeader("Location", loc);
-            resp.setHeader("Cache-Control", "no-store");   // 别让浏览器把这次跳转缓存住
-            client->response(resp, req);
-            return;
-        }
-    }
-
-    // 首页 + 未知路径兜底: 手机浏览器给 mobile.html, 桌面给 index.html。
-    // 鉴权目前没有(客户端证书已移除, token 待接入); 读盘 / no-cache / Vary 由 servePage 统一处理。
+    // 未知路径兜底(历史书签/深链): 桌面给 index.html(控制台), 手机给 mobile.html;
+    // 非管理员会被 boot.js 302 回 /chat。鉴权在 /api/* 的会话 token; 读盘 / no-cache / Vary 由 servePage 统一处理。
     servePage(client, req, isMobileBrowser(req) ? "mobile.html" : "index.html");
 }
 

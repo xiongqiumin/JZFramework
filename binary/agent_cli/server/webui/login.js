@@ -1,9 +1,10 @@
-// 登录页: token 就是凭据, 登录成功后服务端写 cookie(jz_user), 之后靠它免登陆。
+// 登录页: 用户名 + 密码换一条随机会话 token; 服务端写 cookie(jz_user), 之后靠它免登陆。
 (function () {
   'use strict';
 
   const form = document.getElementById('loginForm');
-  const input = document.getElementById('token');
+  const nameInput = document.getElementById('name');
+  const pwInput = document.getElementById('password');
   const errBox = document.getElementById('err');
   const btn = document.getElementById('submitBtn');
 
@@ -11,21 +12,32 @@
     errBox.textContent = msg || '';
   }
 
+  // /site/... 这类页面未登录会 302 到 /login?next=..., 登录后回跳;
+  // 只接受站内绝对路径, 避免 ?next=//evil.com 变成开放重定向。
+  function safeNext() {
+    const next = new URLSearchParams(location.search).get('next') || '';
+    return next.charAt(0) === '/' && next.charAt(1) !== '/' ? next : '';
+  }
+  function landing(me) {
+    return safeNext() || '/';   // 主页 = 群聊; 管理员从顶栏进 控制台/后台/任务
+  }
+
   // 已经登录过: 直接按角色跳走, 不用再输一次
   fetch('/api/auth/me', { credentials: 'same-origin' })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (me) {
       if (!me) return;
-      location.replace(me.role === 'admin' ? '/manage' : '/chat');
+      location.replace(landing(me));
     })
     .catch(function () {});
 
   form.addEventListener('submit', function (e) {
     e.preventDefault();
-    const token = (input.value || '').trim();
-    if (!token) {
-      showErr('请输入 token');
-      input.focus();
+    const name = (nameInput.value || '').trim();
+    const password = pwInput.value || '';
+    if (!name || !password) {
+      showErr('请输入用户名和密码');
+      (!name ? nameInput : pwInput).focus();
       return;
     }
     showErr('');
@@ -36,7 +48,7 @@
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: token })
+      body: JSON.stringify({ name: name, password: password })
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {
         return { ok: r.ok, status: r.status, j: j };
@@ -52,7 +64,7 @@
         }
         return;
       }
-      location.replace(res.j.role === 'admin' ? '/manage' : '/chat');
+      location.replace(landing(res.j));
     }).catch(function (err) {
       btn.disabled = false;
       btn.textContent = '登录';

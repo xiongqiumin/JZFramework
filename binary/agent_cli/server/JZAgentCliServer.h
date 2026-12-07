@@ -33,7 +33,7 @@ class JZHttpRequest;
 
 // 后台网页 / 管理 API 配置
 //   HTTPS 只做加密(单向 TLS: 客户端不认证)。
-//   鉴权只有一种: 账号(**users 表**), token 既是登录凭据也是免登陆凭据。
+//   鉴权只有一种: 账号密码(**users 表**的 PBKDF2), 随机会话 token 只存 sessions 表做缓存。
 //   默认只绑 127.0.0.1, 对外开放必须靠网络隔离。
 //   只有显式 ssl.enabled=false 才会退回明文(启动时打警告)。
 struct JZCliServerHttpConfig
@@ -50,10 +50,14 @@ struct JZCliServerHttpConfig
     // 只报 TCP 对端, 不替应用改来源地址。
     bool trustProxy = false;
 
-    // 登录失败封禁: 同一 IP 在 5 分钟窗口内**带错 token** authMaxFails 次 → 封 authBanSeconds 秒。
-    // 只作用于登录接口; 其它接口带错 token 直接 401, 不计数(否则刷新页面就把自己封了)。
+    // 登录失败封禁: 同一 IP 在 5 分钟窗口内**密码错** authMaxFails 次 → 封 authBanSeconds 秒。
+    // 只作用于登录接口; 其它接口会话失效直接 401, 不计数(否则刷新页面就把自己封了)。
     int authMaxFails = 5;
     int authBanSeconds = 300;
+
+    // 群聊计费配额: 普通用户(客户)每天可主动 @bot 派活的次数; <=0 = 不限。
+    // 管理员不限额; 所有人的派活都会记入 chat_billing(统计照做)。
+    int chatMemberDailyQuota = 20;
 
     std::string certFile;       // 服务器证书链(PEM); 空 = <配置文件目录>/certs/server.crt
     std::string keyFile;        // 服务器私钥(PEM);   空 = <配置文件目录>/certs/server.key
@@ -215,7 +219,7 @@ public:
 
     // -----------------------------------------------------------------------
     // 账号 / 群聊 / 协作空间(2026-12-06)
-    //   鉴权模型: token = 凭据, cookie = 同一个 token(免登陆)。
+    //   鉴权模型: 用户名 + 密码登录; 随机会话 token 只是缓存(cookie / Bearer)。
     //   普通用户只进群聊; 管理员额外能进管理台(/manage 与现有 agent/task API)。
     // -----------------------------------------------------------------------
     struct JZChatSession
@@ -231,18 +235,20 @@ public:
     void onApiAuthLogin(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAuthLogout(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAuthMe(JZHttpServerClient *client, const JZHttpRequest &req);
-    // 用邀请码注册: 管理员生成链接, 用户自己填名字建号并直接登录
+    // 用邀请码注册: 管理员生成链接, 用户自己填名字 + 密码建号并直接登录
     void onApiAuthRegister(JZHttpServerClient *client, const JZHttpRequest &req);
 
     // ---- 后台(仅 admin) ----
     void onApiAdminUsers(JZHttpServerClient *client, const JZHttpRequest &req);      // GET 列表
     // 注册邀请: GET 列表 / POST 生成一条新链接
     void onApiAdminInvites(JZHttpServerClient *client, const JZHttpRequest &req);
-    void onApiAdminUserUpdate(JZHttpServerClient *client, const JZHttpRequest &req); // 改角色/禁用/重置 token
+    void onApiAdminUserUpdate(JZHttpServerClient *client, const JZHttpRequest &req); // 改角色/禁用/重置密码
     void onApiAdminSpaces(JZHttpServerClient *client, const JZHttpRequest &req);     // GET 列表 / POST 新建
     void onApiAdminSpaceDetail(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAdminSpaceMembers(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAdminBots(JZHttpServerClient *client, const JZHttpRequest &req);       // 在线 cli 上报的 bot 清单
+    void onApiAdminBilling(JZHttpServerClient *client, const JZHttpRequest &req);    // 群聊计费统计
+    void onApiAdminChatContext(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊上下文(查看/重置/压缩)
 
     // ---- 群聊(登录用户) ----
     void onApiChannels(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 列表 / POST 新建
@@ -254,6 +260,8 @@ public:
     void onSiteFile(JZHttpServerClient *client, const JZHttpRequest &req);
 
 private:
+    // 从 cookie / X-JZ-Token / Authorization: Bearer 取会话 token(缓存, 不是密码)
+    std::string sessionTokenOf(const JZHttpRequest &req) const;
     // 登录守卫: 取会话 / 校验; 返回 false 表示已经回过包。
     JZChatSession sessionOf(const JZHttpRequest &req) const;
     // /api/* 的鉴权总闸(挂在 setAuthFilter 上): 白名单放行, 其余按登录/角色判定
@@ -276,12 +284,22 @@ private:
                          const Json::Value &data);
     // 任务收尾: 把累积的 reply 落成一条 bot 消息并清掉 typing
     void chatFinishRun(const std::string &taskId);
+    // 控制台对群聊任务接着说: 把管理员这轮输入同步成一条群消息(回复由 chatFinishRun 回发)
+    void chatMirrorConsoleTurn(const std::string &channelId, const std::string &senderId,
+                               const std::string &text, const Json::Value &images);
+    // 群聊来源任务的「接着说」提示词: 补"群聊背景 + 说话人身份"(与群里 @bot 一致); 非群聊任务返回空
+    std::string chatContextualPrompt(const std::string &taskId, const Json::Value &body);
     void chatBroadcast(const std::string &spaceId, const std::string &event, const Json::Value &v);
     void chatTyping(const std::string &spaceId, const std::string &channelId,
                     const std::string &botKey, const std::string &botName, bool on);
     std::string chatSpaceOfChannel(const std::string &channelId) const;
     bool chatCanSeeChannel(const JZChatSession &s, const std::string &channelId,
                            std::string &spaceId) const;
+    // 群聊上下文代(epoch): ctxId = chat-<channel>-<agent>-<bot>-e<N>。
+    // 同一代内所有 @bot 复用同一 ctxId(连续会话); 重置=递增新代, 旧代文件不动、可回溯。
+    std::string chatContextIdFor(const std::string &channelId, const std::string &agentId,
+                                 const std::string &botId);
+    std::string chatResetContextEpoch(const std::string &channelId, const std::string &botKey);
     void chatInvalidateMembers(const std::string &spaceId);
     void chatLoadMembers(const std::string &spaceId);
     // bot 清单: agentId -> JSON 数组字符串(hello 上报, 离线保留最后一份)
@@ -376,8 +394,23 @@ private:
         long long startedAt = 0;
         long long lastTypingMs = 0;
         bool failed = false;
+        std::string contextFailed;   // 上下文压缩失败原因(非空 = 需要管理员干预)
     };
     std::map<std::string, ChatRun> m_chatRuns;
+    // 群聊 bot 健康状态: key = channelId+\x1f+botKey; 压缩失败后 bot 无法服务, 需管理员干预。
+    struct ChatBotHealth
+    {
+        bool failed = false;
+        std::string reason;
+        std::string taskId;   // 失败那轮的任务(干预后重发/追溯)
+    };
+    std::map<std::string, ChatBotHealth> m_chatBotHealth;
+    // 群聊上下文当前代: key = channelId+\x1f+agentId+\x1f+botId, value = 当前 ctxId(带 -e<N>)
+    std::map<std::string, std::string> m_chatCtxCurrent;
+    // 群聊派活游标: key 同 m_chatCtxCurrent, value = 上次 @ 时已随提交带给 cli 的群消息 seq。
+    // 派活只补该 seq 之后的群聊消息(之前的都在 bot 自己的 ctx 链里, 含压缩摘要); server 不改 ctx。
+    std::map<std::string, long long> m_chatLastDispatchSeq;
+    long long chatLastDispatchSeq(const std::string &seqKey) const;
     // cli 上报的 bot 清单: agentId -> bots JSON 数组字符串
     std::map<std::string, std::string> m_botCache;
     std::string m_botCacheFile;

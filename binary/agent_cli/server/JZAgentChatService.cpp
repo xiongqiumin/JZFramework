@@ -5,7 +5,8 @@
 // 页面常连; 拆成两个对象就得来回转发一堆回调, 反而更难读。
 //
 // 鉴权模型(与 JZAgentAuth.h 对应):
-//   token 是唯一凭据, cookie 里存的就是它; 管理员和普通用户都在 users 表里, 靠 role 区分。
+//   用户名 + 密码是登录凭据(PBKDF2+salt 入库); 登录成功随机生成 session token,
+//   只把 sha256(token) 存 sessions 表并设过期时间, 原文给 cookie / Bearer 当缓存。
 // ---------------------------------------------------------------------------
 
 #include "JZAgentCliServer.h"
@@ -61,6 +62,38 @@ static string trimStr(const string &s)
     return s.substr(b, e - b + 1);
 }
 
+// ---- 群聊计费(口径与 .codebuddy/skills/packy-billing/scripts/packy_billing.py 一致) ----
+// 计费日: 本地 YYYY-MM-DD, 配额按天滚动。
+static string chatDayKey()
+{
+    time_t t = time(nullptr);
+    struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
+             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
+    return string(buf);
+}
+
+// 今天本地 0 点(epoch ms): 群聊配额按任务 start_ms >= 今天算。
+static long long chatDayStartMs()
+{
+    time_t t = time(nullptr);
+    struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
+    tmv.tm_sec = tmv.tm_min = tmv.tm_hour = 0;
+    const time_t start = mktime(&tmv);
+    return (long long)start * 1000;
+}
+
 // ---- 与 JZAgentCliServer.cpp 里同名的几个内部 helper ----
 // 它们在主 cpp 里是 static(文件内链接), 另一个翻译单元看不见; 这里按同一语义各留一份。
 // 都是"怎么回包"这种机械逻辑, 复制比把它们提成公共头更省事, 也不会走偏。
@@ -92,6 +125,19 @@ static void respondText(JZHttpServerClient *client, const JZHttpRequest &req, in
     resp.setStatusCode(code);
     resp.setContentType("text/plain; charset=utf-8");
     resp.setBody(text);
+    client->response(resp, req);
+}
+
+// 页面类资源未登录时跳 /login, 并带上 next=原路径; 登录页成功后回跳。
+// 注意只用于页面, /api/* 仍然回 401 JSON 让前端统一跳登录。
+static void redirectToLogin(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!client)
+        return;
+    JZHttpRespone resp;
+    resp.setStatusCode(302);
+    resp.setHeader("Location", "/login?next=" + req.path());
+    resp.setText("需要登录，正在跳转…");
     client->response(resp, req);
 }
 
@@ -184,6 +230,29 @@ static void splitBotKey(const string &key, string &agentId, string &botId)
     botId = key.substr(p + 1);
 }
 
+// 群聊上下文代: ctxId = chat-<channel>-<agent>-<bot>[-e<N>]。
+// channel/agent/bot 本身可能含 '-'，所以只从**末尾**认 "-e<digits>"；老数据无后缀按 e1。
+// 输出 base(无 -e<N> 的部分)与序号。
+static void chatCtxParseEpoch(const string &ctxId, string &base, int &epoch)
+{
+    base = ctxId;
+    epoch = 1;
+    if (ctxId.size() <= 5 || ctxId.compare(0, 5, "chat-") != 0)
+        return;
+    const size_t pos = ctxId.rfind("-e");
+    if (pos == string::npos || pos + 2 >= ctxId.size())
+        return;
+    int v = 0;
+    for (size_t i = pos + 2; i < ctxId.size(); ++i)
+    {
+        if (ctxId[i] < '0' || ctxId[i] > '9')
+            return;
+        v = v * 10 + (ctxId[i] - '0');
+    }
+    epoch = v;
+    base = ctxId.substr(0, pos);
+}
+
 static Json::Value userJson(const JZChatUser &u)
 {
     Json::Value j(Json::objectValue);
@@ -230,7 +299,7 @@ static Json::Value messageJson(const JZChatMessage &m)
     j["taskId"] = m.taskId;
     j["createdAt"] = (Json::Int64)m.createdAt;
     j["deleted"] = m.deleted;
-    Json::Value mentions, links;
+    Json::Value mentions, links, images;
     if (parseJson(m.mentionsJson, mentions) && mentions.isArray())
         j["mentions"] = mentions;
     else
@@ -239,6 +308,10 @@ static Json::Value messageJson(const JZChatMessage &m)
         j["links"] = links;
     else
         j["links"] = Json::Value(Json::arrayValue);
+    if (parseJson(m.imagesJson, images) && images.isArray())
+        j["images"] = images;
+    else
+        j["images"] = Json::Value(Json::arrayValue);
     return j;
 }
 
@@ -428,31 +501,44 @@ void JZAgentCliServer::onApiAuthLogin(JZHttpServerClient *client, const JZHttpRe
         respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
         return;
     }
-    const string token = trimStr(body.get("token", "").asString());
-    if (token.empty())
+    const string name = trimStr(body.get("name", body.get("username", "")).asString());
+    const string password = body.get("password", "").asString();
+    if (name.empty() || password.empty())
     {
-        respondJson(client, req, 400, Json::Value("缺少 token"));
+        respondJson(client, req, 400, Json::Value("缺少用户名或密码"));
         return;
     }
 
     const string ip = clientIpOf(req, client ? client->peerIp() : string(), m_config.http.trustProxy);
     JZChatUser u;
-    if (!m_chat || !m_chat->findUserByToken(jzAuthHashToken(token), u) || u.status != "active")
+    string salt, hash;
+    if (!m_chat || !m_chat->findUserByName(name, u) || u.status != "active" ||
+        !m_chat->userPassword(u.id, salt, hash) ||
+        !jzAuthVerifyPassword(password, salt, hash))
     {
         noteLoginFail(ip);
         Json::Value j(Json::objectValue);
-        j["error"] = "token 不正确或账号已禁用";
+        j["error"] = "用户名或密码错误, 或账号已禁用";
         respondJson(client, req, 401, j);
         return;
     }
 
     noteLoginOk(ip);
     m_chat->touchUserLogin(u.id);
+    m_chat->pruneSessions();
+
+    // 会话 token 随机生成, 服务端只存哈希; 每次登录都是一条新会话, 旧的不受影响。
+    const string tk = jzAuthRandomToken();
+    const long long expiresAt = (long long)JZDateTime::currentMSecsSinceEpoch() +
+                                (long long)jzAuthSessionDays() * 24 * 3600 * 1000;
+    m_chat->createSession(jzAuthHashToken(tk), u.id, expiresAt);
 
     Json::Value me(Json::objectValue);
     me["id"] = u.id;
     me["name"] = u.name;
     me["role"] = u.role;
+    // 脚本可缓存这个 token 走 Bearer; 它不是密码, 改密/退出即失效。
+    me["token"] = tk;
     Json::Value spaces(Json::arrayValue);
     vector<JZChatSpace> ss = (u.role == "admin") ? m_chat->listSpaces() : m_chat->spacesOfUser(u.id);
     for (auto &s : ss)
@@ -461,7 +547,7 @@ void JZAgentCliServer::onApiAuthLogin(JZHttpServerClient *client, const JZHttpRe
 
     // secure 只在真 https 上加: 明文 HTTP 下带 Secure 的 cookie 浏览器不会回传
     const bool secure = isClientHttps(req, m_config.http.sslEnabled);
-    const JZHttpCookie cookie = jzAuthLoginCookie(token, secure);
+    const JZHttpCookie cookie = jzAuthLoginCookie(tk, secure);
     respondJson(client, req, 200, me, &cookie);
     jzInfo().noquote().nospace() << "登录: " << u.name << " (" << u.role << ") ip=" << ip;
 }
@@ -470,6 +556,10 @@ void JZAgentCliServer::onApiAuthLogout(JZHttpServerClient *client, const JZHttpR
 {
     if (!requirePost(client, req))
         return;
+    // 清 cookie 之前先把这条会话从缓存里删掉, 否则别人拿到同一个 token 还能继续用。
+    const string tk = sessionTokenOf(req);
+    if (m_chat && !tk.empty())
+        m_chat->deleteSession(jzAuthHashToken(tk));
     const bool secure = isClientHttps(req, m_config.http.sslEnabled);
     const JZHttpCookie cookie = jzAuthClearCookie(secure);
     Json::Value j(Json::objectValue);
@@ -602,14 +692,20 @@ void JZAgentCliServer::onApiAuthRegister(JZHttpServerClient *client, const JZHtt
     }
     const string code = trimStr(body.get("code", "").asString());
     const string name = trimStr(body.get("name", "").asString());
-    if (code.empty() || name.empty())
+    const string password = body.get("password", "").asString();
+    if (code.empty() || name.empty() || password.empty())
     {
-        respondJson(client, req, 400, Json::Value("缺少邀请码或用户名"));
+        respondJson(client, req, 400, Json::Value("缺少邀请码、用户名或密码"));
         return;
     }
     if (name.size() > 32)
     {
         respondJson(client, req, 400, Json::Value("用户名最多 32 个字符"));
+        return;
+    }
+    if (password.size() < 8 || password.size() > 128)
+    {
+        respondJson(client, req, 400, Json::Value("密码长度必须在 8~128 个字符之间"));
         return;
     }
 
@@ -648,9 +744,14 @@ void JZAgentCliServer::onApiAuthRegister(JZHttpServerClient *client, const JZHtt
     u.createdAt = now;
     u.createdBy = inv.createdBy;
 
-    const string token = jzAuthRandomToken(24);
+    string salt, hash;
+    if (!jzAuthHashPassword(password, salt, hash))
+    {
+        respondJson(client, req, 400, Json::Value("密码处理失败"));
+        return;
+    }
     string error;
-    if (!m_chat->createUser(u, jzAuthHashToken(token), error))
+    if (!m_chat->createUser(u, salt, hash, error))
     {
         respondJson(client, req, 400, Json::Value(error));
         return;
@@ -666,13 +767,19 @@ void JZAgentCliServer::onApiAuthRegister(JZHttpServerClient *client, const JZHtt
     noteLoginOk(ip);
     m_chat->touchUserLogin(u.id);
 
+    // 注册完直接给一条会话, 和登录成功一致; token 是随机缓存, 不是长期凭据。
+    const string tk = jzAuthRandomToken();
+    const long long expiresAt = (long long)JZDateTime::currentMSecsSinceEpoch() +
+                                (long long)jzAuthSessionDays() * 24 * 3600 * 1000;
+    m_chat->createSession(jzAuthHashToken(tk), u.id, expiresAt);
+
     const bool secure = isClientHttps(req, m_config.http.sslEnabled);
-    const JZHttpCookie cookie = jzAuthLoginCookie(token, secure);
+    const JZHttpCookie cookie = jzAuthLoginCookie(tk, secure);
     Json::Value j(Json::objectValue);
     j["id"] = u.id;
     j["name"] = u.name;
     j["role"] = u.role;
-    j["token"] = token;         // 记一下, 换浏览器还能用它登录
+    j["token"] = tk;            // 脚本缓存用; 退出/改密即失效
     j["spaces"] = Json::Value(Json::arrayValue);
     respondJson(client, req, 200, j, &cookie);
     jzInfo().noquote().nospace() << "注册: " << u.name << " ip=" << ip;
@@ -699,7 +806,7 @@ void JZAgentCliServer::onApiAdminUsers(JZHttpServerClient *client, const JZHttpR
     }
 
     // 建账号只有一条路: 管理员生成邀请链接, 用户自己注册(见 onApiAuthRegister)。
-    // 这里只提供"看谁注册了"和"改角色/禁用/重置 token"。
+    // 这里只提供"看谁注册了"和"改角色/禁用/重置密码"。
     respondJson(client, req, 405, Json::Value("用户列表只支持 GET; 新建用户请用邀请链接"));
 }
 
@@ -729,11 +836,30 @@ void JZAgentCliServer::onApiAdminUserUpdate(JZHttpServerClient *client, const JZ
 
     Json::Value j(Json::objectValue);
     j["ok"] = true;
-    if (body.get("resetToken", false).asBool())
+
+    // 改密一律清掉该用户的全部会话 —— 旧 token 必须立即失效。
+    const bool reset = body.get("resetPassword", false).asBool();
+    string newPassword = body.get("password", "").asString();
+    if (reset && newPassword.empty())
+        newPassword = jzAuthRandomPassword();
+    if (!newPassword.empty())
     {
-        const string token = jzAuthRandomToken(24);
-        m_chat->setUserToken(id, jzAuthHashToken(token));
-        j["token"] = token;     // 重置后也只看一次
+        if (newPassword.size() < 8 || newPassword.size() > 128)
+        {
+            respondJson(client, req, 400, Json::Value("密码长度必须在 8~128 个字符之间"));
+            return;
+        }
+        string salt, hash;
+        if (!jzAuthHashPassword(newPassword, salt, hash))
+        {
+            respondJson(client, req, 500, Json::Value("密码处理失败"));
+            return;
+        }
+        m_chat->setUserPassword(id, salt, hash);
+        m_chat->deleteSessionsOfUser(id);
+        if (reset)
+            j["password"] = newPassword;   // 临时密码只显示这一次
+        j["passwordChanged"] = true;
     }
     respondJson(client, req, 200, j);
 }
@@ -917,6 +1043,252 @@ void JZAgentCliServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpRe
     respondJson(client, req, 200, j);
 }
 
+void JZAgentCliServer::onApiAdminBilling(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!adminGuard(client, req))
+        return;
+
+    // 计费跟随任务表: 群聊派活 = origin='chat' 的任务(一次 @bot = 一条任务 = 一次用户请求)。
+    // 成本/token 在任务完成时由 recordEnd 算好落进 billing, 这里只做聚合。
+    vector<JZAgentTaskRecord> recs;
+    m_taskStore.loadBillingRows(recs);
+    const string dayKey = chatDayKey();
+    const long long dayStart = chatDayStartMs();
+
+    struct UserAgg
+    {
+        std::string userId;
+        int todayCount = 0, totalCount = 0, requests = 0;
+        long long prompt = 0, cached = 0, completion = 0;
+        double cost = 0;
+    };
+    map<string, UserAgg> agg;
+    vector<const JZAgentTaskRecord *> chatTasks;
+    for (size_t i = 0; i < recs.size(); ++i)
+    {
+        const JZAgentTaskRecord &r = recs[i];
+        if (r.origin != "chat")
+            continue;
+        const bool today = r.startMs >= dayStart;
+        UserAgg &a = agg[r.submitterId];
+        a.userId = r.submitterId;
+        a.totalCount++;
+        if (today)
+            a.todayCount++;
+        if (r.billing.isObject())
+        {
+            a.requests += (int)r.billing.get("requests", 0).asInt();
+            a.prompt += (long long)r.billing.get("prompt", 0).asInt64();
+            a.cached += (long long)r.billing.get("cached", 0).asInt64();
+            a.completion += (long long)r.billing.get("completion", 0).asInt64();
+            a.cost += r.billing.get("cost", 0.0).asDouble();
+        }
+        else if (today)
+        {
+            a.requests += 1;   // 老任务没有 billing 字段: 至少按 1 次请求计
+        }
+        chatTasks.push_back(&r);
+    }
+
+    Json::Value j(Json::objectValue);
+    j["memberDailyQuota"] = m_config.http.chatMemberDailyQuota;
+    j["dayKey"] = dayKey;
+
+    Json::Value sums(Json::arrayValue);
+    for (auto it = agg.begin(); it != agg.end(); ++it)
+    {
+        JZChatUser u;
+        const bool found = m_chat && m_chat->findUser(it->second.userId, u);
+        Json::Value o(Json::objectValue);
+        o["userId"] = it->second.userId;
+        o["name"] = found ? u.name : it->second.userId;
+        o["role"] = found ? u.role : string("member");
+        o["todayCount"] = it->second.todayCount;
+        o["totalCount"] = it->second.totalCount;
+        o["requests"] = it->second.requests;
+        o["prompt"] = (Json::Int64)it->second.prompt;
+        o["cached"] = (Json::Int64)it->second.cached;
+        o["completion"] = (Json::Int64)it->second.completion;
+        o["cost"] = it->second.cost;
+        sums.append(o);
+    }
+    j["summary"] = sums;
+
+    // 最近明细: startMs 倒序前 100 条
+    sort(chatTasks.begin(), chatTasks.end(),
+         [](const JZAgentTaskRecord *a, const JZAgentTaskRecord *b)
+         { return a->startMs > b->startMs; });
+    Json::Value rows(Json::arrayValue);
+    const size_t n = min<size_t>(chatTasks.size(), 100);
+    for (size_t i = 0; i < n; ++i)
+    {
+        const JZAgentTaskRecord &r = *chatTasks[i];
+        JZChatUser u;
+        const bool found = m_chat && m_chat->findUser(r.submitterId, u);
+        Json::Value o(Json::objectValue);
+        o["taskId"] = r.taskId;
+        o["userName"] = found ? u.name : r.submitterId;
+        o["agentId"] = r.agentId;
+        o["channelId"] = r.billing.isObject() ? r.billing.get("channelId", "").asString() : "";
+        o["botKey"] = r.billing.isObject() ? r.billing.get("botKey", "").asString() : "";
+        o["startMs"] = (Json::Int64)r.startMs;
+        o["state"] = r.state;
+        o["requests"] = r.billing.isObject() ? (int)r.billing.get("requests", 0).asInt() : 1;
+        o["prompt"] = (Json::Int64)(r.billing.isObject() ? r.billing.get("prompt", 0).asInt64() : 0);
+        o["cached"] = (Json::Int64)(r.billing.isObject() ? r.billing.get("cached", 0).asInt64() : 0);
+        o["completion"] = (Json::Int64)(r.billing.isObject() ? r.billing.get("completion", 0).asInt64() : 0);
+        o["cost"] = r.billing.isObject() ? r.billing.get("cost", 0.0).asDouble() : 0.0;
+        rows.append(o);
+    }
+    j["rows"] = rows;
+    respondJson(client, req, 200, j);
+}
+
+// ---------------------------------------------------------------------------
+// 群聊上下文管理(管理员): 查看 / 重置 / 主动压缩
+//   GET  -> 列出每个 (频道 × bot) 的上下文链: 当前 ctxId / 消息数 / 最后活动
+//   POST {action: reset|compress, channelId, botKey} 
+//     reset   归档当前 ctx 文件, 下次 @bot 从全新上下文开始;
+//     compress下发一条 compress_only 维护任务(origin=maintain, 不计入客户配额),
+//              cli 把当前上下文交给 LLM 折叠成摘要, 不回复用户。
+// ---------------------------------------------------------------------------
+void JZAgentCliServer::onApiAdminChatContext(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!adminGuard(client, req))
+        return;
+
+    if (req.methodString() == "GET")
+    {
+        Json::Value j(Json::objectValue);
+        Json::Value arr(Json::arrayValue);
+        vector<JZAgentTaskRecord> recs;
+        m_taskStore.loadBillingRows(recs);
+        // 按 (channelId, botKey) 聚合, 取该链最新一条任务的 contextId
+        map<string, const JZAgentTaskRecord *> latest;
+        for (size_t i = 0; i < recs.size(); ++i)
+        {
+            const JZAgentTaskRecord &r = recs[i];
+            if (r.origin != "chat" || !r.billing.isObject())
+                continue;
+            const string channelId = r.billing.get("channelId", "").asString();
+            const string botKey = r.billing.get("botKey", "").asString();
+            if (channelId.empty() || botKey.empty())
+                continue;
+            const string key = channelId + "\x1f" + botKey;
+            auto it = latest.find(key);
+            if (it == latest.end() || it->second->startMs < r.startMs)
+                latest[key] = &r;
+        }
+        for (auto it = latest.begin(); it != latest.end(); ++it)
+        {
+            const JZAgentTaskRecord &r = *it->second;
+            const string channelId = r.billing.get("channelId", "").asString();
+            const string botKey = r.billing.get("botKey", "").asString();
+            Json::Value o(Json::objectValue);
+            o["channelId"] = channelId;
+            JZChatChannel ch;
+            o["channelName"] = (m_chat && m_chat->findChannel(channelId, ch)) ? ch.name : channelId;
+            o["botKey"] = botKey;
+            string agentId, botId;
+            splitBotKey(botKey, agentId, botId);
+            Json::Value bot;
+            if (findBot(botKey, bot, agentId, botId))
+                o["botName"] = bot.get("name", botId).asString();
+            else
+                o["botName"] = botId.empty() ? botKey : botId;
+            o["ctxId"] = r.contextId;
+            {
+                string base;
+                int epoch = 1;
+                chatCtxParseEpoch(r.contextId, base, epoch);
+                o["epoch"] = epoch;
+            }
+            o["lastMs"] = (Json::Int64)r.startMs;
+            o["msgCount"] = 0;
+            Json::Value ctx = loadContextFile(r.contextId);
+            if (ctx.isObject() && ctx["history"].isArray())
+                o["msgCount"] = (int)ctx["history"].size();
+            arr.append(o);
+        }
+        j["rows"] = arr;
+        respondJson(client, req, 200, j);
+        return;
+    }
+
+    if (!requirePost(client, req))
+        return;
+    Json::Value body;
+    if (!parseJson(bodyText(req), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
+        return;
+    }
+    const string action = body.get("action", "").asString();
+    const string channelId = body.get("channelId", "").asString();
+    const string botKey = body.get("botKey", "").asString();
+    if (action != "reset" && action != "compress")
+    {
+        respondJson(client, req, 400, Json::Value("action 只支持 reset / compress"));
+        return;
+    }
+    if (channelId.empty() || botKey.empty())
+    {
+        respondJson(client, req, 400, Json::Value("缺少 channelId / botKey"));
+        return;
+    }
+    string agentId, botId;
+    splitBotKey(botKey, agentId, botId);
+    if (agentId.empty() || botId.empty())
+    {
+        respondJson(client, req, 400, Json::Value("botKey 格式应为 agentId#botId"));
+        return;
+    }
+
+    // 当前上下文代(与派活同一来源); 没派过活 = 从 e1 开始, 此时压缩/重置无意义。
+    const string ctxId = chatContextIdFor(channelId, agentId, botId);
+    if (action == "reset")
+    {
+        // 重置 = 递增新代: 旧代文件保持原名不动(任务记录/ctxId 可回溯), 新派活用新代。
+        const string next = chatResetContextEpoch(channelId, botKey);
+        Json::Value j(Json::objectValue);
+        j["ok"] = true;
+        j["nextCtxId"] = next;
+        j["msg"] = "已重置: 新上下文代 " + next + "(旧代文件与任务记录保留, 可从任务回溯)";
+        respondJson(client, req, 200, j);
+        return;
+    }
+
+    // compress: 下发 compress_only 维护任务
+    Json::Value ctx = loadContextFile(ctxId);
+    const int histCount = (ctx.isObject() && ctx["history"].isArray()) ? (int)ctx["history"].size() : 0;
+    if (histCount == 0)
+    {
+        respondJson(client, req, 400, Json::Value("没有可压缩的上下文(该代还没产生对话)"));
+        return;
+    }
+    const JZChatSession sess = sessionOf(req);
+    Json::Value body2(Json::objectValue);
+    body2["agentId"] = agentId;
+    body2["bot"] = botId;
+    body2["contextId"] = ctxId;
+    body2["compress_only"] = true;
+    body2["submitter"] = sess.userId;
+    body2["taskTimeoutMs"] = 900000;
+    Json::Value ack;
+    string error;
+    const int code = submitTask(body2, nullptr, ack, error, "maintain");
+    if (code >= 400)
+    {
+        respondJson(client, req, 400, Json::Value("压缩任务下发失败: " + error));
+        return;
+    }
+    Json::Value j(Json::objectValue);
+    j["ok"] = true;
+    j["taskId"] = ack.get("id", "").asString();
+    j["msg"] = "已下发压缩任务, bot 完成后上下文即被折叠成摘要(不回复用户)";
+    respondJson(client, req, 200, j);
+}
+
 // ---------------------------------------------------------------------------
 // 群聊
 // ---------------------------------------------------------------------------
@@ -936,6 +1308,66 @@ void JZAgentCliServer::chatLoadMembers(const string &spaceId)
             ids.push_back(kv.second);
     }
     m_spaceUsers[spaceId] = ids;
+}
+
+// 群聊上下文当前代 ctxId: 同一代内所有 @bot 复用(连续会话)。
+// 惰性初始化: 内存没有就从任务表恢复该链最新任务的 contextId, 都没有则从 e1 开始。
+string JZAgentCliServer::chatContextIdFor(const string &channelId, const string &agentId,
+                                          const string &botId)
+{
+    const string key = channelId + "\x1f" + agentId + "\x1f" + botId;
+    auto it = m_chatCtxCurrent.find(key);
+    if (it != m_chatCtxCurrent.end())
+        return it->second;
+
+    const string wantBotKey = agentId + "#" + botId;
+    string latest;
+    long long lastMs = 0;
+    vector<JZAgentTaskRecord> recs;
+    m_taskStore.loadBillingRows(recs);
+    for (size_t i = 0; i < recs.size(); ++i)
+    {
+        const JZAgentTaskRecord &r = recs[i];
+        if (r.origin != "chat" || !r.billing.isObject())
+            continue;
+        if (r.billing.get("channelId", "").asString() != channelId ||
+            r.billing.get("botKey", "").asString() != wantBotKey)
+            continue;
+        if (latest.empty() || r.startMs >= lastMs)
+        {
+            latest = r.contextId;
+            lastMs = r.startMs;
+            const Json::Int64 lsq = r.billing.get("lastMsgSeq", (Json::Int64)0).asInt64();
+            if (lsq > 0)
+                m_chatLastDispatchSeq[key] = lsq;
+        }
+    }
+    if (latest.empty())
+        latest = "chat-" + channelId + "-" + agentId + "-" + botId + "-e1";
+    m_chatCtxCurrent[key] = latest;
+    return latest;
+}
+
+// 该链上次派活时已随提交带给 cli 的群消息 seq(0 = 还没派过, 从最早就开始补)。
+long long JZAgentCliServer::chatLastDispatchSeq(const string &seqKey) const
+{
+    auto it = m_chatLastDispatchSeq.find(seqKey);
+    return it == m_chatLastDispatchSeq.end() ? 0 : it->second;
+}
+
+// 重置 = 递增出新一代 ctxId: 旧代文件保持原名不动(可从任务记录回溯), 新派活用新代。
+string JZAgentCliServer::chatResetContextEpoch(const string &channelId, const string &botKey)
+{
+    string agentId, botId;
+    splitBotKey(botKey, agentId, botId);
+    const string key = channelId + "\x1f" + agentId + "\x1f" + botId;
+    const string cur = chatContextIdFor(channelId, agentId, botId);
+    string base;
+    int epoch = 1;
+    chatCtxParseEpoch(cur, base, epoch);
+    const string next = base + "-e" + std::to_string(epoch + 1);
+    m_chatCtxCurrent[key] = next;
+    return next;
 }
 
 string JZAgentCliServer::chatSpaceOfChannel(const string &channelId) const
@@ -1037,23 +1469,44 @@ void JZAgentCliServer::onApiChannels(JZHttpServerClient *client, const JZHttpReq
         respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
         return;
     }
-    const string sid = body.get("spaceId", "").asString();
-    JZChatSpace sp;
-    if (sid.empty() || !m_chat->findSpace(sid, sp))
-    {
-        respondJson(client, req, 404, Json::Value("空间不存在"));
-        return;
-    }
-    if (!s.isAdmin() && !m_chat->isSpaceMember(sid, s.userId))
-    {
-        respondJson(client, req, 403, Json::Value("不在该空间"));
-        return;
-    }
     const string name = trimStr(body.get("name", "").asString());
     if (name.empty())
     {
         respondJson(client, req, 400, Json::Value("缺少群名"));
         return;
+    }
+    // 按群建: 不传 spaceId = 新建群自动带一个专属空间(界面不暴露空间概念),
+    // 建群人自动成为成员, 之后"拉人进群"就是往这个专属空间加成员。
+    string sid = body.get("spaceId", "").asString();
+    if (sid.empty())
+    {
+        if (!s.isAdmin())
+        {
+            respondJson(client, req, 403, Json::Value("只有管理员能创建新群聊"));
+            return;
+        }
+        sid = m_chat->createSpace(name, s.userId);
+        if (sid.empty())
+        {
+            respondJson(client, req, 500, Json::Value("创建群聊失败(群空间)"));
+            return;
+        }
+        m_chat->addMember(sid, "user", s.userId);
+        chatInvalidateMembers(sid);
+    }
+    else
+    {
+        JZChatSpace sp;
+        if (!m_chat->findSpace(sid, sp))
+        {
+            respondJson(client, req, 404, Json::Value("群聊不存在"));
+            return;
+        }
+        if (!s.isAdmin() && !m_chat->isSpaceMember(sid, s.userId))
+        {
+            respondJson(client, req, 403, Json::Value("不在该群聊"));
+            return;
+        }
     }
     const string cid = m_chat->createChannel(sid, name, "topic");
     Json::Value j(Json::objectValue);
@@ -1115,9 +1568,27 @@ void JZAgentCliServer::onApiMessages(JZHttpServerClient *client, const JZHttpReq
         respondJson(client, req, 403, Json::Value("无权在该群聊发言"));
         return;
     }
-    if (trimStr(text).empty())
+    // 图片附件: [dataUrl,...] —— 上限与 cli 的 extractImages 对齐(8 张 / 单张 8M 字符)
+    Json::Value images = body["images"];
+    if (!images.isArray())
+        images = Json::Value(Json::arrayValue);
+    if (images.size() > 8)
     {
-        respondJson(client, req, 400, Json::Value("消息不能为空"));
+        respondJson(client, req, 400, Json::Value("最多 8 张图片"));
+        return;
+    }
+    for (Json::ArrayIndex i = 0; i < images.size(); ++i)
+    {
+        const string d = images[i].isString() ? images[i].asString() : string();
+        if (d.size() > 8 * 1024 * 1024)
+        {
+            respondJson(client, req, 400, Json::Value("单张图片超过 8MB，压缩后再试"));
+            return;
+        }
+    }
+    if (trimStr(text).empty() && images.empty())
+    {
+        respondJson(client, req, 400, Json::Value("消息不能为空（可以只发图片）"));
         return;
     }
 
@@ -1133,6 +1604,7 @@ void JZAgentCliServer::onApiMessages(JZHttpServerClient *client, const JZHttpReq
     msg.senderName = s.name;
     msg.text = text;
     msg.mentionsJson = jsonLine(mentions);
+    msg.imagesJson = images.empty() ? string() : jsonLine(images);
     string error;
     if (!m_chat->addMessage(msg, error))
     {
@@ -1256,12 +1728,6 @@ void JZAgentCliServer::chatDispatchMentions(const JZChatMessage &msg, const Json
     if (!mentions.isArray() || mentions.empty())
         return;
 
-    // 群里最近 20 条作为对话背景(每个 bot 自己还有一份按会话存的上下文, 这里只给"群里刚说的")
-    vector<JZChatMessage> recent = m_chat->listMessages(channelId, -1, msg.seq, 20);
-    string history;
-    for (auto &m : recent)
-        history += m.senderName + ": " + m.text + "\n";
-
     for (Json::ArrayIndex i = 0; i < mentions.size(); ++i)
     {
         if (mentions[i].get("kind", "").asString() != "bot")
@@ -1283,9 +1749,59 @@ void JZAgentCliServer::chatDispatchMentions(const JZChatMessage &msg, const Json
             continue;
         }
 
-        // contextId = 群 + bot: 同一个 bot 在不同群各有自己的记忆, 不会串。
-        const string ctxId = "chat-" + channelId + "-" + agentId + "-" + botId;
+        // 压缩失败后 bot 处于"无法服务"状态: 不派活, 把之前那条错误消息再 @管理员 一遍,
+        // 等管理员干预、状态恢复后才正常尝试。
+        const string hkey = channelId + "\x1f" + key;
+        auto hit = m_chatBotHealth.find(hkey);
+        if (hit != m_chatBotHealth.end() && hit->second.failed)
+        {
+            JZChatMessage m;
+            m.channelId = channelId;
+            m.senderKind = "bot";
+            m.senderId = key;
+            m.senderName = bot.get("name", botId).asString();
+            m.text = "@管理员 内部错误：" + hit->second.reason +
+                     "，这个 bot 暂时无法服务，请帮我处理";
+            string err;
+            if (m_chat->addMessage(m, err))
+                chatBroadcast(spaceId, "chat", messageJson(m));
+            continue;
+        }
 
+        // 计费配额: 客户(普通用户)主动 @bot 每天限次数; 管理员不限额; 统计照记所有人。
+        // 配额按任务表里当天 origin='chat' 的任务数算(群聊一次 @bot = 一条任务 = 一次请求);
+        // 没派出去(离线/提交失败)不占额度。
+        const bool isMember = !who.isAdmin();
+        const int quota = m_config.http.chatMemberDailyQuota;
+        if (isMember && quota > 0)
+        {
+            const long long dayStart = chatDayStartMs();
+            if (m_taskStore.countSubmits(who.userId, "chat", dayStart) >= quota)
+            {
+                Json::Value sys;
+                sys["channelId"] = channelId;
+                sys["text"] = "今日群聊额度已用完(每天 " + std::to_string(quota) +
+                              " 次 @bot)，请联系管理员";
+                chatBroadcast(spaceId, "chat_system", sys);
+                continue;
+            }
+        }
+
+        // contextId = 群 + bot 的当前上下文代: 同一个 bot 在不同群各有自己的记忆, 不会串;
+        // 同代内多次 @bot 连续会话复用同一 ctxId, 重置后进入新一代。
+        const string ctxId = chatContextIdFor(channelId, agentId, botId);
+
+        // 对话背景只补"上次 @ 之后"的群聊消息: 之前的都在 bot 自己的 ctx 链里
+        // (含历次压缩摘要), server 不改 ctx —— 这段随提交带给 cli, 由 cli 写进上下文。
+        const string seqKey = channelId + "\x1f" + agentId + "\x1f" + botId;
+        const long long lastSeq = chatLastDispatchSeq(seqKey);
+        string history;
+        if (msg.seq > lastSeq && m_chat)
+        {
+            vector<JZChatMessage> between = m_chat->listMessages(channelId, lastSeq, msg.seq, 2000);
+            for (auto &m : between)
+                history += m.senderName + ": " + m.text + "\n";
+        }
         string prompt;
         if (!history.empty())
             prompt += "以下是群聊里最近的对话:\n" + history + "\n";
@@ -1295,9 +1811,18 @@ void JZAgentCliServer::chatDispatchMentions(const JZChatMessage &msg, const Json
         Json::Value body(Json::objectValue);
         body["agentId"] = agentId;
         body["bot"] = botId;
+        body["channelId"] = channelId;
+        body["submitter"] = who.userId;   // 任务表记提交者, 计费/配额都靠它
         body["contextId"] = ctxId;
         body["origin"] = "chat";
         body["taskTimeoutMs"] = 900000;
+        // 游标: 本次已带到 seq, 下次派活从这里开始补
+        body["lastMsgSeq"] = (Json::Int64)msg.seq;
+        m_chatLastDispatchSeq[seqKey] = msg.seq;
+        // 图片附件传给 bot(多模态): cli 的 extractImages 认 images 字段
+        Json::Value imgs;
+        if (parseJson(msg.imagesJson, imgs) && imgs.isArray() && !imgs.empty())
+            body["images"] = imgs;
         Json::Value part(Json::objectValue);
         part["text"] = prompt;
         body["message"]["parts"].append(part);
@@ -1378,6 +1903,13 @@ void JZAgentCliServer::chatOnTaskEvent(const string &taskId, const string &type,
         run.failed = true;
         return;
     }
+    if (type == "context_failed")
+    {
+        // 上下文压缩失败(历史太大, 摘要请求没回来): 记录原因, 收尾时 bot 进入
+        // "无法服务"状态并在群里 @管理员 请求干预。
+        run.contextFailed = data.get("text", "上下文压缩失败").asString();
+        return;
+    }
     // 终态(task_end / taskEnd)由 submitTask 的回包驱动, 见 chatFinishFromResult 的调用点
 }
 
@@ -1386,14 +1918,96 @@ void JZAgentCliServer::chatOnTaskEvent(const string &taskId, const string &type,
 void JZAgentCliServer::chatFinishRun(const string &taskId)
 {
     auto it = m_chatRuns.find(taskId);
-    if (it == m_chatRuns.end())
-        return;
-    const ChatRun run = it->second;
-    m_chatRuns.erase(it);
+    ChatRun run;
+    if (it != m_chatRuns.end())
+    {
+        run = it->second;
+        m_chatRuns.erase(it);
+    }
+    else
+    {
+        // 控制台/接口接着说(recordContinue)没有 ChatRun: 从任务记录反查群聊来源,
+        // 把这轮回复也回发到对应群聊。
+        TaskRecord *r = findTask(taskId);
+        if (!r || r->origin != "chat" || !r->billing.isObject())
+            return;
+        const string channelId = r->billing.get("channelId", "").asString();
+        const string botKey = r->billing.get("botKey", "").asString();
+        if (channelId.empty() || botKey.empty())
+            return;
+        run.channelId = channelId;
+        run.spaceId = chatSpaceOfChannel(channelId);
+        if (run.spaceId.empty())
+            return;
+        run.botKey = botKey;
+        string agentId, botId;
+        splitBotKey(botKey, agentId, botId);
+        Json::Value bot;
+        run.botName = findBot(botKey, bot, agentId, botId) ? bot.get("name", botId).asString() : botId;
+        // 终态 reply 全文在任务记录的 reply artifact 里(recordEnd 已落)
+        for (size_t i = 0; i < r->artifacts.size(); ++i)
+        {
+            Json::Value a;
+            if (!parseJson(r->artifacts[i], a) || !a.isObject())
+                continue;
+            if (a.get("artifactId", "").asString() != "reply")
+                continue;
+            const Json::Value &parts = a["parts"];
+            if (parts.isArray() && parts.size() && parts[0].isObject())
+                run.text = parts[0].get("text", "").asString();
+            break;
+        }
+        if (run.text.empty())
+        {
+            // 老数据没有 reply artifact: 从事件流最后一条 reply 事件兜底
+            for (int i = (int)r->events.size() - 1; i >= 0; --i)
+            {
+                Json::Value ev;
+                if (!parseJson(r->events[i], ev) || !ev.isObject())
+                    continue;
+                if (ev.get("type", "").asString() != "reply")
+                    continue;
+                run.text = ev.get("text", "").asString();
+                break;
+            }
+        }
+    }
 
+    // 计费已由 recordEnd(任务完成)算好落进任务表, 这里只管把回复落到群消息。
     string text = trimStr(run.text);
     if (text.empty())
         text = run.failed ? "（执行失败，详情见任务记录）" : "（没有回复）";
+
+    // 任务失败(压缩失败或其它失败)统一: bot 进入"无法服务"状态 + 群里 @管理员 请求干预。
+    // 失败态下再次 @bot 只重复这条错误消息; 管理员干预、状态恢复后才正常派活。
+    // 用任务终态判断(recordEnd 已先落状态), 避免"中间报错但最终成功"被误判成失败。
+    TaskRecord *fr = findTask(taskId);
+    if (fr && fr->state == "TASK_STATE_FAILED")
+    {
+        const string hkey = run.channelId + "\x1f" + run.botKey;
+        ChatBotHealth &h = m_chatBotHealth[hkey];
+        h.failed = true;
+        h.taskId = taskId;
+        h.reason = run.contextFailed;             // 压缩失败用 cli 上报的原因
+        if (h.reason.empty())
+            h.reason = fr->error;                 // 其它失败用任务记录的错误信息
+        if (h.reason.empty())
+            h.reason = "任务执行失败";
+        if (h.reason.size() > 200)
+            h.reason = h.reason.substr(0, 200) + "…";
+        JZChatMessage m;
+        m.channelId = run.channelId;
+        m.senderKind = "bot";
+        m.senderId = run.botKey;
+        m.senderName = run.botName;
+        m.text = "@管理员 内部错误：" + h.reason + "，这个 bot 暂时无法服务，请帮我处理";
+        m.taskId = taskId;
+        string err;
+        if (m_chat->addMessage(m, err))
+            chatBroadcast(run.spaceId, "chat", messageJson(m));
+        chatTyping(run.spaceId, run.channelId, run.botKey, run.botName, false);
+        return;
+    }
 
     string agentId, botId;
     splitBotKey(run.botKey, agentId, botId);
@@ -1419,6 +2033,67 @@ void JZAgentCliServer::chatFinishRun(const string &taskId)
                                  << " (" << text.size() << " 字节)";
 }
 
+// 控制台/接口对群聊任务接着说: 把管理员这轮输入同步成一条群消息。
+// 回复本身由 chatFinishRun(任务结束)回发, 这里只落"人说了什么"。
+void JZAgentCliServer::chatMirrorConsoleTurn(const string &channelId, const string &senderId,
+                                             const string &text, const Json::Value &images)
+{
+    if (channelId.empty() || senderId.empty() || text.empty())
+        return;
+    const string spaceId = chatSpaceOfChannel(channelId);
+    if (spaceId.empty())
+        return;
+    JZChatMessage m;
+    m.channelId = channelId;
+    m.senderKind = "user";
+    m.senderId = senderId;
+    JZChatUser u;
+    m.senderName = (m_chat && m_chat->findUser(senderId, u)) ? u.name : senderId;
+    m.text = text;
+    if (images.isArray() && !images.empty())
+        m.imagesJson = jsonLine(images);
+    string err;
+    if (m_chat && m_chat->addMessage(m, err))
+        chatBroadcast(spaceId, "chat", messageJson(m));
+    else if (!err.empty())
+        jzWarning() << "控制台消息同步到群聊失败:" << err.c_str();
+}
+
+// 控制台/接口对群聊任务继续说: 和群里 @bot 一样给这轮补上"群聊最近对话 + 说话人身份",
+// 让 bot 知道话是谁说的(群聊是多人场景)。非群聊来源任务返回空串, 调用方照旧用原文。
+std::string JZAgentCliServer::chatContextualPrompt(const std::string &taskId, const Json::Value &body)
+{
+    TaskRecord *r = findTask(taskId);
+    if (!r || r->origin != "chat" || !r->billing.isObject())
+        return string();
+    const string channelId = r->billing.get("channelId", "").asString();
+    if (channelId.empty())
+        return string();
+    const string submitter = body.get("submitter", "").asString();
+    JZChatUser u;
+    const string whoName = (m_chat && m_chat->findUser(submitter, u)) ? u.name : submitter;
+    // 只补"上次 @ 之后"的群聊消息(与 chatDispatchMentions 同一游标口径)
+    const long long lastSeq = r->billing.get("lastMsgSeq", (Json::Int64)0).asInt64();
+    vector<JZChatMessage> recent = (m_chat && lastSeq > 0)
+        ? m_chat->listMessages(channelId, lastSeq, (long long)0x7FFFFFFFFFFFFFFFLL, 2000)
+        : vector<JZChatMessage>();
+    string history;
+    for (auto &m : recent)
+        history += m.senderName + ": " + m.text + "\n";
+    string prompt;
+    if (!history.empty())
+        prompt += "以下是群聊里最近的对话:\n" + history + "\n";
+    prompt += "现在 " + whoName + " 在群里继续说了(回复会回显到群聊):\n";
+    // 本轮输入原文(与 JZAgentCliServer.cpp 的 messageText 同一口径, 跨文件不共享 static)
+    {
+        const Json::Value &msg = body.get("message", Json::Value::null);
+        const Json::Value &parts = msg.isObject() ? msg["parts"] : Json::Value(Json::nullValue);
+        if (parts.isArray() && parts.size() && parts[0].isObject())
+            prompt += parts[0].get("text", "").asString();
+    }
+    return prompt;
+}
+
 // ---------------------------------------------------------------------------
 // 体验页: /site/<agentId>/<botId>/<path>
 //   同源静态, 响应头强制 CSP sandbox —— 页面跑在不透明源里, 读不到 cookie,
@@ -1429,8 +2104,9 @@ void JZAgentCliServer::onSiteFile(JZHttpServerClient *client, const JZHttpReques
     const JZChatSession s = sessionOf(req);
     if (!s.valid)
     {
-        // 体验页本身也要求登录: 它可能包含内部产品设计稿
-        respondText(client, req, 401, "需要登录");
+        // 体验页本身也要求登录: 它可能包含内部产品设计稿。
+        // 这是页面不是 API, 直接 302 到 /login(带 next 回跳), 不扔一个 401 纯文本给用户。
+        redirectToLogin(client, req);
         return;
     }
 

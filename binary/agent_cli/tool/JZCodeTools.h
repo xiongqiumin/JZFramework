@@ -129,6 +129,18 @@ public:
 };
 
 // ------------------------------------------------------------------
+// publish_preview: 把 bot 的设计稿显式发布为群聊可打开的预览页。
+//   只接受工作区内的相对 .html/.htm 路径, 写入 bot 自己的目录;
+//   回包里给出应当原样放进最终回复的 Markdown 相对链接。
+// ------------------------------------------------------------------
+class JZPublishPreviewTool : public JZCodeTool
+{
+public:
+    JZPublishPreviewTool();
+    virtual void call(const ToolCall &params) override;
+};
+
+// ------------------------------------------------------------------
 // append_file: 追加写入
 //   不覆盖原内容，在文件末尾追加；文件不存在时自动创建。
 //   大文件建议 write_file 写第一段，再 append_file 分段追加。

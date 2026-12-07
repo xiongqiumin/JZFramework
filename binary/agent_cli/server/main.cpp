@@ -39,7 +39,7 @@ using namespace std;
 //              按 IP 的失败封禁(http.auth.*)就形同虚设。
 //   http.ssl.* HTTPS 默认开启(单向 TLS, 只加密不认证客户端); 证书路径相对配置文件目录。
 //              要跑起来必须先备好 certs/{server.crt,server.key}; 缺文件时 server 直接启动失败,
-//              不会退回明文。应用层鉴权是账号体系(users 表 + token), 见 tools/init_db.py。
+//              不会退回明文。应用层鉴权是账号密码(users 表 PBKDF2), 见 tools/init_db.py。
 //   agents[]   被管理的一系列 agent_cli(各作为一个子进程拉起并监管)。
 //   内网穿透不在本进程内: 需要时用独立的 jzfrps / jzfrpc 进程。
 // ===========================================================================
@@ -231,6 +231,9 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
         config.http.authBanSeconds = 0;
     readString(root, "http", "ssl.certFile", "httpSslCert", config.http.certFile);
     readString(root, "http", "ssl.keyFile", "httpSslKey", config.http.keyFile);
+    // 群聊计费配额: 普通用户每天可 @bot 派活的次数; <=0 = 不限(管理员本来就不限)
+    readInt(root, "http", "chat.memberDailyQuota", "httpChatMemberDailyQuota",
+            config.http.chatMemberDailyQuota);
 
     if (config.http.certFile.empty())
         config.http.certFile = "certs/server.crt";
@@ -304,7 +307,7 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
     fprintf(stderr, "配置文件: %s\n", configPath.c_str());
     fprintf(stderr, "  角色      agent_cli 管理服务器(控制面 + 后台网页 + agent 监管)\n");
 
-    // http 网页 / API(HTTPS 只加密; /api/* 由账号 token 鉴权)
+    // http 网页 / API(HTTPS 只加密; /api/* 由账号密码 + 会话 token 鉴权)
     fprintf(stderr, "  网页      %s://%s:%d\n",
             config.http.sslEnabled ? "https" : "http", config.http.bind.c_str(),
             config.http.port);
@@ -319,7 +322,7 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
     {
         // ⚠ 先拼成 std::string 再 .c_str(): 三元表达式两支类型不同(const char* / string)
         //   会统一成 std::string, 直接把 string 交给 %s 就是未定义行为(实测打出乱码)。
-        const string auth = "账号体系(users 表; token = 登录凭据, cookie jz_user; "
+        const string auth = "账号密码(users 表 PBKDF2; 随机 session token 只做缓存, cookie jz_user; "
                             "来源: cookie / X-JZ-Token / Bearer; "
                             "登录失败 5 分钟内 " + std::to_string(config.http.authMaxFails) +
                             " 次封 " + std::to_string(config.http.authBanSeconds) + " 秒)";

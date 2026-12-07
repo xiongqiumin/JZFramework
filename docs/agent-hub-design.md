@@ -961,14 +961,94 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 
 ---
 
+## 11A. 群聊（chat.db）：账号、消息与对话面
+
+> 2026-12-07 加入。群聊是登录后主页（`/`），是普通用户唯一入口；管理员另有 `/agent` 控制台、
+> `/manage` 管理后台、`/tasks` 任务记录。本文记录群聊的消息/派活/上下文/失败处理的**设计现状与未决项**。
+
+### 11A.1 账号与会话
+
+- **chat.db**：`users`（用户名 + PBKDF2-HMAC-SHA256 密码哈希）、`sessions`（随机会话 token，30 天）、
+  `spaces` / `channels` / `messages` / `space_members`。初始化脚本 `server/tools/init_db.py`（`--data <exeDir>/data`）。
+- **登录/注册**：账号密码是唯一凭据；登录成功后随机 token 写 `jz_user` cookie（Strict/HttpOnly）。
+- **角色**：`admin`（管理后台 + 控制台 + 群聊管理）/ `member`（普通用户，只可见自己被拉入的群）。
+  首页分流：登录后全员落 `/` 群聊；手机 UA 下管理员给 `mobile.html` 控制台壳。
+
+### 11A.2 消息模型与推送
+
+- **群 = 一个隐藏专属空间 + 一个 channel**（一空间一群，不再暴露"空间"概念）。
+- 消息：`user` / `bot` 两类，带 `text` / `images`（dataURL ≤8 张/单张 8MB）/ `links`（页面快照，`/site/*` 体验页）。
+- 推送：一条常连 `/api/events`（SSE）推 `chat` / `chat_delete` / `chat_system` / `channel`；
+  `chat_typing` 服务端仍发，前端已不显示（用户要求去掉"正在输入"）。
+- 消息删除：本人或 admin（`/api/messages` DELETE）。
+
+### 11A.3 派活与上下文（群聊 ⇄ 控制台等价）
+
+- **每次 @bot = 一条新任务**（`origin="chat"`），但**复用同一 ctxId** `chat-<channel>-<agent>-<bot>-e<N>`；
+  同代内多次 @ 连续会话；管理后台"重置"= 递增新代（旧代 ctx 文件保持原名，可从任务记录回溯）。
+- **ctx 文件由 server 维护**：cli 把每条 LLMHistory 以 `context_history` 事件增量上报，server `applyContextMessage`
+  追加写回 ctx 文件；server 提交任务时读 ctx 并 `trimHistoryToLastSummary`（摘要在内，前面是被压缩掉的旧消息）。
+  **server 不直接改 ctx**（避免与 cli 事件流写同一文件冲突）。
+- **派活背景 = 增量补，不拼最近 N 条**：带 @ 之前的历史都在 ctx 链里（含历次压缩摘要），派活时只把
+  "**上次 @ 之后**"的群聊消息（`名字: 内容`）拼进提示词随提交带给 cli（cli 自然写进 ctx）。游标
+  `billing.lastMsgSeq`（上次已带到的群消息 seq）在任务表里持久化，重启从任务记录恢复。
+- **控制台继续说**：`/api/tasks` 带 `taskId` 复用同一条任务（`recordContinue` 追加轮次，同 taskId 天然串行）；
+  输入通过 `chatMirrorConsoleTurn` 以 user 消息同步进群，回复由 `chatFinishRun` 回发群聊
+  （fallback：无 ChatRun 时从任务记录 `billing.channelId/botKey` 反查回发，reply 取任务的 reply artifact）。
+- **身份补充**：群聊 @bot 与控制台继续说都会把"群聊最近对话（带 `名字:` 前缀）+ 说话人身份"拼进提示词
+  （`chatDispatchMentions` / `chatContextualPrompt`），bot 视角两边等价；消息在群里的显示（用户消息带名字）也一致。
+- **控制台/任务记录可见群聊任务**：`tasksJson` 在 `origin="user"` 视图下同时放行 `origin="chat"`
+  （都是"人下发的"），列表不标来源徽标（chat 与 user 一视同仁）。
+
+### 11A.4 计费与配额（跟随任务表）
+
+- **不单独建计费表**：`tasks.db` 任务记录带 `submitter_id` + `billing_json`（channelId/botKey/userText/lastMsgSeq +
+  完成时回填 prompt/cached/completion/cost/factor/requests）。
+- **配额**：普通用户（member）每天 @bot 次数受 `http.chat.memberDailyQuota`（默认 20，<=0 不限）限制，
+  按当天 `origin='chat'` 且 `submitter_id` 的任务数计；管理员不限；bot 离线/提交失败不占额度。
+- **统计接口** `/api/admin/billing`：按人聚合（今日/累计派活、requests、token、成本）+ 最近 100 条明细。
+- 计费口径与 `.codebuddy/skills/packy-billing/scripts/packy_billing.py` 一致（token 用 task_end usage + 历次
+  `context_compress` 事件；成本按 deepseek 计价 × 高峰系数）。
+
+### 11A.5 失败处理（统一"无法服务"状态）
+
+- **触发**：群聊派活的任何任务**终态失败**（`TASK_STATE_FAILED`，判断用任务记录状态而非过程 error，
+  避免"中间报错但最终成功"误判）。压缩失败（cli `context_failed` 事件，识别 `m_lastError` 含"历史压缩请求失败"）
+  也是失败的一种。
+- **行为**：bot 在群里发 `@管理员 内部错误：<原因>，这个 bot 暂时无法服务，请帮我处理`，
+  该 (群×bot) 进入"无法服务"状态（`m_chatBotHealth`，内存态）；不落普通回复。
+- **失败态下再次 @bot**：不派活，bot 把上一条错误消息再 @管理员 一遍。
+- **恢复**：管理员干预、状态清除后才正常派活。⚠ **干预入口未做**（待定），失败态重启即清。
+
+### 11A.6 并发与串行（设计，未决）
+
+- **现状**：每次 @ 新 taskId + 复用 ctxId；cli `task.queues`（默认 4）并发执行。
+  **同一 ctxId、不同 taskId 的任务会被并行执行**：各任务基于提交时 ctx 快照各自跑，互相看不到对方新内容，
+  连续对话上下文断裂；ctx 文件也会被并发增量穿插写入。
+- **候选方案**（用户确认中）：
+  - ① **同代共享一个 taskId**：一条群聊链 = 一条任务记录（`recordContinue` 追加），天然串行不并发；
+    上下文重置到新代才开新 taskId；
+  - ② **维持每次新 taskId + 同链串行**：server 对同一 ctxId 的任务排队，前一个终态后放行下一个；
+    不同 ctxId 仍可并发。
+- 同一 taskId（"接着说"）在任何方案下都串行（提交时执行中会 409）。
+
+### 11A.7 管理后台
+
+- 左侧栏：用户 / 群聊管理 / Bot / 上下文 / 计费（"协作空间"已并入群聊，不再单列）。
+- 群聊管理：跨空间列全部群 + 成员数 + 「进入聊天」(`/chat?channel=`) + 新建群聊；改名/删除无接口未做。
+- 上下文面板：每条 (群×bot) 链的 ctxId / 消息数 / 代 + 「压缩」「重置」。
+
+---
+
 ## 12. 路线图
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
 | **P3** | `logAppend` 落盘、离线策略、审计补齐 | 断电/重连/离线各场景行为可预期；managed 现场能看日志 |
 | **P4**（可选） | node 自述（§6.6）：身份/能力位/运行态 + 刷新 `remote_ssh` 描述 | `/info` 里有 `platform`、`diskFreeMB`；工具描述里出现"禁装包/禁联网" |
+| **P5**（群聊） | 失败态管理员干预入口（§11A.5）+ 同链串行/taskId 方案落地（§11A.6） | 干预后可恢复 bot；连续 @ 上下文不断裂 |
 
-依赖关系：P3 与 P4 互不依赖。
+依赖关系：P3 与 P4 互不依赖；P5 独立于 P3/P4。
 
 ---
 
@@ -998,6 +1078,11 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
   可选做法：任务级唯一 workdir（`<rootDir>/runs/<taskId>`）后跑验证，或验证前校验产物 mtime/哈希。
 - **一个 node 被多台 cli 共享**的行为未定义：node 侧 `maxConcurrent` 是每连接还是全局？多 cli 同时打会串行阻塞，
   审计里也只能靠 `clientId` 区分。
+- **群聊失败态干预入口未做**（§11A.5）：`m_chatBotHealth` 是内存态，管理员没有恢复 bot 的界面/接口，重启即清。
+- **群聊同链并发未决**（§11A.6）：同 ctxId 不同 taskId 并行会导致上下文断裂，串行方案（同代共享 taskId / 同链排队）待定。
+- **群聊侧栏指令显示**：控制台/任务列表里群聊任务的指令带"以下是群聊里最近的对话…"提示词前缀（未单独存原始用户话术），
+  列表观感可再优化。
+- **群聊 bot 健康状态的持久化**：目前失败态在内存，跨重启丢失；若需要"重启后仍标记失败"，要落任务表或单独状态表。
 
 ---
 

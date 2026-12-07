@@ -61,6 +61,8 @@ set(JZCORE_SOURCES
     crypto/JZSha256.cpp
     crypto/JZHmac.h
     crypto/JZHmac.cpp
+    crypto/JZPbkdf2.h
+    crypto/JZPbkdf2.cpp
     crypto/JZAes.h
     crypto/JZAes.cpp
     crypto/JZChaCha20.h
@@ -122,6 +124,7 @@ if(EMSCRIPTEN)
     list(REMOVE_ITEM JZCORE_SOURCES
         crypto/JZSha256.cpp
         crypto/JZHmac.cpp
+        crypto/JZPbkdf2.cpp
         crypto/JZAes.cpp
         crypto/JZChaCha20.cpp
         crypto/JZChaCha20Poly1305.cpp)

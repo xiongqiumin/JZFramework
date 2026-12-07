@@ -11,42 +11,48 @@
   html, body { height: 100%; }
   body {
     display: flex; align-items: center; justify-content: center;
-    background: var(--jz-bg, #0f1115);
+    background: var(--jz-bg);
     margin: 0;
   }
   .login-card {
     width: 360px; max-width: calc(100vw - 32px);
-    background: var(--jz-card-bg, #171a21);
-    border: 1px solid var(--jz-border, #2a2f3a);
+    background: var(--jz-panel);
+    border: 1px solid var(--jz-border);
     border-radius: 12px;
     padding: 28px 24px 22px;
-    box-shadow: 0 12px 40px rgba(0,0,0,.45);
+    box-shadow: var(--jz-shadow-2);
   }
   .login-card h1 { font-size: 18px; margin: 0 0 4px; }
-  .login-card p  { font-size: 12px; color: var(--jz-text-dim, #8b93a3); margin: 0 0 20px; }
+  .login-card p  { font-size: 12px; color: var(--jz-muted); margin: 0 0 20px; }
   .login-card input {
     width: 100%; box-sizing: border-box;
-    font-family: ui-monospace, Consolas, monospace;
+    font-family: var(--jz-mono);
     letter-spacing: .3px;
   }
   .login-err {
-    color: var(--jz-danger, #e05555); font-size: 12px;
+    color: var(--jz-fail); font-size: 12px;
     min-height: 16px; margin-top: 10px; word-break: break-all;
   }
   .login-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
   .login-actions .jz-btn { flex: 1; justify-content: center; }
-  .login-foot { margin-top: 18px; font-size: 11px; color: var(--jz-text-dim, #8b93a3); line-height: 1.6; }
+  .login-foot { margin-top: 18px; font-size: 11px; color: var(--jz-muted); line-height: 1.6; }
 </style>
 </head>
 <body>
   <form class="login-card" id="loginForm" autocomplete="off">
     <h1>JZ Agent</h1>
-    <p>输入管理员给你的一次性 token(登录后浏览器会记住)</p>
+    <p>用账号密码登录，浏览器会记住会话</p>
 
     <div class="jz-field">
-      <label class="jz-label" for="token">登录 token</label>
-      <input class="jz-input" id="token" name="token" type="password"
-             placeholder="32 位十六进制字符串" spellcheck="false" autofocus>
+      <label class="jz-label" for="name">用户名</label>
+      <input class="jz-input" id="name" name="name" autocomplete="username"
+             placeholder="你的用户名" spellcheck="false" autofocus>
+    </div>
+
+    <div class="jz-field">
+      <label class="jz-label" for="password">密码</label>
+      <input class="jz-input" id="password" name="password" type="password"
+             autocomplete="current-password" placeholder="登录密码">
     </div>
 
     <div class="login-err" id="err"></div>
@@ -56,9 +62,9 @@
     </div>
 
     <div class="login-foot">
-      还没有账号？向管理员要一条<strong>邀请链接</strong>，打开后自己填名字即可注册。<br>
-      token 是你注册/登录后拿到的那串十六进制；脚本调用可带
-      <code>Authorization: Bearer &lt;token&gt;</code>。
+      还没有账号？向管理员要一条<strong>邀请链接</strong>，打开后自己填名字和密码即可注册。<br>
+      脚本调用：POST <code>/api/auth/login</code> 传 <code>{name, password}</code>
+      拿会话 token，再用 <code>Authorization: Bearer &lt;token&gt;</code>。
     </div>
   </form>
 

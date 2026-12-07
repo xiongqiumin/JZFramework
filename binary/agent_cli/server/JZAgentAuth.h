@@ -6,32 +6,43 @@
 #include "JZHttpCookie.h"
 
 // ---------------------------------------------------------------------------
-// 账号体系的最小工具集(没有 OAuth / 没有密码: token 本身就是凭据)
+// 账号体系工具集: 用户名 + 密码登录, token 只是会话缓存。
 //
-//   · 管理员在后台给用户生成 token, 只在生成的这一刻显示一次;
-//   · 库里只存 sha256(token) —— 库被拷走也不能直接拿去登录;
-//   · 登录 = 提交 token, 服务端把**同一个 token**写进 cookie(用户说的"token 存 cookie"),
-//     下次访问就是身份; 也就是 token 同时是"密码"和"免登陆凭据"。
+//   · 密码用 PBKDF2-HMAC-SHA256 + 每账号独立随机 salt 入库, 不存明文;
+//   · 登录成功后**随机生成** session token, 服务端只存 sha256(token) + 过期时间;
+//     原始 token 下发到 cookie(浏览器)或响应体(脚本 Bearer), 并不由密码推导 ——
+//     由密码算出来的 token 等价于长期口令, 改密前无法单独吊销, 不能当缓存用;
+//   · 退出登录 / 改密 / 过期都会删掉 session, 旧 token 立即失效。
 //
-// 为什么不加 salt: token 是 32 字节随机串, 不是人选的口令, 字典/彩虹表无从下手。
+// C++ 与 server/tools/init_db.py 的 KDF 参数必须一致(改这里要一起改脚本)。
 // ---------------------------------------------------------------------------
 
 // cookie 名。普通用户与管理员共用一个(角色在库里), 页面上靠跳转区分入口。
 const char *jzAuthCookieName();
 
-// 32 字节随机 → 64 位小写 hex
-std::string jzAuthRandomToken(int bytes = 32);
+// 会话有效期(天)。cookie 的 Max-Age 与 sessions.expires_at 用同一个值。
+int jzAuthSessionDays();
 
-// sha256(token) → 64 位小写 hex(入库前用)
+// 随机字节 → 小写 hex: token 32 字节, 管理员重置用的临时密码 12 字节。
+std::string jzAuthRandomToken(int bytes = 32);
+std::string jzAuthRandomPassword(int bytes = 12);
+
+// 原始 session token → sha256 hex(入库前用)。注意这不是密码哈希。
 std::string jzAuthHashToken(const std::string &token);
 
+// PBKDF2-HMAC-SHA256。saltHex/hashHex 都是小写 hex; 失败(参数非法)返回 false。
+bool jzAuthHashPassword(const std::string &password,
+                        std::string &saltHex, std::string &hashHex);
+bool jzAuthVerifyPassword(const std::string &password,
+                          const std::string &saltHex, const std::string &hashHex);
+
 // 登录成功下发的 cookie: HttpOnly + SameSite=Strict; secure 由实际协议决定。
-JZHttpCookie jzAuthLoginCookie(const std::string &token, bool secure, int days = 30);
+JZHttpCookie jzAuthLoginCookie(const std::string &token, bool secure, int days = 0);
 
 // 退出登录: Max-Age=0
 JZHttpCookie jzAuthClearCookie(bool secure);
 
-// 常量时间比较(避免从响应时间上判断 token 前缀对不对)
+// 常量时间比较(避免从响应时间上判断 hash 前缀对不对)
 bool jzAuthTokenEquals(const std::string &a, const std::string &b);
 
 #endif // !JZ_AGENT_AUTH_H_

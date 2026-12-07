@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-初始化 agent_cli server 的账号库(chat.db)并创建第一个管理员。
+初始化 agent_cli server 的账号库(chat.db)并创建/重置第一个管理员密码。
 
   python tools/init_db.py --data build/binary/bin/Debug/data
-  python tools/init_db.py --data ... --reset        # 删库重建(用户/空间/消息全没)
+  python tools/init_db.py --data ... --password my-secret
+  python tools/init_db.py --data ... --reset       # 删库重建(用户/空间/消息全没)
 
 为什么单独一个脚本而不是 server 自己 bootstrap:
   · 管理员只该由"有机器权限的人"创建, 不能是"谁先访问谁当管理员";
-  · token 要在创建这一刻显示给人复制, server 跑到后台去了就没地方显示。
+  · 密码要在创建这一刻显示给人复制, server 跑到后台去了就没地方显示。
 
-表结构与 server 侧 JZAgentChatStore 里 CREATE TABLE 完全一致(两边改要一起改)。
+登录用用户名 + 密码; token 只是登录成功后随机生成的会话缓存, 由 server 自己签发,
+不需要也不能在这里预设。表结构与 JZAgentChatStore / JZAgentAuth 保持一致(两处改要一起改)。
 """
 
 import argparse
@@ -21,11 +23,18 @@ import sqlite3
 import sys
 import time
 
+# ⚠ 与 JZAgentAuth.cpp 的 kPbkdf2* 常量一致
+PBKDF2_ITERATIONS = 60000
+SALT_BYTES = 16
+KEY_BYTES = 32
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
  id TEXT PRIMARY KEY,
  name TEXT NOT NULL UNIQUE,
- token_hash TEXT NOT NULL UNIQUE,
+ token_hash TEXT,
+ password_salt TEXT NOT NULL DEFAULT '',
+ password_hash TEXT NOT NULL DEFAULT '',
  role TEXT NOT NULL DEFAULT 'member',
  status TEXT NOT NULL DEFAULT 'active',
  created_at INTEGER NOT NULL DEFAULT 0,
@@ -70,12 +79,37 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_channel_seq ON messages(channel_id, seq);
 CREATE INDEX IF NOT EXISTS idx_msg_channel_time ON messages(channel_id, created_at);
+CREATE TABLE IF NOT EXISTS invites (
+ id TEXT PRIMARY KEY,
+ code TEXT NOT NULL UNIQUE,
+ created_by TEXT,
+ created_at INTEGER NOT NULL DEFAULT 0,
+ expires_at INTEGER NOT NULL DEFAULT 0,
+ used_by TEXT,
+ used_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sessions (
+ token_hash TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL,
+ created_at INTEGER NOT NULL DEFAULT 0,
+ expires_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 """
 
 
-def token_hash(token: str) -> str:
-    # 与服务端 jzAuthHashToken 一致: sha256 的十六进制小写
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+def hash_password(password: str):
+    salt = secrets.token_bytes(SALT_BYTES)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt,
+                                 PBKDF2_ITERATIONS, dklen=KEY_BYTES)
+    return salt.hex(), digest.hex()
+
+
+def ensure_password_columns(conn):
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    for col in ("password_salt", "password_hash"):
+        if col not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN %s TEXT NOT NULL DEFAULT ''" % col)
 
 
 def main() -> int:
@@ -85,8 +119,14 @@ def main() -> int:
     ap.add_argument("--data", required=True,
                     help="数据目录(与 server 配置里的 dataDir 一致, 例如 build/binary/bin/Debug/data)")
     ap.add_argument("--name", default="admin", help="管理员用户名(默认 admin)")
+    ap.add_argument("--password", default="",
+                    help="管理员密码(不传则随机生成并只打印一次)")
     ap.add_argument("--reset", action="store_true", help="删掉已有 chat.db 重建(危险)")
     args = ap.parse_args()
+
+    if args.password and len(args.password) < 8:
+        print("密码至少 8 个字符")
+        return 1
 
     data_dir = os.path.abspath(args.data)
     os.makedirs(data_dir, exist_ok=True)
@@ -102,36 +142,43 @@ def main() -> int:
     conn = sqlite3.connect(db_path)
     try:
         conn.executescript(SCHEMA)
+        ensure_password_columns(conn)
         conn.commit()
 
-        cur = conn.execute("SELECT COUNT(*) FROM users")
-        count = cur.fetchone()[0]
-
-        if count > 0 and not args.reset:
-            print("库已存在且有 %d 个账号: %s" % (count, db_path))
-            print("（只想加账号请到 /manage 后台新建；要重建请加 --reset）")
+        row = conn.execute("SELECT id FROM users WHERE name=?", (args.name,)).fetchone()
+        if row and not args.reset and not args.password:
+            print("管理员 %s 已存在: %s" % (args.name, db_path))
+            print("（要改密码请带 --password；要重建请加 --reset）")
             return 0
 
-        token = secrets.token_hex(24)   # 48 位十六进制
+        password = args.password or secrets.token_hex(12)
+        salt, digest = hash_password(password)
         now = int(time.time() * 1000)
-        uid = "u%d-1" % now
-        try:
+        if row:
+            uid = row[0]
             conn.execute(
-                "INSERT INTO users(id, name, token_hash, role, status, created_at,"
-                " last_login_at, created_by) VALUES(?,?,?,?,?,?,?,?)",
-                (uid, args.name, token_hash(token), "admin", "active", now, 0, "init_db"))
-            conn.commit()
-        except sqlite3.IntegrityError as e:
-            print("创建失败(用户名已存在?): %s" % e)
-            return 1
+                "UPDATE users SET token_hash=?, password_salt=?, password_hash=?,"
+                " role='admin', status='active' WHERE id=?",
+                (uid, salt, digest, uid))
+        else:
+            uid = "u%d-1" % now
+            conn.execute(
+                "INSERT INTO users(id, name, token_hash, password_salt, password_hash,"
+                " role, status, created_at, last_login_at, created_by)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (uid, args.name, uid, salt, digest, "admin", "active", now, 0, "init_db"))
+        # 改密后旧会话必须全部失效
+        conn.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+        conn.commit()
 
         print("")
         print("数据库: %s" % db_path)
         print("管理员: %s" % args.name)
-        print("登录 token: %s" % token)
+        print("登录密码: %s" % password)
         print("")
-        print("⚠ token 只显示这一次。打开 http(s)://<server>/login 输入它即可。")
-        print("  脚本调用: Authorization: Bearer %s" % token)
+        print("⚠ 密码只显示这一次。打开 http(s)://<server>/login 用账号密码登录。")
+        print("  脚本调用: POST /api/auth/login {\"name\":\"%s\",\"password\":\"<密码>\"}" % args.name)
+        print("  拿到响应里的 token 后用 Authorization: Bearer <token>；token 是会话缓存，不用保存。")
         return 0
     finally:
         conn.close()

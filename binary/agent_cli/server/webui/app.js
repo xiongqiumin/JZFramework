@@ -9,7 +9,7 @@
      /tasks       全部任务(server)
 
    约定:
-     - 管理台的"任务日志"只列 origin=user(人下发的); agent 内部派活不算一条用户任务。
+     - 管理台的"任务日志"列 origin=user/chat(人下发的, 群聊派活也算); agent 内部派活不算一条用户任务。
      - 鉴权: 账号体系, 身份是登录接口下发的 HttpOnly cookie(浏览器每请求自动带)。
        401 一律跳 /login; 403(不是管理员)跳 /chat。这里不碰 token。
    ========================================================================== */
@@ -2961,16 +2961,14 @@ function openStream(id) {
   ['task', 'status_update', 'artifact_update'].forEach(n => es.addEventListener(n, onAny));
 }
 function taskRows(list) {
-  if (!list.length) return `<tr><td colspan="9" style="color:var(--jz-muted)">没有符合条件的 Task</td></tr>`;
-  return list.map(t => `<tr data-task="${esc(taskId(t))}" style="cursor:pointer">
-      <td data-label="Task">${esc(taskId(t))}</td>
-      <td data-label="agent">${esc(taskAgent(t))}</td>
-      <td data-label="状态">${badge(t)}${taskOrigin(t) !== 'user' ? ' <span class="jz-badge">agent 内部</span>' : ''}</td>
-      <td data-label="最近事件" class="hide-sm">${esc(meta(t).lastEventType || '-')}</td>
-      <td data-label="耗时" class="hide-sm">${taskCost(t)}</td>
-      <td data-label="Token / 缓存" class="hide-sm">${esc(taskUsageText(t))}</td>
-      <td data-label="提交时间" class="hide-sm">${fmtTime(meta(t).startMs)}</td>
+  if (!list.length) return `<tr><td colspan="7" style="color:var(--jz-muted)">没有符合条件的任务</td></tr>`;
+  return list.map(t => `<tr data-task="${esc(taskId(t))}" data-agent="${esc(taskAgent(t))}" style="cursor:pointer">
+      <td data-label="提交时间">${fmtTime(meta(t).startMs)}</td>
       <td data-label="指令" style="color:var(--jz-muted);font-size:var(--jz-fs-1)">${esc(taskListPrompt(t).slice(0, 60))}</td>
+      <td data-label="agent">${esc(taskAgent(t))}</td>
+      <td data-label="状态">${badge(t)}</td>
+      <td data-label="耗时" class="hide-sm">${taskCost(t)}</td>
+      <td data-label="用量" class="hide-sm">${esc(taskUsageText(t))}</td>
       <td data-label="操作"><button class="jz-btn jz-btn--sm jz-btn--ghost" type="button" data-del="${esc(taskId(t))}"
         title="${isRunning(t) ? '取消并删除' : '删除记录'}">删除</button></td>
     </tr>`).join('');
@@ -3005,8 +3003,7 @@ function renderDetail(t) {
   if (!detailBox) return;                       // 页面模板里没有详情面板就什么也不做
   detailBox.classList.remove('hidden');
   document.getElementById('detailHead').innerHTML = `<div class="task-head">
-      <div><span class="task-head__id">${esc(taskId(t))}</span> ${badge(t)}
-        ${taskOrigin(t) !== 'user' ? '<span class="jz-badge">agent 内部</span>' : ''}</div>
+      <div><span class="task-head__id">${esc(taskId(t))}</span> ${badge(t)}</div>
       <div class="muted">${esc(taskAgent(t))} · ${taskCost(t)} · ${taskRounds(t)} 轮 · ${fmtTime(meta(t).startMs)} → ${fmtTime(meta(t).endMs)} ${taskContextRing(t)}</div>
       <div class="muted">contextId: <code>${esc(t.contextId || '-')}</code>
         ${meta(t).parentTaskId ? ' · 父任务 <code>' + esc(meta(t).parentTaskId) + '</code>' : ''}</div>
@@ -3105,21 +3102,21 @@ async function refreshListOnly() {
 function listQuery() {
   const agent = document.getElementById('fAgent').value;
   const state = document.getElementById('fState').value;
-  const contextId = document.getElementById('fContext').value.trim();
   const limit = document.getElementById('fLimit').value || 50;
   const all = document.getElementById('fAllOrigin') && document.getElementById('fAllOrigin').checked;
   return 'tasks?limit=' + encodeURIComponent(limit) +
     (agent ? '&agentId=' + encodeURIComponent(agent) : '') +
     (state ? '&state=' + encodeURIComponent(state) : '') +
-    (contextId ? '&contextId=' + encodeURIComponent(contextId) : '') +
     (all ? '' : '&origin=user');
 }
 function bindTaskRows() {
   document.querySelectorAll('#listBody tr[data-task]').forEach(tr => {
     tr.onclick = () => {
+      // 任务详情统一去控制台: 打开 /agent?id=<agent>&task=<taskId>, 管理员可继续说
       const id = tr.dataset.task;
-      history.replaceState(null, '', 'tasks?id=' + encodeURIComponent(id));
-      loadDetail(id);
+      const agentId = tr.dataset.agent || '';
+      const q = agentId ? '?id=' + encodeURIComponent(agentId) + '&task=' : '?task=';
+      window.open('/agent' + q + encodeURIComponent(id), '_blank', 'noopener');
     };
   });
   document.querySelectorAll('#listBody [data-del]').forEach(btn => {
@@ -3146,20 +3143,24 @@ async function loadTasksPage() {
   const url = new URL(location.href);
   if (url.searchParams.get('agentId')) fAgent.value = url.searchParams.get('agentId');
   if (url.searchParams.get('state')) document.getElementById('fState').value = url.searchParams.get('state');
-  if (url.searchParams.get('contextId')) document.getElementById('fContext').value = url.searchParams.get('contextId');
   let data;
   try { data = await getJson(api(listQuery())); }
   catch (e) { document.getElementById('meta').textContent = '读取失败: ' + e; return; }
   const list = data.tasks || [];
   const shown = filterByProject(list);
   document.getElementById('meta').textContent =
-    `共 ${data.totalSize || 0} 条记录，当前显示 ${shown.length} 条` +
-    (shown.length !== list.length ? `（已按 project 筛选，本页 ${list.length} 条）` : '');
-  document.getElementById('hint').textContent = '点一行看 Task 详情';
+    `共 ${data.totalSize || 0} 条记录，当前显示 ${shown.length} 条`;
+  document.getElementById('hint').textContent = '点击任务行，在控制台里继续对话';
   document.getElementById('listBody').innerHTML = taskRows(shown);
   bindTaskRows();
+  // 旧书签 ?id=<taskId>: 直接打开控制台对话
   const id = url.searchParams.get('id');
-  if (id) loadDetail(id);
+  if (id) {
+    const t = list.filter(x => taskId(x) === id)[0];
+    const agentId = t ? taskAgent(t) : '';
+    const q = agentId ? '?id=' + encodeURIComponent(agentId) + '&task=' : '?task=';
+    window.open('/agent' + q + encodeURIComponent(id), '_blank', 'noopener');
+  }
 }
 
 /* ============================ 手机端(mobile.html) ============================
@@ -3351,7 +3352,7 @@ if (PAGE === 'agent') {
   if (IS_MOBILE) initMobile();
 } else if (PAGE === 'tasks') {
   loadTasksPage();
-  ['fAgent', 'fState', 'fLimit', 'fContext', 'fProject', 'fAllOrigin'].forEach(key => {
+  ['fAgent', 'fState', 'fLimit', 'fAllOrigin'].forEach(key => {
     const el = document.getElementById(key);
     if (el) el.onchange = loadTasksPage;
   });

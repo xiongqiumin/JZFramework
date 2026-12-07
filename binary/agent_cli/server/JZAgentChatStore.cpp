@@ -16,7 +16,9 @@ const char *kChatDbSchema =
     "CREATE TABLE IF NOT EXISTS users ("
     " id TEXT PRIMARY KEY,"
     " name TEXT NOT NULL UNIQUE,"
-    " token_hash TEXT NOT NULL UNIQUE,"
+    " token_hash TEXT,"                       // 旧版遗留列, 不再用于登录; 新账号填 id 占位
+    " password_salt TEXT NOT NULL DEFAULT '',"
+    " password_hash TEXT NOT NULL DEFAULT '',"
     " role TEXT NOT NULL DEFAULT 'member',"
     " status TEXT NOT NULL DEFAULT 'active',"
     " created_at INTEGER NOT NULL DEFAULT 0,"
@@ -56,6 +58,7 @@ const char *kChatDbSchema =
     " task_id TEXT,"
     " mentions TEXT,"
     " links TEXT,"
+    " images TEXT,"
     " created_at INTEGER NOT NULL DEFAULT 0,"
     " deleted INTEGER NOT NULL DEFAULT 0"
     ");"
@@ -69,7 +72,28 @@ const char *kChatDbSchema =
     " expires_at INTEGER NOT NULL DEFAULT 0,"
     " used_by TEXT,"
     " used_at INTEGER NOT NULL DEFAULT 0"
-    ");";
+    ");"
+    // 会话缓存: 只存 sha256(token), 过期即失效; 改密会整批删除。
+    "CREATE TABLE IF NOT EXISTS sessions ("
+    " token_hash TEXT PRIMARY KEY,"
+    " user_id TEXT NOT NULL,"
+    " created_at INTEGER NOT NULL DEFAULT 0,"
+    " expires_at INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);";
+
+bool tableHasColumn(JZSqlDatabase *db, const char *table, const char *column)
+{
+    JZSqlQuery q;
+    if (!q.prepare(*db, string("PRAGMA table_info(") + table + ")"))
+        return false;
+    while (q.step())
+    {
+        if (q.columnText(1) == column)
+            return true;
+    }
+    return false;
+}
 
 long long nowMs()
 {
@@ -89,14 +113,15 @@ JZChatMessage readMessage(const JZSqlQuery &q)
     m.taskId = q.columnText(7);
     m.mentionsJson = q.columnText(8);
     m.linksJson = q.columnText(9);
-    m.createdAt = q.columnInt64(10);
-    m.deleted = q.columnInt(11) != 0;
+    m.imagesJson = q.columnText(10);
+    m.createdAt = q.columnInt64(11);
+    m.deleted = q.columnInt(12) != 0;
     return m;
 }
 
 const char *kMessageColumns =
     "id, channel_id, seq, sender_kind, sender_id, sender_name, text, task_id,"
-    " mentions, links, created_at, deleted";
+    " mentions, links, images, created_at, deleted";
 
 } // namespace
 
@@ -148,6 +173,32 @@ bool JZAgentChatStore::open(std::string &error)
         m_db = nullptr;
         return false;
     }
+
+    // 旧库升级: CREATE TABLE IF NOT EXISTS 不会补列, 这里幂等加密码列。
+    // 老账号 password_hash 为空 → 无法登录, 必须由 init_db.py / 后台重置一次密码。
+    if ((!tableHasColumn(m_db, "users", "password_salt") &&
+         !m_db->exec("ALTER TABLE users ADD COLUMN password_salt TEXT NOT NULL DEFAULT ''")) ||
+        (!tableHasColumn(m_db, "users", "password_hash") &&
+         !m_db->exec("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")))
+    {
+        error = m_db->lastError();
+        jzWarning() << "群聊库升级失败:" << m_db->lastError();
+        m_db->close();
+        delete m_db;
+        m_db = nullptr;
+        return false;
+    }
+    // 消息图片附件(旧库补列; 新库建表已带)
+    if (!tableHasColumn(m_db, "messages", "images") &&
+        !m_db->exec("ALTER TABLE messages ADD COLUMN images TEXT"))
+    {
+        error = m_db->lastError();
+        jzWarning() << "群聊库升级失败:" << m_db->lastError();
+        m_db->close();
+        delete m_db;
+        m_db = nullptr;
+        return false;
+    }
     return true;
 }
 
@@ -176,8 +227,8 @@ string JZAgentChatStore::nextId(const char *prefix)
 // ---------------------------------------------------------------------------
 // 账号
 // ---------------------------------------------------------------------------
-bool JZAgentChatStore::createUser(const JZChatUser &u, const std::string &tokenHash,
-                                  std::string &error)
+bool JZAgentChatStore::createUser(const JZChatUser &u, const std::string &passwordSalt,
+                                  const std::string &passwordHash, std::string &error)
 {
     if (!m_db)
     {
@@ -186,20 +237,23 @@ bool JZAgentChatStore::createUser(const JZChatUser &u, const std::string &tokenH
     }
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "INSERT INTO users(id, name, token_hash, role, status, created_at,"
-                   " last_login_at, created_by) VALUES(?,?,?,?,?,?,?,?)"))
+                   "INSERT INTO users(id, name, token_hash, password_salt, password_hash,"
+                   " role, status, created_at, last_login_at, created_by)"
+                   " VALUES(?,?,?,?,?,?,?,?,?,?)"))
     {
         error = q.lastError();
         return false;
     }
     q.bind(1, u.id);
     q.bind(2, u.name);
-    q.bind(3, tokenHash);
-    q.bind(4, u.role.empty() ? string("member") : u.role);
-    q.bind(5, u.status.empty() ? string("active") : u.status);
-    q.bind(6, (int64_t)(u.createdAt > 0 ? u.createdAt : nowMs()));
-    q.bind(7, (int64_t)0);
-    q.bind(8, u.createdBy);
+    q.bind(3, u.id);   // 旧库的 token_hash 有 UNIQUE 约束, 用主键占位; 不再当凭据用
+    q.bind(4, passwordSalt);
+    q.bind(5, passwordHash);
+    q.bind(6, u.role.empty() ? string("member") : u.role);
+    q.bind(7, u.status.empty() ? string("active") : u.status);
+    q.bind(8, (int64_t)(u.createdAt > 0 ? u.createdAt : nowMs()));
+    q.bind(9, (int64_t)0);
+    q.bind(10, u.createdBy);
     // ⚠ INSERT/UPDATE 的 step() 返回 false 是**正常结束**(只有 SELECT 才"有行才 true"),
     //   判成功必须看 isDone(): false + isDone()=true = 语句跑完了。
     q.step();
@@ -214,26 +268,20 @@ bool JZAgentChatStore::createUser(const JZChatUser &u, const std::string &tokenH
     return true;
 }
 
-bool JZAgentChatStore::findUserByToken(const std::string &tokenHash, JZChatUser &out) const
+bool JZAgentChatStore::userPassword(const std::string &id,
+                                    std::string &salt, std::string &hash) const
 {
-    if (!m_db || tokenHash.empty())
+    if (!m_db || id.empty())
         return false;
     JZSqlQuery q;
-    if (!q.prepare(*m_db,
-                   "SELECT id, name, role, status, created_at, last_login_at, created_by"
-                   " FROM users WHERE token_hash=?"))
+    if (!q.prepare(*m_db, "SELECT password_salt, password_hash FROM users WHERE id=?"))
         return false;
-    q.bind(1, tokenHash);
+    q.bind(1, id);
     if (!q.step())
         return false;
-    out.id = q.columnText(0);
-    out.name = q.columnText(1);
-    out.role = q.columnText(2);
-    out.status = q.columnText(3);
-    out.createdAt = q.columnInt64(4);
-    out.lastLoginAt = q.columnInt64(5);
-    out.createdBy = q.columnText(6);
-    return true;
+    salt = q.columnText(0);
+    hash = q.columnText(1);
+    return !hash.empty();
 }
 
 bool JZAgentChatStore::findUser(const std::string &id, JZChatUser &out) const
@@ -284,6 +332,7 @@ bool JZAgentChatStore::deleteUser(const std::string &id)
 {
     if (!m_db || id.empty())
         return false;
+    deleteSessionsOfUser(id);
     JZSqlQuery q;
     if (!q.prepare(*m_db, "DELETE FROM users WHERE id=?"))
         return false;
@@ -343,17 +392,101 @@ bool JZAgentChatStore::setUserStatus(const std::string &id, const std::string &s
     return true;
 }
 
-bool JZAgentChatStore::setUserToken(const std::string &id, const std::string &tokenHash)
+bool JZAgentChatStore::setUserPassword(const std::string &id, const std::string &salt,
+                                       const std::string &hash)
 {
-    if (!m_db)
+    if (!m_db || salt.empty() || hash.empty())
         return false;
     JZSqlQuery q;
-    if (!q.prepare(*m_db, "UPDATE users SET token_hash=? WHERE id=?"))
+    if (!q.prepare(*m_db, "UPDATE users SET password_salt=?, password_hash=? WHERE id=?"))
+        return false;
+    q.bind(1, salt);
+    q.bind(2, hash);
+    q.bind(3, id);
+    q.step();
+    return q.isDone();
+}
+
+// ---------------------------------------------------------------------------
+// 会话缓存: token 原文只给客户端, 库里只有 sha256 和过期时间。
+// ---------------------------------------------------------------------------
+bool JZAgentChatStore::createSession(const std::string &tokenHash,
+                                     const std::string &userId, long long expiresAt)
+{
+    if (!m_db || tokenHash.empty() || userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "INSERT OR REPLACE INTO sessions(token_hash, user_id, created_at, expires_at)"
+                   " VALUES(?,?,?,?)"))
         return false;
     q.bind(1, tokenHash);
-    q.bind(2, id);
+    q.bind(2, userId);
+    q.bind(3, (int64_t)nowMs());
+    q.bind(4, (int64_t)expiresAt);
     q.step();
-    return true;
+    return q.isDone();
+}
+
+bool JZAgentChatStore::findSessionUser(const std::string &tokenHash, JZChatUser &out) const
+{
+    if (!m_db || tokenHash.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "SELECT u.id, u.name, u.role, u.status, u.created_at,"
+                   " u.last_login_at, u.created_by"
+                   " FROM sessions s JOIN users u ON u.id=s.user_id"
+                   " WHERE s.token_hash=? AND s.expires_at>?"))
+        return false;
+    q.bind(1, tokenHash);
+    q.bind(2, (int64_t)nowMs());
+    if (!q.step())
+        return false;
+    out.id = q.columnText(0);
+    out.name = q.columnText(1);
+    out.role = q.columnText(2);
+    out.status = q.columnText(3);
+    out.createdAt = q.columnInt64(4);
+    out.lastLoginAt = q.columnInt64(5);
+    out.createdBy = q.columnText(6);
+    return out.status == "active";
+}
+
+bool JZAgentChatStore::deleteSession(const std::string &tokenHash)
+{
+    if (!m_db || tokenHash.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "DELETE FROM sessions WHERE token_hash=?"))
+        return false;
+    q.bind(1, tokenHash);
+    q.step();
+    return q.isDone();
+}
+
+bool JZAgentChatStore::deleteSessionsOfUser(const std::string &userId)
+{
+    if (!m_db || userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "DELETE FROM sessions WHERE user_id=?"))
+        return false;
+    q.bind(1, userId);
+    q.step();
+    return q.isDone();
+}
+
+int JZAgentChatStore::pruneSessions()
+{
+    if (!m_db)
+        return 0;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "DELETE FROM sessions WHERE expires_at<=?"))
+        return 0;
+    q.bind(1, (int64_t)nowMs());
+    q.step();
+    return q.isDone() ? m_db->changes() : 0;
 }
 
 bool JZAgentChatStore::touchUserLogin(const std::string &id)
@@ -763,8 +896,8 @@ bool JZAgentChatStore::addMessage(JZChatMessage &msg, std::string &error)
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "INSERT INTO messages(id, channel_id, seq, sender_kind, sender_id, sender_name,"
-                   " text, task_id, mentions, links, created_at, deleted)"
-                   " VALUES(?,?,?,?,?,?,?,?,?,?,?,0)"))
+                   " text, task_id, mentions, links, images, created_at, deleted)"
+                   " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)"))
     {
         error = q.lastError();
         return false;
@@ -779,7 +912,8 @@ bool JZAgentChatStore::addMessage(JZChatMessage &msg, std::string &error)
     q.bind(8, msg.taskId);
     q.bind(9, msg.mentionsJson);
     q.bind(10, msg.linksJson);
-    q.bind(11, (int64_t)msg.createdAt);
+    q.bind(11, msg.imagesJson);
+    q.bind(12, (int64_t)msg.createdAt);
     q.step();
     if (!q.isDone())
     {

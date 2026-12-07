@@ -74,6 +74,7 @@ struct JZChatMessage
     std::string taskId;
     std::string mentionsJson;   // [{kind,id,name}]
     std::string linksJson;      // [{url,title}]  html 快照条目
+    std::string imagesJson;     // [dataUrl,...]  图片附件(多模态)
     long long createdAt = 0;
     bool deleted = false;
 };
@@ -90,18 +91,30 @@ public:
     const std::string &dbFile() const { return m_dbFile; }
 
     // ---- 账号 ----
-    bool createUser(const JZChatUser &u, const std::string &tokenHash, std::string &error);
-    bool findUserByToken(const std::string &tokenHash, JZChatUser &out) const;
+    // 密码是登录凭据(PBKDF2 的 salt/hash); token 只存 sessions 表当会话缓存。
+    bool createUser(const JZChatUser &u, const std::string &passwordSalt,
+                    const std::string &passwordHash, std::string &error);
     bool findUser(const std::string &id, JZChatUser &out) const;
     bool findUserByName(const std::string &name, JZChatUser &out) const;
+    bool userPassword(const std::string &id, std::string &salt, std::string &hash) const;
     std::vector<JZChatUser> listUsers() const;
     // 只用于"注册时邀请被并发抢走"这种回滚, 正常删账号请走 status=disabled
     bool deleteUser(const std::string &id);
     bool setUserRole(const std::string &id, const std::string &role);
     bool setUserStatus(const std::string &id, const std::string &status);
-    bool setUserToken(const std::string &id, const std::string &tokenHash);
+    bool setUserPassword(const std::string &id, const std::string &salt,
+                         const std::string &hash);
     bool touchUserLogin(const std::string &id);
     int countUsers() const;
+
+    // ---- 会话缓存(随机 token 的 sha256) ----
+    bool createSession(const std::string &tokenHash, const std::string &userId,
+                       long long expiresAt);
+    // 查 token 对应的有效用户; 过期/禁用都返回 false
+    bool findSessionUser(const std::string &tokenHash, JZChatUser &out) const;
+    bool deleteSession(const std::string &tokenHash);
+    bool deleteSessionsOfUser(const std::string &userId);
+    int pruneSessions();
 
     // ---- 注册邀请 ----
     std::string createInvite(const std::string &code, const std::string &createdBy,

@@ -888,6 +888,13 @@ void JZAgentCliTask::onLoopFinished()
     if (m_verifyCmd.empty())
     {
         const bool ok = !m_failed || !m_accumReply.empty();
+        // 上下文压缩失败(历史太大, 摘要请求没回来): 群聊 bot 需要管理员干预, 单独上报事件。
+        if (m_failed && m_lastError.find("历史压缩请求失败") != std::string::npos)
+        {
+            Json::Value cf;
+            cf["text"] = m_lastError;
+            pushEvent("context_failed", cf);
+        }
         respondTask(ok ? "success" : "failed", m_loopRound, m_accumReply, "",
                     m_failed ? m_lastError : "");
         endLoop();
@@ -1053,6 +1060,8 @@ void JZAgentCliTask::setupAgent()
         addTool("write_file", new JZWriteFileTool());
         addTool("append_file", new JZAppendFileTool());
         addTool("modify_file", new JZModifyFileTool());
+        // bot 发布预览页的唯一入口: 写入自己的 dir 并回相对链接, 不让模型自己拼 write_file + 链接。
+        addTool("publish_preview", new JZPublishPreviewTool());
         addTool("search_file", new JZSearchFileTool());      // 按文件名/路径找文件(如 "*.d.ts")
         addTool("search_context", new JZSearchContextTool()); // 搜文本/正则(原 search_file, 已改名)
         addTool("get_datetime", new JZGetDateTimeTool());
@@ -1153,6 +1162,8 @@ string JZAgentCliTask::buildSystemPrompt() const
     if (m_config.allowFileTools)
     {
         text += "  read_file / write_file / append_file / modify_file   按行读(带行号)/整文件写/末尾追加/局部精确替换。\n";
+        text += "  publish_preview   发布 bot 预览页: 传 content(自包含 HTML), 可选 path(默认 preview.html)。"
+                "它会写入 bot 自己的目录并回相对 Markdown 链接；发布页面只能用这个工具，不要用 write_file 代替。\n";
         text += "  ⭐ 大文件分块写: 先 write_file 写第一段，再用 append_file 追加后续段；"
                 "不要一次 write_file 整个大文件(单次 JSON 参数可能被截断)。\n";
         text += "  search_file    按文件名/路径找文件(通配符 * ?，如 \"*.d.ts\"、\"js_wrapper/*/types/*.d.ts\")，只回路径。\n";
@@ -1402,8 +1413,10 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
         return;
     }
     std::string prompt = extractUserText(req);
+    // 主动压缩任务: 只压缩上下文, 不需要用户文字(compress_only 免于空任务检查)。
+    m_compressOnly = req.isMember("compress_only") && req["compress_only"].asBool();
     // 文字与图片都空才算空任务(允许"只发截图", 与 code_agent 的 request() 同一口径)
-    if (prompt.empty() && images.empty())
+    if (prompt.empty() && images.empty() && !m_compressOnly)
     {
         Json::Value e; e["error"] = "no prompt found (need 'prompt' / 'messages', or 'images')";
         if (respond) respond(e);
@@ -1477,6 +1490,25 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
     start["memory_bytes"] = (int)memoryBlock.size();      // 0 = 没带记忆(未启用/还没记忆/本次关掉)
     start["images"] = (int)images.size();                 // 附图张数(网页/脚本据此提示; 图本身不进事件流)
     pushEvent("task_start", start);
+
+    // 主动压缩任务: 不回复用户, 只把当前上下文交给 LLM 折叠成摘要。
+    // JZAgent::compressHistory() 是异步摘要请求, 折叠成功必发 sigContextCompress ——
+    // 用现有钩子 onContextCompress 收尾, 失败走 onError/onFinished 按失败结束(见 onFinished 的跳过重试)。
+    if (m_compressOnly)
+    {
+        if (!m_agent->context() || m_agent->context()->history.empty())
+        {
+            // 没有可压缩的上下文: 无事可做, 直接成功收尾(维护动作不算失败)。
+            m_compressOnly = false;
+            respondTask("success", 0, "", "", "");
+            endLoop();
+            return;
+        }
+        agentLog(logTextLine("compress_only", "active"));
+        m_agent->compressHistory();
+        return;   // 等 onContextCompress / 失败路径收尾
+    }
+
     pushHistory(prompt, m_verifyCmd);   // 记一条"最近任务"(running), 收尾时回填结果
 
     // 多模态: 图片与文字同属这一条 user 消息(走 JZAgent 的 request(text, images) 重载, 与桌面版同一条路)。
@@ -1840,6 +1872,13 @@ void JZAgentCliTask::onContextCompress(const JZAgentTokenUsage &u)
 {
     // 压缩前用量单独落一条事件；task_end 的 usage 只记压缩后的那一段。
     pushEvent("context_compress", u.toJson());
+    if (m_compressOnly)
+    {
+        // 主动压缩任务: 折叠完成(摘要已由 sigLLMHistory 增量回写 server ctx), 收尾无正文。
+        m_compressOnly = false;
+        respondTask("success", 0, "", "", "");
+        endLoop();
+    }
 }
 
 void JZAgentCliTask::onLLMHistory(std::shared_ptr<LLMHistory> h)
@@ -1870,7 +1909,8 @@ void JZAgentCliTask::onFinished()
 
     // agent 报错: 在(分档的)重试预算内"接着发继续任务"/"让它改一版", 而不是直接判失败
     // (预算用完才走原流程: 有验证脚本就交给验证循环处理)
-    if (m_failed)
+    // ⚠ 主动压缩任务(compress_only)不重试: 压缩失败就按失败结束, 不能让重试变成一次对话。
+    if (m_failed && !m_compressOnly)
     {
         RetryMode mode = classifyError(m_lastErrorCode, m_lastError);
         if ((mode == RetryTransient && m_errorRetries < m_maxErrorRetries)

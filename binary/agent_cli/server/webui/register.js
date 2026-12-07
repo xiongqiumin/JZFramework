@@ -1,9 +1,10 @@
-// 注册页: 邀请链接里带 code, 填个名字就建号并直接登录。
+// 注册页: 邀请链接里带 code, 填名字 + 密码建号并直接登录。
 (function () {
   'use strict';
 
   const form = document.getElementById('regForm');
   const nameInput = document.getElementById('name');
+  const pwInput = document.getElementById('password');
   const errBox = document.getElementById('err');
   const btn = document.getElementById('submitBtn');
   const code = new URLSearchParams(location.search).get('invite') || '';
@@ -20,7 +21,9 @@
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     const name = (nameInput.value || '').trim();
+    const password = pwInput.value || '';
     if (!name) { showErr('请填写名字'); nameInput.focus(); return; }
+    if (password.length < 8) { showErr('密码至少 8 位'); pwInput.focus(); return; }
 
     showErr('');
     btn.disabled = true;
@@ -30,7 +33,7 @@
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: code, name: name })
+      body: JSON.stringify({ code: code, name: name, password: password })
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {
         return { ok: r.ok, status: r.status, j: j };
@@ -42,7 +45,7 @@
         showErr(res.j.error || ('注册失败 (HTTP ' + res.status + ')'));
         return;
       }
-      location.replace('/chat');
+      location.replace('/');
     }).catch(function (err) {
       btn.disabled = false;
       btn.textContent = '创建账号并进入';

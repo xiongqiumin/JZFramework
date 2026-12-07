@@ -25,8 +25,10 @@ struct JZAgentTaskRecord
     int rounds = 0, round = 0;
     long long startMs = 0, endMs = 0, statusMs = 0;
     int eventSeq = 0;
+    std::string submitterId;   // 发起请求的用户(群聊=@bot 的人); 其它来源可能为空
     Json::Value usage;
     Json::Value usageTurn;
+    Json::Value billing;       // 任务完成时算一次: {prompt,cached,completion,cost,factor,requests}
     std::vector<std::string> events;
     std::string openKind;
     std::string openText;
@@ -62,6 +64,12 @@ public:
     void ensureDetail(JZAgentTaskRecord &r) const;
     void upsert(JZAgentTaskRecord &r);
     void prune(const std::set<std::string> &liveIds);
+    // 某用户从 sinceMs 起提交过多少条指定来源的任务(群聊配额按 origin='chat' 计)
+    int countSubmits(const std::string &userId, const std::string &origin,
+                     long long sinceMs) const;
+    // 轻量计费行: 只取 taskId/agentId/state/contextId/origin/startMs/submitterId/billing,
+    // 不读 payload_json(计费统计不需要详情, 全量 load() 太重)
+    bool loadBillingRows(std::vector<JZAgentTaskRecord> &out) const;
 
 private:
     JZSqlDatabase *m_db = nullptr;

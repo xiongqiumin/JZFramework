@@ -7,6 +7,7 @@
 #include "crypto/JZXorShift.h"
 #include "crypto/JZSha256.h"
 #include "crypto/JZHmac.h"
+#include "crypto/JZPbkdf2.h"
 #include "crypto/JZAes.h"
 #include "crypto/JZChaCha20.h"
 #include "crypto/JZChaCha20Poly1305.h"
@@ -14,6 +15,7 @@
 // 便捷门面: 各算法实现已拆分到 crypto/ 目录下独立文件。
 // 标准 MD5 接口(MD5_CTX / MD5_Init / MD5_Update / MD5_Final 等)在 JZCrypto 命名空间下, 见 crypto/JZMd5.h。
 // SHA-256 (EVP) 见 crypto/JZSha256.h; HMAC-SHA256 见 crypto/JZHmac.h;
+// PBKDF2-HMAC-SHA256 见 crypto/JZPbkdf2.h;
 // AES-256 (CBC/GCM) 见 crypto/JZAes.h; ChaCha20 流密码见 crypto/JZChaCha20.h。
 // 通用哈希入口 hash() / hashFile() / hashFileFast() 的实现见 JZCrypto.cpp。
 // 旧调用 JZCrypto::xorshift32Stream 保持不变(弱混淆用, 新代码建议用 JZChaCha20)。

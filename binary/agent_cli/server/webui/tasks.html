@@ -31,24 +31,15 @@
       <select id="fAgent" class="jz-input"><option value="">全部</option></select>
     </div>
     <div class="jz-field" style="flex:0 0 160px">
-      <label for="fProject">project</label>
-      <select id="fProject" class="jz-input"><option value="">全部</option></select>
-    </div>
-    <div class="jz-field" style="flex:0 0 190px">
-      <label for="fState">state（A2A TaskState）</label>
+      <label for="fState">状态</label>
       <select id="fState" class="jz-input">
         <option value="">全部</option>
-        <option value="TASK_STATE_SUBMITTED">SUBMITTED</option>
-        <option value="TASK_STATE_WORKING">WORKING</option>
-        <option value="TASK_STATE_COMPLETED">COMPLETED</option>
-        <option value="TASK_STATE_FAILED">FAILED</option>
-        <option value="TASK_STATE_CANCELED">CANCELED</option>
-        <option value="TASK_STATE_UNSPECIFIED">UNSPECIFIED</option>
+        <option value="TASK_STATE_SUBMITTED">排队中</option>
+        <option value="TASK_STATE_WORKING">进行中</option>
+        <option value="TASK_STATE_COMPLETED">成功</option>
+        <option value="TASK_STATE_FAILED">失败</option>
+        <option value="TASK_STATE_CANCELED">已取消</option>
       </select>
-    </div>
-    <div class="jz-field" style="flex:0 0 200px">
-      <label for="fContext">contextId</label>
-      <input id="fContext" class="jz-input" placeholder="全部">
     </div>
     <div class="jz-field" style="flex:0 0 110px">
       <label for="fLimit">条数</label>
@@ -63,32 +54,11 @@
   <div class="jz-table-wrap">
     <table class="jz-table">
       <thead><tr>
-        <th>Task</th><th>agent</th><th>状态</th><th>最近事件</th><th>耗时</th><th>Token / 缓存</th><th>提交时间</th><th>指令</th><th>操作</th>
+        <th>提交时间</th><th>指令</th><th>agent</th><th>状态</th><th>耗时</th><th>用量</th><th>操作</th>
       </tr></thead>
       <tbody id="listBody"></tbody>
     </table>
   </div>
-
-  <section id="detail" class="hidden">
-    <h2 class="sec">Task 详情（GetTask / SubscribeToTask）
-      <button id="btnClose" class="jz-btn jz-btn--sm jz-btn--ghost" type="button">关闭</button></h2>
-    <div id="detailHead"></div>
-    <div class="jz-row" id="detailActs" style="flex-wrap:wrap"></div>
-    <div class="detail-cols">
-      <div>
-        <h2 class="sec">执行过程 / 事件</h2>
-        <div class="timeline" id="detailEvents"></div>
-        <h2 class="sec">交互 History</h2>
-        <div class="feed feed--flat" id="detailHistory"></div>
-        <h2 class="sec">字段</h2>
-        <div class="jz-card"><div class="jz-card__bd" id="detailBody"></div></div>
-      </div>
-      <div>
-        <h2 class="sec">产物 Artifacts</h2>
-        <div id="detailArtifacts"></div>
-      </div>
-    </div>
-  </section>
 </div>
 
 <script src="/ui/jz-ui.js?v=2"></script>

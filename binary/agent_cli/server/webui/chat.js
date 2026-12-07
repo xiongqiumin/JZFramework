@@ -1,6 +1,6 @@
 // 群聊页
 //
-// 一条常连(/api/events)推所有下行: chat / chat_typing / chat_delete / chat_system / channel。
+// 一条常连(/api/events)推所有下行: chat / chat_delete / chat_system / channel。
 // 自己的发言也走同一条通道回显 —— 服务端 POST 返回后立刻本地插入, SSE 那份按 id 去重。
 (function () {
   'use strict';
@@ -11,7 +11,6 @@
     channel: null,          // { id, spaceId, name }
     members: [],
     msgs: [],
-    typing: {},             // channelId -> { botKey: {name, at} }
     es: null,
     mention: { open: false, items: [], sel: 0, start: -1 },
     atBottom: true
@@ -28,29 +27,40 @@
     return s ? s.slice(0, 1).toUpperCase() : '?';
   }
 
+  // 顶栏按角色渲染: 管理员能看到 控制台/管理/任务 入口和「邀请」; 普通用户只有群聊。
+  function renderTopBar() {
+    const admin = !!(S.me && S.me.role === 'admin');
+    $('topNav').hidden = !admin;
+    $('meChip').textContent = (S.me ? S.me.name : '') + (admin ? ' · 管理员' : '');
+    $('sideFoot').style.display = admin ? '' : 'none';
+    $('btnNewChannel').hidden = !admin;
+    $('btnInvite').hidden = !admin;
+  }
+
+  // 左侧 = 扁平群聊列表: 所有空间下的群平铺成一个列表, 不显示空间分组。
   function renderSide() {
     const box = $('spaceList');
     box.innerHTML = '';
-    if (!S.spaces.length) {
-      box.innerHTML = '<div class="space-name">还没有加入任何协作空间<br>请联系管理员邀请</div>';
+    const all = [];
+    S.spaces.forEach(function (sp) {
+      (sp.channels || []).forEach(function (ch) { all.push({ sp: sp, ch: ch }); });
+    });
+    if (!all.length) {
+      box.innerHTML = '<div class="space-name">还没有加入任何群聊<br>请联系管理员邀请</div>';
       return;
     }
-    S.spaces.forEach(function (sp) {
-      const wrap = document.createElement('div');
-      wrap.className = 'space';
-      wrap.innerHTML = '<div class="space-name">' + JZ.esc(sp.name) + '</div>';
-      (sp.channels || []).forEach(function (ch) {
-        const el = document.createElement('div');
-        el.className = 'channel' + (S.channel && S.channel.id === ch.id ? ' is-active' : '');
-        el.dataset.id = ch.id;
-        el.innerHTML = '<span class="hash">#</span><span>' + JZ.esc(ch.name) + '</span>' +
-          (ch.messageCount ? '<span class="cnt">' + ch.messageCount + '</span>' : '');
-        el.addEventListener('click', function () {
-          selectChannel(ch.id, sp.id, ch.name);
-        });
-        wrap.appendChild(el);
+    all.forEach(function (item) {
+      const ch = item.ch;
+      const el = document.createElement('div');
+      el.className = 'channel' + (S.channel && S.channel.id === ch.id ? ' is-active' : '');
+      el.dataset.id = ch.id;
+      el.title = '群聊 #' + ch.name + '（' + item.sp.name + '）';
+      el.innerHTML = '<span class="hash">#</span><span>' + JZ.esc(ch.name) + '</span>' +
+        (ch.messageCount ? '<span class="cnt">' + ch.messageCount + '</span>' : '');
+      el.addEventListener('click', function () {
+        selectChannel(ch.id, item.sp.id, ch.name);
       });
-      box.appendChild(wrap);
+      box.appendChild(el);
     });
   }
 
@@ -94,11 +104,17 @@
       (isBot ? '<span class="msg-badge">BOT</span>' : '') +
       '<span class="msg-time">' + JZ.fmtTime(m.createdAt) + '</span></div>' +
       '<div class="msg-text">' + JZ.md(m.text) + '</div>';
+    (m.images || []).forEach(function (src) {
+      html += '<img class="chat-img" src="' + JZ.esc(src) + '" alt="图片">';
+    });
     (m.links || []).forEach(function (l) { html += snapHtml(l); });
     html += '<div class="msg-tools">';
     if (m.taskId && S.me && S.me.role === 'admin') {
-      html += '<a class="msg-tool" href="/tasks?id=' + encodeURIComponent(m.taskId) +
-        '" target="_blank" rel="noopener">任务详情 ↗</a>';
+      // 任务详情 → 控制台对话: /agent?id=<agent>&task=<taskId>, 管理员可继续说, 回复自动回群
+      const ag = String(m.senderId || '').split('#')[0];
+      const q = ag ? '?id=' + encodeURIComponent(ag) + '&task=' : '?task=';
+      html += '<a class="msg-tool" href="/agent' + q + encodeURIComponent(m.taskId) +
+        '" target="_blank" rel="noopener">去控制台继续 ↗</a>';
     }
     if (S.me && (S.me.role === 'admin' || m.senderId === S.me.id)) {
       html += '<button class="msg-tool" data-del="' + JZ.esc(m.id) + '">删除</button>';
@@ -110,13 +126,6 @@
   function renderThread() {
     const frag = [];
     S.msgs.forEach(function (m) { frag.push(msgHtml(m)); });
-    // typing 只显示当前群
-    const t = S.typing[S.channel && S.channel.id] || {};
-    Object.keys(t).forEach(function (k) {
-      if (Date.now() - t[k].at > 120000) { delete t[k]; return; }
-      frag.push('<div class="typing"><span class="dots"><span></span><span></span><span></span></span>' +
-        JZ.esc(t[k].name) + ' 正在输入…</div>');
-    });
     thread.innerHTML = frag.join('') || '<div class="jz-empty">还没有消息，说点什么吧</div>';
     if (S.atBottom) thread.scrollTop = thread.scrollHeight;
   }
@@ -173,14 +182,86 @@
     return JZ.api('/api/channels').then(function (j) {
       S.spaces = j.spaces || [];
       renderSide();
-      // 默认进第一个群
+      // ?channel=<id> 深链: 从管理后台「群聊管理」点进入直达指定群; 找不到就进第一个群。
+      const want = new URLSearchParams(location.search).get('channel');
       for (let i = 0; i < S.spaces.length; i++) {
         const chs = S.spaces[i].channels || [];
-        if (chs.length) {
-          selectChannel(chs[0].id, S.spaces[i].id, chs[0].name);
-          break;
-        }
+        if (!chs.length) continue;
+        let pick = null;
+        if (want) pick = chs.find(function (c) { return c.id === want; }) || null;
+        if (!pick) pick = chs[0];
+        selectChannel(pick.id, S.spaces[i].id, pick.name);
+        return;
       }
+    });
+  }
+
+  // ---------------------------------------------------------------- 附图(多模态): 与控制台同款
+  // 上限与后端 extractImages 对齐: 8 张 / 单张 8M 字符(data URL)。
+  const IMG_MAX = 8;
+  const IMG_MAX_CHARS = 8 * 1024 * 1024;
+  let PENDING_IMGS = [];      // [{name, dataUrl, w, h, bytes}]
+
+  function fmtBytes(n) {
+    if (!n) return '未知大小';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  function renderImgs() {
+    const box = $('imgList');
+    if (!box) return;
+    if (!PENDING_IMGS.length) {
+      box.innerHTML = '';
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = PENDING_IMGS.map(function (im, i) {
+      return '<div class="cs-img">' +
+        '<img class="cs-img__mx" src="' + JZ.esc(im.dataUrl) + '" alt="">' +
+        '<button class="cs-img__x" type="button" data-del="' + i + '" title="移除">×</button>' +
+        '<div class="cs-img__tip">' + JZ.esc(im.name) + '<br>' + (im.w || '?') + '×' +
+        (im.h || '?') + ' · ' + fmtBytes(im.bytes) + '</div>' +
+        '</div>';
+    }).join('');
+  }
+
+  function readImageFile(file) {
+    return new Promise(function (resolve, reject) {
+      const fr = new FileReader();
+      fr.onerror = function () { reject(new Error('读取失败')); };
+      fr.onload = function () {
+        const dataUrl = String(fr.result || '');
+        const probe = new Image();
+        const done = function (w, h) {
+          resolve({ name: file.name || '粘贴的图片', dataUrl: dataUrl, w: w, h: h, bytes: file.size || 0 });
+        };
+        probe.onload = function () { done(probe.naturalWidth, probe.naturalHeight); };
+        probe.onerror = function () { done(0, 0); };
+        probe.src = dataUrl;
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function addImageFiles(files) {
+    const picked = Array.prototype.slice.call(files || []).filter(function (f) {
+      return f && /^image\//.test(f.type || '');
+    });
+    if (!picked.length) { JZ.toast('只能加图片文件', 'warn'); return; }
+    picked.forEach(function (f) {
+      if (PENDING_IMGS.length >= IMG_MAX) { JZ.toast('最多 ' + IMG_MAX + ' 张图', 'warn'); return; }
+      readImageFile(f).then(function (im) {
+        if (im.dataUrl.length > IMG_MAX_CHARS) {
+          JZ.toast('「' + im.name + '」太大（超过 8MB），压缩后再试', 'warn');
+          return;
+        }
+        if (PENDING_IMGS.length >= IMG_MAX) return;
+        PENDING_IMGS.push(im);
+        renderImgs();
+      }).catch(function () { JZ.toast('图片读取失败', 'fail'); });
     });
   }
 
@@ -197,16 +278,19 @@
 
   function send() {
     const text = input.value.trim();
-    if (!text || !S.channel) return;
+    const imgs = PENDING_IMGS.map(function (i) { return i.dataUrl; });
+    if ((!text && !imgs.length) || !S.channel) return;
     const mentions = collectMentions(text);
     input.value = '';
     autoGrow();
     closeMention();
+    PENDING_IMGS = [];
+    renderImgs();
     S.atBottom = true;
 
     JZ.api('/api/messages', {
       method: 'POST',
-      body: { channelId: S.channel.id, text: text, mentions: mentions, clientId: String(Date.now()) }
+      body: { channelId: S.channel.id, text: text, mentions: mentions, images: imgs, clientId: String(Date.now()) }
     }).then(function (j) {
       if (j.message) appendMsg(j.message);
       if (mentions.some(function (m) { return m.kind === 'bot'; })) {
@@ -278,7 +362,7 @@
 
   function autoGrow() {
     input.style.height = 'auto';
-    input.style.height = Math.min(180, Math.max(40, input.scrollHeight)) + 'px';
+    input.style.height = Math.min(260, Math.max(96, input.scrollHeight)) + 'px';
   }
 
   // ---------------------------------------------------------------- SSE
@@ -296,19 +380,7 @@
         return;
       }
       if (m.channelId !== (S.channel && S.channel.id)) return;
-      const t = S.typing[m.channelId];
-      if (t) delete t[m.senderId];
       appendMsg(m);
-    });
-
-    es.addEventListener('chat_typing', function (e) {
-      let v;
-      try { v = JSON.parse(e.data); } catch (_) { return; }
-      if (!S.channel || v.channelId !== S.channel.id) return;
-      S.typing[v.channelId] = S.typing[v.channelId] || {};
-      if (v.on) S.typing[v.channelId][v.botKey] = { name: v.botName, at: Date.now() };
-      else delete S.typing[v.channelId][v.botKey];
-      renderThread();
     });
 
     es.addEventListener('chat_delete', function (e) {
@@ -375,6 +447,44 @@
 
   $('btnSend').addEventListener('click', send);
 
+  // ---- 附图：按钮选文件 / 粘贴截图 / 拖进来（与控制台一致） ----
+  const fImg = $('fImg');
+  $('btnImg').addEventListener('click', function () { if (fImg) fImg.click(); });
+  if (fImg) {
+    fImg.addEventListener('change', function () {
+      addImageFiles(fImg.files);
+      fImg.value = '';          // 同一张图连选两次也要能触发 change
+    });
+  }
+  const imgBox = $('imgList');
+  if (imgBox) {
+    imgBox.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-del]');
+      if (!b) return;
+      PENDING_IMGS.splice(+b.dataset.del, 1);
+      renderImgs();
+    });
+  }
+  const composer = $('composer');
+  if (composer) {
+    composer.addEventListener('dragover', function (e) { e.preventDefault(); });
+    composer.addEventListener('drop', function (e) {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length) { e.preventDefault(); addImageFiles(files); }
+    });
+  }
+  input.addEventListener('paste', function (e) {
+    const items = (e.clipboardData && e.clipboardData.items) || [];
+    const files = [];
+    for (const it of items) {
+      if (it.kind === 'file' && /^image\//.test(it.type)) {
+        const f = it.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) { e.preventDefault(); addImageFiles(files); }
+  });
+
   thread.addEventListener('scroll', function () {
     S.atBottom = (thread.scrollHeight - thread.scrollTop - thread.clientHeight) < 120;
   });
@@ -397,16 +507,8 @@
     }).catch(function () { location.replace('/login'); });
   });
 
-  // 新建群聊
+  // 新建群聊: 直接建群(不选空间), 建群后可用「邀请成员」拉人进群
   $('btnNewChannel').addEventListener('click', function () {
-    const sel = $('dlgChannelSpace');
-    sel.innerHTML = S.spaces.map(function (sp) {
-      return '<option value="' + JZ.esc(sp.id) + '">' + JZ.esc(sp.name) + '</option>';
-    }).join('');
-    if (!S.spaces.length) {
-      JZ.toast('还没有协作空间，请联系管理员创建', 'warn');
-      return;
-    }
     $('dlgChannelName').value = '';
     $('dlgChannel').hidden = false;
     $('dlgChannelName').focus();
@@ -418,9 +520,8 @@
 
   $('dlgChannelOk').addEventListener('click', function () {
     const name = $('dlgChannelName').value.trim();
-    const spaceId = $('dlgChannelSpace').value;
-    if (!name || !spaceId) { JZ.toast('请填写群名', 'warn'); return; }
-    JZ.api('/api/channels', { method: 'POST', body: { spaceId: spaceId, name: name } })
+    if (!name) { JZ.toast('请填写群名', 'warn'); return; }
+    JZ.api('/api/channels', { method: 'POST', body: { name: name } })
       .then(function () {
         $('dlgChannel').hidden = true;
         return loadChannels();
@@ -428,10 +529,73 @@
       .catch(function (e) { JZ.toast('创建失败: ' + e.message, 'fail'); });
   });
 
+  // ---------------------------------------------------------------- 管理员: 邀请进当前群所在空间
+  function dialog(title, bodyHtml, footHtml) {
+    $('dlgTitle').textContent = title;
+    $('dlgBody').innerHTML = bodyHtml;
+    $('dlgFoot').innerHTML = footHtml || '<button class="jz-btn jz-btn--ghost" data-close="1">关闭</button>';
+    $('dlg').hidden = false;
+    Array.prototype.forEach.call($('dlg').querySelectorAll('[data-close]'), function (el) {
+      el.addEventListener('click', function () { $('dlg').hidden = true; });
+    });
+  }
+  $('dlgX').addEventListener('click', function () { $('dlg').hidden = true; });
+
+  function inviteDialog() {
+    if (!S.channel) { JZ.toast('先选一个群聊', 'warn'); return; }
+    const spaceId = S.channel.spaceId;
+    Promise.all([
+      JZ.api('/api/admin/bots'),
+      JZ.api('/api/admin/users'),
+      JZ.api('/api/space/members?spaceId=' + encodeURIComponent(spaceId))
+    ]).then(function (rr) {
+      const bots = rr[0].bots || [];
+      const users = rr[1].users || [];
+      const inSpace = (rr[2].members || []).filter(function (m) { return m.kind === 'user'; })
+        .map(function (m) { return m.refId; });
+      const botOpts = bots.map(function (b) {
+        return '<option value="' + JZ.esc(b.key) + '">' + JZ.esc(b.name) +
+          ' @ ' + JZ.esc(b.agentName) + (b.online ? '' : '（离线）') + '</option>';
+      }).join('') || '<option value="">（没有已上报的 bot）</option>';
+      const userOpts = users.filter(function (u) {
+        return u.status === 'active' && inSpace.indexOf(u.id) < 0;
+      }).map(function (u) {
+        return '<option value="' + JZ.esc(u.id) + '">' + JZ.esc(u.name) +
+          (u.role === 'admin' ? '（管理员）' : '') + '</option>';
+      }).join('') || '<option value="">（没有可添加的用户）</option>';
+
+      dialog('邀请进「' + S.channel.name + '」所在空间',
+        '<div class="jz-field"><label class="jz-label">邀请用户</label>' +
+        '<select class="jz-input" id="invUser">' + userOpts + '</select></div>' +
+        '<div class="jz-field"><label class="jz-label">邀请 bot（来自 cli 配置的 bots[]）</label>' +
+        '<select class="jz-input" id="invBot">' + botOpts + '</select></div>',
+        '<button class="jz-btn jz-btn--primary" id="invOk">加入</button>' +
+        '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+
+      $('invOk').addEventListener('click', function () {
+        const add = [];
+        const u = $('invUser').value;
+        const b = $('invBot').value;
+        if (u) add.push({ kind: 'user', id: u });
+        if (b) add.push({ kind: 'bot', id: b });
+        if (!add.length) { JZ.toast('没有可邀请的对象', 'warn'); return; }
+        JZ.api('/api/admin/space/members', { method: 'POST', body: { spaceId: spaceId, add: add } })
+          .then(function () {
+            $('dlg').hidden = true;
+            JZ.toast('已加入', 'ok');
+            if (S.channel) selectChannel(S.channel.id, S.channel.spaceId, S.channel.name);
+          })
+          .catch(function (e) { JZ.toast(e.message, 'fail'); });
+      });
+    }).catch(function (e) { JZ.toast(e.message, 'fail'); });
+  }
+
+  $('btnInvite').addEventListener('click', inviteDialog);
+
   // ---------------------------------------------------------------- 启动
   JZ.api('/api/auth/me').then(function (me) {
     S.me = me;
-    $('meName').textContent = me.name + (me.role === 'admin' ? ' · 管理员' : '');
+    renderTopBar();
     return loadChannels();
   }).then(function () {
     openStream();
@@ -439,14 +603,5 @@
     thread.innerHTML = '<div class="jz-empty">' + JZ.esc(e.message) + '</div>';
   });
 
-  setInterval(function () {
-    // typing 超过 2 分钟没更新就自己消失, 免得"正在输入"卡死
-    let dirty = false;
-    Object.keys(S.typing).forEach(function (cid) {
-      Object.keys(S.typing[cid]).forEach(function (k) {
-        if (Date.now() - S.typing[cid][k].at > 120000) { delete S.typing[cid][k]; dirty = true; }
-      });
-    });
-    if (dirty) renderThread();
-  }, 15000);
+
 })();

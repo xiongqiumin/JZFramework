@@ -8,7 +8,9 @@
 <link rel="stylesheet" href="/ui/base.css">
 <link rel="stylesheet" href="/ui/components.css">
 <style>
-  body { margin: 0; background: var(--jz-bg, #0f1115); color: var(--jz-text, #dfe4ee); }
+  html { height: 100%; }
+  body { margin: 0; background: var(--jz-bg); color: var(--jz-text);
+    display: flex; flex-direction: column; height: 100%; }
   #top {
     display: flex; align-items: center; gap: 12px;
     padding: 12px 20px; border-bottom: 1px solid var(--jz-border, #2a2f3a);
@@ -16,13 +18,29 @@
   #top .title { font-size: 14px; font-weight: 600; }
   #top .who { font-size: 12px; color: var(--jz-text-dim, #8b93a3); }
   #top .sp { flex: 1; }
-  #tabs { display: flex; gap: 4px; padding: 12px 20px 0; }
+  #mid { display: flex; flex: 1; min-height: 0; }
+  #tabs { width: 176px; flex: 0 0 176px; padding: 12px 10px;
+    border-right: 1px solid var(--jz-border, #2a2f3a); }
   .tab {
-    padding: 7px 14px; border-radius: 6px 6px 0 0; cursor: pointer;
-    font-size: 13px; color: var(--jz-text-dim, #8b93a3);
+    display: block; padding: 8px 12px; border-radius: 6px; cursor: pointer;
+    font-size: 13px; color: var(--jz-text-dim, #8b93a3); margin-bottom: 2px;
   }
-  .tab.is-active { background: rgba(90,140,255,.16); color: #fff; }
-  #body { padding: 16px 20px 40px; }
+  .tab:hover { background: rgba(0,0,0,.05); }
+  .tab.is-active { background: var(--jz-accent-weak); color: var(--jz-text); }
+  #body { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 20px 40px; }
+  .ch-group { margin-bottom: 18px; }
+  .ch-group__name {
+    font-size: 12px; color: var(--jz-text-dim, #8b93a3);
+    padding: 6px 0 4px; letter-spacing: .3px;
+  }
+  .ch-row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 10px; border-radius: 6px; font-size: 13px;
+  }
+  .ch-row:hover { background: rgba(0,0,0,.04); }
+  .ch-row .hash { opacity: .45; }
+  .ch-row .sub { font-size: 11px; color: var(--jz-text-dim, #8b93a3); }
+  .ch-row .jz-btn { margin-left: auto; }
   .panel { display: none; }
   .panel.is-active { display: block; }
   .bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
@@ -31,26 +49,26 @@
   .list-item {
     padding: 9px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
   }
-  .list-item:hover { background: rgba(255,255,255,.05); }
-  .list-item.is-active { background: rgba(90,140,255,.16); }
+  .list-item:hover { background: rgba(0,0,0,.05); }
+  .list-item.is-active { background: var(--jz-accent-weak); }
   .list-item .sub { font-size: 11px; color: var(--jz-text-dim, #8b93a3); margin-top: 2px; }
   .kv { font-size: 12.5px; line-height: 1.9; }
   .kv b { display: inline-block; min-width: 74px; color: var(--jz-text-dim, #8b93a3); font-weight: 400; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; }
   .chip {
     display: inline-flex; align-items: center; gap: 5px; font-size: 12px;
-    padding: 3px 8px; border-radius: 12px; background: rgba(255,255,255,.06);
+    padding: 3px 8px; border-radius: 12px; background: rgba(0,0,0,.06);
   }
   .chip .x { cursor: pointer; opacity: .55; }
   .chip .x:hover { opacity: 1; color: #e05555; }
   .token-box {
-    font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
-    background: rgba(0,0,0,.35); padding: 10px; border-radius: 6px;
+    font-family: var(--jz-mono); font-size: 12.5px;
+    background: var(--jz-panel-2); padding: 10px; border-radius: 6px;
     word-break: break-all; user-select: all; margin: 8px 0;
   }
   .jz-dialog { position: fixed; inset: 0; margin: auto; width: 460px; height: fit-content;
-    background: #1b1f27; border: 1px solid var(--jz-border, #2a2f3a); border-radius: 10px;
-    z-index: 50; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+    background: var(--jz-panel); border: 1px solid var(--jz-border); border-radius: 10px;
+    z-index: 50; box-shadow: var(--jz-shadow-2); }
   .empty { color: var(--jz-text-dim, #8b93a3); font-size: 12.5px; padding: 20px 0; }
 </style>
 </head>
@@ -59,16 +77,19 @@
   <span class="title">管理后台</span>
   <span class="who" id="who"></span>
   <span class="sp"></span>
-  <a class="jz-btn jz-btn--ghost jz-btn--sm" href="/chat">进入群聊</a>
-  <a class="jz-btn jz-btn--ghost jz-btn--sm" href="/">Agent 管理台</a>
+  <a class="jz-btn jz-btn--ghost jz-btn--sm" href="/chat">群聊</a>
+  <a class="jz-btn jz-btn--ghost jz-btn--sm" href="/agent">控制台</a>
   <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnLogout">退出</button>
 </div>
 
-<div id="tabs">
+<div id="mid">
+<nav id="tabs">
   <div class="tab is-active" data-tab="users">用户</div>
-  <div class="tab" data-tab="spaces">协作空间</div>
+  <div class="tab" data-tab="channels">群聊</div>
+  <div class="tab" data-tab="ctx">上下文</div>
+  <div class="tab" data-tab="billing">计费</div>
   <div class="tab" data-tab="bots">Bot</div>
-</div>
+</nav>
 
 <div id="body">
 
@@ -123,6 +144,54 @@
     </div>
   </div>
 
+  <!-- 群聊管理 -->
+  <div class="panel" data-panel="channels">
+    <div class="bar">
+      <span class="jz-label" style="margin:0">全部群聊（一空间一群，不显示空间）；改名与删除暂未开放（服务端未提供接口）</span>
+      <span class="sp"></span>
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshChannels">刷新</button>
+    </div>
+    <div id="channelAdmin"><div class="empty">加载中…</div></div>
+  </div>
+
+  <!-- 上下文管理 -->
+  <div class="panel" data-panel="ctx">
+    <div class="bar">
+      <span class="jz-label" style="margin:0">每个 (频道 × bot) 一条上下文链；「压缩」=让 bot 把当前上下文折叠成摘要（不回复用户），「重置」=归档旧上下文、下次 @bot 从全新上下文开始</span>
+      <span class="sp"></span>
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshCtx">刷新</button>
+    </div>
+    <div class="jz-table-wrap">
+      <table class="jz-table" id="ctxTable">
+        <thead><tr><th>频道</th><th>Bot</th><th class="jz-table__num">上下文代</th><th class="jz-table__num">上下文消息数</th><th>最后活动</th><th class="jz-table__num">操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- 计费 -->
+  <div class="panel" data-panel="billing">
+    <div class="bar">
+      <span class="jz-label" style="margin:0" id="billingHint"></span>
+      <span class="sp"></span>
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshBilling">刷新</button>
+    </div>
+    <div class="jz-table-wrap">
+      <table class="jz-table" id="billingTable">
+        <thead><tr><th>用户</th><th>角色</th><th class="jz-table__num">今日派活</th><th class="jz-table__num">累计派活</th><th class="jz-table__num">用户请求数</th><th class="jz-table__num">Token 输入/缓存/输出</th><th class="jz-table__num">估算成本(元)</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <h3 style="font-size:13px;margin:22px 0 8px">最近派活明细（100 条）</h3>
+    <div class="jz-table-wrap">
+      <table class="jz-table" id="billingRows">
+        <thead><tr><th>时间</th><th>用户</th><th>Agent</th><th>Bot</th><th>状态</th><th class="jz-table__num">请求数</th><th class="jz-table__num">输入</th><th class="jz-table__num">缓存</th><th class="jz-table__num">输出</th><th class="jz-table__num">成本(元)</th><th>Task</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+</div>
 </div>
 
 <!-- 通用弹窗 -->

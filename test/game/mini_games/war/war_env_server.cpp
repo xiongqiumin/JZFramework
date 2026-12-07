@@ -439,58 +439,88 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
         return;
     }
     const std::string type = action.get("type", "").asString();
+    const double tile = (double)WarCastleRules::tileSize();
+    const auto worldOfCell = [tile](int col, int row) {
+        return WarWorldPoint(col * tile, row * tile);
+    };
+    auto submit = [&](WarCommand& cmd) {
+        std::string err;
+        if (!m_scene->executeCommand(cmd, &err))
+            errors.append(err.empty() ? std::string("command failed") : err);
+    };
+    auto unitsOf = [&](std::vector<int>& out) {
+        forEachUnit(action, errors, [&](WarUnit* u) { out.push_back(u->id); });
+        return !out.empty();
+    };
 
     if (type == "recruit") {
         const int kind = action.get("kind", -1).asInt();
         if (kind < 0 || kind >= (int)WarUnitKind::Count)
             errors.append("kind out of range");
-        else if (!m_scene->recruit(WarTeam::Blue, (WarUnitKind)kind))
-            errors.append("recruit failed (gold / cap / finished)");
-    } else if (type == "move") {
+        else {
+            WarRecruitCommand c;
+            c.source = WarCommandSource::Env;
+            c.team = WarTeam::Blue;
+            c.kind = (WarUnitKind)kind;
+            submit(c);
+        }
+    } else if (type == "move" || type == "attack_move") {
         if (!action.isMember("cell") || !action["cell"].isArray() || action["cell"].size() < 2)
-            errors.append("move needs cell [col,row]");
+            errors.append(type + " needs cell [col,row]");
         else {
             const int col = action["cell"][0u].asInt();
             const int row = action["cell"][1u].asInt();
             if (!m_scene->walkableAt(col, row))
                 errors.append("cell not walkable");
-            else
-                forEachUnit(action, errors, [&](WarUnit* u) {
-                    m_scene->orderMove(*u, WarCell(col, row));
-                });
+            else {
+                std::vector<int> ids;
+                if (unitsOf(ids)) {
+                    if (type == "move") {
+                        WarMoveCommand c;
+                        c.source = WarCommandSource::Env;
+                        c.units = ids;
+                        c.hasPoint = true;
+                        c.point = worldOfCell(col, row);
+                        submit(c);
+                    } else {
+                        WarAttackMoveCommand c;
+                        c.source = WarCommandSource::Env;
+                        c.units = ids;
+                        c.hasPoint = true;
+                        c.point = worldOfCell(col, row);
+                        submit(c);
+                    }
+                }
+            }
         }
-    } else if (type == "attack_move") {
-        if (!action.isMember("cell") || !action["cell"].isArray() || action["cell"].size() < 2)
-            errors.append("attack_move needs cell [col,row]");
+    } else if (type == "attack_unit" || type == "follow") {
+        const int targetId = action.get("target", -1).asInt();
+        const WarUnit* target = m_scene->findUnit(targetId);
+        const bool enemy = type == "attack_unit";
+        if (!target || target->dead || target->team != (enemy ? WarTeam::Red : WarTeam::Blue))
+            errors.append(enemy ? "invalid red target id" : "invalid blue target id");
         else {
-            const int col = action["cell"][0u].asInt();
-            const int row = action["cell"][1u].asInt();
-            if (!m_scene->walkableAt(col, row))
-                errors.append("cell not walkable");
-            else
-                forEachUnit(action, errors, [&](WarUnit* u) {
-                    m_scene->orderAttackMove(*u, WarCell(col, row));
-                });
+            std::vector<int> ids;
+            if (unitsOf(ids)) {
+                if (enemy) {
+                    WarAttackUnitCommand c;
+                    c.source = WarCommandSource::Env;
+                    c.units = ids;
+                    c.targetId = targetId;
+                    submit(c);
+                } else {
+                    WarFollowCommand c;
+                    c.source = WarCommandSource::Env;
+                    c.targetId = targetId;
+                    for (int id : ids) {
+                        if (id != targetId)
+                            c.units.push_back(id);
+                    }
+                    if (!c.units.empty())
+                        submit(c);
+                }
+            }
         }
-    } else if (type == "attack_unit") {
-        const int targetId = action.get("target", -1).asInt();
-        WarUnit* target = m_scene->findUnit(targetId);
-        if (!target || target->dead || target->team != WarTeam::Red)
-            errors.append("invalid red target id");
-        else
-            forEachUnit(action, errors, [&](WarUnit* u) {
-                m_scene->orderAttackUnit(*u, targetId);
-            });
-    } else if (type == "follow") {
-        const int targetId = action.get("target", -1).asInt();
-        WarUnit* target = m_scene->findUnit(targetId);
-        if (!target || target->dead || target->team != WarTeam::Blue)
-            errors.append("invalid blue target id");
-        else
-            forEachUnit(action, errors, [&](WarUnit* u) {
-                if (u->id != targetId)
-                    m_scene->orderFollow(*u, targetId);
-            });
     } else if (type == "gather") {
         if (!action.isMember("cell") || !action["cell"].isArray() || action["cell"].size() < 2)
             errors.append("gather needs cell [col,row]");
@@ -500,16 +530,23 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
             const int mine = m_scene->mineIndexAt(col, row);
             if (mine < 0)
                 errors.append("cell is not a mine");
-            else
-                forEachUnit(action, errors, [&](WarUnit* u) {
-                    m_scene->orderGather(*u, mine);
-                });
+            else {
+                std::vector<int> ids;
+                if (unitsOf(ids)) {
+                    WarGatherCommand c;
+                    c.source = WarCommandSource::Env;
+                    c.units = ids;
+                    c.mine = mine;
+                    submit(c);
+                }
+            }
         }
     } else if (type == "patrol") {
         if (!action.isMember("points") || !action["points"].isArray() || action["points"].empty())
             errors.append("patrol needs points [[col,row],...]");
         else {
-            std::vector<WarCell> points;
+            WarPatrolCommand c;
+            c.source = WarCommandSource::Env;
             bool ok = true;
             for (unsigned int i = 0; i < action["points"].size(); ++i) {
                 const Json::Value& p = action["points"][i];
@@ -522,23 +559,33 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
                     ok = false;
                     break;
                 }
-                points.push_back(WarCell(col, row));
+                c.points.push_back(worldOfCell(col, row));
             }
             if (!ok)
                 errors.append("patrol point not walkable");
-            else
-                forEachUnit(action, errors, [&](WarUnit* u) {
-                    m_scene->orderPatrol(*u, points);
-                });
+            else {
+                if (c.points.size() == 1)
+                    c.points.push_back(c.points.front());
+                if (unitsOf(c.units))
+                    submit(c);
+            }
         }
     } else if (type == "hold") {
-        forEachUnit(action, errors, [&](WarUnit* u) {
-            m_scene->orderHold(*u);
-        });
+        std::vector<int> ids;
+        if (unitsOf(ids)) {
+            WarHoldCommand c;
+            c.source = WarCommandSource::Env;
+            c.units = ids;
+            submit(c);
+        }
     } else if (type == "guard") {
-        forEachUnit(action, errors, [&](WarUnit* u) {
-            m_scene->orderGuard(*u);
-        });
+        std::vector<int> ids;
+        if (unitsOf(ids)) {
+            WarGuardCommand c;
+            c.source = WarCommandSource::Env;
+            c.units = ids;
+            submit(c);
+        }
     } else if (type == "attack_castle") {
         // 协议保留旧动作名, 实际下发 AttackMove 到敌城格。
         const int castle = action.get("castle", 1).asInt();
@@ -546,10 +593,14 @@ void WarEnvServer::applyAction(const Json::Value& action, Json::Value& errors)
             m_scene->m_castles[castle].cells.empty())
             errors.append("castle must be 1 (red)");
         else {
-            const WarCell goal = m_scene->m_castles[castle].cells.front();
-            forEachUnit(action, errors, [&](WarUnit* u) {
-                m_scene->orderAttackMove(*u, goal);
-            });
+            std::vector<int> ids;
+            if (unitsOf(ids)) {
+                WarAttackCastleCommand c;
+                c.source = WarCommandSource::Env;
+                c.units = ids;
+                c.castle = castle;
+                submit(c);
+            }
         }
     } else {
         errors.append("unknown action type: " + type);

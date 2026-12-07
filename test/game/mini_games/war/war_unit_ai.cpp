@@ -2,6 +2,7 @@
 
 #include "war_scene.h"
 #include "war_unit_behavior.h"
+#include "war_command.h"
 
 #include <algorithm>
 
@@ -59,8 +60,13 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
             WarUnit* e = scene->nearestEnemy(*u, kAiAggro);
             if (!e)
                 return JZBehaviorStatus::Failure;
-            if (u->order != WarOrder::AttackUnit || u->chaseId != e->id)
-                scene->orderAttackUnit(*u, e->id);
+            if (u->order != WarOrder::AttackUnit || u->chaseId != e->id) {
+                WarAttackUnitCommand c;
+                c.source = WarCommandSource::Ai;
+                c.units.push_back(u->id);
+                c.targetId = e->id;
+                scene->executeCommand(c);
+            }
             return JZBehaviorStatus::Success;
         }, "追最近的敌人"));
         root->add(seq);
@@ -83,8 +89,14 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
             const WarCell goal = scene->aiMineApproach(*mine, *u);
             if (goal.first < 0)
                 return JZBehaviorStatus::Failure;
-            if (u->order != WarOrder::Move || u->moveTarget != goal)
-                scene->orderMove(*u, goal);
+            if (u->order != WarOrder::Move || u->moveTarget != goal) {
+                WarMoveCommand c;
+                c.source = WarCommandSource::Ai;
+                c.units.push_back(u->id);
+                c.hasPoint = true;
+                c.point = WarWorldPoint(goal.first * kTile, goal.second * kTile);
+                scene->executeCommand(c);
+            }
             return JZBehaviorStatus::Success;
         }, "去占金矿"));
         root->add(seq);
@@ -109,8 +121,14 @@ std::unique_ptr<JZBehaviorTree> WarUnitAi::attach(const WarUnit& unit)
                 return JZBehaviorStatus::Failure;
             // 城堡只是 A 过去的目标: 沿路照常自动交战, 到城堡身边再打城堡。
             const WarCell goal = c.cells.front();
-            if (u->order != WarOrder::AttackMove || u->moveTarget != goal)
-                scene->orderAttackMove(*u, goal);
+            if (u->order != WarOrder::AttackMove || u->moveTarget != goal) {
+                WarAttackMoveCommand c;
+                c.source = WarCommandSource::Ai;
+                c.units.push_back(u->id);
+                c.hasPoint = true;
+                c.point = WarWorldPoint(goal.first * kTile, goal.second * kTile);
+                scene->executeCommand(c);
+            }
             return JZBehaviorStatus::Success;
         }, "推敌方城堡"));
         root->add(seq);
@@ -500,8 +518,14 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
             if (scene->reachedMoveTarget(u, goal) &&
                 u.order == WarOrder::Move && u.moveTarget == goal)
                 return;
-            if (u.order != WarOrder::Move || u.moveTarget != goal)
-                scene->orderMove(u, goal);
+            if (u.order != WarOrder::Move || u.moveTarget != goal) {
+                WarMoveCommand c;
+                c.source = WarCommandSource::Ai;
+                c.units.push_back(u.id);
+                c.hasPoint = true;
+                c.point = WarWorldPoint(goal.first * kTile, goal.second * kTile);
+                scene->executeCommand(c);
+            }
         });
     };
     const auto populationCount = [scene, team]() {
@@ -512,7 +536,11 @@ std::unique_ptr<JZUtilityAI> WarUnitStrategy::create(WarTeam team)
         return p ? p->gold / (double)WarUnitType::cost(k) : 0.0;
     };
     const auto recruit = [scene, team](WarUnitKind k) {
-        scene->recruit(team, k);
+        WarRecruitCommand c;
+        c.source = WarCommandSource::Ai;
+        c.team = team;
+        c.kind = k;
+        scene->executeCommand(c);
     };
 
     std::unique_ptr<JZUtilityAI> ai(new JZUtilityAI());

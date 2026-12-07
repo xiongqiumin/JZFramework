@@ -25,6 +25,7 @@
 #include "war_map_config.h"
 #include "war_player.h"
 #include "war_unit_types.h"
+#include "war_command.h"
 #include "check/war_path_check.h"
 
 #include <array>
@@ -121,6 +122,12 @@ public:
     // 点地命令由按住的修饰键决定: A=AttackMove / M=Move / P=Patrol。
     enum class PointCommand { None, Move, AttackMove, Patrol };
     PointCommand heldPointCommand() const;
+
+    // 统一命令入口: 键鼠/HUD/AI/环境服务/固定图都把 WarCommand 交给这里,
+    // 由场景按 typeName 分发到具体的 orderXxx / recruit / merge 等操作。
+    bool executeCommand(const WarCommand& cmd, std::string* error = nullptr);
+    // 格坐标 -> 世界坐标 (格左上角), 下发方用它在命令里描述点目标。
+    WarWorldPoint cellToWorld(WarCell cell) const;
 
 protected:
     void sceneMousePressEvent(JZSceneMouseEvent* event) override;

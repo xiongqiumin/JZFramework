@@ -631,9 +631,12 @@ bool parseWarCommand(const Json::Value& value, WarCommandPtr& out, std::string& 
 Json::Value warCommandsToJson(const WarCommandList& list)
 {
     Json::Value root(Json::arrayValue);
-    JZJsonStream s;
-    s.open(&root);
-    s << list;
+    for (const WarCommandPtr& cmd : list) {
+        if (cmd)
+            root.append(warCommandToJson(*cmd));
+        else
+            root.append(Json::Value(Json::nullValue));
+    }
     return root;
 }
 

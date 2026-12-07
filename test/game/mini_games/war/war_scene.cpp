@@ -8,6 +8,7 @@
 #include "war_unit_ai.h"
 #include "war_unit_behavior.h"
 #include "war_unit_types.h"
+#include "war_command.h"
 
 #include "JZApplication.h"
 #include "JZBrush.h"
@@ -28,6 +29,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <cstdlib>
 #include <string>
 
@@ -1479,18 +1481,160 @@ WarScene::PointCommand WarScene::heldPointCommand() const
 void WarScene::orderAtWorldPoint(const JZPoint& world, PointCommand cmd)
 {
     const WarWorldPoint click(world.x(), world.y());
-    const auto units = selectedUnits();
-    setAutoPilot(false);
-    for (WarUnit* u : units) {
+    for (WarUnit* u : selectedUnits()) {
         const WarWorldPoint dest = snapWorldGoal(*u, click);
         if (cmd == PointCommand::Patrol) {
-            orderPatrolWorld(*u, {WarWorldPoint(u->x, u->y), dest});
+            WarPatrolCommand c;
+            c.source = WarCommandSource::Player;
+            c.units.push_back(u->id);
+            c.points.push_back(WarWorldPoint(u->x, u->y));
+            c.points.push_back(dest);
+            executeCommand(c);
         } else if (cmd == PointCommand::AttackMove) {
-            orderAttackMoveWorld(*u, dest, cellOfWorld(click));
+            WarAttackMoveCommand c;
+            c.source = WarCommandSource::Player;
+            c.units.push_back(u->id);
+            c.hasPoint = true;
+            c.point = dest;
+            executeCommand(c);
         } else {
-            orderMoveWorld(*u, dest, cellOfWorld(click));
+            WarMoveCommand c;
+            c.source = WarCommandSource::Player;
+            c.units.push_back(u->id);
+            c.hasPoint = true;
+            c.point = dest;
+            executeCommand(c);
         }
     }
+}
+
+WarWorldPoint WarScene::cellToWorld(WarCell cell) const
+{
+    const double tile = (double)WarCastleRules::tileSize();
+    return WarWorldPoint(cell.first * tile, cell.second * tile);
+}
+
+bool WarScene::executeCommand(const WarCommand& cmd, std::string* error)
+{
+    if (error)
+        error->clear();
+    auto fail = [error](const std::string& msg) {
+        if (error)
+            *error = msg;
+        return false;
+    };
+
+    std::string why;
+    if (!cmd.validate(why))
+        return fail(why);
+
+    // 玩家单位命令 = 退出托管; 来源由 WarCommandSource 携带, 不靠调用点记忆。
+    if (cmd.source == WarCommandSource::Player &&
+        dynamic_cast<const WarUnitOrderCommand*>(&cmd))
+        setAutoPilot(false);
+
+    auto eachUnit = [&](const WarUnitOrderCommand& c,
+                        const std::function<void(WarUnit&)>& fn) {
+        bool ok = true;
+        for (int id : c.units) {
+            WarUnit* u = findUnit(id);
+            if (!u || u->dead) {
+                if (error)
+                    *error = "invalid or dead unit id: " + std::to_string(id);
+                ok = false;
+                continue;
+            }
+            fn(*u);
+        }
+        return ok;
+    };
+
+    if (const WarGuardCommand* c = dynamic_cast<const WarGuardCommand*>(&cmd))
+        return eachUnit(*c, [&](WarUnit& u) { orderGuard(u); });
+
+    if (const WarHoldCommand* c = dynamic_cast<const WarHoldCommand*>(&cmd))
+        return eachUnit(*c, [&](WarUnit& u) { orderHold(u); });
+
+    if (const WarMoveCommand* c = dynamic_cast<const WarMoveCommand*>(&cmd))
+        return eachUnit(*c, [&](WarUnit& u) {
+            orderMoveWorld(u, c->point, cellOfWorld(c->point));
+        });
+
+    if (const WarAttackMoveCommand* c = dynamic_cast<const WarAttackMoveCommand*>(&cmd))
+        return eachUnit(*c, [&](WarUnit& u) {
+            orderAttackMoveWorld(u, c->point, cellOfWorld(c->point));
+        });
+
+    if (const WarPatrolCommand* c = dynamic_cast<const WarPatrolCommand*>(&cmd))
+        return eachUnit(*c, [&](WarUnit& u) { orderPatrolWorld(u, c->points); });
+
+    if (const WarAttackUnitCommand* c = dynamic_cast<const WarAttackUnitCommand*>(&cmd)) {
+        const WarUnit* target = findUnit(c->targetId);
+        if (!target || target->dead)
+            return fail("attack_unit: invalid target id");
+        return eachUnit(*c, [&](WarUnit& u) { orderAttackUnit(u, c->targetId); });
+    }
+
+    if (const WarAttackCastleCommand* c = dynamic_cast<const WarAttackCastleCommand*>(&cmd)) {
+        if (c->castle < 0 || c->castle >= (int)m_castles.size() ||
+            m_castles[c->castle].cells.empty())
+            return fail("attack_castle: invalid castle index");
+        double cx = 0, cy = 0;
+        castleCenter(m_castles[c->castle], cx, cy);
+        const WarCell goal = m_castles[c->castle].cells.front();
+        return eachUnit(*c, [&](WarUnit& u) {
+            orderAttackMoveWorld(u, snapWorldGoal(u, WarWorldPoint(cx, cy)), goal);
+        });
+    }
+
+    if (const WarFollowCommand* c = dynamic_cast<const WarFollowCommand*>(&cmd)) {
+        const WarUnit* target = findUnit(c->targetId);
+        if (!target || target->dead)
+            return fail("follow: invalid target id");
+        return eachUnit(*c, [&](WarUnit& u) { orderFollow(u, c->targetId); });
+    }
+
+    if (const WarGatherCommand* c = dynamic_cast<const WarGatherCommand*>(&cmd)) {
+        if (c->mine < 0 || c->mine >= (int)m_mines.size())
+            return fail("gather: invalid mine index");
+        return eachUnit(*c, [&](WarUnit& u) { orderGather(u, c->mine); });
+    }
+
+    if (const WarRecruitCommand* c = dynamic_cast<const WarRecruitCommand*>(&cmd)) {
+        if (!recruit(c->team, c->kind))
+            return fail("recruit failed (gold / cap / finished)");
+        return true;
+    }
+
+    if (const WarBuildCommand* c = dynamic_cast<const WarBuildCommand*>(&cmd)) {
+        if (!buildUnitBuilding(c->team, c->kind))
+            return fail("build failed");
+        return true;
+    }
+
+    if (const WarMergeCommand* c = dynamic_cast<const WarMergeCommand*>(&cmd)) {
+        if (!mergeStacks(c->targetId, c->sourceId))
+            return fail("merge failed");
+        return true;
+    }
+
+    if (const WarSplitCommand* c = dynamic_cast<const WarSplitCommand*>(&cmd)) {
+        bool ok = true;
+        const bool found = eachUnit(*c, [&](WarUnit& u) {
+            if (!splitStack(u.id))
+                ok = false;
+        });
+        if (!ok && error)
+            *error = "split failed";
+        return found && ok;
+    }
+
+    if (const WarAutoPilotCommand* c = dynamic_cast<const WarAutoPilotCommand*>(&cmd)) {
+        setAutoPilot(c->on);
+        return true;
+    }
+
+    return fail(std::string("unknown command type: ") + cmd.typeName());
 }
 
 // ============================================================================
@@ -2599,50 +2743,91 @@ void WarScene::applyUnitCommand(WarUnit& u, const WarMapUnitCommand& cmd,
                                 const std::vector<WarUnit*>& spawned)
 {
     const double tile = (double)WarCastleRules::tileSize();
+    const auto worldOf = [tile](const WarWorldPoint& p) {
+        return WarWorldPoint(p.first * tile, p.second * tile);
+    };
+    const auto targetId = [&spawned](int index) {
+        return (index >= 0 && index < (int)spawned.size() && spawned[index])
+            ? spawned[index]->id : -1;
+    };
+
     switch (cmd.type) {
-    case WarMapUnitCommand::Type::Guard:
-        orderGuard(u);
-        break;
-    case WarMapUnitCommand::Type::Hold:
-        orderHold(u);
-        break;
-    case WarMapUnitCommand::Type::Move:
-        orderMoveWorld(u, WarWorldPoint(cmd.goal.first * tile, cmd.goal.second * tile),
-                       WarCell((int)std::floor(cmd.goal.first), (int)std::floor(cmd.goal.second)));
-        break;
-    case WarMapUnitCommand::Type::AttackMove:
-        orderAttackMoveWorld(u, WarWorldPoint(cmd.goal.first * tile, cmd.goal.second * tile),
-                             WarCell((int)std::floor(cmd.goal.first), (int)std::floor(cmd.goal.second)));
-        break;
-    case WarMapUnitCommand::Type::Patrol: {
-        std::vector<WarWorldPoint> points;
-        points.reserve(cmd.points.size());
-        for (const WarWorldPoint& p : cmd.points)
-            points.push_back(WarWorldPoint(p.first * tile, p.second * tile));
-        orderPatrolWorld(u, points);
+    case WarMapUnitCommand::Type::Guard: {
+        WarGuardCommand c;
+        c.source = WarCommandSource::Script;
+        c.units.push_back(u.id);
+        executeCommand(c);
         break;
     }
-    case WarMapUnitCommand::Type::AttackUnit:
-        if (cmd.target >= 0 && cmd.target < (int)spawned.size() && spawned[cmd.target])
-            orderAttackUnit(u, spawned[cmd.target]->id);
+    case WarMapUnitCommand::Type::Hold: {
+        WarHoldCommand c;
+        c.source = WarCommandSource::Script;
+        c.units.push_back(u.id);
+        executeCommand(c);
         break;
-    case WarMapUnitCommand::Type::Follow:
-        if (cmd.target >= 0 && cmd.target < (int)spawned.size() && spawned[cmd.target])
-            orderFollow(u, spawned[cmd.target]->id);
+    }
+    case WarMapUnitCommand::Type::Move: {
+        WarMoveCommand c;
+        c.source = WarCommandSource::Script;
+        c.units.push_back(u.id);
+        c.hasPoint = true;
+        c.point = worldOf(cmd.goal);
+        executeCommand(c);
         break;
-    case WarMapUnitCommand::Type::Gather:
-        if (cmd.mine >= 0 && cmd.mine < (int)m_mines.size())
-            orderGather(u, cmd.mine);
+    }
+    case WarMapUnitCommand::Type::AttackMove: {
+        WarAttackMoveCommand c;
+        c.source = WarCommandSource::Script;
+        c.units.push_back(u.id);
+        c.hasPoint = true;
+        c.point = worldOf(cmd.goal);
+        executeCommand(c);
         break;
-    case WarMapUnitCommand::Type::AttackCastle:
-        if (cmd.castle >= 0 && cmd.castle < (int)m_castles.size() &&
-            !m_castles[cmd.castle].cells.empty()) {
-            double cx = 0, cy = 0;
-            castleCenter(m_castles[cmd.castle], cx, cy);
-            orderAttackMoveWorld(u, snapWorldGoal(u, WarWorldPoint(cx, cy)),
-                                 m_castles[cmd.castle].cells.front());
-        }
+    }
+    case WarMapUnitCommand::Type::Patrol: {
+        WarPatrolCommand c;
+        c.source = WarCommandSource::Script;
+        c.units.push_back(u.id);
+        for (const WarWorldPoint& p : cmd.points)
+            c.points.push_back(worldOf(p));
+        // 固定图允许单点巡逻 (等价于停在原地), 命令层要求至少两点。
+        if (c.points.size() == 1)
+            c.points.push_back(c.points.front());
+        executeCommand(c);
         break;
+    }
+    case WarMapUnitCommand::Type::AttackUnit: {
+        WarAttackUnitCommand c;
+        c.source = WarCommandSource::Script;
+        c.units.push_back(u.id);
+        c.targetId = targetId(cmd.target);
+        executeCommand(c);
+        break;
+    }
+    case WarMapUnitCommand::Type::Follow: {
+        WarFollowCommand c;
+        c.source = WarCommandSource::Script;
+        c.units.push_back(u.id);
+        c.targetId = targetId(cmd.target);
+        executeCommand(c);
+        break;
+    }
+    case WarMapUnitCommand::Type::Gather: {
+        WarGatherCommand c;
+        c.source = WarCommandSource::Script;
+        c.units.push_back(u.id);
+        c.mine = cmd.mine;
+        executeCommand(c);
+        break;
+    }
+    case WarMapUnitCommand::Type::AttackCastle: {
+        WarAttackCastleCommand c;
+        c.source = WarCommandSource::Script;
+        c.units.push_back(u.id);
+        c.castle = cmd.castle;
+        executeCommand(c);
+        break;
+    }
     case WarMapUnitCommand::Type::None:
     default:
         break;
@@ -2830,7 +3015,11 @@ void WarScene::updateSpawning(double dt)
             const int batch = WarUnitType::growth(k);
             if (WarCastleRules::hasUnitBuilding(m_castles[team], k) &&
                 stock >= batch && p.gold >= (double)batch * WarUnitType::cost(k)) {
-                recruit(m_castles[team], k);
+                WarRecruitCommand c;
+                c.source = WarCommandSource::Ai;
+                c.team = p.team;
+                c.kind = k;
+                executeCommand(c);
                 break;
             }
         }
@@ -3057,10 +3246,20 @@ void WarScene::update(double dt)
             if (!justPressed(recruitKeys[i]))
                 continue;
             if (m_selectedCastle >= 0 &&
-                m_castles[m_selectedCastle].team == WarTeam::Blue)
-                recruit(m_castles[m_selectedCastle], (WarUnitKind)i);
+                m_castles[m_selectedCastle].team == WarTeam::Blue) {
+                WarRecruitCommand c;
+                c.source = WarCommandSource::Player;
+                c.team = m_castles[m_selectedCastle].team;
+                c.kind = (WarUnitKind)i;
+                executeCommand(c);
+            }
         }
-        if (justPressed(JZKey::Key_T)) setAutoPilot(!m_autoPilot);
+        if (justPressed(JZKey::Key_T)) {
+            WarAutoPilotCommand c;
+            c.source = WarCommandSource::Player;
+            c.on = !m_autoPilot;
+            executeCommand(c);
+        }
 
         // 编组参考星际: Ctrl+数字设组, Ctrl+Shift+数字追加, 数字选组, 双击数字定位。
         const bool ctrlDown = isKeyDown(JZKey::Key_Control) ||
@@ -3105,18 +3304,21 @@ void WarScene::update(double dt)
             }
         }
         // A/M/P 是左键修饰键; H/G 是无目标命令, 按下即生效。
-        if (justPressed(JZKey::Key_H)) {
-            const auto units = selectedUnits();
-            setAutoPilot(false);
-            for (WarUnit* u : units)
-                orderHold(*u);
-            setSelection({});
-        }
-        if (justPressed(JZKey::Key_G)) {
-            const auto units = selectedUnits();
-            setAutoPilot(false);
-            for (WarUnit* u : units)
-                orderGuard(*u);
+        if (justPressed(JZKey::Key_H) || justPressed(JZKey::Key_G)) {
+            const bool hold = justPressed(JZKey::Key_H);
+            for (WarUnit* u : selectedUnits()) {
+                if (hold) {
+                    WarHoldCommand c;
+                    c.source = WarCommandSource::Player;
+                    c.units.push_back(u->id);
+                    executeCommand(c);
+                } else {
+                    WarGuardCommand c;
+                    c.source = WarCommandSource::Player;
+                    c.units.push_back(u->id);
+                    executeCommand(c);
+                }
+            }
             setSelection({});
         }
     }
@@ -3647,20 +3849,25 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         burstAt(wp.x(), wp.y(), 6, miniParticleArt().gray, 6, 0);
 
         // 右键是目标命令, 下令后保持当前选择。
+        const auto units = selectedUnits();
         if (WarUnit* enemy = unitAt(wp.x(), wp.y(), (int)WarTeam::Red)) {
-            const auto units = selectedUnits();
-            setAutoPilot(false);
+            WarAttackUnitCommand c;
+            c.source = WarCommandSource::Player;
+            c.targetId = enemy->id;
             for (WarUnit* u : units)
-                orderAttackUnit(*u, enemy->id);
+                c.units.push_back(u->id);
+            executeCommand(c);
             return;
         }
         if (WarUnit* friend_ = unitAt(wp.x(), wp.y(), (int)WarTeam::Blue)) {
-            const auto units = selectedUnits();
-            setAutoPilot(false);
+            WarFollowCommand c;
+            c.source = WarCommandSource::Player;
+            c.targetId = friend_->id;
             for (WarUnit* u : units) {
                 if (u->id != friend_->id)   // 不跟自己
-                    orderFollow(*u, friend_->id);
+                    c.units.push_back(u->id);
             }
+            executeCommand(c);
             return;
         }
         int col = 0, row = 0;
@@ -3668,27 +3875,36 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
             return;
         const int mine = mineIndexAt(col, row);
         if (mine >= 0) {
-            const auto units = selectedUnits();
-            setAutoPilot(false);
+            WarGatherCommand c;
+            c.source = WarCommandSource::Player;
+            c.mine = mine;
             for (WarUnit* u : units)
-                orderGather(*u, mine);
+                c.units.push_back(u->id);
+            executeCommand(c);
             return;
         }
         const int castle = castleIndexAt(WarCell(col, row));
+        const WarWorldPoint click(wp.x(), wp.y());
         if (castle >= 0 && m_castles[castle].team == WarTeam::Red) {
-            const WarWorldPoint click(wp.x(), wp.y());
-            const auto units = selectedUnits();
-            setAutoPilot(false);
-            for (WarUnit* u : units)
-                orderAttackMoveWorld(*u, snapWorldGoal(*u, click), WarCell(col, row));
+            for (WarUnit* u : units) {
+                WarAttackMoveCommand c;
+                c.source = WarCommandSource::Player;
+                c.units.push_back(u->id);
+                c.hasPoint = true;
+                c.point = snapWorldGoal(*u, click);
+                executeCommand(c);
+            }
             return;
         }
         // 普通空地/不可走地形: 吸附到最近可站世界点后移动。
-        const WarWorldPoint click(wp.x(), wp.y());
-        const auto units = selectedUnits();
-        setAutoPilot(false);
-        for (WarUnit* u : units)
-            orderMoveWorld(*u, snapWorldGoal(*u, click), WarCell(col, row));
+        for (WarUnit* u : units) {
+            WarMoveCommand c;
+            c.source = WarCommandSource::Player;
+            c.units.push_back(u->id);
+            c.hasPoint = true;
+            c.point = snapWorldGoal(*u, click);
+            executeCommand(c);
+        }
         return;
     }
     if (event->button != JZMouseEvent::LeftButton)
@@ -3703,8 +3919,13 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         if (sp.x() >= r.x() && sp.x() < r.x() + r.width() &&
             sp.y() >= r.y() && sp.y() < r.y() + r.height()) {
             if (m_selectedCastle >= 0 &&
-                m_castles[m_selectedCastle].team == WarTeam::Blue)
-                recruit(m_castles[m_selectedCastle], (WarUnitKind)i);
+                m_castles[m_selectedCastle].team == WarTeam::Blue) {
+                WarRecruitCommand c;
+                c.source = WarCommandSource::Player;
+                c.team = m_castles[m_selectedCastle].team;
+                c.kind = (WarUnitKind)i;
+                executeCommand(c);
+            }
             return;
         }
     }
@@ -3714,7 +3935,10 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
         const JZRect r = autopilotRect();
         if (sp.x() >= r.x() && sp.x() < r.x() + r.width() &&
             sp.y() >= r.y() && sp.y() < r.y() + r.height()) {
-            setAutoPilot(!m_autoPilot);
+            WarAutoPilotCommand c;
+            c.source = WarCommandSource::Player;
+            c.on = !m_autoPilot;
+            executeCommand(c);
             return;
         }
     }
@@ -3783,10 +4007,12 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
                 return;
             if (cmd != PointCommand::Patrol) {
                 if (WarUnit* enemy = unitAt(wp.x(), wp.y(), (int)WarTeam::Red)) {
-                    const auto units = selectedUnits();
-                    setAutoPilot(false);
-                    for (WarUnit* u : units)
-                        orderAttackUnit(*u, enemy->id);
+                    WarAttackUnitCommand c;
+                    c.source = WarCommandSource::Player;
+                    c.targetId = enemy->id;
+                    for (WarUnit* u : selectedUnits())
+                        c.units.push_back(u->id);
+                    executeCommand(c);
                     // A 点敌人是目标命令, 保持选择; M 点敌人按点地命令处理后取消选择。
                     if (cmd != PointCommand::AttackMove)
                         setSelection({});
@@ -3797,11 +4023,14 @@ void WarScene::sceneMousePressEvent(JZSceneMouseEvent* event)
                     const int castle = castleIndexAt(WarCell(ec, er));
                     if (castle >= 0 && m_castles[castle].team == WarTeam::Red) {
                         const WarWorldPoint click(wp.x(), wp.y());
-                        const auto units = selectedUnits();
-                        setAutoPilot(false);
-                        for (WarUnit* u : units)
-                            orderAttackMoveWorld(*u, snapWorldGoal(*u, click),
-                                                 WarCell(ec, er));
+                        for (WarUnit* u : selectedUnits()) {
+                            WarAttackMoveCommand c;
+                            c.source = WarCommandSource::Player;
+                            c.units.push_back(u->id);
+                            c.hasPoint = true;
+                            c.point = snapWorldGoal(*u, click);
+                            executeCommand(c);
+                        }
                         setSelection({});
                         return;
                     }

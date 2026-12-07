@@ -19,6 +19,8 @@ add_executable(test_game_war
     war/war_unit_types.cpp
     war/war_unit_behavior.cpp
     war/war_unit_ai.cpp
+    war/war_command.cpp
+    war/war_command.h
     war/war_loading_scene.cpp
     war/war_loading_scene.h
     war/war_env_server.cpp

@@ -249,6 +249,17 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 }
 .member.bot .name { color: var(--jz-ok); }
 
+/* bot 失败态(需管理员干预): 红点 + 红色徽标 + 可点击 */
+.member.is-fail .dot { background: var(--jz-danger, #e5484d); }
+.member.is-fail .tag { background: #fdecec; color: #c0392b; }
+.member.is-fail.clickable { cursor: pointer; }
+.member.is-fail.clickable:hover { background: rgba(0, 0, 0, .04); border-radius: 4px; }
+.fail-reason {
+  font-size: 12.5px; line-height: 1.6; padding: 8px 10px;
+  background: var(--jz-panel-2, rgba(0,0,0,.04)); border-radius: 6px;
+  color: var(--jz-text); white-space: pre-wrap; word-break: break-all;
+}
+
 /* ---------- 窄屏 ---------- */
 @media (max-width: 1080px) {
   #layout { grid-template-columns: 210px minmax(0, 1fr); }

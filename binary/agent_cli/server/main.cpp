@@ -1,4 +1,4 @@
-﻿// JZAgentCliServer —— agent_cli 管理服务器
+﻿// JZAgentHttpServer —— agent_cli 管理服务器
 //
 //   1) 控制面(hub): 等远端 cli 主动连进来, 点名下发 A2A Task;
 //   2) 管理一系列 JZAgentCli 实例: 每个作为一个子进程拉起并监管(启停/重启/状态);
@@ -15,7 +15,7 @@
 #include <sstream>
 #include <string>
 
-#include "JZAgentCliServer.h"
+#include "JZAgentHttpServer.h"
 #include "JZServerExtraTools.h"
 #include "JZApplication.h"
 #include "JZCliConfigIO.h"   // 内置 agent 与 agent_cli 共用配置解析
@@ -363,7 +363,7 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
 int main(int argc, char *argv[])
 {
     JZCommandLineParser parser;
-    parser.setDescription("JZAgentCliServer - agent_cli 管理服务器(控制面 + 管理台)\n");
+    parser.setDescription("JZAgentHttpServer - agent_cli 管理服务器(控制面 + 管理台)\n");
 
     string cmdConfig;
     parser.addOption(JZCommandLineOption("--config", "-c",
@@ -456,7 +456,7 @@ int main(int argc, char *argv[])
     // 优雅退出: SIGTERM/SIGINT 不要直接死进程 —— 那样 C++ 析构不跑, 被托管的 agent_cli
     // 会变孤儿(实测孤儿还会带着同一个 agentId 反复重连, 和重启后的新进程互相顶替, 一秒一次)。
     // 这里信号处理器只置一个标志(异步信号安全), 由事件循环里的定时器转成 app.quit():
-    // 正常退出后 JZAgentCliServer / JZProcess 的析构会把子进程整棵树收掉。
+    // 正常退出后 JZAgentHttpServer / JZProcess 的析构会把子进程整棵树收掉。
     static volatile sig_atomic_t g_stopRequest = 0;
     std::signal(SIGTERM, [](int) { g_stopRequest = 1; });
     std::signal(SIGINT, [](int) { g_stopRequest = 1; });
@@ -473,7 +473,7 @@ int main(int argc, char *argv[])
         watch->start(200);
     }
 
-    JZAgentCliServer server;
+    JZAgentHttpServer server;
     // 注册内部 worker 可用的 server_* 工具工厂(异步代理, 只在 agents[].tools[] 里列出才挂载)。
     jzRegisterServerExtraTools(&server);
     if (!server.init(config, err))
@@ -492,7 +492,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    jzDebug("JZAgentCliServer 就绪: %s=%s:%d  hub=%s:%d  agents=%d",
+    jzDebug("JZAgentHttpServer 就绪: %s=%s:%d  hub=%s:%d  agents=%d",
             config.http.sslEnabled ? "https" : "http", config.http.bind.c_str(), config.http.port,
             config.hub.bind.c_str(), config.hub.port, (int)config.agents.size());
 

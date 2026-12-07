@@ -129,7 +129,7 @@ endif()
 # ⚠ 必须写在创建它们的 add_subdirectory **之后**（属性随时可设，但目标得先存在）；
 #   if(TARGET) 兜住"本次配置没建的"（jzpdf 要 -DJZ_PDFIUM_DIR，virtual_device 要 HAS_JZWidget）。
 # ⚠ agent_cli_server 列在这张表里是因为它默认到**自己 exe 同目录**去找 agent_cli 拉起
-#   （见 JZAgentCliServer::resolveProgram），两者必须同目录。
+#   （见 JZAgentHttpServer::resolveProgram），两者必须同目录。
 # ---------------------------------------------------------------------------
 foreach(t code_agent code_runtime virtual_device agent_cli agent_cli_server agent_node
           jzfrpc jzfrps jzupdater jzpdf)

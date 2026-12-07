@@ -1,6 +1,6 @@
 // desktop —— agent_cli 的桌面壳(WebView2 COM + 源码内嵌 server)
 //
-// 不再跑 standalone cli 的 HTTP/网页: 直接以源码引用方式把 JZAgentCliServer 跑在
+// 不再跑 standalone cli 的 HTTP/网页: 直接以源码引用方式把 JZAgentHttpServer 跑在
 // 本进程的一个线程里, 配置一个 inproc cli 作为唯一 worker, WebView2 打开 server 页面。
 // 模型/工作区从 exe 同目录 config.json 读取(兼容旧 selfAgent 平铺字段与 llm.models)。
 // 失败时退化打开 test_page.html。
@@ -12,7 +12,7 @@
 
 #include "JZApplication.h"
 #include "JZThread.h"
-#include "JZAgentCliServer.h"
+#include "JZAgentHttpServer.h"
 #include "JZServerExtraTools.h"
 #include "JZJson.h"
 #include "JZWebView2Host.h"
@@ -101,7 +101,7 @@ public:
 protected:
     void run() override
     {
-        JZAgentCliServer server;
+        JZAgentHttpServer server;
         jzRegisterServerExtraTools(&server);
 
         std::string err;

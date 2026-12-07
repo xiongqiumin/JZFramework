@@ -72,7 +72,7 @@ add_custom_command(TARGET agent_cli POST_BUILD
 #   由 test/CMakeLists.txt 自己 add_subdirectory —— 与其它测试脚本同一处管理。
 add_subdirectory(test)
 
-# JZAgentCliServer: FRP 服务端(frps) —— 与 agent_cli(client 角色 = frpc)配对
+# JZAgentHttpServer: FRP 服务端(frps) —— 与 agent_cli(client 角色 = frpc)配对
 add_subdirectory(server)
 
 # node/: 远端被控端(原 binary/agent_node) —— 与 cli 配对的另一半, 放在同一棵树里

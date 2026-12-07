@@ -74,12 +74,51 @@
     S.members.forEach(function (m) {
       const el = document.createElement('div');
       const isBot = m.kind === 'bot';
-      el.className = 'member' + (isBot ? ' bot' : '') + (m.online ? ' is-online' : '');
+      const isFail = isBot && m.failed;
+      el.className = 'member' + (isBot ? ' bot' : '') + (m.online ? ' is-online' : '') +
+        (isFail ? ' is-fail' : '');
       el.innerHTML = '<span class="dot"></span><span class="name">' + JZ.esc(m.name) + '</span>' +
-        '<span class="tag">' + (isBot ? 'BOT' : (m.role === 'admin' ? '管理员' : '成员')) + '</span>';
+        '<span class="tag">' + (isBot ? (isFail ? '⚠ 需干预' : 'BOT')
+          : (m.role === 'admin' ? '管理员' : '成员')) + '</span>';
       el.title = isBot ? (m.description || ('由 ' + (m.agentId || '') + ' 提供')) : '';
+      // 失败态的 bot 可点击: 管理员弹恢复框, 普通用户提示需管理员处理
+      if (isFail) {
+        el.classList.add('clickable');
+        el.addEventListener('click', function () { botFailDialog(m); });
+      }
       box.appendChild(el);
     });
+  }
+
+  // bot 失败态恢复: 管理员点击右侧失败 bot → 弹框(原因 + 恢复 / 恢复并重置上下文)
+  function botFailDialog(m) {
+    const admin = !!(S.me && S.me.role === 'admin');
+    const reason = m.failReason || '任务执行失败';
+    if (!admin) {
+      JZ.toast('「' + m.name + '」出现内部错误，需管理员处理', 'warn');
+      return;
+    }
+    dialog('恢复「' + m.name + '」',
+      '<div class="jz-field"><label class="jz-label">失败原因</label>' +
+      '<div class="fail-reason">' + JZ.esc(reason) + '</div></div>' +
+      '<div class="jz-field" style="font-size:12.5px;color:var(--jz-muted)">' +
+      '恢复后该 bot 可继续派活，上下文保留到失败前的位置；重置上下文则从全新记忆开始。</div>',
+      '<button class="jz-btn jz-btn--primary" id="recOk">恢复</button>' +
+      '<button class="jz-btn jz-btn--ghost" id="recReset">恢复并重置上下文</button>' +
+      '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+    $('recOk').addEventListener('click', function () { recoverBot(m, false); });
+    $('recReset').addEventListener('click', function () { recoverBot(m, true); });
+  }
+
+  function recoverBot(m, resetContext) {
+    JZ.api('/api/admin/chat/health', {
+      method: 'POST',
+      body: { channelId: S.channel.id, botKey: m.refId, action: 'recover', resetContext: resetContext }
+    }).then(function () {
+      $('dlg').hidden = true;
+      JZ.toast(resetContext ? '已恢复，并重置了上下文' : '已恢复，bot 可继续服务', 'ok');
+      if (S.channel) selectChannel(S.channel.id, S.channel.spaceId, S.channel.name);
+    }).catch(function (e) { JZ.toast('恢复失败: ' + e.message, 'fail'); });
   }
 
   function snapHtml(link) {

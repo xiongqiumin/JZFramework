@@ -116,7 +116,7 @@ public:
     // "tool"/"loop"/"maxRound"/"maxToken"/"custom"/"none"), 界面/终态判定据此区分取消与失败。
     std::string error;
     // 毫秒时间戳, **仅展示/存档用**: 落进 ctx 存档后, server 靠它从上下文历史重建聊天记录
-    // (见 JZAgentCliServer::eventsFromContext)。发模型前会剔除, 见 buildContext()。
+    // (见 JZAgentHttpServer::eventsFromContext)。发模型前会剔除, 见 buildContext()。
     int64_t at = 0;
     std::vector<std::string> images;    // 附带的图片(data URL), 多模态消息用
     // 工具轮次: 仅 role=Assistant 有效。toolRequest[i] 与 toolResponse[i] 按 id/顺序配对,

@@ -1,10 +1,12 @@
 # ---------------------------------------------------------------------------
-# JZAgentCliServer —— agent_cli 管理服务器
+# JZAgentHttpServer —— agent_cli 管理服务器
 #   控制面(hub) + 后台网页/管理 API + 本机 agent_cli 子进程监管。
 #   内网穿透由独立的 jzfrps / jzfrpc 进程负责, 不在本 target 内。
 # ---------------------------------------------------------------------------
 add_executable(agent_cli_server
     main.cpp
+    JZAgentHttpServer.h
+    JZAgentHttpServer.cpp
     JZAgentCliServer.h
     JZAgentCliServer.cpp
     JZAgentTaskStore.h

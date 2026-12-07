@@ -42,8 +42,8 @@ if(EXISTS "${_jz_wv2_include}/WebView2.h" AND EXISTS "${_jz_wv2_lib}")
         main.cpp
         JZWebView2Host.h
         JZWebView2Host.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../server/JZAgentCliServer.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/../server/JZAgentCliServer.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../server/JZAgentHttpServer.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../server/JZAgentHttpServer.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../server/JZAgentTaskStore.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../server/JZAgentTaskStore.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../server/JZInprocCli.h

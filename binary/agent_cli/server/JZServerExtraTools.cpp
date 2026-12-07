@@ -1,6 +1,6 @@
 #include "JZServerExtraTools.h"
 
-#include "JZAgentCliServer.h"
+#include "JZAgentHttpServer.h"
 #include "JZCliExtraTool.h"
 #include "JZCodeTools.h"
 #include "JZThread.h"
@@ -24,7 +24,7 @@ static ParamSchema makeProxyParam(const std::string &name, ParamType type,
 class JZServerToolProxy : public JZAgentTool
 {
 public:
-    JZServerToolProxy(JZAgentCliServer *server, JZObject *)
+    JZServerToolProxy(JZAgentHttpServer *server, JZObject *)
         : JZAgentTool()
         , m_server(server)
     {
@@ -33,7 +33,7 @@ public:
     void cancel(const std::string &) override { m_cancelled = true; }
 
 protected:
-    JZAgentCliServer *m_server = nullptr;
+    JZAgentHttpServer *m_server = nullptr;
 
     void dispatch(const ToolCall &params,
                   const std::function<void(bool &, std::string &)> &work)
@@ -92,7 +92,7 @@ private:
 class JZServerAgentsProxyTool : public JZServerToolProxy
 {
 public:
-    explicit JZServerAgentsProxyTool(JZAgentCliServer *server, JZObject *parent)
+    explicit JZServerAgentsProxyTool(JZAgentHttpServer *server, JZObject *parent)
         : JZServerToolProxy(server, parent)
     {
         ToolDefine def;
@@ -105,7 +105,7 @@ public:
 
     void call(const ToolCall &params) override
     {
-        JZAgentCliServer *server = m_server;
+        JZAgentHttpServer *server = m_server;
         dispatch(params, [server](bool &ok, std::string &result) {
             if (!server) {
                 ok = false;
@@ -121,7 +121,7 @@ public:
 class JZServerTaskQueryProxyTool : public JZServerToolProxy
 {
 public:
-    explicit JZServerTaskQueryProxyTool(JZAgentCliServer *server, JZObject *parent)
+    explicit JZServerTaskQueryProxyTool(JZAgentHttpServer *server, JZObject *parent)
         : JZServerToolProxy(server, parent)
     {
         ToolDefine def;
@@ -138,7 +138,7 @@ public:
 
     void call(const ToolCall &params) override
     {
-        JZAgentCliServer *server = m_server;
+        JZAgentHttpServer *server = m_server;
         dispatch(params, [server, params](bool &ok, std::string &result) {
             if (!server) {
                 ok = false;
@@ -173,7 +173,7 @@ public:
 
 } // namespace
 
-void jzRegisterServerExtraTools(JZAgentCliServer *server)
+void jzRegisterServerExtraTools(JZAgentHttpServer *server)
 {
     jzRegisterCliExtraTool("server_agents", [server](JZObject *parent) -> JZAgentTool * {
         return new JZServerAgentsProxyTool(server, parent);

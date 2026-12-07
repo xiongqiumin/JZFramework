@@ -36,7 +36,7 @@
 | `/agent` | `agent.html` | 单机台账：`#chat / #tasks / #card` 三个 hash 页签 |
 | `/app.js` `/app.css` `/ui/*` | 静态路由 | 一份 `app.js` 按 `body[data-page]` 分派四个页面；`/ui/*` 是共享 jz-ui |
 
-路由注册在 `JZAgentCliServer::startHttp()`：`/api/*` 精确路由优先，`/agent|/tasks|/new` 走
+路由注册在 `JZAgentHttpServer::startHttp()`：`/api/*` 精确路由优先，`/agent|/tasks|/new` 走
 `PageHandler`，其余路径兜底回首页（方便深链）。静态文件 `setCacheMaxAge(0)`（`max-age=0` + ETag），
 页面引用带版本 `/app.css?v=5`、`/app.js?v=5` —— **改前端资源要顺手 +1**。
 

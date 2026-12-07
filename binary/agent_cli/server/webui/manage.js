@@ -1,9 +1,47 @@
-// 管理后台: 用户 / 协作空间 / bot
+// 管理后台: 用户 / 群聊(成员+上下文) / 任务记录 / 计费 / bot
 (function () {
   'use strict';
 
   const $ = function (id) { return document.getElementById(id); };
-  const S = { me: null, users: [], invites: [], spaces: [], bots: [], spaceId: '' };
+  const isAdminRole = function (role) { return role === 'admin' || role === 'superadmin'; };
+  const roleLabel = function (role) {
+    return role === 'superadmin' ? '超级管理员' : (role === 'admin' ? '管理员' : '成员');
+  };
+
+  const TASK_STATE_LABEL = {
+    TASK_STATE_SUBMITTED: '排队中', TASK_STATE_WORKING: '执行中',
+    TASK_STATE_COMPLETED: '已完成', TASK_STATE_FAILED: '失败',
+    TASK_STATE_CANCELED: '已取消', TASK_STATE_REJECTED: '已拒绝',
+    TASK_STATE_INPUT_REQUIRED: '需要补充输入'
+  };
+  const TASK_STATE_BADGE = {
+    TASK_STATE_SUBMITTED: 'info', TASK_STATE_WORKING: 'info',
+    TASK_STATE_COMPLETED: 'ok', TASK_STATE_FAILED: 'fail',
+    TASK_STATE_CANCELED: 'warn', TASK_STATE_REJECTED: 'warn',
+    TASK_STATE_INPUT_REQUIRED: 'warn'
+  };
+  const taskMeta = function (t) { return (t && t.metadata) || {}; };
+  const taskState = function (t) { return (t && t.status && t.status.state) || ''; };
+  const taskAgent = function (t) { return taskMeta(t).agentId || ''; };
+  const taskId = function (t) { return (t && t.id) || ''; };
+  function taskPrompt(t) {
+    const history = (t && t.history) || [];
+    for (let i = 0; i < history.length; i++) {
+      const m = history[i];
+      if (!m || (m.role !== 'ROLE_USER' && m.role !== 'user')) continue;
+      const parts = (m.parts || []).map(function (p) { return p.text || ''; }).join('');
+      if (parts.trim()) return parts.trim();
+    }
+    return taskMeta(t).prompt || '';
+  }
+  function taskCost(t) {
+    const ms = Number(taskMeta(t).costMs) || 0;
+    if (ms > 0) return (ms / 1000).toFixed(1) + 's';
+    const st = Number(taskMeta(t).startMs) || 0;
+    if (st && taskState(t) === 'TASK_STATE_WORKING') return Math.max(0, (Date.now() - st) / 1000).toFixed(0) + 's';
+    return '—';
+  }
+  const S = { me: null, users: [], bots: [], spaceId: '', channelId: '', channelName: '' };
 
   // ---------------------------------------------------------------- 弹窗
   function dialog(title, bodyHtml, footHtml) {
@@ -43,18 +81,25 @@
   function renderUsers() {
     const tb = $('userTable').querySelector('tbody');
     tb.innerHTML = S.users.map(function (u) {
+      const superAdmin = u.role === 'superadmin';
+      const lockedStatus = superAdmin || (S.me && S.me.id === u.id);
       return '<tr>' +
         '<td>' + JZ.esc(u.name) + '</td>' +
-        '<td>' + (u.role === 'admin' ? '管理员' : '成员') + '</td>' +
+        '<td>' + roleLabel(u.role) + '</td>' +
         '<td>' + (u.status === 'active'
           ? '<span class="jz-badge jz-badge--ok">正常</span>'
           : '<span class="jz-badge jz-badge--fail">禁用</span>') + '</td>' +
         '<td class="jz-table__mono">' + JZ.fmtTime(u.createdAt) + '</td>' +
         '<td class="jz-table__mono">' + (u.lastLoginAt ? JZ.fmtTime(u.lastLoginAt) : '—') + '</td>' +
         '<td class="jz-table__num">' +
-        '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-resetpw="' + JZ.esc(u.id) + '">重置密码</button> ' +
-        '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-toggle="' + JZ.esc(u.id) +
-        '" data-status="' + JZ.esc(u.status) + '">' + (u.status === 'active' ? '禁用' : '启用') + '</button>' +
+        (superAdmin
+          ? '<span title="超级管理员密码请在服务器上用 init_db.py 重置" style="opacity:.4">—</span>'
+          : '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-resetpw="' + JZ.esc(u.id) + '">重置密码</button>') + ' ' +
+        (lockedStatus
+          ? '<span title="超级管理员不可禁用；也不能操作自己" style="opacity:.4">—</span>'
+          : '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-toggle="' + JZ.esc(u.id) +
+            '" data-status="' + JZ.esc(u.status) + '">' +
+            (u.status === 'active' ? '禁用' : '启用') + '</button>') +
         '</td></tr>';
     }).join('') || '<tr><td colspan="6" class="empty">还没有用户</td></tr>';
 
@@ -86,109 +131,9 @@
     });
   }
 
-  // ---------------------------------------------------------------- 注册邀请
-  function inviteStateLabel(s) {
-    if (s === 'used') return '<span class="jz-badge jz-badge--info">已使用</span>';
-    if (s === 'expired') return '<span class="jz-badge jz-badge--warn">已过期</span>';
-    return '<span class="jz-badge jz-badge--ok">可用</span>';
-  }
-
-  function renderInvites() {
-    const tb = $('inviteTable').querySelector('tbody');
-    tb.innerHTML = S.invites.map(function (inv) {
-      return '<tr>' +
-        '<td class="jz-table__mono" style="max-width:420px;overflow:hidden;text-overflow:ellipsis">' +
-        JZ.esc(inv.url) + '</td>' +
-        '<td>' + inviteStateLabel(inv.state) + '</td>' +
-        '<td class="jz-table__mono">' + (inv.expiresAt ? JZ.fmtTime(inv.expiresAt) : '不过期') + '</td>' +
-        '<td class="jz-table__num">' +
-        (inv.state === 'active'
-          ? '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-copy="' + JZ.esc(inv.url) + '">复制链接</button>'
-          : '<span style="opacity:.4">—</span>') +
-        '</td></tr>';
-    }).join('') || '<tr><td colspan="4" class="empty">还没有邀请链接</td></tr>';
-
-    Array.prototype.forEach.call(tb.querySelectorAll('[data-copy]'), function (el) {
-      el.addEventListener('click', function () {
-        copyText(el.dataset.copy);
-        JZ.toast('链接已复制, 发给对方即可', 'ok');
-      });
-    });
-  }
-
-  function copyText(text) {
-    if (navigator.clipboard) { navigator.clipboard.writeText(text); return; }
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-  }
-
-  function loadInvites() {
-    return JZ.api('/api/admin/invites').then(function (j) {
-      S.invites = j.invites || [];
-      renderInvites();
-    });
-  }
-
-  $('btnNewInvite').addEventListener('click', function () {
-    dialog('生成邀请链接',
-      '<div class="jz-field"><label class="jz-label">有效期</label>' +
-      '<select class="jz-input" id="invDays">' +
-      '<option value="1">1 天</option>' +
-      '<option value="7" selected>7 天</option>' +
-      '<option value="30">30 天</option>' +
-      '<option value="0">永不过期</option>' +
-      '</select></div>' +
-      '<div class="kv" style="color:var(--jz-text-dim)">一条链接只能注册一个账号，用掉即作废。</div>',
-      '<button class="jz-btn jz-btn--primary" id="invOk">生成</button>' +
-      '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
-    $('invOk').addEventListener('click', function () {
-      const days = parseInt($('invDays').value, 10) || 0;
-      JZ.api('/api/admin/invites', { method: 'POST', body: { expiresDays: days } })
-        .then(function (j) {
-          dialog('邀请链接已生成',
-            '<div class="token-box" id="invUrl">' + JZ.esc(j.url) + '</div>' +
-            '<div class="kv" style="color:var(--jz-text-dim)">把这条链接发给对方，他自己填名字就能注册。</div>',
-            '<button class="jz-btn jz-btn--primary" id="invCopy">复制链接</button>' +
-            '<button class="jz-btn jz-btn--ghost" data-close="1">关闭</button>');
-          $('invCopy').addEventListener('click', function () {
-            copyText($('invUrl').textContent);
-            JZ.toast('已复制', 'ok');
-          });
-          return loadInvites();
-        })
-        .catch(function (e) { JZ.toast(e.message, 'fail'); });
-    });
-  });
-
-  // ---------------------------------------------------------------- 空间
-  function renderSpaces() {
-    const box = $('spaceList');
-    box.innerHTML = S.spaces.map(function (sp) {
-      return '<div class="list-item' + (sp.id === S.spaceId ? ' is-active' : '') +
-        '" data-id="' + JZ.esc(sp.id) + '"><div>' + JZ.esc(sp.name) + '</div>' +
-        '<div class="sub">' + sp.memberCount + ' 位成员 · ' + sp.channelCount + ' 个群聊</div></div>';
-    }).join('') || '<div class="empty">还没有协作空间</div>';
-
-    Array.prototype.forEach.call(box.querySelectorAll('[data-id]'), function (el) {
-      el.addEventListener('click', function () { openSpace(el.dataset.id); });
-    });
-  }
-
-  function loadSpaces() {
-    return JZ.api('/api/admin/spaces').then(function (j) {
-      S.spaces = j.spaces || [];
-      renderSpaces();
-      return j;
-    });
-  }
-
+  // ---------------------------------------------------------------- 群成员(底层仍是空间, UI 不再暴露这个概念)
   function openSpace(id) {
     S.spaceId = id;
-    renderSpaces();
     JZ.api('/api/admin/space/detail?id=' + encodeURIComponent(id)).then(function (sp) {
       S.spaceMembers = sp.members || [];
       const members = S.spaceMembers.map(function (m) {
@@ -197,16 +142,10 @@
           '<span class="x" data-rm="' + JZ.esc(m.kind) + '|' + JZ.esc(m.refId) + '">×</span></span>';
       }).join('') || '<span class="empty">还没有成员</span>';
 
-      const channels = (sp.channels || []).map(function (c) {
-        return '<span class="chip"># ' + JZ.esc(c.name) + '</span>';
-      }).join('') || '<span class="empty">没有群聊</span>';
-
       $('spaceDetail').innerHTML =
         '<div class="bar"><b style="font-size:14px">' + JZ.esc(sp.name) + '</b><span class="sp"></span>' +
         '<button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnInvite">邀请成员 / bot</button></div>' +
-        '<div class="kv"><b>空间 ID</b>' + JZ.esc(sp.id) + '</div>' +
-        '<div class="kv" style="margin-bottom:6px"><b>群聊</b></div><div class="chips">' + channels + '</div>' +
-        '<div class="kv" style="margin-bottom:6px"><b>成员</b></div><div class="chips">' + members + '</div>';
+        '<div class="chips">' + members + '</div>';
 
       Array.prototype.forEach.call($('spaceDetail').querySelectorAll('[data-rm]'), function (el) {
         el.addEventListener('click', function () {
@@ -223,68 +162,79 @@
     });
   }
 
+  function showChannelList() {
+    $('channelListWrap').hidden = false;
+    $('memberDetail').hidden = true;
+    $('ctxDetail').hidden = true;
+    S.channelId = '';
+    S.channelName = '';
+  }
+
+  function openMembers(spaceId, name) {
+    S.spaceId = spaceId;
+    S.channelName = name;
+    $('channelListWrap').hidden = true;
+    $('memberDetail').hidden = false;
+    $('ctxDetail').hidden = true;
+    $('memberDetailName').textContent = '# ' + name;
+    openSpace(spaceId);
+  }
+
+  function openCtx(spaceId, channelId, name) {
+    S.spaceId = spaceId;
+    S.channelId = channelId;
+    S.channelName = name;
+    $('channelListWrap').hidden = true;
+    $('memberDetail').hidden = true;
+    $('ctxDetail').hidden = false;
+    $('ctxDetailName').textContent = '# ' + name;
+    loadCtx(channelId);
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-back-channels]'), function (el) {
+    el.addEventListener('click', showChannelList);
+  });
+
   function inviteDialog(spaceId) {
     JZ.api('/api/admin/bots').then(function (bj) {
       const bots = bj.bots || [];
-      const botOpts = bots.map(function (b) {
-        return '<option value="' + JZ.esc(b.key) + '">' + JZ.esc(b.name) +
-          ' @ ' + JZ.esc(b.agentName) + (b.online ? '' : '（离线）') + '</option>';
-      }).join('') || '<option value="">（没有已上报的 bot）</option>';
+      const inSpace = (S.spaceMembers || []).map(function (m) { return m.kind + '|' + m.refId; });
+      const candidates = [];
+      S.users.forEach(function (u) {
+        if (u.status === 'active' && inSpace.indexOf('user|' + u.id) < 0) {
+          candidates.push({ kind: 'user', id: u.id, name: u.name });
+        }
+      });
+      bots.forEach(function (b) {
+        if (inSpace.indexOf('bot|' + b.key) < 0) {
+          candidates.push({ kind: 'bot', id: b.key, name: b.name + (b.online ? '' : '（离线）') });
+        }
+      });
+      const opts = candidates.map(function (c) {
+        return '<option value="' + c.kind + ':' + JZ.esc(c.id) + '">' + JZ.esc(c.name) + '</option>';
+      }).join('') || '<option value="">（没有可邀请的对象）</option>';
 
-      // 已注册但还没进这个空间的用户才列出来 —— 这就是"把已注册用户加进群聊"的入口
-      const inSpace = (S.spaceMembers || []).filter(function (m) { return m.kind === 'user'; })
-        .map(function (m) { return m.refId; });
-      const userOpts = S.users.filter(function (u) {
-        return u.status === 'active' && inSpace.indexOf(u.id) < 0;
-      }).map(function (u) {
-        return '<option value="' + JZ.esc(u.id) + '">' + JZ.esc(u.name) +
-          (u.role === 'admin' ? '（管理员）' : '') + '</option>';
-      }).join('') || '<option value="">（没有可添加的用户）</option>';
-
-      dialog('邀请进空间',
-        '<div class="jz-field"><label class="jz-label">邀请用户</label>' +
-        '<select class="jz-input" id="invUser">' + userOpts + '</select></div>' +
-        '<div class="jz-field"><label class="jz-label">邀请 bot（来自 cli 配置的 bots[]）</label>' +
-        '<select class="jz-input" id="invBot">' + botOpts + '</select></div>',
+      dialog('邀请进群聊',
+        '<div class="jz-field"><label class="jz-label">选择成员</label>' +
+        '<select class="jz-input" id="invTarget">' + opts + '</select></div>',
         '<button class="jz-btn jz-btn--primary" id="invOk">加入</button>' +
         '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
 
       $('invOk').addEventListener('click', function () {
-        const add = [];
-        const u = $('invUser').value;
-        const b = $('invBot').value;
-        if (u) add.push({ kind: 'user', id: u });
-        if (b) add.push({ kind: 'bot', id: b });
-        if (!add.length) { JZ.toast('没有可邀请的对象', 'warn'); return; }
+        const value = $('invTarget').value;
+        const at = value.indexOf(':');
+        if (at <= 0) { JZ.toast('没有可邀请的对象', 'warn'); return; }
+        const add = [{ kind: value.slice(0, at), id: value.slice(at + 1) }];
         JZ.api('/api/admin/space/members', { method: 'POST', body: { spaceId: spaceId, add: add } })
           .then(function () {
             $('dlg').hidden = true;
             openSpace(spaceId);
-            loadSpaces();
+            loadChannelsAdmin();
           })
           .catch(function (e) { JZ.toast(e.message, 'fail'); });
       });
     });
   }
-
-  $('btnNewSpace').addEventListener('click', function () {
-    dialog('新建协作空间',
-      '<div class="jz-field"><label class="jz-label">空间名</label>' +
-      '<input class="jz-input" id="nsName" placeholder="例如：产品设计组"></div>' +
-      '<div class="kv" style="color:var(--jz-text-dim)">创建后会自动生成一个「总群」，并把你自己加进去。</div>',
-      '<button class="jz-btn jz-btn--primary" id="nsOk">创建</button>' +
-      '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
-    $('nsOk').addEventListener('click', function () {
-      const name = $('nsName').value.trim();
-      if (!name) { JZ.toast('请填写空间名', 'warn'); return; }
-      JZ.api('/api/admin/spaces', { method: 'POST', body: { name: name } })
-        .then(function (j) {
-          $('dlg').hidden = true;
-          return loadSpaces().then(function () { openSpace(j.id); });
-        })
-        .catch(function (e) { JZ.toast(e.message, 'fail'); });
-    });
-  });
 
   // ---------------------------------------------------------------- bot
   function renderBots() {
@@ -328,15 +278,9 @@
       if (panel) panel.classList.add('is-active');
       if (tab.dataset.tab === 'bots') loadBots();
       if (tab.dataset.tab === 'channels') loadChannelsAdmin();
-      if (tab.dataset.tab === 'ctx') loadCtx();
+      if (tab.dataset.tab === 'tasks') loadTasksAdmin();
       if (tab.dataset.tab === 'billing') loadBilling();
     });
-  });
-
-  $('btnLogout').addEventListener('click', function () {
-    JZ.api('/api/auth/logout', { method: 'POST' }).then(function () {
-      location.replace('/login');
-    }).catch(function () { location.replace('/login'); });
   });
 
   // ---------------------------------------------------------------- 群聊管理
@@ -344,7 +288,7 @@
     JZ.api('/api/admin/spaces').then(function (j) {
       const spaces = j.spaces || [];
       if (!spaces.length) {
-        $('channelAdmin').innerHTML = '<div class="empty">还没有群聊，去群聊页新建一个</div>';
+        $('channelAdmin').innerHTML = '<div class="empty">还没有群聊，点上方「+ 新建群聊」创建</div>';
         return;
       }
       return Promise.all(spaces.map(function (sp) {
@@ -359,23 +303,29 @@
         });
         $('channelAdmin').innerHTML =
           items.map(function (it) {
-            return '<div class="ch-row">' +
-              '<span class="hash">#</span>' + JZ.esc(it.c.name) +
+            return '<div class="ch-row" tabindex="0">' +
+              '<span class="hash">#</span>' +
+              '<span class="name">' + JZ.esc(it.c.name) + '</span>' +
               '<span class="sub">' + (it.sp.memberCount || 0) + ' 位成员</span>' +
+              '<span class="sp"></span>' +
+              '<span class="row-acts">' +
+              '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-members="1"' +
+              ' data-space="' + JZ.esc(it.sp.id) + '" data-name="' + JZ.esc(it.c.name) + '">成员</button>' +
+              '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-ctx="1"' +
+              ' data-space="' + JZ.esc(it.sp.id) + '" data-channel="' + JZ.esc(it.c.id) +
+              '" data-name="' + JZ.esc(it.c.name) + '">上下文</button>' +
               '<a class="jz-btn jz-btn--ghost jz-btn--sm" href="/chat?channel=' +
               encodeURIComponent(it.c.id) + '" target="_blank" rel="noopener">进入聊天</a>' +
-              '</div>';
-          }).join('') || '<div class="empty">还没有群聊</div>' +
-          '<button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnNewChannelAdmin" style="margin-top:12px">+ 新建群聊</button>';
-        $('btnNewChannelAdmin').addEventListener('click', function () {
-          const name = prompt('群聊名字：', '');
-          if (!name || !name.trim()) return;
-          JZ.api('/api/channels', { method: 'POST', body: { name: name.trim() } })
-            .then(function () {
-              loadChannelsAdmin();
-              JZ.toast('已创建，去群聊页用「邀请成员」拉人进群', 'ok');
-            })
-            .catch(function (e) { JZ.toast(e.message, 'fail'); });
+              '</span></div>';
+          }).join('') || '<div class="empty">还没有群聊</div>';
+
+        Array.prototype.forEach.call($('channelAdmin').querySelectorAll('[data-members]'), function (el) {
+          el.addEventListener('click', function () { openMembers(el.dataset.space, el.dataset.name); });
+        });
+        Array.prototype.forEach.call($('channelAdmin').querySelectorAll('[data-ctx]'), function (el) {
+          el.addEventListener('click', function () {
+            openCtx(el.dataset.space, el.dataset.channel, el.dataset.name);
+          });
         });
       });
     }).catch(function (e) {
@@ -384,6 +334,29 @@
   }
 
   $('btnRefreshChannels').addEventListener('click', loadChannelsAdmin);
+
+  $('btnNewChannelAdmin').addEventListener('click', function () {
+    dialog('新建群聊',
+      '<div class="jz-field"><label class="jz-label" for="newChannelName">群聊名称</label>' +
+      '<input class="jz-input" id="newChannelName" maxlength="64" placeholder="例如：产品设计组"></div>',
+      '<button class="jz-btn jz-btn--primary" id="newChannelOk">创建</button>' +
+      '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+    $('newChannelName').focus();
+    $('newChannelName').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); $('newChannelOk').click(); }
+    });
+    $('newChannelOk').addEventListener('click', function () {
+      const name = ($('newChannelName').value || '').trim();
+      if (!name) { JZ.toast('请填写群聊名称', 'warn'); $('newChannelName').focus(); return; }
+      JZ.api('/api/channels', { method: 'POST', body: { name: name } })
+        .then(function () {
+          $('dlg').hidden = true;
+          loadChannelsAdmin();
+          JZ.toast('已创建，点这行的「成员」或「上下文」查看详情', 'ok');
+        })
+        .catch(function (e) { JZ.toast(e.message, 'fail'); });
+    });
+  });
 
   // ---------------------------------------------------------------- 计费(群聊 @bot 派活统计)
   function fmtCount(n) {
@@ -403,7 +376,7 @@
       tb.innerHTML = (j.summary || []).map(function (u) {
         return '<tr>' +
           '<td>' + JZ.esc(u.name) + '</td>' +
-          '<td>' + (u.role === 'admin' ? '管理员' : '成员') + '</td>' +
+          '<td>' + roleLabel(u.role) + '</td>' +
           '<td class="jz-table__num">' + u.todayCount + '</td>' +
           '<td class="jz-table__num">' + u.totalCount + '</td>' +
           '<td class="jz-table__num">' + (u.requests || 0) + '</td>' +
@@ -453,10 +426,12 @@
     }).catch(function (e) { JZ.toast(e.message, 'fail'); });
   }
 
-  function loadCtx() {
+  function loadCtx(channelId) {
+    const only = channelId || S.channelId || '';
     JZ.api('/api/admin/chat/context').then(function (j) {
       const tb = $('ctxTable').querySelector('tbody');
-      tb.innerHTML = (j.rows || []).map(function (r) {
+      const rows = (j.rows || []).filter(function (r) { return !only || r.channelId === only; });
+      tb.innerHTML = rows.map(function (r) {
         return '<tr>' +
           '<td>' + JZ.esc(r.channelName || r.channelId) + '</td>' +
           '<td>' + JZ.esc(r.botName || r.botKey) + '</td>' +
@@ -482,18 +457,60 @@
     });
   }
 
-  $('btnRefreshCtx').addEventListener('click', loadCtx);
+  $('btnRefreshCtx').addEventListener('click', function () { loadCtx(); });
+
+  // ---------------------------------------------------------------- 任务记录
+  function loadTasksAdmin() {
+    const agentSel = $('taskAgentFilter');
+    const state = $('taskStateFilter').value;
+    const agent = agentSel.value;
+    const query = 'limit=100&origin=user' +
+      (agent ? '&agentId=' + encodeURIComponent(agent) : '') +
+      (state ? '&state=' + encodeURIComponent(state) : '');
+    Promise.all([JZ.api('/api/tasks?' + query), JZ.api('/api/status')]).then(function (rr) {
+      const ids = {};
+      ((rr[1].online || []).concat(rr[1].known || [])).forEach(function (a) {
+        if (a && a.agentId) ids[a.agentId] = 1;
+      });
+      const cur = agentSel.value;
+      agentSel.innerHTML = '<option value="">全部 agent</option>' +
+        Object.keys(ids).sort().map(function (id) {
+          return '<option value="' + JZ.esc(id) + '"' + (id === cur ? ' selected' : '') + '>' +
+            JZ.esc(id) + '</option>';
+        }).join('');
+      const tasks = rr[0].tasks || [];
+      const tb = $('taskTable').querySelector('tbody');
+      tb.innerHTML = tasks.map(function (t) {
+        const st = taskState(t);
+        const ag = taskAgent(t);
+        const q = ag ? '?id=' + encodeURIComponent(ag) + '&task=' : '?task=';
+        const badge = TASK_STATE_BADGE[st] || 'warn';
+        return '<tr>' +
+          '<td class="jz-table__mono">' + JZ.fmtTime(Number(taskMeta(t).startMs) || 0) + '</td>' +
+          '<td style="color:var(--jz-muted);font-size:var(--jz-fs-1)">' + JZ.esc(taskPrompt(t).slice(0, 60)) + '</td>' +
+          '<td>' + JZ.esc(ag) + '</td>' +
+          '<td><span class="jz-badge jz-badge--' + badge + '">' +
+            JZ.esc(TASK_STATE_LABEL[st] || st) + '</span></td>' +
+          '<td>' + taskCost(t) + '</td>' +
+          '<td class="jz-table__num"><a class="jz-btn jz-btn--ghost jz-btn--sm" href="/agent' + q +
+            encodeURIComponent(taskId(t)) + '" target="_blank" rel="noopener">去控制台</a></td>' +
+          '</tr>';
+      }).join('') || '<tr><td colspan="6" class="empty">没有符合条件的任务记录</td></tr>';
+    }).catch(function (e) {
+      $('taskTable').querySelector('tbody').innerHTML =
+        '<tr><td colspan="6" class="empty">' + JZ.esc(e.message) + '</td></tr>';
+    });
+  }
+
+  $('btnRefreshTasks').addEventListener('click', loadTasksAdmin);
 
   JZ.api('/api/auth/me').then(function (me) {
-    if (me.role !== 'admin') {
+    if (!isAdminRole(me.role)) {
       location.replace('/chat');
       return;
     }
     S.me = me;
-    $('who').textContent = me.name + ' · 管理员';
     return loadUsers().then(function () {
-      return loadInvites();
-    }).then(function () {
       return loadBots();
     });
   }).catch(function () {

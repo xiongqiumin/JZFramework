@@ -32,7 +32,7 @@
 <body>
   <form class="reg-card" id="regForm" autocomplete="off">
     <h1>加入 JZ Agent</h1>
-    <p>设置名字和密码就能开始（管理员会把你拉进群聊）</p>
+    <p>设置名字和密码（输两次）就能开始（管理员会把你拉进群聊）</p>
 
     <div class="jz-field">
       <label class="jz-label" for="name">你的名字</label>
@@ -41,10 +41,16 @@
     </div>
 
     <div class="jz-field" style="margin-top:10px">
-      <label class="jz-label" for="password">设置密码（至少 8 位）</label>
+      <label class="jz-label" for="password">设置密码（至少 6 位）</label>
       <input class="jz-input" id="password" name="password" type="password"
-             autocomplete="new-password" minlength="8" maxlength="128"
-             placeholder="自己设一个，之后用它登录">
+             autocomplete="new-password" minlength="6" maxlength="128"
+             placeholder="请输入密码">
+    </div>
+
+    <div class="jz-field" style="margin-top:10px">
+      <label class="jz-label" for="passwordConfirm">再输一次密码</label>
+      <input class="jz-input" id="passwordConfirm" name="passwordConfirm" type="password"
+             autocomplete="new-password" maxlength="128" placeholder="请再次确认密码">
     </div>
 
     <div class="reg-err" id="err"></div>

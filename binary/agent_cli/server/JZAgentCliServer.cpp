@@ -539,6 +539,12 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
                 applyContextMessage(ev->taskId, evData);
             return;
         }
+        if (ev->type == "system_prompt")
+        {
+            // 只落任务记录, 不推进度流/群聊 —— 它是排查用的元信息, 不是给用户看的回合。
+            recordEvent(ev->taskId, ev->type, data);
+            return;
+        }
         agent->lastEventType = ev->type;
         agent->lastEventData = data;
         recordEvent(ev->taskId, ev->type, data);   // 落任务记录

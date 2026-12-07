@@ -7,12 +7,25 @@
 <link rel="stylesheet" href="/ui/tokens.css?v=2">
 <link rel="stylesheet" href="/ui/base.css?v=2">
 <link rel="stylesheet" href="/ui/components.css?v=2">
+<link rel="stylesheet" href="/ui/site-header.css">
 <!-- 代码高亮: vendor 里是本地文件(不走 CDN, 断网也能用) -->
 <link rel="stylesheet" href="/vendor/atom-one-dark.min.css?v=1">
 <link rel="stylesheet" href="/vendor/katex/katex.min.css?v=1">
 <link rel="stylesheet" href="/app.css?v=58">
 </head>
 <body data-page="agent">
+<header class="jz-site-header">
+  <a class="jz-site-brand" href="/">JZ Agent</a>
+  <nav class="jz-site-nav">
+    <a href="/chat">群聊</a>
+    <a href="/agent" data-admin-only hidden>控制台</a>
+    <a href="/manage" data-admin-only hidden>管理后台</a>
+  </nav>
+  <span class="jz-site-spacer"></span>
+  <span class="jz-site-user" data-user-name></span>
+  <button class="jz-btn jz-btn--ghost jz-btn--sm" data-logout hidden>退出</button>
+</header>
+
 <div class="ag-app" id="app">
   <!-- VSCode 那种最左侧竖排按钮: 切侧栏视图 -->
   <nav class="ag-rail" id="rail">
@@ -20,7 +33,6 @@
     <button class="rail-btn" type="button" data-view="hosts" title="主机">🖥</button>
     <button class="rail-btn" type="button" data-view="chats" title="任务">💬</button>
     <span class="rail-sp"></span>
-    <button class="rail-btn" type="button" id="railTasks" title="全部任务">📋</button>
     <button class="rail-btn" type="button" id="railSettings" title="设置">⚙</button>
   </nav>
 
@@ -228,6 +240,7 @@
 </dialog>
 
 <script src="/ui/jz-ui.js?v=2"></script>
+<script src="/ui/site-header.js"></script>
 <script src="/vendor/highlight.min.js?v=1"></script>
 <script src="/vendor/katex/katex.min.js?v=1"></script>
 <script src="/boot.js?v=9"></script>

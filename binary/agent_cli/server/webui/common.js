@@ -23,6 +23,17 @@ window.JZ = (function () {
     });
   }
 
+  // 浏览器后退可能从 bfcache 恢复整页(此时不会重新请求 HTML, JZ.api 也不会被调用)。
+  // 恢复时探一次会话, 已退出就立刻踢回登录页, 避免看到退出前的旧数据。
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) {
+        if (r.status === 401) location.replace('/login');
+      })
+      .catch(function () { location.replace('/login'); });
+  });
+
   function esc(s) {
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -39,20 +50,29 @@ window.JZ = (function () {
       p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
-  let toastTimer = null;
   function toast(text, kind) {
-    let el = document.getElementById('jzToast');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'jzToast';
-      el.className = 'jz-toast';
-      document.body.appendChild(el);
+    // 优先用共享 UI 框架的实现; 群聊/后台页没引 jz-ui.js 时按同一套 DOM 结构兜底,
+    // 否则裸 .jz-toast 是普通块级元素, 会横向铺满整个 body。
+    if (window.JzUI && typeof JzUI.toast === 'function') {
+      JzUI.toast(text, kind, 2600);
+      return;
     }
-    el.className = 'jz-toast' + (kind ? ' jz-toast--' + kind : '');
-    el.textContent = text;
-    el.classList.add('is-show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.classList.remove('is-show'); }, 2600);
+    let host = document.getElementById('jz-toasts');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'jz-toasts';
+      host.setAttribute('role', 'status');
+      host.setAttribute('aria-live', 'polite');
+      document.body.appendChild(host);
+    }
+    while (host.children.length >= 3) host.removeChild(host.firstChild);
+    const item = document.createElement('div');
+    item.className = 'jz-toast' + (kind ? ' jz-toast--' + kind : '');
+    item.textContent = text;
+    host.appendChild(item);
+    setTimeout(function () {
+      if (item.parentNode) item.parentNode.removeChild(item);
+    }, 2600);
   }
 
   // 极简 markdown: 代码块 / 行内代码 / 粗体 / 链接 / 换行。

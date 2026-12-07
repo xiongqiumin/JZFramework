@@ -1404,6 +1404,13 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
         if (respond) respond(e);
         return;
     }
+    // 系统提示词随任务上报一次: server 只记记录、不推进度流, 网页"系统提示词"按钮从这里读。
+    if (m_cli && m_cli->m_hub && !m_taskId.empty())
+    {
+        Json::Value d(Json::objectValue);
+        d["text"] = buildSystemPrompt();
+        m_cli->m_hub->sendTaskEvent(m_taskId, "system_prompt", d);
+    }
     std::string imgError;
     std::vector<std::string> images = extractImages(req, imgError);
     if (!imgError.empty())

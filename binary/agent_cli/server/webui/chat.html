@@ -7,32 +7,29 @@
 <link rel="stylesheet" href="/ui/tokens.css">
 <link rel="stylesheet" href="/ui/base.css">
 <link rel="stylesheet" href="/ui/components.css">
+<link rel="stylesheet" href="/ui/site-header.css">
 <link rel="stylesheet" href="/chat.css">
 </head>
 <body data-page="chat">
 
-<!-- 顶栏: 品牌 + 管理员模块入口 + 当前用户。普通用户只看到 品牌/自己/退出。 -->
-<header id="topbar">
-  <div class="brand">JZ Agent</div>
-  <nav id="topNav" class="top-nav" hidden>
-    <a href="/agent" title="Agent 控制台">控制台</a>
-    <a href="/manage" title="管理后台">管理后台</a>
-    <a href="/tasks" title="任务记录">任务记录</a>
+<!-- 统一页头: 品牌 + 全站导航(管理员项由 site-header.js 按角色显示) + 当前用户 -->
+<header class="jz-site-header">
+  <a class="jz-site-brand" href="/">JZ Agent</a>
+  <nav class="jz-site-nav">
+    <a href="/chat">群聊</a>
+    <a href="/agent" data-admin-only hidden>控制台</a>
+    <a href="/manage" data-admin-only hidden>管理后台</a>
   </nav>
-  <span class="top-sp"></span>
-  <span class="me-chip" id="meChip"></span>
-  <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnLogout">退出</button>
+  <span class="jz-site-spacer"></span>
+  <span class="jz-site-user" data-user-name></span>
+  <button class="jz-btn jz-btn--ghost jz-btn--sm" data-logout hidden>退出</button>
 </header>
 
 <div id="layout">
 
-  <!-- 左: 空间 + 群聊(新建/邀请仅管理员) -->
+  <!-- 左: 群聊列表(新建/邀请统一去管理后台) -->
   <aside id="side">
     <div class="side-scroll" id="spaceList"></div>
-    <div class="side-foot" id="sideFoot">
-      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnNewChannel" hidden>+ 新建群聊</button>
-      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnInvite" hidden>+ 邀请成员</button>
-    </div>
   </aside>
 
   <!-- 中: 消息流 -->
@@ -75,25 +72,7 @@
 
 </div>
 
-<div id="dlgChannel" class="jz-dialog" hidden>
-  <div class="jz-dialog__hd"><span class="jz-dialog__title">新建群聊</span>
-    <button class="jz-dialog__x" data-close="1">×</button></div>
-  <div class="jz-dialog__bd">
-    <div class="jz-field">
-      <label class="jz-label">群名</label>
-      <input class="jz-input" id="dlgChannelName" placeholder="例如：注册流程设计">
-    </div>
-    <p class="cs-note" style="font-size:12px;color:var(--jz-muted);margin-top:8px">
-      建群后你就是成员，可以用「+ 邀请成员」把用户或 bot 拉进这个群
-    </p>
-  </div>
-  <div class="jz-dialog__ft">
-    <button class="jz-btn jz-btn--ghost" data-close="1">取消</button>
-    <button class="jz-btn jz-btn--primary" id="dlgChannelOk">创建</button>
-  </div>
-</div>
-
-<!-- 通用弹窗(管理员邀请成员等) -->
+<!-- 通用弹窗(恢复消息等) -->
 <div class="jz-dialog" id="dlg" hidden>
   <div class="jz-dialog__hd">
     <span class="jz-dialog__title" id="dlgTitle"></span>
@@ -104,6 +83,7 @@
 </div>
 
 <script src="/common.js"></script>
+<script src="/ui/site-header.js"></script>
 <script src="/chat.js"></script>
 </body>
 </html>

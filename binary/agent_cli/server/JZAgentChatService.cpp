@@ -539,7 +539,8 @@ void JZAgentHttpServer::onApiAuthLogin(JZHttpServerClient *client, const JZHttpR
     // 脚本可缓存这个 token 走 Bearer; 它不是密码, 改密/退出即失效。
     me["token"] = tk;
     Json::Value spaces(Json::arrayValue);
-    vector<JZChatSpace> ss = (u.role == "admin") ? m_chat->listSpaces() : m_chat->spacesOfUser(u.id);
+    vector<JZChatSpace> ss = (u.role == "admin" || u.role == "superadmin")
+                                 ? m_chat->listSpaces() : m_chat->spacesOfUser(u.id);
     for (auto &s : ss)
         spaces.append(spaceJson(s));
     me["spaces"] = spaces;
@@ -702,9 +703,9 @@ void JZAgentHttpServer::onApiAuthRegister(JZHttpServerClient *client, const JZHt
         respondJson(client, req, 400, Json::Value("用户名最多 32 个字符"));
         return;
     }
-    if (password.size() < 8 || password.size() > 128)
+    if (password.size() < 6 || password.size() > 128)
     {
-        respondJson(client, req, 400, Json::Value("密码长度必须在 8~128 个字符之间"));
+        respondJson(client, req, 400, Json::Value("密码长度必须在 6~128 个字符之间"));
         return;
     }
 
@@ -828,10 +829,52 @@ void JZAgentHttpServer::onApiAdminUserUpdate(JZHttpServerClient *client, const J
         return;
     }
 
-    if (body.isMember("role"))
-        m_chat->setUserRole(id, body["role"].asString() == "admin" ? "admin" : "member");
-    if (body.isMember("status"))
-        m_chat->setUserStatus(id, body["status"].asString() == "disabled" ? "disabled" : "active");
+    const JZChatSession who = sessionOf(req);
+    const bool wantRole = body.isMember("role");
+    const bool wantStatus = body.isMember("status");
+    const string newRole = wantRole ? body["role"].asString() : string();
+    const string newStatus = wantStatus ? body["status"].asString() : string();
+    const bool wantPassword = body.get("resetPassword", false).asBool() ||
+                              !body.get("password", "").asString().empty();
+
+    // 超级管理员是最初 init_db.py 种下的那个账号: 谁都不能降级/禁用/改密它(包括它自己)。
+    if (u.role == "superadmin")
+    {
+        if (wantPassword)
+        {
+            respondJson(client, req, 403, Json::Value("超级管理员密码请在服务器上用 init_db.py 重置"));
+            return;
+        }
+        if ((wantRole && newRole != "superadmin") || (wantStatus && newStatus != "active"))
+        {
+            respondJson(client, req, 403, Json::Value("超级管理员不能降级或禁用"));
+            return;
+        }
+    }
+    // 普通管理员也不能把自己降级/禁用, 否则会把自己锁在外面。
+    if (who.userId == id)
+    {
+        if ((wantRole && newRole != u.role) || (wantStatus && newStatus != u.status))
+        {
+            respondJson(client, req, 403, Json::Value("不能修改自己的角色或状态"));
+            return;
+        }
+    }
+    if (wantRole && newRole != "admin" && newRole != "member")
+    {
+        respondJson(client, req, 400, Json::Value("角色只能是 admin 或 member"));
+        return;
+    }
+    if (wantStatus && newStatus != "active" && newStatus != "disabled")
+    {
+        respondJson(client, req, 400, Json::Value("状态只能是 active 或 disabled"));
+        return;
+    }
+
+    if (wantRole)
+        m_chat->setUserRole(id, newRole);
+    if (wantStatus)
+        m_chat->setUserStatus(id, newStatus);
 
     Json::Value j(Json::objectValue);
     j["ok"] = true;
@@ -843,9 +886,9 @@ void JZAgentHttpServer::onApiAdminUserUpdate(JZHttpServerClient *client, const J
         newPassword = jzAuthRandomPassword();
     if (!newPassword.empty())
     {
-        if (newPassword.size() < 8 || newPassword.size() > 128)
+        if (newPassword.size() < 6 || newPassword.size() > 128)
         {
-            respondJson(client, req, 400, Json::Value("密码长度必须在 8~128 个字符之间"));
+            respondJson(client, req, 400, Json::Value("密码长度必须在 6~128 个字符之间"));
             return;
         }
         string salt, hash;
@@ -1361,7 +1404,11 @@ std::string JZAgentHttpServer::chatTaskIdFor(const string &channelId, const stri
     const string key = channelId + "\x1f" + botKey;
     auto it = m_chatTaskIdCurrent.find(key);
     if (it != m_chatTaskIdCurrent.end())
+    {
+        if (it->second.empty())
+            jzInfo() << "群聊任务链已被重置, 本次将新建任务: " << key.c_str();
         return it->second;
+    }
     string latest;
     long long lastMs = 0;
     vector<JZAgentTaskRecord> recs;
@@ -1390,13 +1437,27 @@ string JZAgentHttpServer::chatResetContextEpoch(const string &channelId, const s
 {
     string agentId, botId;
     splitBotKey(botKey, agentId, botId);
-    const string key = channelId + "\x1f" + agentId + "\x1f" + botId;
+    const string ctxKey = channelId + "\x1f" + agentId + "\x1f" + botId;
+    const string taskKey = channelId + "\x1f" + botKey;   // chatTaskIdFor 用的是完整 botKey
     const string cur = chatContextIdFor(channelId, agentId, botId);
     string base;
     int epoch = 1;
     chatCtxParseEpoch(cur, base, epoch);
     const string next = base + "-e" + std::to_string(epoch + 1);
-    m_chatCtxCurrent[key] = next;
+    m_chatCtxCurrent[ctxKey] = next;
+    // 新上下文代 = 新任务链: 旧任务的 A2A history 里带着旧代那套提示词, 继续复用会在界面上
+    // 看到旧 prompt 反复嵌套。空串是"已重置, 别再从任务记录恢复旧链"的哨兵。
+    m_chatTaskIdCurrent[taskKey] = string();
+    // 派活游标也要跟上: 否则新上下文会把它之前的群消息(含 bot 自己的旧回复)再当背景带一遍。
+    long long lastSeq = 0;
+    if (m_chat)
+    {
+        vector<JZChatMessage> latest = m_chat->listMessages(channelId, -1, 0, 1);
+        if (!latest.empty())
+            lastSeq = latest[0].seq;
+    }
+    m_chatLastDispatchSeq[ctxKey] = lastSeq;
+    jzInfo() << "群聊上下文重置: " << botKey.c_str() << " -> " << next.c_str() << " (任务链已断开)";
     return next;
 }
 
@@ -1434,7 +1495,7 @@ void JZAgentHttpServer::chatBroadcast(const string &spaceId, const string &event
     const vector<PageStream> streams = m_pageStreams;
     for (const PageStream &ps : streams)
     {
-        if (ps.role == "admin")
+        if (ps.role == "admin" || ps.role == "superadmin")
         {
             ps.client->write(chunk.data(), (int)chunk.size(), false);
             continue;
@@ -1928,13 +1989,28 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
         // 对话背景只补"上次 @ 之后"的群聊消息: 之前的都在 bot 自己的 ctx 链里
         // (含历次压缩摘要), server 不改 ctx —— 这段随提交带给 cli, 由 cli 写进上下文。
         const string seqKey = channelId + "\x1f" + agentId + "\x1f" + botId;
-        const long long lastSeq = chatLastDispatchSeq(seqKey);
+        long long lastSeq = chatLastDispatchSeq(seqKey);
+        // 服务重启后游标是空的: 别把从 seq 1 开始的全部旧消息当背景回放。
+        // 首次派活直接从"当前这条 @ 之前的最新 seq"起步。
+        if (m_chatLastDispatchSeq.find(seqKey) == m_chatLastDispatchSeq.end() && m_chat)
+        {
+            vector<JZChatMessage> latest = m_chat->listMessages(channelId, -1, 0, 1);
+            if (!latest.empty())
+                lastSeq = latest[0].seq;
+            m_chatLastDispatchSeq[seqKey] = lastSeq;
+        }
         string history;
         if (msg.seq > lastSeq && m_chat)
         {
-            vector<JZChatMessage> between = m_chat->listMessages(channelId, lastSeq, msg.seq, 2000);
+            // listMessages(afterSeq) 会取 seq>lastSeq 的全部消息(包括本次 @ 那条, 甚至同批更靠后的);
+            // 这里要的是"上次派活之后、本次 @ 之前"的背景, 当前消息在 prompt 末尾单独带一次。
+            vector<JZChatMessage> between = m_chat->listMessages(channelId, lastSeq, -1, 2000);
             for (auto &m : between)
+            {
+                if (m.seq >= msg.seq)
+                    continue;
                 history += m.senderName + ": " + m.text + "\n";
+            }
         }
         string prompt;
         if (!history.empty())
@@ -2235,6 +2311,21 @@ std::string JZAgentHttpServer::chatContextualPrompt(const std::string &taskId, c
     const string submitter = body.get("submitter", "").asString();
     JZChatUser u;
     const string whoName = (m_chat && m_chat->findUser(submitter, u)) ? u.name : submitter;
+    // 本轮输入原文(与 JZAgentHttpServer.cpp 的 messageText 同一口径, 跨文件不共享 static)
+    string raw;
+    {
+        const Json::Value &msg = body.get("message", Json::Value::null);
+        const Json::Value &parts = msg.isObject() ? msg["parts"] : Json::Value(Json::nullValue);
+        if (parts.isArray() && parts.size() && parts[0].isObject())
+            raw = parts[0].get("text", "").asString();
+    }
+    // 已经是带群聊背景的 prompt 了(前一轮/控制台继续说带过来的): 别再套一层,
+    // 否则 A2A history 里会出现 "在群里继续说了 → 以下是群聊里最近的对话 → ..." 反复嵌套。
+    if (raw.find("在群里 @ 了你") != string::npos ||
+        raw.find("在群里继续说了") != string::npos ||
+        raw.find("以下是群聊里最近的对话") != string::npos)
+        return string();
+
     // 只补"上次 @ 之后"的群聊消息(与 chatDispatchMentions 同一游标口径)
     const long long lastSeq = r->billing.get("lastMsgSeq", (Json::Int64)0).asInt64();
     vector<JZChatMessage> recent = (m_chat && lastSeq > 0)
@@ -2247,13 +2338,7 @@ std::string JZAgentHttpServer::chatContextualPrompt(const std::string &taskId, c
     if (!history.empty())
         prompt += "以下是群聊里最近的对话:\n" + history + "\n";
     prompt += "现在 " + whoName + " 在群里继续说了(回复会回显到群聊):\n";
-    // 本轮输入原文(与 JZAgentHttpServer.cpp 的 messageText 同一口径, 跨文件不共享 static)
-    {
-        const Json::Value &msg = body.get("message", Json::Value::null);
-        const Json::Value &parts = msg.isObject() ? msg["parts"] : Json::Value(Json::nullValue);
-        if (parts.isArray() && parts.size() && parts[0].isObject())
-            prompt += parts[0].get("text", "").asString();
-    }
+    prompt += raw;
     return prompt;
 }
 

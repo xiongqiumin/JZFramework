@@ -457,6 +457,15 @@ private:
     JZAgentHttpServer *m_s;
 };
 
+class ApiAgentSystemPromptHandler : public JZHttpHandler
+{
+public:
+    explicit ApiAgentSystemPromptHandler(JZAgentHttpServer *s) : m_s(s) {}
+    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override { m_s->onApiAgentSystemPrompt(c, r); }
+private:
+    JZAgentHttpServer *m_s;
+};
+
 // 目录浏览器(网页上切换到某个工作目录): 只列 server 本机的目录。
 // 托管模式下 cli 都是本机子进程, 文件系统和 server 是同一个。
 class ApiFsHandler : public JZHttpHandler
@@ -1836,7 +1845,7 @@ void JZAgentHttpServer::broadcastAgentEvent()
     const vector<PageStream> streams = m_pageStreams;
     for (const PageStream &ps : streams)
     {
-        if (ps.role == "admin")
+        if (ps.role == "admin" || ps.role == "superadmin")
             ps.client->write(chunk.data(), (int)chunk.size(), false);
     }
 }
@@ -2185,6 +2194,58 @@ void JZAgentHttpServer::onApiAgentCard(JZHttpServerClient *client, const JZHttpR
         return;
     }
     respondJson(client, req, 200, agentCardJson(id));
+}
+
+void JZAgentHttpServer::onApiAgentSystemPrompt(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    const string taskId = req.queryParam("taskId");
+    if (taskId.empty())
+    {
+        respondJson(client, req, 400, Json::Value("缺少 taskId"));
+        return;
+    }
+    JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId);
+    if (!rec)
+    {
+        respondJson(client, req, 404, Json::Value("没有这条任务: " + taskId));
+        return;
+    }
+    m_cliLink->ensureTaskDetail(*rec);
+    string prompt;
+    // 首选: cli 在 runTask 时上报的 system_prompt 事件(真实生效的那份)。
+    for (size_t i = 0; i < rec->events.size(); ++i)
+    {
+        Json::Value e;
+        if (!parseJsonText(rec->events[i], e) || !e.isObject() ||
+            e.get("type", "").asString() != "system_prompt")
+            continue;
+        const string text = e["data"].get("text", "").asString();
+        if (!text.empty())
+            prompt = text;
+    }
+    // 兼容老记录: ctx 里若真有 system 消息也能读出来。
+    Json::Value ctx = m_cliLink->loadContextFile(rec->contextId);
+    if (prompt.empty() && ctx.isObject() && ctx["history"].isArray())
+    {
+        const Json::Value &hist = ctx["history"];
+        for (Json::ArrayIndex i = 0; i < hist.size(); ++i)
+        {
+            if (!hist[i].isObject() || hist[i].get("role", "").asString() != "system")
+                continue;
+            const string text = hist[i].get("content", "").asString();
+            if (!text.empty())
+                prompt = text;   // 取最后一条 system, 即当前生效的那份
+        }
+    }
+    if (prompt.empty())
+    {
+        respondJson(client, req, 404, Json::Value("这条会话还没有记录到系统提示词"));
+        return;
+    }
+    Json::Value j(Json::objectValue);
+    j["taskId"] = taskId;
+    j["systemPrompt"] = prompt;
+    respondJson(client, req, 200, j);
 }
 
 // 目录浏览: GET /api/fs?path=C:/xxx
@@ -2581,9 +2642,9 @@ void JZAgentHttpServer::servePage(JZHttpServerClient *client, const JZHttpReques
     }
     stringstream ss;
     ss << ifs.rdbuf();
-    // 页面本身不带版本号(只有 app.js/app.css 有 ?v=), 所以必须每次校验:
-    // 否则浏览器留着旧 HTML, 里面的 ?v= 也是旧的, 改完前端刷新看不到效果。
-    respondText(client, req, 200, ss.str(), "text/html; charset=utf-8", "no-cache", "User-Agent");
+    // 登录态页面一律 no-store: 既避免旧 HTML 里的 ?v= 缓存导致前端改完看不到,
+    // 也避免退出后浏览器后退直接从缓存/bfcache 恢复出带数据的页面。
+    respondText(client, req, 200, ss.str(), "text/html; charset=utf-8", "no-store", "User-Agent");
 }
 
 // ---------------------------------------------------------------------------
@@ -3188,6 +3249,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/tasks", new ApiTasksHandler(this));
     m_http->addRoute("/api/agent", new ApiAgentDetailHandler(this));
     m_http->addRoute("/api/agent/card", new ApiAgentCardHandler(this));
+    m_http->addRoute("/api/agent/system-prompt", new ApiAgentSystemPromptHandler(this));
     m_http->addRoute("/api/fs", new ApiFsHandler(this));
     m_http->addRoute("/api/fs/raw", new ApiFsRawHandler(this));
     m_http->addRoute("/api/fs/create", new ApiFsCreateHandler(this));
@@ -3254,7 +3316,6 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     // /agent 是老 ?id= 书签的别名; /mobile.html 允许显式访问(真机调试/书签)。
     m_http->addRoute("/agent", new PageHandler(this, "index.html"));
     m_http->addRoute("/mobile.html", new PageHandler(this, "mobile.html"));
-    m_http->addRoute("/tasks", new PageHandler(this, "tasks.html"));
     // 三个新入口: 登录(全员) / 群聊(全员) / 后台(仅 admin; 页面本身不拦, 数据接口全拦)
     m_http->addRoute("/login", new PageHandler(this, "login.html"));
     m_http->addRoute("/register", new PageHandler(this, "register.html"));

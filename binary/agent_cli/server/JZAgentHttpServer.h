@@ -187,6 +187,8 @@ public:
     void onApiAgentCard(JZHttpServerClient *client, const JZHttpRequest &req);
     // 单个 agent 的详情(在线 / 离线但有记录 / 内置 agent / 本地子进程)
     void onApiAgentDetail(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 当前会话(taskId)实际使用的系统提示词: 从 ctx 存档里的 system 消息读
+    void onApiAgentSystemPrompt(JZHttpServerClient *client, const JZHttpRequest &req);
     // 目录浏览(网页上切换工作目录): 列 server 本机目录
     void onApiFs(JZHttpServerClient *client, const JZHttpRequest &req);
     // 文件内容(原始字节, 不解码): 前端自己 TextDecoder 判 UTF-8 / GB18030
@@ -216,7 +218,8 @@ public:
         std::string name;
         std::string role;        // admin / member
         bool valid = false;
-        bool isAdmin() const { return valid && role == "admin"; }
+        bool isSuperAdmin() const { return valid && role == "superadmin"; }
+        bool isAdmin() const { return valid && (role == "admin" || role == "superadmin"); }
     };
 
     // ---- 登录 ----

@@ -5,6 +5,9 @@
 
 * { box-sizing: border-box; }
 
+/* 组件自己的 display(如 .top-nav{flex}) 会盖掉 UA 的 [hidden]{display:none}; 这里统一兜底。 */
+[hidden] { display: none !important; }
+
 html, body {
   margin: 0;
   padding: 0;

@@ -1,0 +1,78 @@
+/* ===========================================================================
+   站点统一页头: 所有已登录页面共用同一条顶栏。
+   视觉取自 tokens.css; 页面只负责给导航项标 data-admin-only。
+   =========================================================================== */
+:root {
+  --jz-site-header-h: 48px;
+}
+
+.jz-site-header {
+  height: var(--jz-site-header-h);
+  flex: 0 0 var(--jz-site-header-h);
+  display: flex;
+  align-items: center;
+  gap: var(--jz-sp-3);
+  padding: 0 var(--jz-sp-4);
+  background: var(--jz-panel);
+  border-bottom: 1px solid var(--jz-border);
+  box-shadow: var(--jz-shadow-1);
+  position: relative;
+  z-index: var(--jz-z-topbar);
+}
+
+.jz-site-brand {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: .2px;
+  color: var(--jz-accent);
+  text-decoration: none;
+  flex: none;
+}
+.jz-site-brand:hover { color: var(--jz-accent-2); text-decoration: none; }
+
+.jz-site-nav {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  gap: 2px;
+}
+.jz-site-nav a {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--jz-sp-3);
+  font-size: var(--jz-fs-2);
+  color: var(--jz-muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.jz-site-nav a:hover { color: var(--jz-text); text-decoration: none; }
+.jz-site-nav a.is-active { color: var(--jz-accent); font-weight: 600; }
+.jz-site-nav a.is-active::after {
+  content: "";
+  position: absolute;
+  left: var(--jz-sp-3);
+  right: var(--jz-sp-3);
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--jz-accent);
+}
+
+.jz-site-spacer { flex: 1; min-width: 0; }
+.jz-site-user {
+  font-size: var(--jz-fs-1);
+  color: var(--jz-muted);
+  white-space: nowrap;
+}
+.jz-site-header .jz-btn { flex: none; }
+
+/* 控制台是整屏 grid: 给统一页头让出高度 */
+.jz-site-header + .ag-app { height: calc(100dvh - var(--jz-site-header-h)); }
+
+@media (max-width: 720px) {
+  .jz-site-header { padding: 0 var(--jz-sp-3); gap: var(--jz-sp-2); }
+  .jz-site-nav a { padding: 0 var(--jz-sp-2); font-size: var(--jz-fs-1); }
+  .jz-site-nav a.is-active::after { left: var(--jz-sp-2); right: var(--jz-sp-2); }
+  .jz-site-user { display: none; }
+}

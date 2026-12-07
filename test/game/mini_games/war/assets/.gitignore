@@ -1,0 +1,13 @@
+# 玩法数据表(data/*.csv)入库。
+# 图片/音频由 war/tools/export_assets.py 从 H3 数据导出, 不入库。
+*.png
+*.wav
+*.plist
+terrain/terrain.json
+flags/flags.json
+**/animation.json
+# H3 素材索引由 export_assets.py 扫 H3sprite.lod 全量生成 (只做索引, 不参与取值), 不入库。
+data/h3_asset_index.xml
+# H3 生物属性表由 export_assets.py 从 CRTRAITS.TXT 导出, 不入库。
+data/h3_creatures.csv
+!.gitignore

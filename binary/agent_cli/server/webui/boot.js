@@ -25,10 +25,24 @@
     })
     .then(function (me) {
       if (!me) return;
-      if (me.role !== 'admin') { go('/chat'); return; }
+      if (me.role !== 'admin' && me.role !== 'superadmin') { go('/chat'); return; }
       var s = document.createElement('script');
       s.src = APP_SRC;
       document.body.appendChild(s);
     })
     .catch(function () { go('/login'); });
+
+  // 后退从 bfcache 恢复整页时不会重新跑上面的鉴权; 这里补一次, 已退出就踢回登录页。
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) { go('/login'); return null; }
+        return r.json();
+      })
+      .then(function (me) {
+        if (me && me.role !== 'admin' && me.role !== 'superadmin') go('/chat');
+      })
+      .catch(function () { go('/login'); });
+  });
 })();

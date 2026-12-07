@@ -6,7 +6,7 @@
    页面:
      /            Agent 列表(只有 server 有; cli 的 / 直接是对话页)
      /agent?id=   单个 agent 的对话 + 任务日志(两边都有)
-     /tasks       全部任务(server)
+     全部任务记录已移到管理后台「任务记录」页。
 
    约定:
      - 管理台的"任务日志"列 origin=user/chat(人下发的, 群聊派活也算); agent 内部派活不算一条用户任务。
@@ -19,7 +19,7 @@ const api = (p) => '/api/' + p;
 const QS = new URLSearchParams(location.search);
 // URL 里的这个哨兵表示"当前是新建任务态", 刷新/窗口隐藏恢复都不能被历史任务顶掉。
 const NEW_TASK_MARK = '__new__';
-// 手机壳 mobile.html 带 .is-mobile; 桌面 index.html / tasks.html 不带。
+// 手机壳 mobile.html 带 .is-mobile; 桌面 index.html 不带。
 // 手机分支只加行为, 数据与渲染函数仍是同一套。
 const IS_MOBILE = document.body.classList.contains('is-mobile');
 // 手机导航: L1 主机页 → L2 工作区(会话 | 文件 | 历史 | 代码预览)
@@ -157,7 +157,7 @@ const AG_OLDER = {};        // taskId -> { events: [...], offset: n }
 let TOOL_OUT = {};
 const taskEvents = (t) => {
   const id = t && taskId(t);
-  const base = (meta(t) || {}).events || [];
+  const base = ((meta(t) || {}).events || []).filter(e => e && e.type !== 'system_prompt');
   const older = id ? AG_OLDER[id] : null;
   return older ? older.events.concat(base) : base;
 };
@@ -1045,8 +1045,9 @@ function renderHead() {
 
   const running = AG.tasks.filter(isRunning).sort((a, b) => meta(b).startMs - meta(a).startMs)[0];
   // 对话上方只留"这条任务正在跑, 要不要停": 删除走左栏每条任务的 ×,
-  // 全部任务走 /tasks 页面(不占对话的地方)。
+  // 全部任务走管理后台「任务记录」页(不占对话的地方)。
   acts.innerHTML = `${running ? '<button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnCancelTask" type="button">取消任务</button>' : ''}
+    <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnSystemPrompt" type="button" title="查看本会话实际使用的系统提示词">系统提示词</button>
     <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnRefresh" type="button">刷新</button>`;
   const c = document.getElementById('btnCancelTask');
   if (c) c.onclick = async () => {
@@ -1059,6 +1060,26 @@ function renderHead() {
     AG.sig = '';
     if (AG.sel) AG.detailLoaded[AG.sel] = false;   // 手动刷新: 详情也重拉
     loadTasks();
+  };
+  document.getElementById('btnSystemPrompt').onclick = async () => {
+    const id = AG.sel;
+    if (!id) { if (window.JzUI) JzUI.toast('先选一个会话', 'warn'); return; }
+    const btn = document.getElementById('btnSystemPrompt');
+    btn.disabled = true;
+    try {
+      const j = await getJson(api('agent/system-prompt?taskId=' + encodeURIComponent(id)));
+      if (!window.JzUI || !JzUI.dialog) { alert(j.systemPrompt || '（空）'); return; }
+      await JzUI.dialog({
+        title: '当前会话系统提示词',
+        size: 'lg',
+        body: '<pre class="jz-log" style="max-height:60vh;overflow:auto">' + esc(j.systemPrompt || '') + '</pre>',
+        actions: [{ text: '关闭', value: 'close' }]
+      });
+    } catch (e) {
+      if (window.JzUI) JzUI.toast(e.message || '读取失败', 'fail');
+    } finally {
+      btn.disabled = false;
+    }
   };
   if (IS_MOBILE) {
     // 手机顶部只留状态点: idle/busy/offline 由 CSS 上色 + 呼吸动画
@@ -2375,7 +2396,6 @@ function initChatPage() {
   initSplitter();      // 侧栏宽度可拖
   // rail 底部的 ⚙ 先只占位: 功能待定(设置目前仍从输入区上方的「⚙ 设置」进)
   on('railSettings', null);
-  on('railTasks', () => { location.href = 'tasks'; });
   on('btnFsRefresh', () => fsEnter(true));
   on('btnSideCollapse', () => { FS.collapsed = !FS.collapsed; fsApplyCollapse(); });
   on('btnFsCollapse', () => { FS.open = {}; fsRender(); });

@@ -7,17 +7,12 @@
 <link rel="stylesheet" href="/ui/tokens.css">
 <link rel="stylesheet" href="/ui/base.css">
 <link rel="stylesheet" href="/ui/components.css">
+<link rel="stylesheet" href="/ui/site-header.css">
 <style>
   html { height: 100%; }
   body { margin: 0; background: var(--jz-bg); color: var(--jz-text);
     display: flex; flex-direction: column; height: 100%; }
-  #top {
-    display: flex; align-items: center; gap: 12px;
-    padding: 12px 20px; border-bottom: 1px solid var(--jz-border, #2a2f3a);
-  }
-  #top .title { font-size: 14px; font-weight: 600; }
-  #top .who { font-size: 12px; color: var(--jz-text-dim, #8b93a3); }
-  #top .sp { flex: 1; }
+  /* 顶栏样式统一由 /ui/site-header.css 提供 */
   #mid { display: flex; flex: 1; min-height: 0; }
   #tabs { width: 176px; flex: 0 0 176px; padding: 12px 10px;
     border-right: 1px solid var(--jz-border, #2a2f3a); }
@@ -27,23 +22,43 @@
   }
   .tab:hover { background: rgba(0,0,0,.05); }
   .tab.is-active { background: var(--jz-accent-weak); color: var(--jz-text); }
-  #body { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 20px 40px; }
+  #body { flex: 1; min-width: 0; min-height: 0; overflow: hidden;
+    padding: 16px 20px 24px; display: flex; flex-direction: column; }
   .ch-group { margin-bottom: 18px; }
   .ch-group__name {
     font-size: 12px; color: var(--jz-text-dim, #8b93a3);
     padding: 6px 0 4px; letter-spacing: .3px;
   }
+  .ch-list {
+    border: 1px solid var(--jz-border);
+    border-radius: var(--jz-r-2);
+    background: var(--jz-panel);
+    overflow: hidden;
+  }
   .ch-row {
     display: flex; align-items: center; gap: 8px;
-    padding: 7px 10px; border-radius: 6px; font-size: 13px;
+    min-height: 44px; padding: 8px 12px;
+    border-bottom: 1px solid var(--jz-border); font-size: 13px;
   }
-  .ch-row:hover { background: rgba(0,0,0,.04); }
+  .ch-row:last-child { border-bottom: 0; }
+  .ch-row:hover, .ch-row:focus-within { background: var(--jz-panel-2); }
   .ch-row .hash { opacity: .45; }
-  .ch-row .sub { font-size: 11px; color: var(--jz-text-dim, #8b93a3); }
-  .ch-row .jz-btn { margin-left: auto; }
-  .panel { display: none; }
-  .panel.is-active { display: block; }
-  .bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .ch-row .name { font-weight: 600; }
+  .ch-row .sub { font-size: 11px; color: var(--jz-muted); }
+  .ch-row .sp { flex: 1; }
+  .ch-row .row-acts {
+    display: flex; gap: 6px; flex: none;
+    opacity: 0; transition: opacity .12s ease;
+  }
+  .ch-row:hover .row-acts, .ch-row:focus-within .row-acts { opacity: 1; }
+  .panel { display: none; flex: 1; min-height: 0; flex-direction: column; }
+  .panel.is-active { display: flex; }
+  .bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex: none; }
+  /* 组件层只给样式, 占满剩余高度由页面布局负责 */
+  .panel > .jz-table-wrap { flex: 1 1 auto; min-height: 80px; overflow: auto; }
+  #channelListWrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #channelAdmin { flex: 1; min-height: 0; overflow: auto; }
+  #memberDetail, #ctxDetail { flex: 1; min-height: 0; overflow: auto; }
   .bar .sp { flex: 1; }
   .grid2 { display: grid; grid-template-columns: 300px minmax(0,1fr); gap: 16px; }
   .list-item {
@@ -73,20 +88,23 @@
 </style>
 </head>
 <body>
-<div id="top">
-  <span class="title">管理后台</span>
-  <span class="who" id="who"></span>
-  <span class="sp"></span>
-  <a class="jz-btn jz-btn--ghost jz-btn--sm" href="/chat">群聊</a>
-  <a class="jz-btn jz-btn--ghost jz-btn--sm" href="/agent">控制台</a>
-  <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnLogout">退出</button>
-</div>
+<header class="jz-site-header">
+  <a class="jz-site-brand" href="/">JZ Agent</a>
+  <nav class="jz-site-nav">
+    <a href="/chat">群聊</a>
+    <a href="/agent">控制台</a>
+    <a href="/manage">管理后台</a>
+  </nav>
+  <span class="jz-site-spacer"></span>
+  <span class="jz-site-user" data-user-name></span>
+  <button class="jz-btn jz-btn--ghost jz-btn--sm" data-logout hidden>退出</button>
+</header>
 
 <div id="mid">
 <nav id="tabs">
   <div class="tab is-active" data-tab="users">用户</div>
   <div class="tab" data-tab="channels">群聊</div>
-  <div class="tab" data-tab="ctx">上下文</div>
+  <div class="tab" data-tab="tasks">任务记录</div>
   <div class="tab" data-tab="billing">计费</div>
   <div class="tab" data-tab="bots">Bot</div>
 </nav>
@@ -96,36 +114,13 @@
   <!-- 用户 -->
   <div class="panel is-active" data-panel="users">
     <div class="bar">
-      <span class="jz-label" style="margin:0">用户自己用邀请链接注册；注册完成后到「协作空间」把他加进群聊</span>
-      <span class="sp"></span>
-      <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewInvite">+ 生成邀请链接</button>
+      <span class="jz-label" style="margin:0">已注册用户；可改角色、禁用/启用、重置密码。注册后到群聊页「成员」把他加进群。</span>
     </div>
     <div class="jz-table-wrap">
       <table class="jz-table" id="userTable">
         <thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建</th><th>最近登录</th><th class="jz-table__num">操作</th></tr></thead>
         <tbody></tbody>
       </table>
-    </div>
-
-    <h3 style="font-size:13px;margin:22px 0 8px">注册邀请</h3>
-    <div class="jz-table-wrap">
-      <table class="jz-table" id="inviteTable">
-        <thead><tr><th>邀请链接</th><th>状态</th><th>有效期</th><th class="jz-table__num">操作</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-  </div>
-
-  <!-- 空间 -->
-  <div class="panel" data-panel="spaces">
-    <div class="bar">
-      <span class="jz-label" style="margin:0">协作空间 = 成员(人 + bot)的权限边界，空间内可以有多个群聊</span>
-      <span class="sp"></span>
-      <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewSpace">+ 新建空间</button>
-    </div>
-    <div class="grid2">
-      <div id="spaceList"></div>
-      <div id="spaceDetail"><div class="empty">选择左侧空间查看成员</div></div>
     </div>
   </div>
 
@@ -144,26 +139,64 @@
     </div>
   </div>
 
-  <!-- 群聊管理 -->
+  <!-- 群聊管理(一个群聊就是一个空间: 成员与上下文都收在这里) -->
   <div class="panel" data-panel="channels">
-    <div class="bar">
-      <span class="jz-label" style="margin:0">全部群聊（一空间一群，不显示空间）；改名与删除暂未开放（服务端未提供接口）</span>
-      <span class="sp"></span>
-      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshChannels">刷新</button>
+    <div id="channelListWrap">
+      <div class="bar">
+        <span class="jz-label" style="margin:0">全部群聊；新建在这里。点「成员」或「上下文」查看这个群的详情。</span>
+        <span class="sp"></span>
+        <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshChannels">刷新</button>
+        <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewChannelAdmin">+ 新建群聊</button>
+      </div>
+      <div id="channelAdmin" class="ch-list"><div class="empty">加载中…</div></div>
     </div>
-    <div id="channelAdmin"><div class="empty">加载中…</div></div>
+
+    <!-- 群成员详情 -->
+    <div id="memberDetail" hidden style="margin-top:4px">
+      <div class="bar">
+        <b id="memberDetailName" style="font-size:14px"></b>
+        <span class="sp"></span>
+        <button class="jz-btn jz-btn--ghost jz-btn--sm" data-back-channels>← 返回群列表</button>
+      </div>
+      <div id="spaceDetail"><div class="empty">加载中…</div></div>
+    </div>
+
+    <!-- 上下文详情 -->
+    <div id="ctxDetail" hidden style="margin-top:4px">
+      <div class="bar">
+        <b id="ctxDetailName" style="font-size:14px"></b>
+        <span class="sp"></span>
+        <button class="jz-btn jz-btn--ghost jz-btn--sm" data-back-channels>← 返回群列表</button>
+        <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshCtx">刷新</button>
+      </div>
+      <div class="jz-table-wrap">
+        <table class="jz-table" id="ctxTable">
+          <thead><tr><th>频道</th><th>Bot</th><th class="jz-table__num">上下文代</th><th class="jz-table__num">上下文消息数</th><th>最后活动</th><th class="jz-table__num">操作</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
   </div>
 
-  <!-- 上下文管理 -->
-  <div class="panel" data-panel="ctx">
+  <!-- 任务记录 -->
+  <div class="panel" data-panel="tasks">
     <div class="bar">
-      <span class="jz-label" style="margin:0">每个 (频道 × bot) 一条上下文链；「压缩」=让 bot 把当前上下文折叠成摘要（不回复用户），「重置」=归档旧上下文、下次 @bot 从全新上下文开始</span>
+      <span class="jz-label" style="margin:0">用户派活记录；点行到控制台继续对话</span>
       <span class="sp"></span>
-      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshCtx">刷新</button>
+      <select class="jz-input" id="taskAgentFilter" style="width:130px"><option value="">全部 agent</option></select>
+      <select class="jz-input" id="taskStateFilter" style="width:130px">
+        <option value="">全部状态</option>
+        <option value="TASK_STATE_SUBMITTED">排队中</option>
+        <option value="TASK_STATE_WORKING">执行中</option>
+        <option value="TASK_STATE_COMPLETED">已完成</option>
+        <option value="TASK_STATE_FAILED">失败</option>
+        <option value="TASK_STATE_CANCELED">已取消</option>
+      </select>
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshTasks">刷新</button>
     </div>
     <div class="jz-table-wrap">
-      <table class="jz-table" id="ctxTable">
-        <thead><tr><th>频道</th><th>Bot</th><th class="jz-table__num">上下文代</th><th class="jz-table__num">上下文消息数</th><th>最后活动</th><th class="jz-table__num">操作</th></tr></thead>
+      <table class="jz-table" id="taskTable">
+        <thead><tr><th>提交时间</th><th>指令</th><th>agent</th><th>状态</th><th>耗时</th><th class="jz-table__num">操作</th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
@@ -205,6 +238,7 @@
 </div>
 
 <script src="/common.js"></script>
+<script src="/ui/site-header.js"></script>
 <script src="/manage.js"></script>
 </body>
 </html>

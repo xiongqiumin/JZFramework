@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-初始化 agent_cli server 的账号库(chat.db)并创建/重置第一个管理员密码。
+初始化 agent_cli server 的账号库(chat.db)并创建/重置第一个超级管理员密码。
 
   python tools/init_db.py --data build/binary/bin/Debug/data
   python tools/init_db.py --data ... --password my-secret
@@ -124,8 +124,8 @@ def main() -> int:
     ap.add_argument("--reset", action="store_true", help="删掉已有 chat.db 重建(危险)")
     args = ap.parse_args()
 
-    if args.password and len(args.password) < 8:
-        print("密码至少 8 个字符")
+    if args.password and len(args.password) < 6:
+        print("密码至少 6 个字符")
         return 1
 
     data_dir = os.path.abspath(args.data)
@@ -158,7 +158,7 @@ def main() -> int:
             uid = row[0]
             conn.execute(
                 "UPDATE users SET token_hash=?, password_salt=?, password_hash=?,"
-                " role='admin', status='active' WHERE id=?",
+                " role='superadmin', status='active' WHERE id=?",
                 (uid, salt, digest, uid))
         else:
             uid = "u%d-1" % now
@@ -166,14 +166,14 @@ def main() -> int:
                 "INSERT INTO users(id, name, token_hash, password_salt, password_hash,"
                 " role, status, created_at, last_login_at, created_by)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (uid, args.name, uid, salt, digest, "admin", "active", now, 0, "init_db"))
+                (uid, args.name, uid, salt, digest, "superadmin", "active", now, 0, "init_db"))
         # 改密后旧会话必须全部失效
         conn.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         conn.commit()
 
         print("")
         print("数据库: %s" % db_path)
-        print("管理员: %s" % args.name)
+        print("超级管理员: %s" % args.name)
         print("登录密码: %s" % password)
         print("")
         print("⚠ 密码只显示这一次。打开 http(s)://<server>/login 用账号密码登录。")

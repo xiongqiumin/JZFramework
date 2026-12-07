@@ -1,10 +1,11 @@
-// 注册页: 邀请链接里带 code, 填名字 + 密码建号并直接登录。
+// 注册页: 邀请链接里带 code, 填名字 + 两次密码建号并直接登录。
 (function () {
   'use strict';
 
   const form = document.getElementById('regForm');
   const nameInput = document.getElementById('name');
   const pwInput = document.getElementById('password');
+  const pwConfirmInput = document.getElementById('passwordConfirm');
   const errBox = document.getElementById('err');
   const btn = document.getElementById('submitBtn');
   const code = new URLSearchParams(location.search).get('invite') || '';
@@ -23,7 +24,10 @@
     const name = (nameInput.value || '').trim();
     const password = pwInput.value || '';
     if (!name) { showErr('请填写名字'); nameInput.focus(); return; }
-    if (password.length < 8) { showErr('密码至少 8 位'); pwInput.focus(); return; }
+    if (password.length < 6) { showErr('密码至少 6 位'); pwInput.focus(); return; }
+    if (password !== (pwConfirmInput.value || '')) {
+      showErr('两次输入的密码不一致'); pwConfirmInput.focus(); return;
+    }
 
     showErr('');
     btn.disabled = true;

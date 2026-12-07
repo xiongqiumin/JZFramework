@@ -5,6 +5,8 @@
 (function () {
   'use strict';
 
+  const isAdminRole = function (role) { return role === 'admin' || role === 'superadmin'; };
+
   const S = {
     me: null,
     spaces: [],
@@ -25,16 +27,6 @@
   function avatarChar(name) {
     const s = String(name || '?').trim();
     return s ? s.slice(0, 1).toUpperCase() : '?';
-  }
-
-  // 顶栏按角色渲染: 管理员能看到 控制台/管理/任务 入口和「邀请」; 普通用户只有群聊。
-  function renderTopBar() {
-    const admin = !!(S.me && S.me.role === 'admin');
-    $('topNav').hidden = !admin;
-    $('meChip').textContent = (S.me ? S.me.name : '') + (admin ? ' · 管理员' : '');
-    $('sideFoot').style.display = admin ? '' : 'none';
-    $('btnNewChannel').hidden = !admin;
-    $('btnInvite').hidden = !admin;
   }
 
   // 左侧 = 扁平群聊列表: 所有空间下的群平铺成一个列表, 不显示空间分组。
@@ -79,7 +71,7 @@
         (isFail ? ' is-fail' : '');
       el.innerHTML = '<span class="dot"></span><span class="name">' + JZ.esc(m.name) + '</span>' +
         '<span class="tag">' + (isBot ? (isFail ? '⚠ 需干预' : 'BOT')
-          : (m.role === 'admin' ? '管理员' : '成员')) + '</span>';
+          : (m.role === 'superadmin' ? '超级管理员' : (m.role === 'admin' ? '管理员' : '成员'))) + '</span>';
       el.title = isBot ? (m.description || ('由 ' + (m.agentId || '') + ' 提供')) : '';
       // 失败态的 bot 可点击: 管理员弹恢复框, 普通用户提示需管理员处理
       if (isFail) {
@@ -92,7 +84,7 @@
 
   // bot 失败态恢复: 管理员点击右侧失败 bot → 弹框(原因 + 恢复 / 恢复并重置上下文)
   function botFailDialog(m) {
-    const admin = !!(S.me && S.me.role === 'admin');
+    const admin = !!(S.me && isAdminRole(S.me.role));
     const reason = m.failReason || '任务执行失败';
     if (!admin) {
       JZ.toast('「' + m.name + '」出现内部错误，需管理员处理', 'warn');
@@ -148,14 +140,14 @@
     });
     (m.links || []).forEach(function (l) { html += snapHtml(l); });
     html += '<div class="msg-tools">';
-    if (m.taskId && S.me && S.me.role === 'admin') {
+    if (m.taskId && S.me && isAdminRole(S.me.role)) {
       // 任务详情 → 控制台对话: /agent?id=<agent>&task=<taskId>, 管理员可继续说, 回复自动回群
       const ag = String(m.senderId || '').split('#')[0];
       const q = ag ? '?id=' + encodeURIComponent(ag) + '&task=' : '?task=';
       html += '<a class="msg-tool" href="/agent' + q + encodeURIComponent(m.taskId) +
         '" target="_blank" rel="noopener">去控制台继续 ↗</a>';
     }
-    if (S.me && (S.me.role === 'admin' || m.senderId === S.me.id)) {
+    if (S.me && (isAdminRole(S.me.role) || m.senderId === S.me.id)) {
       html += '<button class="msg-tool" data-del="' + JZ.esc(m.id) + '">删除</button>';
     }
     html += '</div></div></div>';
@@ -540,35 +532,7 @@
     $('members').classList.toggle('is-open');
   });
 
-  $('btnLogout').addEventListener('click', function () {
-    JZ.api('/api/auth/logout', { method: 'POST' }).then(function () {
-      location.replace('/login');
-    }).catch(function () { location.replace('/login'); });
-  });
-
-  // 新建群聊: 直接建群(不选空间), 建群后可用「邀请成员」拉人进群
-  $('btnNewChannel').addEventListener('click', function () {
-    $('dlgChannelName').value = '';
-    $('dlgChannel').hidden = false;
-    $('dlgChannelName').focus();
-  });
-
-  Array.prototype.forEach.call(document.querySelectorAll('#dlgChannel [data-close]'), function (el) {
-    el.addEventListener('click', function () { $('dlgChannel').hidden = true; });
-  });
-
-  $('dlgChannelOk').addEventListener('click', function () {
-    const name = $('dlgChannelName').value.trim();
-    if (!name) { JZ.toast('请填写群名', 'warn'); return; }
-    JZ.api('/api/channels', { method: 'POST', body: { name: name } })
-      .then(function () {
-        $('dlgChannel').hidden = true;
-        return loadChannels();
-      })
-      .catch(function (e) { JZ.toast('创建失败: ' + e.message, 'fail'); });
-  });
-
-  // ---------------------------------------------------------------- 管理员: 邀请进当前群所在空间
+  // ---------------------------------------------------------------- 通用弹窗(恢复消息等)
   function dialog(title, bodyHtml, footHtml) {
     $('dlgTitle').textContent = title;
     $('dlgBody').innerHTML = bodyHtml;
@@ -580,61 +544,9 @@
   }
   $('dlgX').addEventListener('click', function () { $('dlg').hidden = true; });
 
-  function inviteDialog() {
-    if (!S.channel) { JZ.toast('先选一个群聊', 'warn'); return; }
-    const spaceId = S.channel.spaceId;
-    Promise.all([
-      JZ.api('/api/admin/bots'),
-      JZ.api('/api/admin/users'),
-      JZ.api('/api/space/members?spaceId=' + encodeURIComponent(spaceId))
-    ]).then(function (rr) {
-      const bots = rr[0].bots || [];
-      const users = rr[1].users || [];
-      const inSpace = (rr[2].members || []).filter(function (m) { return m.kind === 'user'; })
-        .map(function (m) { return m.refId; });
-      const botOpts = bots.map(function (b) {
-        return '<option value="' + JZ.esc(b.key) + '">' + JZ.esc(b.name) +
-          ' @ ' + JZ.esc(b.agentName) + (b.online ? '' : '（离线）') + '</option>';
-      }).join('') || '<option value="">（没有已上报的 bot）</option>';
-      const userOpts = users.filter(function (u) {
-        return u.status === 'active' && inSpace.indexOf(u.id) < 0;
-      }).map(function (u) {
-        return '<option value="' + JZ.esc(u.id) + '">' + JZ.esc(u.name) +
-          (u.role === 'admin' ? '（管理员）' : '') + '</option>';
-      }).join('') || '<option value="">（没有可添加的用户）</option>';
-
-      dialog('邀请进「' + S.channel.name + '」所在空间',
-        '<div class="jz-field"><label class="jz-label">邀请用户</label>' +
-        '<select class="jz-input" id="invUser">' + userOpts + '</select></div>' +
-        '<div class="jz-field"><label class="jz-label">邀请 bot（来自 cli 配置的 bots[]）</label>' +
-        '<select class="jz-input" id="invBot">' + botOpts + '</select></div>',
-        '<button class="jz-btn jz-btn--primary" id="invOk">加入</button>' +
-        '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
-
-      $('invOk').addEventListener('click', function () {
-        const add = [];
-        const u = $('invUser').value;
-        const b = $('invBot').value;
-        if (u) add.push({ kind: 'user', id: u });
-        if (b) add.push({ kind: 'bot', id: b });
-        if (!add.length) { JZ.toast('没有可邀请的对象', 'warn'); return; }
-        JZ.api('/api/admin/space/members', { method: 'POST', body: { spaceId: spaceId, add: add } })
-          .then(function () {
-            $('dlg').hidden = true;
-            JZ.toast('已加入', 'ok');
-            if (S.channel) selectChannel(S.channel.id, S.channel.spaceId, S.channel.name);
-          })
-          .catch(function (e) { JZ.toast(e.message, 'fail'); });
-      });
-    }).catch(function (e) { JZ.toast(e.message, 'fail'); });
-  }
-
-  $('btnInvite').addEventListener('click', inviteDialog);
-
   // ---------------------------------------------------------------- 启动
   JZ.api('/api/auth/me').then(function (me) {
     S.me = me;
-    renderTopBar();
     return loadChannels();
   }).then(function () {
     openStream();

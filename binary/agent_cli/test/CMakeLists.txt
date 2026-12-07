@@ -85,6 +85,41 @@ add_custom_command(TARGET agent_cli_test POST_BUILD
             -P ${JZFRAMEWORK_ROOT_DIR}/cmake/copy_if_absent.cmake
     COMMENT "Place test_llm.json next to agent_cli_test (sample if absent)")
 
+# ---------------------------------------------------------------------------
+# judge_agent 已改为**进程内类**(judge_agent.h/.cpp), 不再有独立 exe:
+#   源码并入下面的 agent_server_test, 在评测进程的事件循环里给页面打分(真 LLM)。
+# ---------------------------------------------------------------------------
+# agent_server_test —— server 群聊链路评测程序(不是 ctest 条目, 手动跑, 需要真模型):
+#   初始化数据库 -> 拉起真实 agent_cli_server -> 建群/拉 bot/邀请客户 -> 客户 @bot 派活 ->
+#   轮询 bot 回复 -> expect 验证。用例在 benchmark/server(纯数据, 格式对齐 benchmark/data)。
+#       cd build/test/bin/<配置>
+#       agent_server_test.exe --cases 'server_hello' --no-color
+# ---------------------------------------------------------------------------
+add_executable(agent_server_test
+    agent_server_test.cpp
+    judge_agent.h
+    judge_agent.cpp
+)
+target_include_directories(agent_server_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(agent_server_test PRIVATE agent_cli_packet agent_tool)
+set_target_properties(agent_server_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${JZ_TEST_BIN_DIR}/$<CONFIG>")
+
+# 评测集 benchmark/server(纯数据) 随构建拷到 exe 同目录 data/agent_server_test
+add_custom_command(TARGET agent_server_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/../benchmark/server"
+            "$<TARGET_FILE_DIR:agent_server_test>/data/agent_server_test"
+    COMMENT "Copy benchmark/server evaluation set next to agent_server_test (data/agent_server_test)")
+
+# 模型配置: 读 exe 同目录 test_llm.json(与 agent_cli_test / judge_agent 同一份)
+add_custom_command(TARGET agent_server_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+            -Dsrc=${CMAKE_CURRENT_SOURCE_DIR}/test_llm.json
+            -Ddst=$<TARGET_FILE_DIR:agent_server_test>/test_llm.json
+            -P ${JZFRAMEWORK_ROOT_DIR}/cmake/copy_if_absent.cmake
+    COMMENT "Place test_llm.json next to agent_server_test (sample if absent)")
+
 #   test_codex/test_codex_bench.py —— 用 **Codex SDK** 跑 benchmark 的同一批用例(与 agent_cli_test
 #       同套用例/工程骨架/验证命令), 用来和 agent_cli 的通过率做对比。
 #       ⚠ 真模型 + 真 Codex 回合, 全量一轮动辄几十分钟, **不再注册 ctest**(2026-11-09 移除),

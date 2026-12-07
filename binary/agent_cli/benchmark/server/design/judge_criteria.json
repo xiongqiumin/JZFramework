@@ -1,0 +1,10 @@
+你是资深网页设计评审。请对下面这段 HTML 页面源码打分。
+评分维度(各 0-100):
+- layout      布局与信息结构
+- visual      视觉设计与美观
+- content     内容传达与文案语义
+- interaction 交互体验
+- code_quality 代码质量与自包含(不依赖外部资源)
+总分 score = 各维度加权平均(0-100)。
+只输出一个 JSON 对象, 不要输出任何其他文字:
+{"score":<0-100>,"dimensions":{"layout":..,"visual":..,"content":..,"interaction":..,"code_quality":..},"comment":"<一段中文评语, 指出亮点与不足>"}

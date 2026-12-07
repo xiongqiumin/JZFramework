@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>产品介绍 · 示例</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f5f6f8; color: #1f2328; }
+  .hero { padding: 80px 24px; text-align: center; background: linear-gradient(135deg, #4f7cff, #6f5bff); color: #fff; }
+  .hero h1 { font-size: 44px; margin: 0 0 12px; }
+  .hero p { font-size: 18px; opacity: .9; margin: 0 auto 28px; max-width: 520px; }
+  .btn { display: inline-block; padding: 12px 28px; border-radius: 999px; background: #fff; color: #4f7cff; font-weight: 600; text-decoration: none; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; padding: 48px 24px; max-width: 960px; margin: 0 auto; }
+  .card { background: #fff; border-radius: 14px; padding: 24px; box-shadow: 0 2px 10px rgba(0,0,0,.06); }
+  .card h3 { margin: 0 0 8px; }
+  .card p { margin: 0; color: #57606a; line-height: 1.6; }
+  footer { text-align: center; padding: 24px; color: #8a919c; }
+</style>
+</head>
+<body>
+  <section class="hero">
+    <h1>JZ Framework</h1>
+    <p>一套让 Agent 真正干活的运行时：终端、文件、模型、工具面，全在一处。</p>
+    <a class="btn" href="#features">了解特性</a>
+  </section>
+  <section class="grid" id="features">
+    <div class="card"><h3>多队列并发</h3><p>4 路并行 worker，忙时自动排队，长任务不被拖垮。</p></div>
+    <div class="card"><h3>上下文记忆</h3><p>按会话持久化，Token 压缩自动折叠历史，连续对话不断线。</p></div>
+    <div class="card"><h3>统一工具面</h3><p>终端、文件、网络、验证脚本，一套 API 全部覆盖。</p></div>
+  </section>
+  <footer>© 2026 JZ Agent</footer>
+</body>
+</html>

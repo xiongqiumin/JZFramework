@@ -1,0 +1,9 @@
+{
+  "name": "server_hello_page",
+  "purpose": "server 最小页面用例：agent 用 publish_preview 发布一个含 Hello 的自包含页面，verify 检查产物。",
+  "prompt": "用 publish_preview 工具发布一个最简单的页面：content 传完整自包含的 HTML（CSS/JS 内联，不引用外部 CDN/字体/图片），页面正文显示 Hello, JZ Agent。",
+  "maxAttempts": 3,
+  "timeout": 60,
+  "verify": "python ${data}/design/hello_verify.py --root ${root}",
+  "retryHint": "上一次发布的页面没有通过检查。要求：用 publish_preview 发布 preview.html，正文必须包含 \"Hello, JZ Agent\"（不区分大小写），HTML 必须自包含（不要引用外部资源）。"
+}

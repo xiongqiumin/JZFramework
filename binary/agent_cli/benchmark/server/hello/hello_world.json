@@ -1,0 +1,11 @@
+{
+  "name": "server_hello",
+  "purpose": "server 最小对话用例：只测 bot 能否正常回复（不发布页面、不调工具）。",
+  "prompt": "回复一句「你好」即可，不需要调用任何工具，也不要发布页面。",
+  "maxAttempts": 3,
+  "timeout": 30,
+  "expect": {
+    "contains": "你好"
+  },
+  "retryHint": "上一次没有正常回复。只需要在对话里回复「你好」，不要调用任何工具、不要做多余操作。"
+}

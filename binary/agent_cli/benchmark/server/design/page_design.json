@@ -1,0 +1,10 @@
+{
+  "name": "page_design",
+  "purpose": "页面设计评测：agent 按需求产出产品介绍页 preview.html（自包含 HTML），verify 检查产物基础结构，打分由 judge_agent 按 judge_criteria.json 执行。",
+  "prompt": "为一个叫「智连云盒」的物联网边缘网关设计一个产品介绍页。要求：\n1) 页面自包含：完整 HTML（CSS/JS 内联），不引用外部 CDN/字体/图片；\n2) 包含首屏 Hero（产品名 + 一句价值主张 + 引导按钮）、三个特性卡片、一个使用场景/架构示意、页脚；\n3) 视觉现代简洁，有渐变与层次，适配移动端；\n4) 用 publish_preview 发布：content 传完整 HTML，path 用默认 preview.html。",
+  "maxAttempts": 3,
+  "timeout": 300,
+  "verify": "python ${data}/design/design_verify.py --root ${root}",
+  "judge": "design/judge_criteria.json",
+  "retryHint": "上一次设计的页面没有通过基础检查。要求：用 publish_preview 发布 preview.html（自包含 HTML），页面需包含产品名、价值主张、三个特性卡片、使用场景与页脚。"
+}

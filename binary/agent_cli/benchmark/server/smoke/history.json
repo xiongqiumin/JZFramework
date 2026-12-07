@@ -1,0 +1,10 @@
+{
+  "name": "smoke_history",
+  "purpose": "群聊历史会话冒烟: setup 先写旧消息并重置, C++ 再派活, verify 检查新任务不回放旧历史且不重复当前消息。",
+  "prompt": "早 HISTORY-SMOKE-CASE",
+  "maxAttempts": 1,
+  "timeout": 120,
+  "setup": "history_setup.py",
+  "verify": "python ${data}/smoke/history_verify.py --server ${server} --token ${token} --channel ${channel} --bot ${bot} --bot-name ${botName} --space ${space} --root ${root}",
+  "retryHint": ""
+}

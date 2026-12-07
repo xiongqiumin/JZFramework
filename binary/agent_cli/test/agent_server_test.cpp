@@ -109,6 +109,9 @@ struct ServerCase
     std::string expectContains;
     std::string expectEquals;
     bool expectCaseInsensitive = false;
+    // setup 脚本: 相对用例 json 所在目录, 环境就绪后、C++ 提交 case.prompt 前同步执行。
+    // 参数与 agent_cli_test 同语义, 另注入本用例的 server/token/channel/bot 现场。
+    std::string setup;
     std::string verifyCmd;    // 页面产物验证(后续接入)
     std::string judge;        // 评分标准(后续接入)
     std::string sourceDir;
@@ -127,6 +130,8 @@ static bool parseCaseObject(const Json::Value &root, const std::string &src, Ser
                    ? root["prompt"].asString() : "";
     c.maxAttempts = root.isMember("maxAttempts") ? root["maxAttempts"].asInt() : 3;
     c.timeoutMs = (root.isMember("timeout") ? root["timeout"].asInt() : 30) * 1000;
+    c.setup = (root.isMember("setup") && root["setup"].isString())
+                  ? root["setup"].asString() : "";
     c.verifyCmd = (root.isMember("verify") && root["verify"].isString())
                       ? root["verify"].asString() : "";
     c.judge = (root.isMember("judge") && root["judge"].isString())
@@ -548,6 +553,7 @@ private:
         m_result.name = m_case.name;
         m_adminToken.clear();
         m_customerToken.clear();
+        m_customerName.clear();
         m_channelId.clear();
         m_spaceId.clear();
         m_botKey.clear();
@@ -939,6 +945,7 @@ private:
                 }
                 m_customerToken = j["token"].asString();
                 m_customerId = j["id"].asString();
+                m_customerName = "客户一";
                 jzDebug().nospace() << clr(CLR_GRAY) << "[server_test] 客户已注册: "
                                     << m_customerId.c_str() << clr(CLR_RESET);
                 stepAddCustomer();
@@ -986,8 +993,25 @@ private:
                             has = "yes";
                 jzDebug().nospace() << clr(CLR_GRAY) << "[server_test] 右侧群成员列表已包含客户: "
                                     << has.c_str() << clr(CLR_RESET);
-                stepSendMention();
+                stepSetup();
             });
+    }
+
+    // setup: 与 agent_cli_test 同语义 —— 环境就绪后、C++ 派活前同步跑一条 Python 客户端脚本。
+    void stepSetup()
+    {
+        if (m_case.setup.empty())
+        {
+            stepSendMention();
+            return;
+        }
+        std::string err;
+        if (!runSetupScript(m_case, err))
+        {
+            failCase("setup 脚本失败: " + err);
+            return;
+        }
+        stepSendMention();
     }
 
     void stepSendMention()
@@ -1164,6 +1188,74 @@ private:
         }
     }
 
+    bool runSetupScript(const ServerCase &c, std::string &err)
+    {
+        std::string path = c.setup;
+        if (!JZDir::isAbsolutePath(path))
+            path = c.sourceDir + "/" + path;
+        if (!JZFileInfo::exists(path))
+        {
+            err = "setup 脚本不存在: " + path;
+            return false;
+        }
+
+        // m_pythonCmd 可能是 "python" 或 "py -3", 直接拆成 program + args, 不经 cmd.exe。
+        std::string program;
+        std::vector<std::string> args;
+        {
+            std::stringstream ss(m_pythonCmd);
+            std::string tok;
+            while (ss >> tok)
+            {
+                if (program.empty()) program = tok;
+                else args.push_back(tok);
+            }
+        }
+        if (program.empty())
+        {
+            err = "没有可用的 python 解释器";
+            return false;
+        }
+        args.push_back(path);
+        args.push_back("--server");    args.push_back(m_httpBase);
+        args.push_back("--token");     args.push_back(m_adminToken);
+        args.push_back("--channel");   args.push_back(m_channelId);
+        args.push_back("--space");     args.push_back(m_spaceId);
+        args.push_back("--bot");            args.push_back(m_botKey);
+        args.push_back("--bot-name");       args.push_back(m_botName);
+        args.push_back("--admin-name");     args.push_back("admin");
+        args.push_back("--customer-token"); args.push_back(m_customerToken);
+        args.push_back("--customer-id");    args.push_back(m_customerId);
+        args.push_back("--customer-name");  args.push_back(m_customerName);
+        args.push_back("--root");           args.push_back(m_botDir);
+        args.push_back("--data");      args.push_back(m_dataDir);
+
+        JZProcess proc;
+        proc.setProcessChannelMode(JZProcess::MergedChannels);
+        if (!proc.start(program, args))
+        {
+            err = "无法启动 setup 脚本: " + m_pythonCmd + " " + path;
+            return false;
+        }
+        const int setupWaitMs = std::max(60000, m_case.timeoutMs + 30000);
+        if (!proc.waitForFinished(setupWaitMs))
+        {
+            proc.killProcess();
+            err = "setup 脚本超时(" + std::to_string(setupWaitMs / 1000) + "s): " + path;
+            return false;
+        }
+        int rc = proc.exitCode();
+        if (rc != 0)
+        {
+            err = "setup 脚本退出码 " + std::to_string(rc) + ": "
+                  + str_fromLocal(proc.readAllStandardOutput());
+            return false;
+        }
+        jzDebug().nospace() << clr(CLR_GRAY) << "[server_test] setup 完成: "
+                            << path.c_str() << clr(CLR_RESET);
+        return true;
+    }
+
     std::string expandVerifyCmd(const std::string &tpl, const std::string &root)
     {
         std::string s = tpl;
@@ -1171,6 +1263,17 @@ private:
         replaceAll(s, "${data}", m_dataDir);
         replaceAll(s, "${build}", root);
         replaceAll(s, "${runtime}", "");
+        // 让 verify 脚本能作为 HTTP 客户端继续提交/查询(环境仍由本程序构造)。
+        replaceAll(s, "${server}", m_httpBase);
+        replaceAll(s, "${token}", m_adminToken);
+        replaceAll(s, "${channel}", m_channelId);
+        replaceAll(s, "${space}", m_spaceId);
+        replaceAll(s, "${bot}", m_botKey);
+        replaceAll(s, "${botName}", m_botName);
+        replaceAll(s, "${adminName}", "admin");
+        replaceAll(s, "${customerToken}", m_customerToken);
+        replaceAll(s, "${customerId}", m_customerId);
+        replaceAll(s, "${customerName}", m_customerName);
         // 模板开头的 "python " 换成实际解释器(detectPython 的结果)
         if (s.compare(0, 7, "python ") == 0)
             s = m_pythonCmd + " " + s.substr(7);
@@ -1321,7 +1424,7 @@ private:
     int64_t m_sendMs = 0;
 
     std::string m_adminToken, m_customerToken, m_inviteCode;
-    std::string m_channelId, m_spaceId, m_botKey, m_botName, m_customerId;
+    std::string m_channelId, m_spaceId, m_botKey, m_botName, m_customerId, m_customerName;
     long long m_replySeq = 0;
     bool m_botReplySeen = false;
     std::string m_replyText;

@@ -1,0 +1,10 @@
+{
+  "name": "smoke_speakers",
+  "purpose": "上下文格式冒烟: admin/customer 各说一句普通群消息后, C++ 派活, verify 检查 bot 看到的上下文能正确区分说话人。",
+  "prompt": "继续 SPEAKER-SMOKE-CASE",
+  "maxAttempts": 1,
+  "timeout": 120,
+  "setup": "speakers_setup.py",
+  "verify": "python ${data}/smoke/speakers_verify.py --server ${server} --token ${token} --channel ${channel} --bot ${bot} --bot-name ${botName} --space ${space} --admin-name ${adminName} --customer-token ${customerToken} --customer-id ${customerId} --customer-name ${customerName} --root ${root}",
+  "retryHint": ""
+}

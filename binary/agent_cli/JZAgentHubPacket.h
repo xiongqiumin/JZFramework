@@ -36,6 +36,8 @@ enum
     HubPack_taskTurnTimeout,              // server -> cli: 单轮时长超限, 提示 cli 禁工具并注入总结词
     HubPack_fsReq,                        // server -> cli: 文件操作(列目录/读/新建/改名/删)
     HubPack_fsRes,                        // cli -> server: 上述结果
+    HubPack_groupInfoReq,                 // cli -> server: 查询当前群的群信息(群名/成员/记录/文件空间)
+    HubPack_groupInfoAck,                 // server -> cli: 上述结果
 };
 
 // cli -> server: 上线
@@ -231,6 +233,36 @@ public:
     int64_t mtime = 0;
     bool truncated = false;   // 读文件: 只给了前一段
     uint8_t encoding = 0;     // 0=raw body, 1=zlib
+};
+
+// cli -> server: 查询当前群的群信息(群聊记录/成员/文件空间), 仿 fsReq 的 reqId 请求-回包。
+// server 侧按 channelId 查聊天库, 回包给 cli 原样转给模型(bot 需要知道"群里是谁/聊过什么/
+// 文件放哪", 这些都在 server 的聊天库, cli 侧拿不到)。
+class JZHubPackGroupInfoReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;        // cli 生成, 回包对应
+    std::string channelId;    // 当前任务的群
+};
+
+class JZHubPackGroupInfoAck : public JZNetPack
+{
+public:
+    JZHubPackGroupInfoAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    std::string info;         // JSON: {channelId, channelName, members[], messages[], fileSpace{}}
+    uint8_t encoding = 0;     // 0=raw JSON, 1=zlib
 };
 
 // 控制面 JSON 载荷压缩: encoding=0 原始 JSON, 1=zlib。

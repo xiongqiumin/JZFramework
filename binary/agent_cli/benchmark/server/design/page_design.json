@@ -1,10 +1,10 @@
 {
   "name": "page_design",
-  "purpose": "页面设计评测：agent 按需求产出产品介绍页 preview.html（自包含 HTML），verify 检查产物基础结构，打分由 judge_agent 按 judge_criteria.json 执行。",
-  "prompt": "为一个叫「智连云盒」的物联网边缘网关设计一个产品介绍页。要求：\n1) 页面自包含：完整 HTML（CSS/JS 内联），不引用外部 CDN/字体/图片；\n2) 包含首屏 Hero（产品名 + 一句价值主张 + 引导按钮）、三个特性卡片、一个使用场景/架构示意、页脚；\n3) 视觉现代简洁，有渐变与层次，适配移动端；\n4) 用 publish_preview 发布：content 传完整 HTML，path 用默认 preview.html。",
+  "purpose": "页面设计评测：agent 按需求产出产品介绍页 preview.html（自包含 HTML）+ sync 到群空间，verify 检查产物基础结构，打分由 judge_agent 按 judge_criteria.json 执行。",
+  "prompt": "为一个叫「智连云盒」的物联网边缘网关设计一个产品介绍页。要求：\n1) 页面自包含：完整 HTML（CSS/JS 内联），不引用外部 CDN/字体/图片；\n2) 包含首屏 Hero（产品名 + 一句价值主张 + 引导按钮）、三个特性卡片、一个使用场景/架构示意、页脚；\n3) 视觉现代简洁，有渐变与层次，适配移动端；\n4) 用 write_file 在工作区写 preview.html（内容传完整 HTML），再用 file_sync 同步到群文件空间：method 传 push_file，local 传 preview.html，remote 传 default/preview.html；最后在回复里把下载链接告知用户。",
   "maxAttempts": 3,
-  "timeout": 300,
+  "timeout": 420,
   "verify": "python ${data}/design/design_verify.py --root ${root}",
   "judge": "design/judge_criteria.json",
-  "retryHint": "上一次设计的页面没有通过基础检查。要求：用 publish_preview 发布 preview.html（自包含 HTML），页面需包含产品名、价值主张、三个特性卡片、使用场景与页脚。"
+  "retryHint": "上一次设计的页面没有通过基础检查。要求：用 write_file 写 preview.html（自包含 HTML，页面需包含产品名、价值主张、三个特性卡片、使用场景与页脚），再 file_sync method=push_file local=preview.html remote=default/preview.html，最后给出下载链接。"
 }

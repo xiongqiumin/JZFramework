@@ -1134,6 +1134,11 @@ bool JZAgentHttpServer::start(std::string &error)
     {
         onHubFsRes(res);
     });
+    connect(&m_cliLink->sigGroupInfoReq, this,
+            [this](uint64_t conn, const std::string &reqId, const std::string &channelId)
+    {
+        onCliGroupInfoReq(conn, reqId, channelId);
+    });
     if (!m_cliLink->startHub(m_config.hub.bind, m_config.hub.port, m_config.hub.token, error))
         return false;
     // 5s 巡检(心跳回收/卡死任务/卡死 fs/鉴权过期/SSE 心跳): 与控制面一起起来
@@ -1384,6 +1389,190 @@ void JZAgentHttpServer::onHubFsRes(const JZHubPackFsRes &res)
         return;
     }
     respondJsonAsync(p.client, 200, j, p.acceptEncoding);
+}
+
+// ---------------------------------------------------------------------------
+// 群信息查询(cli 的 group_info 工具): 查聊天库组 JSON 回 ack。
+// 数据都在 server 侧(群名/成员/最近记录/文件空间), cli 只转发不落业务。
+// ---------------------------------------------------------------------------
+void JZAgentHttpServer::onCliGroupInfoReq(uint64_t conn, const std::string &reqId,
+                                          const std::string &channelId)
+{
+    JZHubPackGroupInfoAck ack;
+    ack.reqId = reqId;
+
+    // 归属校验: 控制面口令是全局的, 但群信息(含群历史)是客户数据, 只允许
+    // "本 agent 有 bot 在这个群里"的 cli 查, 避免一个 cli 拿别的 channelId 读别的群。
+    const JZCliServerOnlineAgent *ag = m_cliLink->agentOf(conn);
+    if (!ag || ag->agentId.empty())
+    {
+        ack.ok = false;
+        ack.error = "无法识别发起查询的 agent";
+        m_cliLink->sendPack(conn, &ack);
+        return;
+    }
+    if (!chatAgentInChannel(channelId, ag->agentId))
+    {
+        ack.ok = false;
+        ack.error = "本 agent 没有 bot 在这个群里, 不能查群信息";
+        m_cliLink->sendPack(conn, &ack);
+        return;
+    }
+
+    Json::Value info;
+    std::string error;
+    if (buildGroupInfo(channelId, info, error))
+    {
+        ack.ok = true;
+        const string plain = Json::FastWriter().write(info);
+        ack.info = plain;
+        ack.encoding = 0;
+        string wire;
+        hubPackZipEncode(plain, wire, ack.encoding);
+        if (ack.encoding == 1)
+            ack.info = wire;
+    }
+    else
+    {
+        ack.ok = false;
+        ack.error = error;
+    }
+    m_cliLink->sendPack(conn, &ack);
+}
+
+// 该 agent 是否有 bot 在这个群里(群信息查询的归属校验)。
+bool JZAgentHttpServer::chatAgentInChannel(const std::string &channelId,
+                                           const std::string &agentId) const
+{
+    if (!m_chat || channelId.empty() || agentId.empty())
+        return false;
+    const string spaceId = chatSpaceOfChannel(channelId);
+    if (spaceId.empty())
+        return false;
+    vector<pair<string, string> > ms = m_chat->spaceMembers(spaceId);
+    for (auto &kv : ms)
+    {
+        if (kv.first != "bot")
+            continue;
+        Json::Value bot;
+        string aid, bid;
+        if (findBot(kv.second, bot, aid, bid) && aid == agentId)
+            return true;
+        // 上报清单里没有(离线/新 agent 未 hello): 按 botKey = <agentId>#<botId> 兜底
+        if (kv.second.rfind(agentId + "#", 0) == 0)
+            return true;
+    }
+    return false;
+}
+
+bool JZAgentHttpServer::buildGroupInfo(const std::string &channelId, Json::Value &info,
+                                       std::string &error) const
+{
+    error.clear();
+    info = Json::Value(Json::objectValue);
+    if (!m_chat || !m_chat->isOpen())
+    {
+        error = "群聊服务未就绪";
+        return false;
+    }
+    JZChatChannel ch;
+    if (!m_chat->findChannel(channelId, ch))
+    {
+        error = "没有这个群: " + channelId;
+        return false;
+    }
+    info["channelId"] = channelId;
+    info["channelName"] = ch.name;
+
+    // 群成员: user 用账号名, bot 用上报清单里的名字
+    Json::Value members(Json::arrayValue);
+    const string spaceId = chatSpaceOfChannel(channelId);
+    if (!spaceId.empty())
+    {
+        vector<pair<string, string> > ms = m_chat->spaceMembers(spaceId);
+        for (auto &kv : ms)
+        {
+            Json::Value o(Json::objectValue);
+            o["kind"] = kv.first;
+            o["id"] = kv.second;
+            if (kv.first == "user")
+            {
+                JZChatUser u;
+                if (m_chat->findUser(kv.second, u))
+                    o["name"] = u.name;
+                else
+                    o["name"] = kv.second;
+            }
+            else
+            {
+                Json::Value bot;
+                string aid, bid;
+                if (findBot(kv.second, bot, aid, bid))
+                    o["name"] = bot.get("name", bid).asString();
+                else
+                    o["name"] = kv.second;
+            }
+            members.append(o);
+        }
+    }
+    info["members"] = members;
+
+    // 最近群聊记录(升序, 最后 50 条): senderName + text, 就是网页聊天区看到的样子
+    Json::Value messages(Json::arrayValue);
+    vector<JZChatMessage> msgs = m_chat->listMessages(channelId, -1, -1, 50);
+    for (size_t i = 0; i < msgs.size(); ++i)
+    {
+        Json::Value o(Json::objectValue);
+        o["senderKind"] = msgs[i].senderKind;
+        o["senderName"] = msgs[i].senderName;
+        o["text"] = msgs[i].text;
+        o["createdAt"] = (Json::Int64)msgs[i].createdAt;
+        messages.append(o);
+    }
+    info["messages"] = messages;
+
+    // 群文件空间: 这里只给"文件放哪"(remoteBase)。绝对下载前缀要对外 Host, 而对外 Host 只有
+    // HTTP 请求里才有(见 chatPublicBase), 本函数是 hub 触发的查群信息; 下载链接统一由派活
+    // 提示词给绝对地址, 免得这两处一个相对一个绝对, 模型抄错。
+    Json::Value fs(Json::objectValue);
+    fs["remoteBase"] = chatSpaceRemoteBase();                    // file_sync 的 remote 建议以它开头
+    info["fileSpace"] = fs;
+    return true;
+}
+
+string JZAgentHttpServer::chatSpaceRemoteBase() const
+{
+    return "default/";
+}
+
+string JZAgentHttpServer::chatSpaceDownloadBase(const string &channelId,
+                                                const string &publicBase) const
+{
+    return publicBase + "/space/" + channelId + "/";
+}
+
+string JZAgentHttpServer::chatPublicBase(const JZHttpRequest &req) const
+{
+    const string host = req.header("Host");
+    if (host.empty())
+        return string();                 // 拿不到 Host 就退回站内相对路径, 至少浏览器里还能点
+
+    string scheme = m_config.http.sslEnabled ? "https" : "http";
+    if (m_config.http.trustProxy)
+    {
+        // 反代终止 TLS 时本进程看到的是明文; 只有显式信任代理才采信它写的协议。
+        // 值可能是 "https, http" 这种链, 只取第一段。
+        string proto = req.header("X-Forwarded-Proto");
+        const size_t comma = proto.find(',');
+        if (comma != string::npos)
+            proto = proto.substr(0, comma);
+        const size_t b = proto.find_first_not_of(" \t");
+        const size_t e = proto.find_last_not_of(" \t");
+        proto = (b == string::npos) ? string() : proto.substr(b, e - b + 1);
+        if (proto == "http" || proto == "https")
+            scheme = proto;
+    }
+    return scheme + "://" + host;
 }
 
 // 超时清扫(由 5s 巡检调用): 远端 cli 掉线/卡住时不能把 HTTP 请求一直挂着

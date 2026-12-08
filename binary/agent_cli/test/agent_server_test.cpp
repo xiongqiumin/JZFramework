@@ -109,10 +109,13 @@ struct ServerCase
     std::string expectContains;
     std::string expectEquals;
     bool expectCaseInsensitive = false;
+    // 续跑提示: 上一轮没成功(超时没回复 / 回复不符)时, 用它当客户的新消息再催一次,
+    // 仍在同一个群里、同一个 bot 上下文里继续, 不重开环境。
+    std::string retryHint;
     // setup 脚本: 相对用例 json 所在目录, 环境就绪后、C++ 提交 case.prompt 前同步执行。
     // 参数与 agent_cli_test 同语义, 另注入本用例的 server/token/channel/bot 现场。
     std::string setup;
-    std::string verifyCmd;    // 页面产物验证(后续接入)
+    std::string verifyCmd;    // 页面产物验证(后续接入); 为空 = 不做产物检查
     std::string judge;        // 评分标准(后续接入)
     std::string sourceDir;
 };
@@ -136,6 +139,8 @@ static bool parseCaseObject(const Json::Value &root, const std::string &src, Ser
                       ? root["verify"].asString() : "";
     c.judge = (root.isMember("judge") && root["judge"].isString())
                   ? root["judge"].asString() : "";
+    c.retryHint = (root.isMember("retryHint") && root["retryHint"].isString())
+                      ? root["retryHint"].asString() : "";
     {
         std::string s = src;
         size_t p = s.find_last_of("/\\");
@@ -504,7 +509,8 @@ struct CaseResult
     std::string lastStatus;
     std::string lastError;
     std::string replyText;
-    int64_t llmMs = 0;      // @bot 发出到收到回复
+    int64_t llmMs = 0;      // @bot 发出到收到回复(多轮续跑累加)
+    int rounds = 1;         // 实际跑了几轮(1=首轮通过; >1 说明靠续跑反馈才过)
     std::string verifyOutput;  // 页面产物 verify 脚本输出
     double judgeScore = -1.0;  // -1 = 未打分(纯对话用例)
     std::string judgeComment;
@@ -551,6 +557,7 @@ private:
         m_case = m_cases[i];
         m_result = CaseResult{};
         m_result.name = m_case.name;
+        m_round = 1;
         m_adminToken.clear();
         m_customerToken.clear();
         m_customerName.clear();
@@ -1016,11 +1023,16 @@ private:
         stepSendMention();
     }
 
-    void stepSendMention()
+    void stepSendMention() { sendMention(m_case.prompt); }
+
+    // 客户在群里 @bot 发一条消息。首轮发用例 prompt; 续跑发 verify 反馈 / retryHint。
+    // 续跑不重开环境: 还是同一个群、同一个 bot 上下文, 模型接着上一轮改,
+    // 与 agent_cli_test 的 max_verify_rounds(verify 反馈循环)同一语义。
+    void sendMention(const std::string &text)
     {
         Json::Value body(Json::objectValue);
         body["channelId"] = m_channelId;
-        body["text"] = m_case.prompt;
+        body["text"] = text;
         Json::Value mentions(Json::arrayValue);
         Json::Value mb(Json::objectValue);
         mb["kind"] = "bot";
@@ -1046,12 +1058,45 @@ private:
             });
     }
 
+    // 上一轮没成功(超时没回复 / 回复不符合预期): 还有轮次就把 retryHint 当客户的新消息再催一次,
+    // 还在同一个群里、同一个 bot 上下文里继续, 不重开环境。返回 true = 已发出去等下一轮。
+    bool retryWithHint(const std::string &why)
+    {
+        if (m_round >= m_case.maxAttempts)
+            return false;
+        ++m_round;
+        m_result.rounds = m_round;
+        std::string hint = m_case.retryHint;
+        if (hint.empty())
+            hint = "上一次没有成功(" + why + "), 请再做一次。";
+        jzDebug().nospace() << clr(CLR_YELLOW) << "[server_test] " << why.c_str()
+                            << ", 续跑 " << m_round << "/" << m_case.maxAttempts
+                            << clr(CLR_RESET);
+        sendMention(hint);
+        return true;
+    }
+
+    // verify 失败后的反馈: 把脚本输出的尾部一段发回群里(客户口吻), 让模型在同一上下文里接着改。
+    // 只取尾部, 避免把整篇 diff/日志灌进对话。
+    std::string buildVerifyFeedback(const std::string &out)
+    {
+        std::string detail = out;
+        if (detail.size() > 1500)
+            detail = detail.substr(detail.size() - 1500);
+        return "页面的自动检查没有通过, 请按下面的报错改好再重新发布:\n\n"
+               "```\n" + detail + "\n```\n\n"
+               "要求: 还是同一个页面, 保留原设计, 只改不满足检查的地方; 改完重新发布预览页, 再说一下结果。";
+    }
+
     void pollReply()
     {
         if (JZPlatform::getTickCountMs() > m_pollDeadline)
         {
             m_pollTimer->stop();
-            failCase("bot 未在时限内回复(" + std::to_string(m_case.timeoutMs) + "ms)");
+            std::string why = "bot 未在时限内回复(" + std::to_string(m_case.timeoutMs) + "ms)";
+            if (retryWithHint(why))
+                return;
+            failCase(why);
             return;
         }
         std::string url = m_httpBase + "/api/messages?channelId=" + m_channelId
@@ -1079,7 +1124,7 @@ private:
     void verifyReply()
     {
         m_result.replyText = m_replyText;
-        m_result.llmMs = (int)(JZPlatform::getTickCountMs() - m_sendMs);
+        m_result.llmMs += (int)(JZPlatform::getTickCountMs() - m_sendMs);   // 多轮续跑累加
         // 页面用例(带 verify 或 judge): 产物脚本检查 + 打分; 纯对话用例: expect 验证
         if (!m_case.verifyCmd.empty() || !m_case.judge.empty())
         {
@@ -1099,22 +1144,19 @@ private:
         else
             m_result.passed = !m_replyText.empty();
         m_result.lastStatus = m_result.passed ? "reply-ok" : "reply-mismatch";
+        if (!m_result.passed && retryWithHint("回复不符合预期"))
+            return;
         finishCase();
     }
 
     // ---- 页面用例: 1) verify 脚本检查产物, 2) judge 打分 ----
     void stepVerifyArtifact()
     {
-        // 没有 verify 命令只有 judge 的用例: 至少要确认产物存在
+        // 没有 verify 命令 = 用例不检查产物(纯对话用例, 或只靠 judge 打分): 直接算通过
         if (m_case.verifyCmd.empty())
         {
-            if (JZFileInfo::exists(m_botDir + "/preview.html"))
-            {
-                m_verifyOk = true;
-                stepJudge();
-                return;
-            }
-            failCase("未给 verify 命令且找不到产物 preview.html: " + m_botDir);
+            m_verifyOk = true;
+            stepJudge();
             return;
         }
         std::string cmd = expandVerifyCmd(m_case.verifyCmd, m_botDir);
@@ -1122,7 +1164,20 @@ private:
         if (!runVerifyScript(cmd, out))
         {
             m_verifyOutput = out;
-            failCase("页面产物未通过验证:\n" + out.substr(0, 500));
+            m_result.verifyOutput = out;
+            // verify 没过不算"这一轮白跑": 把脚本反馈当成客户的新消息发回群里, 模型在同一上下文里
+            // 接着改(agent_cli_test 里 verify 反馈喂回模型的同一个套路), 轮次用尽才判 FAIL。
+            if (m_round < m_case.maxAttempts)
+            {
+                ++m_round;
+                m_result.rounds = m_round;
+                jzDebug().nospace() << clr(CLR_YELLOW) << "[server_test] 产物验证未通过, "
+                                    << "把 verify 反馈发回群里继续: " << m_round << "/"
+                                    << m_case.maxAttempts << clr(CLR_RESET);
+                sendMention(buildVerifyFeedback(out));
+                return;
+            }
+            failCase("页面产物未通过验证(共 " + std::to_string(m_round) + " 轮):\n" + out.substr(0, 500));
             return;
         }
         m_verifyOk = true;
@@ -1130,6 +1185,18 @@ private:
         jzDebug().nospace() << clr(CLR_GRAY) << "[server_test] 页面产物验证通过: " << cmd
                             << clr(CLR_RESET);
         stepJudge();
+    }
+
+    // judge 要打分的页面: bot 工作目录里最近修改的 html。不写死文件名 ——
+    // 要卡具体产物就写用例的 verify 脚本(它比"文件存在"能查得更细)。
+    std::string findPageFile()
+    {
+        JZDir dir(m_botDir);
+        std::vector<JZFileInfo> files = dir.entryInfoList({ "*.html", "*.htm" },
+            JZDir::Files | JZDir::NoDotAndDotDot, JZDir::SortTime | JZDir::SortReversed);
+        if (files.empty())
+            return std::string();
+        return dir.absoluteFilePath(files.front().fileName());
     }
 
     void stepJudge()
@@ -1142,11 +1209,17 @@ private:
             finishCase();
             return;
         }
+        std::string pagePath = findPageFile();
+        if (pagePath.empty())
+        {
+            failCase("bot 目录下没有 html 产物可打分: " + m_botDir);
+            return;
+        }
         bool ok = false;
-        std::string page = readFileText(m_botDir + "/preview.html", &ok);
+        std::string page = readFileText(pagePath, &ok);
         if (!ok || page.empty())
         {
-            failCase("preview.html 读不到或为空: " + m_botDir + "/preview.html");
+            failCase("打分页面读不到或为空: " + pagePath);
             return;
         }
         std::string criteria = m_case.judge;
@@ -1340,7 +1413,8 @@ private:
         jzDebug().nospace() << "---- 用例[" << r.name.c_str() << "] 结束: "
                             << clr(r.passed ? CLR_GREEN : CLR_RED)
                             << (r.passed ? "PASS" : "FAIL") << clr(CLR_RESET)
-                            << " (status=" << (r.lastStatus.empty() ? "(none)" : r.lastStatus.c_str());
+                            << " (status=" << (r.lastStatus.empty() ? "(none)" : r.lastStatus.c_str())
+                            << ", 轮次=" << r.rounds << ")";
         if (r.llmMs > 0)
             jzDebug().nospace() << "     bot 回复耗时 " << sec1(r.llmMs).c_str() << "s";
         if (r.judgeScore >= 0)
@@ -1410,6 +1484,7 @@ private:
     size_t m_idx = 0;
     ServerCase m_case;
     CaseResult m_result;
+    int m_round = 1;            // 当前用例第几轮(1=首轮; 失败把反馈发回群里继续 = 第 2 轮 …)
     std::vector<CaseResult> m_results;
     JZElapsedTimer m_benchTimer;
 
@@ -1532,7 +1607,9 @@ int main(int argc, char *argv[])
         {
             bool hit = false;
             for (const auto &w : want)
-                if (str_matchWildcard(w, c.name, true)) { hit = true; break; }
+                // ⚠ 参数顺序是 (被匹配的字符串, 通配模式): 写反了就成了"拿命令行当串、用例名当模式",
+                //   只有名字与模式逐字相等时才碰巧命中, `--cases 'smoke_*'` 会报"用例都不存在"。
+                if (str_matchWildcard(c.name, w, true)) { hit = true; break; }
             if (hit) filtered.push_back(std::move(c));
         }
         cases = std::move(filtered);

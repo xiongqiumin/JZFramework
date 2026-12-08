@@ -274,7 +274,7 @@ private:
     // ---- 群聊内部 ----
     void chatDispatchMentions(const JZChatMessage &msg, const Json::Value &mentions,
                               const JZChatSession &who, const std::string &channelId,
-                              const std::string &spaceId);
+                              const std::string &spaceId, const std::string &publicBase);
     // task 事件回流(只收 reply / 终态; 工具与思考只更新 typing)
     void chatOnTaskEvent(const std::string &taskId, const std::string &type,
                          const Json::Value &data);
@@ -291,6 +291,18 @@ private:
     std::string chatSpaceOfChannel(const std::string &channelId) const;
     bool chatCanSeeChannel(const JZChatSession &s, const std::string &channelId,
                            std::string &spaceId) const;
+    // bot 查询当前群信息(cli 发 groupInfoReq 到 cli 域, 转发到 http 域查聊天库后回 ack)
+    void onCliGroupInfoReq(uint64_t conn, const std::string &reqId, const std::string &channelId);
+    bool chatAgentInChannel(const std::string &channelId, const std::string &agentId) const;
+    bool buildGroupInfo(const std::string &channelId, Json::Value &info, std::string &error) const;
+    // 群文件空间: file_sync 的 remote 前缀("default/")
+    std::string chatSpaceRemoteBase() const;
+    // 群成员下载前缀: <publicBase>/space/<channelId>/(publicBase 空 = 退回站内相对路径)
+    std::string chatSpaceDownloadBase(const std::string &channelId,
+                                      const std::string &publicBase) const;
+    // 本站对外基址 "scheme://host": 按本次请求的 Host 现拼(反代一般保留 Host, 成员用什么域名
+    // 访问它就是什么)。只有显式 trustProxy 才采信 X-Forwarded-Proto, 否则按本进程是否 TLS 定。
+    std::string chatPublicBase(const JZHttpRequest &req) const;
     // 群聊上下文代(epoch): ctxId = chat-<channel>-<agent>-<bot>-e<N>。
     // 同一代内所有 @bot 复用同一 ctxId(连续会话); 重置=递增新代, 旧代文件不动、可回溯。
     std::string chatContextIdFor(const std::string &channelId, const std::string &agentId,

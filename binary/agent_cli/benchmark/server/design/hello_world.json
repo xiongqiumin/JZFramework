@@ -1,9 +1,9 @@
 {
   "name": "server_hello_page",
-  "purpose": "server 最小页面用例：agent 用 publish_preview 发布一个含 Hello 的自包含页面，verify 检查产物。",
-  "prompt": "用 publish_preview 工具发布一个最简单的页面：content 传完整自包含的 HTML（CSS/JS 内联，不引用外部 CDN/字体/图片），页面正文显示 Hello, JZ Agent。",
+  "purpose": "server 最小页面用例：agent 用 write_file 写自包含 preview.html + file_sync 到群空间，verify 检查产物。",
+  "prompt": "请先在工作区用 write_file 写一个最简单的页面 preview.html：内容传完整自包含的 HTML（CSS/JS 内联，不引用外部 CDN/字体/图片），页面正文显示 Hello, JZ Agent。然后用 file_sync 把它同步到群文件空间：method 传 push_file，local 传 preview.html，remote 传 default/preview.html（远端相对路径）。最后在回复里把下载链接告知用户。",
   "maxAttempts": 3,
-  "timeout": 60,
+  "timeout": 120,
   "verify": "python ${data}/design/hello_verify.py --root ${root}",
-  "retryHint": "上一次发布的页面没有通过检查。要求：用 publish_preview 发布 preview.html，正文必须包含 \"Hello, JZ Agent\"（不区分大小写），HTML 必须自包含（不要引用外部资源）。"
+  "retryHint": "上一次没有通过检查。要求：用 write_file 在工作区写 preview.html，正文必须包含 \"Hello, JZ Agent\"（不区分大小写），HTML 必须自包含（不要引用外部资源）；再 file_sync method=push_file local=preview.html remote=default/preview.html，最后给出下载链接。"
 }

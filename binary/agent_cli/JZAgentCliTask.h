@@ -312,6 +312,25 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// JZGroupInfoTool —— 当前群的信息(群名 / 成员 / 最近聊天 / 文件空间)
+//
+// 这些数据都在 server 的聊天库(data/chat.db), cli 侧拿不到, 所以走控制面
+// requestGroupInfo 问一次(reqId 请求-回包, 15s 超时/断线即失败)。
+// 工具无参数: 群由任务上下文(channelId)决定, 模型改不了, 也没有越界面。
+// ---------------------------------------------------------------------------
+class JZGroupInfoTool : public JZAgentTool
+{
+public:
+    explicit JZGroupInfoTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / channelId(不拥有)
+};
+
+// ---------------------------------------------------------------------------
 // JZAgentCliTask —— 一个任务的执行体(未来可放独立线程)。
 //   一个 JZAgent + 一套工具/终端 + 一份任务状态; 一个 task 同一时刻只跑一个任务。
 //   与宿主之间只通过 m_cli 回调/信号通信: 事件、结果、忙闲、node 路由都由宿主统一出口,
@@ -348,6 +367,7 @@ public:
 
     friend class JZAgentCli;
     friend class JZFileSyncTool;   // 群文件空间同步工具: 借 task 的 hub 通道发 FileTrans
+    friend class JZGroupInfoTool;  // 群信息工具: 借 task 的 hub 通道 + 当前 channelId
 
 protected:
     void setupAgent();

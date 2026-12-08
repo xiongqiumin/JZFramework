@@ -1568,7 +1568,8 @@ int main(int argc, char *argv[])
             bool hit = false;
             for (const auto &w : want)
             {
-                if (str_matchWildcard(w, c.name, true))
+                // ⚠ (被匹配的字符串, 通配模式) —— 写反了只有逐字相等才命中, `--cases 'algo_*'` 会报"用例都不存在"
+                if (str_matchWildcard(c.name, w, true))
                 {
                     hit = true;
                     break;

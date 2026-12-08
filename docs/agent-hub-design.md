@@ -1038,9 +1038,36 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 - 群聊管理：跨空间列全部群 + 成员数 + 「进入聊天」(`/chat?channel=`) + 新建群聊；改名/删除无接口未做。
 - 上下文面板：每条 (群×bot) 链的 ctxId / 消息数 / 代 + 「压缩」「重置」。
 
----
+### 11A.8 bot 查看群信息（`group_info`，2026-12-08）
 
-## 11B. 群文件空间：bot 发布与群成员下载（设计，2026-12-08）
+- **为什么走控制面**：群名 / 成员 / 历史消息 / 文件空间都在 server 的 `chat.db`，cli 侧没有——
+  所以仿 `fsReq` 加一对包：`HubPack_groupInfoReq`（cli→server，`reqId` + `channelId`）/
+  `HubPack_groupInfoAck`（server→cli，`ok` / `error` / `info` 压缩 JSON）。
+- **server**：`JZAgentHttpServer::buildGroupInfo()` 组 `{channelId, channelName, members[], messages[](最近 50 条),
+  fileSpace{remoteBase}}`；**归属校验** `chatAgentInChannel()`：只允许"本 agent 有 bot 在该群"
+  的 cli 查询（hub 口令是全局的，不能靠它隔离客户数据）。
+- **cli**：工具 `group_info`（无参数，群由任务的 `channelId` 决定）→ `JZHubLink::requestGroupInfo()` →
+  回调里把 JSON 格式化成文本回给模型（逐条消息截 400 字节）。
+- **必须恰好回调一次**：正常回包 / 15s 超时 / 连接断开三选一（断线时 hub 清理全部在途等待），
+  否则工具不回包 → 整轮静默挂在那一格。
+- **派活提示词**：`chatDispatchMentions()` 在 prompt 开头常驻两行——"你所在的群: <群名>（channelId=…）"
+  和"群文件空间: file_sync 的 remote 是群空间内相对路径（如 `default/report.html`）; 下载链接 =
+  `http://<host>/space/<channelId>/<remote>`"。后者必须常驻：`file_sync` 是纯透传（只回 `已同步: <remote>`，
+  不拼 URL），链接得模型自己拼，而"文件放哪 / 链接怎么写"每次交付都用得上。
+- **下载链接必须是绝对地址**（2026-12-08）：站内相对路径 `/space/...` 出了浏览器就没法还原成全地址，
+  而回复还可能被转发/被别的客户端渲染，所以直接给 `scheme://host/space/...`。`host` 取**本次 @ 请求的
+  `Host` 头**（成员用什么域名访问 server，就是那个域名；反代一般保留 Host）。协议按 `http.sslEnabled`
+  定，只有 `http.trustProxy=true` 时才采信 `X-Forwarded-Proto`（反代终止 TLS 时本进程看到的是明文）。
+  拿不到 Host 才退回站内相对路径。`group_info` 的 `fileSpace` 因此**只留 `remoteBase`**：它由 hub 触发，
+  拿不到对外 Host，留一份相对前缀只会让模型抄错。
+
+- **群空间物理位置（现状）**：根目录 `<dataDir>/spaces`，在 `JZAgentCliServer::loadTaskStore()` 里 `mkpath`
+  后 `setRootDir()` 给 `JZNetFileTrans`；`dataDir` 空 = `<exeDir>/data`（**exe 所在目录，不是进程 cwd**）。
+  cli 的 `file_sync` 把 remote 前缀成 `<channelId>/<remote>`，所以 `default/report.html` 实际落在
+  `<dataDir>/spaces/<channelId>/default/report.html`。每个群的子目录**不用预建**：接收端落盘前会 `mkpath`
+  父目录（`JZNetFileTrans` 单文件接收 / `push_dir` 两条路都有）。
+
+---
 
 > 替换 12-07 的 `publish_preview`（单页面固定 `preview.html`、限 `.html/.htm`、登录即看、每次覆盖同一个名字）。
 > 改为「发布到空间」模型：**产物先在 bot 本地 workspace 产生，再推送到 server 为每个群划分的空间目录**，

@@ -170,6 +170,9 @@ jz_signals:
     JZSignal<const std::string &, const std::string &, const std::string &>
         sigTaskFailed;                                         // taskId, state, error
     JZSignal<const JZHubPackFsRes &> sigFsResult;              // 远端文件操作回包
+    // cli 请求当前群信息(群名/成员/最近记录/文件空间): http 域查聊天库后回 ack
+    JZSignal<uint64_t, const std::string &, const std::string &>
+        sigGroupInfoReq;                                       // conn, reqId, channelId
 
 private:
     void handlePacket(uint64_t conn, JZNetPackPtr pack);   // 收包统一分发(cli 域业务)

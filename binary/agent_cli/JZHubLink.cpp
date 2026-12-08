@@ -130,6 +130,18 @@ void JZHubLink::onDisconnected()
 
     if (wasOnline)
         jzWarning().noquote().nospace() << "与 server 的连接断开(任务仍在本地继续跑, 结束后再补发)";
+
+    // 在途的群信息查询不会再有回包: 立刻失败, 否则工具(以及等它的模型)会一直挂着。
+    {
+        std::map<std::string, GroupInfoHandler> waits;
+        waits.swap(m_groupInfoWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, Json::Value(), "与 server 的连接已断开, 群信息查询失败");
+        }
+    }
+
     notifyState();
     scheduleReconnect();
 }
@@ -294,6 +306,61 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         sendPack(&res);
         return;
     }
+
+    // 群信息查询回包(cli -> server 的请求, server 查聊天库后回这里)。
+    if (type == HubPack_groupInfoAck)
+    {
+        JZHubPackGroupInfoAck *ack = (JZHubPackGroupInfoAck *)pack.get();
+        auto it = m_groupInfoWaits.find(ack->reqId);
+        if (it == m_groupInfoWaits.end())
+            return;
+        GroupInfoHandler cb = it->second;
+        m_groupInfoWaits.erase(it);
+        if (!cb)
+            return;
+        Json::Value info;
+        string infoText;
+        if (!ack->ok)
+            cb(false, Json::Value(), ack->error.empty() ? string("群信息查询失败") : ack->error);
+        else if (!hubPackZipDecode(ack->info, ack->encoding, infoText) ||
+                 !parseJson(infoText, info) || !info.isObject())
+            cb(false, Json::Value(), "群信息回包解析失败");
+        else
+            cb(true, info, string());
+        return;
+    }
+}
+
+bool JZHubLink::requestGroupInfo(const std::string &channelId, GroupInfoHandler cb)
+{
+    if (!m_client || !m_online || channelId.empty())
+        return false;
+
+    // 回包必须有兜底: server 掉线/卡住时, 工具层等不到结果就永远挂着这一格,
+    // 整轮任务静默停住(web_search 早期就是这么踩的)。
+    static const int kGroupInfoTimeoutMs = 15000;
+
+    JZHubPackGroupInfoReq req;
+    req.reqId = "gi" + std::to_string(++m_groupInfoSeq);
+    req.channelId = channelId;
+    const string reqId = req.reqId;
+    m_groupInfoWaits[reqId] = std::move(cb);
+    if (!sendPack(&req))
+    {
+        m_groupInfoWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kGroupInfoTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_groupInfoWaits.find(reqId);
+        if (it == m_groupInfoWaits.end())
+            return;
+        GroupInfoHandler fail = it->second;
+        m_groupInfoWaits.erase(it);
+        if (fail)
+            fail(false, Json::Value(), "群信息查询超时(server 没有回包)");
+    });
+    return true;
 }
 
 void JZHubLink::sendHello()

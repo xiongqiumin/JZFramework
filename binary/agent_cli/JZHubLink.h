@@ -2,6 +2,7 @@
 #define JZ_AGENT_HUB_LINK_H_
 
 #include <functional>
+#include <map>
 #include <string>
 
 #include "JZJson.h"
@@ -96,6 +97,14 @@ public:
     // 工具/宿主用它 pushFile/pullFile 等, 完成走 sigTaskFinished 信号。
     JZNetFileTrans *fileTrans() { return &m_fileTrans; }
 
+    // 群信息查询(cli -> server 请求-回包): bot 想知道当前群(群名/成员/最近记录/文件空间)时用。
+    // 数据在 server 的聊天库, cli 拿不到, 所以走控制面问 server, 回包异步回调。
+    // 承诺**恰好回调一次**: 正常回包 / 超时 / 连接断开, 三选一 —— 工具层靠它回包给模型,
+    // 漏掉一次就是"整轮挂在这一格工具上"。
+    typedef std::function<void(bool ok, const Json::Value &info, const std::string &error)>
+        GroupInfoHandler;
+    bool requestGroupInfo(const std::string &channelId, GroupInfoHandler cb);
+
 protected:
     // 异步提交前先预检: 超限不让 formatPacket 触发 FATAL, 直接断开让 cli 重连。
     bool sendPack(const JZNetPack *pack);
@@ -126,6 +135,9 @@ protected:
     bool m_busy = false;
     int m_round = 0;
     std::string m_taskId;
+
+    std::map<std::string, GroupInfoHandler> m_groupInfoWaits;  // reqId -> 回调
+    int m_groupInfoSeq = 0;
 
     std::function<std::string()> m_nodesProvider;
     SubmitHandler m_onSubmit;

@@ -1710,7 +1710,7 @@ void JZAgentHttpServer::onApiMessages(JZHttpServerClient *client, const JZHttpRe
     respondJson(client, req, 200, out);
     chatBroadcast(sid, "chat", mj);
 
-    chatDispatchMentions(msg, mentions, s, cid, sid);
+    chatDispatchMentions(msg, mentions, s, cid, sid, chatPublicBase(req));
 }
 
 void JZAgentHttpServer::onApiMessageDelete(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -1918,7 +1918,7 @@ void JZAgentHttpServer::onApiAdminChatHealth(JZHttpServerClient *client, const J
 // ---------------------------------------------------------------------------
 void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Json::Value &mentions,
                                             const JZChatSession &who, const string &channelId,
-                                            const string &spaceId)
+                                            const string &spaceId, const string &publicBase)
 {
     if (!mentions.isArray() || mentions.empty())
         return;
@@ -2013,6 +2013,16 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
             }
         }
         string prompt;
+        // 群名/群 id + 文件空间约定都常驻提示词: 前者是环境认知, 后者是"文件放哪、链接怎么写"
+        // (file_sync 只透传 remote, 链接得模型自己拼), 每次 @ 都要用, 不值得让模型先
+        // group_info 查一遍。成员明细、更早的聊天仍交给 group_info。
+        JZChatChannel channel;
+        if (m_chat && m_chat->findChannel(channelId, channel))
+            prompt += "你所在的群: " + channel.name + "（channelId=" + channelId + "）\n";
+        prompt += "群文件空间: file_sync 的 remote 是群空间内相对路径（如 "
+                  + chatSpaceRemoteBase() + "report.html）; 群成员的下载链接 = "
+                  + chatSpaceDownloadBase(channelId, publicBase) + "<remote>，"
+                  + "交付文件时把该链接原样写进回复（要完整 http 地址，别写成站内相对路径）。\n";
         if (!history.empty())
             prompt += "以下是群聊里最近的对话:\n" + history + "\n";
         prompt += "现在 " + who.name + " 在群里 @ 了你, 请直接回答(回复会原样显示在群聊里):\n";

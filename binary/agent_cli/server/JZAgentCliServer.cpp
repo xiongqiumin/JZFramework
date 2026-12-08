@@ -231,6 +231,7 @@ JZAgentCliServer::JZAgentCliServer(JZObject *parent)
     : JZObject(parent),
       sigHello(this), sigAgentGone(this), sigTaskEvent(this),
       sigTaskInputMiss(this), sigTaskEnd(this), sigTaskFailed(this), sigFsResult(this),
+      sigGroupInfoReq(this),
       m_fileTrans(this),
       m_taskStore(std::string())
 {
@@ -604,6 +605,14 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
     {
         JZHubPackFsRes *res = (JZHubPackFsRes *)pack.get();
         sigFsResult.emit(*res);
+        return;
+    }
+
+    if (type == HubPack_groupInfoReq)
+    {
+        // 群信息在 http 域(m_chat), cli 域只做转发, 回包也由 http 域组好后 sendPack。
+        JZHubPackGroupInfoReq *req = (JZHubPackGroupInfoReq *)pack.get();
+        sigGroupInfoReq.emit(conn, req->reqId, req->channelId);
         return;
     }
 }

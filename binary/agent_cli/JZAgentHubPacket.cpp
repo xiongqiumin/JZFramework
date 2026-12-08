@@ -313,6 +313,47 @@ void JZHubPackFsRes::loadFromStream(JZDataStream &s)
     encoding = readOptionalEncoding(s);
 }
 
+// ---- groupInfoReq(cli -> server) ----
+int JZHubPackGroupInfoReq::packetType() const
+{
+    return HubPack_groupInfoReq;
+}
+
+void JZHubPackGroupInfoReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << channelId;
+}
+
+void JZHubPackGroupInfoReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> channelId;
+}
+
+// ---- groupInfoAck ----
+JZHubPackGroupInfoAck::JZHubPackGroupInfoAck()
+{
+    ok = false;
+    encoding = 0;
+}
+
+int JZHubPackGroupInfoAck::packetType() const
+{
+    return HubPack_groupInfoAck;
+}
+
+void JZHubPackGroupInfoAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << info << encoding;
+}
+
+void JZHubPackGroupInfoAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> info;
+    if (s.isError())
+        return;
+    encoding = readOptionalEncoding(s);
+}
+
 bool hubPackZipEncode(const std::string &plain, std::string &wire, uint8_t &encoding)
 {
     return hubZipEncode(plain, wire, encoding);
@@ -359,5 +400,7 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackTaskTurnTimeout>(HubPack_taskTurnTimeout);
         m->registPack<JZHubPackFsReq>(HubPack_fsReq);
         m->registPack<JZHubPackFsRes>(HubPack_fsRes);
+        m->registPack<JZHubPackGroupInfoReq>(HubPack_groupInfoReq);
+        m->registPack<JZHubPackGroupInfoAck>(HubPack_groupInfoAck);
     });
 }

@@ -1052,6 +1052,10 @@ void JZAgentCliTask::setupAgent()
         m_tools.push_back(tool);
     };
 
+    // 群信息(群名/成员/最近聊天/文件空间): 数据在 server 聊天库, 借 hub 控制面问一次。
+    // 与 file_sync 一样不走 ICodeToolHost; 不在群聊任务里(channelId 为空)时调用会直接拒绝。
+    addTool("group_info", new JZGroupInfoTool(this));
+
     if (m_config.allowTerminal)
     {
         // 终端是这台机器上唯一的执行面: ls/cat/mkdir/rm/cp/mv/grep 都是 shell 命令,
@@ -1168,6 +1172,8 @@ string JZAgentCliTask::buildSystemPrompt() const
             "by a server control plane (tasks are dispatched over the local hub).\n";
     text += "Working directory: " + m_config.rootDir + "  —— 相对路径以它为基准。\n";
     text += "Available tools:\n";
+    text += "  group_info     当前群的信息(群名/成员/最近 50 条聊天/群文件空间约定), 无参数。"
+            "被 @ 在群里、需要知道都有谁、之前聊过什么、产物该放哪时调用。\n";
     if (m_config.allowTerminal)
     {
         text += "  terminal_run    执行一条 shell 命令(整条交给 shell, 一次一条; 细则见下面的 Shell notes)。\n";
@@ -2099,4 +2105,118 @@ void JZFileSyncTool::call(const ToolCall &params)
             else
                 finish(params, true, "已同步: " + remote);
         };
+}
+
+// ==================== JZGroupInfoTool ====================
+// 群信息 JSON -> 模型可读文本。字段由 server 的 JZAgentHttpServer::buildGroupInfo() 填:
+// channelId/channelName/members[{kind,id,name}]/messages[{seq,senderKind,senderId,senderName,text,createdAt}]/fileSpace{remoteBase,downloadBase}
+static string formatGroupInfo(const Json::Value &info)
+{
+    const string channelId = info.get("channelId", "").asString();
+    const string channelName = info.get("channelName", "").asString();
+    string text;
+    text += "群: " + (channelName.empty() ? channelId : channelName) + "（channelId=" + channelId + "）\n";
+
+    const Json::Value &members = info["members"];
+    if (members.isArray() && members.size() > 0)
+    {
+        string line;
+        for (Json::ArrayIndex i = 0; i < members.size(); ++i)
+        {
+            const Json::Value &m = members[i];
+            const string kind = m.get("kind", "").asString();
+            string name = m.get("name", "").asString();
+            if (name.empty())
+                name = m.get("id", "").asString();
+            if (name.empty())
+                continue;
+            if (!line.empty())
+                line += ", ";
+            line += (kind == "bot" ? string("[bot] ") : string()) + name;
+        }
+        text += "成员(" + std::to_string(static_cast<int>(members.size())) + "): " + line + "\n";
+    }
+
+    const Json::Value &messages = info["messages"];
+    if (messages.isArray() && messages.size() > 0)
+    {
+        text += "最近聊天（按时间升序）:\n";
+        for (Json::ArrayIndex i = 0; i < messages.size(); ++i)
+        {
+            const Json::Value &m = messages[i];
+            string who = m.get("senderName", "").asString();
+            if (who.empty())
+                who = m.get("senderId", "").asString();
+            string ts;
+            const Json::Int64 created = m.get("createdAt", 0).asInt64();
+            if (created > 0)
+                ts = "[" + JZDateTime::fromMSecsSinceEpoch(created).toString("MM-dd HH:mm") + "] ";
+            // 逐条限长: 50 条全文可能上万字节, 工具结果会整段进上下文
+            text += "  " + ts + who + ": " + logSummary(m.get("text", "").asString(), 400) + "\n";
+        }
+    }
+    else
+    {
+        text += "最近聊天:（无）\n";
+    }
+
+    const Json::Value &fs = info["fileSpace"];
+    if (fs.isObject())
+    {
+        // 只给"产物放哪"。下载链接是带对外 Host 的绝对地址, 由派活提示词统一给,
+        // 这里不再重复一份相对的, 免得模型抄成站内路径。
+        text += "群文件空间: file_sync 的 remote 以 \"" + fs.get("remoteBase", "").asString() +
+                "\" 开头\n";
+    }
+    return text;
+}
+
+JZGroupInfoTool::JZGroupInfoTool(JZAgentCliTask *task)
+    : m_task(task)
+{
+    ToolDefine def;
+    def.name = "group_info";
+    def.description = "当前群的信息: 群名、成员(人和 bot)、最近 50 条聊天记录、群文件空间约定。"
+                      "无参数, 群由当前任务决定。被 @ 在群里、需要知道都有谁 / 之前聊过什么 / 产物该放哪时调用。";
+    setToolDefine(def);
+}
+
+void JZGroupInfoTool::finish(const ToolCall &call, bool ok, const std::string &text)
+{
+    ToolCallResult result;
+    result.id = call.id;
+    result.isOk = ok;
+    result.result = text;
+    sigResult.emit(result);
+}
+
+void JZGroupInfoTool::call(const ToolCall &params)
+{
+    if (!m_task || !m_task->m_cli || !m_task->m_cli->hub() || !m_task->m_cli->hub()->online())
+    {
+        finish(params, false, "cli 未连接 server，查不到群信息");
+        return;
+    }
+    if (m_task->m_publishChannelId.empty())
+    {
+        finish(params, false, "当前任务不在群聊里（控制台/脚本任务没有群），没有群信息");
+        return;
+    }
+
+    // 数据在 server 的聊天库, 这里只发起请求; 结果在回调里回给 agent。
+    // 回调由 hub 保证恰好一次(回包 / 15s 超时 / 断线), 所以这里不用另设定时器。
+    // 任务在等这一格工具结果时是 busy 状态, 不会被回收, 捕获 this 安全。
+    const string channelId = m_task->m_publishChannelId;
+    bool started = m_task->m_cli->hub()->requestGroupInfo(channelId,
+        [this, params](bool ok, const Json::Value &info, const string &error)
+        {
+            if (!ok)
+            {
+                finish(params, false, error.empty() ? string("群信息查询失败") : error);
+                return;
+            }
+            finish(params, true, formatGroupInfo(info));
+        });
+    if (!started)
+        finish(params, false, "群信息请求发送失败（与 server 的控制面连接不可用）");
 }

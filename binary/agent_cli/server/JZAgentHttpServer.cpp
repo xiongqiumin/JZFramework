@@ -2718,7 +2718,26 @@ void JZAgentHttpServer::onApiFsDelete(JZHttpServerClient *client, const JZHttpRe
 // 而是 <dataDir>/spaces/<channelId>。普通成员没有 /api/fs* 的管理台权限, 也不允许
 // 借这几条接口读写本群空间以外的东西。
 // 路径约定: 对外一律是**相对路径**("default/report.html"), 与 /space/<channelId>/<rel> 对齐。
+//
+// 公共空间: channelId 取保留值 "public"(<dataDir>/spaces/public), 不属于任何群,
+// **任何登录用户都能读写**。bot 的 file_sync space=public 落在那里, 用来做文件中转
+// (一边 push、另一边 pull); 控制台/脚本任务没有群, 也用它。
+// ⚠ 这个保留值同时写在 cli 侧(JZAgentCliTask.cpp 的 kCliPublicSpace), 改要一起改。
 // ---------------------------------------------------------------------------
+const char *kChatPublicSpaceId = "public";
+
+bool JZAgentHttpServer::chatCanSeeSpace(const JZChatSession &s, const string &channelId,
+                                        string &spaceId) const
+{
+    if (channelId == kChatPublicSpaceId)
+    {
+        // 伪空间: 不在 channels 表里, 也就没有群成员概念 —— 登录即够
+        spaceId = kChatPublicSpaceId;
+        return s.valid;
+    }
+    return chatCanSeeChannel(s, channelId, spaceId);
+}
+
 string JZAgentHttpServer::chatSpaceRoot(const string &channelId) const
 {
     if (!m_cliLink || channelId.empty())
@@ -2766,7 +2785,7 @@ void JZAgentHttpServer::onApiSpaceFiles(JZHttpServerClient *client, const JZHttp
     const JZChatSession s = sessionOf(req);
     const string cid = req.queryParam("channelId");
     string sid;
-    if (!chatCanSeeChannel(s, cid, sid))
+    if (!chatCanSeeSpace(s, cid, sid))
     {
         respondJson(client, req, 403, Json::Value("无权查看该群文件(仅群成员或管理员)"));
         return;
@@ -2832,7 +2851,7 @@ void JZAgentHttpServer::onApiSpaceFileUpload(JZHttpServerClient *client, const J
     }
     const string cid = body.get("channelId", "").asString();
     string sid;
-    if (!chatCanSeeChannel(s, cid, sid))
+    if (!chatCanSeeSpace(s, cid, sid))
     {
         respondJson(client, req, 403, Json::Value("无权上传到该群文件(仅群成员或管理员)"));
         return;
@@ -2928,7 +2947,7 @@ void JZAgentHttpServer::onApiSpaceFileMkdir(JZHttpServerClient *client, const JZ
     }
     const string cid = body.get("channelId", "").asString();
     string sid;
-    if (!chatCanSeeChannel(s, cid, sid))
+    if (!chatCanSeeSpace(s, cid, sid))
     {
         respondJson(client, req, 403, Json::Value("无权在该群空间新建目录"));
         return;
@@ -2976,7 +2995,7 @@ void JZAgentHttpServer::onApiSpaceFileRename(JZHttpServerClient *client, const J
     }
     const string cid = body.get("channelId", "").asString();
     string sid;
-    if (!chatCanSeeChannel(s, cid, sid))
+    if (!chatCanSeeSpace(s, cid, sid))
     {
         respondJson(client, req, 403, Json::Value("无权修改该群文件"));
         return;
@@ -3018,7 +3037,7 @@ void JZAgentHttpServer::onApiSpaceFileDelete(JZHttpServerClient *client, const J
     }
     const string cid = body.get("channelId", "").asString();
     string sid;
-    if (!chatCanSeeChannel(s, cid, sid))
+    if (!chatCanSeeSpace(s, cid, sid))
     {
         respondJson(client, req, 403, Json::Value("无权删除该群文件"));
         return;

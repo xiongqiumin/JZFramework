@@ -21,6 +21,11 @@ class JZNetServer;
 class JZHttpServerClient;
 class JZHttpRequest;
 
+// 公共空间的保留 channelId("public" => <dataDir>/spaces/public): 不绑群, 任何登录用户
+// 都能读写, 给 bot 的 file_sync 做文件中转。⚠ cli 侧同名字符串见 JZAgentCliTask.cpp
+// 的 kCliPublicSpace, 改要一起改。
+extern const char *kChatPublicSpaceId;
+
 // ---------------------------------------------------------------------------
 // JZAgentHttpServer —— agent_cli 管理服务器
 //   1) 控制面(hub): 等 cli 主动连进来, 点名下发 A2A Task;
@@ -314,6 +319,10 @@ private:
     std::string chatSpaceOfChannel(const std::string &channelId) const;
     bool chatCanSeeChannel(const JZChatSession &s, const std::string &channelId,
                            std::string &spaceId) const;
+    // 空间可见性(群文件接口用): channelId = "public" 是公共空间(登录即可, 不绑群),
+    // 其余等价于 chatCanSeeChannel。见 JZAgentHttpServer.cpp 的 kChatPublicSpaceId。
+    bool chatCanSeeSpace(const JZChatSession &s, const std::string &channelId,
+                         std::string &spaceId) const;
     // bot 查询当前群信息(cli 发 groupInfoReq 到 cli 域, 转发到 http 域查聊天库后回 ack)
     void onCliGroupInfoReq(uint64_t conn, const std::string &reqId, const std::string &channelId);
     bool chatAgentInChannel(const std::string &channelId, const std::string &agentId) const;

@@ -441,8 +441,8 @@ protected:
     JZMemoryTool *m_memory = nullptr;
     int m_systemPromptBytes = 0;
 
-    // ---- 群文件空间(file_sync 工具) ----
-    std::string m_publishChannelId;                 // 当前任务的群 channelId(无 = 控制台, 拒绝同步)
+    // ---- server 文件空间(file_sync 工具) ----
+    std::string m_publishChannelId;                 // 当前任务的群 channelId(空 = 控制台/脚本, 只能走公共空间)
     // FileTrans taskId -> done(taskId, ok, ListDir 结果); 由 file_sync 工具注册、onPublishFinished 触发
     std::map<int, std::function<void(bool, const std::vector<std::string> &)>> m_publishWaits;
     bool m_publishConnected = false;                // FileTrans 完成信号是否已连

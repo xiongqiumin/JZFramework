@@ -2184,6 +2184,10 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
             prompt += dlBase + "<remote>";
         prompt += "，交付文件时把该链接原样写进回复（要完整 http 地址，别写成站内相对路径）。\n";
         prompt += "群空间里已有的文件可以用 group_info 查（返回路径与下载链接），能引用就不要重复生成。\n";
+        // 公共空间: 不绑群、任何任务(含控制台/脚本)都能读写, 跨群/跨会话中转文件就靠它
+        prompt += "另有公共空间: file_sync 加 space=public 即读写 "
+                  + chatSpaceDownloadBase(kChatPublicSpaceId, publicBase)
+                  + "<remote>（任何任务都能用, 跨群中转/给别的任务取件用它）。\n";
         if (!history.empty())
             prompt += "以下是群聊里最近的对话:\n" + history + "\n";
         prompt += "现在 " + who.name + " 在群里 @ 了你, 请直接回答(回复会原样显示在群聊里):\n";
@@ -2774,11 +2778,14 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
         return;
     }
 
-    // 群成员 / 管理员才能下载(与聊天可见性同一套判定)
+    // 群成员 / 管理员才能下载(与聊天可见性同一套判定); 公共空间("public")登录即可
     string spaceId;
-    if (!chatCanSeeChannel(s, channelId, spaceId))
+    if (!chatCanSeeSpace(s, channelId, spaceId))
     {
-        respondText(client, req, 403, "没有权限下载该群文件(仅群成员或管理员)");
+        respondText(client, req, 403,
+                    channelId == kChatPublicSpaceId
+                        ? "没有权限下载公共空间文件(先登录)"
+                        : "没有权限下载该群文件(仅群成员或管理员)");
         return;
     }
 

@@ -8,6 +8,7 @@
 
 #include "JZAgentNodePacket.h"   // link 模式: 与 agent_cli 的执行面协议
 #include "JZCodeTools.h"     // ICodeToolHost / JZVirtualTerminalConfig / TrustedDir
+#include "JZNet/JZNetFileTrans.h"   // link 模式: 与 cli 的文件传输(和执行面同一条 TCP)
 #include "JZObject.h"
 
 class JZMcpServer;
@@ -212,6 +213,9 @@ protected:
     void checkLinkAlive();
 
     JZNetServer *m_linkServer = nullptr;         // link 模式的 server 角色
+    // 文件传输: 与执行面共用这条监听(setServer 在 startLinkServer, rootDir = 节点工作区)。
+    // 远端(cli)pull 的文件落在 rootDir 内, push 的源也必须先经 fullPath 校验不越界。
+    JZNetFileTrans m_fileTrans;
     JZTimer *m_linkWatchdog = nullptr;
     int m_linkSessionGen = 0;                    // open 没给名字时自动编号(s1/s2...)
 

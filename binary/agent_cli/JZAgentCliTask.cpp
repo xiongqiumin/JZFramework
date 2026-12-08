@@ -1144,6 +1144,12 @@ void JZAgentCliTask::setupAgent()
         auto *ssh = new JZRemoteSshTool(
             [this](const std::string &host) { return m_cli->nodeLink(host); }, list, this);
         addTool("remote_ssh", ssh);
+
+        // 本机 <-> node 的文件传输: 与 remote_ssh 同一条 TCP 上的 FileTrans 通道,
+        // 也按 host 路由(local 相对任务工作区, remote 相对节点工作区)。
+        addTool("node_file", new JZNodeFileTool(
+            [this](const std::string &host) { return m_cli->nodeLink(host); }, list,
+            m_config.rootDir));
     }
 
     // 配置驱动的额外工具: 由宿主(server 等)注册工厂, 只在 internal worker 的配置里出现。
@@ -1184,8 +1190,11 @@ string JZAgentCliTask::buildSystemPrompt() const
     if (m_config.allowFileTools)
     {
         text += "  read_file / write_file / append_file / modify_file   按行读(带行号)/整文件写/末尾追加/局部精确替换。\n";
-        text += "  file_sync 可以和 server 进行文件同步\n"
-                "method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir.\n";
+        text += "  file_sync 可以和 server 进行文件同步"
+                "(method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
+                "check_md5/mkdir/rmdir/rmfile/list_dir)。\n"
+                "                 space=group(默认, 当前群的空间, 群里的人能下载) / "
+                "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它)。\n";
         text += "  ⭐ 大文件分块写: 先 write_file 写第一段，再用 append_file 追加后续段；"
                 "不要一次 write_file 整个大文件(单次 JSON 参数可能被截断)。\n";
         text += "  search_file    按文件名/路径找文件(通配符 * ?，如 \"*.d.ts\"、\"js_wrapper/*/types/*.d.ts\")，只回路径。\n";
@@ -1208,6 +1217,11 @@ string JZAgentCliTask::buildSystemPrompt() const
                 "                 语义与本地 terminal **完全一致**(同一套 bash 语法 / 无状态 / 单前台 / 后台 `&`),"
                 " 只是走网络; 远端改文件、拷贝文件也都靠它。\n"
                 "                 细则同下面 Shell notes; 每台 node 的会话各自独立, 要并行就在同一节点上开多个 session。\n";
+        text += "  node_file      本机与远端节点的文件传输(host = 节点名, 必填):"
+                " method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
+                "check_md5/mkdir/rmdir/rmfile/list_dir。\n"
+                "                 local 是本机任务工作区内的路径, remote 是节点工作区内的相对路径;"
+                " 二进制/大文件/整目录搬运用它, 不要靠命令里拼文本输出。\n";
         for (const JZCliNodeConfig &nc : m_config.nodes)
             text += "    - node \"" + nc.name + "\"  " + nc.host + ":" + std::to_string(nc.port) + "\n";
     }
@@ -1993,16 +2007,22 @@ void JZAgentCliTask::onFinished()
 }
 
 // ==================== JZFileSyncTool ====================
+// 公共空间: server 侧 <dataDir>/spaces/public, 是**所有任务**都能读写的空间(不绑群),
+// 用来做文件中转(一边 push, 另一边 pull)。⚠ 与 server 的 kChatPublicSpaceId 必须一致。
+static const char *kCliPublicSpace = "public";
+
 JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task)
     : m_task(task)
 {
     ToolDefine def;
     def.name = "file_sync";
-    def.description = "文件同步工具\n"
+    def.description = "server 侧文件空间同步(两处: 当前群的空间 / 公共空间)\n"
                       "method 决定动作：push_file/pull_file 单文件，push_dir/pull_dir 整目录，"
                       "push_dir_sync/pull_dir_sync 目录同步（自动删除远端/本地多余文件），"
                       "check_md5 校验远端与本地是否一致，mkdir/rmdir/rmfile 建/删远端目录或文件，"
-                      "list_dir 列出远端目录内容。local 是本地相对路径, remote 是远端路径";
+                      "list_dir 列出远端目录内容。local 是本地相对路径, remote 是空间内相对路径。\n"
+                      "space: group(默认, 当前群的空间; 群里的人可下载) / public(公共空间, 任何任务都能读写, "
+                      "跨群/跨任务中转文件用它)。任务不在群聊里时默认就是 public。";
     auto param = [](const std::string &name, const std::string &desc) {
         ParamSchema p;
         p.name = name;
@@ -2014,6 +2034,7 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task)
         "push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir"));
     def.parameters.push_back(param("local", "本地路径"));
     def.parameters.push_back(param("remote","远端路径"));
+    def.parameters.push_back(param("space", "group(默认, 当前群) / public(公共空间, 所有任务都能读写)"));
     def.required_parameters.push_back("method");
     setToolDefine(def);
 }
@@ -2034,11 +2055,6 @@ void JZFileSyncTool::call(const ToolCall &params)
         finish(params, false, "cli 未连接 server，无法同步远端文件");
         return;
     }
-    if (m_task->m_publishChannelId.empty())
-    {
-        finish(params, false, "当前任务不在群聊里（控制台/脚本无远端同步空间），不能同步文件");
-        return;
-    }
     JZNetFileTrans *ft = m_task->m_cli->hub()->fileTrans();
     if (!ft)
     {
@@ -2054,6 +2070,34 @@ void JZFileSyncTool::call(const ToolCall &params)
     {
         finish(params, false, why);
     };
+
+    // 落到哪个空间: group = 当前群(需要任务在群聊里), public = 公共空间(所有任务都能用)。
+    // 非群聊任务(控制台/脚本)不指定 space 时走 public —— 否则连文件中转都做不了。
+    const string space = params.params.get("space", "").asString();
+    string spaceId;
+    if (space.empty() || space == "group" || space == "群")
+    {
+        if (!m_task->m_publishChannelId.empty())
+            spaceId = m_task->m_publishChannelId;
+        else if (space.empty())
+            spaceId = kCliPublicSpace;
+        else
+        {
+            reject("当前任务不在群聊里(控制台/脚本没有群空间), 改用 space=public");
+            return;
+        }
+    }
+    else if (space == "public" || space == "公共")
+    {
+        spaceId = kCliPublicSpace;
+    }
+    else
+    {
+        reject("space 只能是 group 或 public, 收到: " + space);
+        return;
+    }
+    const bool isPublic = (spaceId == kCliPublicSpace);
+    const string spaceName = isPublic ? string("公共空间") : string("群空间");
 
     // remote 直接透传给 FileTrans(拼上当前群的 channelId 前缀), 不做任何校验。
 
@@ -2084,8 +2128,9 @@ void JZFileSyncTool::call(const ToolCall &params)
         }
     }
 
-    // server 侧空间 root = <dataDir>/spaces, remote 路径 = <channelId>/<相对路径>
-    const string fullRemote = m_task->m_publishChannelId + "/" + remote;
+    // server 侧空间 root = <dataDir>/spaces, remote 路径 = <spaceId>/<相对路径>
+    // (群空间 spaceId = channelId; 公共空间 = "public")
+    const string fullRemote = spaceId + "/" + remote;
 
     JZNetFileTaskPtr task;
     if (method == "push_file")           task = ft->pushFile(0, localAbs, fullRemote);
@@ -2118,30 +2163,32 @@ void JZFileSyncTool::call(const ToolCall &params)
     }
 
     // 结果：list_dir 回目录列表；check_md5 回一致与否；push/pull 简单透传回包
+    // (都带上空间名: 同一份 remote 在群空间和公共空间是两个不同的地方)
     m_task->m_publishWaits[task->taskId] =
-        [this, params, method, remote](bool ok, const std::vector<std::string> &list)
+        [this, params, method, remote, spaceName](bool ok, const std::vector<std::string> &list)
         {
             if (!ok)
             {
-                finish(params, false, "文件同步失败（method=" + method + ", remote=" + remote + "）");
+                finish(params, false, "文件同步失败（" + spaceName + ", method=" + method +
+                                          ", remote=" + remote + "）");
                 return;
             }
             if (method == "list_dir")
             {
-                string text = "目录内容:\n";
+                string text = spaceName + " 目录内容(" + remote + "):\n";
                 if (list.empty()) text += "（空）";
                 else for (const string &p : list) text += "  " + p + "\n";
                 finish(params, true, text);
                 return;
             }
             if (method == "check_md5")
-                finish(params, true, "MD5 一致（remote=" + remote + "）");
+                finish(params, true, spaceName + " MD5 一致（remote=" + remote + "）");
             else if (method == "mkdir")
-                finish(params, true, "已创建远端目录: " + remote);
+                finish(params, true, spaceName + " 已创建远端目录: " + remote);
             else if (method == "rmdir" || method == "rmfile")
-                finish(params, true, "已删除远端目标: " + remote);
+                finish(params, true, spaceName + " 已删除远端目标: " + remote);
             else
-                finish(params, true, "已同步: " + remote);
+                finish(params, true, spaceName + " 已同步: " + remote);
         };
 }
 

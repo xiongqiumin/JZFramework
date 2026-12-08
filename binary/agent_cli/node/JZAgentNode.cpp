@@ -144,6 +144,7 @@ bool JZAgentNodeHost::toolReadFile(const std::string &absPath, std::string &text
 
 JZAgentNode::JZAgentNode(JZObject *parent)
     : JZObject(parent)
+    , m_fileTrans(this)   // 声明顺序在 m_host 之前, 这里也对齐, 免得 init 顺序告警
     , m_host(&m_config)
 {
 }
@@ -328,6 +329,11 @@ bool JZAgentNode::startLinkServer(std::string &error)
     m_linkServer = new JZNetServer(this);
     m_linkServer->setToken(m_config.token);
 
+    // 文件传输与执行面共用同一条 TCP: 把 server 交给 FileTrans,
+    // rootDir = 节点工作区(远端路径只能是它下面的相对路径)。
+    m_fileTrans.setServer(m_linkServer);
+    m_fileTrans.setRootDir(m_config.rootDir);
+
     connect(&m_linkServer->sigAccept, this, [this](uint64_t conn)
     {
         // 握手完成才会 emit sigAccept; 这里只把待处理队列排空(否则会一直堆着)
@@ -424,6 +430,9 @@ JZVirtualTerminal *JZAgentNode::linkTerm(uint64_t conn, const std::string &sessi
 // 这正是 shell 的语义: 终端没了, 前台任务跟着死, 不做断线续跑。
 void JZAgentNode::dropLinkClient(uint64_t conn)
 {
+    // 这条连接在途的文件传输全部判失败(否则对端的 node_file 会一直等回包)
+    m_fileTrans.closeConn(conn);
+
     auto it = m_linkClients.find(conn);
     if (it == m_linkClients.end())
         return;
@@ -480,6 +489,14 @@ void JZAgentNode::onLinkPacket(uint64_t conn, JZNetPackPtr pack)
     LinkClient &client = m_linkClients[conn];
     if (client.lastPingMs > 0)
         client.lastPingMs = nowMs;
+
+    // 文件传输包(FileTrans 那一族)与执行面同一条 TCP: 直接交给 FileTrans。
+    // server 侧 net_id = 连接句柄(多 cli 并发靠它区分), 回包也按它发。
+    if (JZNetFileTrans::isFilePack(type))
+    {
+        m_fileTrans.recvPack(conn, pack);
+        return;
+    }
 
     if (type == NodePack_ping)
     {

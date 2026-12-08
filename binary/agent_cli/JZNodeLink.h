@@ -4,11 +4,13 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "JZAgentTool.h"
-#include "JZNet/JZNetPacket.h"   // JZNetPackPtr(onPacket 的入参)
+#include "JZNet/JZNetFileTrans.h"   // 文件传输(与本连接的执行面共用同一条 TCP)
+#include "JZNet/JZNetPacket.h"      // JZNetPackPtr(onPacket 的入参)
 #include "JZObject.h"
 
 class JZNetClient;
@@ -85,6 +87,10 @@ public:
     const std::string &rootDir() const { return m_rootDir; }
     const std::string &shell() const { return m_shell; }
 
+    // 文件传输通道: 与执行面共用这条 TCP(文件包在 onPacket 里按 isFilePack 分流)。
+    // 工具的 pushFile/pullFile 等直接用它, 完成走 sigTaskFinished 信号。
+    JZNetFileTrans *fileTrans() { return &m_fileTrans; }
+
     // 建立连接(异步; 失败只记状态, 由退避定时器继续重连)
     void connectToNode();
 
@@ -133,6 +139,9 @@ protected:
     Config m_config;
     std::string m_clientId;
 
+    // 文件传输: setClient 在 connectToNode 里(重连会重建 m_client); 断开时 closeConn(0)
+    // 把在途任务逐个判失败(FileTrans 会发 sigTaskFinished)。
+    JZNetFileTrans m_fileTrans;
     JZNetClient *m_client = nullptr;
     JZTimer *m_reconnectTimer = nullptr;
     JZTimer *m_pingTimer = nullptr;   // 保活(仅 online 时跑)
@@ -213,6 +222,32 @@ private:
     std::function<JZNodeLink *(const std::string &)> m_resolver;
     std::string m_nodeList;
     const void *m_owner = nullptr;   // 所属任务队列(固定身份, 不是每轮状态)
+};
+
+// ---------------------------------------------------------------------------
+// JZNodeFileTool —— 本机 <-> 远端节点的文件传输(按 host 路由到对应节点连接)
+//
+//   node_file(host, method, local?, remote?) -> 一句结果
+//
+// 走的是和执行面同一条 TCP 上的 JZNetFileTrans 通道(NetPack_file* 那一族),
+// 不新增协议包; 节点侧 rootDir 就是工作区根, 所以 remote 只能是工作区内的相对路径,
+// local 是本机任务工作区内的路径。方法集与 file_sync 完全一致, 便于模型复用经验。
+// ---------------------------------------------------------------------------
+class JZNodeFileTool : public JZAgentTool
+{
+public:
+    JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> resolver,
+                   const std::string &nodeList, const std::string &workspace);
+
+    void call(const ToolCall &params) override;
+
+private:
+    std::function<JZNodeLink *(const std::string &)> m_resolver;
+    std::string m_nodeList;
+    std::string m_workspace;              // 本机工作区(local 相对路径的基准)
+    std::set<JZNodeLink *> m_connected;   // 已接过 sigTaskFinished 的节点(每条连接只连一次)
+    // FileTrans taskId -> done(ok, ListDir 结果); 收尾/超时后移除
+    std::map<int, std::function<void(bool, const std::vector<std::string> &)>> m_waits;
 };
 
 #endif // !JZ_NODE_LINK_H_

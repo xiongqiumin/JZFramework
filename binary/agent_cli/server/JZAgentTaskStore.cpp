@@ -343,7 +343,7 @@ int JZAgentTaskStore::countSubmits(const std::string &userId, const std::string 
         return 0;
     q.bind(1, userId);
     q.bind(2, origin);
-    q.bind(3, sinceMs);
+    q.bind(3, static_cast<int64_t>(sinceMs));
     if (!q.step())
         return 0;
     return q.columnInt(0);

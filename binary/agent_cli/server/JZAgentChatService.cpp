@@ -63,17 +63,7 @@ static const size_t kMaxChannelDescLen = 2000;
 // 计费日: 本地 YYYY-MM-DD, 配额按天滚动。
 static string chatDayKey()
 {
-    time_t t = time(nullptr);
-    struct tm tmv;
-#ifdef _WIN32
-    localtime_s(&tmv, &t);
-#else
-    localtime_r(&t, &tmv);
-#endif
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
-             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
-    return string(buf);
+    return JZDateTime::currentDateTime().toString("yyyy-MM-dd");
 }
 
 // 今天本地 0 点(epoch ms): 群聊配额按任务 start_ms >= 今天算。

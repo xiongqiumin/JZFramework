@@ -51,7 +51,11 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 }
 .head-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 #channelName { font-size: 14px; font-weight: 600; }
-.head-sub { font-size: 11px; color: var(--jz-muted); }
+.head-sub {
+  font-size: 11px; color: var(--jz-muted);
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 52vw;
+}
 
 #thread {
   flex: 1; overflow-y: auto; padding: 14px 16px 4px;
@@ -74,6 +78,20 @@ body { overflow: hidden; display: flex; flex-direction: column; }
   background: var(--jz-accent-weak); color: var(--jz-accent);
 }
 .msg-time { font-size: 10px; color: var(--jz-muted); }
+/* 消息里 @ 到的人: 自己(@我)用强调色, 别人用普通徽标色 */
+.msg-text .at {
+  padding: 0 2px; border-radius: 3px;
+  background: var(--jz-accent-weak); color: var(--jz-accent);
+}
+.msg-text .at-me { font-weight: 600; }
+/* 别人 @ 我的消息: 左侧竖条 + "提到了我" 标记, 便于一眼扫到 */
+.msg--at-me {
+  border-left: 3px solid var(--jz-accent);
+  margin-left: -6px; padding-left: 6px;
+  background: linear-gradient(90deg, var(--jz-accent-weak), transparent 60%);
+  border-radius: 0 6px 6px 0;
+}
+.msg-badge--at { background: var(--jz-accent); color: #fff; }
 .msg-text {
   font-size: 13px; line-height: 1.62; word-wrap: break-word; white-space: normal;
 }
@@ -112,9 +130,11 @@ body { overflow: hidden; display: flex; flex-direction: column; }
   z-index: 50; box-shadow: var(--jz-shadow-2);
 }
 
-/* HTML 快照卡片: 沙箱 iframe + 右上角"全屏" */
+/* 页面预览卡片: 沙箱 iframe + 整页等比缩放(不出现内滚动条), 压在链接那一行上方 */
+.snaps { display: flex; flex-direction: column; margin-top: 8px; }
 .snap {
-  margin-top: 8px; border: 1px solid var(--jz-border);
+  margin: 8px 0;
+  border: 1px solid var(--jz-border);
   border-radius: 8px; overflow: hidden; background: var(--jz-panel);
   max-width: 640px;
 }
@@ -126,8 +146,14 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 }
 .snap-hd .snap-title { color: var(--jz-text); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
-.snap-hd a { margin-left: auto; color: var(--jz-accent); text-decoration: none; }
-.snap iframe { width: 100%; height: 260px; border: 0; display: block; background: #fff; }
+.snap-tip { margin-left: auto; font-size: 10.5px; opacity: .65; flex: 0 0 auto; }
+.snap-more { cursor: pointer; color: var(--jz-accent, #3b82f6); opacity: .9; user-select: none; }
+.snap-more:hover { text-decoration: underline; }
+.snap-body { position: relative; height: 420px; overflow: hidden; background: #fff; }
+.snap-body iframe {
+  position: absolute; left: 0; top: 0; width: 100%; height: 420px;
+  border: 0; display: block; background: #fff; transform-origin: 0 0;
+}
 
 /* ---------- 输入区: 大输入框, 发送按钮嵌在框内右下角 ---------- */
 #composer {
@@ -281,9 +307,37 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 }
 .member.bot .name { color: var(--jz-ok); }
 
-/* bot 失败态(需管理员干预): 红点 + 红色徽标 + 可点击 */
+/* "我" 标记: 成员列表里认出自己(admin 也可能在成员里, 光看名字分不清) */
+.member .me {
+  flex: 0 0 auto; font-size: 9.5px; line-height: 14px; padding: 0 4px;
+  border-radius: 3px; background: var(--jz-accent); color: #fff;
+}
+
+/* 任务状态标签(运行中/空闲/需干预): 紧跟名字, 只 bot 有, 和右侧身份标签分开.
+   空闲用绿(和在线点同色系), 不能用灰——灰和右边"BOT"身份标签撞色 */
+.member .st {
+  flex: 0 0 auto; font-size: 9.5px; line-height: 14px; padding: 0 4px;
+  border-radius: 3px; background: var(--jz-ok-weak, #e8f5ec); color: var(--jz-ok, #1a7f37);
+}
+
+/* bot 运行中(当前群有活跃 run): 橙色呼吸点 + 橙色"运行中" */
+.member.is-busy .dot {
+  background: #f5a524;
+  animation: memberBusy 1.4s ease-in-out infinite;
+}
+.member.is-busy .name { color: #a86400; font-weight: 600; }
+.member.is-busy .st { background: #fff4e0; color: #a86400; font-weight: 600; }
+@keyframes memberBusy {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 165, 36, .55); opacity: 1; }
+  50% { box-shadow: 0 0 0 4px rgba(245, 165, 36, 0); opacity: .5; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .member.is-busy .dot { animation: none; }
+}
+
+/* bot 失败态(需管理员干预): 红点 + 红色"需干预" + 可点击 */
 .member.is-fail .dot { background: var(--jz-danger, #e5484d); }
-.member.is-fail .tag { background: #fdecec; color: #c0392b; }
+.member.is-fail .st { background: #fdecec; color: #c0392b; }
 .member.is-fail.clickable { cursor: pointer; }
 .member.is-fail.clickable:hover { background: rgba(0, 0, 0, .04); border-radius: 4px; }
 .fail-reason {

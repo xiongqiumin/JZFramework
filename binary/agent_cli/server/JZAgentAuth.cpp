@@ -12,7 +12,11 @@ namespace {
 const int kPbkdf2Iterations = 60000;   // ⚠ 与 init_db.py 的 PBKDF2_ITERATIONS 一致
 const int kPbkdf2SaltBytes = 16;
 const int kPbkdf2KeyBytes = 32;
-const int kSessionDays = 30;
+// cookie 持久天数(和原设计一致, 30 天)。会话 token 本身不设过期(sessions.expires_at=0),
+// 这里只决定"浏览器替我们留多久"。GET /api/auth/me 每次成功都会重发本 cookie 把
+// Max-Age 重新拉满(滑动续期): 一直用的设备永远不会掉登录, 只有连续闲置超过 30 天
+// 才需要重新输密码。⚠ 这不是浏览器上限(400 天), 是业务选择, 别再往大改。
+const int kCookieDays = 30;
 
 string toHex(const JZByteArray &bytes)
 {
@@ -94,9 +98,9 @@ const char *jzAuthCookieName()
     return "jz_user";
 }
 
-int jzAuthSessionDays()
+int jzAuthCookieDays()
 {
-    return kSessionDays;
+    return kCookieDays;
 }
 
 string jzAuthRandomToken(int bytes)
@@ -166,7 +170,7 @@ bool jzAuthVerifyPassword(const string &password,
 JZHttpCookie jzAuthLoginCookie(const string &token, bool secure, int days)
 {
     if (days <= 0)
-        days = kSessionDays;
+        days = kCookieDays;
     JZHttpCookie c;
     c.name = jzAuthCookieName();
     c.value = token;

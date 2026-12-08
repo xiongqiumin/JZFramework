@@ -258,6 +258,14 @@ string str_trimmed(const string &str) {
     return str.substr(start, end - start);
 }
 
+string str_utf8_truncate(const string &str, size_t maxBytes) {
+    if (str.size() <= maxBytes) return str;
+    size_t n = maxBytes;
+    // 0x80~0xBF 是 UTF-8 续字节: 停在这种字节上说明正落在某个多字节字符中间, 往前退到首字节
+    while (n > 0 && (((unsigned char)str[n]) & 0xC0) == 0x80) n--;
+    return str.substr(0, n);
+}
+
 string str_simplified(const string &str) {
     std::string res;
     bool in_space = true;

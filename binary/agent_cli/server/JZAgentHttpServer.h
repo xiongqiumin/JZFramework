@@ -249,6 +249,7 @@ public:
 
     // ---- 群聊(登录用户) ----
     void onApiChannels(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 列表 / POST 新建
+    void onApiChannelUpdate(JZHttpServerClient *client, const JZHttpRequest &req);   // POST 后台群设置(改名/群简介)
     void onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 拉取 / POST 发送
     void onApiMessageDelete(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiSpaceMembersView(JZHttpServerClient *client, const JZHttpRequest &req); // 右侧成员列表
@@ -303,6 +304,11 @@ private:
     void chatBroadcast(const std::string &spaceId, const std::string &event, const Json::Value &v);
     void chatTyping(const std::string &spaceId, const std::string &channelId,
                     const std::string &botKey, const std::string &botName, bool on);
+    // 一个 space 内某个 bot 的实时状态(在线/忙/失败)。成员列表接口(快照)与状态推送共用这一份算法。
+    Json::Value chatBotStateOf(const std::string &spaceId, const std::string &botKey);
+    // 整份推给该 space 的 SSE 订阅者(事件 chat_bot_state): 派活/收尾/上下线/恢复时调,
+    // 前端整体替换成员列表里各 bot 的状态 —— 不靠前端猜、不靠 typing 心跳兜。
+    void chatPushBotStates(const std::string &spaceId);
     std::string chatSpaceOfChannel(const std::string &channelId) const;
     bool chatCanSeeChannel(const JZChatSession &s, const std::string &channelId,
                            std::string &spaceId) const;
@@ -402,10 +408,14 @@ private:
         JZHttpServerClient *client = nullptr;
         std::string userId;
         std::string role;
+        std::string tokenHash;      // 建立这条流用的会话(sha256); 单会话下用于把被顶掉的页面踢掉
     };
     std::vector<PageStream> m_pageStreams;    // GET /api/events
     void openPageStream(JZHttpServerClient *client, const JZHttpRequest &req);
     void removePageStream(JZHttpServerClient *client);
+    // 复核所有网页长连: 会话已失效(被顶号/改密/删号)的推一帧 session_revoked 并关流。
+    // 长连不走每请求鉴权, 不主动复核的话被顶掉的页面会一直收推送。
+    void kickStalePageStreams();
     void broadcastPageEvent(const std::string &name, const Json::Value &v);
     void broadcastAgentEvent();
 

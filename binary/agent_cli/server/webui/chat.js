@@ -15,6 +15,7 @@
     msgs: [],
     es: null,
     mention: { open: false, items: [], sel: 0, start: -1 },
+    botState: {},                         // botKey -> {online,busy,failed,...}: chat_bot_state 推来的权威状态
     atBottom: true,
     tab: 'members',                       // 右栏: members / files
     fileDir: '',                          // 群文件当前目录(相对群空间根, ""=根)
@@ -30,6 +31,62 @@
   function avatarChar(name) {
     const s = String(name || '?').trim();
     return s ? s.slice(0, 1).toUpperCase() : '?';
+  }
+
+  // 成员里的"我": 群成员同时包含 user 和 bot, 只有 user 且 refId == 自己的 id 才是自己
+  function isMe(m) {
+    return !!(m && m.kind === 'user' && S.me && m.refId === S.me.id);
+  }
+
+  function escRe(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  // 消息正文里的 @名字 高亮: JZ.md 出来的 HTML, 只处理纯文本片段(跳过标签和 <code> 内部),
+  // 否则会把 href/属性里的 @ 也染色。
+  function paintAtText(text) {
+    if (!text || text.indexOf('@') < 0 || !S.members.length) return text;
+    const names = S.members.map(function (m) { return m.name || ''; })
+      .filter(Boolean).sort(function (a, b) { return b.length - a.length; });
+    if (!names.length) return text;
+    // 名字先按 HTML 转义再进正则: md 出来的文本里 & < > 已是实体
+    const alts = names.map(function (n) { return escRe(JZ.esc(n)); }).join('|');
+    const re = new RegExp('@(' + alts + ')(?![0-9A-Za-z_\\u4e00-\\u9fa5])', 'g');
+    return text.replace(re, function (all, name) {
+      const mine = S.me && (name === JZ.esc(S.me.name));
+      return '<span class="at' + (mine ? ' at-me' : '') + '">@' + name + '</span>';
+    });
+  }
+
+  function highlightAt(html) {
+    if (!html || html.indexOf('@') < 0) return html;
+    let out = '';
+    let i = 0;
+    while (i < html.length) {
+      const lt = html.indexOf('<', i);
+      out += paintAtText(lt < 0 ? html.slice(i) : html.slice(i, lt));
+      if (lt < 0) break;
+      const gt = html.indexOf('>', lt);
+      const tag = gt < 0 ? html.slice(lt) : html.slice(lt, gt + 1);
+      out += tag;
+      i = gt < 0 ? html.length : gt + 1;
+      // 行内代码/代码块里的 @ 不算提及, 整段跳过
+      if (gt >= 0 && /^<code[\s>]/i.test(tag)) {
+        const end = html.indexOf('</code>', i);
+        if (end >= 0) { out += html.slice(i, end); i = end; }
+      }
+    }
+    return out;
+  }
+
+  // 这条消息有没有 @ 我: 优先用服务端存的 mentions, 老消息没有就退回文本匹配
+  function mentionedMe(m) {
+    if (m.kind === 'system' || !S.me) return false;
+    if (m.senderId === S.me.id) return false;
+    if (Array.isArray(m.mentions) && m.mentions.length) {
+      return m.mentions.some(function (x) { return x && x.kind === 'user' && x.id === S.me.id; });
+    }
+    return !!S.me.name && String(m.text || '').indexOf('@' + S.me.name) >= 0;
   }
 
   // 左侧 = 扁平群聊列表: 所有空间下的群平铺成一个列表, 不显示空间分组。
@@ -49,7 +106,8 @@
       const el = document.createElement('div');
       el.className = 'channel' + (S.channel && S.channel.id === ch.id ? ' is-active' : '');
       el.dataset.id = ch.id;
-      el.title = '群聊 #' + ch.name + '（' + item.sp.name + '）';
+      el.title = '群聊 #' + ch.name + '（' + item.sp.name + '）' +
+        (ch.description ? '\n' + ch.description : '');
       el.innerHTML = '<span class="hash">#</span><span>' + JZ.esc(ch.name) + '</span>' +
         (ch.messageCount ? '<span class="cnt">' + ch.messageCount + '</span>' : '');
       el.addEventListener('click', function () {
@@ -69,17 +127,35 @@
     S.members.forEach(function (m) {
       const el = document.createElement('div');
       const isBot = m.kind === 'bot';
-      const isFail = isBot && m.failed;
-      el.className = 'member' + (isBot ? ' bot' : '') + (m.online ? ' is-online' : '') +
-        (isFail ? ' is-fail' : '');
-      el.innerHTML = '<span class="dot"></span><span class="name">' + JZ.esc(m.name) + '</span>' +
-        '<span class="tag">' + (isBot ? (isFail ? '⚠ 需干预' : 'BOT')
-          : (m.role === 'superadmin' ? '超级管理员' : (m.role === 'admin' ? '管理员' : '成员'))) + '</span>';
-      el.title = isBot ? (m.description || ('由 ' + (m.agentId || '') + ' 提供')) : '';
+      // 状态以服务端推来的 chat_bot_state 为准(它带最新在线/忙/失败), 没推过才用进群快照
+      const st = (isBot && S.botState[m.refId]) || m;
+      const isFail = isBot && !!st.failed;
+      const online = st.online !== false;
+      const busy = isBot && !isFail && online && !!st.busy;
+      // 身份标签(最右, 一直保留): bot 就是 BOT, 人不分状态
+      const tag = isBot ? 'BOT'
+        : (m.role === 'superadmin' ? '超级管理员' : (m.role === 'admin' ? '管理员' : '成员'));
+      // 任务状态标签(紧跟名字, 和"我"同一排): 这个是该 bot 在**当前群**的活干没干着。
+      // 离线不显示(左边的点已经灰了), 失败要显眼
+      let stTag = '';
+      if (isBot && isFail) stTag = '需干预';
+      else if (busy) stTag = '运行中';
+      else if (isBot && online) stTag = '空闲';
+      el.className = 'member' + (isBot ? ' bot' : '') + (online ? ' is-online' : '') +
+        (isFail ? ' is-fail' : '') + (busy ? ' is-busy' : '');
+      el.dataset.key = m.refId || '';          // 增量更新时定位
+      el.innerHTML = '<span class="dot"></span>' +
+        '<span class="name">' + JZ.esc(m.name) + '</span>' +
+        (stTag ? '<span class="st">' + stTag + '</span>' : '') +
+        (isMe(m) ? '<span class="me">我</span>' : '') +
+        '<span class="tag">' + tag + '</span>';
+      el.title = isBot ? (m.description || ('由 ' + (m.agentId || '') + ' 提供'))
+        : (isMe(m) ? '这是你自己' : '');
       // 失败态的 bot 可点击: 管理员弹恢复框, 普通用户提示需管理员处理
       if (isFail) {
         el.classList.add('clickable');
-        el.addEventListener('click', function () { botFailDialog(m); });
+        // 失败原因/任务号在推送来的状态里, 合并进快照成员再弹框
+        el.addEventListener('click', function () { botFailDialog(Object.assign({}, m, st)); });
       }
       box.appendChild(el);
     });
@@ -116,13 +192,144 @@
     }).catch(function (e) { JZ.toast('恢复失败: ' + e.message, 'fail'); });
   }
 
+  // 预览只做站内: 绝对地址的 host 必须与当前页面一致(m.links 是服务端给的历史数据, 也过一遍)
+  function isLocalUrl(url) {
+    if (!url) return false;
+    if (url.charAt(0) === '/') return url.charAt(1) !== '/';
+    if (/^https?:\/\//i.test(url)) {
+      try { return new URL(url).host === location.host; } catch (e) { return false; }
+    }
+    return false;
+  }
+
   function snapHtml(link) {
     return '<div class="snap">' +
-      '<div class="snap-hd"><span class="snap-title">' + JZ.esc(link.title || '页面快照') + '</span>' +
-      '<a href="' + JZ.esc(link.url) + '" target="_blank" rel="noopener">全屏打开 ↗</a></div>' +
+      '<div class="snap-hd"><span class="snap-title">' + JZ.esc(link.title || '页面预览') + '</span>' +
+      '<span class="snap-tip snap-more" role="button" hidden>展开整页</span></div>' +
       // sandbox 不给 allow-same-origin: 页面落进不透明源, 读不到 cookie / 调不了 /api/*
-      '<iframe src="' + JZ.esc(link.url) + '" sandbox="allow-scripts allow-forms" loading="lazy"></iframe>' +
+      // scrolling=no + 下面的等比缩放: 缩略图里不该出现内滚动条
+      // src 先放 data-src: 滚到可视区附近才由 snapWatch 挂上(见下)
+      '<div class="snap-body"><iframe data-src="' + JZ.esc(link.url) + '" ' +
+      'sandbox="allow-scripts allow-forms" scrolling="no"></iframe></div>' +
       '</div>';
+  }
+
+  // 卡片 iframe 按需挂载 + 闲置释放:
+  //  · 滚进(含 400px 预读)才设 src —— 没滚到的卡片不请求、不执行 JS;
+  //  · 滚出去超过 SNAP_IDLE 就摘回 about:blank, 子文档 / JS 堆 / 定时器一起回收。
+  // 判定按"最近一次可见时间"(_seen), 而不是引用计数: 可见时每秒续期, 离开后开始倒计时。
+  // 15s 的窗口足够宽, 上下滚两三屏来回不会把刚看过的卡片卸掉, 只有真的走远才释放。
+  // 不用 loading=lazy 的原因: 那张牌由浏览器自己排期, 且加载过一次就永不释放。
+  const SNAP_IDLE = 15000;
+  let snapIO = null, snapTimer = null;
+  function snapMount(f) {
+    if (f.dataset.on === '1') return;
+    f.dataset.on = '1';
+    f.src = f.dataset.src;
+  }
+  function snapRelease(f) {
+    if (f.dataset.on !== '1') return;
+    f.dataset.on = '';
+    f.src = 'about:blank';        // 导航到空文档: 原子文档被丢弃; 卡片高度留着, 布局不跳
+  }
+  function snapSweep() {
+    const now = Date.now();
+    const list = thread.querySelectorAll('.snap-body iframe');
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (f._vis) { f._seen = now; continue; }               // 还看得见 → 续期
+      if (now - (f._seen || now) > SNAP_IDLE) snapRelease(f);
+    }
+  }
+  function snapWatch() {
+    const list = thread.querySelectorAll('.snap-body iframe[data-src]');
+    if (!snapIO) {
+      if (!('IntersectionObserver' in window)) {          // 老浏览器: 直接全挂, 不释放
+        Array.prototype.forEach.call(list, snapMount);
+        return;
+      }
+      snapIO = new IntersectionObserver(function (ents) {
+        // IO 只报变化, 所以在视口里的卡片靠 snapSweep 每秒续期, 这里只管跨越边界
+        ents.forEach(function (en) {
+          const f = en.target;
+          f._vis = en.isIntersecting;
+          f._seen = Date.now();
+          if (en.isIntersecting) snapMount(f);              // 重新进入 → 立刻重挂
+        });
+      }, { root: thread, rootMargin: '400px 0px' });
+      snapTimer = setInterval(snapSweep, 1000);
+    }
+    // 重复 observe 同一节点是幂等的, 全量重绘后直接重扫一遍即可
+    Array.prototype.forEach.call(list, function (f) {
+      snapIO.observe(f);
+      if (f._vis) snapMount(f);
+    });
+  }
+
+  // 页面尺寸由 /space 响应里注入的小脚本 postMessage 上来(iframe 是不透明源, 父页面读不到 document),
+  // 这里按「宽度铺满卡片」等比缩放: 横向不留白、比例跟真实页面一致; 纵向从首屏开始, 超出的裁掉
+  // (不再用 min(宽,高) 取小 —— 那样长页面会整体缩小, 左右各剩一条白边, 和真页面对不上)。
+  const SNAP_H = 420;      // 卡片默认露多高(按宽度缩放后的像素), 超出可点"展开整页"
+  function fitSnap(f, w, h) {
+    const body = f.parentNode;
+    if (!body || !w || !h || w < 20 || h < 20) return;
+    const bw = body.clientWidth || 640;
+    // 窄页面最多放大 2 倍, 再大就糊了; 放大后仍然两边贴边
+    const k = Math.min(bw / w, 2);
+    f.style.width = w + 'px';
+    f.style.height = h + 'px';
+    f.style.transform = 'scale(' + k + ')';
+    f.style.left = '0px';
+    f.style.top = '0px';   // 顶部对齐: 露出的是页面首屏, 不是纵向居中后的中段
+    f.dataset.fit = '1';
+    // 整页缩放后的真实高度: 默认收到 SNAP_H, 矮页面就按实际高度收紧(下面不留大块白)
+    const full = Math.max(80, Math.round(h * k));
+    body.dataset.full = full;
+    if (body.dataset.open !== '1') body.style.height = Math.min(full, SNAP_H) + 'px';
+    const more = body.parentNode && body.parentNode.querySelector('.snap-more');
+    if (more) more.hidden = full <= SNAP_H + 12;   // 一屏装得下就别给"展开"
+  }
+
+  window.addEventListener('message', function (e) {
+    const d = e.data;
+    if (!d || d.jzSnap !== 1) return;
+    const list = document.querySelectorAll('.snap-body iframe');
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].contentWindow === e.source) { fitSnap(list[i], +d.w || 0, +d.h || 0); return; }
+    }
+  });
+
+  // 图文混排: 预览卡片压到"链接所在那一行"的上面, 其余文本按段照常渲染。
+  // 卡片位置用 pageLinks 给的 at(原文下标); 历史 m.links 没有下标, 退化为正文末尾。
+  function bodyHtml(text, cards) {
+    const src = String(text == null ? '' : text);
+    const placed = [];
+    const tail = [];
+    cards.forEach(function (c) {
+      if (typeof c.at === 'number' && c.at >= 0 && c.at <= src.length) placed.push(c);
+      else tail.push(c);
+    });
+    placed.sort(function (a, b) { return a.at - b.at; });
+
+    let out = '';
+    let cur = 0;
+    placed.forEach(function (c) {
+      // 切在行首: 卡片在这行文字上方, 不会把一行从中间劈开
+      let start = src.lastIndexOf('\n', c.at - 1) + 1;
+      if (start < cur) start = cur;
+      const seg = src.slice(cur, start);
+      if (seg.trim()) out += '<div class="msg-text">' + highlightAt(JZ.md(seg)) + '</div>';
+      out += snapHtml(c);
+      cur = start;
+    });
+    const rest = src.slice(cur);
+    if (rest.trim() || !out) out += '<div class="msg-text">' + highlightAt(JZ.md(rest)) + '</div>';
+    if (tail.length) {
+      out += '<div class="snaps">';
+      tail.forEach(function (c) { out += snapHtml(c); });
+      out += '</div>';
+    }
+    return out;
   }
 
   function msgHtml(m) {
@@ -131,25 +338,28 @@
         '<div class="msg-text">' + JZ.esc(m.text) + '</div></div>';
     }
     const isBot = m.kind === 'bot';
-    let html = '<div class="msg ' + (isBot ? 'msg--bot' : 'msg--user') + '" data-id="' + JZ.esc(m.id) + '">' +
+    const atMe = mentionedMe(m);
+    // 卡片: 正文里抽到的 /space 页面 + 历史消息自带的 links(早期 /site 快照, 只读兼容)
+    // 只收本站链接, 外部域名一律不预览
+    const cards = [];
+    const seenCard = {};
+    (m.links || []).concat(JZ.pageLinks(m.text)).forEach(function (l) {
+      if (!l || !l.url || seenCard[l.url] || !isLocalUrl(l.url)) return;
+      seenCard[l.url] = 1;
+      cards.push(l);
+    });
+    let html = '<div class="msg ' + (isBot ? 'msg--bot' : 'msg--user') + (atMe ? ' msg--at-me' : '') +
+      '" data-id="' + JZ.esc(m.id) + '">' +
       '<div class="msg-avatar">' + JZ.esc(avatarChar(m.senderName)) + '</div>' +
       '<div class="msg-body">' +
       '<div class="msg-hd"><span class="msg-name">' + JZ.esc(m.senderName) + '</span>' +
       (isBot ? '<span class="msg-badge">BOT</span>' : '') +
+      (atMe ? '<span class="msg-badge msg-badge--at">提到了我</span>' : '') +
       '<span class="msg-time">' + JZ.fmtTime(m.createdAt) + '</span></div>' +
-      '<div class="msg-text">' + JZ.md(m.text) + '</div>';
+      bodyHtml(m.text, cards);
     (m.images || []).forEach(function (src) {
       html += '<img class="chat-img" src="' + JZ.esc(src) + '" alt="图片">';
     });
-    // 卡片: 正文里抽到的 /space 页面 + 历史消息自带的 links(早期 /site 快照, 只读兼容)
-    const cards = [];
-    const seenCard = {};
-    (m.links || []).concat(JZ.pageLinks(m.text)).forEach(function (l) {
-      if (!l || !l.url || seenCard[l.url]) return;
-      seenCard[l.url] = 1;
-      cards.push(l);
-    });
-    cards.forEach(function (l) { html += snapHtml(l); });
     html += '<div class="msg-tools">';
     if (m.taskId && S.me && isAdminRole(S.me.role)) {
       // 任务详情 → 控制台对话: /agent?id=<agent>&task=<taskId>, 管理员可继续说, 回复自动回群
@@ -168,8 +378,11 @@
   function renderThread() {
     const frag = [];
     S.msgs.forEach(function (m) { frag.push(msgHtml(m)); });
+    // 整块重绘: 旧卡片节点马上就被丢掉, 先解绑 IO, 否则它会一直攥着已移除的 iframe
+    if (snapIO) snapIO.disconnect();
     thread.innerHTML = frag.join('') || '<div class="jz-empty">还没有消息，说点什么吧</div>';
     if (S.atBottom) thread.scrollTop = thread.scrollHeight;
+    snapWatch();
   }
 
   function appendMsg(m) {
@@ -177,7 +390,13 @@
     // 先看插入前是不是在底部, 再 push —— 顺序反了会把"贴底"判成"不在底部", 新消息就不滚了
     S.atBottom = (thread.scrollHeight - thread.scrollTop - thread.clientHeight) < 120;
     S.msgs.push(m);
-    renderThread();
+    // 增量追加, 不再整体重绘: 原来一句 renderThread() 会把所有卡片 iframe 一起销毁重建,
+    // 群一长就是"每来一条消息, 十几个预览页全部重新请求 + 重新加载"
+    const empty = thread.querySelector('.jz-empty');
+    if (empty) thread.removeChild(empty);
+    thread.insertAdjacentHTML('beforeend', msgHtml(m));
+    snapWatch();
+    if (S.atBottom) thread.scrollTop = thread.scrollHeight;
     // 侧栏计数不需要精确, 收到新消息就刷新一下列表里的未读数
     bumpChannelCount(m.channelId);
   }
@@ -373,9 +592,35 @@
   }
 
   // ---------------------------------------------------------------- 数据
+  // 地址栏跟随当前群: 只 pushState/replaceState 改 url, 不整页刷新(切群无白屏、不重连 SSE),
+  // 但复制地址给别人时能直接落到同一个群(?channel= 深链, 刷新也还原)
+  function findChannel(id) {
+    for (let i = 0; i < S.spaces.length; i++) {
+      const chs = S.spaces[i].channels || [];
+      const hit = chs.find(function (c) { return c.id === id; });
+      if (hit) return { ch: hit, sp: S.spaces[i] };
+    }
+    return null;
+  }
+
+  // 一律 replaceState: 切群只是同一页里的局部导航, 不能算一次"页面跳转"。
+  // pushState 会让每个群各占一条历史项, 点三个群就得按三次后退才离开 /chat, 很难受。
+  function syncUrl(id) {
+    const u = new URL(location.href);
+    u.searchParams.set('channel', id);
+    const url = u.pathname + u.search;
+    if (url === location.pathname + location.search) return;   // 已经对了, 别白写
+    history.replaceState({ channel: id }, '', url);
+  }
+
   function selectChannel(id, spaceId, name) {
-    S.channel = { id: id, spaceId: spaceId, name: name };
+    syncUrl(id);
+    // 群信息(建群人填写): 建群时就定了, 从 channels 快照里取, 不用额外请求
+    const meta = findChannel(id);
+    const desc = meta ? (meta.ch.description || '') : '';
+    S.channel = { id: id, spaceId: spaceId, name: name, description: desc };
     S.msgs = [];
+    S.botState = {};     // 换群: 上一群的推送状态不能带过来
     S.fileDir = '';
     S.files = { dirs: [], files: [] };
     thread.innerHTML = '<div class="jz-empty">加载中…</div>';
@@ -390,7 +635,12 @@
     ]).then(function (r) {
       S.msgs = r[0].messages || [];
       S.members = r[1].members || [];
-      $('channelSub').textContent = S.members.length + ' 位成员';
+      // 副标题: 成员数 + 群信息(过长截断, 全文放 title)
+      const sub = S.members.length + ' 位成员';
+      $('channelSub').textContent = desc
+        ? sub + ' · ' + (desc.length > 40 ? desc.slice(0, 40) + '…' : desc)
+        : sub;
+      $('channelSub').title = desc;
       renderMembers();
       renderThread();
       thread.scrollTop = thread.scrollHeight;
@@ -408,17 +658,26 @@
       renderSide();
       // ?channel=<id> 深链: 从管理后台「群聊管理」点进入直达指定群; 找不到就进第一个群。
       const want = new URLSearchParams(location.search).get('channel');
-      for (let i = 0; i < S.spaces.length; i++) {
+      let first = null;
+      for (let i = 0; i < S.spaces.length && !first; i++) {
         const chs = S.spaces[i].channels || [];
-        if (!chs.length) continue;
-        let pick = null;
-        if (want) pick = chs.find(function (c) { return c.id === want; }) || null;
-        if (!pick) pick = chs[0];
-        selectChannel(pick.id, S.spaces[i].id, pick.name);
-        return;
+        if (chs.length) first = { ch: chs[0], sp: S.spaces[i] };
       }
+      if (!first) return;                   // 一个群都没有: 保持空态
+      const hit = (want && findChannel(want)) || first;
+      // url 里的群无效时顺手 replaceState 纠正成实际进的那个群
+      selectChannel(hit.ch.id, hit.sp.id, hit.ch.name);
     });
   }
+
+  // 兜底: 手动改地址栏再前进/后退, 或从 bfcache 恢复时, 让视图跟 url 对齐。
+  // 正常切群不产生历史项, 所以这里基本不会被触发。
+  window.addEventListener('popstate', function () {
+    const want = new URLSearchParams(location.search).get('channel');
+    if (!want || (S.channel && want === S.channel.id)) return;
+    const hit = findChannel(want);
+    if (hit) selectChannel(hit.ch.id, hit.sp.id, hit.ch.name);
+  });
 
   // ---------------------------------------------------------------- 附图(多模态): 与控制台同款
   // 上限与后端 extractImages 对齐: 8 张 / 单张 8M 字符(data URL)。
@@ -517,10 +776,14 @@
       body: { channelId: S.channel.id, text: text, mentions: mentions, images: imgs, clientId: String(Date.now()) }
     }).then(function (j) {
       if (j.message) appendMsg(j.message);
-      if (mentions.some(function (m) { return m.kind === 'bot'; })) {
-        $('composerTip').textContent = '已派活给 ' +
-          mentions.filter(function (m) { return m.kind === 'bot'; })
-            .map(function (m) { return m.name; }).join('、');
+      // 「已派活给『x』」由服务端派活成功后推 chat_system(和「…所属的 cli 不在线」同处显示),
+      // 这样离线/额度/提交失败各自是一条留痕消息, 不再靠输入框上方那个 4 秒就消失的 tip。
+      // 这里只剩"@自己"这种纯本地的提醒。
+      const selfMention = mentions.some(function (m) {
+        return m.kind === 'user' && S.me && m.id === S.me.id;
+      });
+      if (selfMention) {
+        $('composerTip').textContent = '提到了你自己（不会派活）';
         setTimeout(function () { $('composerTip').textContent = ''; }, 4000);
       }
     }).catch(function (e) {
@@ -547,7 +810,9 @@
   }
 
   function renderMention(q) {
+    // @ 自己没意义(不会派活, 也不会提醒别人), 弹窗里直接排除自己
     const items = S.members.filter(function (m) {
+      if (isMe(m)) return false;
       return !q || m.name.toLowerCase().indexOf(q.toLowerCase()) >= 0;
     }).slice(0, 12);
     if (!items.length) { closeMention(); return; }
@@ -611,7 +876,10 @@
       let v;
       try { v = JSON.parse(e.data); } catch (_) { return; }
       S.msgs = S.msgs.filter(function (m) { return m.id !== v.id; });
-      renderThread();
+      // 只摘掉这一条, 别为了一次删除把所有预览卡片重载一遍
+      Array.prototype.slice.call(thread.children).forEach(function (el) {
+        if (el.getAttribute('data-id') === String(v.id)) thread.removeChild(el);
+      });
     });
 
     es.addEventListener('chat_system', function (e) {
@@ -624,7 +892,39 @@
       });
     });
 
+    // bot 状态(在线/忙/失败): 服务端在派活、收尾、cli 上下线、失败恢复时推一份该空间的全量状态,
+    // 前端整体替换 —— 这是权威来源。
+    es.addEventListener('chat_bot_state', function (e) {
+      let v;
+      try { v = JSON.parse(e.data); } catch (_) { return; }
+      if (!S.channel || v.spaceId !== S.channel.spaceId) return;
+      S.botState = {};
+      (v.bots || []).forEach(function (b) {
+        if (b && b.botKey) S.botState[b.botKey] = b;
+      });
+      renderMembers();
+    });
+
+    // 兜底: typing 心跳(干活期间每 2~3s 一次)本身也证明"它正在干活"。
+    // 推送漏帧/晚到时先用它点亮忙碌态, 真正的全量状态一到就被覆盖。
+    es.addEventListener('chat_typing', function (e) {
+      let v;
+      try { v = JSON.parse(e.data); } catch (_) { return; }
+      if (!S.channel || v.channelId !== S.channel.id || !v.botKey) return;
+      const cur = S.botState[v.botKey];
+      if (cur && cur.busy === !!v.on) return;      // 当前认知已经一致, 不重画
+      S.botState[v.botKey] = Object.assign({}, cur || {}, { busy: !!v.on });
+      renderMembers();
+    });
+
     es.addEventListener('channel', function () { loadChannels(); });
+
+    // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
+    // 交给公共遮罩(说明原因 + 用户点「重新登录」再去登录页), 不要静默跳走。
+    es.addEventListener('session_revoked', function () {
+      try { es.close(); } catch (_) { /* 忽略 */ }
+      if (window.JZ) JZ.sessionKicked(); else location.replace('/login');
+    });
 
     es.onerror = function () {
       // EventSource 自带重连; 这里只在断的时候提示一下
@@ -714,6 +1014,17 @@
   });
 
   thread.addEventListener('click', function (e) {
+    // 预览卡片: 展开整页 / 收起(卡内改高度, 不开新窗口、不出现内滚动条)
+    const more = e.target.closest && e.target.closest('.snap-more');
+    if (more) {
+      const body = more.closest('.snap').querySelector('.snap-body');
+      const full = +body.dataset.full || 0;
+      const open = body.dataset.open === '1';
+      body.style.height = (open ? Math.min(full, SNAP_H) : full) + 'px';
+      body.dataset.open = open ? '0' : '1';
+      more.textContent = open ? '展开整页' : '收起';
+      return;
+    }
     const id = e.target.getAttribute && e.target.getAttribute('data-del');
     if (!id) return;
     if (!confirm('删除这条消息?')) return;

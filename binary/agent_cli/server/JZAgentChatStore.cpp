@@ -43,6 +43,7 @@ const char *kChatDbSchema =
     " id TEXT PRIMARY KEY,"
     " space_id TEXT NOT NULL,"
     " name TEXT NOT NULL,"
+    " description TEXT NOT NULL DEFAULT '',"
     " kind TEXT NOT NULL DEFAULT 'default',"
     " created_at INTEGER NOT NULL DEFAULT 0"
     ");"
@@ -180,6 +181,17 @@ bool JZAgentChatStore::open(std::string &error)
          !m_db->exec("ALTER TABLE users ADD COLUMN password_salt TEXT NOT NULL DEFAULT ''")) ||
         (!tableHasColumn(m_db, "users", "password_hash") &&
          !m_db->exec("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")))
+    {
+        error = m_db->lastError();
+        jzWarning() << "群聊库升级失败:" << m_db->lastError();
+        m_db->close();
+        delete m_db;
+        m_db = nullptr;
+        return false;
+    }
+    // 群简介(旧库补列; 新库建表已带)
+    if (!tableHasColumn(m_db, "channels", "description") &&
+        !m_db->exec("ALTER TABLE channels ADD COLUMN description TEXT NOT NULL DEFAULT ''"))
     {
         error = m_db->lastError();
         jzWarning() << "群聊库升级失败:" << m_db->lastError();
@@ -408,13 +420,17 @@ bool JZAgentChatStore::setUserPassword(const std::string &id, const std::string 
 }
 
 // ---------------------------------------------------------------------------
-// 会话缓存: token 原文只给客户端, 库里只有 sha256 和过期时间。
+// 会话缓存: token 原文只给客户端, 库里只有 sha256。
+//   · 单会话: 一个账号只允许一条有效会话 —— 新登录先清掉该用户的其它会话,
+//     旧设备/浏览器上的 token 立即失效(下一次请求 401, 被踢回登录页);
+//   · expiresAt=0 表示永不过期: 只有"重新登录(顶号)/退出/改密/删号"才会失效。
 // ---------------------------------------------------------------------------
 bool JZAgentChatStore::createSession(const std::string &tokenHash,
                                      const std::string &userId, long long expiresAt)
 {
     if (!m_db || tokenHash.empty() || userId.empty())
         return false;
+    deleteSessionsOfUser(userId);       // 单会话: 顶掉该账号已有会话
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "INSERT OR REPLACE INTO sessions(token_hash, user_id, created_at, expires_at)"
@@ -437,7 +453,7 @@ bool JZAgentChatStore::findSessionUser(const std::string &tokenHash, JZChatUser 
                    "SELECT u.id, u.name, u.role, u.status, u.created_at,"
                    " u.last_login_at, u.created_by"
                    " FROM sessions s JOIN users u ON u.id=s.user_id"
-                   " WHERE s.token_hash=? AND s.expires_at>?"))
+                   " WHERE s.token_hash=? AND (s.expires_at=0 OR s.expires_at>?)"))
         return false;
     q.bind(1, tokenHash);
     q.bind(2, (int64_t)nowMs());
@@ -482,7 +498,8 @@ int JZAgentChatStore::pruneSessions()
     if (!m_db)
         return 0;
     JZSqlQuery q;
-    if (!q.prepare(*m_db, "DELETE FROM sessions WHERE expires_at<=?"))
+    // expires_at=0 是"永久会话", 不能被当成"已过期"(0 <= now)清掉
+    if (!q.prepare(*m_db, "DELETE FROM sessions WHERE expires_at>0 AND expires_at<=?"))
         return 0;
     q.bind(1, (int64_t)nowMs());
     q.step();
@@ -781,7 +798,7 @@ bool JZAgentChatStore::isSpaceMember(const std::string &spaceId, const std::stri
 // 群聊
 // ---------------------------------------------------------------------------
 string JZAgentChatStore::createChannel(const std::string &spaceId, const std::string &name,
-                                       const std::string &kind)
+                                       const std::string &kind, const std::string &description)
 {
     if (!m_db || spaceId.empty())
         return string();
@@ -789,19 +806,38 @@ string JZAgentChatStore::createChannel(const std::string &spaceId, const std::st
     c.id = nextId("ch");
     c.spaceId = spaceId;
     c.name = name;
+    c.description = description;
     c.kind = kind.empty() ? string("topic") : kind;
     c.createdAt = nowMs();
 
     JZSqlQuery q;
-    if (!q.prepare(*m_db, "INSERT INTO channels(id, space_id, name, kind, created_at) VALUES(?,?,?,?,?)"))
+    if (!q.prepare(*m_db, "INSERT INTO channels(id, space_id, name, description, kind, created_at)"
+                          " VALUES(?,?,?,?,?,?)"))
         return string();
     q.bind(1, c.id);
     q.bind(2, c.spaceId);
     q.bind(3, c.name);
-    q.bind(4, c.kind);
-    q.bind(5, (int64_t)c.createdAt);
+    q.bind(4, c.description);
+    q.bind(5, c.kind);
+    q.bind(6, (int64_t)c.createdAt);
     q.step();
     return q.isDone() ? c.id : string();
+}
+
+bool JZAgentChatStore::updateChannel(const std::string &id, const std::string &name,
+                                     const std::string &description)
+{
+    // 名字是群的唯一标识(侧栏、提示词、管理台都靠它认人), 不允许改成空
+    if (!m_db || id.empty() || name.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "UPDATE channels SET name=?, description=? WHERE id=?"))
+        return false;
+    q.bind(1, name);
+    q.bind(2, description);
+    q.bind(3, id);
+    q.step();
+    return q.isDone();
 }
 
 bool JZAgentChatStore::findChannel(const std::string &id, JZChatChannel &out) const
@@ -809,7 +845,8 @@ bool JZAgentChatStore::findChannel(const std::string &id, JZChatChannel &out) co
     if (!m_db || id.empty())
         return false;
     JZSqlQuery q;
-    if (!q.prepare(*m_db, "SELECT id, space_id, name, kind, created_at FROM channels WHERE id=?"))
+    if (!q.prepare(*m_db,
+                   "SELECT id, space_id, name, kind, created_at, description FROM channels WHERE id=?"))
         return false;
     q.bind(1, id);
     if (!q.step())
@@ -819,6 +856,7 @@ bool JZAgentChatStore::findChannel(const std::string &id, JZChatChannel &out) co
     out.name = q.columnText(2);
     out.kind = q.columnText(3);
     out.createdAt = q.columnInt64(4);
+    out.description = q.columnText(5);
     return true;
 }
 
@@ -829,7 +867,7 @@ vector<JZChatChannel> JZAgentChatStore::listChannels(const std::string &spaceId)
         return out;
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "SELECT id, space_id, name, kind, created_at FROM channels"
+                   "SELECT id, space_id, name, kind, created_at, description FROM channels"
                    " WHERE space_id=? ORDER BY created_at ASC"))
         return out;
     q.bind(1, spaceId);
@@ -841,6 +879,7 @@ vector<JZChatChannel> JZAgentChatStore::listChannels(const std::string &spaceId)
         c.name = q.columnText(2);
         c.kind = q.columnText(3);
         c.createdAt = q.columnInt64(4);
+        c.description = q.columnText(5);
         out.push_back(c);
     }
     return out;

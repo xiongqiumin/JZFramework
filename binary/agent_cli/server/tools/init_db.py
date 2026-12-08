@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS channels (
  id TEXT PRIMARY KEY,
  space_id TEXT NOT NULL,
  name TEXT NOT NULL,
+ description TEXT NOT NULL DEFAULT '',
  kind TEXT NOT NULL DEFAULT 'default',
  created_at INTEGER NOT NULL DEFAULT 0
 );
@@ -88,6 +89,8 @@ CREATE TABLE IF NOT EXISTS invites (
  used_by TEXT,
  used_at INTEGER NOT NULL DEFAULT 0
 );
+-- 单会话: 一个 user_id 只保留一行(server 登录时先删旧的)。
+-- expires_at=0 表示永不过期, 只有重新登录/退出/改密/删号才失效。
 CREATE TABLE IF NOT EXISTS sessions (
  token_hash TEXT PRIMARY KEY,
  user_id TEXT NOT NULL,

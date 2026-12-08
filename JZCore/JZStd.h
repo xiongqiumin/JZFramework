@@ -32,6 +32,10 @@ JZFRAMEWORK_API void str_append(std::string& str, const std::string& other);
 JZFRAMEWORK_API std::string str_toLower(const std::string &str);
 JZFRAMEWORK_API std::string str_toUpper(const std::string &str);
 JZFRAMEWORK_API std::string str_trimmed(const std::string &str);
+// 按字节上限截断, 但只切在 UTF-8 字符边界上: 直接把 string resize(maxBytes)
+// 可能切出半个汉字(留下非法字节, 传给 json/模型/终端都是乱码), 这里会退回到上一个完整字符。
+// maxBytes 是**字节**数不是字数: 中文 1 字 3 字节, 想限 "2000 字" 就传 6000。
+JZFRAMEWORK_API std::string str_utf8_truncate(const std::string &str, size_t maxBytes);
 JZFRAMEWORK_API std::string str_simplified(const std::string &str);
 JZFRAMEWORK_API int str_indexOf(const std::string &str, const std::string &substr, int pos = 0, bool caseSensitive = true);
 JZFRAMEWORK_API int str_lastIndexOf(const std::string &str, const std::string &substr, int pos = -1, bool caseSensitive = true);

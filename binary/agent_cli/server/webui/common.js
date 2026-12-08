@@ -2,7 +2,9 @@
 window.JZ = (function () {
   'use strict';
 
-  // 401 统一跳登录: 所有接口都走这里, 避免每个调用点各写一次
+  // 401 统一处置: 所有接口都走这里, 避免每个调用点各写一次。
+  // 服务端在 401 体里给 reason: 带了 token 但已失效 = "revoked"(被顶号/改密/删号),
+  // 完全没带 token = "none"(没登录过)。前者弹"账号已在别处登录"遮罩, 后者直接去登录页。
   function api(path, opts) {
     opts = opts || {};
     opts.credentials = 'same-origin';
@@ -12,8 +14,10 @@ window.JZ = (function () {
     }
     return fetch(path, opts).then(function (r) {
       if (r.status === 401) {
-        location.replace('/login');
-        throw new Error('未登录');
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          authFail(j && j.reason);
+          throw new Error('未登录');
+        });
       }
       return r.json().catch(function () { return {}; })
         .then(function (j) {
@@ -24,15 +28,99 @@ window.JZ = (function () {
   }
 
   // 浏览器后退可能从 bfcache 恢复整页(此时不会重新请求 HTML, JZ.api 也不会被调用)。
-  // 恢复时探一次会话, 已退出就立刻踢回登录页, 避免看到退出前的旧数据。
+  // 恢复时探一次会话, 已退出就按 reason 处理(被顶号弹遮罩 / 没登录去登录页),
+  // 避免看到退出前的旧数据还以为能用。
   window.addEventListener('pageshow', function (e) {
     if (!e.persisted) return;
     fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' })
       .then(function (r) {
-        if (r.status === 401) location.replace('/login');
+        if (r.status !== 401) return null;
+        return r.json().catch(function () { return {}; })
+          .then(function (j) { authFail(j && j.reason); return null; });
       })
-      .catch(function () { location.replace('/login'); });
+      .catch(function () { location.replace(loginUrl()); });
   });
+
+  // ---- 会话失效遮罩 ----
+  // 被顶号(token 被同一账号的新登录删掉)/改密/删号时, 服务端 401 带 reason=revoked,
+  // 长连还会推一帧 session_revoked。这时**不能静默跳登录页**: 用户不知道发生了什么,
+  // 会以为站点坏了; 而且画面停在旧数据上也点不动。弹一层遮罩说清楚, 点按钮再去登录。
+  var kickedShown = false;
+
+  // 登录后回到当前页(登录页支持 ?next= 站内回跳); 登录页自己不做 next, 免得绕圈。
+  function loginUrl() {
+    var p = location.pathname + location.search;
+    if (p.indexOf('/login') === 0) p = '';
+    return '/login' + (p ? '?next=' + encodeURIComponent(p) : '');
+  }
+
+  function ensureKickedCss() {
+    if (document.getElementById('jz-kicked-css')) return;
+    var st = document.createElement('style');
+    st.id = 'jz-kicked-css';
+    st.textContent = [
+      '.jz-kicked{position:fixed;inset:0;z-index:2147483000;display:flex;',
+      'align-items:center;justify-content:center;padding:24px;',
+      'background:rgba(23,26,31,.55);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}',
+      '.jz-kicked__box{width:min(420px,100%);box-sizing:border-box;padding:26px 24px 20px;',
+      'border-radius:14px;background:var(--jz-panel,#fff);color:var(--jz-text,#1f2328);',
+      'box-shadow:0 20px 52px rgba(0,0,0,.28);',
+      'font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}',
+      '.jz-kicked__ico{display:flex;align-items:center;justify-content:center;width:40px;height:40px;',
+      'border-radius:50%;margin-bottom:12px;font-size:20px;font-weight:700;',
+      'background:var(--jz-warn-weak,#fff4e0);color:var(--jz-warn,#a86400)}',
+      '.jz-kicked__t{margin:0 0 6px;font-size:16px;font-weight:600}',
+      '.jz-kicked__d{margin:0 0 18px;font-size:13px;color:var(--jz-muted,#6b7280)}',
+      '.jz-kicked__btn{display:block;width:100%;padding:10px 14px;border:0;border-radius:8px;',
+      'cursor:pointer;font:inherit;font-weight:600;color:#fff;background:var(--jz-accent,#2f6fed)}',
+      '.jz-kicked__btn:hover{background:var(--jz-accent-2,#1f5bd0)}',
+      '.jz-kicked__btn:focus-visible{outline:2px solid var(--jz-accent,#2f6fed);outline-offset:2px}',
+      'body.jz-kicked-open{overflow:hidden}'
+    ].join('');
+    document.head.appendChild(st);
+  }
+
+  // 同一页只弹一次(长连推帧 + 随后某个请求 401 会各来一次)
+  function sessionKicked() {
+    if (kickedShown) return;
+    kickedShown = true;
+    ensureKickedCss();
+    var box = document.createElement('div');
+    box.className = 'jz-kicked';
+    box.setAttribute('role', 'alertdialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-labelledby', 'jz-kicked-t');
+    box.innerHTML =
+      '<div class="jz-kicked__box">' +
+        '<div class="jz-kicked__ico" aria-hidden="true">!</div>' +
+        '<h2 class="jz-kicked__t" id="jz-kicked-t">账号已在别处登录</h2>' +
+        '<p class="jz-kicked__d">当前设备已退出登录，页面不再更新。' +
+          '如果不是你本人的操作，请立即修改密码。</p>' +
+        '<button type="button" class="jz-kicked__btn">重新登录</button>' +
+      '</div>';
+    document.body.appendChild(box);
+    document.body.classList.add('jz-kicked-open');
+    var btn = box.querySelector('.jz-kicked__btn');
+    btn.addEventListener('click', function () { location.replace(loginUrl()); });
+    btn.focus();
+  }
+
+  // 会话失效统一入口。reason 已知就直接处理; 不知道(调用点只有 HTTP 状态码)就探一次
+  // /api/auth/me 把 reason 问出来 —— 只有"曾经登录过但 token 被删"才弹遮罩。
+  function authFail(reason) {
+    if (reason === 'revoked') { sessionKicked(); return; }
+    if (reason === 'none') { location.replace(loginUrl()); return; }
+    fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) {
+        // 探活居然 200 = 会话又有效了(比如刚在别的标签页登录过), 什么都不做
+        if (r.status === 200) return null;
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (r.status === 401 && j && j.reason === 'revoked') sessionKicked();
+          else location.replace(loginUrl());
+        });
+      })
+      .catch(function () { location.replace(loginUrl()); });
+  }
 
   function esc(s) {
     return String(s == null ? '' : s)
@@ -108,25 +196,39 @@ window.JZ = (function () {
     return text;
   }
 
-  // 从正文里抽站内页面链接(/space/*.html), 给群聊渲染 iframe 快照卡片。
+  // 从正文里抽站内页面链接(/space/*.html), 给群聊渲染 iframe 预览卡片。
   // 纯呈现逻辑: 文件本身就在群空间里(agent 用 file_sync 推上去), 链接由 agent 按提示词
   // 给的绝对前缀写进回复; 前端拿同一段文本再取一次即可, 服务端不参与解析/改写。
+  // ⚠ 只预览本站页面: 绝对地址的 host 必须与当前页面一致。外部站点哪怕路径也长成
+  //   /space/x.html 也不渲染 —— 不然等于给第三方页面在群里开一张同款预览卡。
   function pageLinks(s) {
     const out = [];
     const seen = {};
-    // 代码块里的 URL 不算(模型常把链接写进示例命令)
-    const text = String(s == null ? '' : s).replace(/```[\s\S]*?```/g, ' ');
-    const re = /\/space\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/g;
+    // 代码块里的 URL 不算(模型常把链接写进示例命令)。掩码要等长(只把非换行替换成空格),
+    // 否则 m.index 与原文错位, 卡片就插不到对应那一行的上面。
+    const text = String(s == null ? '' : s).replace(/```[\s\S]*?```/g, function (b) {
+      return b.replace(/[^\n]/g, ' ');
+    });
+    const re = /(?:https?:\/\/|\/space\/)[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/g;
     let m;
     while ((m = re.exec(text)) !== null) {
-      // 只认页面文件; 去掉 query/fragment 再判重(同一页带锚点只出一张卡片)
-      const url = m[0].replace(/[?#].*$/, '');
-      if (!/\.html?$/i.test(url) || seen[url]) continue;
+      // 去掉 query/fragment / 句末标点再判重(同一页带锚点只出一张卡片)
+      let url = m[0].replace(/[?#].*$/, '').replace(/[.,;:!?)\]}]+$/, '');
+      if (/^https?:\/\//i.test(url)) {
+        let u = null;
+        try { u = new URL(url); } catch (e) { continue; }
+        if (u.host !== location.host) continue;   // 外部域名: 不预览
+        url = u.pathname;
+      }
+      if (!/^\/space\//.test(url) || !/\.html?$/i.test(url) || seen[url]) continue;
       seen[url] = 1;
-      out.push({ url: url, title: url.slice(url.lastIndexOf('/') + 1) || '页面快照' });
+      // at: 链接在原文里的起始下标(卡片按它插到"这一行"上面); len: 原文匹配长度
+      out.push({ url: url, title: url.slice(url.lastIndexOf('/') + 1) || '页面预览',
+        at: m.index, len: m[0].length });
     }
     return out;
   }
 
-  return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks };
+  return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks,
+    sessionKicked: sessionKicked, authFail: authFail, loginUrl: loginUrl };
 })();

@@ -58,6 +58,8 @@ struct JZChatChannel
     std::string id;
     std::string spaceId;
     std::string name;
+    // 群简介/群信息: 由建群人填写, 会作为背景知识注入该群 bot 的派活提示词
+    std::string description;
     std::string kind;        // default / topic
     long long createdAt = 0;
 };
@@ -108,6 +110,8 @@ public:
     int countUsers() const;
 
     // ---- 会话缓存(随机 token 的 sha256) ----
+    // 单会话: 同一账号只保留一条有效会话(新登录会把旧设备顶下线)。
+    // expiresAt=0 = 永不过期; 失效只有四条路: 重新登录 / 退出 / 改密 / 删号。
     bool createSession(const std::string &tokenHash, const std::string &userId,
                        long long expiresAt);
     // 查 token 对应的有效用户; 过期/禁用都返回 false
@@ -137,7 +141,9 @@ public:
 
     // ---- 群聊 ----
     std::string createChannel(const std::string &spaceId, const std::string &name,
-                              const std::string &kind);
+                              const std::string &kind, const std::string &description = std::string());
+    // 后台「群设置」: 改群名 / 群简介(都会覆盖)
+    bool updateChannel(const std::string &id, const std::string &name, const std::string &description);
     bool findChannel(const std::string &id, JZChatChannel &out) const;
     std::vector<JZChatChannel> listChannels(const std::string &spaceId) const;
     bool deleteChannel(const std::string &id);

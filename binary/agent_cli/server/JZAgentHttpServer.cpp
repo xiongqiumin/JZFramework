@@ -404,6 +404,7 @@ JZ_CHAT_HANDLER(ApiAdminBillingHandler, onApiAdminBilling)
 JZ_CHAT_HANDLER(ApiAdminChatContextHandler, onApiAdminChatContext)
 JZ_CHAT_HANDLER(ApiAdminChatHealthHandler, onApiAdminChatHealth)
 JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
+JZ_CHAT_HANDLER(ApiChannelUpdateHandler, onApiChannelUpdate)
 JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
 JZ_CHAT_HANDLER(ApiMessageDeleteHandler, onApiMessageDelete)
 JZ_CHAT_HANDLER(ApiSpaceMembersViewHandler, onApiSpaceMembersView)
@@ -1194,6 +1195,13 @@ void JZAgentHttpServer::onCliHello(uint64_t conn, const JZHubPackHello &hello)
     known.lastSeen = JZDateTime::currentMSecsSinceEpoch();
     upsertKnown(known);
     broadcastAgentEvent();      // 网页常连: 立刻推一份 agent 列表
+    // bot 上线: 群成员列表里的"离线"要跟着变(所有空间都受影响, 逐个推)
+    if (m_chat)
+    {
+        vector<JZChatSpace> sps = m_chat->listSpaces();
+        for (auto &sp : sps)
+            chatPushBotStates(sp.id);
+    }
 }
 
 void JZAgentHttpServer::onCliTaskEvent(const std::string &taskId, const std::string &type,
@@ -1522,6 +1530,7 @@ bool JZAgentHttpServer::buildGroupInfo(const std::string &channelId, Json::Value
     }
     info["channelId"] = channelId;
     info["channelName"] = ch.name;
+    info["description"] = ch.description;   // 群简介: 让 agent 通过 group_info 也能看到群定位
 
     // 群成员: user 用账号名, bot 用上报清单里的名字
     Json::Value members(Json::arrayValue);
@@ -1690,6 +1699,13 @@ void JZAgentHttpServer::handleAgentGone(const string &agentId, const string &rea
         m_cliLink->recordFail(id, kStateUnknown, "agent " + agentId + " " + reason + ", 结果未知");
 
     broadcastAgentEvent();          // 网页常连: 立刻推一份 agent 列表
+    // bot 掉线: 成员列表里这批 bot 全部转"离线"(它的 run 也已被下面 recordFail 判死)
+    if (m_chat)
+    {
+        vector<JZChatSpace> sps = m_chat->listSpaces();
+        for (auto &sp : sps)
+            chatPushBotStates(sp.id);
+    }
 }
 
 // 5s 巡检: 群聊单轮超时提示(这里做) + 无响应超时(判失败/取消在 cli 通信类)。
@@ -2049,11 +2065,13 @@ void JZAgentHttpServer::openPageStream(JZHttpServerClient *client, const JZHttpR
     client->write(resp.toHeadByteArray(0, false), false);
 
     // 记下是谁在听: 群聊帧要按"这条消息所在空间的成员"过滤, 不能推给所有人。
+    // tokenHash 用于后续复核会话: 单会话模型下, 账号在别处登录会把这条流踢掉。
     const JZChatSession s = sessionOf(req);
     PageStream ps;
     ps.client = client;
     ps.userId = s.userId;
     ps.role = s.role;
+    ps.tokenHash = jzAuthHashToken(sessionTokenOf(req));
     m_pageStreams.push_back(ps);
     connect(static_cast<JZSignal<JZObject*>*>(&client->sigDestroyed), this,
             [this, client](JZObject *) { removePageStream(client); });
@@ -2081,6 +2099,32 @@ void JZAgentHttpServer::removePageStream(JZHttpServerClient *client)
             it = m_pageStreams.erase(it);
         else
             ++it;
+    }
+}
+
+// 网页长连不走"每请求鉴权": 连接建立后就一直推。会话失效(重新登录顶号 / 改密 / 删号)后
+// 那条流还活着的话, 被顶掉的页面会继续收到所有推送 —— 所以在登录成功处立即复核一次,
+// 再由 15s 心跳兜底。失效就推一帧 session_revoked(前端跳登录页)然后关流。
+void JZAgentHttpServer::kickStalePageStreams()
+{
+    if (m_pageStreams.empty() || !m_chat)
+        return;
+    const vector<PageStream> streams = m_pageStreams;   // 拷贝: 关流会改容器
+    for (const PageStream &ps : streams)
+    {
+        if (!ps.client)
+            continue;
+        JZChatUser u;
+        if (!ps.tokenHash.empty() && m_chat->findSessionUser(ps.tokenHash, u))
+            continue;                                    // 会话还有效
+        Json::Value v(Json::objectValue);
+        v["reason"] = "revoked";                                     // 机器可读, 前端定文案
+        v["message"] = "账号在别处登录, 当前会话已失效";
+        const string chunk = sseChunk(makeSseFrame("session_revoked", toJsonLine(v)));
+        ps.client->write(chunk.data(), (int)chunk.size(), false);
+        removePageStream(ps.client);
+        ps.client->deleteLater();       // 析构里 closeConn, 浏览器侧看到流结束
+        jzInfo().noquote() << "会话失效, 关闭网页长连: user=" << ps.userId;
     }
 }
 
@@ -3693,6 +3737,9 @@ bool JZAgentHttpServer::httpAuthGuard(JZHttpServerClient *client, const JZHttpRe
         Json::Value body(Json::objectValue);
         body["error"] = "未登录或会话已失效, 请重新登录";
         body["needLogin"] = true;
+        // 带过 token 但查不到 = 会话被删(顶号/改密/删号) -> revoked; 完全没带 = 没登录 -> none。
+        // 前端据此决定弹「账号已在别处登录」遮罩, 还是直接去登录页。
+        body["reason"] = tokenFromRequest(req).empty() ? "none" : "revoked";
         respondJson(client, req, 401, body);
         return false;
     }
@@ -3716,6 +3763,7 @@ bool JZAgentHttpServer::adminGuard(JZHttpServerClient *client, const JZHttpReque
         Json::Value body(Json::objectValue);
         body["error"] = "未登录或会话已失效, 请重新登录";
         body["needLogin"] = true;
+        body["reason"] = tokenFromRequest(req).empty() ? "none" : "revoked";
         respondJson(client, req, 401, body);
         return false;
     }
@@ -3840,6 +3888,8 @@ bool JZAgentHttpServer::startHttp(std::string &error)
             ps.client->write(chunk.data(), (int)chunk.size(), false);
         // agent 状态每 15s 兜一次快照(上线/下线本来有即时推送, 这里防丢帧)
         broadcastAgentEvent();
+        // 顺便复核网页长连的会话(改密/删号/被顶号都会让 token 失效)
+        kickStalePageStreams();
     });
     m_streamTimer->start(15000);
 
@@ -3884,6 +3934,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/admin/chat/context", new ApiAdminChatContextHandler(this));
     m_http->addRoute("/api/admin/chat/health", new ApiAdminChatHealthHandler(this));
     m_http->addRoute("/api/channels", new ApiChannelsHandler(this));
+    m_http->addRoute("/api/channels/update", new ApiChannelUpdateHandler(this));
     m_http->addRoute("/api/messages", new ApiMessagesHandler(this));
     m_http->addRoute("/api/messages/delete", new ApiMessageDeleteHandler(this));
     m_http->addRoute("/api/space/members", new ApiSpaceMembersViewHandler(this));

@@ -284,6 +284,10 @@
   });
 
   // ---------------------------------------------------------------- 群聊管理
+  // 群设置弹窗要拿到群名/群简介原文: 不放 data-* (简介里可能有引号, 拼进属性容易坏),
+  // 直接记住这一版列表数据, 按钮只带下标。
+  let channelAdminItems = [];
+
   function loadChannelsAdmin() {
     JZ.api('/api/admin/spaces').then(function (j) {
       const spaces = j.spaces || [];
@@ -301,12 +305,15 @@
             items.push({ c: c, sp: spaces[i] });
           });
         });
+        channelAdminItems = items;
         $('channelAdmin').innerHTML =
-          items.map(function (it) {
-            return '<div class="ch-row" tabindex="0">' +
+          items.map(function (it, idx) {
+            const desc = it.c.description || '';
+            return '<div class="ch-row" tabindex="0"' + (desc ? ' title="' + JZ.esc(desc) + '"' : '') + '>' +
               '<span class="hash">#</span>' +
               '<span class="name">' + JZ.esc(it.c.name) + '</span>' +
-              '<span class="sub">' + (it.sp.memberCount || 0) + ' 位成员</span>' +
+              '<span class="sub">' + (it.sp.memberCount || 0) + ' 位成员' +
+              (desc ? ' · ' + JZ.esc(desc) : '') + '</span>' +
               '<span class="sp"></span>' +
               '<span class="row-acts">' +
               '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-members="1"' +
@@ -314,6 +321,7 @@
               '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-ctx="1"' +
               ' data-space="' + JZ.esc(it.sp.id) + '" data-channel="' + JZ.esc(it.c.id) +
               '" data-name="' + JZ.esc(it.c.name) + '">上下文</button>' +
+              '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-set="' + idx + '">设置</button>' +
               '<a class="jz-btn jz-btn--ghost jz-btn--sm" href="/chat?channel=' +
               encodeURIComponent(it.c.id) + '" target="_blank" rel="noopener">进入聊天</a>' +
               '</span></div>';
@@ -327,9 +335,45 @@
             openCtx(el.dataset.space, el.dataset.channel, el.dataset.name);
           });
         });
+        Array.prototype.forEach.call($('channelAdmin').querySelectorAll('[data-set]'), function (el) {
+          el.addEventListener('click', function () {
+            const it = channelAdminItems[Number(el.dataset.set)];
+            if (it) openChannelSettings(it.c);
+          });
+        });
       });
     }).catch(function (e) {
       $('channelAdmin').innerHTML = '<div class="empty">' + JZ.esc(e.message) + '</div>';
+    });
+  }
+
+  // 群设置: 改名 / 改群简介(群简介会注入该群 bot 的提示词)
+  function openChannelSettings(ch) {
+    dialog('群设置',
+      '<div class="jz-field"><label class="jz-label" for="setChName">群聊名称</label>' +
+      '<input class="jz-input" id="setChName" maxlength="64"></div>' +
+      '<div class="jz-field"><label class="jz-label" for="setChDesc">群信息</label>' +
+      '<textarea class="jz-input" id="setChDesc" rows="4" maxlength="2000"' +
+      ' style="height:110px;resize:vertical"' +
+      ' placeholder="这个群是做什么的、有哪些约定。会作为背景资料注入该群 bot 的提示词"></textarea>' +
+      '<p style="margin:6px 0 0;font-size:11px;color:var(--jz-muted)">' +
+      '改完不用重启 bot：该群下一次接活就带新的群信息，历史消息不受影响。</p></div>',
+      '<button class="jz-btn jz-btn--primary" id="setChOk">保存</button>' +
+      '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+    $('setChName').value = ch.name || '';
+    $('setChDesc').value = ch.description || '';
+    $('setChName').focus();
+    $('setChOk').addEventListener('click', function () {
+      const name = ($('setChName').value || '').trim();
+      if (!name) { JZ.toast('群聊名称不能为空', 'warn'); $('setChName').focus(); return; }
+      JZ.api('/api/channels/update', {
+        method: 'POST',
+        body: { channelId: ch.id, name: name, description: ($('setChDesc').value || '').trim() }
+      }).then(function () {
+        $('dlg').hidden = true;
+        loadChannelsAdmin();
+        JZ.toast('已保存', 'ok');
+      }).catch(function (e) { JZ.toast(e.message, 'fail'); });
     });
   }
 
@@ -338,7 +382,11 @@
   $('btnNewChannelAdmin').addEventListener('click', function () {
     dialog('新建群聊',
       '<div class="jz-field"><label class="jz-label" for="newChannelName">群聊名称</label>' +
-      '<input class="jz-input" id="newChannelName" maxlength="64" placeholder="例如：产品设计组"></div>',
+      '<input class="jz-input" id="newChannelName" maxlength="64" placeholder="例如：产品设计组"></div>' +
+      '<div class="jz-field"><label class="jz-label" for="newChannelDesc">群信息（可选）</label>' +
+      '<textarea class="jz-input" id="newChannelDesc" rows="4" maxlength="2000"' +
+      ' style="height:88px;resize:vertical"' +
+      ' placeholder="这个群是做什么的、有哪些约定。会作为背景资料注入该群 bot 的提示词，例如：本群负责官网改版，设计稿放 /design，文案统一用中文"></textarea></div>',
       '<button class="jz-btn jz-btn--primary" id="newChannelOk">创建</button>' +
       '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
     $('newChannelName').focus();
@@ -347,8 +395,9 @@
     });
     $('newChannelOk').addEventListener('click', function () {
       const name = ($('newChannelName').value || '').trim();
+      const desc = ($('newChannelDesc').value || '').trim();
       if (!name) { JZ.toast('请填写群聊名称', 'warn'); $('newChannelName').focus(); return; }
-      JZ.api('/api/channels', { method: 'POST', body: { name: name } })
+      JZ.api('/api/channels', { method: 'POST', body: { name: name, description: desc } })
         .then(function () {
           $('dlg').hidden = true;
           loadChannelsAdmin();
@@ -513,7 +562,8 @@
     return loadUsers().then(function () {
       return loadBots();
     });
-  }).catch(function () {
-    location.replace('/login');
+  }).catch(function (e) {
+    // 401 已由 JZ.api 统一处置(弹遮罩或去登录页); 这里再跳一次会把遮罩盖掉, 只报其它错
+    if (e && e.message && e.message !== '未登录') JZ.toast('加载失败: ' + e.message, 'warn');
   });
 })();

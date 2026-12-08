@@ -61,7 +61,11 @@ function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorag
 /* 鉴权被拒统一入口: 返回 true 表示"已经处理过了", 调用方别再报网络错。
    身份就是登录接口下发的 HttpOnly cookie(浏览器每请求自动带), 前端不碰 token。 */
 function authDenied(status) {
-  if (status === 401) { location.replace('/login'); return true; }
+  // 401: 交给公共处置 —— 被顶号/改密弹「账号已在别处登录」遮罩, 从没登录过才直达登录页
+  if (status === 401) {
+    if (window.JZ) JZ.authFail(); else location.replace('/login');
+    return true;
+  }
   if (status === 403) { location.replace('/chat'); return true; }   // 不是管理员: 普通用户只有群聊
   return false;
 }
@@ -1781,6 +1785,12 @@ function openEvents() {
     dropTasks([m.taskId]);
     if (m.taskId === AG.sel) { AG.sel = ''; renderTask(true); }
     if (window.JzUI) JzUI.toast('这条任务已被删除', 'warn');
+  });
+  // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
+  // 交给 common.js 的遮罩: 说明原因, 用户点「重新登录」再去登录页。
+  EVT.addEventListener('session_revoked', () => {
+    try { EVT.close(); } catch (_) { /* 忽略 */ }
+    if (window.JZ) JZ.sessionKicked(); else location.replace('/login');
   });
   // 断开时 EventSource 自己会重连(readyState=CONNECTING), 这里不急着判死:
   // 真断了会体现为"20s 收不到任何帧"(见 startEvtWatch)

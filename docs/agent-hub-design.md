@@ -968,9 +968,20 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 
 ### 11A.1 账号与会话
 
-- **chat.db**：`users`（用户名 + PBKDF2-HMAC-SHA256 密码哈希）、`sessions`（随机会话 token，30 天）、
+- **chat.db**：`users`（用户名 + PBKDF2-HMAC-SHA256 密码哈希）、`sessions`（随机会话 token，**不设过期**）、
   `spaces` / `channels` / `messages` / `space_members`。初始化脚本 `server/tools/init_db.py`（`--data <exeDir>/data`）。
 - **登录/注册**：账号密码是唯一凭据；登录成功后随机 token 写 `jz_user` cookie（Strict/HttpOnly）。
+- **单会话**：同一账号只保留一条有效会话 —— 新登录先清掉该用户的其它会话，旧设备/浏览器上的 token
+  立即失效（下一次请求 401 且响应体带 `reason:"revoked"`；已建立的长连由服务端推 `session_revoked`
+  后关流，登录成功处立即复核一次 + 15s 心跳兜底）。
+- **被顶号的提示（不静默踢）**：前端不再直接跳登录页。`common.js` 的 `JZ.sessionKicked()` 弹一层遮罩
+  「账号已在别处登录 / 当前设备已退出登录」+「重新登录」按钮，点了才去 `/login?next=<当前页>`
+  （登录后回跳）。`JZ.api()` 遇 401 读响应体：`reason:"revoked"`（带着失效 token）才弹遮罩，
+  `"none"`（根本没登录过）直接去登录页；长连 `session_revoked` 帧走同一遮罩，同页只弹一次。
+- **token 不过期**：`sessions.expires_at=0` 表示永久，只有「重新登录（顶号）/ 退出 / 改密 / 删号」才会失效。
+  cookie 的 `Max-Age` 是 30 天（`jzAuthCookieDays()`），但 `GET /api/auth/me` 每次成功都重发 cookie
+  把有效期重新拉满（滑动续期）：活跃设备永远不需要重新输密码，只有连续闲置 30 天才掉登录。
+  被顶号的设备 token 已删，只能重新登录（旧 token 不会因为"点一下"就复活，避免两端互踢）。
 - **角色**：`admin`（管理后台 + 控制台 + 群聊管理）/ `member`（普通用户，只可见自己被拉入的群）。
   首页分流：登录后全员落 `/` 群聊；手机 UA 下管理员给 `mobile.html` 控制台壳。
 

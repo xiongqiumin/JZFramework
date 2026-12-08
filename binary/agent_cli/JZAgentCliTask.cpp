@@ -2155,6 +2155,10 @@ static string formatGroupInfo(const Json::Value &info)
     const string channelName = info.get("channelName", "").asString();
     string text;
     text += "群: " + (channelName.empty() ? channelId : channelName) + "（channelId=" + channelId + "）\n";
+    // 群简介(建群人填写的群定位/约定), 没填就不占行
+    const string desc = info.get("description", "").asString();
+    if (!desc.empty())
+        text += "群简介: " + desc + "\n";
 
     const Json::Value &members = info["members"];
     if (members.isArray() && members.size() > 0)

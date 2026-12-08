@@ -18,8 +18,12 @@
     const next = new URLSearchParams(location.search).get('next') || '';
     return next.charAt(0) === '/' && next.charAt(1) !== '/' ? next : '';
   }
+  // 落地页: 有 ?next= 回跳, 否则回 '/' —— 主页由 server 的 onDashboard 决定
+  // (已登录 → 桌面给 chat.html / 手机管理员给 mobile.html, 未登录 → 302 /login)。
+  // ⚠ 只有当 '/' 不归本服务时(例如 www/IP 的路径式兜底入口, '/' 是官网静态页)才需要
+  //   显式给 next —— 那种情况由部署层解决(nginx 给 /login 补 next=/chat), 不在前端写死主页。
   function landing(me) {
-    return safeNext() || '/';   // 主页 = 群聊; 管理员从顶栏进 控制台/后台/任务
+    return safeNext() || '/';
   }
 
   // 已经登录过: 直接按角色跳走, 不用再输一次

@@ -49,7 +49,10 @@
         showErr(res.j.error || ('注册失败 (HTTP ' + res.status + ')'));
         return;
       }
-      location.replace('/');
+      // 与 login.js 同一套落地规则: 有 ?next= 回跳(路径式兜底入口由 nginx 补 next=/chat), 否则回 '/'
+      var next = new URLSearchParams(location.search).get('next') || '';
+      var okNext = next.charAt(0) === '/' && next.charAt(1) !== '/' ? next : '';
+      location.replace(okNext || '/');
     }).catch(function (err) {
       btn.disabled = false;
       btn.textContent = '创建账号并进入';

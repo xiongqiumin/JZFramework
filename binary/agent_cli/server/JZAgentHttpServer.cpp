@@ -407,6 +407,11 @@ JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
 JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
 JZ_CHAT_HANDLER(ApiMessageDeleteHandler, onApiMessageDelete)
 JZ_CHAT_HANDLER(ApiSpaceMembersViewHandler, onApiSpaceMembersView)
+JZ_CHAT_HANDLER(ApiSpaceFilesHandler, onApiSpaceFiles)
+JZ_CHAT_HANDLER(ApiSpaceFileUploadHandler, onApiSpaceFileUpload)
+JZ_CHAT_HANDLER(ApiSpaceFileMkdirHandler, onApiSpaceFileMkdir)
+JZ_CHAT_HANDLER(ApiSpaceFileRenameHandler, onApiSpaceFileRename)
+JZ_CHAT_HANDLER(ApiSpaceFileDeleteHandler, onApiSpaceFileDelete)
 JZ_CHAT_HANDLER(SiteFileHandler, onSiteFile)
 JZ_CHAT_HANDLER(SpaceFileHandler, onSpaceFile)
 
@@ -1395,6 +1400,40 @@ void JZAgentHttpServer::onHubFsRes(const JZHubPackFsRes &res)
 // 群信息查询(cli 的 group_info 工具): 查聊天库组 JSON 回 ack。
 // 数据都在 server 侧(群名/成员/最近记录/文件空间), cli 只转发不落业务。
 // ---------------------------------------------------------------------------
+
+// 群空间目录扫描: 递归列出 <dir> 下所有文件, rel 是相对群目录的路径("default/x.html")。
+// left 是剩余条数预算(调用方给的硬上限), 到 0 就停 —— 结果要进提示词, 不能无界。
+static void collectSpaceFiles(const string &dir, const string &rel, Json::Value &out, int &left)
+{
+    if (left <= 0)
+        return;
+    JZDir d(dir);
+    if (!d.exists())
+        return;
+    std::vector<JZFileInfo> list =
+        d.entryInfoList(JZDir::Files | JZDir::Dirs | JZDir::NoDotAndDotDot);
+    for (size_t i = 0; i < list.size() && left > 0; ++i)
+    {
+        const string name = list[i].fileName();
+        if (name.empty() || name[0] == '.')
+            continue;                       // 隐藏文件/临时文件不进清单
+        const string childRel = rel.empty() ? name : rel + "/" + name;
+        if (list[i].isDir())
+        {
+            collectSpaceFiles(list[i].filePath(), childRel, out, left);
+            continue;
+        }
+        if (!list[i].isFile())
+            continue;
+        Json::Value o(Json::objectValue);
+        o["path"] = childRel;
+        o["size"] = list[i].size();
+        o["mtime"] = (Json::Int64)list[i].lastModified();
+        out.append(o);
+        --left;
+    }
+}
+
 void JZAgentHttpServer::onCliGroupInfoReq(uint64_t conn, const std::string &reqId,
                                           const std::string &channelId)
 {
@@ -1531,11 +1570,38 @@ bool JZAgentHttpServer::buildGroupInfo(const std::string &channelId, Json::Value
     }
     info["messages"] = messages;
 
-    // 群文件空间: 这里只给"文件放哪"(remoteBase)。绝对下载前缀要对外 Host, 而对外 Host 只有
-    // HTTP 请求里才有(见 chatPublicBase), 本函数是 hub 触发的查群信息; 下载链接统一由派活
-    // 提示词给绝对地址, 免得这两处一个相对一个绝对, 模型抄错。
+    // 群文件空间: 产物本来就在群里(每个群一个目录), 所以"有哪些文件 / 链接怎么拼"属于群信息:
+    // agent 查一次就能引用已有产物, 不需要额外的"发布/分享"动作。这里给
+    //   remoteBase    file_sync 的 remote 前缀
+    //   downloadBase  下载前缀(配了 http.publicBase = 绝对地址; 否则是站内相对路径)
+    //   files[]       现存的文件(path 相对 remoteBase 的上一级, 即 "default/report.html")
     Json::Value fs(Json::objectValue);
-    fs["remoteBase"] = chatSpaceRemoteBase();                    // file_sync 的 remote 建议以它开头
+    fs["remoteBase"] = chatSpaceRemoteBase();
+    const string dlBase = chatSpaceDownloadBase(channelId, m_config.http.publicBase);
+    fs["downloadBase"] = dlBase;
+
+    Json::Value files(Json::arrayValue);
+    const string root = m_cliLink ? m_cliLink->spaceRootDir() : string();
+    if (!root.empty())
+    {
+        int left = 200;                       // 扫描上限: 群信息是提示词素材, 不能无界
+        collectSpaceFiles(root + "/" + channelId, "", files, left);
+        // 新文件在前(按 mtime 降序), 最近的产物就是 agent 最可能要引用的
+        std::vector<Json::Value> tmp;
+        for (Json::ArrayIndex i = 0; i < files.size(); ++i)
+            tmp.push_back(files[i]);
+        std::sort(tmp.begin(), tmp.end(), [](const Json::Value &a, const Json::Value &b) {
+            return a["mtime"].asInt64() > b["mtime"].asInt64();
+        });
+        for (Json::ArrayIndex i = 0; i < (Json::ArrayIndex)tmp.size(); ++i)
+        {
+            // 下载前缀只有配上 publicBase 才是绝对地址; 相对路径不编 url, 免得给出点不开的链接
+            if (!dlBase.empty() && dlBase[0] != '/')
+                tmp[i]["url"] = dlBase + tmp[i]["path"].asString();
+            files[i] = tmp[i];
+        }
+    }
+    fs["files"] = files;
     info["fileSpace"] = fs;
     return true;
 }
@@ -1553,6 +1619,11 @@ string JZAgentHttpServer::chatSpaceDownloadBase(const string &channelId,
 
 string JZAgentHttpServer::chatPublicBase(const JZHttpRequest &req) const
 {
+    // 配了固定对外基址就用它: 反代改写 Host / 端口映射不一致时, 请求头里的 Host 不是
+    // 用户实际访问的地址。
+    if (!m_config.http.publicBase.empty())
+        return m_config.http.publicBase;
+
     const string host = req.header("Host");
     if (host.empty())
         return string();                 // 拿不到 Host 就退回站内相对路径, 至少浏览器里还能点
@@ -2596,6 +2667,340 @@ void JZAgentHttpServer::onApiFsDelete(JZHttpServerClient *client, const JZHttpRe
     respondJson(client, req, 200, out);
 }
 
+// ---------------------------------------------------------------------------
+// 群文件空间(浏览器侧): 群成员在群聊里看 / 传 / 管文件。
+// 复用 JZFileOps(与管理台文件树同一份实现), 区别只在 root 的来源 —— 不是前端给的,
+// 而是 <dataDir>/spaces/<channelId>。普通成员没有 /api/fs* 的管理台权限, 也不允许
+// 借这几条接口读写本群空间以外的东西。
+// 路径约定: 对外一律是**相对路径**("default/report.html"), 与 /space/<channelId>/<rel> 对齐。
+// ---------------------------------------------------------------------------
+string JZAgentHttpServer::chatSpaceRoot(const string &channelId) const
+{
+    if (!m_cliLink || channelId.empty())
+        return string();
+    const string base = m_cliLink->spaceRootDir();
+    if (base.empty())
+        return string();
+    string root = codeNormalizePath(base + "/" + channelId);
+    while (root.size() > 1 && root.back() == '/')
+        root.pop_back();
+    return root;
+}
+
+string JZAgentHttpServer::chatSpaceAbs(const string &channelId, const string &rel) const
+{
+    const string root = chatSpaceRoot(channelId);
+    if (root.empty())
+        return string();
+    string sub = str_trimmed(rel);
+    while (!sub.empty() && (sub[0] == '/' || sub[0] == '\\'))
+        sub = sub.substr(1);
+    if (sub.find("..") != string::npos)      // 不解析 ..: 只接受往下的相对路径
+        return string();
+    for (size_t i = 0; i < sub.size(); ++i)
+        if (sub[i] == '\\')
+            sub[i] = '/';
+    const string abs = codeNormalizePath(sub.empty() ? root : root + "/" + sub);
+    if (!JZFileOps::pathInRoot(root, abs))
+        return string();
+    return abs;
+}
+
+// 绝对路径 -> 相对群空间根的路径("" = 根本身)。不在根内返回空。
+static string spaceRelOf(const string &root, const string &abs)
+{
+    if (abs.size() <= root.size())
+        return string();
+    return abs.substr(root.size() + 1);
+}
+
+void JZAgentHttpServer::onApiSpaceFiles(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    SlowReqGuard slow("api/space/files");
+
+    const JZChatSession s = sessionOf(req);
+    const string cid = req.queryParam("channelId");
+    string sid;
+    if (!chatCanSeeChannel(s, cid, sid))
+    {
+        respondJson(client, req, 403, Json::Value("无权查看该群文件(仅群成员或管理员)"));
+        return;
+    }
+    const string root = chatSpaceRoot(cid);
+    if (root.empty())
+    {
+        respondJson(client, req, 500, Json::Value("群文件空间未启用(server 没有数据目录)"));
+        return;
+    }
+    const string abs = chatSpaceAbs(cid, req.queryParam("dir"));
+    if (abs.empty())
+    {
+        respondJson(client, req, 400, Json::Value("dir 非法(只能是群空间内的相对路径)"));
+        return;
+    }
+
+    Json::Value out(Json::objectValue);
+    out["channelId"] = cid;
+    out["dir"] = spaceRelOf(root, abs);
+
+    Json::Value dirs(Json::arrayValue);
+    Json::Value files(Json::arrayValue);
+    string error;
+    // 目录还不存在 = 群里还没人传过东西, 当空目录返回(不报错)
+    Json::Value j = JZFileOps::list(abs, abs, error);
+    if (!j.isNull())
+    {
+        const Json::Value &ds = j["dirs"];
+        for (Json::ArrayIndex i = 0; i < ds.size(); ++i)
+        {
+            Json::Value d(Json::objectValue);
+            d["name"] = ds[i]["name"];
+            d["path"] = spaceRelOf(root, ds[i]["path"].asString());
+            dirs.append(d);
+        }
+        const Json::Value &fs = j["files"];
+        for (Json::ArrayIndex i = 0; i < fs.size(); ++i)
+        {
+            Json::Value f(Json::objectValue);
+            f["name"] = fs[i]["name"];
+            f["path"] = spaceRelOf(root, fs[i]["path"].asString());
+            f["size"] = fs[i]["size"];
+            f["mtime"] = fs[i]["mtime"];
+            files.append(f);
+        }
+    }
+    out["dirs"] = dirs;
+    out["files"] = files;
+    respondJson(client, req, 200, out);
+}
+
+void JZAgentHttpServer::onApiSpaceFileUpload(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    SlowReqGuard slow("api/space/files/upload");
+
+    const JZChatSession s = sessionOf(req);
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
+        return;
+    }
+    const string cid = body.get("channelId", "").asString();
+    string sid;
+    if (!chatCanSeeChannel(s, cid, sid))
+    {
+        respondJson(client, req, 403, Json::Value("无权上传到该群文件(仅群成员或管理员)"));
+        return;
+    }
+    const string root = chatSpaceRoot(cid);
+    if (root.empty())
+    {
+        respondJson(client, req, 500, Json::Value("群文件空间未启用(server 没有数据目录)"));
+        return;
+    }
+    const string dirAbs = chatSpaceAbs(cid, body.get("dir", "").asString());
+    if (dirAbs.empty())
+    {
+        respondJson(client, req, 400, Json::Value("dir 非法(只能是群空间内的相对路径)"));
+        return;
+    }
+    const string name = body.get("name", "").asString();
+    if (!JZFileOps::validEntryName(name))
+    {
+        respondJson(client, req, 400, Json::Value("文件名不合法(不能带路径分隔符, 也不能是 . / ..)"));
+        return;
+    }
+
+    // JSON + base64: 没有 multipart 解析, 大文件走不了流式。24MB 原始数据(≈32MB body)
+    // 对"群里传个文档/图片/小压缩包"够用, 再大就该用 file_sync 的目录同步。
+    const string data = body.get("data", "").asString();
+    if (data.size() > 24u * 1024u * 1024u)
+    {
+        respondJson(client, req, 413, Json::Value("文件太大(单次上限 24MB)"));
+        return;
+    }
+    JZByteArray bytes = JZByteArray::fromBase64(JZByteArray(data.data(), (int)data.size()));
+    if (!data.empty() && bytes.size() == 0)
+    {
+        respondJson(client, req, 400, Json::Value("data 不是合法的 base64"));
+        return;
+    }
+
+    // 目录不存在就建(第一次上传时群里还没有 default/)
+    if (!JZFileInfo(dirAbs).exists())
+    {
+        JZDir mk;
+        if (!mk.mkpath(dirAbs))
+        {
+            respondJson(client, req, 400, Json::Value("创建目录失败: " + spaceRelOf(root, dirAbs)));
+            return;
+        }
+    }
+    const string target = codeNormalizePath(dirAbs + "/" + name);
+    if (!JZFileOps::pathInRoot(root, target))
+    {
+        respondJson(client, req, 400, Json::Value("目标路径越界"));
+        return;
+    }
+    JZFileInfo ti(target);
+    if (ti.exists() && ti.isDir())
+    {
+        respondJson(client, req, 400, Json::Value("同名目录已存在: " + name));
+        return;
+    }
+
+    JZFile f;
+    if (!f.open(target, "wb"))
+    {
+        respondJson(client, req, 400, Json::Value("写文件失败(权限?): " + name));
+        return;
+    }
+    const int written = f.write(bytes);
+    f.close();
+    if (written != bytes.size())
+    {
+        respondJson(client, req, 400, Json::Value("写入不完整: " + name));
+        return;
+    }
+
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    out["path"] = spaceRelOf(root, target);
+    out["size"] = (Json::Int64)bytes.size();
+    respondJson(client, req, 200, out);
+}
+
+void JZAgentHttpServer::onApiSpaceFileMkdir(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    SlowReqGuard slow("api/space/files/mkdir");
+
+    const JZChatSession s = sessionOf(req);
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
+        return;
+    }
+    const string cid = body.get("channelId", "").asString();
+    string sid;
+    if (!chatCanSeeChannel(s, cid, sid))
+    {
+        respondJson(client, req, 403, Json::Value("无权在该群空间新建目录"));
+        return;
+    }
+    const string root = chatSpaceRoot(cid);
+    if (root.empty())
+    {
+        respondJson(client, req, 500, Json::Value("群文件空间未启用(server 没有数据目录)"));
+        return;
+    }
+    const string dirAbs = chatSpaceAbs(cid, body.get("dir", "").asString());
+    if (dirAbs.empty())
+    {
+        respondJson(client, req, 400, Json::Value("dir 非法(只能是群空间内的相对路径)"));
+        return;
+    }
+    JZDir mk;
+    if (!JZFileInfo(dirAbs).exists() && !mk.mkpath(dirAbs))
+    {
+        respondJson(client, req, 400, Json::Value("打开目录失败: " + spaceRelOf(root, dirAbs)));
+        return;
+    }
+    string outPath, error;
+    if (!JZFileOps::create(root, dirAbs, body.get("name", "").asString(), true, outPath, error))
+    {
+        respondJson(client, req, 400, Json::Value(error));
+        return;
+    }
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    out["path"] = spaceRelOf(root, outPath);
+    respondJson(client, req, 200, out);
+}
+
+void JZAgentHttpServer::onApiSpaceFileRename(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    SlowReqGuard slow("api/space/files/rename");
+
+    const JZChatSession s = sessionOf(req);
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
+        return;
+    }
+    const string cid = body.get("channelId", "").asString();
+    string sid;
+    if (!chatCanSeeChannel(s, cid, sid))
+    {
+        respondJson(client, req, 403, Json::Value("无权修改该群文件"));
+        return;
+    }
+    const string root = chatSpaceRoot(cid);
+    if (root.empty())
+    {
+        respondJson(client, req, 500, Json::Value("群文件空间未启用(server 没有数据目录)"));
+        return;
+    }
+    const string abs = chatSpaceAbs(cid, body.get("path", "").asString());
+    if (abs.empty() || abs == root)
+    {
+        respondJson(client, req, 400, Json::Value("path 非法(只能是群空间内的相对路径)"));
+        return;
+    }
+    string outPath, error;
+    if (!JZFileOps::renamePath(root, abs, body.get("name", "").asString(), outPath, error))
+    {
+        respondJson(client, req, 400, Json::Value(error));
+        return;
+    }
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    out["path"] = spaceRelOf(root, outPath);
+    respondJson(client, req, 200, out);
+}
+
+void JZAgentHttpServer::onApiSpaceFileDelete(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    SlowReqGuard slow("api/space/files/delete");
+
+    const JZChatSession s = sessionOf(req);
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
+        return;
+    }
+    const string cid = body.get("channelId", "").asString();
+    string sid;
+    if (!chatCanSeeChannel(s, cid, sid))
+    {
+        respondJson(client, req, 403, Json::Value("无权删除该群文件"));
+        return;
+    }
+    const string root = chatSpaceRoot(cid);
+    if (root.empty())
+    {
+        respondJson(client, req, 500, Json::Value("群文件空间未启用(server 没有数据目录)"));
+        return;
+    }
+    const string abs = chatSpaceAbs(cid, body.get("path", "").asString());
+    if (abs.empty() || abs == root)
+    {
+        respondJson(client, req, 400, Json::Value("path 非法(只能是群空间内的相对路径)"));
+        return;
+    }
+    string error;
+    if (!JZFileOps::remove(root, abs, error))
+    {
+        respondJson(client, req, 400, Json::Value(error));
+        return;
+    }
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    respondJson(client, req, 200, out);
+}
+
 void JZAgentHttpServer::onApiProjects(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     SlowReqGuard slow("api/projects");
@@ -3250,6 +3655,12 @@ static bool isMemberApi(const string &path)
     if (path == "/api/channels") return true;
     if (path == "/api/messages" || path == "/api/messages/delete") return true;
     if (path == "/api/space/members") return true;
+    // 群文件: 成员在自己的群里看/传/改名/删。root 由 server 定死在群空间内(见 chatSpaceRoot),
+    // 与管理台 /api/fs* 的"任意 root"不同, 所以可以放给普通成员。
+    if (path == "/api/space/files" || path == "/api/space/files/upload" ||
+        path == "/api/space/files/mkdir" || path == "/api/space/files/rename" ||
+        path == "/api/space/files/delete")
+        return true;
     if (path == "/api/events") return true;        // 群聊也用这条常连(任务帧只有 admin 页面消费)
     if (path == "/api/site/link") return true;     // 群聊里解析体验页链接
     return false;
@@ -3476,6 +3887,12 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/messages", new ApiMessagesHandler(this));
     m_http->addRoute("/api/messages/delete", new ApiMessageDeleteHandler(this));
     m_http->addRoute("/api/space/members", new ApiSpaceMembersViewHandler(this));
+    // 群文件(成员可用): 列表/上传/目录/改名/删除。root 固定在群空间内, 与管理台 /api/fs* 并存。
+    m_http->addRoute("/api/space/files", new ApiSpaceFilesHandler(this));
+    m_http->addRoute("/api/space/files/upload", new ApiSpaceFileUploadHandler(this));
+    m_http->addRoute("/api/space/files/mkdir", new ApiSpaceFileMkdirHandler(this));
+    m_http->addRoute("/api/space/files/rename", new ApiSpaceFileRenameHandler(this));
+    m_http->addRoute("/api/space/files/delete", new ApiSpaceFileDeleteHandler(this));
     // 体验页: 同源静态, 响应头强制 CSP sandbox(见 onSiteFile)
     m_http->addRoute("/site/<path:path>", new SiteFileHandler(this));
     // 群文件空间下载: /space/<channelId>/<space>/<name>(仅群成员/admin)

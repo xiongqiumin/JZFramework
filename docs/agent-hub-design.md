@@ -1058,8 +1058,9 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
   而回复还可能被转发/被别的客户端渲染，所以直接给 `scheme://host/space/...`。`host` 取**本次 @ 请求的
   `Host` 头**（成员用什么域名访问 server，就是那个域名；反代一般保留 Host）。协议按 `http.sslEnabled`
   定，只有 `http.trustProxy=true` 时才采信 `X-Forwarded-Proto`（反代终止 TLS 时本进程看到的是明文）。
-  拿不到 Host 才退回站内相对路径。`group_info` 的 `fileSpace` 因此**只留 `remoteBase`**：它由 hub 触发，
-  拿不到对外 Host，留一份相对前缀只会让模型抄错。
+  拿不到 Host 才退回站内相对路径。`group_info` 的 `fileSpace` 由 hub 触发、同样拿不到 Host，
+  所以只在配了 `http.publicBase` 时给绝对 `url`；并把群空间**已有文件清单**带回来
+  （`files[{path,size,mtime,url}]`），把"有哪些产物"当群信息的一部分，而不是让 server 去解析回复正文。
 
 - **群空间物理位置（现状）**：根目录 `<dataDir>/spaces`，在 `JZAgentCliServer::loadTaskStore()` 里 `mkpath`
   后 `setRootDir()` 给 `JZNetFileTrans`；`dataDir` 空 = `<exeDir>/data`（**exe 所在目录，不是进程 cwd**）。
@@ -1092,8 +1093,21 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
   bot 发布时 cli 把**文件内容**经 hub 推送给 server（新协议包 `HubPack_publish`），server 校验后落盘到该群空间目录；
   **server 不读 agent 目录、不依赖 bot 在线**。
 - **URL**：`/space/<channelId>/<botKey>/<spaceName>/<name>`。
-- **链接产生**：工具从 server 的 ack 拿到**完整 URL**（`/space/...`），回包给模型原样放进最终回复；
-  `normalizeLinks` 只兜底（识别 `/space/` 前缀已存在时不再改写，收集进 `linksJson`）。
+- **链接产生（现行实现，12-08）**：没有独立的"发布/分享"工具 —— 产物用 `file_sync`
+  （`method=push_file`）推进群空间，链接由模型按提示词给的前缀自己拼。server **不解析、
+  不改写**回复正文（原 `normalizeLinks` 与 `linksJson` 快照已删），消息原样落库；
+  前端从正文里抽 `/space/*.html` 渲染快照卡片（纯呈现，不改数据）。
+- **群信息含文件清单**：`group_info` 的 `fileSpace` 返回
+  `files[{path,size,mtime,url}]`（递归扫 `<dataDir>/spaces/<channelId>/`，新→旧，上限 200 条），
+  引用已有产物不必翻聊天记录。`url` 只在配了 `http.publicBase` 时是**绝对**地址；
+  没配就只有站内相对前缀，由派活提示词给 `http://<本服务域名>` 让模型拼。
+- **浏览器侧文件管理（群成员可用）**：`GET /api/space/files?channelId=&dir=` +
+  `POST /api/space/files/{upload,mkdir,rename,delete}`。root **由 server 定死**在
+  `<dataDir>/spaces/<channelId>`（前端只传相对路径，不能像 `/api/fs*` 那样自选 root，
+  所以普通成员也能用而不越权），内部复用 `JZFileOps` —— 与管理台文件树是同一份实现。
+  上传走 JSON + base64（没有 multipart 流式），单文件 24MB 上限，更大的产物用 `file_sync`。
+  前端：群聊右栏「成员 / 群文件」两个 tab，输入框 📎 上传到当前目录，文件行 hover 出
+  改名/删除，点文件直接开 `/space/...` 下载，面包屑可回上级。
 - **无 channel 的任务**：发布工具要求当前任务带 `channelId`，没有就直接拒绝并说明（控制台/脚本不管）。
 
 ### 11B.3 发布协议（hub 新包，JZAgentHubPacket）
@@ -1108,6 +1122,9 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
   发布走"发包 + 等 ack"同步等待（内部有超时兜底，如 10s 未回视为失败，不阻塞事件循环）。
 
 ### 11B.4 发布工具（cli 侧，JZCodeTools.cpp）
+
+> **现行实现（12-08）不引入该工具**：`publish_preview` 从未注册成功、已删除；发布就是
+> `write_file`（本地产物）+ `file_sync`（推进群空间）。下面是当时设想的 `publish` 包装，暂不做。
 
 - 注册名 `publish`（替换 `publish_preview`；旧名保留为兼容别名，`cli3.json` 的 `bots[].tools` 白名单同步）。
 - 参数：

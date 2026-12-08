@@ -15,7 +15,10 @@
     msgs: [],
     es: null,
     mention: { open: false, items: [], sel: 0, start: -1 },
-    atBottom: true
+    atBottom: true,
+    tab: 'members',                       // 右栏: members / files
+    fileDir: '',                          // 群文件当前目录(相对群空间根, ""=根)
+    files: { dirs: [], files: [] }
   };
 
   const $ = function (id) { return document.getElementById(id); };
@@ -138,7 +141,15 @@
     (m.images || []).forEach(function (src) {
       html += '<img class="chat-img" src="' + JZ.esc(src) + '" alt="图片">';
     });
-    (m.links || []).forEach(function (l) { html += snapHtml(l); });
+    // 卡片: 正文里抽到的 /space 页面 + 历史消息自带的 links(早期 /site 快照, 只读兼容)
+    const cards = [];
+    const seenCard = {};
+    (m.links || []).concat(JZ.pageLinks(m.text)).forEach(function (l) {
+      if (!l || !l.url || seenCard[l.url]) return;
+      seenCard[l.url] = 1;
+      cards.push(l);
+    });
+    cards.forEach(function (l) { html += snapHtml(l); });
     html += '<div class="msg-tools">';
     if (m.taskId && S.me && isAdminRole(S.me.role)) {
       // 任务详情 → 控制台对话: /agent?id=<agent>&task=<taskId>, 管理员可继续说, 回复自动回群
@@ -182,10 +193,191 @@
     });
   }
 
+  // ---------------------------------------------------------------- 右栏 tab / 群文件
+  // 群文件 = 群空间(spaces/<channelId>)里的产物: 列表/上传/新建目录/改名/删除都走
+  // /api/space/files*, 和 server 内部给 agent 的 group_info 是同一份目录, 也就是同一个"群文件"概念。
+  function setPane(name) {
+    const el = $('members');
+    const narrow = window.matchMedia('(max-width: 1080px)').matches;
+    // 窄屏: 再点同一按钮 = 收起侧栏
+    if (narrow && S.tab === name && el.classList.contains('is-open')) {
+      el.classList.remove('is-open');
+      return;
+    }
+    S.tab = name;
+    Array.prototype.forEach.call(document.querySelectorAll('.side-tab'), function (b) {
+      b.classList.toggle('is-active', b.dataset.tab === name);
+    });
+    $('paneMembers').hidden = (name !== 'members');
+    $('paneFiles').hidden = (name !== 'files');
+    el.classList.add('is-open');
+    if (name === 'files') loadSpaceFiles(S.fileDir || '');
+  }
+
+  function spaceUrl(rel) {
+    if (!S.channel) return '';
+    return '/space/' + encodeURIComponent(S.channel.id) + '/' +
+      String(rel).split('/').map(encodeURIComponent).join('/');
+  }
+
+  function loadSpaceFiles(dir) {
+    if (!S.channel) return;
+    S.fileDir = dir || '';
+    const box = $('fileList');
+    box.innerHTML = '<div class="files-empty">加载中…</div>';
+    const cid = S.channel.id;
+    JZ.api('/api/space/files?channelId=' + encodeURIComponent(cid) +
+      '&dir=' + encodeURIComponent(S.fileDir)).then(function (j) {
+        if (!S.channel || S.channel.id !== cid) return;   // 期间切了群, 丢弃旧结果
+        S.files = {
+          dirs: j.dirs || [],
+          files: (j.files || []).slice().sort(function (a, b) {
+            return (b.mtime || 0) - (a.mtime || 0);       // 新文件在前, 与 group_info 一致
+          })
+        };
+        renderFiles();
+      }).catch(function (e) {
+        box.innerHTML = '<div class="files-empty">' + JZ.esc(e.message) + '</div>';
+      });
+  }
+
+  function renderFiles() {
+    const dirs = S.files.dirs || [];
+    const files = S.files.files || [];
+
+    // 面包屑: 群文件 / default / sub
+    let crumb = '<a data-dir="">群文件</a>';
+    let acc = '';
+    const parts = S.fileDir ? S.fileDir.split('/') : [];
+    parts.forEach(function (p) {
+      acc = acc ? acc + '/' + p : p;
+      crumb += ' / <a data-dir="' + JZ.esc(acc) + '">' + JZ.esc(p) + '</a>';
+    });
+    $('fileCrumb').innerHTML = crumb;
+
+    if (!dirs.length && !files.length) {
+      $('fileList').innerHTML = '<div class="files-empty">还没有文件<br>点右上角 ↑ 上传</div>';
+      return;
+    }
+    $('fileList').innerHTML = dirs.map(function (d) {
+      return '<div class="file is-dir" data-path="' + JZ.esc(d.path) + '" data-dir="1">' +
+        '<span class="ficon">📁</span>' +
+        '<span class="fname" title="' + JZ.esc(d.name) + '">' + JZ.esc(d.name) + '</span>' +
+        '<span class="fmeta">文件夹</span>' +
+        '<span class="fops"><button type="button" data-op="rename">改名</button>' +
+        '<button type="button" data-op="del">删除</button></span></div>';
+    }).join('') + files.map(function (f) {
+      return '<div class="file" data-path="' + JZ.esc(f.path) + '">' +
+        '<span class="ficon">📄</span>' +
+        '<span class="fname" title="' + JZ.esc(f.path) + '">' + JZ.esc(f.name) + '</span>' +
+        '<span class="fmeta">' + fmtBytes(f.size) + '</span>' +
+        '<span class="fops"><button type="button" data-op="rename">改名</button>' +
+        '<button type="button" data-op="del">删除</button></span></div>';
+    }).join('');
+  }
+
+  // 群文件里的上传: 浏览器只能拿到 File, 走 JSON + base64(没有 multipart), 单文件上限与
+  // server 侧对齐 24MB; 更大的产物应该让 agent 用 file_sync 推。
+  const UP_MAX = 24 * 1024 * 1024;
+
+  function readFileBase64(file) {
+    return new Promise(function (resolve, reject) {
+      const fr = new FileReader();
+      fr.onerror = function () { reject(new Error('读取失败')); };
+      fr.onload = function () {
+        const s = String(fr.result || '');
+        const comma = s.indexOf(',');
+        resolve(comma >= 0 ? s.slice(comma + 1) : '');
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function uploadFiles(list) {
+    if (!S.channel || !list || !list.length) return;
+    const all = Array.prototype.slice.call(list);
+    const big = all.filter(function (f) { return f.size > UP_MAX; });
+    if (big.length) {
+      JZ.toast('超过 24MB 传不了: ' + big.map(function (f) { return f.name; }).join('、'), 'warn');
+    }
+    const ok = all.filter(function (f) { return f.size <= UP_MAX; });
+    if (!ok.length) return;
+
+    const tip = $('composerTip');
+    const cid = S.channel.id;
+    const dir = S.fileDir || '';
+    let i = 0;
+    const step = function () {
+      const f = ok[i];
+      if (!f) {
+        tip.textContent = '已上传 ' + ok.length + ' 个文件到群文件';
+        setTimeout(function () {
+          if (tip.textContent.indexOf('已上传') === 0) tip.textContent = '';
+        }, 4000);
+        if (S.tab === 'files') loadSpaceFiles(S.fileDir);
+        return;
+      }
+      tip.textContent = '上传中 ' + (i + 1) + '/' + ok.length + '：' + f.name;
+      readFileBase64(f).then(function (data) {
+        return JZ.api('/api/space/files/upload', {
+          method: 'POST',
+          body: { channelId: cid, dir: dir, name: f.name, data: data }
+        });
+      }).then(function () {
+        i++; step();
+      }).catch(function (e) {
+        JZ.toast('「' + f.name + '」上传失败: ' + e.message, 'fail');
+        i++; step();
+      });
+    };
+    step();
+  }
+
+  function askName(title, value) {
+    return new Promise(function (resolve) {
+      dialog(title,
+        '<div class="jz-field"><label class="jz-label">名称</label>' +
+        '<input class="jz-input" id="askNameInput" value="' + JZ.esc(value || '') + '"></div>',
+        '<button class="jz-btn jz-btn--primary" id="askNameOk" type="button">确定</button>' +
+        '<button class="jz-btn jz-btn--ghost" type="button" data-close="1">取消</button>');
+      const el = $('askNameInput');
+      el.focus();
+      el.select();
+      const ok = function () {
+        $('dlg').hidden = true;
+        resolve(el.value.trim());
+      };
+      $('askNameOk').addEventListener('click', ok);
+      el.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') ok(); });
+    });
+  }
+
+  function renameEntry(path, oldName) {
+    if (!S.channel) return;
+    askName('重命名', oldName).then(function (name) {
+      if (!name || name === oldName) return;
+      JZ.api('/api/space/files/rename', {
+        method: 'POST', body: { channelId: S.channel.id, path: path, name: name }
+      }).then(function () { loadSpaceFiles(S.fileDir); })
+        .catch(function (e) { JZ.toast('重命名失败: ' + e.message, 'fail'); });
+    });
+  }
+
+  function deleteEntry(path) {
+    if (!S.channel) return;
+    if (!confirm('删除「' + path + '」？删除后不可恢复')) return;
+    JZ.api('/api/space/files/delete', {
+      method: 'POST', body: { channelId: S.channel.id, path: path }
+    }).then(function () { loadSpaceFiles(S.fileDir); })
+      .catch(function (e) { JZ.toast('删除失败: ' + e.message, 'fail'); });
+  }
+
   // ---------------------------------------------------------------- 数据
   function selectChannel(id, spaceId, name) {
     S.channel = { id: id, spaceId: spaceId, name: name };
     S.msgs = [];
+    S.fileDir = '';
+    S.files = { dirs: [], files: [] };
     thread.innerHTML = '<div class="jz-empty">加载中…</div>';
     $('channelName').textContent = '# ' + name;
     $('channelSub').textContent = '';
@@ -203,6 +395,7 @@
       renderThread();
       thread.scrollTop = thread.scrollHeight;
       S.atBottom = true;
+      if (S.tab === 'files') loadSpaceFiles('');   // 右栏正在看群文件, 切群后跟着刷新
       input.focus();
     }).catch(function (e) {
       thread.innerHTML = '<div class="jz-empty">' + JZ.esc(e.message) + '</div>';
@@ -528,8 +721,56 @@
       .catch(function (err) { JZ.toast('删除失败: ' + err.message, 'fail'); });
   });
 
-  $('btnMembers').addEventListener('click', function () {
-    $('members').classList.toggle('is-open');
+  // 右栏 tab: 顶栏两个按钮 + tab 头, 都走 setPane
+  Array.prototype.forEach.call(document.querySelectorAll('.side-tab'), function (b) {
+    b.addEventListener('click', function () { setPane(b.dataset.tab); });
+  });
+  $('btnMembers').addEventListener('click', function () { setPane('members'); });
+  $('btnFiles').addEventListener('click', function () { setPane('files'); });
+
+  // 群文件: 新建目录 / 上传 / 行内改名删除
+  $('btnMkdir').addEventListener('click', function () {
+    askName('新建文件夹', '').then(function (name) {
+      if (!name || !S.channel) return;
+      JZ.api('/api/space/files/mkdir', {
+        method: 'POST', body: { channelId: S.channel.id, dir: S.fileDir || '', name: name }
+      }).then(function () { loadSpaceFiles(S.fileDir); })
+        .catch(function (e) { JZ.toast('新建失败: ' + e.message, 'fail'); });
+    });
+  });
+
+  const fUp = $('fUp');
+  const pickUpload = function () { if (fUp) fUp.click(); };
+  $('btnUpFile').addEventListener('click', pickUpload);
+  $('btnUpload').addEventListener('click', pickUpload);
+  if (fUp) {
+    fUp.addEventListener('change', function () {
+      uploadFiles(fUp.files);
+      fUp.value = '';          // 同一个文件连传两次也要能触发 change
+    });
+  }
+
+  $('fileList').addEventListener('click', function (e) {
+    const row = e.target.closest('.file');
+    if (!row) return;
+    const op = e.target.closest('[data-op]');
+    if (op) {
+      e.stopPropagation();
+      if (op.dataset.op === 'rename') {
+        const nm = row.querySelector('.fname');
+        renameEntry(row.dataset.path, nm ? nm.textContent : '');
+      } else {
+        deleteEntry(row.dataset.path);
+      }
+      return;
+    }
+    if (row.dataset.dir) loadSpaceFiles(row.dataset.path);
+    else if (S.channel) window.open(spaceUrl(row.dataset.path), '_blank', 'noopener');
+  });
+
+  $('fileCrumb').addEventListener('click', function (e) {
+    const a = e.target.closest('[data-dir]');
+    if (a) loadSpaceFiles(a.dataset.dir || '');
   });
 
   // ---------------------------------------------------------------- 通用弹窗(恢复消息等)

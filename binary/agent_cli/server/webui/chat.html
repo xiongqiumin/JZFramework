@@ -41,6 +41,7 @@
       </div>
       <div class="head-actions">
         <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnMembers">成员</button>
+        <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnFiles">群文件</button>
       </div>
     </header>
 
@@ -54,6 +55,8 @@
         <div class="composer-bar">
           <span class="composer-tip" id="composerTip"></span>
           <span class="composer-bar__acts">
+            <button class="jz-btn jz-btn--ghost jz-btn--sm cs-imgbtn" id="btnUpload" type="button"
+              title="上传文件到群空间">📎</button>
             <button class="jz-btn jz-btn--ghost jz-btn--sm cs-imgbtn" id="btnImg" type="button"
               title="添加图片（也可以粘贴截图，或把图片拖进来）">🖼</button>
             <button class="jz-btn jz-btn--primary jz-btn--sm cs-send" id="btnSend" type="button">发送</button>
@@ -61,13 +64,31 @@
         </div>
       </div>
       <input type="file" id="fImg" accept="image/*" multiple hidden>
+      <input type="file" id="fUp" multiple hidden>
     </div>
   </main>
 
-  <!-- 右: 成员列表 -->
+  <!-- 右: 成员 / 群文件 两个 tab(QQ 群聊同款) -->
   <aside id="members">
-    <div class="members-hd">成员</div>
-    <div id="memberList" class="members-list"></div>
+    <div class="side-tabs">
+      <button class="side-tab is-active" type="button" data-tab="members">成员</button>
+      <button class="side-tab" type="button" data-tab="files">群文件</button>
+    </div>
+    <div class="side-pane" id="paneMembers">
+      <div id="memberList" class="members-list"></div>
+    </div>
+    <div class="side-pane" id="paneFiles" hidden>
+      <div class="files-hd">
+        <span class="files-crumb" id="fileCrumb">/</span>
+        <span class="files-acts">
+          <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnMkdir" type="button"
+            title="新建文件夹">＋</button>
+          <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnUpFile" type="button"
+            title="上传文件">↑</button>
+        </span>
+      </div>
+      <div class="files-list" id="fileList"></div>
+    </div>
   </aside>
 
 </div>

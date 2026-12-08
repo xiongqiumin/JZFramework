@@ -689,9 +689,9 @@ private:
         bot["dir"] = "bot-1";
         bot["model"] = m_llm.name;
         Json::Value tools(Json::arrayValue);
-        tools.append("publish_preview");   // 页面用例要 bot 能发布 preview.html
         tools.append("file_sync");         // 群文件空间用例: 本地产物同步到 server 群空间
         tools.append("write_file");        // file_sync 的产物要先生成在本地 workspace
+        tools.append("group_info");        // 群信息: 群名/成员/聊天记录/群空间已有文件
         bot["tools"] = tools;
         Json::Value bots(Json::arrayValue);
         bots.append(bot);
@@ -724,7 +724,7 @@ private:
         term["shellProgram"] = "";
         term["programs"] = Json::Value(Json::objectValue);
         term["allowTerminal"] = false;
-        term["allowFileTools"] = true;   // publish_preview 在文件工具组里注册, 页面用例需要它
+        term["allowFileTools"] = true;   // write_file 在文件工具组里注册, 页面用例需要它
         term["profile"] = "standard";
         cli["terminal"] = term;
         Json::Value network(Json::objectValue);

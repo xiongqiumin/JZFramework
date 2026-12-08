@@ -51,6 +51,11 @@ struct JZCliServerHttpConfig
     // 只报 TCP 对端, 不替应用改来源地址。
     bool trustProxy = false;
 
+    // 对外基址 "scheme://host[:port]"(如 https://agent.example.com), 空 = 按每次请求的 Host 现拼。
+    // 用途: 没有 HTTP 请求上下文的地方(群信息 group_info 由 hub 触发)也要给出**绝对**下载链接,
+    // 反代改写了 Host / 端口映射不一致时也需要一个可信的固定值。
+    std::string publicBase;
+
     // 登录失败封禁: 同一 IP 在 5 分钟窗口内**密码错** authMaxFails 次 → 封 authBanSeconds 秒。
     // 只作用于登录接口; 其它接口会话失效直接 401, 不计数(否则刷新页面就把自己封了)。
     int authMaxFails = 5;
@@ -255,6 +260,16 @@ public:
     // 产物由 bot 经 FileTrans 推到 server 侧 spaces 目录, 仅群成员/admin 可下载。
     void onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &req);
 
+    // ---- 群文件空间的浏览器侧管理(群成员可用, 与下载同一套可见性判定) ----
+    // 复用 JZFileOps 的同一份实现; root 固定在 <dataDir>/spaces/<channelId>,
+    // 前端只传相对路径, 不能选 root —— 普通成员没有 /api/fs* 的管理台权限,
+    // 也不能借这几条接口读写空间外的文件。
+    void onApiSpaceFiles(JZHttpServerClient *client, const JZHttpRequest &req);       // GET 列目录
+    void onApiSpaceFileUpload(JZHttpServerClient *client, const JZHttpRequest &req);  // POST 上传
+    void onApiSpaceFileMkdir(JZHttpServerClient *client, const JZHttpRequest &req);   // POST 新建目录
+    void onApiSpaceFileRename(JZHttpServerClient *client, const JZHttpRequest &req);  // POST 重命名
+    void onApiSpaceFileDelete(JZHttpServerClient *client, const JZHttpRequest &req);  // POST 删除
+
 private:
     // 从 cookie / X-JZ-Token / Authorization: Bearer 取会话 token(缓存, 不是密码)
     std::string sessionTokenOf(const JZHttpRequest &req) const;
@@ -300,6 +315,10 @@ private:
     // 群成员下载前缀: <publicBase>/space/<channelId>/(publicBase 空 = 退回站内相对路径)
     std::string chatSpaceDownloadBase(const std::string &channelId,
                                       const std::string &publicBase) const;
+
+    // 群空间根/相对路径→绝对路径(越界返回空)。只给下面几条 /api/space/files* 用。
+    std::string chatSpaceRoot(const std::string &channelId) const;
+    std::string chatSpaceAbs(const std::string &channelId, const std::string &rel) const;
     // 本站对外基址 "scheme://host": 按本次请求的 Host 现拼(反代一般保留 Host, 成员用什么域名
     // 访问它就是什么)。只有显式 trustProxy 才采信 X-Forwarded-Proto, 否则按本进程是否 TLS 定。
     std::string chatPublicBase(const JZHttpRequest &req) const;

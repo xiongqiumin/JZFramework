@@ -52,6 +52,7 @@ static const char *kDefaultConfigJson = R"json({
         "bind":   "127.0.0.1",
         "port":   8088,
         "trustProxy": false,
+        "publicBase": "",
         "auth": { "maxFails": 5, "banSeconds": 300 },
         "ssl": {
             "enabled":  true,
@@ -223,6 +224,12 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     // 反向代理后面才打开: 客户端 IP 取 X-Forwarded-For 而不是 TCP 对端。
     // 默认关 —— 开着而端口又直接暴露在外 = 谁都能伪造 IP, 按 IP 的失败封禁失效。
     readBool(root, "http", "trustProxy", "httpTrustProxy", config.http.trustProxy);
+    // http.publicBase: 对外基址(空 = 按请求 Host 拼)。群信息里的下载链接没有请求上下文,
+    // 只有配了它才能给绝对地址; 反代改 Host 时也靠它兜底。
+    readString(root, "http", "publicBase", "httpPublicBase", config.http.publicBase);
+    while (!config.http.publicBase.empty() &&
+           (config.http.publicBase.back() == '/' || config.http.publicBase.back() == '\\'))
+        config.http.publicBase.pop_back();
     readInt(root, "http", "auth.maxFails", "httpAuthMaxFails", config.http.authMaxFails);
     readInt(root, "http", "auth.banSeconds", "httpAuthBanSec", config.http.authBanSeconds);
     if (config.http.authMaxFails < 1)
@@ -335,6 +342,9 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
     fprintf(stderr, "    客户端IP %s\n", config.http.trustProxy
             ? "取自 X-Forwarded-For(确认端口只对反向代理可达, 否则可被伪造)"
             : "TCP 对端(不信任 X-Forwarded-For)");
+    fprintf(stderr, "    对外基址 %s\n", config.http.publicBase.empty()
+            ? "(未配置: 按请求 Host 现拼)"
+            : config.http.publicBase.c_str());
 
     // 控制面(agent_cli 出站连这里)
     fprintf(stderr, "  控制面    hub(JZNet) %s:%d  token=%s\n", config.hub.bind.c_str(),

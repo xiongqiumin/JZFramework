@@ -75,10 +75,12 @@ window.JZ = (function () {
     }, 2600);
   }
 
-  // 极简 markdown: 代码块 / 行内代码 / 粗体 / 链接 / 换行。
+  // 极简 markdown: 代码块 / 行内代码 / 粗体 / 链接 / 裸 URL / 换行。
   // 群聊里没必要上完整解析器, 但链接必须能被点(体验页快照就靠它)。
+  // 裸 URL 也要转: 模型经常直接吐 http://... 而不是 [文字](http://...), 不转就只能看不能点。
   function md(s) {
     const blocks = [];
+    const anchors = [];
     let text = String(s == null ? '' : s);
     text = text.replace(/```([\s\S]*?)```/g, function (_, code) {
       blocks.push('<pre class="jz-code">' + esc(code.replace(/^\w*\n/, '')) + '</pre>');
@@ -87,14 +89,44 @@ window.JZ = (function () {
     text = esc(text);
     text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
     text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    // markdown 链接先占位: 否则下一步会把 href 里的 URL 再包一层 <a>
     text = text.replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, function (_, label, href) {
       const safe = /^(https?:\/\/|\/)/.test(href) ? href : '#';
-      return '<a href="' + safe + '" target="_blank" rel="noopener">' + label + '</a>';
+      anchors.push('<a href="' + safe + '" target="_blank" rel="noopener">' + label + '</a>');
+      return '\u0000L' + (anchors.length - 1) + '\u0000';
+    });
+    // 裸 URL: 排除中文/全角标点(URL 后面常紧跟"。"或"、"), 结尾的英文句读剥回文本
+    text = text.replace(/\bhttps?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/g, function (url) {
+      const m = url.match(/[.,;:!?)\]}]+$/);
+      const tail = m ? m[0] : '';
+      const href = tail ? url.slice(0, -tail.length) : url;
+      return '<a href="' + href + '" target="_blank" rel="noopener">' + href + '</a>' + tail;
     });
     text = text.replace(/\n/g, '<br>');
     text = text.replace(/\u0000(\d+)\u0000/g, function (_, i) { return blocks[+i]; });
+    text = text.replace(/\u0000L(\d+)\u0000/g, function (_, i) { return anchors[+i]; });
     return text;
   }
 
-  return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md };
+  // 从正文里抽站内页面链接(/space/*.html), 给群聊渲染 iframe 快照卡片。
+  // 纯呈现逻辑: 文件本身就在群空间里(agent 用 file_sync 推上去), 链接由 agent 按提示词
+  // 给的绝对前缀写进回复; 前端拿同一段文本再取一次即可, 服务端不参与解析/改写。
+  function pageLinks(s) {
+    const out = [];
+    const seen = {};
+    // 代码块里的 URL 不算(模型常把链接写进示例命令)
+    const text = String(s == null ? '' : s).replace(/```[\s\S]*?```/g, ' ');
+    const re = /\/space\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      // 只认页面文件; 去掉 query/fragment 再判重(同一页带锚点只出一张卡片)
+      const url = m[0].replace(/[?#].*$/, '');
+      if (!/\.html?$/i.test(url) || seen[url]) continue;
+      seen[url] = 1;
+      out.push({ url: url, title: url.slice(url.lastIndexOf('/') + 1) || '页面快照' });
+    }
+    return out;
+  }
+
+  return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks };
 })();

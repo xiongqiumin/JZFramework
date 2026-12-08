@@ -2109,7 +2109,8 @@ void JZFileSyncTool::call(const ToolCall &params)
 
 // ==================== JZGroupInfoTool ====================
 // 群信息 JSON -> 模型可读文本。字段由 server 的 JZAgentHttpServer::buildGroupInfo() 填:
-// channelId/channelName/members[{kind,id,name}]/messages[{seq,senderKind,senderId,senderName,text,createdAt}]/fileSpace{remoteBase,downloadBase}
+// channelId/channelName/members[{kind,id,name}]/messages[{...}]/
+// fileSpace{remoteBase,downloadBase,files[{path,size,mtime,url}]}
 static string formatGroupInfo(const Json::Value &info)
 {
     const string channelId = info.get("channelId", "").asString();
@@ -2163,10 +2164,34 @@ static string formatGroupInfo(const Json::Value &info)
     const Json::Value &fs = info["fileSpace"];
     if (fs.isObject())
     {
-        // 只给"产物放哪"。下载链接是带对外 Host 的绝对地址, 由派活提示词统一给,
-        // 这里不再重复一份相对的, 免得模型抄成站内路径。
+        // 产物就存在群空间里, 所以"有哪些文件 / 链接是什么"是群信息的一部分:
+        // 直接列出来, 引用旧产物不用再翻聊天记录。
         text += "群文件空间: file_sync 的 remote 以 \"" + fs.get("remoteBase", "").asString() +
                 "\" 开头\n";
+        const Json::Value &files = fs["files"];
+        if (files.isArray() && files.size() > 0)
+        {
+            text += "已有文件(新→旧):\n";
+            for (Json::ArrayIndex i = 0; i < files.size(); ++i)
+            {
+                const Json::Value &f = files[i];
+                const string path = f.get("path", "").asString();
+                if (path.empty())
+                    continue;
+                string line = "  " + path;
+                const Json::Int64 mtime = f.get("mtime", 0).asInt64();
+                if (mtime > 0)
+                    line += "  " + JZDateTime::fromMSecsSinceEpoch(mtime).toString("MM-dd HH:mm");
+                const string url = f.get("url", "").asString();
+                if (!url.empty())
+                    line += "  " + url;
+                text += line + "\n";
+            }
+        }
+        else
+        {
+            text += "已有文件:（空）\n";
+        }
     }
     return text;
 }
@@ -2176,8 +2201,10 @@ JZGroupInfoTool::JZGroupInfoTool(JZAgentCliTask *task)
 {
     ToolDefine def;
     def.name = "group_info";
-    def.description = "当前群的信息: 群名、成员(人和 bot)、最近 50 条聊天记录、群文件空间约定。"
-                      "无参数, 群由当前任务决定。被 @ 在群里、需要知道都有谁 / 之前聊过什么 / 产物该放哪时调用。";
+    def.description = "当前群的信息: 群名、成员(人和 bot)、最近 50 条聊天记录、群文件空间"
+                      "(已有文件的路径与下载链接、file_sync 的 remote 约定)。"
+                      "无参数, 群由当前任务决定。被 @ 在群里、需要知道都有谁 / 之前聊过什么 / "
+                      "有哪些现成产物可引用时调用。";
     setToolDefine(def);
 }
 

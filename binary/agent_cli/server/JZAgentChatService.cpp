@@ -317,70 +317,6 @@ static Json::Value messageJson(const JZChatMessage &m)
     return j;
 }
 
-// 把 bot 回复里的相对 .html 链接改写成 /site/<agentId>/<botId>/<path>, 并收集成快照条目。
-// 只改 markdown 链接那一类 `](...)`: 裸路径不猜(可能是代码里的字符串)。
-static string normalizeLinks(const string &text, const string &agentId, const string &botId,
-                             Json::Value &links)
-{
-    links = Json::Value(Json::arrayValue);
-    string out;
-    out.reserve(text.size());
-    size_t i = 0;
-    while (i < text.size())
-    {
-        const size_t open = text.find("](", i);
-        if (open == string::npos)
-        {
-            out.append(text, i, string::npos);
-            break;
-        }
-        out.append(text, i, open + 2 - i);
-        const size_t close = text.find(')', open + 2);
-        if (close == string::npos)
-        {
-            out.append(text, open + 2, string::npos);
-            break;
-        }
-        string target = trimStr(text.substr(open + 2, close - open - 2));
-        // 去掉可能的 title: [x](a.html "标题")
-        const size_t sp = target.find_first_of(" \t");
-        string title;
-        if (sp != string::npos)
-        {
-            title = trimStr(target.substr(sp + 1));
-            target = target.substr(0, sp);
-        }
-        const bool isHtml = target.size() > 5 &&
-                            (target.compare(target.size() - 5, 5, ".html") == 0 ||
-                             target.compare(target.size() - 4, 4, ".htm") == 0);
-        const bool isAbs = target.compare(0, 7, "http://") == 0 ||
-                           target.compare(0, 8, "https://") == 0 ||
-                           target.compare(0, 6, "/site/") == 0 ||
-                           target.compare(0, 1, "/") == 0;
-        if (isHtml && !isAbs && !agentId.empty() && !botId.empty())
-        {
-            string rel = target;
-            while (!rel.empty() && rel[0] == '.')
-                rel = rel.substr(1);
-            while (!rel.empty() && (rel[0] == '/' || rel[0] == '\\'))
-                rel = rel.substr(1);
-            const string url = "/site/" + agentId + "/" + botId + "/" + rel;
-            out += url;
-            Json::Value l(Json::objectValue);
-            l["url"] = url;
-            l["title"] = title.empty() ? rel : title;
-            links.append(l);
-        }
-        else
-        {
-            out += target;
-        }
-        out += ")";
-        i = close + 1;
-    }
-    return out;
-}
-
 // ---------------------------------------------------------------------------
 // 数据目录 / bot 缓存
 // ---------------------------------------------------------------------------
@@ -2015,14 +1951,19 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
         string prompt;
         // 群名/群 id + 文件空间约定都常驻提示词: 前者是环境认知, 后者是"文件放哪、链接怎么写"
         // (file_sync 只透传 remote, 链接得模型自己拼), 每次 @ 都要用, 不值得让模型先
-        // group_info 查一遍。成员明细、更早的聊天仍交给 group_info。
+        // group_info 查一遍。成员明细、更早的聊天、已有文件清单仍交给 group_info。
         JZChatChannel channel;
         if (m_chat && m_chat->findChannel(channelId, channel))
             prompt += "你所在的群: " + channel.name + "（channelId=" + channelId + "）\n";
+        const string dlBase = chatSpaceDownloadBase(channelId, publicBase);
         prompt += "群文件空间: file_sync 的 remote 是群空间内相对路径（如 "
-                  + chatSpaceRemoteBase() + "report.html）; 群成员的下载链接 = "
-                  + chatSpaceDownloadBase(channelId, publicBase) + "<remote>，"
-                  + "交付文件时把该链接原样写进回复（要完整 http 地址，别写成站内相对路径）。\n";
+                  + chatSpaceRemoteBase() + "report.html）; 群成员的下载链接 = ";
+        if (!dlBase.empty() && dlBase[0] == '/')
+            prompt += "http://<本服务域名>" + dlBase + "<remote>";
+        else
+            prompt += dlBase + "<remote>";
+        prompt += "，交付文件时把该链接原样写进回复（要完整 http 地址，别写成站内相对路径）。\n";
+        prompt += "群空间里已有的文件可以用 group_info 查（返回路径与下载链接），能引用就不要重复生成。\n";
         if (!history.empty())
             prompt += "以下是群聊里最近的对话:\n" + history + "\n";
         prompt += "现在 " + who.name + " 在群里 @ 了你, 请直接回答(回复会原样显示在群聊里):\n";
@@ -2258,19 +2199,15 @@ void JZAgentHttpServer::chatFinishRun(const string &taskId)
         return;
     }
 
-    string agentId, botId;
-    splitBotKey(run.botKey, agentId, botId);
-    Json::Value links;
-    const string normalized = normalizeLinks(text, agentId, botId, links);
-
+    // 群文件产物走 file_sync 落到 <dataDir>/spaces/<channelId>/, 链接由 agent 按提示词给的
+    // 前缀自己拼(或从 group_info 的 fileSpace.files[] 里拿); 正文原样入库, server 不再解析改写。
     JZChatMessage m;
     m.channelId = run.channelId;
     m.senderKind = "bot";
     m.senderId = run.botKey;
     m.senderName = run.botName;
-    m.text = normalized;
+    m.text = text;
     m.taskId = taskId;
-    m.linksJson = links.empty() ? string() : jsonLine(links);
     string err;
     if (m_chat->addMessage(m, err))
         chatBroadcast(run.spaceId, "chat", messageJson(m));

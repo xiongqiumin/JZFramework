@@ -6,7 +6,7 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 
 #layout {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 220px;
+  grid-template-columns: 240px minmax(0, 1fr) 260px;
   flex: 1; min-height: 0;
 }
 
@@ -209,17 +209,64 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 }
 .mention-item.bot .kind { background: var(--jz-ok-weak); color: var(--jz-ok); }
 
-/* ---------- 右栏 ---------- */
+/* ---------- 右栏: 成员 / 群文件 两个 tab ---------- */
 #members {
   border-left: 1px solid var(--jz-border);
   background: var(--jz-panel);
   display: flex; flex-direction: column; min-height: 0;
 }
-.members-hd {
-  padding: 14px 14px 8px; font-size: 11px;
-  color: var(--jz-muted); letter-spacing: .4px;
+.side-tabs {
+  display: flex; gap: 2px; padding: 10px 10px 6px;
+  border-bottom: 1px solid var(--jz-border);
 }
-.members-list { flex: 1; overflow-y: auto; padding: 0 10px 12px; }
+.side-tab {
+  flex: 1; border: none; background: none; cursor: pointer;
+  font: inherit; font-size: 12px; padding: 6px 0; border-radius: 6px;
+  color: var(--jz-muted);
+}
+.side-tab:hover { background: rgba(0, 0, 0, .04); }
+.side-tab.is-active {
+  color: var(--jz-text); background: var(--jz-accent-weak); font-weight: 600;
+}
+.side-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.members-list { flex: 1; overflow-y: auto; padding: 6px 10px 12px; }
+
+/* ---------- 群文件 ---------- */
+.files-hd {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 10px; border-bottom: 1px solid var(--jz-border);
+}
+.files-crumb {
+  flex: 1; min-width: 0; font-size: 11.5px; color: var(--jz-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.files-crumb a { color: var(--jz-accent); cursor: pointer; text-decoration: none; }
+.files-crumb a:hover { text-decoration: underline; }
+.files-acts { display: flex; gap: 4px; }
+.files-acts .jz-btn { min-width: 24px; padding: 0 6px; }
+.files-list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
+.file {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px; border-radius: 6px; font-size: 12px; cursor: pointer;
+}
+.file:hover { background: rgba(0, 0, 0, .04); }
+.file .ficon { flex: 0 0 16px; text-align: center; opacity: .75; }
+.file .fname {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.file .fmeta { font-size: 10px; color: var(--jz-muted); }
+.file .fops { display: none; gap: 4px; }
+.file:hover .fops { display: flex; }
+.file.is-dir .fmeta { visibility: hidden; }
+.file .fops button {
+  border: none; background: none; cursor: pointer; padding: 0;
+  font-size: 10px; color: var(--jz-muted);
+}
+.file .fops button:hover { color: var(--jz-accent); text-decoration: underline; }
+.files-empty {
+  padding: 18px 10px; font-size: 12px; color: var(--jz-muted); text-align: center;
+}
 .member {
   display: flex; align-items: center; gap: 8px;
   padding: 6px 4px; font-size: 12.5px;
@@ -249,7 +296,8 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 @media (max-width: 1080px) {
   #layout { grid-template-columns: 210px minmax(0, 1fr); }
   #members {
-    position: fixed; right: 0; top: 46px; bottom: 0; width: 240px;
+    position: fixed; right: 0; top: 46px; bottom: 0;
+    width: 280px; max-width: 86vw;
     transform: translateX(100%); transition: transform .18s ease;
     z-index: 40; box-shadow: var(--jz-shadow-2);
   }

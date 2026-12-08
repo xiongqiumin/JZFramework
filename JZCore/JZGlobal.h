@@ -135,5 +135,8 @@ enum SplitBehavior
 //   任何 exe 只要用到 JZ_ASSERT 就依赖它的导出。
 JZFRAMEWORK_API void jzassert_log(const char *file, int line, const char *message);
 JZFRAMEWORK_API const char *jzVersion();
+// 构建信息(单行): "branch:master, commit:f20caae, built:2026-12-09 03:00:00 UTC, platform:Linux x86_64"
+// 与 jzVersion() 的区别: 不带模块清单, 带构建时间与目标平台 —— 各 exe 的 -v/--version 用它。
+JZFRAMEWORK_API const char *jzBuildInfo();
 
 #endif

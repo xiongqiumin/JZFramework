@@ -28,8 +28,12 @@
 #include "JZPlatform.h"
 #include "JZTimer.h"
 #include "JZDebug.h"
+#include "JZGlobal.h"        // jzBuildInfo(): -v 输出的构建信息
 
 using namespace std;
+
+// -v 打印的版本号(与 kDefaultConfigJson 里的 "version" 保持一致)。
+static const char *kAgentServerVersion = "1.0.0";
 
 // ===========================================================================
 // 默认配置(--init 写出的文本)。
@@ -387,8 +391,19 @@ int main(int argc, char *argv[])
     parser.addOption(JZCommandLineOption("--check", "",
         "校验配置并打印生效配置后退出(不启动)"), &cmdCheck);
 
+    bool cmdVersion = false;
+    parser.addOption(JZCommandLineOption("--version", "-v",
+        "打印版本与构建信息后退出(不需要配置文件)"), &cmdVersion);
+
     if (!parser.parse(argc, argv))
         return 1;
+
+    // -v 放在读配置之前: 配置缺/路径错时也要能看出版本
+    if (cmdVersion)
+    {
+        printf("agent_cli_server %s\n  %s\n", kAgentServerVersion, jzBuildInfo());
+        return 0;
+    }
 
     string configPath = cmdConfig.empty()
         ? pathJoin(JZPlatform::applicationDirPath(), "config.json")

@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <stdio.h>   // printf: -v 输出
+
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -27,9 +29,13 @@
 #include "JZMcpServer.h"
 #include "JZPlatform.h"
 #include "JZCommandLineParser.h"
+#include "JZGlobal.h"        // jzBuildInfo(): -v 输出的构建信息
 #include "JZJson.h"
 
 using namespace std;
+
+// -v 打印的版本号(与 kDefaultConfigJson 里的 "version" 保持一致)。
+static const char *kAgentNodeVersion = "1.0.0";
 
 // 默认配置(与 binary/agent_cli/node/config.json 模板保持一致)。
 // --init 把它写出来; loadConfig 也是按这些字段读的。
@@ -303,8 +309,19 @@ int main(int argc, char *argv[])
     parser.addOption(JZCommandLineOption("--check", "",
         "校验配置并打印生效配置后退出(不启动服务)"), &cmdCheck);
 
+    bool cmdVersion = false;
+    parser.addOption(JZCommandLineOption("--version", "-v",
+        "打印版本与构建信息后退出(不需要配置文件)"), &cmdVersion);
+
     if (!parser.parse(argc, argv))
         return 1;   // 用法不合法(parser 内部已打印错误并退出)
+
+    // -v 放在读配置之前: 配置缺/路径错时也要能看出版本
+    if (cmdVersion)
+    {
+        printf("agent_node %s\n  %s\n", kAgentNodeVersion, jzBuildInfo());
+        return 0;
+    }
 
     string configPath = cmdConfig.empty()
         ? pathJoin(JZPlatform::applicationDirPath(), "config.json")

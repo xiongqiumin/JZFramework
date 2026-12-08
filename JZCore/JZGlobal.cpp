@@ -73,6 +73,58 @@ static std::string jzMgInfo()
 }
 #endif
 
+// 编译期平台标签: 各 exe 的 -v 输出要能一眼看出"这个二进制是在哪编的"。
+static const char *jzBuildPlatform()
+{
+#if defined(__EMSCRIPTEN__)
+    return "WebAssembly";
+#elif defined(_WIN32)
+#  if defined(_WIN64)
+    return "Windows x64";
+#  else
+    return "Windows x86";
+#  endif
+#elif defined(__APPLE__)
+#  if defined(__aarch64__) || defined(__arm64__)
+    return "macOS arm64";
+#  else
+    return "macOS x86_64";
+#  endif
+#elif defined(__linux__)
+#  if defined(__aarch64__)
+    return "Linux arm64";
+#  elif defined(__arm__)
+    return "Linux arm";
+#  else
+    return "Linux x86_64";
+#  endif
+#else
+    return "unknown";
+#endif
+}
+
+const char *jzBuildInfo()
+{
+    // 与 jzVersion() 的分工: 那个是"框架版本 + 模块清单"(给日志看),
+    // 这个是"这一份二进制是哪次提交、什么时候、在什么平台上编的"(给 -v 和现场排查看)。
+    static std::string s_info;
+    if (!s_info.empty())
+        return s_info.c_str();
+
+    std::string info = "branch:";
+    info += JZ_GIT_BRANCH;
+    info += ", commit:";
+    info += JZ_GIT_COMMIT;
+    if (JZ_GIT_DIRTY)
+        info += "-dirty";
+    info += ", built:";
+    info += JZ_BUILD_TIME;
+    info += " UTC, platform:";
+    info += jzBuildPlatform();
+    s_info = info;
+    return s_info.c_str();
+}
+
 const char *jzVersion()
 {
     // 版本号 + 当前启用的模块列表 + TLS 后端 (参考 JZDriver.cpp 用 HAS_* 宏判断模块是否启用)

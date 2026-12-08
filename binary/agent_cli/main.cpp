@@ -27,6 +27,7 @@
 #include "JZCommandLineParser.h"
 #include "JZDir.h"
 #include "JZFileInfo.h"
+#include "JZGlobal.h"        // jzBuildInfo(): -v 输出的构建信息
 #include "JZJson.h"
 #include "JZLog.h"
 #include "JZPlatform.h"
@@ -34,6 +35,10 @@
 #include "JZCliConfigIO.h"   // 配置解析(与 inproc 模式共用同一份)
 
 using namespace std;
+
+// -v 打印的版本号。与 kDefaultConfigJson 里的 "version" 保持一致:
+// 那个字段是上报给 server 的(列表里显示), 这个只是本地 -v 看的。
+static const char *kAgentCliVersion = "1.0.0";
 
 // ===========================================================================
 // 默认配置(--init 写出的文本, 同步于 binary/agent_cli/config.json)
@@ -381,8 +386,19 @@ int main(int argc, char *argv[])
     parser.addOption(JZCommandLineOption("--check", "",
         "校验配置并打印生效配置后退出(不启动)"), &cmdCheck);
 
+    bool cmdVersion = false;
+    parser.addOption(JZCommandLineOption("--version", "-v",
+        "打印版本与构建信息后退出(不需要配置文件)"), &cmdVersion);
+
     if (!parser.parse(argc, argv))
         return 1;
+
+    // -v: 刻意放在读配置之前 —— 现场排查时常常"配置都没有/路径不对", 但版本得能看
+    if (cmdVersion)
+    {
+        printf("agent_cli %s\n  %s\n", kAgentCliVersion, jzBuildInfo());
+        return 0;
+    }
 
     string configPath = cmdConfig.empty()
         ? pathJoin(JZPlatform::applicationDirPath(), "config.json")

@@ -15,6 +15,7 @@
 
 class JZAgentTool;
 class JZVirtualTerminal;
+class JZMemoryTool;
 class JZAgentCliTask;   // JZFileSyncTool 借用它, 定义在下面
 class JZTerminalPool;
 class JZNetworkAccessManager;
@@ -118,9 +119,13 @@ struct JZCliBotConfig
     std::string id;              // cli 内唯一, 也是派活时的锚点
     std::string name;            // 展示名(群里显示的就是它)
     std::string description;     // 人格描述, 拼进 system prompt 头部
-    std::string dir;             // 独立目录(相对 rootDir; 空 = 继承 rootDir)
+    std::string dir;             // 独立目录(相对 rootDir; 空 = bots/<id>, 解析配置时回填)
     std::vector<std::string> tools;   // 工具白名单(空 = 不限, 继承 cli 配置)
     std::string model;           // 空 = 继承 selectedModel
+    // 记忆开关: -1 = 继承顶层 memory.enabled; 0 = 这个 bot 不用记忆; 1 = 强制开。
+    //   关掉时两条路一起断: 开工不注入 <memory>(buildMemoryBlock) + 不注册 memory 工具。
+    //   适合纯执行/对外 bot —— 记忆只进不出会每轮白烧 token, 也可能把旧结论带进无关任务。
+    int memoryOverride = -1;
 };
 
 struct JZCliConfig
@@ -372,8 +377,9 @@ public:
 protected:
     void setupAgent();
     std::string buildSystemPrompt() const;
-    // <rootDir>/.jzagent/memory/ 下: memory.file 只取末段文件名, 空 = .agent_memory.md
-    std::string memoryFilePath() const;
+    // <rootDir>/.jzagent/memory/ 下: 全局 = memory.file(空 = .agent_memory.md),
+    // 每日 = daily/YYYY-MM-DD.md
+    std::string memoryDir() const;
     std::string buildMemoryBlock() const;
     std::string deriveVerifyCmd(const std::string &script, const std::string &explicitCmd) const;
     std::string resolveProgram(const std::vector<std::string> &cands, const std::string &fallback) const;

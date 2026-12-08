@@ -250,10 +250,11 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
     fprintf(stderr, "  验证循环  最多 %d 轮, 单次超时 %d ms\n",
             config.verifyMaxRounds, config.verifyTimeoutMs);
     if (!config.memoryEnabled)
-        fprintf(stderr, "  长期记忆  关\n");
+        fprintf(stderr, "  记忆      关\n");
     else
-        fprintf(stderr, "  长期记忆  %s  (注入上限 %d 字节)\n",
+        fprintf(stderr, "  记忆      全局 %s, 每日 %s/daily/YYYY-MM-DD.md  (单份注入上限 %d 字节)\n",
                 jzCliMemoryFilePath(config).c_str(),
+                jzCliMemoryDir(config).c_str(),
                 config.memoryMaxBytes);
     {
         string globalSkills = jzCliGlobalSkillsDir(config);
@@ -262,6 +263,22 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
     }
     fprintf(stderr, "  工作区    %s\n",
             (config.rootDir.empty() ? string(JZDir::currentPath() + "  (配置为空, 取进程目录)") : config.rootDir).c_str());
+    // bot 目录: 每个 bot 一个独立工作区, 产物与 .jzagent/memory 都落在下面(互不共享)
+    for (const JZCliBotConfig &b : config.bots)
+    {
+        string dir = b.dir;
+        const bool abs = !dir.empty() && (dir[0] == '/' || dir[0] == '\\' ||
+                                          (dir.size() > 1 && dir[1] == ':'));
+        if (!abs)
+            dir = (config.rootDir.empty() ? JZDir::currentPath() : config.rootDir) + "/" + dir;
+        // 记忆开关: bots[].memory 覆盖顶层 memory.enabled, 这里打印的是**生效后**的值
+        const bool botMemory = (b.memoryOverride >= 0 ? b.memoryOverride != 0 : config.memoryEnabled);
+        if (botMemory)
+            fprintf(stderr, "  bot 目录  %-12s %s  (记忆 %s/.jzagent/memory)\n",
+                    b.id.c_str(), dir.c_str(), dir.c_str());
+        else
+            fprintf(stderr, "  bot 目录  %-12s %s  (记忆 关)\n", b.id.c_str(), dir.c_str());
+    }
     fprintf(stderr, "  授信目录  %s\n", trusted.empty() ? "(无)" : trusted.c_str());
     fprintf(stderr, "  工具      终端=%s  文件=%s  网络=%s\n",
             config.allowTerminal ? "开" : "关", config.allowFileTools ? "开" : "关",

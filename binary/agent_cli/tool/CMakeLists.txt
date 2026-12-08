@@ -26,6 +26,9 @@ add_library(agent_tool STATIC
     JZMcpToolBridge.cpp
     JZVirtualTerminal.h
     JZVirtualTerminal.cpp
+    # 记忆工具: 全局(跨任务长期) + 每日(按天分文件) 两个作用域, 纯文本
+    memory/JZMemoryTool.h
+    memory/JZMemoryTool.cpp
     # JZShell 整个模块都在子目录里: 解释器(词法/语法/主体) + 审核解析器 + 策略 + 演示程序
     JZShell/JZShell.h
     JZShell/JZShellLex.cpp

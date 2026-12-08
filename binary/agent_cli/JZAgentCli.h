@@ -140,12 +140,7 @@ protected:
     // 一个 MCP 连接流程结束了: 未结束数 -1, 减到 0 表示"MCP 初始化完毕"(放行新任务)。
     void finishMcpPending();
 
-    // ---- 长期记忆(跨任务) ----
-    // 记忆文件全路径: 统一放在 <rootDir>/.jzagent/memory/ 下面;
-    //   memory.file 只取末段文件名(空 = .agent_memory.md), 绝对路径也不再写到工作区外。
-    std::string memoryFilePath() const;
-    // 开工时注入任务消息的记忆头部(未启用/还没有记忆时返回空串)。注入与 memory read 同一份逻辑。
-    std::string buildMemoryBlock() const;
+    // 记忆(全局 + 每日)在任务层: 见 JZAgentCliTask::memoryDir / buildMemoryBlock。
 
     // 在线 hub 或 worker 的 eventSink 才需要生成详细过程事件。
     bool hasEventConsumer() const

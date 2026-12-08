@@ -326,7 +326,9 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
                                         const JZCliBotConfig *bot, std::string &error)
 {
     std::string root = wantRoot.empty() ? m_config.rootDir : wantRoot;
-    // bot 有独立目录时以它为准(相对 rootDir 展开) —— "每个 bot 一个目录"的落点。
+    // bot 以自己的目录为准(相对 rootDir 展开) —— "每个 bot 一个目录"的落点。
+    //   空 dir 在解析配置时已回填成 bots/<id>, 所以这里不会退回共享 rootDir;
+    //   保留空判断只为兜底手工构造的配置。产物与 .jzagent/memory 都跟着这个 root 走。
     if (bot && !bot->dir.empty())
     {
         root = isAbsPath(bot->dir) ? bot->dir : (root + "/" + bot->dir);
@@ -357,7 +359,7 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
     cfg.rootDir = root;
     if (!wantModel.empty())
         cfg.selectedModel = wantModel;   // 一次性的任务对象, 改这里不会串到别的任务
-    // bot 覆盖: 人格 + 工具白名单 + 模型。三者都只作用于这条任务的任务对象。
+    // bot 覆盖: 人格 + 工具白名单 + 模型 + 记忆开关。都只作用于这条任务的任务对象。
     if (bot)
     {
         if (!bot->description.empty())
@@ -366,6 +368,9 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
             cfg.toolAllow = bot->tools;
         if (!bot->model.empty())
             cfg.selectedModel = bot->model;
+        // 记忆: -1 继承顶层, 其余按 bots[].memory 显式开关(注入与 memory 工具同时生效)
+        if (bot->memoryOverride >= 0)
+            cfg.memoryEnabled = (bot->memoryOverride != 0);
     }
     if (!t->init(cfg, error))
     {
@@ -783,6 +788,8 @@ void JZAgentCli::startServerLink()
             o["description"] = b.description;
             o["dir"] = b.dir;
             o["model"] = b.model;
+            // 生效后的记忆开关(bot 覆盖优先, 否则继承顶层): 网页 bot 卡片直接显示这个值
+            o["memory"] = (b.memoryOverride >= 0 ? b.memoryOverride != 0 : m_config.memoryEnabled);
             Json::Value tools(Json::arrayValue);
             for (const std::string &t : b.tools)
                 tools.append(t);

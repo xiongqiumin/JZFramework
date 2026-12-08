@@ -16,18 +16,24 @@
 
 using namespace std;
 
-// 记忆文件全路径: 统一放在 <rootDir>/.jzagent/memory/ 下面。
+// 记忆根目录: 统一放在 <rootDir>/.jzagent/memory/ 下面。
+string jzCliMemoryDir(const JZCliConfig &config)
+{
+    string root = codeNormalizePath(config.rootDir.empty() ? JZDir::currentPath() : config.rootDir);
+    return codeNormalizePath(root + "/.jzagent/memory");
+}
+
+// 全局记忆文件全路径。
 //   memory.file 只取末段文件名(相对路径也一样), 空 = .agent_memory.md;
 //   绝对路径同样只取末段 —— 配到工作区外的路径不再生效, 免得记忆写散。
 string jzCliMemoryFilePath(const JZCliConfig &config)
 {
-    string root = codeNormalizePath(config.rootDir.empty() ? JZDir::currentPath() : config.rootDir);
     string name = config.memoryFile.empty()
         ? string(".agent_memory.md")
         : JZFileInfo(config.memoryFile).fileName();
     if (name.empty() || name == "." || name == "..")
         name = ".agent_memory.md";
-    return codeNormalizePath(root + "/.jzagent/memory/" + name);
+    return codeNormalizePath(jzCliMemoryDir(config) + "/" + name);
 }
 
 // 全局 skills 根: 归一到 <...>/.jzagent(配置给父目录就补 .jzagent)。
@@ -188,6 +194,26 @@ static const Json::Value *findConfigMember(const Json::Value &root, const string
             return cur;
         start = dot + 1;
     }
+}
+
+// dir 没配时的默认 bot 目录: bots/<id>。
+//   id 里的路径分隔符/盘符/非法字符统一换成 '_' —— 目录是拼出来的, 不能让 id 指到工作区外面;
+//   末尾的点和空格也去掉(Windows 会静默截断)。
+static string defaultBotDir(const string &id)
+{
+    string s = id;
+    for (char &c : s)
+    {
+        const unsigned char u = (unsigned char)c;
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|' || u < 0x20)
+            c = '_';
+    }
+    while (!s.empty() && (s.back() == '.' || s.back() == ' '))
+        s.pop_back();
+    if (s.empty())
+        s = "bot";
+    return "bots/" + s;
 }
 
 bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &error)
@@ -557,6 +583,16 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
             bs.readMemberDefault("description", bc.description, std::string());
             bs.readMemberDefault("dir", bc.dir, std::string());
             bs.readMemberDefault("model", bc.model, std::string());
+            // 记忆开关: bots[].memory 布尔, 显式覆盖顶层 memory.enabled; 缺省 = 继承。
+            if (v.isMember("memory") && !v["memory"].isNull())
+            {
+                if (!v["memory"].isBool())
+                {
+                    error = "bots[" + std::to_string(i) + "].memory 必须是 true / false";
+                    return false;
+                }
+                bc.memoryOverride = v["memory"].asBool() ? 1 : 0;
+            }
             if (bc.id.empty())
             {
                 error = "bots[" + std::to_string(i) + "].id 不能为空";
@@ -564,6 +600,11 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
             }
             if (bc.name.empty())
                 bc.name = bc.id;
+            // dir 空 = 这个 bot 独有的目录(不再是"继承 rootDir"): 同一台 cli 上多个 bot
+            // 共享一个工作区会互相串记忆/产物。回填成相对路径, acquireTask / hello 上报 /
+            // server 预览三处展开规则一致。
+            if (bc.dir.empty())
+                bc.dir = defaultBotDir(bc.id);
             const Json::Value *tools = v.isMember("tools") ? &v["tools"] : nullptr;
             if (tools && tools->isArray())
             {

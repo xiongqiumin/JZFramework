@@ -682,7 +682,7 @@ cli 配置分组（两种模式共用，managed 下忽略 `http.*`）：
 | `llm` | `url / name / token / netTimeoutMs / maxRounds / maxToken / maxTokens / maxRetries / maxFixRetries / retryDelayMs / body` |
 | `terminal` | `rootDir / trustedDirs / shellProgram(仅 verify 脚本选解释器; 终端命令走内建 JZShell) / programs / recycleSec / allowTerminal / allowFileTools / allowPackageManager / allowNetwork / unrestricted` |
 | `verify` | `maxRounds / timeoutMs` |
-| `memory` | `enabled / file / maxBytes` |
+| `memory` | `enabled / file / maxBytes`：`file` 只取末段文件名 = **全局**记忆（落在 `<rootDir>/.jzagent/memory/`，空 = `.agent_memory.md`）；**每日**记忆固定 `<rootDir>/.jzagent/memory/daily/YYYY-MM-DD.md`。`bots[].memory`（布尔，缺省继承 `memory.enabled`）可按 bot 单独关闭：关掉后既不注入 `<memory>` 也不注册 `memory` 工具 |
 | `system` | `extra / extraFile`（拼进 system prompt 一次） |
 | `network` | `enabled / searchUrl / proxyHost / proxyPort / proxyUser / proxyPassword` |
 | `mcp` | `enabled / servers[]`（仅第三方 MCP server，不用于 node） |
@@ -779,7 +779,7 @@ cli 配置分组（两种模式共用，managed 下忽略 `http.*`）：
 | `taskCancel(taskId)` | 先查排队（命中就摘掉并回一次 `cancelled`），再按 `taskId` 只取消对应对象 |
 | node（`remote_ssh`） | 任务对象**不自己连** node（借用宿主 `nodeLink()`）；收尾只取消该对象发起的远端 exec |
 | MCP（`mcp.servers[]`） | 连上的 client 由宿主保存，任务对象创建时挂进它的 `JZAgent`（此时 agent 为 Inactive） |
-| 长期记忆 | 各任务对象写同一个 `memory` 文件（追加语义，交错但不丢内容） |
+| 记忆 | 全局 + 每日两份纯文本：全局各任务写同一个文件，每日按天各写各的（追加语义，交错但不丢内容） |
 
 ### 9.4 代价与风险（要认）
 

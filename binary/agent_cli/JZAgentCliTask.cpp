@@ -2,9 +2,10 @@
 
 #include "JZByteArray.h"
 #include "JZDateTime.h"      // 错误消息也作为一条历史(带时间戳)写进上下文
-#include "JZCliConfigIO.h"   // jzCliMemoryFilePath(与启动打印同一套规则)
+#include "JZCliConfigIO.h"   // jzCliMemoryDir / jzCliMemoryFilePath(与启动打印同一套规则)
 #include "JZCliExtraTool.h"  // 配置驱动的额外工具
 #include "JZCodeTools.h"     // codeResolvePath(file_sync 的 local 解析)
+#include "memory/JZMemoryTool.h"   // 全局 + 每日记忆
 #include "JZDebug.h"
 #include "JZDir.h"
 #include "JZFile.h"
@@ -1118,11 +1119,12 @@ void JZAgentCliTask::setupAgent()
 
     if (m_config.memoryEnabled)
     {
-        // 长期记忆: 跨任务的结论沉淀 —— 开工时注入任务消息(见 buildMemoryBlock),
-        // 任务里由模型自己用 memory append 写。文件路径由宿主给定(模型改不了), 所以
-        // 这个工具不参与路径审核; 配到工作区外就等于授权它往那儿写。
+        // 记忆: 全局(<dir>/<memory.file>) + 每日(<dir>/daily/YYYY-MM-DD.md) 两个作用域。
+        // 开工时注入任务消息(见 buildMemoryBlock), 任务里由模型自己用 memory append 写。
+        // 文件路径由宿主给定(模型改不了), 所以这个工具不参与路径审核;
+        // 配到工作区外就等于授权它往那儿写。
         m_memory = new JZMemoryTool();
-        m_memory->setup(memoryFilePath(), m_config.memoryMaxBytes);
+        m_memory->setup(memoryDir(), jzCliMemoryFilePath(m_config), m_config.memoryMaxBytes);
         if (allowedTool("memory"))
             addTool("memory", m_memory);
     }
@@ -1197,7 +1199,8 @@ string JZAgentCliTask::buildSystemPrompt() const
         text += "  web_fetch      抓取某个 URL 的正文(转纯文本), 与 web_search 配合看某条结果的详情。\n";
     }
     if (m_config.memoryEnabled)
-        text += "  memory         跨任务长期记忆: read / append / replace (" + memoryFilePath() + ")。\n";
+        text += "  memory         纯文本记忆: read / append / replace; scope=global(跨任务长期) / "
+                "daily(当天, 默认); 根目录 " + memoryDir() + "。\n";
     if (!m_config.nodes.empty())
     {
         text += "  remote_ssh     远端节点上的 terminal(host = 节点名, 必填):"
@@ -1306,11 +1309,15 @@ string JZAgentCliTask::buildSystemPrompt() const
         text += "\n" + jzTsRuntimeNotes();
     if (m_config.memoryEnabled)
     {
-        text += "\nMemory (跨任务的长期记忆):\n";
-        text += "  - 每次任务的开头, 消息里可能带一段 <memory> —— 那是之前任务留下的结论, 先看再用。\n";
-        text += "  - 得到值得跨任务复用的结论时, 用 memory 工具 append 记下来: 环境事实(构建/运行命令、"
-                "程序路径、依赖版本)、踩过的坑、接口/目录约定、最终结论。一条一句, 写清\"是什么\"和"
-                "\"为什么\"; 别记流水账(过程已经在对话历史里了)。\n";
+        text += "\nMemory (纯文本记忆: 全局 + 每日):\n";
+        text += "  - 每次任务的开头, 消息里可能带一段 <memory>: <global> 是跨任务的长期结论, "
+                "<daily date=\"...\"> 是最近一天的工作记录; 先看再用。\n";
+        text += "  - **每轮任务收尾前自检一次**: 这次有没有下次还用得上的结论?\n";
+        text += "      有 -> 用 memory append 记一条: 当天的进展/一次性结论记 scope=daily(默认, "
+                "落到 daily/" + JZMemoryTool::dateText(0) + ".md); 跨任务长期有效的(环境事实: "
+                "构建/运行命令、程序路径、依赖版本; 接口/目录约定; 踩过的坑; 最终做法)记 scope=global。\n";
+        text += "      没有 -> 不写。流水账在对话历史里, 记进来只会每轮白烧 token。\n";
+        text += "  - 一条一句, 写清\"是什么\"和\"为什么\"; 不要重复已经记过的结论。\n";
         text += "  - 记忆可能过期: 与当前代码/文件冲突时以实际文件为准, 并把更正后的结论写回记忆"
                 "(用 replace 精简, 别只往上堆)。\n";
     }
@@ -1357,15 +1364,16 @@ string JZAgentCliTask::buildSystemPrompt() const
 }
 
 // ---------------------------------------------------------------------------
-// 长期记忆
+// 记忆(全局 + 每日)
 //   记忆是"跨任务"的: 进程内每个任务都会 reset 会话(提交前 m_agent->reset()),
-//   所以结论必须落成文件才有意义 —— 统一落在 <工作区>/.jzagent/memory/ 下,
-//   不散在工作区根目录; 换个人/换个 CLI 也能接着用。
+//   所以结论必须落成文件才有意义 —— 统一落在 <工作区>/.jzagent/memory/ 下:
+//     <dir>/<memory.file>        全局: 跨任务的长期结论(默认 .agent_memory.md)
+//     <dir>/daily/YYYY-MM-DD.md  每日: 当天进展/一次性结论, 按天自动分文件
 // ---------------------------------------------------------------------------
 
-string JZAgentCliTask::memoryFilePath() const
+string JZAgentCliTask::memoryDir() const
 {
-    return jzCliMemoryFilePath(m_config);
+    return jzCliMemoryDir(m_config);
 }
 
 string JZAgentCliTask::buildMemoryBlock() const
@@ -1373,22 +1381,52 @@ string JZAgentCliTask::buildMemoryBlock() const
     if (!m_memory || !m_memory->enabled())
         return string();
 
-    int total = 0;
-    bool cut = false;
-    string mem = m_memory->readMemory(&total, &cut);
-    if (str_trimmed(mem).empty())
+    const string today = JZMemoryTool::dateText(0);
+    const string yesterday = JZMemoryTool::dateText(-1);
+
+    int gTotal = 0, tTotal = 0, yTotal = 0;
+    bool gCut = false, tCut = false, yCut = false;
+    string global = m_memory->readMemory(JZMemoryTool::ScopeGlobal, today, &gTotal, &gCut);
+    string daily = m_memory->readMemory(JZMemoryTool::ScopeDaily, today, &tTotal, &tCut);
+    // 今天还没写东西时补上昨天的一份: 跨午夜/一早开工时, 昨天的结论还用得上
+    string prev;
+    if (str_trimmed(daily).empty())
+        prev = m_memory->readMemory(JZMemoryTool::ScopeDaily, yesterday, &yTotal, &yCut);
+
+    if (str_trimmed(global).empty() && str_trimmed(daily).empty() && str_trimmed(prev).empty())
         return string();
 
     // 注入时明确标出"这是记忆、可能过期": 记忆最危险的失败模式就是拿过期的旧结论
     // 覆盖当前代码 —— 所以每次都提醒它"以实际文件为准"。
-    string s;
-    s += "<memory file=\"" + m_memory->file() + "\" bytes=\"" + to_string(total) + "\"";
-    if (cut)
-        s += " truncated=\"true\"";
-    s += ">\n";
-    s += mem + "\n</memory>\n";
-    s += "上面是之前任务留下的长期记忆(可能已经过期; 与当前代码/文件冲突时以实际文件为准)。"
-         "本次如果得到值得跨任务复用的结论, 用 memory 工具 append 记下来。\n\n";
+    string s = "<memory>\n";
+    if (!str_trimmed(global).empty())
+    {
+        s += "<global file=\"" + m_memory->globalFile() + "\" bytes=\"" + to_string(gTotal) + "\"";
+        if (gCut)
+            s += " truncated=\"true\"";
+        s += ">\n" + global + "\n</global>\n";
+    }
+    if (!str_trimmed(daily).empty())
+    {
+        s += "<daily date=\"" + today + "\" file=\"" + m_memory->dailyFile(today) +
+             "\" bytes=\"" + to_string(tTotal) + "\"";
+        if (tCut)
+            s += " truncated=\"true\"";
+        s += ">\n" + daily + "\n</daily>\n";
+    }
+    else if (!str_trimmed(prev).empty())
+    {
+        s += "<daily date=\"" + yesterday + "\" file=\"" + m_memory->dailyFile(yesterday) +
+             "\" bytes=\"" + to_string(yTotal) + "\"";
+        if (yCut)
+            s += " truncated=\"true\"";
+        s += ">\n" + prev + "\n</daily>\n";
+    }
+    s += "</memory>\n";
+    s += "上面是之前留下的记忆(可能已经过期; 与当前代码/文件冲突时以实际文件为准)。\n"
+         "本次任务收尾前自检一次: 有下次还用得上的结论(环境事实/约定/踩过的坑/最终做法)就用 "
+         "memory append 记下来 —— 当天的进 scope=daily(默认), 跨任务长期有效的进 scope=global; "
+         "没有就不写, 别记流水账。\n\n";
     return s;
 }
 

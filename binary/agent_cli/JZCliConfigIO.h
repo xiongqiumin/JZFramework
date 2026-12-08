@@ -14,7 +14,11 @@ bool jzCliLoadConfig(const std::string &path, JZCliConfig &config, std::string &
 // 已有 JSON 对象时直接解析, 与文件入口同一套规则。
 bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, std::string &error);
 
-// 记忆文件全路径: 统一放在 <rootDir>/.jzagent/memory/ 下面(启动打印与任务共用)。
+// 记忆根目录: 统一放在 <rootDir>/.jzagent/memory/ 下面(启动打印与任务共用)。
+//   global 记忆 = <dir>/<memory.file 末段, 空则 .agent_memory.md>
+//   daily  记忆 = <dir>/daily/YYYY-MM-DD.md(按天分文件, 见 JZMemoryTool)
+std::string jzCliMemoryDir(const JZCliConfig &config);
+// 全局记忆文件全路径(启动打印用; 工具的 setup 拿 dir 自己拼)。
 std::string jzCliMemoryFilePath(const JZCliConfig &config);
 // 全局 skills 根: 归一到 <...>/.jzagent(配置给父目录就补 .jzagent)。
 std::string jzCliGlobalSkillsDir(const JZCliConfig &config);

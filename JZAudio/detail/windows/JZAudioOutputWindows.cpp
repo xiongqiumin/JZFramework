@@ -48,6 +48,7 @@ struct JZAudioOutputWindows::Impl
     bool loggedRing = false;  // 诊断: 第一次 pull 时 ring 内容
     float writeMaxPeak = 0.0f;
     long long writeNonZero = 0;
+    long long pullNonZero = 0;
 
     void finishInit(bool ok)
     {
@@ -65,12 +66,14 @@ struct JZAudioOutputWindows::Impl
     {
         std::lock_guard<std::mutex> lk(mutex);
         emptied = false;
-        if (!loggedRing && count > 0) {
+            if (!loggedRing && count > 0) {
             const float* rf = reinterpret_cast<const float*>(ring.data());
+            const float* rm = reinterpret_cast<const float*>(ring.data() + ring.size() / 2);
             jzWarning() << "[JZAudioOutputWindows] ring#1 count=" << (long long)count
                         << " head=" << (long long)head
                         << " size=" << (long long)ring.size()
-                        << " r0=" << rf[0] << " r1=" << rf[1] << " r2=" << rf[2] << " r3=" << rf[3];
+                        << " r0=" << rf[0] << " r1=" << rf[1] << " r2=" << rf[2] << " r3=" << rf[3]
+                        << " | mid=" << rm[0] << " " << rm[1] << " " << rm[2];
             loggedRing = true;
         }
         const size_t n = (std::min)(bytes, count);
@@ -248,6 +251,8 @@ struct JZAudioOutputWindows::Impl
                     const float a = f[i] < 0 ? -f[i] : f[i];
                     if (a > maxPeak)
                         maxPeak = a;
+                    if (a > 1e-4f)
+                        ++pullNonZero;
                 }
                 if (!loggedPull && n >= 4) {
                     jzWarning() << "[JZAudioOutputWindows] pull#1 bytes=" << (long)got
@@ -269,7 +274,8 @@ struct JZAudioOutputWindows::Impl
         jzWarning() << "[JZAudioOutputWindows] stop: pulled=" << (long long)totalPulled
                     << " maxPeak=" << maxPeak
                     << " | writeMaxPeak=" << writeMaxPeak
-                    << " writeNonZero=" << writeNonZero;
+                    << " writeNonZero=" << writeNonZero
+                    << " pullNonZero=" << pullNonZero;
         client->Stop();
         CloseHandle(audioEvent);
         {

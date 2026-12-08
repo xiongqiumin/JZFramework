@@ -53,6 +53,7 @@ private:
     int m_dataOffset;     // PCM 数据在文件中的起始偏移
     int m_readPos;        // 当前读取位置（相对于数据起始）
     bool m_writeMode;     // 是否为写入模式
+    bool m_floatFmt;      // 32bit 数据是 IEEE float 还是整数 PCM
 };
 
 #endif  // ! JZ_WAVE_FILE_H_

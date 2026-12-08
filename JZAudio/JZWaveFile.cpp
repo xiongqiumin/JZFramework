@@ -3,7 +3,7 @@
 #include <cstring>
 #include <cstdint>
 
-// WAV 文件头结构（PCM 格式）
+// WAV 文件头结构（PCM / IEEE float 格式）
 #pragma pack(push, 1)
 struct WavHeader {
     // RIFF chunk
@@ -12,8 +12,8 @@ struct WavHeader {
     char     wave_id[4];       // "WAVE"
     // fmt chunk
     char     fmt_id[4];        // "fmt "
-    uint32_t fmt_size;         // fmt chunk 大小 (16 for PCM)
-    uint16_t audio_format;     // 1 = PCM
+    uint32_t fmt_size;         // fmt chunk 大小 (16 for PCM/float)
+    uint16_t audio_format;     // 1 = PCM, 3 = IEEE float
     uint16_t num_channels;     // 声道数
     uint32_t sample_rate;      // 采样率
     uint32_t byte_rate;        // 每秒字节数
@@ -30,6 +30,7 @@ JZWaveFile::JZWaveFile()
     , m_dataOffset(0)
     , m_readPos(0)
     , m_writeMode(false)
+    , m_floatFmt(false)
 {
 }
 
@@ -136,11 +137,12 @@ bool JZWaveFile::parseHeader()
         return false;
     }
 
-    // 仅支持 PCM 格式
-    if (hdr->audio_format != 1) {
-        jzDebug() << "JZWaveFile: only PCM format supported, got" << hdr->audio_format;
+    // 仅支持 PCM(1) 与 IEEE float(3) 格式
+    if (hdr->audio_format != 1 && hdr->audio_format != 3) {
+        jzDebug() << "JZWaveFile: only PCM/float format supported, got" << hdr->audio_format;
         return false;
     }
+    m_floatFmt = (hdr->audio_format == 3);
 
     // 设置音频格式
     m_format.channelCount = hdr->num_channels;
@@ -154,7 +156,8 @@ bool JZWaveFile::parseHeader()
         m_format.sampleFormat = JZAudioFormat::Int16;
         break;
     case 32:
-        m_format.sampleFormat = JZAudioFormat::Int32;
+        // 32bit: 由 audio_format 区分整数 PCM 与 IEEE float
+        m_format.sampleFormat = m_floatFmt ? JZAudioFormat::Float : JZAudioFormat::Int32;
         break;
     default:
         jzDebug() << "JZWaveFile: unsupported bits_per_sample" << hdr->bits_per_sample;
@@ -194,7 +197,9 @@ bool JZWaveFile::writeHeader()
     std::memcpy(hdr.wave_id, "WAVE", 4);
     std::memcpy(hdr.fmt_id, "fmt ", 4);
     hdr.fmt_size = 16;
-    hdr.audio_format = 1;  // PCM
+    // float32 必须标 3(IEEE float)，标成 1(PCM) 会让播放器把 [-1,1] 的浮点数
+    // 当 32bit 整数解读 —— 振幅≈0，听起来就是完全静音。
+    hdr.audio_format = (m_format.sampleFormat == JZAudioFormat::Float) ? 3 : 1;
     hdr.num_channels = (uint16_t)m_format.channelCount;
     hdr.sample_rate = (uint32_t)m_format.sampleRate;
     hdr.byte_rate = (uint32_t)byteRate;

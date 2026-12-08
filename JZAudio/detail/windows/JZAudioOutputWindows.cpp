@@ -41,6 +41,13 @@ struct JZAudioOutputWindows::Impl
     size_t head = 0;
     size_t count = 0;
     bool hadData = false;
+    double maxPeak = 0.0;     // 诊断: 实际写进设备的最大样本幅度
+    size_t totalPulled = 0;   // 诊断: 实际写进设备的字节数
+    bool loggedWrite = false; // 诊断: 第一次 write() 的数据快照
+    bool loggedPull = false;  // 诊断: 第一次送到设备的样本快照
+    bool loggedRing = false;  // 诊断: 第一次 pull 时 ring 内容
+    float writeMaxPeak = 0.0f;
+    long long writeNonZero = 0;
 
     void finishInit(bool ok)
     {
@@ -58,6 +65,14 @@ struct JZAudioOutputWindows::Impl
     {
         std::lock_guard<std::mutex> lk(mutex);
         emptied = false;
+        if (!loggedRing && count > 0) {
+            const float* rf = reinterpret_cast<const float*>(ring.data());
+            jzWarning() << "[JZAudioOutputWindows] ring#1 count=" << (long long)count
+                        << " head=" << (long long)head
+                        << " size=" << (long long)ring.size()
+                        << " r0=" << rf[0] << " r1=" << rf[1] << " r2=" << rf[2] << " r3=" << rf[3];
+            loggedRing = true;
+        }
         const size_t n = (std::min)(bytes, count);
         for (size_t i = 0; i < n; ++i)
             dst[i] = ring[(head + i) % ring.size()];
@@ -102,6 +117,11 @@ struct JZAudioOutputWindows::Impl
         WAVEFORMATEXTENSIBLE chosen = requested;
         streamFormat = userFormat;
         HRESULT hr = makeClient(chosen, client);
+        jzWarning() << "[JZAudioOutputWindows] requested ch=" << (int)requested.Format.nChannels
+                    << " rate=" << (long)requested.Format.nSamplesPerSec
+                    << " tag=" << (int)requested.Format.wFormatTag
+                    << " bits=" << (int)requested.Format.wBitsPerSample
+                    << " hr=" << (long)hr;
 
         // 设备不接受请求的格式时退回它的 mix format，write() 里做一次转换。
         if (FAILED(hr)) {
@@ -110,6 +130,12 @@ struct JZAudioOutputWindows::Impl
             if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &probe)))
                 probe->GetMixFormat(&mix);
             if (mix && jzwasapi::waveToFormat(*mix, streamFormat)) {
+                jzWarning() << "[JZAudioOutputWindows] fallback mix ch=" << (int)mix->nChannels
+                            << " rate=" << (long)mix->nSamplesPerSec
+                            << " tag=" << (int)mix->wFormatTag
+                            << " bits=" << (int)mix->wBitsPerSample
+                            << " cbSize=" << (int)mix->cbSize
+                            << " -> streamFmt=" << (int)streamFormat.sampleFormat;
                 std::memset(&chosen, 0, sizeof(chosen));
                 std::memcpy(&chosen.Format, mix, sizeof(WAVEFORMATEX));
                 size_t extra = mix->cbSize;
@@ -122,6 +148,9 @@ struct JZAudioOutputWindows::Impl
                 }
                 client.Reset();
                 hr = makeClient(chosen, client);
+            } else {
+                jzWarning() << "[JZAudioOutputWindows] GetMixFormat unsupported (mix=" << (mix != nullptr)
+                            << "), keep requested format";
             }
             if (mix)
                 CoTaskMemFree(mix);
@@ -174,6 +203,16 @@ struct JZAudioOutputWindows::Impl
             finishInit(false);
             return;
         }
+        jzWarning() << "[JZAudioOutputWindows] start ok: tag=" << (int)chosen.Format.wFormatTag
+                    << " bits=" << (int)chosen.Format.wBitsPerSample
+                    << " ch=" << (int)chosen.Format.nChannels
+                    << " rate=" << (long)chosen.Format.nSamplesPerSec
+                    << " blockAlign=" << (int)bytesPerFrame
+                    << " bufferFrames=" << (long)bufferFrames
+                    << " streamFmt=" << (int)streamFormat.sampleFormat
+                    << " chFmtToStream=" << (streamFormat.sampleRate != userFormat.sampleRate
+                                              || streamFormat.channelCount != userFormat.channelCount
+                                              || streamFormat.sampleFormat != userFormat.sampleFormat);
         finishInit(true);
 
         HANDLE waits[2] = { stopEvent, audioEvent };
@@ -200,6 +239,24 @@ struct JZAudioOutputWindows::Impl
             const size_t got = pull(reinterpret_cast<char*>(pcm), want, emptied);
             if (got < want)
                 std::memset(pcm + got, 0, want - got);
+
+            // 诊断必须在 ReleaseBuffer 之前统计: 交还设备后缓冲内容不再属于我们。
+            if (got > 0 && streamFormat.sampleFormat == JZAudioFormat::Float) {
+                const size_t n = got / sizeof(float);
+                const float* f = reinterpret_cast<const float*>(pcm);
+                for (size_t i = 0; i < n; ++i) {
+                    const float a = f[i] < 0 ? -f[i] : f[i];
+                    if (a > maxPeak)
+                        maxPeak = a;
+                }
+                if (!loggedPull && n >= 4) {
+                    jzWarning() << "[JZAudioOutputWindows] pull#1 bytes=" << (long)got
+                                << " s0=" << f[0] << " s1=" << f[1] << " s2=" << f[2] << " s3=" << f[3];
+                    loggedPull = true;
+                }
+            }
+            totalPulled += got;
+
             if (FAILED(render->ReleaseBuffer(frames, 0)))
                 break;
 
@@ -209,6 +266,10 @@ struct JZAudioOutputWindows::Impl
             }
         }
 
+        jzWarning() << "[JZAudioOutputWindows] stop: pulled=" << (long long)totalPulled
+                    << " maxPeak=" << maxPeak
+                    << " | writeMaxPeak=" << writeMaxPeak
+                    << " writeNonZero=" << writeNonZero;
         client->Stop();
         CloseHandle(audioEvent);
         {
@@ -308,6 +369,28 @@ bool JZAudioOutputWindows::write(const JZByteArray& data)
         pcm = data;
     } else {
         pcm = audioTrans(JZByteArrayView(data), d->userFormat, d->streamFormat);
+    }
+
+    // 诊断: 看调用方真正交进来的数据(在锁外)
+    if (pcm.size() >= 32) {
+        const float* f = reinterpret_cast<const float*>(pcm.constData());
+        const int n = pcm.size() / 4;
+        float mx = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const float a = f[i] < 0 ? -f[i] : f[i];
+            if (a > mx)
+                mx = a;
+            if (a > 1e-4f)
+                ++d->writeNonZero;
+        }
+        if (mx > d->writeMaxPeak)
+            d->writeMaxPeak = mx;
+        if (!d->loggedWrite) {
+            jzWarning() << "[JZAudioOutputWindows] write#1 bytes=" << pcm.size()
+                        << " peak=" << mx
+                        << " s0=" << f[0] << " s1=" << f[1] << " s2=" << f[2] << " s3=" << f[3];
+            d->loggedWrite = true;
+        }
     }
 
     {

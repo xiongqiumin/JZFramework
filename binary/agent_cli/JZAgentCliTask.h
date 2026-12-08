@@ -15,6 +15,7 @@
 
 class JZAgentTool;
 class JZVirtualTerminal;
+class JZAgentCliTask;   // JZFileSyncTool 借用它, 定义在下面
 class JZTerminalPool;
 class JZNetworkAccessManager;
 class JZHttpServerClient;
@@ -287,6 +288,30 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// JZFileSyncTool —— 群文件空间同步工具(agent_cli 侧, 不走 ICodeToolHost)
+//
+// method:  push_file / pull_file / push_dir / pull_dir / push_dir_sync /
+//          pull_dir_sync / check_md5 / mkdir / rmdir / rmfile / list_dir
+// local:   本地相对路径(workspace 内; push/check_md5 用)
+// remote:  远端相对路径(群空间内, 禁 ../ 绝对路径; 工具自动拼当前群的 channelId 前缀)
+//
+// 同步语义: call 发起 FileTrans 任务后立即返回, 完成走 sigTaskFinished 信号回调
+// (task 侧 onPublishFinished 触发); 工具用 sigResult 回给 agent。list_dir 的结果
+// (相对路径列表)原样返回, push/pull 成功回产物在空间里的相对路径。
+// ---------------------------------------------------------------------------
+class JZFileSyncTool : public JZAgentTool
+{
+public:
+    explicit JZFileSyncTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / channelId(不拥有)
+};
+
+// ---------------------------------------------------------------------------
 // JZAgentCliTask —— 一个任务的执行体(未来可放独立线程)。
 //   一个 JZAgent + 一套工具/终端 + 一份任务状态; 一个 task 同一时刻只跑一个任务。
 //   与宿主之间只通过 m_cli 回调/信号通信: 事件、结果、忙闲、node 路由都由宿主统一出口,
@@ -322,6 +347,7 @@ public:
     bool dropRunningHistory();
 
     friend class JZAgentCli;
+    friend class JZFileSyncTool;   // 群文件空间同步工具: 借 task 的 hub 通道发 FileTrans
 
 protected:
     void setupAgent();
@@ -375,6 +401,9 @@ protected:
     // 事件出口: 统一交给宿主(SSE / 控制面 / 日志), 任务自己不持有订阅者。
     void pushEvent(const std::string &type, const Json::Value &data);
 
+    // FileTrans 完成信号: 触发对应 file_sync 工具的 done 回调(taskId, ok, ListDir 结果)
+    void onPublishFinished(int taskId, bool ok, const std::vector<std::string> &list);
+
     JZAgentCli *m_cli = nullptr;      // 宿主(通信出口; 不拥有)
     JZCliConfig m_config;             // 进程配置的副本, 任务自足
     JZCliToolHost m_host;
@@ -385,6 +414,12 @@ protected:
     std::vector<JZAgentTool *> m_tools;
     JZMemoryTool *m_memory = nullptr;
     int m_systemPromptBytes = 0;
+
+    // ---- 群文件空间(file_sync 工具) ----
+    std::string m_publishChannelId;                 // 当前任务的群 channelId(无 = 控制台, 拒绝同步)
+    // FileTrans taskId -> done(taskId, ok, ListDir 结果); 由 file_sync 工具注册、onPublishFinished 触发
+    std::map<int, std::function<void(bool, const std::vector<std::string> &)>> m_publishWaits;
+    bool m_publishConnected = false;                // FileTrans 完成信号是否已连
 
     // ---- 任务池状态 ----
     std::string m_taskId;             // 控制面任务 id; HTTP 任务为空

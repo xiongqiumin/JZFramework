@@ -208,7 +208,9 @@ void JZNetFileTrans::registPack()
     JZNetPackManager::instance()->registPack<JZNetPackFileResult>(NetPack_fileResult);
 }
 
-JZNetFileTrans::JZNetFileTrans()
+JZNetFileTrans::JZNetFileTrans(JZObject *parent)
+    : JZObject(parent)
+    , sigTaskFinished(this)
 {
 	m_client = nullptr;
 	m_server = nullptr;
@@ -238,7 +240,7 @@ void JZNetFileTrans::setRootDir(string path)
         m_path = JZFileInfo::weaklyCanonicalPath(JZDir(path).absolutePath());
 }
 
-string JZNetFileTrans::rootDir()
+string JZNetFileTrans::rootDir() const
 {
     return m_path;
 }
@@ -281,10 +283,14 @@ void JZNetFileTrans::closeConn(uint64_t net_id)
     {
         if (it->second->netId == net_id)
         {
-            LOG_FMT_I("FileTrans closed task = %d", it->second->taskId);
+            const int tid = it->second->taskId;
+            LOG_FMT_I("FileTrans closed task = %d", tid);
 
             it->second->status = JZNetFileTask::Error;
             it = m_tasks.erase(it);
+
+            // 连接断开: 在途任务全部判失败并通知等待方
+            sigTaskFinished.emit(tid, false, std::vector<std::string>());
         }
         else
             it++;
@@ -309,9 +315,9 @@ std::string JZNetFileTrans::fileKey(const std::string &filepath)
     JZFile file;
     if(!file.open(filepath.c_str(), "rb"))    
         return std::string();
-/*
-    MD5_CTX ctx;
-    MD5_Init(&ctx);        
+
+    JZCrypto::MD5_CTX ctx;
+    JZCrypto::MD5_Init(&ctx);
 
     char buffer[len];
     while (true)
@@ -320,16 +326,14 @@ std::string JZNetFileTrans::fileKey(const std::string &filepath)
         if (size == 0)
             break;
 
-        MD5_Update(&ctx, buffer, size);
-    }    
-    
+        JZCrypto::MD5_Update(&ctx, buffer, size);
+    }
+
     unsigned char md5[16];
-    MD5_Final(md5, &ctx);
+    JZCrypto::MD5_Final(md5, &ctx);
     file.close();
 
-    return str_fromUtf8(JZByteArray((char*)md5,16).toHex());
-*/
-    return std::string();
+    return str_fromUtf8(JZByteArray((char*)md5, 16).toHex());
 }
 
 void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
@@ -384,7 +388,7 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
         vector<string> fileMd5List;
         JZDir dir;
         if (!dir.exists(remote_path))
-            dir.mkdir(remote_path);
+            dir.mkpath(remote_path);   // 递归建(群空间目录可能多层)
 
         if (getFileList(remote_path, fileList, fileMd5List, true))
         {
@@ -448,7 +452,7 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
     {
         JZDir dir(m_path);
         if (!dir.exists(remote_path))
-            ret = dir.mkdir(remote_path);
+            ret = dir.mkpath(remote_path);   // 递归建(群空间目录可能多层)
         else
             ret = true;
 
@@ -469,6 +473,32 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
     else if (req->method == FileTaskType::RmFile)
     {
         ret = JZFile::remove(remote_path);
+    }
+    else if (req->method == FileTaskType::ListDir)
+    {
+        vector<string> fileList;
+        vector<string> fileMd5List;
+        if (getFileList(remote_path, fileList, fileMd5List, false))
+        {
+            // 回包只给相对路径(去 remote_path 前缀); 目录带尾'/'
+            const size_t pre = remote_path.size();
+            for (size_t i = 0; i < fileList.size(); i++)
+            {
+                string rel = fileList[i].substr(pre);
+                while (!rel.empty() && (rel[0] == '/' || rel[0] == '\\'))
+                    rel = rel.substr(1);
+                if (fileMd5List[i] == "dir")
+                    rel += "/";
+                res.fileList.push_back(rel);
+            }
+            ret = true;
+        }
+        else
+        {
+            LOG_FMT_E("FileTrans listDir %s failed", remote_path.c_str());
+            ret = false;
+        }
+        task->type = FileTaskType::ListDir;   // 纯查询: 不需要 sendFileReq
     }
 
 req_end:
@@ -514,6 +544,13 @@ void JZNetFileTrans::dealOpRes(uint64_t net_id, JZNetPackFileOperatorRes *res)
         }
         else if (task->type == FileTaskType::PushDirSync)
         {
+        }
+        else if (task->type == FileTaskType::ListDir)
+        {
+            // 结果在 res.fileList(相对路径), 拷进 task 供调用方读, 然后 finish
+            task->fileList = res->fileList;
+            task->fileMd5List.clear();
+            taskFinish(task->taskId, JZNetFileTask::Finish);
         }
         else
         {
@@ -743,6 +780,11 @@ JZNetFileTaskPtr JZNetFileTrans::startTask(uint64_t net_id, FileTaskType task_ty
         req.fileList.push_back(remoteUrl);
         req.fileMd5List.push_back(localFileMd5);
     }
+    else if (task_type == FileTaskType::ListDir)
+    {
+        req.remoteUrl = remoteUrl;   // 远端目录(相对 root); 结果在回包 fileList
+        task->fileList.clear();
+    }
     else if (task_type == FileTaskType::MkDir)
     {
     }
@@ -779,6 +821,11 @@ JZNetFileTaskPtr JZNetFileTrans::rmdir(uint64_t net_id, string remoteUrl)
     return startTask(net_id, FileTaskType::RmDir, string(), remoteUrl);
 }
 
+JZNetFileTaskPtr JZNetFileTrans::rmfile(uint64_t net_id, string remoteUrl)
+{
+    return startTask(net_id, FileTaskType::RmFile, string(), remoteUrl);
+}
+
 JZNetFileTaskPtr JZNetFileTrans::pushFile(uint64_t net_id,string localUrl, string remoteUrl)
 {
     return startTask(net_id, FileTaskType::Push, localUrl, remoteUrl);
@@ -807,6 +854,11 @@ JZNetFileTaskPtr JZNetFileTrans::pushDirSync(uint64_t net_id, string localUrl, s
 JZNetFileTaskPtr JZNetFileTrans::pullDirSync(uint64_t net_id, string localUrl, string remoteUrl)
 {
     return startTask(net_id, FileTaskType::PullDirSync, localUrl, remoteUrl);
+}
+
+JZNetFileTaskPtr JZNetFileTrans::listDir(uint64_t net_id, string remoteUrl)
+{
+    return startTask(net_id, FileTaskType::ListDir, string(), remoteUrl);
 }
 
 bool JZNetFileTrans::waitTask(JZNetFileTaskPtr task)
@@ -856,8 +908,15 @@ void JZNetFileTrans::taskFinish(int task_id, JZNetFileTask::Status status, bool 
     }
         
     task->status = status;
-    task->file.close();        
+    task->file.close();
+
+    // 先取出 ListDir 结果(信号槽里 m_tasks 可能已被移除), 再移除任务
+    const std::vector<std::string> listResult = task->fileList;
     map_remove(m_tasks, task_id);
+
+    // 完成信号: 异步收尾的调用方靠它(不要用 waitTask 阻塞)。
+    // 先移除再发 —— 信号槽里可能再次 startTask, 不能占着 m_tasks 的位。
+    sigTaskFinished.emit(task_id, status == JZNetFileTask::Finish, listResult);
 }
 
 int JZNetFileTrans::getLocalTaskId(const JZNetPack* pack)
@@ -912,7 +971,7 @@ void JZNetFileTrans::sendFileReq(JZNetFileTask* task)
                 string full_path = fullPath(task->fileList[task->fileIndex]);
 
                 JZDir dir;
-                if(!dir.mkdir(full_path))
+                if(!dir.mkpath(full_path))   // 递归建目录(父目录可能还没建)
                 {
                     LOG_FMT_I("FileTrans mkdir %s failed", full_path.c_str());
                     taskFinish(task->taskId, JZNetFileTask::Error);
@@ -933,6 +992,15 @@ void JZNetFileTrans::sendFileReq(JZNetFileTask* task)
 
         string path = task->fileList[task->fileIndex];
         path = fullPath(path);
+        // 单文件接收: 先确保父目录存在(群空间目录可能还没建)
+        JZFileInfo fi(path);
+        const string dir = fi.path();
+        if (!dir.empty())
+        {
+            JZDir d;
+            if (!d.exists(dir))
+                d.mkpath(dir);
+        }
         if (!task->file.open(path, "wb"))
         {
             LOG_FMT_I("FileTrans open %s failed", path.c_str());

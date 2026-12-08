@@ -5,7 +5,8 @@
 #include <string>
 
 #include "JZJson.h"
-#include "JZNet/JZNetPacket.h"   // JZNetPackPtr(onPacket 的入参)
+#include "JZNet/JZNetFileTrans.h"   // 文件同步通道(与任务控制面共用同一条 TCP)
+#include "JZNet/JZNetPacket.h"      // JZNetPackPtr(onPacket 的入参)
 #include "JZObject.h"
 
 class JZNetClient;
@@ -91,6 +92,10 @@ public:
     void sendTaskEnd(const std::string &taskId, const Json::Value &result);
     void sendTaskInputMiss(const std::string &taskId, const std::string &text);
 
+    // 文件同步通道: 与任务控制面共用同一条 TCP(文件包在 onPacket 里按 isFilePack 分流)。
+    // 工具/宿主用它 pushFile/pullFile 等, 完成走 sigTaskFinished 信号。
+    JZNetFileTrans *fileTrans() { return &m_fileTrans; }
+
 protected:
     // 异步提交前先预检: 超限不让 formatPacket 触发 FATAL, 直接断开让 cli 重连。
     bool sendPack(const JZNetPack *pack);
@@ -106,6 +111,8 @@ protected:
     Config m_config;
     std::string m_agentId;      // 生效的 agentId(配置空则回落 agentName)
 
+    // 文件同步复用同一条 TCP: setClient 在 connectToServer 里(重连会重建 m_client)。
+    JZNetFileTrans m_fileTrans;
     JZNetClient *m_client = nullptr;
     JZTimer *m_heartbeat = nullptr;
     int m_retryMs = 1000;

@@ -229,7 +229,6 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
     config.http.bind = "127.0.0.1";
     config.http.port = httpPort;
     config.http.sslEnabled = false;
-    config.http.token.clear();
 
     config.hub.bind = "127.0.0.1";
     config.hub.port = hubPort;

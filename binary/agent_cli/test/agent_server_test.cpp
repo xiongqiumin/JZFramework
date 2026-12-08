@@ -683,6 +683,8 @@ private:
         bot["model"] = m_llm.name;
         Json::Value tools(Json::arrayValue);
         tools.append("publish_preview");   // 页面用例要 bot 能发布 preview.html
+        tools.append("file_sync");         // 群文件空间用例: 本地产物同步到 server 群空间
+        tools.append("write_file");        // file_sync 的产物要先生成在本地 workspace
         bot["tools"] = tools;
         Json::Value bots(Json::arrayValue);
         bots.append(bot);

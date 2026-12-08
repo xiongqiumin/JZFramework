@@ -251,6 +251,10 @@ public:
     // ---- 体验页(同源, 强制 CSP sandbox) ----
     void onSiteFile(JZHttpServerClient *client, const JZHttpRequest &req);
 
+    // ---- 群文件空间下载: /space/<channelId>/<space>/<name> ----
+    // 产物由 bot 经 FileTrans 推到 server 侧 spaces 目录, 仅群成员/admin 可下载。
+    void onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &req);
+
 private:
     // 从 cookie / X-JZ-Token / Authorization: Bearer 取会话 token(缓存, 不是密码)
     std::string sessionTokenOf(const JZHttpRequest &req) const;

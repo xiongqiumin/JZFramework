@@ -231,6 +231,7 @@ JZAgentCliServer::JZAgentCliServer(JZObject *parent)
     : JZObject(parent),
       sigHello(this), sigAgentGone(this), sigTaskEvent(this),
       sigTaskInputMiss(this), sigTaskEnd(this), sigTaskFailed(this), sigFsResult(this),
+      m_fileTrans(this),
       m_taskStore(std::string())
 {
     m_taskStore.setPayloadBuilder([this](TaskRecord &r) {
@@ -262,6 +263,9 @@ bool JZAgentCliServer::startHub(const std::string &bind, int port, const std::st
     if (!token.empty())
         m_hub->setToken(token);
 
+    // 文件同步与任务控制面共用同一条 TCP: 把 server 交给 FileTrans 收/发文件包。
+    m_fileTrans.setServer(m_hub);
+
     connect(&m_hub->sigAccept, this, [](uint64_t conn)
     {
         jzInfo().noquote().nospace() << "控制面: 新连接 " << conn << " (等 hello)";
@@ -289,6 +293,9 @@ bool JZAgentCliServer::startHub(const std::string &bind, int port, const std::st
 
 void JZAgentCliServer::stopHub()
 {
+    // 清掉所有在途文件同步任务(发失败信号), 再关 hub
+    for (const auto &kv : m_onlineByConn)
+        m_fileTrans.closeConn(kv.first);
     if (m_hub)
         m_hub->deleteLater();
     m_hub = nullptr;
@@ -466,6 +473,14 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
     const int type = pack->packetType();
     const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
 
+    // 文件同步包(FileTrans 那一族)与任务控制面同一条 TCP: 先分流给 FileTrans。
+    // server 侧 net_id = 连接句柄(多 cli 并发靠它区分)。
+    if (JZNetFileTrans::isFilePack(type))
+    {
+        m_fileTrans.recvPack(conn, pack);
+        return;
+    }
+
     if (type == HubPack_hello)
     {
         JZHubPackHello *hello = (JZHubPackHello *)pack.get();
@@ -595,6 +610,9 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
 
 void JZAgentCliServer::handleDisconnected(uint64_t conn)
 {
+    // 连接断开: 该连接在途的文件同步任务全部失败(FileTrans 会逐个发 sigTaskFinished)
+    m_fileTrans.closeConn(conn);
+
     const std::string agentId = eraseConnection(conn);
     if (!agentId.empty())
         sigAgentGone.emit(agentId, "连接断开");   // 业务收尾交给 http
@@ -608,6 +626,11 @@ void JZAgentCliServer::loadTaskStore(const std::string &dataDir)
     m_ctxDir = dataDir + "/ctx";
     JZDir dir;
     dir.mkpath(m_ctxDir);
+
+    // 群文件空间根: <dataDir>/spaces。bot 推送的产物按 <channelId>/... 落在这里。
+    const std::string spacesDir = dataDir + "/spaces";
+    dir.mkpath(spacesDir);
+    m_fileTrans.setRootDir(spacesDir);
 
     m_taskStore.setDataDir(dataDir);   // 配置在 init() 才有, 必须在 open() 前设
     std::string error;

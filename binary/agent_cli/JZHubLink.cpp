@@ -67,6 +67,7 @@ JZHubLink::JZHubLink(const Config &config, JZObject *parent)
     : JZObject(parent)
     , m_config(config)
     , m_agentId(config.agentId.empty() ? config.name : config.agentId)
+    , m_fileTrans(this)
 {
 }
 
@@ -88,6 +89,9 @@ void JZHubLink::connectToServer()
     m_client = new JZNetClient(this);
     if (!m_config.token.empty())
         m_client->setToken(m_config.token);
+
+    // 文件同步与任务控制面共用同一条 TCP: 把 client 交给 FileTrans 发/收文件包。
+    m_fileTrans.setClient(m_client);
 
     connect(&m_client->sigConnected, this, &JZHubLink::onConnected);
     connect(&m_client->sigDisconnected, this, &JZHubLink::onDisconnected);
@@ -150,6 +154,14 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         return;
 
     const int type = pack->packetType();
+    // 文件同步包(FileTrans 那一族)与任务控制面同一条 TCP: 先分流给 FileTrans。
+    // client 侧是单连接, net_id 只在 server 侧有意义, 这里传 0。
+    if (JZNetFileTrans::isFilePack(type))
+    {
+        m_fileTrans.recvPack(0, pack);
+        return;
+    }
+
     if (type == HubPack_helloAck)
     {
         JZHubPackHelloAck *ack = (JZHubPackHelloAck *)pack.get();

@@ -118,7 +118,6 @@ add_subdirectory(virtual_device)
 # 顺序有依赖: virtual_device -> js_runtime -> desktop。
 # ⛔ code_agent_benchmark 已删除(2026-11-13): 评测统一到 binary/agent_cli/test/agent_cli_test。
 add_subdirectory(js_runtime)
-add_subdirectory(agent_cli/desktop code_agent_desktop)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -131,7 +130,7 @@ endif()
 # ⚠ agent_cli_server 列在这张表里是因为它默认到**自己 exe 同目录**去找 agent_cli 拉起
 #   （见 JZAgentHttpServer::resolveProgram），两者必须同目录。
 # ---------------------------------------------------------------------------
-foreach(t code_agent code_runtime virtual_device agent_cli agent_cli_server agent_node
+foreach(t code_runtime virtual_device agent_cli agent_cli_server agent_node
           jzfrpc jzfrps jzupdater jzpdf)
     if(TARGET ${t})
         set_target_properties(${t} PROPERTIES

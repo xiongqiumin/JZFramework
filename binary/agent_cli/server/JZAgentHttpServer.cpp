@@ -408,6 +408,7 @@ JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
 JZ_CHAT_HANDLER(ApiMessageDeleteHandler, onApiMessageDelete)
 JZ_CHAT_HANDLER(ApiSpaceMembersViewHandler, onApiSpaceMembersView)
 JZ_CHAT_HANDLER(SiteFileHandler, onSiteFile)
+JZ_CHAT_HANDLER(SpaceFileHandler, onSpaceFile)
 
 #undef JZ_CHAT_HANDLER
 
@@ -2709,6 +2710,10 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     if (!wantBot.empty())
         cliBody["bot"] = wantBot;
 
+    // 群聊位置: publish 工具要往当前群的空间发布, 需要 channelId 原样透传。
+    if (body.isMember("channelId") && body["channelId"].isString())
+        cliBody["channelId"] = body["channelId"];
+
     // 「接着说」: 请求里带 taskId 就复用那条任务 —— 同一个任务号接着写, 前端聊天区天然连续。
     // 不带(或查不到)就照旧新建一条。
     JZAgentCliServer::TaskRecord *contRec = nullptr;
@@ -3284,6 +3289,8 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/space/members", new ApiSpaceMembersViewHandler(this));
     // 体验页: 同源静态, 响应头强制 CSP sandbox(见 onSiteFile)
     m_http->addRoute("/site/<path:path>", new SiteFileHandler(this));
+    // 群文件空间下载: /space/<channelId>/<space>/<name>(仅群成员/admin)
+    m_http->addRoute("/space/<path:path>", new SpaceFileHandler(this));
 
     // 管理台页面资源: 全部来自 <exeDir>/server_web/
     //   CMake 从 binary/agent_cli/server/webui + web/ui 拷过来

@@ -1,5 +1,6 @@
 ﻿#ifndef JZNET_FILE_TRANS_H_
 #define JZNET_FILE_TRANS_H_
+#include "JZObject.h"
 #include "JZNetPacket.h"
 #include "JZNetClient.h"
 #include "JZNetServer.h"
@@ -16,6 +17,7 @@ enum FileTaskType {
     MkDir,
     RmDir,
     RmFile,
+    ListDir,     // 列远端目录(回包 fileList, 不传内容)
 };
 
 //JZNetPackFileOperatorf
@@ -138,20 +140,22 @@ typedef std::shared_ptr<JZNetFileTask> JZNetFileTaskPtr;
 /*
 先发送 JZNetPackFileOperatorReq 建立通道，通道建立后，总是由数据发送方发送 JZNetPackFileReq
 */
-class JZFRAMEWORK_API JZNetFileTrans
+class JZFRAMEWORK_API JZNetFileTrans : public JZObject
 {
 
 public:
     static bool isFilePack(int type);
     static void registPack();
 
-	JZNetFileTrans();
-	~JZNetFileTrans();
+    // parent: 信号接收者的父对象(可空)。任务结束/失败都会发 sigTaskFinished,
+    // 调用方用信号收尾, **不要用 waitTask 阻塞**。
+	explicit JZNetFileTrans(JZObject *parent = nullptr);
+	~JZNetFileTrans() override;
 	
 	void setClient(JZNetClient *client);
 	void setServer(JZNetServer *server);
 	void setRootDir(std::string path);
-    std::string rootDir();
+    std::string rootDir() const;
 
     std::string fullPath(std::string path);
     
@@ -159,16 +163,27 @@ public:
     
     JZNetFileTaskPtr mkdir(uint64_t net_id, std::string remoteUrl);
     JZNetFileTaskPtr rmdir(uint64_t net_id, std::string remoteUrl);
+    JZNetFileTaskPtr rmfile(uint64_t net_id, std::string remoteUrl);
 	JZNetFileTaskPtr pushFile(uint64_t net_id,std::string localUrl, std::string remoteUrl);
 	JZNetFileTaskPtr pullFile(uint64_t net_id,std::string remoteUrl,std::string localUrl);   
     JZNetFileTaskPtr pushDir(uint64_t net_id, std::string localUrl, std::string remoteUrl);
     JZNetFileTaskPtr pullDir(uint64_t net_id, std::string remoteUrl, std::string localUrl);    
     JZNetFileTaskPtr pushDirSync(uint64_t net_id, std::string localUrl, std::string remoteUrl); //同步，删除远端多余的文件
     JZNetFileTaskPtr pullDirSync(uint64_t net_id, std::string remoteUrl, std::string localUrl);
+    // 列远端目录: 结果在 task->fileList(相对路径, 目录带尾'/')。task->fileMd5List 不填。
+    JZNetFileTaskPtr listDir(uint64_t net_id, std::string remoteUrl);
     
+    // ⚠ 阻塞接口(仅调试/测试用): 会原地转事件循环等任务结束, 5s 无数据即失败。
+    //   正式链路请连 sigTaskFinished 异步收尾, 不要在事件循环/工具调用里用它。
     bool waitTask(JZNetFileTaskPtr task);
     void closeConn(uint64_t net_id);
 	bool recvPack(uint64_t net_id,JZNetPackPtr pack);    
+
+jz_signals:
+    // 任务结束(成功/失败/连接关闭)。taskId 是发起方拿到的 task->taskId;
+    // ok=false 时 task->status == JZNetFileTask::Error, 详细原因看 task/日志。
+    // fileList: ListDir 的列目录结果(相对路径), 其它操作为空。
+    JZSignal<int, bool, const std::vector<std::string> &> sigTaskFinished;
 
 protected:
     std::string fileKey(const std::string &filepath);

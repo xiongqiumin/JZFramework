@@ -1,0 +1,9 @@
+{
+  "name": "smoke_publish",
+  "purpose": "群文件空间冒烟: bot 用 file_sync 把本地产物 push 到群空间(default), verify 检查磁盘产物 + 管理员下载 200 + 未登录 302。",
+  "prompt": "请先用 write_file 在工作区写一个文件 hello.txt，内容只包含 Publish-Smoke-OK 这一行。然后用 file_sync 工具把它同步到群文件空间：method 传 push_file，local 传 hello.txt，remote 传 default/hello.txt（远端相对路径）。同步成功后把结果告知用户即可。",
+  "maxAttempts": 3,
+  "timeout": 120,
+  "verify": "python ${data}/smoke/publish_verify.py --channel ${channel} --server ${server} --token ${token}",
+  "retryHint": "上次发布没通过检查。要求：先 write_file 写 hello.txt（内容只含 Publish-Smoke-OK），再 file_sync method=push_file local=hello.txt remote=default/hello.txt；同步成功后把结果告知用户即可。"
+}

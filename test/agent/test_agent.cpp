@@ -313,8 +313,8 @@ protected:
     {
         int n = 0;
         for (const auto &h : m_agent->context()->history)
-            if (h->role == LLMHistory::Tool)
-                n++;
+            if (h->role == LLMHistory::Assistant)
+                n += h->toolRequest.size();
         return n;
     }
 

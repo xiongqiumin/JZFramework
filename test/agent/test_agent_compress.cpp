@@ -426,7 +426,6 @@ private:
         case LLMHistory::User:      return "user";
         case LLMHistory::Assistant: return "assistant";
         case LLMHistory::System:    return "system";
-        case LLMHistory::Tool:      return "tool";
         }
         return "?";
     }

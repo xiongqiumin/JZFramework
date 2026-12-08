@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "JZObject.h"
+#include "JZNet/JZNetFileTrans.h"   // 文件同步通道(与任务控制面共用同一条 TCP)
 #include "JZNet/JZNetPacket.h"
 #include "JZAgentHubPacket.h"   // 控制面包类型(信号参数需要完整类型)
 #include "JZAgentTaskStore.h"   // 任务历史: SQLite 摘要库(JZAgentTaskRecord)
@@ -66,6 +67,11 @@ public:
     void stopHub();
     bool isListening() const;
     bool hasHub() const { return m_hub != nullptr; }
+
+    // 群文件空间的根目录(<dataDir>/spaces): cli 推送的产物落在这里, 下载路由从这里读。
+    void setSpaceRootDir(const std::string &dir) { m_fileTrans.setRootDir(dir); }
+    std::string spaceRootDir() const { return m_fileTrans.rootDir(); }
+    JZNetFileTrans *fileTrans() { return &m_fileTrans; }
 
     // 发包: 预检单包上限, 超限断开该连接
     bool sendPack(uint64_t conn, const JZNetPack *pack);
@@ -176,6 +182,8 @@ private:
     void upsertTaskRecord(TaskRecord &r);
 
     JZNetServer *m_hub = nullptr;
+    // 文件同步复用同一条 TCP: setServer 在 startHub 里(m_hub 创建后)。
+    JZNetFileTrans m_fileTrans;
     std::map<uint64_t, JZCliServerOnlineAgent> m_onlineByConn;
     std::map<std::string, uint64_t> m_connByAgent;   // agentId -> conn
 

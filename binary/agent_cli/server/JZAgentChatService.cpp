@@ -2530,3 +2530,131 @@ void JZAgentHttpServer::onSiteFile(JZHttpServerClient *client, const JZHttpReque
     resp.setHeader("X-Content-Type-Options", "nosniff");
     client->response(resp, req);
 }
+
+// ---------------------------------------------------------------------------
+// 群文件空间: /space/<channelId>/<space>/<name>
+//   产物由 bot 经 FileTrans 推到 server 侧 <dataDir>/spaces, 这里只做
+//   鉴权 + 读取。权限: 登录 + 该群成员或 admin; HTML 保留 CSP sandbox,
+//   其它文件 Content-Disposition attachment 下载。
+// ---------------------------------------------------------------------------
+void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    const JZChatSession s = sessionOf(req);
+    if (!s.valid)
+    {
+        redirectToLogin(client, req);
+        return;
+    }
+
+    string rest = req.path();
+    if (rest.compare(0, 7, "/space/") == 0)
+        rest = rest.substr(7);
+    const size_t p1 = rest.find('/');
+    if (p1 == string::npos)
+    {
+        respondText(client, req, 404, "路径不完整");
+        return;
+    }
+    const string channelId = rest.substr(0, p1);
+    const string sub = rest.substr(p1 + 1);
+    if (channelId.empty() || sub.empty())
+    {
+        respondText(client, req, 404, "路径不完整");
+        return;
+    }
+
+    // 群成员 / 管理员才能下载(与聊天可见性同一套判定)
+    string spaceId;
+    if (!chatCanSeeChannel(s, channelId, spaceId))
+    {
+        respondText(client, req, 403, "没有权限下载该群文件(仅群成员或管理员)");
+        return;
+    }
+
+    // 只允许单层 space + 文件名(不含路径穿越); sub = <space>/<name>
+    if (sub.find("..") != string::npos || JZDir::isAbsolutePath(sub))
+    {
+        respondText(client, req, 403, "路径越界");
+        return;
+    }
+    const size_t p2 = sub.find('/');
+    const string spaceName = (p2 == string::npos) ? string() : sub.substr(0, p2);
+    const string name = (p2 == string::npos) ? sub : sub.substr(p2 + 1);
+    if (spaceName.empty() || name.empty())
+    {
+        respondText(client, req, 404, "路径不完整");
+        return;
+    }
+
+    // server 侧空间根: <dataDir>/spaces(cliLink->fileTrans 的 rootDir)
+    const string base = m_cliLink ? m_cliLink->spaceRootDir() : string();
+    if (base.empty())
+    {
+        respondText(client, req, 503, "群文件空间未配置");
+        return;
+    }
+    // 路径穿越: 规范化后必须仍在 base 内
+    const string full = codeNormalizePath(base + "/" + channelId + "/" + spaceName + "/" + name);
+    const string normalizedBase = codeNormalizePath(base);
+    if (full.size() <= normalizedBase.size() ||
+        full.compare(0, normalizedBase.size(), normalizedBase) != 0)
+    {
+        respondText(client, req, 403, "路径越界");
+        return;
+    }
+
+    ifstream ifs(full.c_str(), ios::binary);
+    if (!ifs)
+    {
+        respondText(client, req, 404, "文件不存在: " + sub);
+        return;
+    }
+    stringstream ss;
+    ss << ifs.rdbuf();
+    const string data = ss.str();
+
+    string ctype = "application/octet-stream";
+    auto endsWith = [](const string &v, const char *suffix)
+    {
+        const size_t n = strlen(suffix);
+        return v.size() >= n && v.compare(v.size() - n, n, suffix) == 0;
+    };
+    const string lower = str_toLower(full);
+    if (endsWith(lower, ".html") || endsWith(lower, ".htm")) ctype = "text/html; charset=utf-8";
+    else if (endsWith(lower, ".js")) ctype = "text/javascript; charset=utf-8";
+    else if (endsWith(lower, ".css")) ctype = "text/css; charset=utf-8";
+    else if (endsWith(lower, ".json")) ctype = "application/json; charset=utf-8";
+    else if (endsWith(lower, ".txt")) ctype = "text/plain; charset=utf-8";
+    else if (endsWith(lower, ".png")) ctype = "image/png";
+    else if (endsWith(lower, ".jpg") || endsWith(lower, ".jpeg")) ctype = "image/jpeg";
+    else if (endsWith(lower, ".svg")) ctype = "image/svg+xml";
+    else if (endsWith(lower, ".gif")) ctype = "image/gif";
+    else if (endsWith(lower, ".webp")) ctype = "image/webp";
+    else if (endsWith(lower, ".pdf")) ctype = "application/pdf";
+    else if (endsWith(lower, ".zip")) ctype = "application/zip";
+
+    JZHttpRespone resp;
+    resp.setStatusCode(200);
+    resp.setContentType(ctype);
+    resp.setBody(data);
+    resp.setHeader("Cache-Control", "no-cache");
+    resp.setHeader("X-Content-Type-Options", "nosniff");
+
+    const bool isHtml = endsWith(ctype, "html") || endsWith(ctype, "htm");
+    if (isHtml)
+    {
+        // 与 /site/ 同款硬门: sandbox 让页面不能以同源身份调 /api/*
+        resp.setHeader("Content-Security-Policy",
+                       "sandbox allow-scripts allow-forms allow-popups; "
+                       "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; "
+                       "img-src 'self' data: blob: https: http:; "
+                       "style-src 'self' data: 'unsafe-inline'; "
+                       "font-src 'self' data: https: http:;");
+        client->response(resp, req);
+        return;
+    }
+
+    // 非 HTML: 浏览器可预览的类型 inline, 其余 attachment 下载
+    resp.setHeader("Content-Disposition", "attachment; filename=\"" + name + "\"");
+    client->response(resp, req);
+}

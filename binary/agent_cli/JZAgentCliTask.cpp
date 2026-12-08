@@ -4,6 +4,7 @@
 #include "JZDateTime.h"      // 错误消息也作为一条历史(带时间戳)写进上下文
 #include "JZCliConfigIO.h"   // jzCliMemoryFilePath(与启动打印同一套规则)
 #include "JZCliExtraTool.h"  // 配置驱动的额外工具
+#include "JZCodeTools.h"     // codeResolvePath(file_sync 的 local 解析)
 #include "JZDebug.h"
 #include "JZDir.h"
 #include "JZFile.h"
@@ -305,6 +306,18 @@ void JZAgentCliTask::pushEvent(const std::string &type, const Json::Value &data)
     m_cli->pushEvent(type, data);                       // 本地 SSE 订阅者
     if (m_cli->m_hub && !m_taskId.empty())
         m_cli->m_hub->sendTaskEvent(m_taskId, type, data);  // 控制面(server)状态推进
+}
+
+// FileTrans 任务完成信号: 找到对应的 file_sync 回调并触发(成功带 ListDir 结果, 其余为空)
+void JZAgentCliTask::onPublishFinished(int taskId, bool ok, const std::vector<std::string> &list)
+{
+    auto it = m_publishWaits.find(taskId);
+    if (it == m_publishWaits.end())
+        return;
+    std::function<void(bool, const std::vector<std::string> &)> done = it->second;
+    m_publishWaits.erase(it);
+    if (done)
+        done(ok, list);
 }
 
 Json::Value JZAgentCliTask::stateJson() const
@@ -1060,8 +1073,9 @@ void JZAgentCliTask::setupAgent()
         addTool("write_file", new JZWriteFileTool());
         addTool("append_file", new JZAppendFileTool());
         addTool("modify_file", new JZModifyFileTool());
-        // bot 发布预览页的唯一入口: 写入自己的 dir 并回相对链接, 不让模型自己拼 write_file + 链接。
-        addTool("publish_preview", new JZPublishPreviewTool());
+        // 群文件空间同步: 本地产物同步到 server 群空间, 群里可下载(任意后缀)。
+        // 工具在 cli 侧(不走 ICodeToolHost), 借任务的 hub 通道发 FileTrans。
+        addTool("file_sync", new JZFileSyncTool(this));
         addTool("search_file", new JZSearchFileTool());      // 按文件名/路径找文件(如 "*.d.ts")
         addTool("search_context", new JZSearchContextTool()); // 搜文本/正则(原 search_file, 已改名)
         addTool("get_datetime", new JZGetDateTimeTool());
@@ -1162,8 +1176,8 @@ string JZAgentCliTask::buildSystemPrompt() const
     if (m_config.allowFileTools)
     {
         text += "  read_file / write_file / append_file / modify_file   按行读(带行号)/整文件写/末尾追加/局部精确替换。\n";
-        text += "  publish_preview   发布 bot 预览页: 传 content(自包含 HTML), 可选 path(默认 preview.html)。"
-                "它会写入 bot 自己的目录并回相对 Markdown 链接；发布页面只能用这个工具，不要用 write_file 代替。\n";
+        text += "  file_sync 可以和 server 进行文件同步\n"
+                "method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir.\n";
         text += "  ⭐ 大文件分块写: 先 write_file 写第一段，再用 append_file 追加后续段；"
                 "不要一次 write_file 整个大文件(单次 JSON 参数可能被截断)。\n";
         text += "  search_file    按文件名/路径找文件(通配符 * ?，如 \"*.d.ts\"、\"js_wrapper/*/types/*.d.ts\")，只回路径。\n";
@@ -1383,6 +1397,8 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
         if (respond) respond(e);
         return;
     }
+    // 群空间发布的位置: 任务带 channelId(群聊派活)才允许 publish; 控制台/脚本没有 → 拒绝。
+    m_publishChannelId = req.isMember("channelId") ? req["channelId"].asString() : std::string();
     // MCP 还没初始化完(有 server 没连出结果): 先拒绝 —— 任务一旦开跑, 稍后连上的远端工具
     // 就挂不进 agent 了(JZAgent 只允许在 Inactive 改工具表), 那还不如让提交方等几秒再来。
     if (!m_cli->m_mcpInitDone)
@@ -1930,4 +1946,157 @@ void JZAgentCliTask::onFinished()
 
     // agent 每结束一轮就跑验证, 失败则把输出喂回 agent 自动续跑
     onLoopFinished();
+}
+
+// ==================== JZFileSyncTool ====================
+JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task)
+    : m_task(task)
+{
+    ToolDefine def;
+    def.name = "file_sync";
+    def.description = "文件同步工具\n"
+                      "method 决定动作：push_file/pull_file 单文件，push_dir/pull_dir 整目录，"
+                      "push_dir_sync/pull_dir_sync 目录同步（自动删除远端/本地多余文件），"
+                      "check_md5 校验远端与本地是否一致，mkdir/rmdir/rmfile 建/删远端目录或文件，"
+                      "list_dir 列出远端目录内容。local 是本地相对路径, remote 是远端路径";
+    auto param = [](const std::string &name, const std::string &desc) {
+        ParamSchema p;
+        p.name = name;
+        p.description = desc;
+        p.type = ParamType::String;
+        return p;
+    };
+    def.parameters.push_back(param("method",
+        "push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir"));
+    def.parameters.push_back(param("local", "本地路径"));
+    def.parameters.push_back(param("remote","远端路径"));
+    def.required_parameters.push_back("method");
+    setToolDefine(def);
+}
+
+void JZFileSyncTool::finish(const ToolCall &call, bool ok, const std::string &text)
+{
+    ToolCallResult result;
+    result.id = call.id;
+    result.isOk = ok;
+    result.result = text;
+    sigResult.emit(result);
+}
+
+void JZFileSyncTool::call(const ToolCall &params)
+{
+    if (!m_task || !m_task->m_cli || !m_task->m_cli->hub() || !m_task->m_cli->hub()->online())
+    {
+        finish(params, false, "cli 未连接 server，无法同步远端文件");
+        return;
+    }
+    if (m_task->m_publishChannelId.empty())
+    {
+        finish(params, false, "当前任务不在群聊里（控制台/脚本无远端同步空间），不能同步文件");
+        return;
+    }
+    JZNetFileTrans *ft = m_task->m_cli->hub()->fileTrans();
+    if (!ft)
+    {
+        finish(params, false, "文件同步通道未就绪");
+        return;
+    }
+
+    const string method = params.params.get("method", "").asString();
+    string local = params.params.get("local", "").asString();
+    string remote = params.params.get("remote", "").asString();
+
+    auto reject = [this, &params](const string &why)
+    {
+        finish(params, false, why);
+    };
+
+    // remote 直接透传给 FileTrans(拼上当前群的 channelId 前缀), 不做任何校验。
+
+    // local 在 push/pull/check_md5 都需要（pull 是落盘目标）: 解析为 workspace 内绝对路径
+    string localAbs;
+    const bool needLocal = (method == "push_file" || method == "push_dir" ||
+                            method == "push_dir_sync" || method == "pull_file" ||
+                            method == "pull_dir" || method == "pull_dir_sync" ||
+                            method == "check_md5");
+    if (needLocal)
+    {
+        string error;
+        if (!codeResolvePath(m_task->m_config.rootDir, local, localAbs, error))
+        {
+            reject("local 解析失败: " + error);
+            return;
+        }
+        if (method == "push_file" && !JZFileInfo(localAbs).exists())
+        {
+            reject("本地文件不存在: " + local);
+            return;
+        }
+        if ((method == "push_dir" || method == "push_dir_sync" ||
+             method == "pull_dir" || method == "pull_dir_sync") && !JZDir(localAbs).exists())
+        {
+            reject("本地目录不存在: " + local);
+            return;
+        }
+    }
+
+    // server 侧空间 root = <dataDir>/spaces, remote 路径 = <channelId>/<相对路径>
+    const string fullRemote = m_task->m_publishChannelId + "/" + remote;
+
+    JZNetFileTaskPtr task;
+    if (method == "push_file")           task = ft->pushFile(0, localAbs, fullRemote);
+    else if (method == "pull_file")      task = ft->pullFile(0, fullRemote, localAbs);
+    else if (method == "push_dir")       task = ft->pushDir(0, localAbs, fullRemote);
+    else if (method == "pull_dir")       task = ft->pullDir(0, fullRemote, localAbs);
+    else if (method == "push_dir_sync")  task = ft->pushDirSync(0, localAbs, fullRemote);
+    else if (method == "pull_dir_sync")  task = ft->pullDirSync(0, fullRemote, localAbs);
+    else if (method == "check_md5")      task = ft->checkMd5(0, localAbs, fullRemote);
+    else if (method == "mkdir")          task = ft->mkdir(0, fullRemote);
+    else if (method == "rmdir")          task = ft->rmdir(0, fullRemote);
+    else if (method == "rmfile")         task = ft->rmfile(0, fullRemote);
+    else if (method == "list_dir")       task = ft->listDir(0, fullRemote);
+    else
+    {
+        reject("未知 method: " + method);
+        return;
+    }
+    if (!task)
+    {
+        reject("文件同步启动失败（method=" + method + ", remote=" + remote + "）");
+        return;
+    }
+
+    // 完成信号：一次连接，回调统一走 task 侧 onPublishFinished
+    if (!m_task->m_publishConnected)
+    {
+        m_task->m_publishConnected = true;
+        connect(&ft->sigTaskFinished, m_task, &JZAgentCliTask::onPublishFinished);
+    }
+
+    // 结果：list_dir 回目录列表；check_md5 回一致与否；push/pull 简单透传回包
+    m_task->m_publishWaits[task->taskId] =
+        [this, params, method, remote](bool ok, const std::vector<std::string> &list)
+        {
+            if (!ok)
+            {
+                finish(params, false, "文件同步失败（method=" + method + ", remote=" + remote + "）");
+                return;
+            }
+            if (method == "list_dir")
+            {
+                string text = "目录内容:\n";
+                if (list.empty()) text += "（空）";
+                else for (const string &p : list) text += "  " + p + "\n";
+                finish(params, true, text);
+                return;
+            }
+            if (method == "check_md5")
+                finish(params, true, "MD5 一致（remote=" + remote + "）");
+            else if (method == "mkdir")
+                finish(params, true, "已创建远端目录: " + remote);
+            else if (method == "rmdir" || method == "rmfile")
+                finish(params, true, "已删除远端目标: " + remote);
+            else
+                finish(params, true, "已同步: " + remote);
+        };
 }

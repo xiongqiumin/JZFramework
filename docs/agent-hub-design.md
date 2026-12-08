@@ -1040,6 +1040,89 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 
 ---
 
+## 11B. 群文件空间：bot 发布与群成员下载（设计，2026-12-08）
+
+> 替换 12-07 的 `publish_preview`（单页面固定 `preview.html`、限 `.html/.htm`、登录即看、每次覆盖同一个名字）。
+> 改为「发布到空间」模型：**产物先在 bot 本地 workspace 产生，再推送到 server 为每个群划分的空间目录**，
+> 空间内可累积任意类型文件，发布后返回下载链接，**仅该群成员/管理员可下载**。
+
+### 11B.1 目标与不做
+
+- **目标**
+  1. **发布进"空间"而非固定名字**：每次发布是往空间加一个条目（同名覆盖、异名累积），
+     空间按 (channel × bot) 隔离，**目录在 server 侧**（`<dataDir>/spaces/<channelId>/...`）；
+  2. **不限后缀**：任意文件（html / pdf / png / zip / json / …），文本用 `content`，已存在的二进制文件用 `file` 引用；
+  3. **发布后返回连接**：bot 回复里带完整 URL（工具直接拿到，server 只兜底改写）;
+  4. **权限下载**：只有该群成员（`space_members`）或 admin 能下载；未登录 302、无权限 403；
+  5. **空间产物大小可配置**：server 配置 `http.chat.spaceMaxFileSize`（默认 8MB，<=0 不限），
+     发布包超限直接拒绝（cli 侧也硬编码一个明显小于 hub 单包上限 10MB 的软上限，双保险）。
+- **不做（本轮）**：空间文件列表面板/管理接口、DB 登记（`space_items`）、版本历史、
+  无 channel 的任务（控制台/脚本）发布、大文件分块上传。
+
+### 11B.2 存储与 URL
+
+- **存储（server 侧）**：`<dataDir>/spaces/<channelId>/<botKey>/<spaceName>/<name>`（`spaceName` 默认 `default`）。
+  bot 发布时 cli 把**文件内容**经 hub 推送给 server（新协议包 `HubPack_publish`），server 校验后落盘到该群空间目录；
+  **server 不读 agent 目录、不依赖 bot 在线**。
+- **URL**：`/space/<channelId>/<botKey>/<spaceName>/<name>`。
+- **链接产生**：工具从 server 的 ack 拿到**完整 URL**（`/space/...`），回包给模型原样放进最终回复；
+  `normalizeLinks` 只兜底（识别 `/space/` 前缀已存在时不再改写，收集进 `linksJson`）。
+- **无 channel 的任务**：发布工具要求当前任务带 `channelId`，没有就直接拒绝并说明（控制台/脚本不管）。
+
+### 11B.3 发布协议（hub 新包，JZAgentHubPacket）
+
+- `HubPack_publish`（cli → server，类似 `HubPack_fsReq` 的 reqId 请求-回包模式）：
+  - `taskId`（server 从任务记录反查 channelId/botKey，**cli 不必自报位置**）；
+  - `space`（空间名，默认 `default`）、`name`（文件名，任意后缀）；
+  - `content`（zlib 压缩的原始字节；encoding=1 复用 `hubPackZipEncode`）;
+  - `size`（原始字节数，server 按 `spaceMaxFileSize` 预检后再解压）。
+- `HubPack_publishAck`（server → cli）：`reqId` + `ok/error` + `url`（`/space/<channelId>/<botKey>/<spaceName>/<name>`）。
+- cli 侧 `JZHubLink` 增加 `sendPublish(...)`（含 reqId 关联的异步回包回调）；工具是同步接口，
+  发布走"发包 + 等 ack"同步等待（内部有超时兜底，如 10s 未回视为失败，不阻塞事件循环）。
+
+### 11B.4 发布工具（cli 侧，JZCodeTools.cpp）
+
+- 注册名 `publish`（替换 `publish_preview`；旧名保留为兼容别名，`cli3.json` 的 `bots[].tools` 白名单同步）。
+- 参数：
+  - `space`（可选，默认 `default`，禁 `../`/绝对/盘符）；
+  - `name`（可选，默认 `index.html`，**任意后缀**，禁 `../`/绝对/盘符，允许 space 内子目录）；
+  - `content`（可选，文本内容）与 `file`（可选，**本地 workspace 内已存在文件**的相对路径，任意类型；
+    `name` 缺省取 file 文件名）**二选一**。
+- 行为：**先在本地 workspace 产生**（`content` 直接取参数；`file` 读 `<bot.dir>/<file>` 原始字节）→
+  经 hub 推送给 server → 拿到 ack 后回包 `已发布到空间 <spaceName>：<name>，群成员可下载：<url>`。
+- 校验：`content`/`file` 至少一个；`file` 路径安全（禁 `../`/绝对/盘符，且必须在 bot 目录内）；
+  大小预检（cli 软上限 + server `spaceMaxFileSize`）；无 `channelId` 的任务拒绝。
+
+### 11B.5 server 侧（JZAgentCliServer / JZAgentHttpServer）
+
+- **收发布**（cli 域 `JZAgentCliServer`）：`handlePacket` 分发 `HubPack_publish` → 从任务记录反查
+  channelId/botKey → 校验 `spaceMaxFileSize` → 落盘 `<dataDir>/spaces/<channelId>/<botKey>/<spaceName>/<name>`
+  （`JZDir::mkpath` + 文件名/路径穿越校验）→ 回 `publishAck`（带 `/space/...` URL）。
+- **下载**（http 域 `onSpaceFile`，`/space/<channelId>/<botKey>/<spaceName>/<name>`）：
+  1. 未登录 → 302 `/login?next=...`（`redirectToLogin`）；
+  2. 登录后 `chatCanSeeChannel(s, channelId, spaceId)`（admin 或 `space_members` 含该用户）→ 否则 403；
+  3. 读 `<dataDir>/spaces/<channelId>/<botKey>/<spaceName>/<name>`，路径穿越校验；
+  4. 按后缀 Content-Type（扩展表：html/htm/js/css/json/txt/png/jpg/jpeg/svg/gif/webp/pdf/zip/…），
+     未知 → `application/octet-stream`；
+  5. HTML 保留 CSP sandbox（沿用硬门）；其余 `Content-Disposition: attachment`（下载）；可选 `?dl=1` 强制下载。
+- 旧 `/site/` 路由保留（老链接兼容），新发布走 `/space/`。
+- **大小配置**：`main.cpp` 读 `http.chat.spaceMaxFileSize`（字节，默认 8MB，<=0 不限），
+  放 `JZCliServerHttpConfig`，传 cli 域供发布校验。
+
+### 11B.6 前端与配置迁移
+
+- `chat.js` 的 `snapHtml`/链接渲染对 `/space/` 链接按 `/site/` 同款处理（展示下载卡）；
+- `cli3.json` product-design：`tools` 白名单 `publish_preview` → `publish`，description 同步改为"发布到群文件空间"；
+- `buildSystemPrompt()` 中 `publish` 工具描述更新。
+
+### 11B.7 未决
+
+- 空间文件列表面板与 DB 登记（本轮不做，后续可加 `space_items` 表）；
+- 同名发布 = 覆盖（链接稳定）已定；是否保留历史版本（时间戳条目）待定；
+- 无 channel 任务发布已定：不管（工具拒绝）。
+
+---
+
 ## 12. 路线图
 
 | 阶段 | 内容 | 验收 |

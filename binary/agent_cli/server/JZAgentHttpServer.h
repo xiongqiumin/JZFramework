@@ -231,6 +231,8 @@ public:
     void onApiAuthLogin(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAuthLogout(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAuthMe(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 自助改密: 验旧密码 -> 换新 -> 旧会话全失效, 当前设备换发新 token(不把自己踢掉)
+    void onApiAuthPassword(JZHttpServerClient *client, const JZHttpRequest &req);
     // 用邀请码注册: 管理员生成链接, 用户自己填名字 + 密码建号并直接登录
     void onApiAuthRegister(JZHttpServerClient *client, const JZHttpRequest &req);
 

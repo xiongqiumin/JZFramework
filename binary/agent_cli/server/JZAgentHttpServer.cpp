@@ -392,6 +392,7 @@ private:
 JZ_CHAT_HANDLER(ApiAuthLoginHandler, onApiAuthLogin)
 JZ_CHAT_HANDLER(ApiAuthLogoutHandler, onApiAuthLogout)
 JZ_CHAT_HANDLER(ApiAuthMeHandler, onApiAuthMe)
+JZ_CHAT_HANDLER(ApiAuthPasswordHandler, onApiAuthPassword)
 JZ_CHAT_HANDLER(ApiAuthRegisterHandler, onApiAuthRegister)
 JZ_CHAT_HANDLER(ApiAdminInvitesHandler, onApiAdminInvites)
 JZ_CHAT_HANDLER(ApiAdminUsersHandler, onApiAdminUsers)
@@ -3922,6 +3923,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/auth/login", new ApiAuthLoginHandler(this));
     m_http->addRoute("/api/auth/logout", new ApiAuthLogoutHandler(this));
     m_http->addRoute("/api/auth/me", new ApiAuthMeHandler(this));
+    m_http->addRoute("/api/auth/password", new ApiAuthPasswordHandler(this));
     m_http->addRoute("/api/auth/register", new ApiAuthRegisterHandler(this));
     m_http->addRoute("/api/admin/users", new ApiAdminUsersHandler(this));
     m_http->addRoute("/api/admin/invites", new ApiAdminInvitesHandler(this));

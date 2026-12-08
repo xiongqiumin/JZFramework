@@ -536,6 +536,95 @@ void JZAgentHttpServer::onApiAuthMe(JZHttpServerClient *client, const JZHttpRequ
 }
 
 // ---------------------------------------------------------------------------
+// 自助改密(所有登录用户, 含超级管理员): 验旧密码 -> 换新密码 -> 旧会话全失效。
+// 单会话模型下"删光重建"会连当前设备一起踢掉, 所以给本设备换发一条新 token 并重发 cookie;
+// 已打开的页面(SSE)用的就是这条旧 token, 一并把 tokenHash 升级成新的, 否则立刻弹"账号已在别处登录"。
+// ---------------------------------------------------------------------------
+void JZAgentHttpServer::onApiAuthPassword(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!requirePost(client, req))
+        return;
+    const JZChatSession s = sessionOf(req);       // httpAuthGuard 已拦过, 这里再取一次拿 userId
+    if (!s.valid)
+    {
+        Json::Value j(Json::objectValue);
+        j["error"] = "未登录";
+        j["reason"] = "none";
+        respondJson(client, req, 401, j);
+        return;
+    }
+
+    Json::Value body;
+    if (!parseJson(bodyText(req), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
+        return;
+    }
+    const string oldPassword = body.get("oldPassword", "").asString();
+    const string newPassword = body.get("newPassword", "").asString();
+    if (oldPassword.empty() || newPassword.empty())
+    {
+        respondJson(client, req, 400, Json::Value("缺少旧密码或新密码"));
+        return;
+    }
+    if (newPassword.size() < 6 || newPassword.size() > 128)
+    {
+        respondJson(client, req, 400, Json::Value("密码长度必须在 6~128 个字符之间"));
+        return;
+    }
+    if (oldPassword == newPassword)
+    {
+        respondJson(client, req, 400, Json::Value("新密码不能与旧密码相同"));
+        return;
+    }
+
+    string salt, hash;
+    if (!m_chat || !m_chat->userPassword(s.userId, salt, hash))
+    {
+        respondJson(client, req, 500, Json::Value("密码处理失败"));
+        return;
+    }
+    // ⚠ 旧密码错必须回 400 而不是 401: 401 会被前端当成"会话失效"弹遮罩/跳登录页。
+    if (!jzAuthVerifyPassword(oldPassword, salt, hash))
+    {
+        respondJson(client, req, 400, Json::Value("旧密码不正确"));
+        return;
+    }
+
+    string salt2, hash2;
+    if (!jzAuthHashPassword(newPassword, salt2, hash2))
+    {
+        respondJson(client, req, 500, Json::Value("密码处理失败"));
+        return;
+    }
+    const string oldHash = jzAuthHashToken(sessionTokenOf(req));
+    m_chat->setUserPassword(s.userId, salt2, hash2);
+
+    // 改密一律清掉该用户的全部会话(旧 token 立即失效), 再给当前设备换发一条。
+    const string tk = jzAuthRandomToken();
+    const string newHash = jzAuthHashToken(tk);
+    m_chat->deleteSessionsOfUser(s.userId);
+    m_chat->createSession(newHash, s.userId, 0);
+
+    // 当前浏览器已打开的长连(SSE)持有的正是旧 token: 直接升级到新 token, 不做"踢自己下线"。
+    for (auto &ps : m_pageStreams)
+    {
+        if (ps.tokenHash == oldHash)
+            ps.tokenHash = newHash;
+    }
+    kickStalePageStreams();
+
+    const bool secure = isClientHttps(req, m_config.http.sslEnabled);
+    const JZHttpCookie cookie = jzAuthLoginCookie(tk, secure);
+    Json::Value j(Json::objectValue);
+    j["ok"] = true;
+    j["passwordChanged"] = true;
+    j["token"] = tk;              // 脚本缓存了 token 的话换成这个(旧 token 已失效)
+    respondJson(client, req, 200, j, &cookie);
+    jzInfo().noquote().nospace() << "改密: " << s.name << " (" << s.role << "), 该账号其它会话已失效";
+}
+
+// ---------------------------------------------------------------------------
 // 注册: 邀请链接 + 自助建号
 // ---------------------------------------------------------------------------
 // host 取请求的 Host 头: 局域网里用 IP 访问就生成那个 IP 的链接, 复制给别人直接能用,
@@ -774,12 +863,13 @@ void JZAgentHttpServer::onApiAdminUserUpdate(JZHttpServerClient *client, const J
     const bool wantPassword = body.get("resetPassword", false).asBool() ||
                               !body.get("password", "").asString().empty();
 
-    // 超级管理员是最初 init_db.py 种下的那个账号: 谁都不能降级/禁用/改密它(包括它自己)。
+    // 超级管理员是最初 init_db.py 种下的那个账号: 不能降级/禁用; 密码只有本人能改
+    // (在网页上点自己那行的「修改密码」, 走 /api/auth/password 要验旧密码)。
     if (u.role == "superadmin")
     {
-        if (wantPassword)
+        if (wantPassword && who.userId != id)
         {
-            respondJson(client, req, 403, Json::Value("超级管理员密码请在服务器上用 init_db.py 重置"));
+            respondJson(client, req, 403, Json::Value("超级管理员密码只能本人修改"));
             return;
         }
         if ((wantRole && newRole != "superadmin") || (wantStatus && newStatus != "active"))
@@ -791,6 +881,12 @@ void JZAgentHttpServer::onApiAdminUserUpdate(JZHttpServerClient *client, const J
     // 普通管理员也不能把自己降级/禁用, 否则会把自己锁在外面。
     if (who.userId == id)
     {
+        // 自己改自己别走"重置": 随机密码 + 踢掉全部会话 = 自己立刻掉线且新密码可能没抄下来。
+        if (wantPassword)
+        {
+            respondJson(client, req, 400, Json::Value("修改自己的密码请用页头「改密码」(需要旧密码)"));
+            return;
+        }
         if ((wantRole && newRole != u.role) || (wantStatus && newStatus != u.status))
         {
             respondJson(client, req, 403, Json::Value("不能修改自己的角色或状态"));

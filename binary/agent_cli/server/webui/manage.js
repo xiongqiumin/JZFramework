@@ -82,7 +82,10 @@
     const tb = $('userTable').querySelector('tbody');
     tb.innerHTML = S.users.map(function (u) {
       const superAdmin = u.role === 'superadmin';
-      const lockedStatus = superAdmin || (S.me && S.me.id === u.id);
+      const self = !!(S.me && S.me.id === u.id);
+      const lockedStatus = superAdmin || self;
+      // 自己那行给「修改密码」(要旧密码, 不踢自己); 别人的行才是管理员「重置密码」(随机 + 踢线)。
+      // 超级管理员密码只能本人改, 别人的行只显示 —。
       return '<tr>' +
         '<td>' + JZ.esc(u.name) + '</td>' +
         '<td>' + roleLabel(u.role) + '</td>' +
@@ -92,9 +95,11 @@
         '<td class="jz-table__mono">' + JZ.fmtTime(u.createdAt) + '</td>' +
         '<td class="jz-table__mono">' + (u.lastLoginAt ? JZ.fmtTime(u.lastLoginAt) : '—') + '</td>' +
         '<td class="jz-table__num">' +
-        (superAdmin
-          ? '<span title="超级管理员密码请在服务器上用 init_db.py 重置" style="opacity:.4">—</span>'
-          : '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-resetpw="' + JZ.esc(u.id) + '">重置密码</button>') + ' ' +
+        (self
+          ? '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-changepw="1">修改密码</button>'
+          : (superAdmin
+            ? '<span title="超级管理员密码只能本人修改" style="opacity:.4">—</span>'
+            : '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-resetpw="' + JZ.esc(u.id) + '">重置密码</button>')) + ' ' +
         (lockedStatus
           ? '<span title="超级管理员不可禁用；也不能操作自己" style="opacity:.4">—</span>'
           : '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-toggle="' + JZ.esc(u.id) +
@@ -112,6 +117,13 @@
           passwordDialog('密码已重置', j.password);
           return loadUsers();
         }).catch(function (e) { JZ.toast(e.message, 'fail'); });
+      });
+    });
+    // 自己那行: 复用页头的改密弹窗(site-header.js 暴露的 JZPassword), 不再复制一份表单
+    Array.prototype.forEach.call(tb.querySelectorAll('[data-changepw]'), function (el) {
+      el.addEventListener('click', function () {
+        if (window.JZPassword) window.JZPassword.open();
+        else JZ.toast('改密码面板未加载，请刷新页面', 'warn');
       });
     });
     Array.prototype.forEach.call(tb.querySelectorAll('[data-toggle]'), function (el) {

@@ -116,7 +116,7 @@ endif()
 #     以**单例模块**形式加入(见文件末尾的 JZ_SINGLE_MODULES)。放进普通模块会把它的源码编进
 #     JZFramework(全局 C++14) 里, 既编不过也污染核心库。
 set(JZ_MODULE_LIST JZCore JZNet JZAgent JZAudio JZCamera JZCoroutine JZCrashReport
-        JZFrp JZGpio JZHttpServer JZJson JZMcpServer JZModbus JZNode
+        JZFrp JZGpio JZHttpServer JZJson JZDatabase JZMcpServer JZModbus JZNode
         JZOTA JZSensor JZSerialPort JZTest JZCompress JZXml JZDocument)
 
 # JZWidget(自绘 UI)依赖平台窗口/字体等能力, 目前只在 Windows 下参与构建。

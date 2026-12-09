@@ -1260,21 +1260,32 @@ void JZAgentHttpServer::onCliTaskEnd(const std::string &taskId, const Json::Valu
     // 这条是 bot 互派的子任务 -> 让父 bot 接着走一轮(异步回收端)
     chatWakeParent(taskId);
 
+    // 先把同步等待方摘下来, 并抓一份"这一轮终态"的快照 —— 下面的补录会把同一个 taskId
+    // 接着开成新一轮(recordContinue), 再拿 rec 现算就把回包状态写成 SUBMITTED 了。
     auto pit = m_taskWaiters.find(taskId);
-    if (pit == m_taskWaiters.end())
+    const bool hasWaiter = (pit != m_taskWaiters.end());
+    TaskWaiter pt;
+    Json::Value doneJson;
+    if (hasWaiter)
+    {
+        pt = pit->second;
+        m_taskWaiters.erase(pit);
+        doneJson = rec ? m_cliLink->taskJson(*rec) : Json::Value(Json::objectValue);
+    }
+
+    // 竞态窗口漏掉的插队消息: 任务已终态, 补 recordContinue。
+    // ⚠ 必须在 waiter 判断之前 —— 群聊派活走 submitTask(body, nullptr) 不登记 waiter,
+    //   放到 return 后面的话正常 COMPLETED 永远补不上(只有失败路径 onCliTaskFailed 能补)。
+    flushTaskMissInputs(taskId);
+
+    if (!hasWaiter)
     {
         jzInfo().noquote().nospace() << "任务结束(无提交方在等): " << taskId;
         return;
     }
 
-    TaskWaiter pt = pit->second;
-    m_taskWaiters.erase(pit);
-    flushTaskMissInputs(taskId);   // 竞态窗口漏掉的插队消息: 任务已终态, 补 recordContinue
-
     // 同步等待方拿到的也是 A2A Task, 与 GetTask / SubscribeToTask 同一形状
-    respondJsonAsync(pt.client, 200,
-                     rec ? m_cliLink->taskJson(*rec) : Json::Value(Json::objectValue),
-                     pt.acceptEncoding);
+    respondJsonAsync(pt.client, 200, doneJson, pt.acceptEncoding);
     jzInfo().noquote().nospace() << "任务完成: " << taskId << "  agent=" << pt.agentId
                                  << "  state=" << (rec ? rec->state : string(kStateUnknown));
 }
@@ -2581,20 +2592,6 @@ void JZAgentHttpServer::onApiAgentSystemPrompt(JZHttpServerClient *client, const
         const string text = e["data"].get("text", "").asString();
         if (!text.empty())
             prompt = text;
-    }
-    // 兼容老记录: ctx 里若真有 system 消息也能读出来。
-    Json::Value ctx = m_cliLink->loadContextFile(rec->contextId);
-    if (prompt.empty() && ctx.isObject() && ctx["history"].isArray())
-    {
-        const Json::Value &hist = ctx["history"];
-        for (Json::ArrayIndex i = 0; i < hist.size(); ++i)
-        {
-            if (!hist[i].isObject() || hist[i].get("role", "").asString() != "system")
-                continue;
-            const string text = hist[i].get("content", "").asString();
-            if (!text.empty())
-                prompt = text;   // 取最后一条 system, 即当前生效的那份
-        }
     }
     if (prompt.empty())
     {

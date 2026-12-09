@@ -114,10 +114,11 @@ public:
                           const std::string &contextId = std::string(),
                           const std::string &origin = std::string()) const;
 
-    // ---- 会话上下文存档: 一个 contextId 一个文件(data/ctx/<id>.json) ----
+    // ---- 会话上下文存档: 一个 contextId 一个文件(data/ctx/<id>.json, 内容是 JSONL) ----
     std::string contextFile(const std::string &contextId) const;
-    void saveContextFile(const std::string &contextId, const Json::Value &ctx);
     Json::Value loadContextFile(const std::string &contextId) const;   // 没有 → null
+    // 追加一条记录(一行): 只写新字节, 不重写已有内容。
+    void appendContextRecord(const std::string &contextId, const Json::Value &rec);
     void applyContextMessage(const std::string &taskId, const Json::Value &msg);
     void dropContextIfUnused(const std::string &contextId);
 

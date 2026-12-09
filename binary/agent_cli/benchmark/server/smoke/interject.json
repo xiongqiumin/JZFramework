@@ -1,0 +1,11 @@
+{
+  "name": "smoke_interject",
+  "purpose": "插队冒烟: setup 让 bot 用 terminal_run 真跑一条 sleep 10 的命令(任务处于 WORKING), C++ 再 @ 它 —— server 走插队(HubPackTaskInput)而不是新派活/空闲接着说。verify 直接读 ctx 存档, 检查插进去的这一轮文本带「说话人 + 上次派活之后的群聊」、当前消息不重复、任务链没被 recordContinue 改写。",
+  "prompt": "补充一个要求：在结果里加一行「插队已收到」 INTERJECT-SMOKE-CASE",
+  "maxAttempts": 1,
+  "timeout": 150,
+  "allowTerminal": true,
+  "setup": "interject_setup.py",
+  "verify": "python ${data}/smoke/interject_verify.py --server ${server} --token ${token} --channel ${channel} --bot ${bot} --bot-name ${botName} --space ${space} --admin-name ${adminName} --customer-token ${customerToken} --customer-id ${customerId} --customer-name ${customerName} --root ${root} --server-data ${serverData}",
+  "retryHint": ""
+}

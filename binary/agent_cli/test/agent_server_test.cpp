@@ -118,6 +118,9 @@ struct ServerCase
     std::string verifyCmd;    // 页面产物验证(后续接入); 为空 = 不做产物检查
     std::string judge;        // 评分标准(后续接入)
     std::string sourceDir;
+    // 给 bot 开终端工具: 只有需要"让 bot 忙起来"的用例(插队/停止执行)才打开 ——
+    // 默认关着, 评测里的 bot 不该随手跑命令改机器。
+    bool allowTerminal = false;
 };
 
 static bool parseCaseObject(const Json::Value &root, const std::string &src, ServerCase &c)
@@ -141,6 +144,7 @@ static bool parseCaseObject(const Json::Value &root, const std::string &src, Ser
                   ? root["judge"].asString() : "";
     c.retryHint = (root.isMember("retryHint") && root["retryHint"].isString())
                       ? root["retryHint"].asString() : "";
+    c.allowTerminal = root.isMember("allowTerminal") && root["allowTerminal"].asBool();
     {
         std::string s = src;
         size_t p = s.find_last_of("/\\");
@@ -692,6 +696,8 @@ private:
         tools.append("file_sync");         // 群文件空间用例: 本地产物同步到 server 群空间
         tools.append("write_file");        // file_sync 的产物要先生成在本地 workspace
         tools.append("group_info");        // 群信息: 群名/成员/聊天记录/群空间已有文件
+        if (m_case.allowTerminal)
+            tools.append("terminal_run");  // 插队用例: bot 要能跑命令(sleep)把自己弄成"在跑"
         bot["tools"] = tools;
         Json::Value bots(Json::arrayValue);
         bots.append(bot);
@@ -723,7 +729,7 @@ private:
         term["trustedDirs"] = Json::Value(Json::arrayValue);
         term["shellProgram"] = "";
         term["programs"] = Json::Value(Json::objectValue);
-        term["allowTerminal"] = false;
+        term["allowTerminal"] = m_case.allowTerminal;
         term["allowFileTools"] = true;   // write_file 在文件工具组里注册, 页面用例需要它
         term["profile"] = "standard";
         cli["terminal"] = term;
@@ -909,7 +915,8 @@ private:
             [this](int st, const Json::Value &j, const std::string &err) {
                 if (st != 200 || !j.isObject()) { failCase("建 bot 失败: " + jsonErr(st, j, err)); return; }
                 const Json::Value &bot = j["bot"];
-                m_botKey = bot.get("id", "").asString();
+                // server 的 botJsonOf 只给 userId(= users.id), 没有 id 别名
+                m_botKey = bot.get("userId", bot.get("id", "")).asString();
                 m_botName = bot.get("name", "").asString();
                 if (m_botKey.empty()) { failCase("建 bot 响应缺 id"); return; }
                 stepAddBot();
@@ -1348,6 +1355,10 @@ private:
         std::string s = tpl;
         replaceAll(s, "${root}", root);
         replaceAll(s, "${data}", m_dataDir);
+        // server 自己的 dataDir(<caseDir>/data): ctx 存档、群空间、账号库都在这里。
+        // 插队用例要读 data/ctx/<ctxId>.json —— 插队不经过 recordContinue, A2A history 里
+        // 看不到那条 user 消息, 只有 ctx 存档里有。
+        replaceAll(s, "${serverData}", m_caseDir + "/data");
         replaceAll(s, "${build}", root);
         replaceAll(s, "${runtime}", "");
         // 让 verify 脚本能作为 HTTP 客户端继续提交/查询(环境仍由本程序构造)。

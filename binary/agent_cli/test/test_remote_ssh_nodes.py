@@ -92,10 +92,17 @@ def wait_tcp(port: int, timeout: float) -> bool:
     return False
 
 
+# /api/* 现在要登录会话(cookie jz_user / X-JZ-Token / Bearer), 脚本用 --token 或
+# 环境变量 JZ_TEST_TOKEN 注入一个真实 token; 空 = 不带(老的无鉴权 server 行为)。
+TOKEN = ""
+
+
 def http_json(url: str, body: dict | None, timeout: float) -> dict:
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(url, data=data,
-                                 headers={"Content-Type": "application/json"},
+    headers = {"Content-Type": "application/json"}
+    if TOKEN:
+        headers["X-JZ-Token"] = TOKEN
+    req = urllib.request.Request(url, data=data, headers=headers,
                                  method="GET" if body is None else "POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))

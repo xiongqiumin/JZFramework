@@ -9,6 +9,7 @@
 #include "JZNet/JZNetServer.h"
 
 #include <algorithm>
+#include <cstdio>        // remove/rename: ctx 整档重写
 #include <ctime>         // localtime_s: 计费高峰系数
 #include <fstream>
 #include <sstream>
@@ -901,7 +902,11 @@ int JZAgentCliServer::deleteTasksOfAgent(const std::string &agentId)
     return removed;
 }
 
-// ---- 会话上下文存档: data/ctx/<contextId>.json, 一个会话一个文件, 每次整体覆盖 ----
+// ---- 会话上下文存档: data/ctx/<contextId>.json, 一个会话一个文件 ----
+// 内容是 JSONL, 一行一条记录, 只追加:
+//   {"t":"msg","m":{...}}     一条历史消息
+//   {"t":"usage","u":{...}}   usage 快照(读到就覆盖)
+// 一条消息只追加一次(代价 O(1)); 崩在写一半也只毁掉最后一行, 其余照样能读。
 string JZAgentCliServer::contextFile(const string &contextId) const
 {
     string safe;
@@ -918,18 +923,43 @@ string JZAgentCliServer::contextFile(const string &contextId) const
     return m_ctxDir + "/" + safe + ".json";
 }
 
-void JZAgentCliServer::saveContextFile(const string &contextId, const Json::Value &ctx)
+// 追加一条记录(一行)。只写新字节, 不碰已有内容。
+void JZAgentCliServer::appendContextRecord(const string &contextId, const Json::Value &rec)
 {
-    if (m_ctxDir.empty() || contextId.empty() || !ctx.isObject())
+    if (m_ctxDir.empty() || contextId.empty() || !rec.isObject())
         return;
     const string path = contextFile(contextId);
-    ofstream ofs(path, ios::binary | ios::trunc);
+
+    // 上次崩在写一半时尾行没有换行, 新记录会粘上去一起作废: 先补一个换行,
+    // 让那半行自成一个坏行(读时跳过), 这条不受影响。
+    bool needNewline = false;
+    {
+        ifstream chk(path, ios::binary | ios::ate);
+        if (chk)
+        {
+            const std::streamoff n = chk.tellg();
+            if (n > 0)
+            {
+                chk.seekg(n - 1);
+                char c = 0;
+                if (chk.get(c))
+                    needNewline = (c != '\n');
+            }
+        }
+    }
+
+    ofstream ofs(path, ios::binary | ios::app);
     if (!ofs)
     {
-        jzWarning() << "会话上下文写不进去:" << path.c_str();
+        jzWarning() << "会话上下文追加失败:" << path.c_str();
         return;
     }
-    ofs << Json::FastWriter().write(ctx);
+    if (needNewline)
+        ofs << '\n';
+    ofs << Json::FastWriter().write(rec);
+    ofs.flush();
+    if (!ofs)
+        jzWarning() << "会话上下文追加失败(可能只写了半行):" << path.c_str();
 }
 
 Json::Value JZAgentCliServer::loadContextFile(const string &contextId) const
@@ -940,12 +970,65 @@ Json::Value JZAgentCliServer::loadContextFile(const string &contextId) const
     ifstream ifs(path, ios::binary);
     if (!ifs)
         return Json::Value();      // 没存过(新会话 / 老记录 / 已清理): 从零开始
-    std::stringstream ss;
-    ss << ifs.rdbuf();
-    Json::Value j;
-    if (!parseJsonText(ss.str(), j) || !j.isObject())
-        return Json::Value();
-    return j;
+
+    Json::Value ctx;               // 逐行拼出来的 ctx; null = 一行都没读到
+    auto ensureCtx = [&ctx]() -> Json::Value &
+    {
+        if (!ctx.isObject())
+        {
+            ctx = Json::Value(Json::objectValue);
+            ctx["history"] = Json::Value(Json::arrayValue);
+        }
+        else if (!ctx["history"].isArray())
+            ctx["history"] = Json::Value(Json::arrayValue);
+        return ctx;
+    };
+    auto appendMsg = [&ensureCtx](const Json::Value &m)
+    {
+        if (m.isObject())
+            ensureCtx()["history"].append(m);
+    };
+
+    string line;
+    int badLines = 0;
+    while (std::getline(ifs, line))
+    {
+        if (line.empty() || line == "\r")
+            continue;
+        Json::Value j;
+        if (!parseJsonText(line, j) || !j.isObject())
+        {
+            ++badLines;            // 崩在写一半的尾行 / 脏行: 只丢这一条
+            continue;
+        }
+        const string t = j.get("t", "").asString();
+        if (t == "msg")
+        {
+            appendMsg(j["m"]);
+            continue;
+        }
+        if (t == "usage")
+        {
+            ensureCtx()["usage"] = j["u"];
+            continue;
+        }
+        ++badLines;
+    }
+
+    if (!ctx.isObject())
+        return Json::Value();      // 全是坏行: 当新会话
+    if (!ctx["usage"].isObject())
+    {
+        ctx["usage"] = Json::Value(Json::objectValue);
+        ctx["usage"]["prompt_tokens"] = 0;
+        ctx["usage"]["completion_tokens"] = 0;
+        ctx["usage"]["total_tokens"] = 0;
+        ctx["usage"]["cached_tokens"] = 0;
+    }
+    if (badLines > 0)
+        jzWarning() << "会话上下文跳过 " << to_string(badLines).c_str()
+                    << " 行坏记录:" << path.c_str();
+    return ctx;
 }
 
 void JZAgentCliServer::applyContextMessage(const string &taskId, const Json::Value &msg)
@@ -974,12 +1057,26 @@ void JZAgentCliServer::applyContextMessage(const string &taskId, const Json::Val
         ctx["usage"]["cached_tokens"] = 0;
     }
 
-    Json::Value &hist = ctx["history"];
     Json::Value stamped = msg;
     stamped["taskId"] = taskId;
-    hist.append(stamped);
+    // 群聊派活: 这条 user 消息对应群里的 seq(创建/续聊时记的游标)。盖上以后才能拿它
+    // 和 channel_meta.last_msg_seq 对账, 判断上下文有没有缺条。cli 侧 fromJson 不认这个
+    // 字段, 不会传给模型。
+    if (stamped.get("role", "").asString() == "user" && !stamped.isMember("seq")
+        && r->billing.isObject())
+    {
+        const Json::Int64 seq = r->billing.get("lastMsgSeq", (Json::Int64)0).asInt64();
+        if (seq > 0)
+            stamped["seq"] = seq;
+    }
 
-    saveContextFile(id, ctx);
+    ctx["history"].append(stamped);
+
+    // 落盘只追加这一条, 不再整档重写。
+    Json::Value rec(Json::objectValue);
+    rec["t"] = "msg";
+    rec["m"] = stamped;
+    appendContextRecord(id, rec);
     m_contextCache[id] = ctx;
 }
 

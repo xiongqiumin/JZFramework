@@ -26,6 +26,26 @@ from test_server_tasks import (  # noqa: E402
     artifact_text, cancel, state, submit_async, wait_online, wait_status,
 )
 
+def load_ctx(path: str) -> dict:
+    """读 ctx 存档: JSONL, 一行一条记录。"""
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    ctx = {"history": []}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        rec = json.loads(line)          # 落盘格式就是 JSONL, 解析不了就是坏档
+        t = rec.get("t")
+        if t == "msg":
+            msg = rec.get("m")
+            if isinstance(msg, dict):
+                ctx["history"].append(msg)
+        elif t == "usage":
+            ctx["usage"] = rec.get("u") or {}
+    return ctx
+
+
 TOOL_ROUNDS = 60
 WORKING = {"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}
 
@@ -112,9 +132,13 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent-cli", required=True)
     ap.add_argument("--agent-server", required=True)
+    ap.add_argument("--token", default=os.environ.get("JZ_TEST_TOKEN", ""),
+                    help="登录会话 token(server 的 /api/* 要鉴权), 也可用 JZ_TEST_TOKEN")
     args = ap.parse_args(argv)
     agent_cli = os.path.abspath(args.agent_cli)
     agent_server = os.path.abspath(args.agent_server)
+    import test_remote_ssh_nodes as _trn
+    _trn.TOKEN = args.token
 
     tmp = tempfile.mkdtemp(prefix="jz_event_refresh_")
     ws, logs = os.path.join(tmp, "ws"), os.path.join(tmp, "logs")
@@ -210,8 +234,7 @@ def main(argv=None) -> int:
         history = []
         while time.time() < deadline:
             if os.path.exists(ctx_path):
-                with open(ctx_path, "r", encoding="utf-8") as f:
-                    history = json.load(f).get("history") or []
+                history = load_ctx(ctx_path).get("history") or []
                 if len(history) >= 3:
                     break
             time.sleep(0.05)
@@ -240,7 +263,9 @@ def main(argv=None) -> int:
             big_history.append({"role": "assistant", "kind": "message",
                                 "content": "reply-%d-%s" % (i, big)})
         with open(ctx_path, "w", encoding="utf-8") as f:
-            json.dump({"history": big_history, "usage": {}}, f)
+            for m in big_history:
+                f.write(json.dumps({"t": "msg", "m": m}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"t": "usage", "u": {}}, ensure_ascii=False) + "\n")
         ManyEventsLlm.saw_big_ctx = False
         cont = http_json("http://127.0.0.1:%d/api/tasks" % port_http, {
             "agentId": "a1",

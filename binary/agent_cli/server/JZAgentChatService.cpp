@@ -2748,9 +2748,24 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
                 const uint64_t conn = m_cliLink->connOf(agentId);
                 if (conn != 0)
                 {
+                    // 插队也带"说话人 + 上次派活之后的群聊": 只发裸文本时 bot 不知道这话是谁说的、
+                    // 之前群里聊了什么(群聊是多人场景), 与空闲路径的 prompt 口径对齐。
+                    // 不带首轮 preamble(群名/文件约定) —— 那条任务链的首轮已经注进 ctx 了,
+                    // 每轮重发只会在 history 里堆重复。
+                    // 不描述"插队/追加"(调度细节模型不需要知道): 群背景 + 一行带说话人的当前消息。
+                    // 当前消息与背景每条同格式, 但顶格(不缩进)以区分"要处理的这条"。
+                    // 「请处理这条消息」是 chatContextualPrompt 用的去重标记: 这条文本被
+                    // taskInputMiss 缓存后由 flushTaskMissInputs 补提交(recordContinue)时,
+                    // 不会再被套一层群聊背景。
+                    string inputText;
+                    if (!history.empty())
+                        inputText += "以下是群聊里最近的对话:\n" + history + "\n";
+                    inputText += "请处理这条消息:\n";
+                    inputText += "{\"user\": " + jsonQuoteUtf8(who.name)
+                                 + ", \"content\": " + jsonQuoteUtf8(msg.text) + "}";
                     JZHubPackTaskInput input;
                     input.taskId = chainTaskId;
-                    input.text = msg.text;
+                    input.text = inputText;
                     m_cliLink->sendPack(conn, &input);
                 }
                 m_chatLastDispatchSeq[seqKey] = msg.seq;   // 插队消息已进群, 游标推进
@@ -3071,10 +3086,11 @@ std::string JZAgentHttpServer::chatContextualPrompt(const std::string &taskId, c
         if (parts.isArray() && parts.size() && parts[0].isObject())
             raw = parts[0].get("text", "").asString();
     }
-    // 已经是带群聊背景的 prompt 了(前一轮/控制台继续说带过来的): 别再套一层,
-    // 否则 A2A history 里会出现 "在群里继续说了 → 以下是群聊里最近的对话 → ..." 反复嵌套。
+    // 已经是带群聊背景的 prompt 了(前一轮/控制台继续说/插队带过来的): 别再套一层,
+    // 否则 A2A history 里会出现 "请处理这条消息 → 以下是群聊里最近的对话 → ..." 反复嵌套。
     if (raw.find("在群里 @ 了你") != string::npos ||
         raw.find("在群里继续说了") != string::npos ||
+        raw.find("请处理这条消息") != string::npos ||
         raw.find("以下是群聊里最近的对话") != string::npos)
         return string();
 

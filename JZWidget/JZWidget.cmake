@@ -8,16 +8,13 @@ if(EMSCRIPTEN)
     # 渲染 = Canvas2D (把 JZDrawTask 回放到 canvas 2D 上下文), 窗口 = canvas + 透明 textarea
     # (输入法交给浏览器, composition 事件翻成 JZImeEvent), 重绘 = requestAnimationFrame。
     #
-    # ⚠ 移植尚未完成: Windows 主源列表里的下面这些文件还带着平台专属实现, 逐个加
-    #    __EMSCRIPTEN__ 分支之后才会纳入本分支 ——
-    #      JZWindow.cpp        (JZWin32Thread 消息循环 / wakeUp)
-    #      JZScreen.cpp        (显示器枚举 / 抓屏)
-    #      JZAbstractTextEdit.cpp (IMM / 剪贴板)
-    #      JZMenu.cpp / JZListWidget.cpp / JZTreeWidget.cpp / JZComboBox.cpp (弹出窗口 / 键状态)
-    #      JZFileDialog.cpp / JZDesktopServices.cpp / JZPrinter.cpp (系统对话框 / shell)
-    #      windows/ 下两个后端 (Direct2D / Win32 窗口) 不进本分支。
-    #    因此本分支当前只能单独编译 browser/ 下的两个后端, 还不能链接出完整应用;
-    #    这样安排是为了让"每一步都能单独编过", 避免一次性大改。
+    # 现状: 整棵控件树 + 全部控件都已纳入本分支(与 Windows 主列表一一对应), 只排除三处:
+    #   · windows/ 下两个后端 (Direct2D / Win32 窗口) —— 浏览器换 browser/ 的后端;
+    #   · JZScreen.cpp —— 显示器枚举/抓屏, 浏览器版是 browser/JZScreenBrowser.cpp;
+    #   · JZUiMcpTools.cpp —— 依赖 JZMcpServer 模块(wasm 不编)。
+    # 平台差异都收在源文件内部的 #if 分支里(见各文件注释):
+    #   IME 组字窗/候选窗 -> 交给代理 textarea; 剪贴板 -> 待接 navigator.clipboard(现为空);
+    #   文件对话框 -> 空实现(返回"取消"); 键码统一用 JZKey::Key_*(不再引 windows.h)。
     # 多线程(-pthread)时: 业务线程的后端是 JZMainThreadRenderBackend —— render() 里
     # 把 JZLayer 交给主线程的 JZCanvas2DBackend 回放并**同步等待**, 不做 drawList 序列化。
     # 平台无关的那批(控件树/绘制任务/事件/布局/动画/窗口壳): 它们内部只调后端接口,
@@ -83,6 +80,60 @@ if(EMSCRIPTEN)
     convert_to_abs_paths(JZ_WASM_CORE_SOURCES)
     target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_WASM_CORE_SOURCES})
 
+    # ---- 控件层: 与 Windows 主列表逐项对应(顺序也照抄, 便于对照维护) ----
+    # 这些控件本身没有一处 Win32 调用: 窗口/弹层/菜单都走 JZWindow 后端,
+    # 键码/屏幕尺寸走 JZKey / JZScreen, 系统对话框见 JZFileDialog 的平台分支。
+    set(JZ_WASM_WIDGET_SOURCES
+        JZAbstractAnimation.h   JZAbstractAnimation.cpp
+        JZPropertyAnimation.h   JZPropertyAnimation.cpp
+        JZAnimationGroup.h      JZAnimationGroup.cpp
+        JZPushButton.h          JZPushButton.cpp
+        JZLabel.h               JZLabel.cpp
+        JZImageLabel.h          JZImageLabel.cpp
+        JZImageWriter.h         JZImageWriter.cpp
+        JZMainWindow.h          JZMainWindow.cpp
+        JZChart.h               JZChart.cpp
+        JZDialog.h              JZDialog.cpp
+        JZMessageBox.h          JZMessageBox.cpp
+        JZStackedWidget.h       JZStackedWidget.cpp
+        JZTabWidget.h           JZTabWidget.cpp
+        JZAiDriver.h            JZAiDriver.cpp
+        JZScrollArea.h          JZScrollArea.cpp
+        JZAbstractViewWidget.h  JZAbstractViewWidget.cpp
+        JZListWidget.h          JZListWidget.cpp
+        JZSlider.h              JZSlider.cpp
+        JZSpinBox.h             JZSpinBox.cpp
+        JZScrollBar.h           JZScrollBar.cpp
+        JZGroupBox.h            JZGroupBox.cpp
+        JZSplitter.h            JZSplitter.cpp
+        JZProgressBar.h         JZProgressBar.cpp
+        JZSwitch.h              JZSwitch.cpp
+        JZCheckbox.h            JZCheckbox.cpp
+        JZRadioButton.h         JZRadioButton.cpp
+        JZButtonGroup.h         JZButtonGroup.cpp
+        JZComboBox.h            JZComboBox.cpp
+        JZUndoStack.h           JZUndoStack.cpp
+        JZTextImageMap.h        JZTextImageMap.cpp
+        JZAbstractTextEdit.h    JZAbstractTextEdit.cpp
+        JZLineEdit.h            JZLineEdit.cpp
+        JZTextEdit.h            JZTextEdit.cpp
+        JZTableWidget.h         JZTableWidget.cpp
+        JZTreeWidget.h          JZTreeWidget.cpp
+        JZMenuBar.h             JZMenuBar.cpp
+        # 系统集成: Windows 走 shell/打印/文件对话框, 浏览器走文件内 #if 分支
+        JZDesktopServices.h     JZDesktopServices.cpp
+        JZPrinter.h             JZPrinter.cpp
+        JZFileDialog.h          JZFileDialog.cpp
+        JZDateEdit.h            JZDateEdit.cpp
+        JZDoubleSpinBox.h       JZDoubleSpinBox.cpp
+        # .ui 的解析/方言 + C++ 建控件(与 Windows 分支同一套)
+        JZUiParser.h            JZUiParser.cpp
+        JZUiLoader.h            JZUiLoader.cpp
+        JZUiCppGen.h            JZUiCppGen.cpp
+    )
+    convert_to_abs_paths(JZ_WASM_WIDGET_SOURCES)
+    target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_WASM_WIDGET_SOURCES})
+
     set(JZ_BROWSER_SOURCES
         browser/JZCanvas2DBackend.h
         browser/JZCanvas2DBackend.cpp
@@ -94,6 +145,11 @@ if(EMSCRIPTEN)
     convert_to_abs_paths(JZ_BROWSER_SOURCES)
     target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_BROWSER_SOURCES})
     target_include_directories(${JZ_MODULE_TARGET} PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
+
+    # ⚠ 不嵌 emoji 图集(Twemoji PNG): 浏览器 Canvas2D 的 fillText 直接画系统彩色 emoji,
+    #   JZEmojiImageMap 在 __EMSCRIPTEN__ 下恒返回"没这张图", 绘制走字体降级(见该 .cpp)。
+    #   省下 ~470KB 资源 + 每条 emoji 的解码/缩放缓存; Windows 分支仍保留图集
+    #   (D2D 1.0 画不出彩色字形, 要直画需换 D2D 1.1 DeviceContext + ENABLE_COLOR_FONT)。
 
     # 前端桥: 页面里必须先加载这两个 JS, 再加载 wasm 产物(顺序任意, 二者互不依赖)。
     set(JZ_BROWSER_WEB_DIR "${CMAKE_BINARY_DIR}/web")

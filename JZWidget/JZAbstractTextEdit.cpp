@@ -19,10 +19,19 @@
 #include <cstring>
 #include <fstream>
 
+#if !defined(_WIN32)
+#include "JZDebug.h"   // 剪贴板等"本平台暂未接入"的提示
+#endif
+
+// IME(组字窗/候选窗定位)与剪贴板在 Windows 上走 IMM / 剪贴板 API; 浏览器上这两件事
+// 由页面负责(候选窗由浏览器按代理 textarea 的 caret 摆, 组字串仍由本控件自绘),
+// 所以下面只有 Windows 才引这些头, 平台差异集中在文件里几处 #if 分支。
+#if defined(_WIN32)
 // windows.h 会定义 min/max 宏, 不加这个 std::min/std::max 会被破坏
 #define NOMINMAX
 #include <windows.h>
 #include <imm.h>
+#endif
 
 namespace {
 
@@ -121,7 +130,10 @@ long long nowMs()
 // 超过 5 秒另起一步 (2026-09-03 约定)。
 const long long kUndoMergeWindowMs = 5000;
 
-// 所属原生窗口句柄; 窗口尚未创建 (惰性) 时返回 nullptr
+// 所属原生窗口句柄; 窗口尚未创建 (惰性) 时返回 nullptr。
+// 浏览器里没有 HWND(后端给的 handle 是 canvas id), 一律 nullptr —— 于是 IME 位置会走
+// updateIMEWindowPos 的"自己动不了 IMM"分支, 交给窗口后端(imeSetPosition)处理。
+#if defined(_WIN32)
 HWND nativeHwndOf(JZWidget* w)
 {
     JZWindow* win = w->window();
@@ -135,6 +147,13 @@ LONG toPhysical(int v, float scale)
 {
     return static_cast<LONG>(v * scale + 0.5f);
 }
+#else
+void* nativeHwndOf(JZWidget* w)
+{
+    (void)w;
+    return nullptr;
+}
+#endif
 
 // 求"像素宽度不超过 maxW 的最大码点数"。用于组字期间把与组字区重叠的文本
 // 按像素宽度切成"可绘制前缀"。
@@ -2069,6 +2088,7 @@ bool JZAbstractTextEdit::imeWindowRect(JZRect& lineRect, JZPoint& candPos) const
     // 候选窗左上角: 当前输入行正下方
     candPos = JZPoint(sBot.x() + kImeCandOffsetX, sBot.y() + kImeCandOffsetY);
 
+#if defined(_WIN32)
     // —— 调试: 设置环境变量 JZ_IME_DEBUG=1 后, 把算出的候选框坐标与窗口屏幕矩形
     // 写到 %TEMP%/jz_ime.log。用于判断"坐标算错"还是"算对了但输入法不认"。——
     if (getenv("JZ_IME_DEBUG")) {
@@ -2084,6 +2104,9 @@ bool JZAbstractTextEdit::imeWindowRect(JZRect& lineRect, JZPoint& candPos) const
           << lineRect.top() << "," << lineRect.right() << "," << lineRect.bottom()
           << ") candPos=(" << candPos.x() << "," << candPos.y() << ")\n";
     }
+#else
+    (void)win;
+#endif
     return true;
 }
 
@@ -2139,6 +2162,14 @@ void JZAbstractTextEdit::updateIMEWindowPos()
     if (!imeWindowRect(lineRect, candPos))
         return;
 
+#if !defined(_WIN32)
+    // 浏览器/非 Windows: 候选窗由浏览器按代理 textarea 的 caret 自己摆, 我们只要把
+    // "输入行"这块矩形交给窗口后端(见 JZBrowserWindowBackend::imeSetPosition)。
+    // 组字串仍由本控件自绘, 所以这里不看 IMC, 也不做任何坐标换算。
+    if (JZWindow* win = window())
+        win->setImeWindowPos(lineRect, candPos);
+    return;
+#else
     // ⚠ 判据是"能不能拿到 IMC", 不是"有没有 nativeHandle": 虚拟桌面上的窗口也有句柄
     //   (那是 JZVirtualWindow 对象指针), 但它背后没有真 HWND, ImmGetContext 照样拿不到
     //   输入上下文 —— 那时这一份位置也得送出去, 否则候选框不跟虚拟桌面里的输入行走。
@@ -2187,10 +2218,12 @@ void JZAbstractTextEdit::updateIMEWindowPos()
     ImmSetCandidateWindow(hIMC, &cdf);
 
     ImmReleaseContext(hwnd, hIMC);
+#endif  // _WIN32
 }
 
 void JZAbstractTextEdit::cancelComposition()
 {
+#if defined(_WIN32)
     HWND hwnd = nativeHwndOf(this);
     if (hwnd) {
         HIMC hIMC = ImmGetContext(hwnd);
@@ -2199,6 +2232,11 @@ void JZAbstractTextEdit::cancelComposition()
             ImmReleaseContext(hwnd, hIMC);
         }
     }
+#else
+    // 浏览器: 让窗口后端清掉代理 textarea 里未上屏的组字(见 JZBrowser.imeCancel)
+    if (JZWindow* win = window())
+        win->cancelImeComposition();
+#endif
     m_composing = false;
     m_comp.clear();
     m_compAttr.clear();
@@ -2207,6 +2245,7 @@ void JZAbstractTextEdit::cancelComposition()
 
 void JZAbstractTextEdit::completeComposition()
 {
+#if defined(_WIN32)
     HWND hwnd = nativeHwndOf(this);
     if (hwnd) {
         HIMC hIMC = ImmGetContext(hwnd);
@@ -2215,6 +2254,9 @@ void JZAbstractTextEdit::completeComposition()
             ImmReleaseContext(hwnd, hIMC);
         }
     }
+#endif
+    // 非 Windows: "上屏"由浏览器的 compositionend 事件驱动(文本已经从 JZImeEvent 进来),
+    // 这里只清本地组字状态 —— 没有"让 IME 立即上屏"这种平台动作。
     m_composing = false;
     m_comp.clear();
     m_compAttr.clear();
@@ -2256,6 +2298,7 @@ void JZAbstractTextEdit::copyToClipboard()
 
     const std::string u8 = selectedText();
 
+#if defined(_WIN32)
     if (!OpenClipboard(nullptr))
         return;
     EmptyClipboard();
@@ -2272,6 +2315,12 @@ void JZAbstractTextEdit::copyToClipboard()
         }
     }
     CloseClipboard();
+#else
+    // 浏览器: 剪贴板只能异步(navigator.clipboard.writeText)且需要用户手势,
+    // 之后经 JZBrowser 桥补; 在此之前不做任何事 —— 不假装成功。
+    (void)u8;
+    jzWarning() << "剪贴板: 浏览器平台暂未接入 navigator.clipboard";
+#endif
 }
 
 void JZAbstractTextEdit::cutToClipboard()
@@ -2290,6 +2339,12 @@ void JZAbstractTextEdit::pasteFromClipboard()
     if (m_readOnly)
         return;
 
+#if !defined(_WIN32)
+    // 浏览器: readText 是异步的且受权限限制; 键盘里的 Ctrl+V 由 textarea 的 paste 事件
+    // 直接给文本(JZKeyEvent 的 text 非空), 不经过这里。
+    jzWarning() << "剪贴板: 浏览器平台暂未接入 navigator.clipboard";
+    return;
+#else
     if (!OpenClipboard(nullptr))
         return;
 
@@ -2326,4 +2381,5 @@ void JZAbstractTextEdit::pasteFromClipboard()
         }
     }
     CloseClipboard();
+#endif  // _WIN32
 }

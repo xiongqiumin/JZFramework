@@ -19,6 +19,8 @@
 #include <algorithm>
 
 #include "JZApplication.h"
+#include "JZFont.h"
+#include "JZLabel.h"
 #include "JZScreen.h"
 #include "main_window.h"
 
@@ -54,6 +56,16 @@ int main(int argc, char* argv[])
 
     g_window = new MainWindow();
     syncScreenSize();            // 必须在 show() 之前: 窗口一次就按最终尺寸/位置创建
+
+    // emoji 自检(仅 wasm 样例): 浏览器不嵌 Twemoji 图集, emoji 由 Canvas2D 的 fillText
+    // 直接按系统字形的彩色位图画出来 —— 这条标签用来肉眼确认"是彩色, 不是单色轮廓"。
+    JZLabel* emojiProbe = new JZLabel(g_window);
+    emojiProbe->setText("emoji: 😀 👍 ❤️ 🚀 🎉");
+    emojiProbe->setStyleSheet("font-size: 24px; color: #fff;");
+    emojiProbe->setGeometry(24, 200, 420, 40);
+    emojiProbe->show();
+    emojiProbe->raise();
+
     g_window->show();
 
     // 区域尺寸变化由 jz_browser_bridge.js 的 ResizeObserver 监听 -> jzBrowserResize 投递到 worker;

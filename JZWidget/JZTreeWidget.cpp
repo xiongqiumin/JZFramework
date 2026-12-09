@@ -11,10 +11,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+// 本文件不用任何 Win32 API(展开/滚动都是通用逻辑), 去掉 windows.h 以便 wasm 分支直接编。
 
 JZ_OBJECT_IMPL(JZTreeWidget, JZAbstractViewWidget)
 
@@ -533,12 +530,13 @@ void JZTreeWidget::mousePressEvent(JZMouseEvent* event)
 
 void JZTreeWidget::keyPressEvent(JZKeyEvent* event)
 {
+    // 键码用框架的 JZKey::Key_*(数值与 VK_* 相同), 不再依赖 <windows.h>
     switch (event->key()) {
-    case VK_UP:
-    case VK_DOWN: {
+    case JZKey::Key_Up:
+    case JZKey::Key_Down: {
         if (m_visible.empty()) { event->accept(); return; }
         int r = rowOfItem(m_current);
-        int idx = (r < 0) ? 0 : r + (event->key() == VK_UP ? -1 : 1);
+        int idx = (r < 0) ? 0 : r + (event->key() == JZKey::Key_Up ? -1 : 1);
         idx = std::max(0, std::min(idx, (int)m_visible.size() - 1));
         JZTreeWidgetItem* it = m_visible[idx].item;
         setCurrentItem(it);
@@ -547,7 +545,7 @@ void JZTreeWidget::keyPressEvent(JZKeyEvent* event)
         return;
     }
 
-    case VK_LEFT: {
+    case JZKey::Key_Left: {
         if (!m_current) { event->accept(); return; }
         if (!m_current->m_children.empty() && m_current->m_expanded)
             collapseItem(m_current);
@@ -557,7 +555,7 @@ void JZTreeWidget::keyPressEvent(JZKeyEvent* event)
         return;
     }
 
-    case VK_RIGHT: {
+    case JZKey::Key_Right: {
         if (!m_current) { event->accept(); return; }
         if (!m_current->m_children.empty() && !m_current->m_expanded)
             expandItem(m_current);
@@ -572,13 +570,13 @@ void JZTreeWidget::keyPressEvent(JZKeyEvent* event)
         return;
     }
 
-    case VK_RETURN:
+    case JZKey::Key_Return:
         if (m_current)
             itemActivated.emit(m_current);
         event->accept();
         return;
 
-    case VK_ESCAPE:
+    case JZKey::Key_Escape:
         event->ignore();   // 冒泡: Popup 型窗口按 Esc 隐藏
         return;
 

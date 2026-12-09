@@ -3,15 +3,14 @@
 #include "JZListWidget.h"
 #include "JZPainter.h"
 #include "JZFontMetrics.h"
+#include "JZScreen.h"
 #include <algorithm>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+// 本文件不用任何 Win32 API(尺寸/弹出窗都由框架自己算), 之前顺带引了 windows.h;
+// 现在去掉, 好让 wasm 分支也能直接编(emcc 没有 windows.h)。
 
 JZ_OBJECT_IMPL(JZComboBox, JZWidget)
 
@@ -170,11 +169,12 @@ void JZComboBox::showPopup()
     m_popupList->setGeometry(0, 0, width(), h);
     m_popup->resize(width(), h);
 
-    // 位置: combo 左下角; 屏幕下方放不下则向上翻
+    // 位置: combo 左下角; 屏幕下方放不下则向上翻。
+    // 屏幕高度走 JZScreen 的平台实现(Windows = 显示器, 浏览器 = 页面指定的屏幕区域),
+    // 不再直接问 GetSystemMetrics —— 后者在没 windows.h 的平台编不过。
     JZPoint below = mapToGlobal(JZPoint(0, height()));
     JZPoint above = mapToGlobal(JZPoint(0, 0)) - JZPoint(0, h);
-    float s = (window() && window()->device()) ? window()->device()->scale() : 1.0f;
-    int screenH = (int)(GetSystemMetrics(SM_CYSCREEN) / s);
+    const int screenH = JZScreen::primaryScreen().availableGeometry().height();
     JZPoint pos = (below.y() + h <= screenH) ? below : above;
 
     // 先定位再显示: moveScreen 惰性记录, createWindow 时作为初始位置

@@ -1,5 +1,8 @@
 #include "JZFileDialog.h"
 
+// 整个文件都是 Win32 对话框(commdlg / IFileDialog), 非 Windows 平台走文件末尾的空实现。
+#if defined(_WIN32)
+
 // 必须在 <windows.h> 之前定义 NOMINMAX, 否则 min/max 宏会与 JZStyleSet.h 等冲突。
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -237,3 +240,45 @@ std::string JZFileDialog::getExistingDirectory(JZWidget* parent,
         CoUninitialize();
     return result;
 }
+
+#else  // !_WIN32
+
+// 浏览器(WASM)/其它平台: 没有系统文件对话框。
+// 返回空 = "用户取消", 调用方按取消处理即可(不会崩, 也不会假装选中了文件)。
+// 真正在浏览器里选文件要走页面的 <input type="file">(异步回调), 那是 JZBrowser 桥
+// 之后要补的能力; 在此之前用空实现, 让整棵控件树能编出来、能跑起来。
+#include "JZDebug.h"
+
+std::string JZFileDialog::getOpenFileName(JZWidget* parent, const std::string& caption,
+                                          const std::string& dir, const std::string& filter)
+{
+    (void)parent; (void)caption; (void)dir; (void)filter;
+    jzWarning() << "JZFileDialog::getOpenFileName: 浏览器平台暂未接入 <input type=file>";
+    return std::string();
+}
+
+std::vector<std::string> JZFileDialog::getOpenFileNames(JZWidget* parent, const std::string& caption,
+                                                        const std::string& dir, const std::string& filter)
+{
+    (void)parent; (void)caption; (void)dir; (void)filter;
+    jzWarning() << "JZFileDialog::getOpenFileNames: 浏览器平台暂未接入 <input type=file>";
+    return std::vector<std::string>();
+}
+
+std::string JZFileDialog::getSaveFileName(JZWidget* parent, const std::string& caption,
+                                          const std::string& dir, const std::string& filter)
+{
+    (void)parent; (void)caption; (void)dir; (void)filter;
+    jzWarning() << "JZFileDialog::getSaveFileName: 浏览器平台暂未接入文件保存对话框";
+    return std::string();
+}
+
+std::string JZFileDialog::getExistingDirectory(JZWidget* parent, const std::string& caption,
+                                               const std::string& dir)
+{
+    (void)parent; (void)caption; (void)dir;
+    jzWarning() << "JZFileDialog::getExistingDirectory: 浏览器平台无目录选择对话框";
+    return std::string();
+}
+
+#endif  // _WIN32

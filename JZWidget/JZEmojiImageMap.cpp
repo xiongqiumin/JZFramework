@@ -7,12 +7,21 @@
 #include <cstdio>
 #include <vector>
 
+// 浏览器(WASM)不嵌 emoji 图集: Canvas2D 的 fillText 直接画系统彩色 emoji,
+// 于是这里一个资源也查不到, JZPainter/JZTextEmoji 走现成的"未命中图集 -> 字体绘制"降级。
+// 连带好处: wasm 构建不链接 JZWidget_emoji_resources(见 JZWidget.cmake), 省 ~470KB。
+#if !defined(__EMSCRIPTEN__)
+
 // jz_add_resources 为 assets/emoji/emoji.qrc 生成的注册入口 (prefix="/emoji")。
 // 资源**不会自动注册**, 必须显式调用; 这里在首次使用时懒调用一次,
 // 于是使用方无需关心初始化顺序。
 bool jzres_emoji_init();
 
+#endif  // !__EMSCRIPTEN__
+
 namespace {
+
+#if !defined(__EMSCRIPTEN__)
 
 // 只注册一次 (jzres_emoji_init 内部也幂等, 这里多加一层避免重复函数调用)
 void ensureEmojiResources()
@@ -23,6 +32,8 @@ void ensureEmojiResources()
     inited = true;
     jzres_emoji_init();
 }
+
+#endif  // !__EMSCRIPTEN__
 
 // 码点 -> Twemoji 风格的文件名片段 (小写十六进制, 无前导零)
 std::string codepointToKey(char32_t cp)
@@ -47,6 +58,11 @@ std::string joinKey(const std::vector<char32_t>& cps)
 // 从内置资源读一张 PNG 并解码; 不存在或解码失败返回 isNull()
 JZImage loadFromResources(const std::string& key)
 {
+#if defined(__EMSCRIPTEN__)
+    // 浏览器: 恒返回空 -> 上层按"图集里没有"处理, 退回字体绘制(Canvas2D 直接出彩色 emoji)。
+    (void)key;
+    return JZImage();
+#else
     ensureEmojiResources();             // 首次调用时注册内置 emoji 资源
 
     // 资源名格式固定为 ":/<group>/<path>" (jz_resources.py 生成时带 ':' 前缀),
@@ -63,6 +79,7 @@ JZImage loadFromResources(const std::string& key)
 
     return JZImage::decode(JZByteArray(reinterpret_cast<const char*>(res->data),
                                        res->size));
+#endif  // __EMSCRIPTEN__
 }
 
 // UTF-8 文本 -> 码点序列

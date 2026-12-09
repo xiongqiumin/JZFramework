@@ -11,10 +11,8 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+// 本文件不用任何 Win32 API(滚动/命中都由 JZAbstractViewWidget 的通用逻辑), 去掉 windows.h
+// 以便 wasm 分支直接编。
 
 JZ_OBJECT_IMPL(JZListWidget, JZAbstractViewWidget)
 

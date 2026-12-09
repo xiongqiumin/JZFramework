@@ -17,9 +17,11 @@
 #include <emscripten.h>
 
 #include <algorithm>
+#include <cstdio>
 
 #include "JZApplication.h"
 #include "JZFont.h"
+#include "JZFontMetrics.h"
 #include "JZLabel.h"
 #include "JZScreen.h"
 #include "main_window.h"
@@ -67,6 +69,19 @@ int main(int argc, char* argv[])
     emojiProbe->raise();
 
     g_window->show();
+
+    // 字体度量自检: 窗口创建后 JZMainThreadRenderBackend::init 已注册 Canvas TextMetrics
+    // 引擎(见 browser/JZCanvas2DFontEngine.cpp)。"iiiiiiiiii" 在 16px 下真实宽度约 35px,
+    // 而 estimateWidth 会按 0.55em 估成 80px —— 日志里是前者就说明引擎生效了。
+    {
+        const JZFont f(16);
+        printf("[font] i10=%d  cjk4=%d  height=%d asc=%d desc=%d\n",
+               JZFontMetrics::textWidth("iiiiiiiiii", f),
+               JZFontMetrics::textWidth("中文排版", f),
+               JZFontMetrics::textHeight(f),
+               JZFontMetrics::ascent(f),
+               JZFontMetrics::descent(f));
+    }
 
     // 区域尺寸变化由 jz_browser_bridge.js 的 ResizeObserver 监听 -> jzBrowserResize 投递到 worker;
     // 只有"尺寸跟随区域"的窗口(followArea)会跟着变 —— 本窗口显式 moveScreen 过, 宿主自己管。

@@ -142,6 +142,9 @@ if(EMSCRIPTEN OR ANDROID)
             browser/JZMainThreadRenderBackend.cpp
             browser/JZBrowserWindowBackend.h
             browser/JZBrowserWindowBackend.cpp
+            # 字体度量: Canvas TextMetrics -> JZFontMetrics(对称 Windows 的 D2DFontEngine)
+            browser/JZCanvas2DFontEngine.h
+            browser/JZCanvas2DFontEngine.cpp
             # 屏幕: 浏览器版(屏幕 = 页面指定区域/视口), 离屏合成与表情资源的 wasm 入口
             browser/JZScreenBrowser.cpp
             browser/JZRenderOpsBrowser.cpp
@@ -168,6 +171,9 @@ if(EMSCRIPTEN OR ANDROID)
             android/JZAndroidRenderSync.h
             android/JZScreenAndroid.cpp
             android/JZRenderOpsAndroid.cpp
+            # 字体度量: Java Paint.measureText -> JZFontMetrics(对称 wasm 的 Canvas TextMetrics)
+            android/JZAndroidFontEngine.h
+            android/JZAndroidFontEngine.cpp
         )
         # Android 仍需要内置 emoji 图集: Java 侧 Canvas 画彩色 emoji 尚未验证,
         # 先用与 Windows 同一份资源(JZEmojiImageMap 的"跳过图集"分支只对 __EMSCRIPTEN__)。

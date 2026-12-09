@@ -68,6 +68,60 @@
     return lines;
   }
 
+  // ==========================================================================
+  // 字体度量: 给 worker 的 JZFontMetrics 用(见 browser/JZCanvas2DFontEngine.cpp)。
+  //   · 入参 fontCss 是**绘制端拼好的同一串**(bold/italic/size/family), 保证
+  //     "测量宽度 == 显示宽度";
+  //   · 用独立的 1x1 离屏 canvas 测, 不动绘制上下文的状态;
+  //   · 结果在这边也缓存一层(按 css+文本), 因为跨线程往返比查表贵得多。
+  // ==========================================================================
+  var measureCanvas = null;
+  var measureCtx = null;
+  var measureWidthCache = Object.create(null);
+  var measureLineCache = Object.create(null);
+
+  function mctx() {
+    if (!measureCtx) {
+      measureCanvas = document.createElement('canvas');
+      measureCanvas.width = 8;
+      measureCanvas.height = 8;
+      measureCtx = measureCanvas.getContext('2d');
+    }
+    return measureCtx;
+  }
+
+  // 返回 [width, height]: width = 文本前进宽度; height = 行高(字体 em 盒 asc+desc)
+  function measureWidth(fontCss, text) {
+    var key = fontCss + '\u0001' + text;
+    var hit = measureWidthCache[key];
+    if (hit) return hit;
+    var g = mctx();
+    g.font = fontCss;
+    var m = g.measureText(text);
+    var r = [Math.ceil(m.width), lineOf(g, fontCss)[2]];
+    measureWidthCache[key] = r;
+    return r;
+  }
+
+  // 返回 [ascent, descent, height]: 只依赖字体, 与文本无关
+  function lineOf(g, fontCss) {
+    var hit = measureLineCache[fontCss];
+    if (hit) return hit;
+    g.font = fontCss;
+    var m = g.measureText('Hg\u4e2d');   // 取同时有升部/降部/中文字形的样本
+    var asc = Math.ceil(m.fontBoundingBoxAscent || m.actualBoundingBoxAscent || 0);
+    var desc = Math.ceil(m.fontBoundingBoxDescent || m.actualBoundingBoxDescent || 0);
+    if (asc + desc <= 0) {
+      // 个别浏览器不给 fontBoundingBox: 退化到 1.2em 的经验行高
+      var px = parseFloat(fontCss) || 14;
+      asc = Math.ceil(px * 0.95);
+      desc = Math.ceil(px * 0.25);
+    }
+    var r = [asc, desc, asc + desc];
+    measureLineCache[fontCss] = r;
+    return r;
+  }
+
   var api = {
     canvas: function (id) {
       return canvases[id] || document.getElementById(id) || null;
@@ -102,6 +156,17 @@
     destroy: function (id) {
       delete canvases[id];
       if (currentId === id) currentId = null;
+    },
+
+    // ---- 字体度量 (只读, 供 worker 的 JZFontMetrics 引擎调) ----
+    // text  -> [width, height]
+    measureText: function (fontCss, text) {
+      return measureWidth(fontCss, text || '');
+    },
+
+    // 无文本, 只看字体 -> [ascent, descent, height]
+    measureLine: function (fontCss) {
+      return lineOf(mctx(), fontCss);
     },
 
     beginFrame: function (id, clear) {

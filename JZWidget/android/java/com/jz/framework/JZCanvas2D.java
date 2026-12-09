@@ -249,6 +249,29 @@ public final class JZCanvas2D {
         m_canvas.drawText(text, ax, baseline, p);
     }
 
+    // ---- 字体度量 (只读, 语义对称 wasm 的 JZCanvas2D.measureText/measureLine) ----
+    // 与 drawText 同口径: 只认 "<size>px ..." 里的 size(绘制端也没用 family/bold/italic),
+    // 保证 "测量宽度 == 显示宽度"。
+    // ⚠ 会被业务线程调用(native 侧 attach 后直接 JNI): 用独立的 s_measurePaint + 方法锁,
+    //   不碰 UI 绘制用的 m_fill/m_stroke。
+    private static final Paint s_measurePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    public synchronized float measureTextWidth(int size, String text) {
+        if (text == null || text.isEmpty()) return 0f;
+        s_measurePaint.setTextSize(size > 0 ? size : 12);
+        return s_measurePaint.measureText(text);
+    }
+
+    // 返回 [ascent, descent, height]: 与原生引擎同一组量(ascent/descent 取正, height 含 leading)
+    public synchronized float[] measureLine(int size) {
+        s_measurePaint.setTextSize(size > 0 ? size : 12);
+        Paint.FontMetrics fm = s_measurePaint.getFontMetrics();
+        float ascent  = -fm.ascent;
+        float descent =  fm.descent;
+        float height  =  ascent + descent + fm.leading;
+        return new float[] { ascent, descent, height };
+    }
+
     public void destroy() {
         for (Bitmap b : m_images.values()) b.recycle();
         m_images.clear();

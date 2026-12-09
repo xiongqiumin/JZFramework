@@ -6,6 +6,7 @@
 // ⚠ 尚未编译验证(本机无 NDK/android.jar)。
 #include "JZAndroidJni.h"
 
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -80,6 +81,9 @@ struct Canvas2DMethods
     JZ_JNI_METHOD(drawImage,         "(IFFFF)V")
     JZ_JNI_METHOD(drawImageSrc,      "(IFFFFFFFF)V")
     JZ_JNI_METHOD(drawText,          "(Ljava/lang/String;FFFFIFLjava/lang/String;IIII)V")
+    // 字体度量(业务线程也会调, 见 JZAndroidFontEngine)
+    JZ_JNI_METHOD(measureTextWidth,  "(ILjava/lang/String;)F")
+    JZ_JNI_METHOD(measureLine,       "(I)[F")
 #undef JZ_JNI_METHOD
 
     // drawImage 的两个重载在 Java 里同名, 用不同 methodID 字段名区分(JNI 允许同名取两次)。
@@ -187,6 +191,8 @@ bool initCanvas2D(JNIEnv* e)
     JZ_GET(drawImage,         "drawImage",         "(IFFFF)V")
     JZ_GET(drawImageSrc,      "drawImage",         "(IFFFFFFFF)V")
     JZ_GET(drawText,          "drawText",          "(Ljava/lang/String;FFFFIFLjava/lang/String;IIII)V")
+    JZ_GET(measureTextWidth,  "measureTextWidth",  "(ILjava/lang/String;)F")
+    JZ_GET(measureLine,       "measureLine",       "(I)[F")
 #undef JZ_GET
 
     return m().instance && m().beginFrame && m().drawText && m().drawImageSrc;
@@ -275,6 +281,45 @@ void jzAndroidCanvasClearSurface(JNIEnv* e, int handle)
     if (!e || !JZAndroidJni::m().clearSurface)
         return;
     e->CallVoidMethod(JZAndroidJni::canvas2D(e), JZAndroidJni::m().clearSurface, (jint)handle);
+}
+
+// 字体度量: 业务线程也会调(不要求 UI 线程)。Java 侧用独立 Paint + 方法锁, 与绘制互不影响。
+int jzAndroidCanvasMeasureText(JNIEnv* e, int pixelSize, const char* utf8)
+{
+    if (!e || !JZAndroidJni::m().measureTextWidth || !utf8 || !*utf8)
+        return 0;
+    jobject canvas = JZAndroidJni::canvas2D(e);
+    if (!canvas)
+        return 0;
+    jstring js = e->NewStringUTF(utf8);
+    if (!js)
+        return 0;
+    const jfloat w = e->CallFloatMethod(canvas, JZAndroidJni::m().measureTextWidth,
+                                        (jint)pixelSize, js);
+    e->DeleteLocalRef(js);
+    return (int)std::ceil((double)w);
+}
+
+void jzAndroidCanvasMeasureLine(JNIEnv* e, int pixelSize, int* out)
+{
+    if (!out)
+        return;
+    out[0] = out[1] = out[2] = 0;
+    if (!e || !JZAndroidJni::m().measureLine)
+        return;
+    jobject canvas = JZAndroidJni::canvas2D(e);
+    if (!canvas)
+        return;
+    jfloatArray arr = (jfloatArray)e->CallObjectMethod(canvas, JZAndroidJni::m().measureLine,
+                                                       (jint)pixelSize);
+    if (!arr)
+        return;
+    jfloat tmp[3] = { 0.0f, 0.0f, 0.0f };
+    e->GetFloatArrayRegion(arr, 0, 3, tmp);
+    e->DeleteLocalRef(arr);
+    out[0] = (int)std::ceil((double)tmp[0]);
+    out[1] = (int)std::ceil((double)tmp[1]);
+    out[2] = (int)std::ceil((double)tmp[2]);
 }
 
 void jzAndroidCanvasBeginFrame(JNIEnv* e, int handle, bool clear)

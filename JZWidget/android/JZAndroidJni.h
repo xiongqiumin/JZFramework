@@ -59,6 +59,12 @@ void jzAndroidCanvasClearSurface(JNIEnv* e, int handle);
 void jzAndroidCanvasBeginFrame(JNIEnv* e, int handle, bool clear);
 void jzAndroidCanvasEndFrame(JNIEnv* e);
 
+// 字体度量(只读): 供业务线程的 JZFontMetrics 引擎用(见 android/JZAndroidFontEngine.cpp)。
+//   measureText: text 的显示宽度(逻辑像素)
+//   measureLine: out = { ascent, descent, height }, 只依赖字号
+int  jzAndroidCanvasMeasureText(JNIEnv* e, int pixelSize, const char* utf8);
+void jzAndroidCanvasMeasureLine(JNIEnv* e, int pixelSize, int* out);
+
 void jzAndroidCanvasSetTransform(JNIEnv* e, float a, float b, float c, float d, float e2, float f);
 void jzAndroidCanvasSave(JNIEnv* e);
 void jzAndroidCanvasRestore(JNIEnv* e);

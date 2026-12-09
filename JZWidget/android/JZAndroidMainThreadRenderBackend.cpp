@@ -3,6 +3,7 @@
 // ⚠ 尚未编译验证(本机无 NDK)。
 #include "JZAndroidMainThreadRenderBackend.h"
 
+#include "JZAndroidFontEngine.h"
 #include "JZAndroidRenderSync.h"
 #include "JZDisplayDevice.h"
 
@@ -16,12 +17,20 @@ bool JZAndroidMainThreadRenderBackend::init(JZDisplayDevice* device, void*,
     m_h = physicalH;
     m_scale = device ? device->scale() : 1.0f;
     m_created = true;   // UI 线程的渲染目标由 JZAndroidWindowBackend::create() 装配
+
+    // 字体度量引擎(引用计数): 对称 Windows 后端在 init 里 ensureFontEngine 的做法。
+    // 没有它 JZFontMetrics 只能用 estimateWidth 估算, 控件被排窄、文字被裁。
+    if (m_created)
+        jzandroidfont::acquire();
     return m_created;
 }
 
 void JZAndroidMainThreadRenderBackend::destroy()
 {
+    if (!m_created)
+        return;
     m_created = false;
+    jzandroidfont::release();
 }
 
 void JZAndroidMainThreadRenderBackend::render(JZLayer* layer)

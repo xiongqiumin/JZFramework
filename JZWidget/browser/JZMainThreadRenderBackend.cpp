@@ -3,6 +3,7 @@
 #if defined(__EMSCRIPTEN__)
 
 #include "JZCanvas2DBackend.h"
+#include "JZCanvas2DFontEngine.h"
 #include "JZDisplayDevice.h"
 #include "JZLayer.h"
 
@@ -104,6 +105,11 @@ bool JZMainThreadRenderBackend::init(JZDisplayDevice* device, void* target,
     }, m_handle, m_canvasId.c_str(), (int)m_w, (int)m_h, (double)m_scale);
 
     m_created = (ok != 0);
+
+    // 字体度量引擎(引用计数): 对称 Windows 后端在 init 里 ensureFontEngine。
+    // 没有它 JZFontMetrics 只能用 estimateWidth 估算, 控件会被排窄、文字被裁。
+    if (m_created)
+        jzbrowserfont::acquire();
     return m_created;
 }
 
@@ -115,6 +121,7 @@ void JZMainThreadRenderBackend::destroy()
         _jzMainDestroy($0);
     }, m_handle);
     m_created = false;
+    jzbrowserfont::release();
 }
 
 void JZMainThreadRenderBackend::render(JZLayer* layer)

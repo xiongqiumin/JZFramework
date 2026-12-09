@@ -117,10 +117,16 @@
 | 没有补全/悬停 | 不需要：写代码的是模型，不是人 |
 | 改错了难回退 | 每轮改动前做**工程快照**（`.jz/history/<轮次>/`），替代 LSP 时代的 rename 回滚 |
 
-### 3.5 终端工具（terminal_run / terminal_cancel）—— 契约"不加工"
+### 3.5 终端工具（terminal_run）—— 契约"不加工"
 
 > ⚠ 2026-11-11：`terminal_query` 与 run_id 已整体删除（终端是单前台任务，没有"哪一条"的问题）。
 > 下面"回包不加工 / 上下文阀"的结论仍然有效；提到 query 的部分是当时的问题记录。
+>
+> ⚠ 2026-12-09：`terminal_cancel` 工具已删除。`terminal_run` 是同步语义（结果只能在回调里回），
+> 而一轮 `tool_calls` 是**同一时刻全部发出**的 —— 模型没有"命令还在跑时再发一条调用"的机会，
+> 批内 cancel 只会误停同批的兄弟。真正停命令的是中断链路
+> `JZAgent::llmEnd() -> tool->cancel() -> pool->cancelAll()`（用户打断 / 单轮超时 / LLM 出错）。
+> 相应地 `kill <pid>` 仍然一律拒绝（终端拿不到 pid 归属），文案改为提示用 `timeout_ms` 限时。
 
 **职责边界**：终端是**执行面 + 回传面**，不是"信息提炼器"。它只保证三件事：命令照原样跑（白名单/区域审核之外不动手脚）、
 输出照原样回、失败可归因。**"哪几行重要"该由模型自己用 `| tail` / `| grep` 决定** —— 工具替它猜，实测只会让它以为输出丢了。
@@ -145,12 +151,11 @@ terminal_query:      [run_id] <id>  [running|done]  exit=…  pid=…  [后台] 
                      [command] <命令原文>
                      [日志 N 行(第 a..b 行, 累计 M 行)]      ← 带 grep 时标 grep=…
                      stdout| <行> / stderr| <行>            ← 这里是"看日志"，保留流标签（它不是命令输出本身）
-terminal_cancel:     ok / 一行原因（没这条 / 已结束）
 ```
 
 - `[错误]` 这行**不能省**：`isOk` **不进模型上下文**（`JZAgent` 的 Tool 消息只发 `content`，见 `JZAgent.cpp:1620-1624`），
   不写它模型就无从知道命令失败了（只会看到一段或空白的输出）。
-- 前台**不回** `run_id` / `cwd`：后台才有 `run_id`（它是 `terminal_query` / `terminal_cancel` 的唯一凭据）。
+- 前台**不回** `run_id` / `cwd`：后台才有 `run_id`（它曾是已删除的 `terminal_query` 的唯一凭据）。
 
 **上限：只留"防爆阀"，不留"挑拣器"**（待定，见下）
 

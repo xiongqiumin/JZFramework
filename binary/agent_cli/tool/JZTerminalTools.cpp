@@ -47,7 +47,8 @@ JZTerminalRunTool::JZTerminalRunTool(JZTerminalPool *pool)
                           "要进子目录就在同一条命令里写 `cd 子目录 && ...`;"
                           "要带环境变量就写 `VAR=x cmd`。\n"
                           "⭐ **并发**: 多条命令可以同时跑, 每条各自占一台终端; 到并发上限会直接报忙。\n"
-                          "长任务用 timeout_ms 控制; 要停就调 terminal_cancel。",
+                          "长任务用 timeout_ms 控制(到点强杀); 命令一旦跑起来就停不了,"
+                          "所以别把不会自己退出的东西放前台(要起服务用 `&`, 但它之后也停不掉)。",
                           params, { "command" }));
 }
 
@@ -128,35 +129,3 @@ void JZTerminalRunTool::cancel(const std::string &id)
     if (m_pool)
         m_pool->cancelAll();      // 停掉所有在跑的(可能有多条并发)
 }
-
-// ======================================================================
-// JZTerminalCancelTool
-// ======================================================================
-JZTerminalCancelTool::JZTerminalCancelTool(JZTerminalPool *pool)
-    : JZTerminalToolBase("terminal_cancel", pool)
-{
-    setToolDefine(makeDef("terminal_cancel",
-                          "停掉正在跑的命令(并发时**一起停**所有在跑的, 不需要参数)。\n"
-                          "`cmd &` 起的后台进程不在前台任务里, 要停它用 `kill <pid>`。",
-                          {}, {}));
-}
-
-void JZTerminalCancelTool::call(const ToolCall &params)
-{
-    if (!m_pool)
-    {
-        finish(params, false, "终端池未初始化");
-        return;
-    }
-
-    const int n = m_pool->cancelAll();
-    if (n <= 0)
-    {
-        finish(params, false, "当前没有在跑的命令");
-        return;
-    }
-    finish(params, true, "已请求停止 " + to_string(n) + " 条命令 —— 下一次分片检查时杀掉进程");
-}
-
-// terminal_open / terminal_list / terminal_close 已删除(2026-11-12):
-// 终端改成无状态执行, 没有"会话"这个概念了 —— 见 JZTerminalTools.h 末尾的说明。

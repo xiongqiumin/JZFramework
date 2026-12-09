@@ -391,20 +391,20 @@ const char *JZShellPolicy::dangerousArgReason(const string &program,
 {
     string prog = str_toLower(program);
 
-    // kill: 默认放行, 但只许杀自己启动的进程
+    // kill: 不能按 pid 判归属(外部命令由 JZShell 自己起/收, 终端拿不到 pid), 带 pid 的一律拒;
+    // kill -l 这类不带 pid 的用法照常放行。
     if (prog == "kill" || prog == "killall" || prog == "pkill")
     {
-        // 终端不再跟踪进程号(外部命令由 JZShell 自己起/收), 判不出归属 —— 一律不干,
-        // 并把正确的做法告诉模型: 停自己起的命令用 terminal_cancel。
         if (prog != "kill")
-            return "终端不跟踪进程号, 无法判定归属: 停自己的命令请用 terminal_cancel";
+            return "不能按名字杀进程: 终端判不出哪些是自己起来的(只允许动自己启动的进程)";
 
         // ⚠ args[0] 是程序名本身, 从 1 开始
         for (size_t i = 1; i < args.size(); i++)
         {
             if (args[i].empty() || args[i][0] == '-')
                 continue;   // -9 / -TERM 等信号 / -l
-            return "终端不跟踪进程号, 无法判定这个 pid 是不是自己起的: 停自己的命令请用 terminal_cancel";
+            return "kill: 不支持按 pid 杀进程(终端不跟踪进程归属, 判不出这个 pid 是不是自己起的)。"
+                   "要限时请给 terminal_run 设 timeout_ms, 或在命令里自己加超时";
         }
         return nullptr;   // kill -l 之类没有 pid 的用法照常放行
     }
@@ -481,7 +481,7 @@ const char *JZShellPolicy::criticalDangerReason(const string &program,
         // 关机 / 分区 / 格式化
         "shutdown", "reboot", "halt", "poweroff", "init", "telinit",
         "fdisk", "sfdisk", "parted", "wipefs", "mkswap", "format", "diskpart",
-        // 杀别人的进程(自己的进程用 terminal_cancel 或 kill)
+        // 杀别人的进程(自己的进程也停不了: 靠 timeout_ms 或命令自带的超时)
         "killall", "pkill",
     };
     for (const char *c : kNeverAllowed)

@@ -392,7 +392,7 @@ bool JZVirtualTerminal::startRun(const string &command, int timeoutMs, const Run
     if (!m_tasks.empty())
     {
         error = "这个终端同时只能跑一条命令: `" + m_tasks.front().command +
-                "` 还在跑。等它结束(或用 terminal_cancel 停掉)再来";
+                "` 还在跑。等它结束(或给命令设更短的 timeout_ms)再来";
         if (cb)
             cb(false, string(), error);
         return false;

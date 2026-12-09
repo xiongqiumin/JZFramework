@@ -13,7 +13,7 @@
 ## 1. 分层与职责
 
 ```
-tool call (terminal_run / terminal_query / terminal_cancel)
+tool call (terminal_run)
         │
         ▼
 JZVirtualTerminal          ← 编排：单前台任务、运行记录、回放给模型；审核接口只转发
@@ -641,8 +641,9 @@ bash 的标准做法是 `fork()`：子进程是**内存镜像副本**，函数�
 ## 26. 已知限制（写下来，免得以后争论）
 
 - **`wait` 是空操作**：`f1 &; wait; echo $?` 拿不到函数返回值（bash 是 5，我们是 0）。
-- **慢路径的后台任务不跨进程**：agent 退出即消失；`terminal_cancel` 也管不到（副本的
-  `m_cancelRequested` 是独立的）；它内部起的外部命令仍挂在带 `KILL_ON_JOB_CLOSE` 的作业上。
+- **慢路径的后台任务不跨进程**：agent 退出即消失；模型侧也无法停它（`terminal_cancel` 工具已删，
+  中断链路的 `cancel()` 到不了慢路径副本 —— 它的 `m_cancelRequested` 是独立的）；
+  它内部起的外部命令仍挂在带 `KILL_ON_JOB_CLOSE` 的作业上。
 - **脚本文件后台目前也走慢路径**（`./x.sh &` 应该是一个子进程，语义上更接近 bash，待优化）。
 - **`_exit` 绕过静态析构**：有后台任务在跑时进程直接退出，不做全局清理。
 - **函数后台的半成品语义**：`$!` 没有值、不能 kill —— 这也是"必要时可以砍掉 `f1 &`"的依据。
@@ -759,7 +760,7 @@ JZVirtualTerminal
 | `terminal_query` 工具（本地 / MCP / remote_ssh 的 `action=query`）| 没有。要看日志就让命令自己重定向(`> log 2>&1 &`)再 `cat`/`read_file` |
 | `JZVirtualTerminal::run()` 返回的 run_id | 返回 `JZResult<void>`（成功 = 已开始）|
 | `runSnapshot` / `runIds` / `advanceRunReadPos` / `activeRunId` / `RunRecord` / `RunRecordInfo` | 全删；只留一份在途 `RunTask`（命令 + 累积输出 + 回调）|
-| `terminal_cancel` 的 `run_id` 参数 | 无参：停的就是当前那一条 |
+| `terminal_cancel` 的 `run_id` 参数 | 无参：停的就是当前那一条（该工具本身已于 2026-12-09 删除，见 29.7）|
 | `RunTask` 按 runId 查找 | 单任务，直接取"唯一那条" |
 | `NodePack_termQuery` | 协议包保留但节点只回一条"不再保留运行记录"，避免旧 cli 等 10s 超时 |
 
@@ -767,4 +768,17 @@ JZVirtualTerminal
 "自己 `| tail -50` 或重定向到文件再 read_file"（终端不再替你留全量日志）。
 
 `test_terminal_tools` 同步重写（原来一半用例在测 query/run_id）：现在覆盖
-前台回包、错误分支、`&` 后台、单前台互斥、cancel、上下文阀、全新终端 —— **ALL PASS**。
+前台回包、错误分支、`&` 后台、单前台互斥、中断(`pool.cancelAll`)、上下文阀 —— **ALL PASS**。
+
+### 29.7 删掉 `terminal_cancel` 工具（2026-12-09）
+
+`terminal_run` 是同步语义（`run()` 只回 `JZResult<void>`，结果在回调里），而 agent 一轮的
+`tool_calls` 是**同一时刻全部发出**、要等这批全返回才进下一轮 —— 模型没有"命令还在跑时再发一条
+调用"的时机；同批塞 cancel 只会误停同批的兄弟。所以这个工具没有调用场景。
+
+停命令的能力保留在中断链路：`JZAgent::llmEnd()` 遍历 `m_pendingTools` 调 `tool->cancel()`
+→ `JZTerminalRunTool::cancel()` → `JZTerminalPool::cancelAll()`（用户打断 / 单轮超时 / LLM 出错）。
+
+连带修正：`terminal_cancel` 的描述曾让模型对 `cmd &` 的后台进程用 `kill <pid>`，但
+`JZShellPolicy::dangerousArgReason()` 与 `JZShell` 的 `kill` 内建对带 pid 的用法一律拒绝
+（终端拿不到 pid 归属）⇒ 两条路互相指。现在两处文案都改为"用 `timeout_ms` 限时 / 在命令里自带超时"。

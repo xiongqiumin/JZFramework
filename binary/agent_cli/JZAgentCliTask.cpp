@@ -1122,8 +1122,9 @@ void JZAgentCliTask::setupAgent()
         //   模型在里面敲 `tsc` 只会得到 "'tsc' 不是内部或外部命令"。执行面统一收敛到 terminal_run。
         //   ⚠ 也不再注册 terminal_open/list/close：执行是无状态的(只有 cwd 跨命令保留),
         //   没有会话要开/查/关, 那两个工具只是让模型多绕一步。
+        //   ⚠ terminal_cancel 也删了：命令跑起来时模型没机会再发一条调用(一轮 tool_calls
+        //   同时发出), 停命令靠中断链路(llmEnd -> cancel -> pool->cancelAll)。
         addTool("terminal_run", new JZTerminalRunTool(m_termPool));
-        addTool("terminal_cancel", new JZTerminalCancelTool(m_termPool));
     }
 
     if (m_config.allowFileTools)
@@ -1242,7 +1243,6 @@ string JZAgentCliTask::buildSystemPrompt() const
     if (m_config.allowTerminal)
     {
         text += "  terminal_run    执行一条 shell 命令(整条交给 shell, 一次一条; 细则见下面的 Shell notes)。\n";
-        text += "  terminal_cancel 停掉当前正在跑的那条命令(不需要参数)。\n";
     }
     if (m_config.allowFileTools)
     {
@@ -1495,6 +1495,7 @@ string JZAgentCliTask::buildMemoryBlock() const
     }
     s += "</memory>\n";
     s += "上面是之前留下的记忆(可能已经过期; 与当前代码/文件冲突时以实际文件为准)。\n"
+         "记忆超过上限时旧内容不在上面: 需要找以前记过的东西用 memory search(关键词), 别猜。\n"
          "本次任务收尾前自检一次: 有下次还用得上的结论(环境事实/约定/踩过的坑/最终做法)就用 "
          "memory append 记下来 —— 当天的进 scope=daily(默认), 跨任务长期有效的进 scope=global; "
          "没有就不写, 别记流水账。\n\n";

@@ -1,4 +1,4 @@
-// 终端工具类冒烟测试: terminal_run / terminal_cancel
+// 终端工具类冒烟测试: terminal_run
 //
 // 为什么单独测这一层: 终端 API 本身已由 JZShell/JZVirtualTerminal 覆盖, 但**工具类**
 // (JZTerminalTools.cpp) 的参数解析、回包文案、错误分支以前没有任何测试 —— 而那才是模型
@@ -7,14 +7,14 @@
 // 2026-11-12 起终端改成**池化 + 无状态执行**: 每个 agent 一个 JZTerminalPool, 每次
 // terminal_run 借一台、跑完归还 —— 多条命令真并发, 各自独占一台终端; 到并发上限
 // (maxLive)直接报忙(不排队)。没有 run_id / terminal_query / background 参数。
-// 单台 JZVirtualTerminal 仍是"一次一条", 并发由池摊到多台; terminal_cancel 一次停全部。
-// `cmd &` 起的后台进程不占前台槽, 也不归 cancel 管。
+// 单台 JZVirtualTerminal 仍是"一次一条", 并发由池摊到多台。
+// `cmd &` 起的后台进程不占前台槽, 也停不掉(它不在 cancelAll 的管辖里)。
 //
 // 覆盖:
 //   terminal_run: 前台跑完才回包 / 回包是原样输出 / 空 command /
 //                 被拒命令**只回一次包** / `&` 立刻回包且不占前台槽 /
 //                 两条并发各占一台 / 第三条撞并发上限被拒
-//   terminal_cancel: 一次停掉所有在跑的 / 停完再停(没得停) / 全新池(没得停)
+//   中断链路: pool.cancelAll() 一次停掉所有在跑的(由 JZAgent::llmEnd 调用, 不经工具)
 //   上下文阀: 超长输出只回末尾 + 一行标记
 // 期望输出: ALL PASS
 
@@ -69,11 +69,8 @@ public:
         m_pool.setConfig(cfg);
         m_pool.setMaxLive(2);        // 两条并发, 第三条正好撞上限
         m_pool.setKeepIdle(-1);      // 归还的终端全留着: 别在终端自己的线程里 delete 它
-        m_freshPool.setConfig(cfg);  // 全新池: 从没跑过命令
 
         connect(&m_run.sigResult, [this](const ToolCallResult &r) { record(m_runRes, r); });
-        connect(&m_cancel.sigResult, [this](const ToolCallResult &r) { record(m_cancelRes, r); });
-        connect(&m_cancel2.sigResult, [this](const ToolCallResult &r) { record(m_cancel2Res, r); });
 
         printf("     workspace=%s\n\n", m_ws.c_str());
 
@@ -211,33 +208,25 @@ private:
         check(contains(m_runRes.text, "并发上限 2 已满"),
               "并发上限: 文案点明原因: " + m_runRes.text);
 
-        stepCancel();
+        stepCancelViaPool();
     }
 
-    // ---- 5. cancel: 一次停掉所有在跑的; 停完再停就没得停了 ----
-    void stepCancel()
+    // ---- 5. 中断链路: pool.cancelAll() 一次停掉所有在跑的(模型侧没有工具) ----
+    void stepCancelViaPool()
     {
-        m_cancelRes = LastResult();
-        m_cancel.call(makeCall("k1", R"({})"));
-        check(m_cancelRes.count == 1 && m_cancelRes.ok, "cancel: 成功: " + m_cancelRes.text);
-        check(contains(m_cancelRes.text, "已请求停止 2 条命令"),
-              "cancel: 两条一起停: " + m_cancelRes.text);
+        check(m_pool.cancelAll() == 2, "中断: 一次停掉两条在跑的命令");
 
         // 等 p1/p2 的取消回包(count 到 3: 含上面被拒的第三条), 再走下一步
-        waitCount(&m_runRes, 3, 100, [this]() { stepCancelAgain(); });
+        waitCount(&m_runRes, 3, 100, [this]() { stepCancelCheck(); });
     }
 
-    void stepCancelAgain()
+    void stepCancelCheck()
     {
         check(m_runRes.count == 3,
-              "cancel: 两条都收到收尾回包(实际 " + to_string(m_runRes.count) + ")");
+              "中断: 两条都收到收尾回包(实际 " + to_string(m_runRes.count) + ")");
         check(contains(m_runRes.text, "命令已被取消"),
-              "cancel: 回包说明是取消: " + m_runRes.text);
-
-        m_cancelRes = LastResult();
-        m_cancel.call(makeCall("k2", R"({})"));
-        check(m_cancelRes.count == 1 && !m_cancelRes.ok, "再停一次: 失败(没有在跑的)");
-        check(contains(m_cancelRes.text, "没有在跑的命令"), "再停一次: 文案正确: " + m_cancelRes.text);
+              "中断: 回包说明是取消: " + m_runRes.text);
+        check(m_pool.cancelAll() == 0, "中断: 都没有了以后 cancelAll 返回 0");
 
         stepReplyCap();
     }
@@ -265,31 +254,14 @@ private:
         check(m_runRes.text.size() < 40 * 1024,
               "阀: 回包压到 32KB 上限附近(实际 " + to_string(m_runRes.text.size()) + "B)");
 
-        stepFreshPool();
-    }
-
-    // ---- 7. 全新池: 没有可停的东西 ----
-    void stepFreshPool()
-    {
-        m_cancel2Res = LastResult();
-        m_cancel2.call(makeCall("f2", R"({})"));
-        check(m_cancel2Res.count == 1 && !m_cancel2Res.ok, "全新池 cancel: 失败且只回一次包");
-        check(contains(m_cancel2Res.text, "没有在跑的命令"),
-              "全新池 cancel: 文案正确: " + m_cancel2Res.text);
-
         jzApp->quit();
     }
 
     string m_ws;
-    JZTerminalPool m_pool { 2 };        // 主池: 允许两条并发, 第三条撞上限
-    JZTerminalPool m_freshPool { 1 };   // 全新池: 从没跑过命令
+    JZTerminalPool m_pool { 2 };        // 允许两条并发, 第三条撞上限
     JZTerminalRunTool m_run { &m_pool };
-    JZTerminalCancelTool m_cancel { &m_pool };
-    JZTerminalCancelTool m_cancel2 { &m_freshPool };
 
     LastResult m_runRes;
-    LastResult m_cancelRes;
-    LastResult m_cancel2Res;
 };
 
 int test_terminal_tools(int argc, char *argv[])

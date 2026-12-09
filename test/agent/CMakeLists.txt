@@ -18,7 +18,7 @@ target_link_libraries(test_image JZFramework)
 #
 #   code_tools        search_file / search_context(临时工作区, 无网络/窗口/模型)
 #   loopdetect        JZToolLoopDetector 纯逻辑
-#   terminal_tools    terminal_run / terminal_cancel 工具类(本地 shell)
+#   terminal_tools    terminal_run 工具类(本地 shell; 中断链路用 pool.cancelAll 验)
 #   agenttoolbridge   JZMcpToolBridge: 直接喂 JSON-RPC 给 processText(不起窗口/端口)
 #
 # 每个用例仍是一个进程(ctest 粒度不变), 只链接一次 JZFramework + agent_tool。

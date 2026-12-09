@@ -3545,7 +3545,8 @@ JZShell::StageResult JZShell::runBuiltin(const string &name, const vector<string
             if (!args[i].empty() && args[i][0] == '-')
                 continue;
             r.status = 1;
-            r.err = "kill: 不支持按 pid 杀进程(停自己的命令请用 terminal_cancel)";
+            r.err = "kill: 不支持按 pid 杀进程(终端不跟踪进程归属, 判不出这个 pid 是不是自己起的)。"
+                    "要限时请给 terminal_run 设 timeout_ms, 或在命令里自己加超时";
             return r;
         }
         return r;

@@ -31,16 +31,4 @@ public:
     void call(const ToolCall &params) override;
     void cancel(const std::string &id) override;
 };
-
-// terminal_cancel: 停掉正在跑的(可能有多条并发, 一起停, 不需要参数)。
-class JZTerminalCancelTool : public JZTerminalToolBase
-{
-public:
-    explicit JZTerminalCancelTool(JZTerminalPool *pool);
-    void call(const ToolCall &params) override;
-};
-
-// ⛔ terminal_open / terminal_list / terminal_close 已删除(2026-11-12):
-//   终端改成**无状态执行** —— 每条命令都从工作区根重来, 没有"会话"要开/查/关。
-
 #endif // !JZ_TERMINAL_TOOLS_H_

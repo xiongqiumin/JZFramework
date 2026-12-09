@@ -195,7 +195,8 @@ protected:
     // 白名单补登记在 ensureWorker() 里一次性完成。
 
     // ⚠ 不再有 pid 归属判定: 外部命令由 JZShell 自己起/收, 终端拿不到 pid ⇒ kill 一律拒,
-    //   停自己的命令统一走 cancel()(terminal_cancel)。
+    //   停自己的命令只能走 cancel() —— 由中断链路调用(用户打断/单轮超时/LLM 出错),
+    //   模型侧没有对应的工具(没有调用时机, 见 JZTerminalTools.h)。
 
     // ---- 在途运行: 单前台任务, 最多一条 ----
     // 一次 run() = 一个 RunTask = 一份累积输出 + 一个回调。

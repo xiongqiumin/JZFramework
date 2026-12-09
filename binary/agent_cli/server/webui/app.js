@@ -1103,10 +1103,24 @@ function renderHead() {
     try {
       const j = await getJson(api('agent/system-prompt?taskId=' + encodeURIComponent(id)));
       if (!window.JzUI || !JzUI.dialog) { alert(j.systemPrompt || '（空）'); return; }
+      // 技能与工具表由 cli 随系统提示词一起上报(它们只在 cli 进程里), 老任务没有 -> 空
+      const skills = Array.isArray(j.skills) ? j.skills : [];
+      const tools = Array.isArray(j.tools) ? j.tools : [];
+      let body = '<pre class="jz-log" style="max-height:50vh;overflow:auto">' + esc(j.systemPrompt || '') + '</pre>';
+      body += '<h4 class="cs-sp__h">技能 (' + skills.length + ')</h4>';
+      body += skills.length
+        ? '<ul class="cs-sp__list">' + skills.map(s => '<li><b>' + esc(s.name || '') + '</b>'
+            + (s.tips ? ' — ' + esc(s.tips) : '') + '</li>').join('') + '</ul>'
+        : '<p class="muted cs-sp__none">没有记录到技能(改动前的老任务没有上报; 新任务没加载 skill 时为空)</p>';
+      body += '<h4 class="cs-sp__h">工具 (' + tools.length + ')</h4>';
+      body += tools.length
+        ? '<ul class="cs-sp__list">' + tools.map(t => '<li><b>' + esc(t.name || '') + '</b>'
+            + (t.description ? ' — ' + esc(t.description) : '') + '</li>').join('') + '</ul>'
+        : '<p class="muted cs-sp__none">没有记录到工具表(改动前的老任务没有上报)</p>';
       await JzUI.dialog({
         title: '当前会话系统提示词',
         size: 'lg',
-        body: '<pre class="jz-log" style="max-height:60vh;overflow:auto">' + esc(j.systemPrompt || '') + '</pre>',
+        body: body,
         actions: [{ text: '关闭', value: 'close' }]
       });
     } catch (e) {

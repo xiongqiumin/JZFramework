@@ -1049,6 +1049,39 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
     m_agent->request(feedback);   // 重新驱动 agent; 结束后再次进入 onLoopFinished
 }
 
+bool JZAgentCliTask::toolAllowed(const std::string &name) const
+{
+    if (!m_config.toolGated)
+        return true;
+    for (const std::string &n : m_config.toolAllow)
+        if (n == name)
+            return true;
+    return false;
+}
+
+void JZAgentCliTask::attachGroupTools()
+{
+    // 群工具只在"群聊派活"的任务上挂: 控制台/脚本任务没有群, 挂着它只会让模型白调一次、
+    // 拿回一句"当前任务不在群聊里"。判定时机只能在 runTask —— channelId 是随请求来的。
+    // 只需要"挂"这一个方向: 任务对象是一次性的(acquireTask 新建, dispatchTo 回包即 releaseTask),
+    // 一台 task 只跑一次 runTask, channelId 定了就不会变, 不存在"上一轮在群、这一轮不在群"。
+    auto add = [this](const std::string &name, JZAgentTool *tool)
+    {
+        if (!toolAllowed(name) || m_agent->tool(name))
+        {
+            delete tool;
+            return;
+        }
+        m_agent->addTool(tool);
+        m_tools.push_back(tool);
+    };
+    //   group_info 群信息(群名/成员/最近聊天/文件空间), 数据在 server 聊天库, 借 hub 问一次;
+    //   call_bot   群里的 bot 把任务交给同群另一个 bot, 异步回收(server 叫醒)。
+    // 群由任务上下文(m_publishChannelId)决定, 模型改不了、也没有越界面。
+    add("group_info", new JZGroupInfoTool(this));
+    add("call_bot", new JZBotCallTool(this));
+}
+
 void JZAgentCliTask::setupAgent()
 {
     // 终端池: 一条任务一个池, 池里每台终端一次跑一条命令 —— 并发就多发几台
@@ -1060,16 +1093,8 @@ void JZAgentCliTask::setupAgent()
     // 工具白名单(bot 的 tools[]): 只有 gated 才过滤; bot 任务 gated 恒 true,
     // 列表为空 = 一个工具都不给(不继承 cli 的工具集)。按**注册名**过滤, 不是按能力组 ——
     // bot 只想给 read_file/web_fetch 时, 不该因为 allowFileTools=true 就连写文件一起给。
-    const bool gated = m_config.toolGated;
-    auto allowedTool = [this, gated](const std::string &name)
-    {
-        if (!gated)
-            return true;
-        for (const std::string &n : m_config.toolAllow)
-            if (n == name)
-                return true;
-        return false;
-    };
+    // 判定收在 toolAllowed() 里, runTask 进群挂群工具时用的是同一份规则。
+    auto allowedTool = [this](const std::string &name) { return toolAllowed(name); };
 
     auto addTool = [this, &allowedTool](const std::string &name, JZAgentTool *tool)
     {
@@ -1085,13 +1110,8 @@ void JZAgentCliTask::setupAgent()
         m_tools.push_back(tool);
     };
 
-    // 群相关工具恒定注册(不按"在不在群里"分两套工具表):
-    //   group_info 群信息(群名/成员/最近聊天/文件空间), 数据在 server 聊天库, 借 hub 问一次;
-    //   call_bot   群里的 bot 把任务交给同群另一个 bot, 异步回收(server 叫醒)。
-    // 群由任务上下文(m_publishChannelId, runTask 里从请求填)决定, 模型改不了、也没有越界面;
-    // 非群任务(控制台/脚本)调用时工具自己回"当前任务不在群聊里", 不需要在注册时判断。
-    addTool("group_info", new JZGroupInfoTool(this));
-    addTool("call_bot", new JZBotCallTool(this));
+    // 群相关工具(group_info / call_bot)不在这里挂: 它们只对"群聊派活"的任务有意义,
+    // 而群(channelId)要等 runTask 拿到请求才知道 —— 挂在 runTask 里, 见 attachGroupTools()。
 
     if (m_config.allowTerminal)
     {
@@ -1493,12 +1513,14 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
         return;
     }
     // 当前任务的群: 只有任务请求带 channelId(群聊派活)才有; 控制台/脚本任务为空 →
-    // 群相关工具(group_info/call_bot)与 file_sync 的 group 空间都会明确拒绝。
-    // 这里是**唯一**来源, 工具在调用时才读它(注册工具表时还不需要知道群)。
+    // 群相关工具(group_info/call_bot)不给挂, file_sync 的 group 空间也会明确拒绝。
+    // 这里是**唯一**来源 —— 所以群工具也只能在这里挂(setupAgent 时还不知道有没有群)。
     m_publishChannelId = (req.isObject() && req.isMember("channelId")
                           && req["channelId"].isString())
                              ? req["channelId"].asString()
                              : std::string();
+    if (!m_publishChannelId.empty())
+        attachGroupTools();
     // bot 人格: 定义在 server 的 bots 表, 随任务下发(req.botConfig.description)。
     // 人格只有拿到本条请求才知道, 所以系统提示词在这里(而非 init)重建一次 ——
     // 位于 request() 之前, agent 还是 Inactive, setSystemPrompt 才被允许。
@@ -1536,10 +1558,33 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
         return;
     }
     // 系统提示词随任务上报一次: server 只记记录、不推进度流, 网页"系统提示词"按钮从这里读。
+    // 一起带上 skill 表和工具表 —— 它们只在这个 cli 进程里(技能=加载的 .jzagent/skills,
+    // 工具=实际注册进 agent 的那份, 含 MCP/额外工具), server 侧拿不到, 不报就看不到。
+    // text 用 dumpSystemPrompt()(带技能摘要) = 真正发给模型的 system 内容。
     if (m_cli && m_cli->m_hub && !m_taskId.empty())
     {
         Json::Value d(Json::objectValue);
-        d["text"] = buildSystemPrompt();
+        d["text"] = m_agent->dumpSystemPrompt();
+        Json::Value skills(Json::arrayValue);
+        for (const std::string &name : m_agent->skillNames())
+        {
+            Json::Value s(Json::objectValue);
+            s["name"] = name;
+            if (const SkillDefine *def = m_agent->skill(name))
+                s["tips"] = def->tips;
+            skills.append(s);
+        }
+        Json::Value tools(Json::arrayValue);
+        for (const std::string &name : m_agent->toolNames())
+        {
+            Json::Value t(Json::objectValue);
+            t["name"] = name;
+            if (const JZAgentTool *tool = m_agent->tool(name))
+                t["description"] = tool->toolDefine().description;
+            tools.append(t);
+        }
+        d["skills"] = skills;
+        d["tools"] = tools;
         m_cli->m_hub->sendTaskEvent(m_taskId, "system_prompt", d);
     }
     std::string imgError;

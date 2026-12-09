@@ -2575,6 +2575,10 @@ void JZAgentHttpServer::onApiAgentSystemPrompt(JZHttpServerClient *client, const
     }
     m_cliLink->ensureTaskDetail(*rec);
     string prompt;
+    // skills / tools: cli 随 system_prompt 事件一起上报的当时真实加载/注册的表,
+    // server 侧不持有它们, 只能原样透出(老任务没有这两个字段 -> 空数组)。
+    Json::Value skills(Json::arrayValue);
+    Json::Value tools(Json::arrayValue);
     // 首选: cli 在 runTask 时上报的 system_prompt 事件(真实生效的那份)。
     for (size_t i = 0; i < rec->events.size(); ++i)
     {
@@ -2582,9 +2586,15 @@ void JZAgentHttpServer::onApiAgentSystemPrompt(JZHttpServerClient *client, const
         if (!parseJsonText(rec->events[i], e) || !e.isObject() ||
             e.get("type", "").asString() != "system_prompt")
             continue;
-        const string text = e["data"].get("text", "").asString();
-        if (!text.empty())
-            prompt = text;
+        const Json::Value &d = e["data"];
+        const string text = d.get("text", "").asString();
+        if (text.empty())
+            continue;
+        prompt = text;
+        if (d.isMember("skills") && d["skills"].isArray())
+            skills = d["skills"];
+        if (d.isMember("tools") && d["tools"].isArray())
+            tools = d["tools"];
     }
     if (prompt.empty())
     {
@@ -2594,6 +2604,8 @@ void JZAgentHttpServer::onApiAgentSystemPrompt(JZHttpServerClient *client, const
     Json::Value j(Json::objectValue);
     j["taskId"] = taskId;
     j["systemPrompt"] = prompt;
+    j["skills"] = skills;
+    j["tools"] = tools;
     respondJson(client, req, 200, j);
 }
 

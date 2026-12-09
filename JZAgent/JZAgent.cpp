@@ -350,6 +350,14 @@ std::vector<std::string> JZAgent::skillNames() const
     return names;
 }
 
+std::vector<std::string> JZAgent::toolNames() const
+{
+    std::vector<std::string> names;
+    for (const auto &tool : m_tools)
+        names.push_back(tool->toolDefine().name);
+    return names;
+}
+
 std::string JZAgent::systemPrompt()
 {
     return m_systemPrompt;
@@ -1320,6 +1328,24 @@ void JZAgent::addTool(JZAgentTool *tool)
     tool->setParent(this);
     connect(&tool->sigResult, this, &JZAgent::onToolCallResult);
     m_tools.push_back(tool);
+}
+
+bool JZAgent::removeTool(const std::string &name)
+{
+    if (rejectWhileActive("tool"))
+        return false;
+
+    for (auto it = m_tools.begin(); it != m_tools.end(); ++it)
+    {
+        if ((*it)->toolName() != name)
+            continue;
+        JZAgentTool *tool = *it;
+        m_tools.erase(it);
+        // 不能直接 delete: 调用点可能在信号回调里; deleteLater 交给事件循环收尾。
+        tool->deleteLater();
+        return true;
+    }
+    return false;
 }
 
 void JZAgent::addMcp(JZMcpClient *client)

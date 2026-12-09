@@ -651,6 +651,16 @@ body.is-col-resize { cursor: col-resize; user-select: none; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .cs-tool pre { margin: var(--jz-sp-2) 0 0; }
+/* 系统提示词弹窗: 技能 / 工具两张清单(跟在 <pre> 后面) */
+.cs-sp__h {
+  margin: var(--jz-sp-4) 0 var(--jz-sp-2);
+  font-size: var(--jz-fs-1);
+  color: var(--jz-muted);
+  font-weight: 600;
+}
+.cs-sp__list { margin: 0; padding-left: 1.2em; font-size: var(--jz-fs-2); line-height: 1.6; }
+.cs-sp__list b { font-weight: 600; }
+.cs-sp__none { margin: 0; font-size: var(--jz-fs-2); }
 /* 复制按钮: 平时透明, 悬停整块或键盘聚焦时才露出来。
    opacity 而不是 display —— 一直占位, 出现时不会把参数串挤一下。 */
 .cs-tool__copy {

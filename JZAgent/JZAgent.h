@@ -310,6 +310,9 @@ public:
     std::string dumpToolsPrompt();
 
     void addTool(JZAgentTool *tool);
+    // 摘掉一个工具(与 addTool 对称, 运行期同样拒绝)。工具对象归 agent 所有,
+    // 这里只从工具表摘掉并 deleteLater; 调用方若另有外部指针表, 自己维护。
+    bool removeTool(const std::string &name);
     const JZAgentTool* tool(const std::string &name) const;
 
     // 接入一个 MCP 客户端: agent 接管 client 的所有权, 并把它的远端工具登记进来。
@@ -399,6 +402,8 @@ public:
     const SkillDefine* skill(const std::string& name);
     // 已加载的 skill 名(项目 .jzagent/skills + 全局 .jzagent/skills), 供卡片/排障展示
     std::vector<std::string> skillNames() const;
+    // 已注册的工具名(本地 + MCP + 宿主额外工具, 顺序即注册顺序), 供卡片/排障展示
+    std::vector<std::string> toolNames() const;
     JZResult<SkillDefine> loadSkill(std::string skill_name, const std::string& skill_path);
 
     std::string errorString();

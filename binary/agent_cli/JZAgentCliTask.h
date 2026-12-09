@@ -400,6 +400,12 @@ public:
 
 protected:
     void setupAgent();
+    // 工具白名单(bot 的 tools[]): 非 gated 恒 true; gated 按注册名精确匹配。
+    // 注册(setupAgent)与"进群才挂"的群工具(runTask)共用同一套判定。
+    bool toolAllowed(const std::string &name) const;
+    // 群工具(group_info / call_bot): 群聊派活(channelId 非空)才挂, 见 runTask。
+    // 任务对象一次性(一 task 一次 runTask), 所以只有"挂"这一个方向。
+    void attachGroupTools();
     std::string buildSystemPrompt() const;
     // <rootDir>/.jzagent/memory/ 下: 全局 = memory.file(空 = .agent_memory.md),
     // 每日 = daily/YYYY-MM-DD.md

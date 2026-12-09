@@ -2596,6 +2596,21 @@ void JZAgentHttpServer::onApiAgentSystemPrompt(JZHttpServerClient *client, const
         if (d.isMember("tools") && d["tools"].isArray())
             tools = d["tools"];
     }
+    // 兜底: Task.events 有上限(1000 条)且会被裁, 长任务的 system_prompt 是第一条很容易被挤掉;
+    // ctx 里那份存档是持久的, 事件缺什么就用同一个 taskId 的存档补(取最后一条)。
+    if ((prompt.empty() || skills.empty() || tools.empty()) && !rec->contextId.empty())
+    {
+        const Json::Value s = m_cliLink->systemPromptRecord(rec->contextId, taskId);
+        if (s.isObject())
+        {
+            if (prompt.empty())
+                prompt = s.get("text", "").asString();
+            if (skills.empty() && s["skills"].isArray())
+                skills = s["skills"];
+            if (tools.empty() && s["tools"].isArray())
+                tools = s["tools"];
+        }
+    }
     if (prompt.empty())
     {
         respondJson(client, req, 404, Json::Value("这条会话还没有记录到系统提示词"));

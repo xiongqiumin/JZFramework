@@ -214,14 +214,15 @@ void JZAgentTaskStore::ensureDetail(JZAgentTaskRecord &r) const
         return;
     }
     Json::Value meta = j.get("metadata", Json::Value(Json::objectValue));
-    r.events = stringsFromJson(meta.get("events", Json::Value(Json::arrayValue)));
+    // events 不落盘(见 payloadBuilder): 内存里这份只服务运行期的 SSE/增量接口,
+    // 历史由 JZAgentCliServer::ensureTaskDetail() 从 ctx 重建, 这里不再读。
     r.artifacts = stringsFromJson(j.get("artifacts", Json::Value(Json::arrayValue)));
     r.history = stringsFromJson(j.get("history", Json::Value(Json::arrayValue)));
     if (!r.usage.isObject())
         r.usage = meta.get("usage", Json::Value());
     if (!r.usageTurn.isObject())
         r.usageTurn = meta.get("usage_turn", Json::Value());
-    r.eventSeq = meta.get("eventSeq", (int)r.events.size()).asInt();
+    r.eventSeq = meta.get("eventSeq", 0).asInt();
     r.payloadJson.clear();
 }
 

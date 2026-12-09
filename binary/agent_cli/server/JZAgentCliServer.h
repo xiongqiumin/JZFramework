@@ -119,6 +119,12 @@ public:
     // 追加一条记录(一行): 只写新字节, 不重写已有内容。
     void appendContextRecord(const std::string &contextId, const Json::Value &rec);
     void applyContextMessage(const std::string &taskId, const Json::Value &msg);
+    // 系统提示词(含 skills/tools)也落 ctx: 任务记录会被裁, ctx 是唯一真源,
+    // 事后拿 taskId 还能回查"这一轮到底给模型发了什么"。⚠ 纯存档: 只写不读回,
+    // 不进 ctx 主体(loadContextFile 跳过该记录), 只有网页/排查经 systemPromptRecord 取。
+    void applyContextSystemPrompt(const std::string &taskId, const Json::Value &data);
+    // 按 taskId 取 ctx 里那条系统提示词存档(现读文件; 没有 → null)。仅用于显示。
+    Json::Value systemPromptRecord(const std::string &contextId, const std::string &taskId) const;
     void dropContextIfUnused(const std::string &contextId);
 
     // ---- 运行中任务执行状态(无响应超时判定) ----

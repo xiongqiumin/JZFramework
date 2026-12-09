@@ -239,13 +239,13 @@ JZAgentCliServer::JZAgentCliServer(JZObject *parent)
     m_taskStore.setPayloadBuilder([this](TaskRecord &r) {
         ensureTaskDetail(r);
         Json::Value j = taskJson(r, -1);
-        // 聊天记录不随任务落盘: 唯一真源是会话上下文(ctx 存档, 增量写), 读的时候用
-        // eventsFromContext() 重建。运行中的事件只在内存里供 SSE/网页实时用。
+        // events 不落盘: 唯一真源是会话上下文(ctx 存档, 增量写), 读的时候用
+        // eventsFromContext() 重建。内存里那份只做 SSE/增量接口的序号载体。
         if (j["metadata"].isObject())
         {
-            j["metadata"]["events"] = Json::Value(Json::arrayValue);
-            j["metadata"]["eventsTotal"] = 0;
-            j["metadata"]["eventsOffset"] = 0;
+            j["metadata"].removeMember("events");
+            j["metadata"].removeMember("eventsTotal");
+            j["metadata"].removeMember("eventsOffset");
         }
         return Json::FastWriter().write(j);
     });
@@ -559,6 +559,9 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         {
             // 只落任务记录, 不推进度流/群聊 —— 它是排查用的元信息, 不是给用户看的回合。
             recordEvent(ev->taskId, ev->type, data);
+            // 任务记录会被裁剪/清理, 存档另记一份进 ctx(唯一真源), 事后可回查。
+            if (evData.isObject())
+                applyContextSystemPrompt(ev->taskId, evData);
             return;
         }
         agent->lastEventType = ev->type;
@@ -685,7 +688,7 @@ void JZAgentCliServer::loadTaskStore(const std::string &dataDir)
 void JZAgentCliServer::ensureTaskDetail(TaskRecord &r) const
 {
     m_taskStore.ensureDetail(r);
-    // 任务记录不保存聊天记录(见构造里的 payloadBuilder): 内存里没有就从会话上下文重建。
+    // events 不落盘(见构造里的 payloadBuilder): 进程重启后必为空, 一律从会话上下文(ctx)重建。
     if (r.events.empty())
     {
         Json::Value evs = eventsFromContext(r);
@@ -905,6 +908,7 @@ int JZAgentCliServer::deleteTasksOfAgent(const std::string &agentId)
 // 内容是 JSONL, 一行一条记录, 只追加:
 //   {"t":"msg","m":{...}}     一条历史消息
 //   {"t":"usage","u":{...}}   usage 快照(读到就覆盖)
+//   {"t":"system","s":{...}}  某轮任务的系统提示词(+skills/tools), 按 taskId 回查
 // 一条消息只追加一次(代价 O(1)); 崩在写一半也只毁掉最后一行, 其余照样能读。
 string JZAgentCliServer::contextFile(const string &contextId) const
 {
@@ -1011,6 +1015,12 @@ Json::Value JZAgentCliServer::loadContextFile(const string &contextId) const
             ensureCtx()["usage"] = j["u"];
             continue;
         }
+        if (t == "system")
+        {
+            // 系统提示词存档: 只给网页显示/排查回查(systemPromptRecord 直接扫文件),
+            // 不进 ctx 主体 —— 不缓存、不参与拼历史, 也就不可能被下发。
+            continue;
+        }
         ++badLines;
     }
 
@@ -1077,6 +1087,57 @@ void JZAgentCliServer::applyContextMessage(const string &taskId, const Json::Val
     rec["m"] = stamped;
     appendContextRecord(id, rec);
     m_contextCache[id] = ctx;
+}
+
+void JZAgentCliServer::applyContextSystemPrompt(const string &taskId, const Json::Value &data)
+{
+    TaskRecord *r = findTask(taskId);
+    if (!r || r->contextId.empty() || !data.isObject() || m_ctxDir.empty())
+        return;
+
+    // 一条记录 = 一轮任务的那份提示词。text 是真正发给模型的内容(dumpSystemPrompt),
+    // skills/tools 是当时实际加载/注册的表 —— 它们只存在于 cli 进程, 事后就没了。
+    // 纯存档: 只往文件尾追加一行, 既不进 m_contextCache, 也不参与下发。
+    Json::Value entry(Json::objectValue);
+    entry["taskId"] = taskId;
+    entry["at"] = (Json::Int64)JZDateTime::currentMSecsSinceEpoch();
+    entry["text"] = data.get("text", "").asString();
+    entry["skills"] = (data["skills"].isArray()) ? data["skills"] : Json::Value(Json::arrayValue);
+    entry["tools"] = (data["tools"].isArray()) ? data["tools"] : Json::Value(Json::arrayValue);
+
+    Json::Value rec(Json::objectValue);
+    rec["t"] = "system";
+    rec["s"] = entry;
+    appendContextRecord(r->contextId, rec);
+}
+
+// 系统提示词存档只给网页显示/排查用: 现读文件、按 taskId 取最后一条(续聊会追加多条),
+// 从不经 ctx 对象, 所以谁也不可能把它拼进下发给 cli 的历史里。
+Json::Value JZAgentCliServer::systemPromptRecord(const string &contextId, const string &taskId) const
+{
+    if (m_ctxDir.empty() || contextId.empty() || taskId.empty())
+        return Json::Value();
+
+    ifstream ifs(contextFile(contextId), ios::binary);
+    if (!ifs)
+        return Json::Value();
+
+    Json::Value out;
+    string line;
+    while (std::getline(ifs, line))
+    {
+        // 先做便宜的字符串预筛, 绝大多数 msg 行不用解析
+        if (line.find("\"system\"") == string::npos || line.find(taskId) == string::npos)
+            continue;
+        Json::Value j;
+        if (!parseJsonText(line, j) || !j.isObject() || j.get("t", "").asString() != "system")
+            continue;
+        const Json::Value &s = j["s"];
+        if (!s.isObject() || s.get("taskId", "").asString() != taskId)
+            continue;
+        out = s;
+    }
+    return out;
 }
 
 void JZAgentCliServer::dropContextIfUnused(const string &contextId)

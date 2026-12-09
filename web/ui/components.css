@@ -513,6 +513,88 @@
 }
 
 /* ===========================================================================
+   文件行(fs-row)
+   ---------------------------------------------------------------------------
+   控制台文件树(index.html) 和 群文件(chat.html) 共用这一个"控件":
+   DOM 由 common.js::JZ.fileRow() 生成, 视觉只在这里定义一次。
+   想调文件行的样子(行高/图标/字号/hover), 改这一处两边一起变。
+   =========================================================================== */
+.fs-tree { padding: 0 var(--jz-sp-2) var(--jz-sp-2); }
+.fs-row {
+  display: flex; align-items: center; gap: 6px;
+  box-sizing: border-box;
+  width: 100%; padding: 2px 6px;
+  background: none; border: 0; border-radius: 4px;
+  color: var(--jz-text); font: inherit; font-size: var(--jz-fs-1);
+  text-align: left; cursor: pointer;
+}
+.fs-row:hover { background: var(--jz-panel-2); }
+.fs-row.is-on { background: var(--jz-panel-2); color: var(--jz-accent); }
+.fs-row.is-sel { background: var(--jz-accent-weak); }
+.fs-row__ico { flex: none; width: 14px; text-align: center; opacity: .9; }
+.fs-row__name {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fs-row__meta { flex: none; font-size: 10px; color: var(--jz-muted); }
+/* 行内操作(改名/删除): 只有群文件有, hover / 键盘聚焦时才露出来 */
+.fs-row__ops { flex: none; display: none; gap: 6px; }
+.fs-row:hover .fs-row__ops,
+.fs-row:focus-within .fs-row__ops { display: flex; }
+.fs-row__ops button {
+  border: 0; background: none; padding: 0;
+  font: inherit; font-size: 10px; color: var(--jz-muted); cursor: pointer;
+}
+.fs-row__ops button:hover { color: var(--jz-accent); text-decoration: underline; }
+.fs-empty { padding: 4px 8px; font-size: var(--jz-fs-1); color: var(--jz-muted); }
+
+/* ===========================================================================
+   侧栏标题栏里的小按钮(折叠箭头 + 图标组)
+   ---------------------------------------------------------------------------
+   控制台侧栏(index.html 的 .ag-side__hd) 和 群文件头部(chat.html 的 .files-hd)
+   共用这一套, 图标 SVG 由 common.js::JZ.icon() 给, 想改大小/颜色改这里。
+   =========================================================================== */
+.side-toggle {
+  display: none;
+  width: 20px; height: 20px; flex: none;
+  align-items: center; justify-content: center;
+  background: none; border: 0; border-radius: 4px; padding: 0;
+  color: var(--jz-muted); font-size: 14px; line-height: 1; cursor: pointer;
+  transition: transform .12s ease;
+}
+.side-toggle:hover { background: var(--jz-panel-2); color: var(--jz-text); }
+.side-toggle.is-on { display: inline-flex; }
+.side-toggle.is-collapsed { transform: rotate(-90deg); }
+
+.side-acts { display: none; align-items: center; gap: 1px; flex: none; }
+.side-acts.is-on { display: flex; }
+.side-icon {
+  width: 22px; height: 22px; display: grid; place-items: center;
+  background: none; border: 0; border-radius: 4px; padding: 0;
+  color: var(--jz-muted); cursor: pointer;
+}
+.side-icon:hover { background: var(--jz-panel-2); color: var(--jz-text); }
+.side-icon[disabled] { opacity: .4; cursor: default; }
+.side-icon[disabled]:hover { background: none; color: var(--jz-muted); }
+
+/* ===========================================================================
+   可拖的分隔条(调列宽)
+   ---------------------------------------------------------------------------
+   用法见 common.js::JZ.splitter(); 看到的是 1px 线, ::after 把命中区左右各放宽 3px。
+   =========================================================================== */
+.jz-splitter { position: relative; background: none; }
+.jz-splitter::before {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px;
+  background: var(--jz-border);
+}
+.jz-splitter::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: -3px; right: -3px;
+}
+.jz-splitter:hover::before,
+.jz-splitter.is-drag::before { left: 1.5px; width: 2px; background: var(--jz-accent); }
+body.is-col-resize { cursor: col-resize; user-select: none; }
+
+/* ===========================================================================
    Toast(由 jz-ui.js 注入 #jz-toasts)
    =========================================================================== */
 #jz-toasts {

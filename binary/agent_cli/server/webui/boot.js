@@ -14,7 +14,7 @@
    遮罩实现在 common.js(JZ.sessionKicked), 页面里要按 common.js → boot.js 的顺序引入。
    ========================================================================== */
 (function () {
-  var APP_SRC = '/app.js?v=200';
+  var APP_SRC = '/app.js?v=202';
 
   function go(url) {
     location.replace(url);

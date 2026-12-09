@@ -705,6 +705,25 @@ function groupEvents(t) {
   }
   return out;
 }
+/* 工具块末尾的展开/收起箭头(HTML 片段, 复制与验证输出共用)。 */
+const TOOL_CHEV = '<button class="cs-tool__chev" type="button" title="展开/收起" aria-label="展开/收起"></button>';
+/* 工具块「复制」的内容 = 命令 + 输出两段, 中间空一行。
+   args 是 JSON 对象时: 只有一个字符串字段(terminal 的 cmd、read_file 的 path 之类)
+   就直接给字段值, 免得贴出来是一串转义; 其余按缩进 JSON 摆开。 */
+function toolCopyText(b) {
+  const name = b.name || 'tool';
+  let arg = b.args;
+  if (arg && typeof arg === 'object') {
+    const keys = Object.keys(arg);
+    if (keys.length === 1 && typeof arg[keys[0]] === 'string') arg = arg[keys[0]];
+    else { try { arg = JSON.stringify(arg, null, 2); } catch (e) { arg = String(arg); } }
+  } else {
+    arg = arg == null ? '' : String(arg);
+  }
+  const head = name + (arg ? (arg.indexOf('\n') >= 0 ? '\n' + arg : ' ' + arg) : '');
+  const out = b.result == null ? '' : String(b.result);
+  return head + (out ? '\n\n' + out : '');
+}
 function blockHtml(b, key, open) {
   const attr = open ? ' open' : '';
   // 内容太大时服务端只推了前 512 字节: 小中等的滚到可见自动回拉, 确实大的保留点击确认。
@@ -736,12 +755,13 @@ function blockHtml(b, key, open) {
     const head = (b.name ? '<code>' + esc(b.name) + '</code>' : '<span class="muted">工具</span>')
       + (b.args ? ' <span class="muted cs-tool__args">' + esc(String(b.args).slice(0, 140)) + '</span>' : '');
     // 复制按钮: 贴着 summary 右侧, 悬停才出现(见 app.css .cs-tool__copy)。
-    // 复制的是**输出**(result), 不带命令 —— 常见用途是把报错贴出去。
-    if (b.result != null) TOOL_OUT[key] = b.result;
+    // 复制的是**命令 + 输出**: 只有结果的话贴出去看不出当时跑了什么。
+    if (b.result != null) TOOL_OUT[key] = toolCopyText(b);
     const copy = b.result == null ? ''
-      : `<button class="cs-tool__copy" type="button" data-copy="${esc(key)}" title="复制输出">复制</button>`;
+      : `<button class="cs-tool__copy" type="button" data-copy="${esc(key)}" title="复制命令和输出">复制</button>`;
+    // 展开/收起箭头: 常显, 而且只有点它才 toggle(见 renderThread 里的 summary 监听)。
     return `<details class="cs-tool" data-open="${esc(key)}"${attr}>
-      <summary><span class="cs-tool__dot ${dot}"></span>${head}${copy}</summary>
+      <summary><span class="cs-tool__dot ${dot}"></span>${head}${copy}${TOOL_CHEV}</summary>
       <pre class="jz-log">${esc(b.result == null ? '（等待结果…）' : (b.result || '（空）'))}</pre>${more}
     </details>`;
   }
@@ -781,7 +801,7 @@ function convHtml(t) {
   const finalReply = (!running && !hasReply) ? replyText(t) : '';
   if (finalReply) inner += `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(finalReply)}</div></div>`;
   const vout = (!running && !hasVerify) ? verifyText(t) : '';
-  if (vout) inner += `<details class="cs-tool"><summary>验证输出</summary><pre class="jz-log">${esc(vout)}</pre></details>`;
+  if (vout) inner += `<details class="cs-tool"><summary>验证输出${TOOL_CHEV}</summary><pre class="jz-log">${esc(vout)}</pre></details>`;
 
   const err = !running ? statusMessage(t) : '';
   const metaTxt = taskMetaText(t);
@@ -1003,6 +1023,16 @@ function renderTask(force, scrollMode) {
       btn.classList.add('is-done');
       setTimeout(() => { btn.textContent = old; btn.classList.remove('is-done'); }, 1200);
     };
+  });
+  // 工具块改成「只有点箭头才展开」: 整行可点容易误触, 也看不出哪里能点。
+  // 拦掉 summary 的默认 toggle, 再自己给箭头翻 open。
+  box.querySelectorAll('details.cs-tool > summary').forEach(sm => {
+    sm.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (!e.target.closest('.cs-tool__chev')) return;
+      const d = sm.parentNode;
+      if (d && d.tagName === 'DETAILS') d.open = !d.open;
+    });
   });
   if (scrollMode === 'top') box.scrollTop = 0;
   else if (scrollMode === 'bottom') box.scrollTop = box.scrollHeight;
@@ -2824,20 +2854,23 @@ function fsRows(path, depth) {
   if (!n.dirs.length && !n.files.length)
     return `<div class="fs-empty" style="padding-left:${ind}px">（空）</div>`;
   let out = '';
+  // 行统一由 common.js::JZ.fileRow() 生成(和群文件用同一个控件),
+  // 样式在 web/ui/components.css 的 .fs-row —— 想改文件行的样子只改那份 CSS。
   n.dirs.forEach(d => {
     const open = !!FS.open[d.path];
-    out += `<button class="fs-row" type="button" data-dir="${esc(d.path)}" style="padding-left:${ind}px"
-      title="${esc(d.path)}&#10;右键复制路径">
-      <span class="fs-row__ico">${open ? '▾' : '▸'}</span>
-      <span class="fs-row__name">📁 ${esc(d.name)}</span></button>`;
+    out += JZ.fileRow({
+      dir: true, path: d.path, indent: ind,
+      icon: open ? '▾' : '▸', name: '📁 ' + d.name,
+      title: d.path + '\n右键复制路径'
+    });
     if (open) out += fsRows(d.path, depth + 1);
   });
   n.files.forEach(f => {
-    out += `<button class="fs-row" type="button" data-file="${esc(f.path)}" style="padding-left:${ind + 14}px"
-      title="${esc(f.path)}&#10;右键复制路径">
-      <span class="fs-row__ico">📄</span>
-      <span class="fs-row__name">${esc(f.name)}</span>
-      <span class="fs-row__meta">${fmtSize(f.size)}</span></button>`;
+    out += JZ.fileRow({
+      path: f.path, indent: ind + 14,
+      name: f.name, meta: fmtSize(f.size),
+      title: f.path + '\n右键复制路径'
+    });
   });
   return out;
 }

@@ -496,6 +496,14 @@
   // ---------------------------------------------------------------- 右栏 tab / 群文件
   // 群文件 = 群空间(spaces/<channelId>)里的产物: 列表/上传/新建目录/改名/删除都走
   // /api/space/files*, 和 server 内部给 agent 的 group_info 是同一份目录, 也就是同一个"群文件"概念。
+  // 折叠右栏(群文件头部的 ⌄ / 窄屏再点同一按钮): 列宽收成 0, 顶栏按钮再展开
+  function setMembersFolded(on) {
+    const lay = $('layout');
+    if (lay) lay.classList.toggle('is-folded', !!on);
+    const el = $('members');
+    if (el && !on) el.classList.add('is-open');
+  }
+
   function setPane(name) {
     const el = $('members');
     const narrow = window.matchMedia('(max-width: 1080px)').matches;
@@ -504,6 +512,7 @@
       el.classList.remove('is-open');
       return;
     }
+    setMembersFolded(false);          // 顶栏「成员」「群文件」= 展开
     S.tab = name;
     Array.prototype.forEach.call(document.querySelectorAll('.side-tab'), function (b) {
       b.classList.toggle('is-active', b.dataset.tab === name);
@@ -524,7 +533,7 @@
     if (!S.channel) return;
     S.fileDir = dir || '';
     const box = $('fileList');
-    box.innerHTML = '<div class="files-empty">加载中…</div>';
+    box.innerHTML = '<div class="fs-empty files-empty">加载中…</div>';
     const cid = S.channel.id;
     JZ.api('/api/space/files?channelId=' + encodeURIComponent(cid) +
       '&dir=' + encodeURIComponent(S.fileDir)).then(function (j) {
@@ -537,7 +546,7 @@
         };
         renderFiles();
       }).catch(function (e) {
-        box.innerHTML = '<div class="files-empty">' + JZ.esc(e.message) + '</div>';
+        box.innerHTML = '<div class="fs-empty files-empty">' + JZ.esc(e.message) + '</div>';
       });
   }
 
@@ -556,24 +565,23 @@
     $('fileCrumb').innerHTML = crumb;
 
     if (!dirs.length && !files.length) {
-      $('fileList').innerHTML = '<div class="files-empty">还没有文件<br>点右上角 ↑ 上传</div>';
+      $('fileList').innerHTML = '<div class="fs-empty files-empty">还没有文件<br>点右上角图标新建或上传</div>';
       return;
     }
-    $('fileList').innerHTML = dirs.map(function (d) {
-      return '<div class="file is-dir" data-path="' + JZ.esc(d.path) + '" data-dir="1">' +
-        '<span class="ficon">📁</span>' +
-        '<span class="fname" title="' + JZ.esc(d.name) + '">' + JZ.esc(d.name) + '</span>' +
-        '<span class="fmeta">文件夹</span>' +
-        '<span class="fops"><button type="button" data-op="rename">改名</button>' +
-        '<button type="button" data-op="del">删除</button></span></div>';
-    }).join('') + files.map(function (f) {
-      return '<div class="file" data-path="' + JZ.esc(f.path) + '">' +
-        '<span class="ficon">📄</span>' +
-        '<span class="fname" title="' + JZ.esc(f.path) + '">' + JZ.esc(f.name) + '</span>' +
-        '<span class="fmeta">' + fmtBytes(f.size) + '</span>' +
-        '<span class="fops"><button type="button" data-op="rename">改名</button>' +
-        '<button type="button" data-op="del">删除</button></span></div>';
-    }).join('');
+    // 行就是控制台文件树那一行(common.js::JZ.fileRow + ui/components.css 的 .fs-row),
+    // 群里额外挂两个 hover 才出现的操作按钮, 其余 DOM/样式两边完全一样。
+    const ops = [{ op: 'rename', text: '改名' }, { op: 'del', text: '删除' }];
+    $('fileList').innerHTML =
+      dirs.map(function (d) {
+        return JZ.fileRow({
+          tag: 'div', dir: true, path: d.path, name: d.name, title: d.path, ops: ops
+        });
+      }).join('') +
+      files.map(function (f) {
+        return JZ.fileRow({
+          tag: 'div', path: f.path, name: f.name, meta: fmtBytes(f.size), title: f.path, ops: ops
+        });
+      }).join('');
   }
 
   // 群文件里的上传: 浏览器只能拿到 File, 走 JSON + base64(没有 multipart), 单文件上限与
@@ -633,21 +641,34 @@
     step();
   }
 
+  // 通用输入框弹窗: resolve(名字), 取消/关闭 resolve('')。
+  // 之前空名字直接 resolve -> 调用方静默 return, 用户看到的是"点确定没反应";
+  // 现在空名字不关弹窗、给提示, 让用户能继续填。
   function askName(title, value) {
     return new Promise(function (resolve) {
       dialog(title,
         '<div class="jz-field"><label class="jz-label">名称</label>' +
         '<input class="jz-input" id="askNameInput" value="' + JZ.esc(value || '') + '"></div>',
         '<button class="jz-btn jz-btn--primary" id="askNameOk" type="button">确定</button>' +
-        '<button class="jz-btn jz-btn--ghost" type="button" data-close="1">取消</button>');
+        '<button class="jz-btn jz-btn--ghost" id="askNameCancel" type="button">取消</button>');
       const el = $('askNameInput');
+      if (!el) { JZ.toast('弹窗打开失败, 请刷新页面', 'fail'); resolve(''); return; }
       el.focus();
       el.select();
-      const ok = function () {
+      let done = false;
+      const finish = function (v) {
+        if (done) return;      // Enter + click 同时触发时只算一次
+        done = true;
         $('dlg').hidden = true;
-        resolve(el.value.trim());
+        resolve(v);
+      };
+      const ok = function () {
+        const v = el.value.trim();
+        if (!v) { el.focus(); JZ.toast('名称不能为空', 'warn'); return; }
+        finish(v);
       };
       $('askNameOk').addEventListener('click', ok);
+      $('askNameCancel').addEventListener('click', function () { finish(''); });
       el.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') ok(); });
     });
   }
@@ -1264,20 +1285,57 @@
   $('btnMembers').addEventListener('click', function () { setPane('members'); });
   $('btnFiles').addEventListener('click', function () { setPane('files'); });
 
-  // 群文件: 新建目录 / 上传 / 行内改名删除
-  $('btnMkdir').addEventListener('click', function () {
-    askName('新建文件夹', '').then(function (name) {
-      if (!name || !S.channel) return;
-      JZ.api('/api/space/files/mkdir', {
-        method: 'POST', body: { channelId: S.channel.id, dir: S.fileDir || '', name: name }
-      }).then(function () { loadSpaceFiles(S.fileDir); })
-        .catch(function (e) { JZ.toast('新建失败: ' + e.message, 'fail'); });
+  // 群文件头部图标组(外观与顺序都和控制台侧栏标题栏一致):
+  // 新建文件 / 新建文件夹 / 刷新 / 折叠全部。上传先不放按钮(以后聊天里发文件自动进群文件)。
+  $('btnFsNewFile').innerHTML = JZ.icon('newFile');
+  $('btnFsNewDir').innerHTML = JZ.icon('newDir');
+  $('btnFsRefresh').innerHTML = JZ.icon('refresh');
+  $('btnFsCollapse').innerHTML = JZ.icon('collapse');
+
+  function newEntry(kind) {                  // kind: 'file' | 'dir'
+    if (!S.channel) { JZ.toast('先选择一个群', 'warn'); return; }
+    askName(kind === 'dir' ? '新建文件夹' : '新建文件', '').then(function (name) {
+      if (!name) return;                     // 取消
+      const dir = S.fileDir || '';           // 建在当前目录
+      // 同名先在本地挡一下(server 对同名文件是覆盖写, 不该静默清空别人的文件)
+      const dup = (S.files.dirs || []).some(function (d) { return d.name === name; }) ||
+        (S.files.files || []).some(function (f) { return f.name === name; });
+      if (dup) { JZ.toast('同名已存在: ' + name, 'warn'); return; }
+      if (kind === 'dir') {
+        JZ.api('/api/space/files/mkdir', {
+          method: 'POST', body: { channelId: S.channel.id, dir: dir, name: name }
+        }).then(function () {
+          JZ.toast('已新建文件夹「' + name + '」', 'ok');
+          loadSpaceFiles(dir);               // 用建之前那一级刷新
+        }).catch(function (e) { JZ.toast('新建失败: ' + e.message, 'fail'); });
+        return;
+      }
+      // 新文件 = 0 字节: server 没有单独的"建空文件"接口, 走 upload 传空 data
+      JZ.api('/api/space/files/upload', {
+        method: 'POST', body: { channelId: S.channel.id, dir: dir, name: name, data: '' }
+      }).then(function () {
+        JZ.toast('已新建文件「' + name + '」', 'ok');
+        loadSpaceFiles(dir);
+      }).catch(function (e) { JZ.toast('新建失败: ' + e.message, 'fail'); });
     });
+  }
+
+  $('btnFsNewFile').addEventListener('click', function () { newEntry('file'); });
+  $('btnFsNewDir').addEventListener('click', function () { newEntry('dir'); });
+  $('btnFsRefresh').addEventListener('click', function () {
+    if (!S.channel) { JZ.toast('先选择一个群', 'warn'); return; }
+    loadSpaceFiles(S.fileDir || '');
+  });
+  $('btnFilesFold').addEventListener('click', function () { setMembersFolded(true); });
+  // 折叠全部: 群文件是"进入式"层层下钻(没有树形展开态), 所以这里等价于回到根目录
+  $('btnFsCollapse').addEventListener('click', function () {
+    if (!S.channel) { JZ.toast('先选择一个群', 'warn'); return; }
+    if (!S.fileDir) return;                    // 已经在根目录
+    loadSpaceFiles('');
   });
 
   const fUp = $('fUp');
   const pickUpload = function () { if (fUp) fUp.click(); };
-  $('btnUpFile').addEventListener('click', pickUpload);
   $('btnUpload').addEventListener('click', pickUpload);
   if (fUp) {
     fUp.addEventListener('change', function () {
@@ -1287,27 +1345,53 @@
   }
 
   $('fileList').addEventListener('click', function (e) {
-    const row = e.target.closest('.file');
+    const row = e.target.closest('.fs-row');
     if (!row) return;
     const op = e.target.closest('[data-op]');
+    const path = row.dataset.dir || row.dataset.file || '';
     if (op) {
       e.stopPropagation();
       if (op.dataset.op === 'rename') {
-        const nm = row.querySelector('.fname');
-        renameEntry(row.dataset.path, nm ? nm.textContent : '');
+        const nm = row.querySelector('.fs-row__name');
+        renameEntry(path, nm ? nm.textContent : '');
       } else {
-        deleteEntry(row.dataset.path);
+        deleteEntry(path);
       }
       return;
     }
-    if (row.dataset.dir) loadSpaceFiles(row.dataset.path);
-    else if (S.channel) window.open(spaceUrl(row.dataset.path), '_blank', 'noopener');
+    if (row.dataset.dir) loadSpaceFiles(row.dataset.dir);
+    else if (S.channel && path) window.open(spaceUrl(path), '_blank', 'noopener');
+  });
+  // 行是 div[role=button](里面还要放改名/删除, 不能塞进 <button>), 键盘也得能进
+  $('fileList').addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.target.closest('[data-op]')) return;    // 焦点在行内小按钮上, 让按钮自己处理
+    const row = e.target.closest('.fs-row');
+    if (!row) return;
+    e.preventDefault();
+    row.click();
   });
 
   $('fileCrumb').addEventListener('click', function (e) {
     const a = e.target.closest('[data-dir]');
     if (a) loadSpaceFiles(a.dataset.dir || '');
   });
+
+  // ---------------------------------------------------------------- 三栏列宽可拖
+  // 宽度写 #layout 上的 CSS 变量(--chat-side-w / --chat-members-w), 松手存 localStorage,
+  // 双击分隔条回默认。窄屏(<1080px)两根条都 display:none, 右栏改成抽屉。
+  (function initSplitters() {
+    const layout = $('layout');
+    if (!layout) return;
+    JZ.splitter({
+      bar: $('spSide'), host: layout, cssVar: '--chat-side-w', target: $('side'),
+      min: 180, max: 420, key: 'jz.chat.sidew'
+    });
+    JZ.splitter({
+      bar: $('spMembers'), host: layout, cssVar: '--chat-members-w', target: $('members'),
+      side: 'right', min: 220, max: 520, key: 'jz.chat.membersw'
+    });
+  })();
 
   // ---------------------------------------------------------------- 通用弹窗(恢复消息等)
   function dialog(title, bodyHtml, footHtml) {

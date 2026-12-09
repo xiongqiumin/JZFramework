@@ -163,6 +163,133 @@ window.JZ = (function () {
     }, 2600);
   }
 
+  // 文件行: 控制台文件树(app.js) 和 群文件(chat.js) 共用这一个"控件"。
+  // DOM 固定是 ico + name + meta (+ ops), 视觉全由 web/ui/components.css 的 .fs-row 决定,
+  // 所以两边看起来一定一样; 要改样式只改那份 CSS。
+  //   o.tag    'button'(默认, 整行可点) | 'div'(群里行内还要放改名/删除按钮, button 不能嵌 button)
+  //   o.dir    true = 文件夹(加 is-dir, 生成 data-dir)
+  //   o.path   后端路径 -> 文件夹写 data-dir, 文件写 data-file(与控制台文件树同语义)
+  //   o.icon   左图标, 不传按 dir 给 📁 / 📄
+  //   o.meta   右侧灰字(文件大小等, 纯文本)
+  //   o.indent 缩进像素(控制台树的层级)
+  //   o.ops    [{ op:'rename', text:'改名' }, ...] hover 才出现
+  function fileRow(o) {
+    o = o || {};
+    const tag = o.tag === 'div' ? 'div' : 'button';
+    const cls = 'fs-row' + (o.dir ? ' is-dir' : '') + (o.cls ? ' ' + o.cls : '');
+    const a = ['class="' + cls + '"'];
+    if (tag === 'button') a.push('type="button"');
+    else { a.push('role="button"'); a.push('tabindex="0"'); }
+    if (o.indent) a.push('style="padding-left:' + (o.indent | 0) + 'px"');
+    if (o.path) a.push((o.dir ? 'data-dir="' : 'data-file="') + esc(o.path) + '"');
+    Object.keys(o.data || {}).forEach(function (k) {
+      if (o.data[k] != null) a.push('data-' + k + '="' + esc(o.data[k]) + '"');
+    });
+    if (o.title) a.push('title="' + esc(o.title) + '"');
+
+    let html = '<' + tag + ' ' + a.join(' ') + '>' +
+      '<span class="fs-row__ico">' + (o.icon || (o.dir ? '📁' : '📄')) + '</span>' +
+      '<span class="fs-row__name">' + esc(o.name == null ? '' : o.name) + '</span>' +
+      '<span class="fs-row__meta">' + esc(o.meta == null ? '' : o.meta) + '</span>';
+    if (o.ops && o.ops.length) {
+      html += '<span class="fs-row__ops">' + o.ops.map(function (p) {
+        return '<button type="button" data-op="' + esc(p.op) + '">' +
+          esc(p.text || p.op) + '</button>';
+      }).join('') + '</span>';
+    }
+    return html + '</' + tag + '>';
+  }
+
+  // 小图标: 和控制台侧栏标题栏(index.html .ag-side__hd)里那三个是同一套 path,
+  // 返回完整 <svg> 字符串, 直接塞进按钮的 innerHTML。
+  const ICON_PATH = {
+    newFile: '<path d="M9.4 1.9H5A1.2 1.2 0 0 0 3.8 3.1v9.8A1.2 1.2 0 0 0 5 14.1h6a1.2 1.2 0 0 0 1.2-1.2V5.1z"/>' +
+      '<path d="M9.4 1.9v3.2h3.2"/><path d="M8 7.7v3.1M6.5 9.25h3"/>',
+    newDir: '<path d="M2 4.7a1.2 1.2 0 0 1 1.2-1.2h2.5l1.2 1.4h5.9A1.2 1.2 0 0 1 14 6.1v5.7a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8z"/>' +
+      '<path d="M8 7.5v3M6.5 9h3"/>',
+    refresh: '<path d="M13.4 8a5.4 5.4 0 1 1-1.6-3.8"/><path d="M13.6 2.1v3h-3"/>',
+    upload: '<path d="M8 11.2V3.4"/><path d="M4.9 6.5 8 3.4l3.1 3.1"/>' +
+      '<path d="M2.6 10.4v2.2a1.2 1.2 0 0 0 1.2 1.2h8.4a1.2 1.2 0 0 0 1.2-1.2v-2.2"/>',
+    collapse: '<rect x="2.3" y="3.6" width="11.4" height="8.8" rx="1.4"/><path d="M5.4 8h5.2"/>'
+  };
+
+  function icon(name) {
+    const p = ICON_PATH[name];
+    if (!p) return '';
+    return '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      p + '</svg>';
+  }
+
+  // 可拖的分隔条(调列宽)。和控制台侧栏那根(app.js::initSplitter)同一套手感:
+  // 拖的时候写 CSS 变量, 松手存 localStorage, 双击清掉回默认。
+  //   o.bar    分隔条元素
+  //   o.host   写变量的元素(通常是 #layout)
+  //   o.cssVar 变量名, 如 '--chat-side-w'
+  //   o.target 被拖的那一列(取实时宽度当起点)
+  //   o.side   'left' = 条在列的右边(右拖变宽, 默认) | 'right' = 在列的左边(左拖变宽)
+  //   o.min/o.max 像素上下限
+  //   o.key    localStorage 键
+  function splitter(o) {
+    const bar = o.bar, host = o.host;
+    if (!bar || !host) return;
+    const key = o.key || '';
+    const min = o.min || 160;
+    const max = o.max || 560;
+    const side = o.side === 'right' ? 'right' : 'left';
+    const clamp = function (w) {
+      return Math.max(min, Math.min(max, Math.min(w, Math.floor(window.innerWidth * 0.6))));
+    };
+    const apply = function (w) { host.style.setProperty(o.cssVar, Math.round(w) + 'px'); };
+    const current = function () {
+      return parseInt(getComputedStyle(host).getPropertyValue(o.cssVar), 10) || 0;
+    };
+
+    if (key) {
+      try {
+        const v = parseInt(localStorage.getItem(key) || '', 10);
+        if (v > 0) apply(clamp(v));            // 上次拖到的宽度
+      } catch (e) {}
+    }
+
+    let dragging = false, startX = 0, startW = 0, pid = null;
+    bar.addEventListener('pointerdown', function (e) {
+      if (e.button != null && e.button !== 0) return;
+      dragging = true; pid = e.pointerId;
+      startX = e.clientX;
+      startW = (o.target && o.target.getBoundingClientRect().width) || current();
+      bar.classList.add('is-drag');
+      document.body.classList.add('is-col-resize');
+      try { bar.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
+    bar.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      apply(clamp(startW + (side === 'left' ? dx : -dx)));
+    });
+    const endDrag = function () {
+      if (!dragging) return;
+      dragging = false;
+      bar.classList.remove('is-drag');
+      document.body.classList.remove('is-col-resize');
+      if (key) {
+        const w = Math.round(current());
+        try { if (w) localStorage.setItem(key, String(w)); } catch (e) {}
+      }
+      if (pid != null) {
+        try { bar.releasePointerCapture(pid); } catch (err) {}
+        pid = null;
+      }
+    };
+    bar.addEventListener('pointerup', endDrag);
+    bar.addEventListener('pointercancel', endDrag);
+    bar.addEventListener('dblclick', function () {     // 双击 = 回到默认宽度
+      host.style.removeProperty(o.cssVar);
+      if (key) { try { localStorage.removeItem(key); } catch (e) {} }
+    });
+  }
+
   // 极简 markdown: 代码块 / 行内代码 / 粗体 / 链接 / 裸 URL / 换行。
   // 群聊里没必要上完整解析器, 但链接必须能被点(体验页快照就靠它)。
   // 裸 URL 也要转: 模型经常直接吐 http://... 而不是 [文字](http://...), 不转就只能看不能点。
@@ -230,5 +357,6 @@ window.JZ = (function () {
   }
 
   return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks,
+    fileRow: fileRow, icon: icon, splitter: splitter,
     sessionKicked: sessionKicked, authFail: authFail, loginUrl: loginUrl };
 })();

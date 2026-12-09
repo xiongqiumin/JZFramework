@@ -160,6 +160,8 @@ body.is-mobile .cs-task__meta { font-size: var(--jz-fs-1); }
 body.is-mobile .cs-think > summary,
 body.is-mobile .cs-tool > summary,
 body.is-mobile .ag-term > summary { min-height: var(--jz-tap); }
+/* 工具块的展开箭头是唯一的展开入口, 触屏要给够指尖大小 */
+body.is-mobile .cs-tool__chev { width: var(--jz-tap); height: var(--jz-tap); }
 body.is-mobile .jz-log { font-size: var(--m-fs-code); }
 body.is-mobile .jz-empty { font-size: var(--m-fs-body); }
 body.is-mobile .thread-more { min-height: var(--jz-tap); }

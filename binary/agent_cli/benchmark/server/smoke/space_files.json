@@ -1,0 +1,7 @@
+{
+  "name": "smoke_space_files",
+  "purpose": "群文件空间基础操作(noLlm, 直接跑 verify): 空群列表 -> 根/子目录新建文件夹 -> 上传 -> 下载(带 token 200 / 未登录 302) -> 改名 -> 重复建目录报 400 -> 删除 -> 回到空态。",
+  "noLlm": true,
+  "timeout": 60,
+  "verify": "python ${data}/smoke/space_files_verify.py --server ${server} --channel ${channel} --token ${token}"
+}

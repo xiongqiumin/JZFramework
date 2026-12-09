@@ -121,6 +121,9 @@ struct ServerCase
     // 给 bot 开终端工具: 只有需要"让 bot 忙起来"的用例(插队/停止执行)才打开 ——
     // 默认关着, 评测里的 bot 不该随手跑命令改机器。
     bool allowTerminal = false;
+    // 不接模型: 只起 server + 建群, 然后直接跑 verify(纯 HTTP 冒烟: 群文件/权限这类
+    // 与 LLM 无关的链路)。这类用例不要求 prompt, 也不重试(没有 bot 可催)。
+    bool noLlm = false;
 };
 
 static bool parseCaseObject(const Json::Value &root, const std::string &src, ServerCase &c)
@@ -145,6 +148,7 @@ static bool parseCaseObject(const Json::Value &root, const std::string &src, Ser
     c.retryHint = (root.isMember("retryHint") && root["retryHint"].isString())
                       ? root["retryHint"].asString() : "";
     c.allowTerminal = root.isMember("allowTerminal") && root["allowTerminal"].asBool();
+    c.noLlm = root.isMember("noLlm") && root["noLlm"].asBool();
     {
         std::string s = src;
         size_t p = s.find_last_of("/\\");
@@ -160,7 +164,12 @@ static bool parseCaseObject(const Json::Value &root, const std::string &src, Ser
         if (exp.isMember("caseInsensitive"))
             c.expectCaseInsensitive = exp["caseInsensitive"].asBool();
     }
-    if (c.prompt.empty())
+    if (c.noLlm && c.verifyCmd.empty())
+    {
+        jzWarning().nospace() << "[评测集] noLlm 用例必须给 verify(不派活就没有别的判据)，跳过: " << src;
+        return false;
+    }
+    if (c.prompt.empty() && !c.noLlm)
     {
         jzWarning().nospace() << "[评测集] 用例缺少 prompt，跳过: " << src;
         return false;
@@ -773,16 +782,19 @@ private:
         hub["token"] = "hub-test";
         scfg["hub"] = hub;
         Json::Value agents(Json::arrayValue);
-        Json::Value a0(Json::objectValue);
-        a0["name"] = "cli-test";
-        a0["enabled"] = true;
-        Json::Value args(Json::arrayValue);
-        args.append("-c");
-        args.append(m_caseDir + "/cli.json");
-        a0["args"] = args;
-        a0["dir"] = m_caseDir;
-        a0["tools"] = Json::Value(Json::arrayValue);
-        agents.append(a0);
+        if (!m_case.noLlm)   // 纯 HTTP 用例不拉 cli(没人派活, 也不用等它上线)
+        {
+            Json::Value a0(Json::objectValue);
+            a0["name"] = "cli-test";
+            a0["enabled"] = true;
+            Json::Value args(Json::arrayValue);
+            args.append("-c");
+            args.append(m_caseDir + "/cli.json");
+            a0["args"] = args;
+            a0["dir"] = m_caseDir;
+            a0["tools"] = Json::Value(Json::arrayValue);
+            agents.append(a0);
+        }
         scfg["agents"] = agents;
 
         Json::FastWriter writer;
@@ -823,6 +835,12 @@ private:
                         m_adminToken = j["token"].asString();
                         m_startPhase = 1;
                         jzDebug() << clr(CLR_GRAY) << "[server_test] 管理员登录成功" << clr(CLR_RESET);
+                        if (m_case.noLlm)
+                        {
+                            // 不等 cli 上线: 纯 HTTP 用例只要 server + 管理员身份
+                            m_pollTimer->stop();
+                            stepCreateChannel();
+                        }
                     }
                     // 否则等下一个 tick(server 可能还没就绪)
                 });
@@ -892,6 +910,11 @@ private:
                         break;
                     }
                 if (m_spaceId.empty()) { failCase("找不到新建的群空间"); return; }
+                if (m_case.noLlm)   // 纯 HTTP 用例: 有群就够, 直接跑 verify
+                {
+                    stepVerifyArtifact();
+                    return;
+                }
                 stepFetchBots();
             });
     }
@@ -1186,7 +1209,8 @@ private:
             m_result.verifyOutput = out;
             // verify 没过不算"这一轮白跑": 把脚本反馈当成客户的新消息发回群里, 模型在同一上下文里
             // 接着改(agent_cli_test 里 verify 反馈喂回模型的同一个套路), 轮次用尽才判 FAIL。
-            if (m_round < m_case.maxAttempts)
+            // noLlm 用例没有 bot 可催, 失败即终判。
+            if (!m_case.noLlm && m_round < m_case.maxAttempts)
             {
                 ++m_round;
                 m_result.rounds = m_round;
@@ -1570,15 +1594,6 @@ int main(int argc, char *argv[])
     }
 
     TestLlm llm;
-    std::string llmErr;
-    if (!loadLlmConfigFile(llm, llmErr))
-    {
-        jzError().nospace() << llmErr;
-        return 2;
-    }
-    if (!optModelUrl.empty())   llm.url = optModelUrl;
-    if (!optModelName.empty())  llm.name = optModelName;
-    if (!optModelToken.empty()) llm.token = optModelToken;
 
     g_colorEnabled = !noColor && enableConsoleColor();
 
@@ -1642,6 +1657,21 @@ int main(int argc, char *argv[])
             return 2;
         }
     }
+
+    // 模型配置: 用例全都不接模型(noLlm)时不要求 test_llm.json —— 纯 HTTP 冒烟不需要模型
+    bool needLlm = false;
+    for (const auto &c : cases)
+        if (!c.noLlm) needLlm = true;
+
+    std::string llmErr;
+    if (!loadLlmConfigFile(llm, llmErr) && needLlm)
+    {
+        jzError().nospace() << llmErr;
+        return 2;
+    }
+    if (!optModelUrl.empty())   llm.url = optModelUrl;
+    if (!optModelName.empty())  llm.name = optModelName;
+    if (!optModelToken.empty()) llm.token = optModelToken;
 
     JZEventLoop loop;
     JZNetworkAccessManager mgr;

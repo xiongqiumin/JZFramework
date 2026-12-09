@@ -32,6 +32,8 @@
   <aside id="side">
     <div class="side-scroll" id="spaceList"></div>
   </aside>
+  <!-- 列宽可拖(双击复位), 逻辑在 chat.js::initSplitters() -->
+  <div class="jz-splitter" id="spSide" title="拖动调整宽度，双击复位"></div>
 
   <!-- 中: 消息流 -->
   <main id="main">
@@ -71,6 +73,7 @@
   </main>
 
   <!-- 右: 成员 / 群文件 两个 tab(QQ 群聊同款) -->
+  <div class="jz-splitter" id="spMembers" title="拖动调整宽度，双击复位"></div>
   <aside id="members">
     <div class="side-tabs">
       <button class="side-tab is-active" type="button" data-tab="members">成员</button>
@@ -80,13 +83,18 @@
       <div id="memberList" class="members-list"></div>
     </div>
     <div class="side-pane" id="paneFiles" hidden>
+      <!-- 头部 = 控制台文件视图那一套(折叠 + 面包屑 + 图标组), 图标顺序也与控制台一致:
+           新建文件 / 新建文件夹 / 刷新 / 折叠全部; 外观共享 .side-toggle/.side-acts/.side-icon,
+           SVG 由 JZ.icon() 注入。
+           上传按钮先不做(以后在聊天里发文件就自动进群文件)。 -->
       <div class="files-hd">
+        <button class="side-toggle is-on" id="btnFilesFold" type="button" title="折叠">⌄</button>
         <span class="files-crumb" id="fileCrumb">/</span>
-        <span class="files-acts">
-          <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnMkdir" type="button"
-            title="新建文件夹">＋</button>
-          <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnUpFile" type="button"
-            title="上传文件">↑</button>
+        <span class="side-acts is-on">
+          <button class="side-icon" id="btnFsNewFile" type="button" title="新建文件"></button>
+          <button class="side-icon" id="btnFsNewDir" type="button" title="新建文件夹"></button>
+          <button class="side-icon" id="btnFsRefresh" type="button" title="刷新"></button>
+          <button class="side-icon" id="btnFsCollapse" type="button" title="折叠全部"></button>
         </span>
       </div>
       <div class="files-list" id="fileList"></div>
@@ -105,8 +113,8 @@
   <div class="jz-dialog__ft" id="dlgFoot"></div>
 </div>
 
-<script src="/common.js?v=2"></script>
+<script src="/common.js?v=5"></script>
 <script src="/ui/site-header.js?v=2"></script>
-<script src="/chat.js?v=2"></script>
+<script src="/chat.js?v=6"></script>
 </body>
 </html>

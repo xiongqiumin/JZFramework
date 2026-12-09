@@ -6,14 +6,18 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 
 #layout {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 260px;
+  /* 左栏 | 拖拽条 | 消息 | 拖拽条 | 右栏 —— 两条 .jz-splitter 让列宽可拖 */
+  grid-template-columns: var(--chat-side-w, 240px) 5px minmax(0, 1fr) 5px var(--chat-members-w, 260px);
   flex: 1; min-height: 0;
 }
+/* 折叠右栏(群文件头部的 ⌄): 列宽收成 0 并隐藏, 顶栏「成员」「群文件」再展开 */
+#layout.is-folded { grid-template-columns: var(--chat-side-w, 240px) 5px minmax(0, 1fr); }
+#layout.is-folded #spMembers,
+#layout.is-folded #members { display: none; }
 
 /* ---------- 左栏 ---------- */
 #side {
   display: flex; flex-direction: column;
-  border-right: 1px solid var(--jz-border);
   background: var(--jz-panel);
   min-height: 0;
 }
@@ -247,7 +251,6 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 
 /* ---------- 右栏: 成员 / 群文件 两个 tab ---------- */
 #members {
-  border-left: 1px solid var(--jz-border);
   background: var(--jz-panel);
   display: flex; flex-direction: column; min-height: 0;
 }
@@ -268,9 +271,12 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 .members-list { flex: 1; overflow-y: auto; padding: 6px 10px 12px; }
 
 /* ---------- 群文件 ---------- */
+/* 头部对齐控制台的侧栏标题栏(.ag-side__hd): 同样的 padding/gap,
+   折叠箭头和图标组用共享的 .side-toggle / .side-acts / .side-icon */
 .files-hd {
-  display: flex; align-items: center; gap: 6px;
-  padding: 8px 10px; border-bottom: 1px solid var(--jz-border);
+  display: flex; align-items: center; gap: var(--jz-sp-2);
+  padding: var(--jz-sp-3) var(--jz-sp-3) var(--jz-sp-2);
+  border-bottom: 1px solid var(--jz-border);
 }
 .files-crumb {
   flex: 1; min-width: 0; font-size: 11.5px; color: var(--jz-muted);
@@ -278,28 +284,10 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 }
 .files-crumb a { color: var(--jz-accent); cursor: pointer; text-decoration: none; }
 .files-crumb a:hover { text-decoration: underline; }
-.files-acts { display: flex; gap: 4px; }
-.files-acts .jz-btn { min-width: 24px; padding: 0 6px; }
 .files-list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
-.file {
-  display: flex; align-items: center; gap: 6px;
-  padding: 6px; border-radius: 6px; font-size: 12px; cursor: pointer;
-}
-.file:hover { background: rgba(0, 0, 0, .04); }
-.file .ficon { flex: 0 0 16px; text-align: center; opacity: .75; }
-.file .fname {
-  flex: 1; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.file .fmeta { font-size: 10px; color: var(--jz-muted); }
-.file .fops { display: none; gap: 4px; }
-.file:hover .fops { display: flex; }
-.file.is-dir .fmeta { visibility: hidden; }
-.file .fops button {
-  border: none; background: none; cursor: pointer; padding: 0;
-  font-size: 10px; color: var(--jz-muted);
-}
-.file .fops button:hover { color: var(--jz-accent); text-decoration: underline; }
+/* 文件行(.fs-row / .fs-empty)不在这里定义: 它和「控制台 → 文件」是同一个控件,
+   样式只有一份, 在 web/ui/components.css, 由 common.js::JZ.fileRow() 生成。
+   下面只补群文件自己的空态间距(颜色/字号继承 .fs-empty)。 */
 .files-empty {
   padding: 18px 10px; font-size: 12px; color: var(--jz-muted); text-align: center;
 }
@@ -373,7 +361,10 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 
 /* ---------- 窄屏 ---------- */
 @media (max-width: 1080px) {
-  #layout { grid-template-columns: 210px minmax(0, 1fr); }
+  #layout,
+  #layout.is-folded { grid-template-columns: 210px minmax(0, 1fr); }
+  .jz-splitter { display: none; }
+  #side { border-right: 1px solid var(--jz-border); }
   #members {
     position: fixed; right: 0; top: 46px; bottom: 0;
     width: 280px; max-width: 86vw;
@@ -383,6 +374,7 @@ body { overflow: hidden; display: flex; flex-direction: column; }
   #members.is-open { transform: translateX(0); }
 }
 @media (max-width: 720px) {
-  #layout { grid-template-columns: 168px minmax(0, 1fr); }
+  #layout,
+  #layout.is-folded { grid-template-columns: 168px minmax(0, 1fr); }
   .side-foot { flex-direction: column; }
 }

@@ -12,6 +12,9 @@
 #include "JZAndroidJni.h"
 #include "JZAndroidRenderSync.h"
 
+// 桥函数(含 extern "C" 的那些)声明在 JZAndroidJni 命名空间内, 本文件按非限定名调用。
+using namespace JZAndroidJni;
+
 #include <condition_variable>
 #include <mutex>
 

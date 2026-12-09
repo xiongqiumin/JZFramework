@@ -19,6 +19,9 @@
 #include <cstdio>
 #include <string>
 
+// 画布桥函数都在 JZAndroidJni 命名空间里(见 JZAndroidJni.h)。
+using namespace JZAndroidJni;
+
 namespace {
 
 using JNIEnvPtr = JNIEnv*;
@@ -116,12 +119,12 @@ void JZAndroidRenderBackend::setPen(JNIEnvPtr e)
 
 void JZAndroidRenderBackend::applyWorldTransform(JNIEnvPtr e)
 {
-    // JZMatrix2D 的 m11/m12/m21/m22/dx/dy 映射到 Canvas 的 setTransform(a,b,c,d,e,f)
+    // JZMatrix2D(标准 3x3, 行主序) -> Canvas 的 setTransform(a,b,c,d,e,f)
     // (与 JZCanvas2DBackend::applyWorldTransform 同口径, 含框架的放置偏移 ox/oy)。
     const auto& m = m_state.matrix;
-    float a = (float)m.m11(), b = (float)m.m12();
-    float c = (float)m.m21(), d = (float)m.m22();
-    float tx = (float)(m.dx() + m_state.ox), ty = (float)(m.dy() + m_state.oy);
+    float a = (float)m.at(0, 0), b = (float)m.at(1, 0);
+    float c = (float)m.at(0, 1), d = (float)m.at(1, 1);
+    float tx = (float)(m.at(0, 2) + m_state.ox), ty = (float)(m.at(1, 2) + m_state.oy);
     jzAndroidCanvasSetTransform(e, a, b, c, d, tx, ty);
 }
 

@@ -137,7 +137,10 @@ bool JZSharedMemory::remove(const std::string &key)
     return true;
 }
 
-#elif defined(__linux__)
+// ⚠ Android(bionic) 没有 shm_open/shm_unlink(POSIX 共享内存), 只有 memfd_create
+//   (API 26+, 且没有名字, 跨进程要靠 fd 传递)。命名共享内存这条路先走"不支持"分支,
+//   与下面"其它平台"同款 —— 真要跨进程共享, 后续接 memfd + binder/Unix socket 传 fd。
+#elif defined(__linux__) && !defined(__ANDROID__)
 
 bool JZSharedMemory::create(int size, AccessMode)
 {

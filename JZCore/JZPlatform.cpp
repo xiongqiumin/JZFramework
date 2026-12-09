@@ -221,19 +221,62 @@ int64_t JZPlatform::getTickCountNs()
 
 #ifdef __ANDROID__
 
+#include <limits.h>
+#include <unistd.h>
+
+// 进程名 = 应用包名: Android 起进程时 /proc/self/cmdline 的第一段就是包名
+// (activity 主进程形如 "com.foo.bar", 子进程形如 "com.foo.bar:push")。
+// ⚠ 这只是"拿得到包名"的通用做法; 更准确的是由 Java 侧把 Context.getFilesDir()
+//   传进来(applicationDataPath 的最终形态), 等 JNI 桥接补上后再替换这里。
+static std::string androidPackageName()
+{
+    FILE* f = fopen("/proc/self/cmdline", "rb");
+    if (!f)
+        return std::string();
+    char buf[512] = { 0 };
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0)
+        return std::string();
+    std::string name(buf);
+    // 子进程带 ":xxx" 后缀时取主包名(数据目录挂在主进程名下)
+    const std::string::size_type colon = name.find(':');
+    if (colon != std::string::npos)
+        name.resize(colon);
+    return name;
+}
+
+std::string JZPlatform::applicationFilePath()
+{
+    // Android 没有"应用 exe": 进程是 /system/bin/app_process(64), 这里返回它,
+    // 只为让依赖"某个可执行文件路径"的调用方有个确定值(崩溃报告等不用它)。
+    char buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0)
+        return std::string();
+    buf[n] = '\0';
+    return std::string(buf);
+}
+
 std::string JZPlatform::applicationDirPath()
-{    
-    return "/storage/emulated/0/Android/data/" + jzApp->packageName();
+{
+    const std::string pkg = androidPackageName();
+    return pkg.empty() ? std::string("/data/local/tmp") 
+                       : ("/storage/emulated/0/Android/data/" + pkg);
 }
 
 std::string JZPlatform::applicationDataPath()
 {
-    return "/storage/emulated/0/Android/data/" + jzApp->packageName() + "/files";
+    const std::string pkg = androidPackageName();
+    return pkg.empty() ? std::string("/data/local/tmp")
+                       : ("/storage/emulated/0/Android/data/" + pkg + "/files");
 }
 
 std::string JZPlatform::applicationTmpPath()
 {
-    return "/storage/emulated/0/Android/data/" + jzApp->packageName() + "/cache";
+    const std::string pkg = androidPackageName();
+    return pkg.empty() ? std::string("/data/local/tmp")
+                       : ("/storage/emulated/0/Android/data/" + pkg + "/cache");
 }
 
 #elif defined(__linux__)

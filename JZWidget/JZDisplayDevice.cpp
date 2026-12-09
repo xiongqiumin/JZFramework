@@ -146,8 +146,8 @@ void JZDisplayDevice::setScale(float scale)
 
 void JZDisplayDevice::setVSyncEnabled(bool enabled)
 {
-#if defined(__EMSCRIPTEN__)
-    // 浏览器: 出帧时机由 rAF 决定, 没有显式的 vsync 开关
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+    // 浏览器: 出帧时机由 rAF 决定; Android: 由 Choreographer 驱动 —— 都没有显式 vsync 开关
     (void)enabled;
 #else
     if (auto* d2d = dynamic_cast<JZD2DBackend*>(m_backend))

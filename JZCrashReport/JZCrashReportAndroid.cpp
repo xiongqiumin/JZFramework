@@ -20,16 +20,47 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <string>
 
+#include "JZApplication.h"   // jzApp
 #include "JZLog.h"
 #include "JZPlatform.h"
 
 using namespace std;
+
+// bionic 的 backtrace()/backtrace_symbols() 是 __INTRODUCED_IN(33): android-29 目标上
+// 根本不存在(只有头里的注释), 所以低 API 用 builtin 取有限层 PC(交给 ndk-stack 解析)。
+namespace {
+
+template<int N>
+struct JzAndroidFrameWalker
+{
+    static void collect(string& out)
+    {
+        char buf[40];
+        snprintf(buf, sizeof(buf), "0x%p\n", __builtin_return_address(N));
+        out += buf;
+        JzAndroidFrameWalker<N - 1>::collect(out);
+    }
+};
+
+template<>
+struct JzAndroidFrameWalker<0>
+{
+    static void collect(string& out)
+    {
+        char buf[40];
+        snprintf(buf, sizeof(buf), "0x%p\n", __builtin_return_address(0));
+        out += buf;
+    }
+};
+
+} // namespace
 
 // 内部实现类(与 Windows/Linux 版同构, d 指针由公共头前置声明)。
 class JZCrashReportImpl
@@ -40,6 +71,7 @@ public:
 
     string getStackTrace()
     {
+#if defined(__ANDROID_API__) && __ANDROID_API__ >= 33
         const int MAX_STACK = 30;
         void* buffer[MAX_STACK];
         int n = backtrace(buffer, MAX_STACK);
@@ -52,6 +84,12 @@ public:
         }
         free(syms);
         return stack;
+#else
+        // API < 33: 取 8 层调用 PC(没有符号名, 设备侧也做不了符号化)。
+        string stack;
+        JzAndroidFrameWalker<7>::collect(stack);
+        return stack;
+#endif
     }
 };
 

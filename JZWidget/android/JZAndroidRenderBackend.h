@@ -1,6 +1,7 @@
 #ifndef JZ_ANDROID_RENDER_BACKEND_H_
 #define JZ_ANDROID_RENDER_BACKEND_H_
 #include "JZRenderBackend.h"
+#include "JZMatrix2D.h"
 #include <jni.h>
 
 #include <cstdint>
@@ -53,6 +54,7 @@ private:
         JZBrush brush;
         JZFont  font;
         JZRect  clip;
+        JZMatrix2D matrix;   // 世界变换(逻辑坐标), 与 JZCanvas2DBackend 的 StreamState 同款
         int  ox = 0;
         int  oy = 0;
         bool smooth = true;
@@ -60,14 +62,14 @@ private:
 
     void resetState();
     void applyOpacity(JNIEnv* e, uint8_t opacity, uint8_t taskAlpha);
-    void replayTask(void* env, const std::shared_ptr<JZDrawTask>& t);
-    void setPen(void* env);
-    void applyWorldTransform(void* env);
-    void applyClipAndTransform(void* env, bool isPush);
+    void replayTask(JNIEnv* e, const std::shared_ptr<JZDrawTask>& t);
+    void setPen(JNIEnv* e);
+    void applyWorldTransform(JNIEnv* e);
+    void applyClipAndTransform(JNIEnv* e, bool isPush);
     void pushStreamState(const JZDrawPushTask* t);
     void popStreamState();
-    int  textureFor(void* env, const JZImageData* data);
-    int  textureFor(void* env, const JZPixmapData* data);
+    int  textureFor(JNIEnv* e, const JZImageData* data);
+    int  textureFor(JNIEnv* e, const JZPixmapData* data);
 
     JZDisplayDevice* m_device = nullptr;
     unsigned m_w = 0;

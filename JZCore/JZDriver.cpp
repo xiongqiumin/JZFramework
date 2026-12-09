@@ -264,9 +264,9 @@ static void jzDriverDeinitAudio()
 static void jzDriverInitWidget()
 {
 #ifdef HAS_JZWidget
-#if defined(__EMSCRIPTEN__)
-    // 浏览器后端(Canvas2D)没有 D2D 字体引擎: 字形度量由浏览器在绘制时做,
-    // JZD2DBackend 整个不在 wasm 构建里, 这里什么都不申请。
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+    // 浏览器/Android 的后端(Canvas2D)没有 D2D 字体引擎: 字形度量由浏览器或 Java Canvas
+    // 在绘制时做, JZD2DBackend 整个不在这些构建里, 这里什么都不申请。
 #else
     // 字体度量引擎必须早于任何 UI 构造/布局注册到 JZFontMetrics。
     // 窗口是惰性创建的 (首次 show() 才建 HWND -> JZD2DBackend::init -> setEngine),
@@ -281,8 +281,9 @@ static void jzDriverInitWidget()
 static void jzDriverDeinitWidget()
 {
 #ifdef HAS_JZWidget
-#if !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
     // 与 jzDriverInitWidget 对称 (引用计数, 窗口仍存活时不会提前注销)。
+    // 浏览器/Android 没有 D2D 字体引擎, 相应地在 init 里也没申请。
     JZD2DBackend::releaseFontEngine();
 #endif
 #endif

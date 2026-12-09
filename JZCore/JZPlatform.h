@@ -76,6 +76,9 @@ public:
 	static std::string platform();
 	static std::string applicationFilePath();
 	static std::string applicationDirPath();
+	// 应用私有数据目录 (Android: /storage/emulated/0/Android/data/<包名>/files;
+	// 其它平台目前未实现 —— 崩溃报告等只在 Android 分支用它)。
+	static std::string applicationDataPath();
 	static std::string applicationTmpPath();
 };
 

@@ -3,7 +3,9 @@
 #   · WASM/浏览器 : Canvas2D 渲染后端 + JZBrowserWindowBackend(见 browser/), 走 EMSCRIPTEN 分支;
 #   · Android     : JZAndroidRenderBackend + JZAndroidWindowBackend(见 android/), 走 ANDROID 分支(占位, 未实现);
 #   · 其它平台    : 暂不编译此模块。
-if(EMSCRIPTEN)
+# 浏览器(WASM) 与 Android 共用同一份源列表: 两者都是"业务线程 + UI/主线程回放"模型,
+# 控件树 / 绘制任务 / 事件 / 布局 / 动画 完全一致, 差异只在平台后端(见本段末尾的内层 if)。
+if(EMSCRIPTEN OR ANDROID)
     # ---- 浏览器 (WASM) 平台 ----
     # 渲染 = Canvas2D (把 JZDrawTask 回放到 canvas 2D 上下文), 窗口 = canvas + 透明 textarea
     # (输入法交给浏览器, composition 事件翻成 JZImeEvent), 重绘 = requestAnimationFrame。
@@ -72,10 +74,7 @@ if(EMSCRIPTEN)
         JZFontMetrics.h         JZFontMetrics.cpp
         JZImageReader.h         JZImageReader.cpp
         JZSvg.h                 JZSvg.cpp
-        # 屏幕: 浏览器版(单屏 = 视口, 见 browser/JZScreenBrowser.cpp)
-        browser/JZScreenBrowser.cpp
-        # 离屏合成/表情资源的 wasm 入口(见 browser/JZRenderOpsBrowser.cpp)
-        browser/JZRenderOpsBrowser.cpp
+        # 屏幕/离屏合成入口是平台相关的, 见本段末尾的内层 if
     )
     convert_to_abs_paths(JZ_WASM_CORE_SOURCES)
     target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_WASM_CORE_SOURCES})
@@ -134,66 +133,66 @@ if(EMSCRIPTEN)
     convert_to_abs_paths(JZ_WASM_WIDGET_SOURCES)
     target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_WASM_WIDGET_SOURCES})
 
-    set(JZ_BROWSER_SOURCES
-        browser/JZCanvas2DBackend.h
-        browser/JZCanvas2DBackend.cpp
-        browser/JZMainThreadRenderBackend.h
-        browser/JZMainThreadRenderBackend.cpp
-        browser/JZBrowserWindowBackend.h
-        browser/JZBrowserWindowBackend.cpp
-    )
-    convert_to_abs_paths(JZ_BROWSER_SOURCES)
-    target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_BROWSER_SOURCES})
+    # ---- 平台后端 (两者同构: 业务线程 + UI/主线程回放) ----
+    if(EMSCRIPTEN)
+        set(JZ_PLATFORM_SOURCES
+            browser/JZCanvas2DBackend.h
+            browser/JZCanvas2DBackend.cpp
+            browser/JZMainThreadRenderBackend.h
+            browser/JZMainThreadRenderBackend.cpp
+            browser/JZBrowserWindowBackend.h
+            browser/JZBrowserWindowBackend.cpp
+            # 屏幕: 浏览器版(屏幕 = 页面指定区域/视口), 离屏合成与表情资源的 wasm 入口
+            browser/JZScreenBrowser.cpp
+            browser/JZRenderOpsBrowser.cpp
+        )
+        # ⚠ 不嵌 emoji 图集(Twemoji PNG): 浏览器 Canvas2D 的 fillText 直接画系统彩色 emoji,
+        #   JZEmojiImageMap 在 __EMSCRIPTEN__ 下恒返回"没这张图", 绘制走字体降级(见该 .cpp)。
+        #   省下 ~470KB 资源 + 每条 emoji 的解码/缩放缓存; Windows 分支仍保留图集
+        #   (D2D 1.0 画不出彩色字形, 要直画需换 D2D 1.1 DeviceContext + ENABLE_COLOR_FONT)。
+    else()
+        # ---- Android: JNI 桥 + UI 线程 Canvas2D 回放 ----
+        # 多窗口: handle 注册表(对称 wasm 的 backendOf), 每只 JZWindow 一只 JZSurfaceView;
+        #   输入/渲染都按 handle 路由, Java 侧 JZActivity 用 FrameLayout 管 z-order。
+        # Java 桥源码在 android/java/com/jz/framework/*.java, 由 Android 工程编译(见 cmake/android.cmake)。
+        set(JZ_PLATFORM_SOURCES
+            android/JZAndroidWindowBackend.h
+            android/JZAndroidWindowBackend.cpp
+            android/JZAndroidRenderBackend.h
+            android/JZAndroidRenderBackend.cpp
+            android/JZAndroidMainThreadRenderBackend.h
+            android/JZAndroidMainThreadRenderBackend.cpp
+            android/JZAndroidJni.h
+            android/JZAndroidJni.cpp
+            android/JZAndroidJniNative.cpp
+            android/JZAndroidRenderSync.h
+            android/JZScreenAndroid.cpp
+            android/JZRenderOpsAndroid.cpp
+        )
+        # Android 仍需要内置 emoji 图集: Java 侧 Canvas 画彩色 emoji 尚未验证,
+        # 先用与 Windows 同一份资源(JZEmojiImageMap 的"跳过图集"分支只对 __EMSCRIPTEN__)。
+        jz_add_resources(JZWidget_emoji_resources ${CMAKE_CURRENT_LIST_DIR}/assets/emoji/emoji.qrc)
+        target_link_libraries(${JZ_MODULE_TARGET} PUBLIC JZWidget_emoji_resources)
+    endif()
+    convert_to_abs_paths(JZ_PLATFORM_SOURCES)
+    target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_PLATFORM_SOURCES})
     target_include_directories(${JZ_MODULE_TARGET} PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
 
-    # ⚠ 不嵌 emoji 图集(Twemoji PNG): 浏览器 Canvas2D 的 fillText 直接画系统彩色 emoji,
-    #   JZEmojiImageMap 在 __EMSCRIPTEN__ 下恒返回"没这张图", 绘制走字体降级(见该 .cpp)。
-    #   省下 ~470KB 资源 + 每条 emoji 的解码/缩放缓存; Windows 分支仍保留图集
-    #   (D2D 1.0 画不出彩色字形, 要直画需换 D2D 1.1 DeviceContext + ENABLE_COLOR_FONT)。
-
-    # 前端桥: 页面里必须先加载这两个 JS, 再加载 wasm 产物(顺序任意, 二者互不依赖)。
-    set(JZ_BROWSER_WEB_DIR "${CMAKE_BINARY_DIR}/web")
-    add_custom_target(JZWidget_web_bridge
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${JZ_BROWSER_WEB_DIR}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_LIST_DIR}/browser/jz_canvas2d_bridge.js"
-                "${CMAKE_CURRENT_LIST_DIR}/browser/jz_browser_bridge.js"
-                "${JZ_BROWSER_WEB_DIR}/"
-        COMMENT "[JZWidget] 拷贝浏览器桥 (JZCanvas2D / JZBrowser) 到 web/")
-    add_dependencies(${JZ_MODULE_TARGET} JZWidget_web_bridge)
-
-    message(STATUS "[JZWidget] EMSCRIPTEN -> Canvas2D backend + browser window backend")
-    return()
-endif()
-
-if(ANDROID)
-    # ---- Android 平台 ----
-    # 平台实现全部放在 android/ 子目录(与 windows/、browser/ 同构: 一个子目录 = 一种后端)。
-    # 线程模型与 wasm(-pthread)同款: 业务线程(JZAndroidThread, 在 JZCore)自泵,
-    #   device 装 JZAndroidMainThreadRenderBackend(proxy) -> 同步交给 UI 线程 ->
-    #   JZAndroidRenderBackend 经 JNI 调 Java JZCanvas2D 回放。
-    # 多窗口: handle 注册表(对称 wasm 的 backendOf), 每只 JZWindow 一只 JZSurfaceView;
-    #   输入/渲染都按 handle 路由, Java 侧 JZActivity 用 FrameLayout 管 z-order。
-    # Java 桥源码在 android/java/com/jz/framework/*.java, 由 Android 工程编译(见 cmake/android.cmake)。
-    set(JZ_ANDROID_SOURCES
-        android/JZAndroidWindowBackend.h
-        android/JZAndroidWindowBackend.cpp
-        android/JZAndroidRenderBackend.h
-        android/JZAndroidRenderBackend.cpp
-        android/JZAndroidMainThreadRenderBackend.h
-        android/JZAndroidMainThreadRenderBackend.cpp
-        android/JZAndroidJni.h
-        android/JZAndroidJni.cpp
-        android/JZAndroidJniNative.cpp
-        android/JZAndroidRenderSync.h
-        android/JZScreenAndroid.cpp
-        android/JZRenderOpsAndroid.cpp
-    )
-    convert_to_abs_paths(JZ_ANDROID_SOURCES)
-    target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_ANDROID_SOURCES})
-    target_include_directories(${JZ_MODULE_TARGET} PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
-
-    message(STATUS "[JZWidget] ANDROID -> JNI bridge + UI-thread Canvas2D backend (android/)")
+    if(EMSCRIPTEN)
+        # 前端桥: 页面里必须先加载这两个 JS, 再加载 wasm 产物(顺序任意, 二者互不依赖)。
+        set(JZ_BROWSER_WEB_DIR "${CMAKE_BINARY_DIR}/web")
+        add_custom_target(JZWidget_web_bridge
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${JZ_BROWSER_WEB_DIR}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_LIST_DIR}/browser/jz_canvas2d_bridge.js"
+                    "${CMAKE_CURRENT_LIST_DIR}/browser/jz_browser_bridge.js"
+                    "${JZ_BROWSER_WEB_DIR}/"
+            COMMENT "[JZWidget] 拷贝浏览器桥 (JZCanvas2D / JZBrowser) 到 web/")
+        add_dependencies(${JZ_MODULE_TARGET} JZWidget_web_bridge)
+        message(STATUS "[JZWidget] EMSCRIPTEN -> Canvas2D backend + browser window backend")
+    else()
+        message(STATUS "[JZWidget] ANDROID -> JNI bridge + UI-thread Canvas2D backend (android/)")
+    endif()
     return()
 endif()
 

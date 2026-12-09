@@ -115,12 +115,14 @@ if(EMSCRIPTEN)
     # 与 JZWin32Thread 同构但从不阻塞(见 JZWebThread.h)。
     list(APPEND JZCORE_SOURCES JZWebThread.h)
     list(APPEND JZCORE_SOURCES JZWebThread.cpp)
+endif()
 
-    # crypto/ 里这几个直接 #include <openssl/evp.h> + 调 EVP_*: wasm 侧没有可链接的
-    # libcrypto(Emscripten sysroot 不带 OpenSSL), 先整体排除。
-    # ⇒ 代价: JZCrypto.cpp / 调用方会缺 JZCrypto::sha256/aes/... 符号。
-    #    要补的话二选一: ①把 OpenSSL 编成 wasm(约 20~40 分钟); ②这几处换内置实现
-    #    (mbedtls / 手写 SHA256+AES+ChaCha20)。目前先让 JZCore 其余部分能编过。
+# crypto/ 里这几个直接 #include <openssl/evp.h> + 调 EVP_*: wasm(Emscripten sysroot) 与
+# android(NDK 只有系统 libcrypto.so, 无头文件) 都没有可编译的 OpenSSL, 先整体排除。
+# ⇒ 代价: JZCrypto.cpp / 调用方会缺 JZCrypto::sha256/aes/... 符号。
+#    要补的话二选一: ①自己编一份 BoringSSL/OpenSSL; ②这几处换内置实现
+#    (mbedtls / 手写 SHA256+AES+ChaCha20)。目前先让其余部分能编过。
+if(EMSCRIPTEN OR ANDROID)
     list(REMOVE_ITEM JZCORE_SOURCES
         crypto/JZSha256.cpp
         crypto/JZHmac.cpp
@@ -128,6 +130,12 @@ if(EMSCRIPTEN)
         crypto/JZAes.cpp
         crypto/JZChaCha20.cpp
         crypto/JZChaCha20Poly1305.cpp)
+endif()
+
+if(ANDROID)
+    # Android 的 .so 在 dlopen 时立即解析符号, 缺 SHA-256 的实现会 "cannot locate
+    # symbol" 直接崩, 所以补一份"用到就明确失败"的占位(见 crypto/JZCryptoAndroidStub.cpp)。
+    list(APPEND JZCORE_SOURCES crypto/JZCryptoAndroidStub.cpp)
 endif()
 
 if(ANDROID)

@@ -10,6 +10,9 @@
 
 #include "JZAndroidJni.h"
 #include "JZAndroidMainThreadRenderBackend.h"
+
+// jzAndroidWindow* / jzAndroidCanvas* 都声明在 JZAndroidJni 命名空间里。
+using namespace JZAndroidJni;
 #include "JZDisplayDevice.h"
 #include "JZWindow.h"
 

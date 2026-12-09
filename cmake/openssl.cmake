@@ -7,8 +7,15 @@
 # wasm/浏览器: 没有可直接链接的 libcrypto, 且 find_package 在 Emscripten sysroot 里也找不到
 # (会直接 FATAL_ERROR)。crypto/ 下用 EVP 的源文件已在 JZCore.cmake 的 EMSCRIPTEN 分支排除;
 # 等接入 wasm 版 libcrypto / 换内置实现后, 再把这里的 return() 去掉。
-if(EMSCRIPTEN)
-    message(STATUS "[openssl] EMSCRIPTEN: 跳过 OpenSSL (wasm 版 libcrypto 尚未接入)")
+if(EMSCRIPTEN OR ANDROID)
+    # wasm: Sysroot 不带 OpenSSL; android: NDK 只提供系统 libcrypto.so, 没有公开头文件
+    # (要用得自带 BoringSSL/OpenSSL 或换内置实现)。两边都先跳过, crypto/ 的 EVP 源文件
+    # 在 JZCore.cmake 里同样被排除, 代价是 JZCrypto 的 sha256/aes/... 暂时缺符号。
+    if(EMSCRIPTEN)
+        message(STATUS "[openssl] EMSCRIPTEN: 跳过 OpenSSL (wasm 版 libcrypto 尚未接入)")
+    else()
+        message(STATUS "[openssl] ANDROID: 跳过 OpenSSL (NDK 无公开头, 后续接 BoringSSL/内置实现)")
+    endif()
     return()
 endif()
 

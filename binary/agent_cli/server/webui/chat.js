@@ -28,6 +28,7 @@
   const input = $('input');
   const mentionPop = $('mentionPop');
   const slashPop = $('slashPop');
+  let COMPOSER = null;          // common.js::JZ.composer 返回的公共输入框控件
 
   // ---------------------------------------------------------------- 渲染
   function avatarChar(name) {
@@ -1057,8 +1058,7 @@
   }
 
   function autoGrow() {
-    input.style.height = 'auto';
-    input.style.height = Math.min(260, Math.max(96, input.scrollHeight)) + 'px';
+    if (COMPOSER) COMPOSER.grow();
   }
 
   // ---------------------------------------------------------------- SSE
@@ -1142,35 +1142,25 @@
   }
 
   // ---------------------------------------------------------------- 事件绑定
-  input.addEventListener('input', function () {
-    autoGrow();
-    // 命令弹窗优先: 光标前是 `/xxx`(行首或空白后) 就只弹命令, 不弹 @
-    const sq = currentSlashQuery();
-    if (sq) { renderSlash(sq.query); closeMention(); return; }
-    closeSlash();
-    const q = currentMentionQuery();
-    if (q) renderMention(q.query);
-    else closeMention();
-  });
-
-  input.addEventListener('keydown', function (e) {
+  // @ / 命令弹窗的按键先过这一层; 返回 true = 已消费, 其余(回车发送)交给公共输入框控件。
+  function inputKeys(e) {
     if (S.slash.open) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         S.slash.sel = (S.slash.sel + 1) % S.slash.items.length;
         renderSlash('');
-        return;
+        return true;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         S.slash.sel = (S.slash.sel - 1 + S.slash.items.length) % S.slash.items.length;
         renderSlash('');
-        return;
+        return true;
       }
       if (e.key === 'Tab') {
         e.preventDefault();
         pickSlash(S.slash.sel);
-        return;
+        return true;
       }
       if (e.key === 'Enter' && !e.shiftKey) {
         // 已经打完整命令(`/stop`)就直接发出去, 不再要求按两次回车去"补全";
@@ -1180,76 +1170,53 @@
         if (!exact) {
           e.preventDefault();
           pickSlash(S.slash.sel);
-          return;
+          return true;
         }
-        closeSlash();   // 落到下面的发送逻辑
+        closeSlash();   // 落到公共控件的发送逻辑
       }
-      if (e.key === 'Escape') { closeSlash(); return; }
+      if (e.key === 'Escape') { closeSlash(); return true; }
     }
     if (S.mention.open) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         S.mention.sel = (S.mention.sel + 1) % S.mention.items.length;
         renderMention('');
-        return;
+        return true;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         S.mention.sel = (S.mention.sel - 1 + S.mention.items.length) % S.mention.items.length;
         renderMention('');
-        return;
+        return true;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
         pickMention(S.mention.sel);
-        return;
+        return true;
       }
-      if (e.key === 'Escape') { closeMention(); return; }
+      if (e.key === 'Escape') { closeMention(); return true; }
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      send();
-    }
-  });
+    return false;
+  }
 
-  $('btnSend').addEventListener('click', send);
-
-  // ---- 附图：按钮选文件 / 粘贴截图 / 拖进来（与控制台一致） ----
-  const fImg = $('fImg');
-  $('btnImg').addEventListener('click', function () { if (fImg) fImg.click(); });
-  if (fImg) {
-    fImg.addEventListener('change', function () {
-      addImageFiles(fImg.files);
-      fImg.value = '';          // 同一张图连选两次也要能触发 change
-    });
-  }
-  const imgBox = $('imgList');
-  if (imgBox) {
-    imgBox.addEventListener('click', function (e) {
-      const b = e.target.closest('[data-del]');
-      if (!b) return;
-      PENDING_IMGS.splice(+b.dataset.del, 1);
-      renderImgs();
-    });
-  }
-  const composer = $('composer');
-  if (composer) {
-    composer.addEventListener('dragover', function (e) { e.preventDefault(); });
-    composer.addEventListener('drop', function (e) {
-      const files = e.dataTransfer && e.dataTransfer.files;
-      if (files && files.length) { e.preventDefault(); addImageFiles(files); }
-    });
-  }
-  input.addEventListener('paste', function (e) {
-    const items = (e.clipboardData && e.clipboardData.items) || [];
-    const files = [];
-    for (const it of items) {
-      if (it.kind === 'file' && /^image\//.test(it.type)) {
-        const f = it.getAsFile();
-        if (f) files.push(f);
-      }
-    }
-    if (files.length) { e.preventDefault(); addImageFiles(files); }
+  // 与控制台同一个控件: Enter 发送 / Shift+Enter 换行 / 输入法组字不误发。
+  COMPOSER = JZ.composer({
+    root: $('composer'), input: input, send: $('btnSend'),
+    imgBtn: $('btnImg'), file: $('fImg'), imgList: $('imgList'),
+    placeholder: '输入消息，@ 可提及成员或 bot…（Enter 发送 / Shift+Enter 换行）',
+    onSend: send,
+    onKey: inputKeys,
+    onInput: function () {
+      // 命令弹窗优先: 光标前是 `/xxx`(行首或空白后) 就只弹命令, 不弹 @
+      const sq = currentSlashQuery();
+      if (sq) { renderSlash(sq.query); closeMention(); return; }
+      closeSlash();
+      const q = currentMentionQuery();
+      if (q) renderMention(q.query);
+      else closeMention();
+    },
+    onFiles: addImageFiles,
+    onDelImg: function (i) { PENDING_IMGS.splice(i, 1); renderImgs(); }
   });
 
   thread.addEventListener('scroll', function () {

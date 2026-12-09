@@ -200,6 +200,82 @@ window.JZ = (function () {
     return html + '</' + tag + '>';
   }
 
+  // 聊天输入框: 控制台(/agent) 和 群聊(/chat) 共用这一个控件。
+  // 页面只给 DOM 节点 + 回调, 回车语义/输入法保护/自动增高/附图全在这里, 两边行为必然一致。
+  //   o.root      整个输入区(图片拖进来落在这里)
+  //   o.input     textarea; o.send 发送按钮(回车与点击走同一个 onSend)
+  //   o.onSend()  发送; o.onInput() 文本变化; o.onKey(e) 先过一遍, 返回 true = 已处理(群里的 @/命令弹窗)
+  //   o.imgBtn/o.file/o.imgList + o.onFiles(files)/o.onDelImg(i) 附图三件套(可选)
+  //   o.enterToSend=false 时回车只换行(手机靠输入法/按钮发送)
+  function composer(o) {
+    if (!o || !o.root || !o.input || !o.send) return null;
+    const root = o.root, input = o.input, send = o.send;
+    const hint = o.placeholder || 'Enter 发送 / Shift+Enter 换行';
+    const enterToSend = o.enterToSend !== false;
+    const cap = o.maxHeight || function () { return Math.round((window.innerHeight || 800) * 0.3); };
+
+    input.setAttribute('enterkeyhint', enterToSend ? 'send' : 'enter');
+    if (!o.keepPlaceholder) input.placeholder = hint;
+
+    function grow() {
+      input.style.height = 'auto';
+      const top = typeof cap === 'function' ? cap() : cap;
+      input.style.height = Math.min(top, Math.max(76, input.scrollHeight)) + 'px';
+    }
+    input.addEventListener('input', function () {
+      grow();
+      if (o.onInput) o.onInput();
+    });
+    input.addEventListener('keydown', function (e) {
+      // 输入法组字时的回车是"确认候选词", 不能当发送
+      if (e.isComposing || e.keyCode === 229) return;
+      if (o.onKey && o.onKey(e)) return;
+      if (!enterToSend || e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault();
+      if (!send.disabled && o.onSend) o.onSend();
+    });
+    send.addEventListener('click', function () { if (o.onSend) o.onSend(); });
+
+    if (o.imgBtn && o.file) {
+      o.imgBtn.addEventListener('click', function () { o.file.click(); });
+      o.file.addEventListener('change', function () {
+        if (o.onFiles && o.file.files && o.file.files.length) o.onFiles(o.file.files);
+        o.file.value = '';            // 同一张图连选两次也要能触发 change
+      });
+      if (o.imgList) {
+        o.imgList.addEventListener('click', function (e) {
+          const b = e.target.closest ? e.target.closest('[data-del]') : null;
+          if (b && o.onDelImg) o.onDelImg(Number(b.dataset.del));
+        });
+      }
+      input.addEventListener('paste', function (e) {
+        const items = (e.clipboardData && e.clipboardData.items) || [];
+        const files = [];
+        Array.prototype.forEach.call(items, function (it) {
+          if (it.kind === 'file' && /^image\//.test(it.type)) {
+            const f = it.getAsFile();
+            if (f) files.push(f);
+          }
+        });
+        if (files.length && o.onFiles) { e.preventDefault(); o.onFiles(files); }
+      });
+      root.addEventListener('dragover', function (e) { e.preventDefault(); });
+      root.addEventListener('drop', function (e) {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length && o.onFiles) { e.preventDefault(); o.onFiles(files); }
+      });
+    }
+    grow();
+    return {
+      root: root, input: input, send: send,
+      grow: grow,
+      clear: function () { input.value = ''; grow(); },
+      focus: function () { input.focus(); },
+      placeholder: function (s) { input.placeholder = s || hint; },
+      disabled: function (v) { input.disabled = !!v; send.disabled = !!v; }
+    };
+  }
+
   // 小图标: 和控制台侧栏标题栏(index.html .ag-side__hd)里那三个是同一套 path,
   // 返回完整 <svg> 字符串, 直接塞进按钮的 innerHTML。
   const ICON_PATH = {
@@ -357,6 +433,6 @@ window.JZ = (function () {
   }
 
   return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks,
-    fileRow: fileRow, icon: icon, splitter: splitter,
+    fileRow: fileRow, composer: composer, icon: icon, splitter: splitter,
     sessionKicked: sessionKicked, authFail: authFail, loginUrl: loginUrl };
 })();

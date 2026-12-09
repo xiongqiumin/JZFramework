@@ -22,6 +22,8 @@ const NEW_TASK_MARK = '__new__';
 // 手机壳 mobile.html 带 .is-mobile; 桌面 index.html 不带。
 // 手机分支只加行为, 数据与渲染函数仍是同一套。
 const IS_MOBILE = document.body.classList.contains('is-mobile');
+// 与群聊页共用的输入控件(common.js::JZ.composer)
+let COMPOSER = null;
 // 手机导航: L1 主机页 → L2 工作区(会话 | 文件 | 历史 | 代码预览)
 const MOBILE = { screen: 'hosts', view: 'chat', agentId: '', dir: '' };
 
@@ -2397,7 +2399,7 @@ function on(id, fn) {
 }
 
 function initChatPage() {
-  on('btnSend', doSend);
+  // 回车/点击发送统一由 JZ.composer 绑定, 这里不再单独 on('btnSend')
   on('btnJumpLatest', jumpToLatest);
   const threadBox = document.getElementById('thread');
   if (threadBox) threadBox.addEventListener('scroll', updateJumpLatest, { passive: true });
@@ -2461,54 +2463,20 @@ function initChatPage() {
       .catch(() => {});
   });
 
-  // ---- 附图：按钮 / 选择文件 / 粘贴截图 / 拖进来 ----
-  const fImg = document.getElementById('fImg');
-  on('btnImg', () => { if (fImg) fImg.click(); });
-  if (fImg) {
-    fImg.addEventListener('change', () => {
-      addImageFiles(fImg.files);
-      fImg.value = '';          // 同一张图连选两次也要能触发 change
-    });
-  }
-  const imgBox = document.getElementById('imgList');
-  if (imgBox) {
-    imgBox.addEventListener('click', (e) => {
-      const b = e.target.closest('[data-del]');
-      if (!b) return;
-      PENDING_IMGS.splice(Number(b.dataset.del), 1);
-      renderImgs();
-    });
-  }
-  const composerBox = document.querySelector('.jz-composer__box');
-  if (composerBox) {
-    composerBox.addEventListener('dragover', (e) => { e.preventDefault(); });
-    composerBox.addEventListener('drop', (e) => {
-      const files = e.dataTransfer && e.dataTransfer.files;
-      if (files && files.length) { e.preventDefault(); addImageFiles(files); }
-    });
-  }
-
-  const ta = document.getElementById('fPrompt');
-  ta.addEventListener('paste', (e) => {
-    const items = (e.clipboardData && e.clipboardData.items) || [];
-    const files = [];
-    for (const it of items) {
-      if (it.kind === 'file' && /^image\//.test(it.type)) {
-        const f = it.getAsFile();
-        if (f) files.push(f);
-      }
-    }
-    if (files.length) { e.preventDefault(); addImageFiles(files); }
-  });
-  ta.addEventListener('keydown', (e) => {
-    if (IS_MOBILE) return;             // 手机: Enter 换行, 只点「发送」(输入法也靠它)
-    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
-    e.preventDefault();
-    if (!document.getElementById('btnSend').disabled) doSend();
-  });
-  ta.addEventListener('input', () => {
-    ta.style.height = 'auto';
-    ta.style.height = Math.min(ta.scrollHeight, Math.round(window.innerHeight * 0.3)) + 'px';
+  // 与群聊页共用同一个输入框控件: Enter 发送 / Shift+Enter 换行 /
+  // 输入法组字不误发 / 自动增高 / 附图(按钮、粘贴、拖拽)全在 JZ.composer 里。
+  COMPOSER = JZ.composer({
+    root: document.querySelector('.jz-composer.cs-composer'),
+    input: document.getElementById('fPrompt'),
+    send: document.getElementById('btnSend'),
+    imgBtn: document.getElementById('btnImg'),
+    file: document.getElementById('fImg'),
+    imgList: document.getElementById('imgList'),
+    placeholder: IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送 / Shift+Enter 换行',
+    enterToSend: !IS_MOBILE,          // 手机输入法: Enter 只换行, 点按钮发送
+    onSend: doSend,
+    onFiles: addImageFiles,
+    onDelImg: (i) => { PENDING_IMGS.splice(i, 1); renderImgs(); }
   });
 
   // 左栏(窄屏是抽屉)

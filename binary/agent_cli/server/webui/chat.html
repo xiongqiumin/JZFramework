@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/ui/base.css">
 <link rel="stylesheet" href="/ui/components.css">
 <link rel="stylesheet" href="/ui/site-header.css">
-<link rel="stylesheet" href="/chat.css">
+<link rel="stylesheet" href="/chat.css?v=2">
 </head>
 <body data-page="chat">
 
@@ -50,25 +50,29 @@
 
     <div id="thread"></div>
 
-    <div id="composer">
+    <!-- 与控制台同一个 .jz-composer 控件(common.js::JZ.composer), 只是多了 @/命令弹窗 -->
+    <div class="jz-composer cs-composer" id="composer">
       <div id="mentionPop" class="mention-pop" hidden></div>
       <div id="slashPop" class="mention-pop slash-pop" hidden></div>
-      <div class="cs-imgs hidden" id="imgList"></div>
-      <div class="cs-box">
-        <textarea id="input" rows="1" placeholder="输入消息，@ 可提及成员或 bot…"></textarea>
-        <div class="composer-bar">
-          <span class="composer-tip" id="composerTip"></span>
-          <span class="composer-bar__acts">
-            <button class="jz-btn jz-btn--ghost jz-btn--sm cs-imgbtn" id="btnUpload" type="button"
-              title="上传文件到群空间">📎</button>
-            <button class="jz-btn jz-btn--ghost jz-btn--sm cs-imgbtn" id="btnImg" type="button"
-              title="添加图片（也可以粘贴截图，或把图片拖进来）">🖼</button>
-            <button class="jz-btn jz-btn--primary jz-btn--sm cs-send" id="btnSend" type="button">发送</button>
-          </span>
+      <div class="cs-bar">
+        <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnUpload" type="button"
+          title="上传文件到群空间">📎</button>
+        <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnImg" type="button"
+          title="添加图片（也可以粘贴截图，或把图片拖进来）">🖼</button>
+        <span class="cs-bar__sp"></span>
+      </div>
+      <div class="jz-composer__box">
+        <div class="cs-imgs hidden" id="imgList"></div>
+        <textarea id="input" class="jz-textarea cs-ta" rows="3"
+          placeholder="输入消息，@ 可提及成员或 bot…（Enter 发送 / Shift+Enter 换行）"></textarea>
+        <div class="jz-composer__actions">
+          <span class="cs-kbd">Enter 发送</span>
+          <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnSend" type="button">发送</button>
         </div>
       </div>
       <input type="file" id="fImg" accept="image/*" multiple hidden>
       <input type="file" id="fUp" multiple hidden>
+      <div class="jz-composer__hint" id="composerTip"></div>
     </div>
   </main>
 
@@ -113,8 +117,8 @@
   <div class="jz-dialog__ft" id="dlgFoot"></div>
 </div>
 
-<script src="/common.js?v=5"></script>
+<script src="/common.js?v=6"></script>
 <script src="/ui/site-header.js?v=2"></script>
-<script src="/chat.js?v=6"></script>
+<script src="/chat.js?v=7"></script>
 </body>
 </html>

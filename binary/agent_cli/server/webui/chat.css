@@ -162,38 +162,17 @@ body { overflow: hidden; display: flex; flex-direction: column; }
   border: 0; display: block; background: #fff; transform-origin: 0 0;
 }
 
-/* ---------- 输入区: 大输入框, 发送按钮嵌在框内右下角 ---------- */
-#composer {
-  position: relative; padding: 10px 16px 14px;
-  border-top: 1px solid var(--jz-border);
+/* ---------- 输入区: 与控制台共用 .jz-composer/.jz-textarea(见 components.css) ---------- */
+#composer.jz-composer {
+  position: relative;          /* @ / 命令弹窗以它为定位父级 */
+  padding: 10px 16px 14px;
 }
-.cs-box {
-  position: relative;
-  display: flex; flex-direction: column;
-  background: var(--jz-field);
-  border: 1px solid var(--jz-border);
-  border-radius: 14px;
-  transition: border-color .15s, box-shadow .15s;
-}
-.cs-box:focus-within {
-  border-color: var(--jz-accent);
-  box-shadow: 0 0 0 3px var(--jz-accent-weak);
-}
-#input {
-  width: 100%; box-sizing: border-box; resize: none; border: none;
-  min-height: 96px; max-height: 260px;
-  padding: 14px 14px 8px; font-size: 14px; line-height: 1.55;
-  color: var(--jz-text); background: transparent;
-  font-family: inherit; outline: none;
-}
-.composer-bar {
-  display: flex; align-items: center; gap: 8px;
-  padding: 0 10px 10px;
-}
-.composer-tip { font-size: 11px; color: var(--jz-muted); margin-right: auto; }
-.composer-bar__acts { display: flex; align-items: center; gap: 8px; }
+#composer .cs-bar { display: flex; align-items: center; gap: 8px; }
+#composer .cs-bar__sp { flex: 1; }
+#composer .cs-kbd { font-size: 11px; color: var(--jz-muted); }
+#input.cs-ta { min-height: 76px; max-height: 30vh; }
+#composer .composer-tip { font-size: 11px; color: var(--jz-muted); min-height: 14px; }
 .cs-imgbtn { min-width: 30px; padding: 0 6px; }
-.cs-send { border-radius: 999px; padding: 0 14px; line-height: 26px; }
 
 /* 附图: 输入框内的缩略图条(与控制台同款) */
 .cs-imgs {

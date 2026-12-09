@@ -93,18 +93,24 @@
   function inviteLinkDialog() {
     JZ.api('/api/admin/invites').then(function (j) {
       const active = (j.invites || []).filter(function (x) { return x.state === 'active'; });
-      const rows = active.map(function (x) {
+      // 刚生成的那条已经单独展示在上面了, 列表里不再重复一遍
+      const others = active.filter(function (x) { return x.url !== lastInviteUrl; });
+      const rows = others.map(function (x) {
         return '<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">' +
           '<span class="token-box" style="flex:1;margin:0">' + JZ.esc(x.url) + '</span>' +
           '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-copy="' + JZ.esc(x.url) + '">复制</button>' +
-          '<span class="jz-label" style="margin:0">' +
+          '<span class="jz-label" style="margin:0;white-space:nowrap">' +
           (x.expiresAt ? JZ.fmtTime(x.expiresAt) + ' 过期' : '不过期') + '</span></div>';
-      }).join('') || '<div class="empty" style="padding:2px 0">还没有未使用的链接</div>';
+      }).join('') || '<div class="empty" style="padding:2px 0">' +
+        (lastInviteUrl ? '没有其它未使用的链接' : '还没有未使用的链接') + '</div>';
 
       dialog('邀请链接',
         (lastInviteUrl
-          ? '<div class="jz-field"><label class="jz-label">刚生成的链接（复制给新用户）</label>' +
-          '<div class="token-box" id="invNew">' + JZ.esc(lastInviteUrl) + '</div></div>'
+          ? '<div class="jz-field"><label class="jz-label">刚生成的链接</label>' +
+            '<div style="display:flex;align-items:center;gap:6px">' +
+            '<span class="token-box" id="invNew" style="flex:1;margin:0">' + JZ.esc(lastInviteUrl) + '</span>' +
+            '<button class="jz-btn jz-btn--primary jz-btn--sm" data-copy="' + JZ.esc(lastInviteUrl) + '">复制</button>' +
+            '</div></div>'
           : '') +
         '<div class="jz-field"><label class="jz-label" for="invDays">新链接有效期</label>' +
         '<select class="jz-input" id="invDays">' +
@@ -112,7 +118,7 @@
         '<option value="30">30 天</option><option value="0">永不过期</option></select>' +
         '<p style="margin:6px 0 0;font-size:11px;color:var(--jz-muted)">' +
         '链接一次性：注册成功即作废。对方打开后自己填用户名和密码，角色固定为「成员」。</p></div>' +
-        '<div class="jz-label">未使用的链接</div>' + rows,
+        '<div class="jz-label">' + (lastInviteUrl ? '其它未使用的链接' : '未使用的链接') + '</div>' + rows,
         '<button class="jz-btn jz-btn--primary" id="invGen">生成</button>' +
         '<button class="jz-btn jz-btn--ghost" data-close="1">关闭</button>');
 

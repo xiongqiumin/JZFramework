@@ -26,6 +26,13 @@ public:
     void push(std::string name, Json::Value* value);
     void pop();
 
+    // 路径("llm.models[0].url")是否存在。只查不写: **不改当前层, 也不置错误**
+    // —— 配置里"可以整段不写"的分组用这个判断, 免得 readMemberDefault("llm.netTimeoutMs")
+    //    因 llm 整段缺失而报 missing member。
+    bool isExists(const std::string& name) const;
+    // 路径对应的值; 不存在 / 路径不合法返回 nullptr(同样不置错误)。
+    const Json::Value* findValue(const std::string& name) const;
+
     void operator<<(const bool& t);
     void operator>>(bool& t);
 

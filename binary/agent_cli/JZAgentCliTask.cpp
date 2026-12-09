@@ -1057,9 +1057,10 @@ void JZAgentCliTask::setupAgent()
     if (m_config.recycleSec > 0)
         m_termPool->setRecycleMs(m_config.recycleSec * 1000);
 
-    // 工具白名单(bot 的 tools[]): 空 = 不限。按**注册名**过滤, 不是按能力组 ——
+    // 工具白名单(bot 的 tools[]): 只有 gated 才过滤; bot 任务 gated 恒 true,
+    // 列表为空 = 一个工具都不给(不继承 cli 的工具集)。按**注册名**过滤, 不是按能力组 ——
     // bot 只想给 read_file/web_fetch 时, 不该因为 allowFileTools=true 就连写文件一起给。
-    const bool gated = !m_config.toolAllow.empty();
+    const bool gated = m_config.toolGated;
     auto allowedTool = [this, gated](const std::string &name)
     {
         if (!gated)

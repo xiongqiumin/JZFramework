@@ -96,10 +96,10 @@ struct JZChatBot
     std::string agentId;         // 指派到哪个 cli
     std::string name;
     std::string description;     // 人格/提示词
-    std::string dir;             // 产物目录, 相对 cli rootDir; 空 = bots/<userId>
-    std::string model;           // 固定模型名(不继承 cli selectedModel)
-    std::string toolsJson;       // 工具名白名单, '[]' = 继承
-    int memoryOverride = -1;     // -1 继承 / 0 关 / 1 开
+    std::string dir;             // 产物目录, 相对 cli rootDir; 必填(空 = 数据错误)
+    std::string model;           // 固定模型名; 必填(不继承 cli selectedModel)
+    std::string toolsJson;       // 工具名白名单, '[]' = 一个工具都不给(不继承)
+    int memoryOverride = 0;      // 0 关(默认) / 1 开; 不继承顶层 memory.enabled
     bool enabled = true;
     long long createdAt = 0;
     long long updatedAt = 0;

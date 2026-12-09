@@ -12,6 +12,7 @@
 #include "JZDir.h"
 #include "JZFileInfo.h"
 #include "JZJson.h"
+#include "JZJsonStream.h"   // 配置读取统一走它(operator>> 见 JZCliConfigIO.h)
 #include "JZStd.h"
 
 using namespace std;
@@ -80,16 +81,17 @@ static bool parseTrusted(const string &text, TrustedDir &out)
 }
 
 // ---------------------------------------------------------------------------
-// 配置读取(严格): 点号路径自动下钻(llm.url / http.bind)。
+// 配置读取(严格): 点号路径 + 类型检查全部交给 JZJsonStream(框架只有这一套 JSON 读取)。
 //   - 缺项 / 缺分组: 保持结构体里的默认值(没配就不动)
-//   - 类型不对: **立刻记错并停止**, 由 loadConfig 报出去
+//   - 类型不对: **立刻记错并停止**, 由 jzCliParseConfig 报出去
 //     (一个写错类型的端口号就是配置错误, 不能吞掉继续用默认值启动 —— 那种"看起来
 //      正常"的启动最难查)
+// ⚠ 不能直接 readMemberDefault("llm.netTimeoutMs"): 它对**中间分组缺失**会报
+//   "missing member: llm", 而 llm / loop / memory 这些分组本来就可以整段不写。
+//   所以先用 JZJsonStream::findValue / isExists 看"值在不在", 在才 push 给 stream 读
+//   —— 类型校验仍然只有 JZJsonStream 一份, 不重复实现。
 // ⚠ 只认分组格式; 不回落旧的平铺写法(modelUrl / httpBind)。
 // ---------------------------------------------------------------------------
-static const Json::Value *findConfigMember(const Json::Value &root, const string &group,
-                                          const string &name);
-
 static const char *jsonTypeName(Json::ValueType t)
 {
     switch (t)
@@ -106,114 +108,196 @@ static const char *jsonTypeName(Json::ValueType t)
     }
 }
 
-struct CfgReader
+// 按 JZJsonStream 的路径("llm.models.[0].contextWindow", 数组项带方括号)回查原值。
+// 只用于把"实际是什么类型"补进错误文案。
+static const Json::Value *findByStreamPath(const Json::Value &root, const string &path)
 {
-    explicit CfgReader(const Json::Value &r) : root(r) {}
-
-    bool ok() const { return error.empty(); }
-
-    void str(const std::string &path, std::string &out)
-    {
-        const Json::Value *v = get(path);
-        if (!v)
-            return;
-        if (!v->isString())
-        {
-            fail(path, v, "字符串");
-            return;
-        }
-        out = v->asString();
-    }
-
-    void i32(const std::string &path, int &out)
-    {
-        const Json::Value *v = get(path);
-        if (!v)
-            return;
-        if (!v->isInt())
-        {
-            fail(path, v, "整数");
-            return;
-        }
-        out = v->asInt();
-    }
-
-    void flag(const std::string &path, bool &out)
-    {
-        const Json::Value *v = get(path);
-        if (!v)
-            return;
-        if (!v->isBool())
-        {
-            fail(path, v, "true/false");
-            return;
-        }
-        out = v->asBool();
-    }
-
-    // 配置里到底写没写这一项 —— 档位覆盖要用(写了才覆盖档位预设)
-    bool has(const std::string &path) { return get(path) != nullptr; }
-
-    std::string error;   // 第一个错误(空 = 全部通过)
-
-private:
-    const Json::Value *get(const std::string &path)
-    {
-        if (!ok())
-            return nullptr;   // 已经错了: 后面的项不再读(报第一个就够)
-        return findConfigMember(root, "", path);
-    }
-
-    void fail(const std::string &path, const Json::Value *v, const char *want)
-    {
-        if (!error.empty())
-            return;
-        error = path + " 应该是" + want + ", 实际是 " + jsonTypeName(v->type());
-    }
-
-    const Json::Value &root;
-};
-
-// 取一个分组的 Json 值(数组/对象/标量都行), 找不到返回 nullptr。
-// 标量一律走 CfgReader(cfg.str/i32/flag); 这里只给"要自己遍历数组/对象"的项用
-// (nodes / servers / trustedDirs / programs / body ...)。
-static const Json::Value *findConfigMember(const Json::Value &root, const string &group,
-                                          const string &name)
-{
-    const string full = group.empty() ? name : (group + "." + name);
     const Json::Value *cur = &root;
     size_t start = 0;
     while (true)
     {
-        const size_t dot = full.find('.', start);
-        const std::string seg = (dot == string::npos) ? full.substr(start) : full.substr(start, dot - start);
-        if (!cur->isObject() || !cur->isMember(seg))
+        const size_t dot = path.find('.', start);
+        const string seg = (dot == string::npos) ? path.substr(start) : path.substr(start, dot - start);
+        if (seg.empty())
             return nullptr;
-        cur = &(*cur)[seg];
+        if (seg[0] == '[')
+        {
+            if (seg.size() < 3 || seg.back() != ']')
+                return nullptr;
+            bool ok = false;
+            const int idx = str_toInt(seg.substr(1, seg.size() - 2), &ok);
+            if (!ok || !cur->isArray() || idx < 0 || idx >= (int)cur->size())
+                return nullptr;
+            cur = &(*cur)[(Json::ArrayIndex)idx];
+        }
+        else
+        {
+            if (!cur->isObject() || !cur->isMember(seg))
+                return nullptr;
+            cur = &(*cur)[seg];
+        }
         if (dot == string::npos)
             return cur;
         start = dot + 1;
     }
 }
 
-// dir 没配时的默认 bot 目录: bots/<id>。
-//   id 里的路径分隔符/盘符/非法字符统一换成 '_' —— 目录是拼出来的, 不能让 id 指到工作区外面;
-//   末尾的点和空格也去掉(Windows 会静默截断)。
-static string defaultBotDir(const string &id)
+// JZJsonStream 的报错是 "<路径> value not int" 这类英文短句; 配置错误是给人看的,
+// 统一翻成 "<路径> 应该是整数, 实际是 字符串"。
+static string cfgErrorText(const Json::Value &root, const string &streamError)
 {
-    string s = id;
-    for (char &c : s)
+    struct Want
     {
-        const unsigned char u = (unsigned char)c;
-        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
-            c == '"' || c == '<' || c == '>' || c == '|' || u < 0x20)
-            c = '_';
+        const char *reason;
+        const char *want;
+    };
+    static const Want kWants[] = {
+        {"value not int", "整数"},
+        {"value not string", "字符串"},
+        {"value not bool", " true/false"},
+        {"value not float", "数字"},
+        {"is not an object", "对象"},
+        {"is not object", "对象"},
+        {"value is not array", "数组"},
+    };
+
+    for (const Want &w : kWants)
+    {
+        const string tail = string(" ") + w.reason;
+        string path;
+        if (streamError == w.reason)
+            path.clear();                                   // 不知道具体项: 只报"应该是X"
+        else if (str_endsWith(streamError, tail))
+            path = streamError.substr(0, streamError.size() - tail.size());
+        else
+            continue;
+
+        string shown;
+        for (size_t i = 0; i < path.size(); ++i)
+        {
+            // stream 的数组项路径是 "models.[0]", 去掉下标前那个多余的点
+            if (path[i] == '.' && i + 1 < path.size() && path[i + 1] == '[')
+                continue;
+            shown += path[i];
+        }
+        if (shown.empty())
+            return string("应该是") + w.want;
+
+        const Json::Value *v = findByStreamPath(root, path);
+        if (v)
+            return shown + " 应该是" + w.want + ", 实际是 " + jsonTypeName(v->type());
+        return shown + " 应该是" + w.want;
     }
-    while (!s.empty() && (s.back() == '.' || s.back() == ' '))
-        s.pop_back();
-    if (s.empty())
-        s = "bot";
-    return "bots/" + s;
+    return streamError;   // 其余原样带出去(内部错误, 正常配置不会出现)
+}
+
+struct CfgReader
+{
+    explicit CfgReader(const Json::Value &r) : root(r), stream(&r) {}
+
+    bool ok() { return !stream.isError(); }
+
+    // 第一个错误(中文, 带路径); 空 = 全部通过
+    string error() { return cfgErrorText(root, stream.errorString()); }
+
+    void str(const std::string &path, std::string &out) { read(path, out); }
+    void i32(const std::string &path, int &out) { read(path, out); }
+    void flag(const std::string &path, bool &out) { read(path, out); }
+
+    // 配置里到底写没写这一项 —— 档位覆盖要用(写了才覆盖档位预设)
+    bool has(const std::string &path) { return stream.isExists(path); }
+
+    // 取子结构(数组 / 对象 / 标量): 要自己遍历的项用(models / servers / nodes / bots ...)
+    const Json::Value *value(const std::string &path) { return stream.findValue(path); }
+
+private:
+    template <class T>
+    void read(const std::string &path, T &out)
+    {
+        if (stream.isError())
+            return;   // 已经错了: 后面的项不再读(报第一个就够)
+        const Json::Value *v = stream.findValue(path);
+        if (!v)
+            return;   // 没配(含中间分组整段缺): 保持默认值
+        stream.push(path, (Json::Value *)v);   // 路径名只用于 stream 的错误文案
+        stream >> out;
+        stream.pop();
+    }
+
+    const Json::Value &root;
+    JZJsonStream stream;
+};
+
+// ---------------------------------------------------------------------------
+// 配置子结构 ⇄ JSON: agent_cli 里凡是"配置对象"都走这几个 operator>>,
+// 不再每处各写一遍 isMember / asString / asInt(缺字段按结构体默认值)。
+// ---------------------------------------------------------------------------
+void operator>>(JZJsonStream &s, JZCliModelEntry &v)
+{
+    s.readMemberDefault("name", v.name, std::string());
+    s.readMemberDefault("url", v.url, std::string());
+    s.readMemberDefault("token", v.token, std::string());
+    s.readMemberDefault("contextWindow", v.contextWindow, 0);
+}
+
+void operator>>(JZJsonStream &s, JZCliMcpServer &v)
+{
+    s.readMemberDefault("name", v.name, std::string());
+    s.readMemberDefault("transport", v.transport, std::string("stdio"));
+    s.readMemberDefault("command", v.command, std::string());
+    s.readMemberDefault("url", v.url, std::string());
+    s.readMemberDefault("toolPrefix", v.toolPrefix, std::string());
+    s.readMemberDefault("timeoutMs", v.timeoutMs, 10000);
+    s.readMemberDefault("callTimeoutMs", v.callTimeoutMs, 120000);
+    std::vector<std::string> args;
+    s.readMemberDefault("args", args, std::vector<std::string>());
+    v.args = args;
+}
+
+void operator>>(JZJsonStream &s, JZCliNodeConfig &v)
+{
+    s.readMemberDefault("name", v.name, std::string());
+    s.readMemberDefault("host", v.host, std::string());
+    s.readMemberDefault("port", v.port, v.port);
+    s.readMemberDefault("token", v.token, std::string());
+}
+
+void operator>>(JZJsonStream &s, JZCliBotConfig &v)
+{
+    s.readMemberDefault("id", v.id, std::string());
+    s.readMemberDefault("name", v.name, std::string());
+    s.readMemberDefault("description", v.description, std::string());
+    s.readMemberDefault("dir", v.dir, std::string());
+    s.readMemberDefault("model", v.model, std::string());
+    std::vector<std::string> tools;
+    s.readMemberDefault("tools", tools, std::vector<std::string>());
+    v.tools = tools;
+    // 记忆开关: 只认 true / false; 不写 / null = 关(不继承 cli 的 memory.enabled)
+    const Json::Value *mem = s.findValue("memory");
+    if (mem && !mem->isNull())
+    {
+        bool on = false;
+        s.readMember("memory", on);
+        if (!s.isError())
+            v.memoryOverride = on ? 1 : 0;
+    }
+}
+
+// 数组里的一项(如 bots[2]): 出错时把下标前缀拼进中文错误
+template <class T>
+static bool cfgParseItem(const Json::Value &item, const std::string &pathPrefix,
+                         T &out, std::string &error)
+{
+    JZJsonStream s(&item);
+    s >> out;
+    if (!s.isError())
+        return true;
+    const string msg = cfgErrorText(item, s.errorString());
+    // 带路径的文案(有空格)按 "<前缀>.<项>" 拼; 不带路径的整体当一项的说明
+    error = pathPrefix.empty() ? msg
+                               : (msg.find(' ') == string::npos ? pathPrefix + " " + msg
+                                                                : pathPrefix + "." + msg);
+    return false;
 }
 
 bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &error)
@@ -232,7 +316,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     // extraTools[]: 按注册表挂载额外工具(内部 worker 的 server_* 工具等)。
     // 注册表中不存在的名字只跳过, 不影响基础工具。
     {
-        const Json::Value *extras = findConfigMember(root, "", "extraTools");
+        const Json::Value *extras = cfg.value("extraTools");
         if (extras && extras->isArray()) {
             for (Json::ArrayIndex i = 0; i < extras->size(); ++i) {
                 if (!(*extras)[i].isString())
@@ -253,7 +337,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     // llm.models 是唯一模型来源: 每项必须给 name + url + contextWindow, token 可空。
     // 没有全局 contextWindow 兜底; 默认模型 = 第一项; 网页只拿名字与窗口, 不输出 token。
     {
-        const Json::Value *models = findConfigMember(root, "llm", "models");
+        const Json::Value *models = cfg.value("llm.models");
         if (!models || !models->isArray() || models->empty())
         {
             error = "llm.models 必须是非空数组, 每项至少含 name、url 和 contextWindow";
@@ -261,24 +345,17 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         }
         for (Json::ArrayIndex i = 0; i < models->size(); ++i)
         {
-            const Json::Value &m = (*models)[i];
-            if (!m.isObject())
-            {
-                error = "llm.models[" + std::to_string((int)i) + "] 必须是 {name,url,token,contextWindow} 对象";
-                return false;
-            }
             JZCliModelEntry entry;
-            entry.name = str_trimmed(m.get("name", "").asString());
-            entry.url = str_trimmed(m.get("url", "").asString());
-            if (m.isMember("token") && m["token"].isString())
-                entry.token = str_trimmed(m["token"].asString());
-            const Json::Value &cw = m["contextWindow"];
-            if (!cw.isInt() || cw.asInt() <= 0)
+            if (!cfgParseItem((*models)[i], "llm.models[" + std::to_string((int)i) + "]", entry, error))
+                return false;
+            entry.name = str_trimmed(entry.name);
+            entry.url = str_trimmed(entry.url);
+            entry.token = str_trimmed(entry.token);
+            if (entry.contextWindow <= 0)
             {
                 error = "llm.models[" + std::to_string((int)i) + "].contextWindow 必须是正整数(每个模型必填)";
                 return false;
             }
-            entry.contextWindow = cw.asInt();
             if (entry.name.empty() || entry.url.empty())
             {
                 error = "llm.models[" + std::to_string((int)i) + "] 的 name 和 url 都不能为空";
@@ -309,7 +386,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     // 思考开关(llm.thinking): "auto"(默认, 不发字段) / "on" / "off"; 也接受 true/false。
     // ⚠ Auto 才是默认, 因为 OpenAI / Azure 这类端点不认 chat_template_kwargs, 发了会 400。
     {
-        const Json::Value *think = findConfigMember(root, "llm", "thinking");
+        const Json::Value *think = cfg.value("llm.thinking");
         if (think)
         {
             if (think->isBool())
@@ -339,12 +416,12 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
 
     // 请求体附加字段(llm.body): 原样并进请求体, 用于私有参数 / 采样参数
     // (如 repeat_penalty / dry_multiplier / dry_base / dry_allowed_length、chat_template_kwargs)。
-    const Json::Value *body = findConfigMember(root, "llm", "body");
+    const Json::Value *body = cfg.value("llm.body");
     if (body && body->isObject())
         config.model.extraBody = *body;
     // 模板里的 llm.maxTokens = OpenAI 输出 token 上限; 经 extraBody 通道发送, 与
     // 模型的 contextWindow(整个上下文窗口)不是一回事。llm.body.max_tokens 显式配置优先。
-    const Json::Value *maxTokens = findConfigMember(root, "llm", "maxTokens");
+    const Json::Value *maxTokens = cfg.value("llm.maxTokens");
     if (maxTokens && maxTokens->isInt() && !config.model.extraBody.isMember("max_tokens"))
         config.model.extraBody["max_tokens"] = *maxTokens;
 
@@ -428,7 +505,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     // 程序映射: 程序名 -> 可执行文件全路径, 如 {"tsc": "D:/app/ts_compiler/tsc/tsc.exe"}
     //   登记后: 短名字进白名单(能过审) + 执行时把短名换成这条全路径(能找到程序)。
     //   只认短名字(写全路径走路径审核); 没登记的程序 agent 就用不了(不做自动探测)。
-    const Json::Value *progs = findConfigMember(root, "terminal", "programs");
+    const Json::Value *progs = cfg.value("terminal.programs");
     if (progs && progs->isObject())
     {
         for (Json::Value::const_iterator it = progs->begin(); it != progs->end(); ++it)
@@ -458,7 +535,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     //   格式: {"enabled":true, "servers":[{"name":"fs","transport":"stdio",
     //          "command":"npx","args":[...]}, {"name":"n1","transport":"http","url":"..."}]}
     cfg.flag("mcp.enabled", config.mcpEnabled);
-    const Json::Value *mcpServers = findConfigMember(root, "mcp", "servers");
+    const Json::Value *mcpServers = cfg.value("mcp.servers");
     if (mcpServers && !mcpServers->isNull())
     {
         if (!mcpServers->isArray())
@@ -468,33 +545,9 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         }
         for (Json::ArrayIndex i = 0; i < mcpServers->size(); ++i)
         {
-            const Json::Value &v = (*mcpServers)[i];
-            if (!v.isObject())
-            {
-                error = "mcp.servers[" + to_string(i) + "] 必须是对象";
-                return false;
-            }
             JZCliMcpServer server;
-            JZJsonStream ms(&v);
-            ms.readMemberDefault("name", server.name, std::string());
-            ms.readMemberDefault("transport", server.transport, std::string("stdio"));
-            ms.readMemberDefault("command", server.command, std::string());
-            ms.readMemberDefault("url", server.url, std::string());
-            ms.readMemberDefault("toolPrefix", server.toolPrefix, std::string());
-            ms.readMemberDefault("timeoutMs", server.timeoutMs, 10000);
-            ms.readMemberDefault("callTimeoutMs", server.callTimeoutMs, 120000);
-
-            if (v.isMember("args"))
-            {
-                if (!v["args"].isArray())
-                {
-                    error = "mcp.servers[" + to_string(i) + "].args 必须是数组";
-                    return false;
-                }
-                for (Json::ArrayIndex k = 0; k < v["args"].size(); ++k)
-                    server.args.push_back(v["args"][k].asString());
-            }
-
+            if (!cfgParseItem((*mcpServers)[i], "mcp.servers[" + to_string(i) + "]", server, error))
+                return false;
             server.transport = str_toLower(server.transport);
             if (server.name.empty())
                 server.name = server.transport;
@@ -520,7 +573,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     // nodes(远端执行节点: link 模式的 agent_node)
     //   ⚠ 静态列表: 启动时按它连好, 运行期不增删(连不上就标离线)。
     //   多台 node 在模型侧只体现为**一个** remote_ssh 工具(按 host = 节点名 路由), 见 JZAgentCli::startNodes。
-    const Json::Value *nodes = findConfigMember(root, "", "nodes");
+    const Json::Value *nodes = cfg.value("nodes");
     if (nodes && !nodes->isNull())
     {
         if (!nodes->isArray())
@@ -530,18 +583,9 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         }
         for (Json::ArrayIndex i = 0; i < nodes->size(); ++i)
         {
-            const Json::Value &v = (*nodes)[i];
-            if (!v.isObject())
-            {
-                error = "nodes[" + to_string(i) + "] 必须是对象";
-                return false;
-            }
             JZCliNodeConfig nc;
-            JZJsonStream ns(&v);
-            ns.readMemberDefault("name", nc.name, std::string());
-            ns.readMemberDefault("host", nc.host, std::string());
-            ns.readMemberDefault("port", nc.port, nc.port);
-            ns.readMemberDefault("token", nc.token, std::string());
+            if (!cfgParseItem((*nodes)[i], "nodes[" + to_string(i) + "]", nc, error))
+                return false;
             if (nc.host.empty())
             {
                 error = "nodes[" + to_string(i) + "].host 不能为空";
@@ -560,7 +604,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
 
     // bots[]: 群聊里的 bot 定义(**唯一真源**在 cli 配置, server 只读)。
     //   id 必填且 cli 内唯一 —— 群里 @ 就是按它找人的, 重名会派给错的 bot。
-    const Json::Value *bots = findConfigMember(root, "", "bots");
+    const Json::Value *bots = cfg.value("bots");
     if (bots && !bots->isNull())
     {
         if (!bots->isArray())
@@ -570,29 +614,17 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         }
         for (Json::ArrayIndex i = 0; i < bots->size(); ++i)
         {
-            const Json::Value &v = (*bots)[i];
-            if (!v.isObject())
-            {
-                error = "bots[" + std::to_string(i) + "] 必须是对象";
-                return false;
-            }
             JZCliBotConfig bc;
-            JZJsonStream bs(&v);
-            bs.readMemberDefault("id", bc.id, std::string());
-            bs.readMemberDefault("name", bc.name, std::string());
-            bs.readMemberDefault("description", bc.description, std::string());
-            bs.readMemberDefault("dir", bc.dir, std::string());
-            bs.readMemberDefault("model", bc.model, std::string());
-            // 记忆开关: bots[].memory 布尔, 显式覆盖顶层 memory.enabled; 缺省 = 继承。
-            if (v.isMember("memory") && !v["memory"].isNull())
+            if (!cfgParseItem((*bots)[i], "bots[" + std::to_string(i) + "]", bc, error))
+                return false;
+            // 空工具名没有意义, 过滤掉(白名单按名字匹配)
+            std::vector<std::string> tools;
+            for (const std::string &t : bc.tools)
             {
-                if (!v["memory"].isBool())
-                {
-                    error = "bots[" + std::to_string(i) + "].memory 必须是 true / false";
-                    return false;
-                }
-                bc.memoryOverride = v["memory"].asBool() ? 1 : 0;
+                if (!t.empty())
+                    tools.push_back(t);
             }
+            bc.tools = tools;
             if (bc.id.empty())
             {
                 error = "bots[" + std::to_string(i) + "].id 不能为空";
@@ -600,19 +632,17 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
             }
             if (bc.name.empty())
                 bc.name = bc.id;
-            // dir 空 = 这个 bot 独有的目录(不再是"继承 rootDir"): 同一台 cli 上多个 bot
-            // 共享一个工作区会互相串记忆/产物。回填成相对路径, acquireTask / hello 上报 /
-            // server 预览三处展开规则一致。
+            // dir / model 都是必填: bot 完全独立, 不继承 cli 的工作区与 selectedModel。
+            // 空着会静默落进共享工作区、跑 cli 默认模型, 群聊里就会出现"同一个目录/同一个模型"的串味。
             if (bc.dir.empty())
-                bc.dir = defaultBotDir(bc.id);
-            const Json::Value *tools = v.isMember("tools") ? &v["tools"] : nullptr;
-            if (tools && tools->isArray())
             {
-                for (Json::ArrayIndex k = 0; k < tools->size(); ++k)
-                {
-                    if ((*tools)[k].isString() && !(*tools)[k].asString().empty())
-                        bc.tools.push_back((*tools)[k].asString());
-                }
+                error = "bots[" + std::to_string(i) + "].dir 不能为空(相对 rootDir 的独立目录, 例: bots/mybot)";
+                return false;
+            }
+            if (bc.model.empty())
+            {
+                error = "bots[" + std::to_string(i) + "].model 不能为空(填 llm.models 里的模型名)";
+                return false;
             }
             for (const JZCliBotConfig &old : config.bots)
             {
@@ -665,7 +695,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
             config.server.agentId = config.agentName;
     }
 
-    const Json::Value *dirs = findConfigMember(root, "terminal", "trustedDirs");
+    const Json::Value *dirs = cfg.value("terminal.trustedDirs");
     const Json::Value &arr = dirs ? *dirs : Json::Value::nullRef;
     if (!arr.isNull())
     {
@@ -709,7 +739,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     // 标量项的类型错误在这里统一报出去(读的时候只记第一个, 后面不再读)
     if (!cfg.ok())
     {
-        error = "配置项有误: " + cfg.error;
+        error = "配置项有误: " + cfg.error();
         return false;
     }
 

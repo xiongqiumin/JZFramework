@@ -448,9 +448,9 @@ static Json::Value botJsonOf(const JZChatBot &b)
                 tools.append(arr[i]);
     }
     o["tools"] = tools;
-    o["toolsInherit"] = tools.empty();
-    o["memory"] = b.memoryOverride < 0 ? Json::Value() : Json::Value(b.memoryOverride != 0);
-    o["memoryOverride"] = b.memoryOverride;
+    // tools 空 = 这个 bot 一个工具都不给(不继承 cli), 前端按「（无工具）」展示
+    o["memory"] = (b.memoryOverride == 1);
+    o["memoryOverride"] = (b.memoryOverride == 1) ? 1 : 0;
     o["enabled"] = b.enabled;
     o["createdAt"] = (Json::Int64)b.createdAt;
     o["updatedAt"] = (Json::Int64)b.updatedAt;
@@ -911,7 +911,13 @@ void JZAgentHttpServer::onApiAdminUsers(JZHttpServerClient *client, const JZHttp
         Json::Value arr(Json::arrayValue);
         vector<JZChatUser> us = m_chat->listUsers();
         for (auto &u : us)
+        {
+            // bot 也占 users 表一行(role='bot'), 但它不是账号: 只走「bot」页管理,
+            // 混进用户表会被当成"成员"去改密/禁用, 所以这里就不发了
+            if (u.role == "bot")
+                continue;
             arr.append(userJson(u));
+        }
         Json::Value j(Json::objectValue);
         j["users"] = arr;
         respondJson(client, req, 200, j);
@@ -1279,17 +1285,26 @@ void JZAgentHttpServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpR
         b.model = body["model"].asString();
     if (body.isMember("enabled"))
         b.enabled = body["enabled"].asBool();
+    // memory 没有"继承"这一档: 不传 / null = 关, 只有 true 才开
     if (body.isMember("memory"))
-    {
-        const Json::Value &m = body["memory"];
-        b.memoryOverride = m.isBool() ? (m.asBool() ? 1 : 0) : -1;
-    }
+        b.memoryOverride = (body["memory"].isBool() && body["memory"].asBool()) ? 1 : 0;
     if (body.isMember("tools") && body["tools"].isArray())
         b.toolsJson = Json::FastWriter().write(body["tools"]);
 
     if (b.name.empty())
     {
         respondJson(client, req, 400, Json::Value("bot 名字不能为空"));
+        return;
+    }
+    // bot 独立配置: 目录 / 固定模型都必填 —— 空着会退回 cli 的共享工作区与默认模型
+    if (b.dir.empty())
+    {
+        respondJson(client, req, 400, Json::Value("产物目录不能为空(相对 cli rootDir, 例: bots/mybot)"));
+        return;
+    }
+    if (b.model.empty())
+    {
+        respondJson(client, req, 400, Json::Value("固定模型不能为空(填 cli llm.models 里的模型名)"));
         return;
     }
 

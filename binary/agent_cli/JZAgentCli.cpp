@@ -321,31 +321,11 @@ bool JZAgentCli::resolveBot(const Json::Value &req, JZCliBotConfig &out) const
     {
         const Json::Value &j = req["botConfig"];
         out = JZCliBotConfig();
-        out.id = id;
-        out.name = j.get("name", id).asString();
-        out.description = j.get("description", "").asString();
-        out.dir = j.get("dir", "").asString();
-        out.model = j.get("model", "").asString();
-        if (j.isMember("memory") && j["memory"].isBool())
-            out.memoryOverride = j["memory"].asBool() ? 1 : 0;
-        if (j.isMember("tools") && j["tools"].isArray())
-        {
-            for (Json::ArrayIndex i = 0; i < j["tools"].size(); ++i)
-                if (j["tools"][i].isString())
-                    out.tools.push_back(j["tools"][i].asString());
-        }
-        // dir 空 = 这个 bot 独占 bots/<id>; 与配置解析同规则(不让 id 拼到工作区外)。
-        if (out.dir.empty())
-        {
-            std::string safe = id;
-            for (char &c : safe)
-            {
-                if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
-                    c == '"' || c == '<' || c == '>' || c == '|')
-                    c = '_';
-            }
-            out.dir = "bots/" + safe;
-        }
+        JZJsonStream bs(&j);
+        bs >> out;      // 与配置里的 bots[] 同一份字段定义(见 JZCliConfigIO.h)
+        out.id = id;    // id 以任务里的 bot 名为准(botConfig.id 只是冗余)
+        // dir / model 必填(管理台保证非空): 这里不再兜底成 bots/<id> 或 selectedModel,
+        // 缺项由 acquireTask 直接报错 —— 宁可这条任务失败, 也别悄悄继承 cli 的配置。
         if (out.name.empty())
             out.name = id;
         jzInfo() << "bot 用 server 下发的定义执行:" << id.c_str();
@@ -364,11 +344,20 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
                                         const JZCliBotConfig *bot, std::string &error)
 {
     std::string root = wantRoot.empty() ? m_config.rootDir : wantRoot;
-    // bot 以自己的目录为准(相对 rootDir 展开) —— "每个 bot 一个目录"的落点。
-    //   空 dir 在解析配置时已回填成 bots/<id>, 所以这里不会退回共享 rootDir;
-    //   保留空判断只为兜底手工构造的配置。产物与 .jzagent/memory 都跟着这个 root 走。
-    if (bot && !bot->dir.empty())
+    // bot 必须自带独立目录与固定模型(管理台已强制必填): 缺一项直接报错,
+    //   不退回共享 rootDir、也不继承 selectedModel —— 产物与 .jzagent/memory 都跟着 bot->dir 走。
+    if (bot)
     {
+        if (bot->dir.empty())
+        {
+            error = "bot " + bot->id + " 没有配产物目录(管理台 bot 页必填)";
+            return nullptr;
+        }
+        if (bot->model.empty())
+        {
+            error = "bot " + bot->id + " 没有配固定模型(管理台 bot 页必填)";
+            return nullptr;
+        }
         root = isAbsPath(bot->dir) ? bot->dir : (root + "/" + bot->dir);
         root = codeNormalizePath(root);
     }
@@ -397,18 +386,16 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
     cfg.rootDir = root;
     if (!wantModel.empty())
         cfg.selectedModel = wantModel;   // 一次性的任务对象, 改这里不会串到别的任务
-    // bot 覆盖: 人格 + 工具白名单 + 模型 + 记忆开关。都只作用于这条任务的任务对象。
+    // bot 覆盖: 人格 + 工具白名单 + 模型 + 记忆开关 —— 全部独立, 一项都不继承 cli。
     if (bot)
     {
         if (!bot->description.empty())
             cfg.persona = bot->description;
-        if (!bot->tools.empty())
-            cfg.toolAllow = bot->tools;
-        if (!bot->model.empty())
-            cfg.selectedModel = bot->model;
-        // 记忆: -1 继承顶层, 其余按 bots[].memory 显式开关(注入与 memory 工具同时生效)
-        if (bot->memoryOverride >= 0)
-            cfg.memoryEnabled = (bot->memoryOverride != 0);
+        // 白名单生效: 哪怕 tools 为空也 gated, 表示"一个工具都不给"(不继承 cli 的工具集)
+        cfg.toolGated = true;
+        cfg.toolAllow = bot->tools;
+        cfg.selectedModel = bot->model;   // 上面已保证非空
+        cfg.memoryEnabled = (bot->memoryOverride == 1);   // 记忆默认关
     }
     if (!t->init(cfg, error))
     {
@@ -828,8 +815,8 @@ void JZAgentCli::startServerLink()
             o["description"] = b.description;
             o["dir"] = b.dir;
             o["model"] = b.model;
-            // 生效后的记忆开关(bot 覆盖优先, 否则继承顶层): 网页 bot 卡片直接显示这个值
-            o["memory"] = (b.memoryOverride >= 0 ? b.memoryOverride != 0 : m_config.memoryEnabled);
+            // 记忆开关就是 bot 自己的配置(0 关 / 1 开), 不继承顶层
+            o["memory"] = (b.memoryOverride == 1);
             Json::Value tools(Json::arrayValue);
             for (const std::string &t : b.tools)
                 tools.append(t);

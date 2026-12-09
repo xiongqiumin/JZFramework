@@ -130,6 +130,62 @@ bool JZJsonStream::switchToMember(const std::string& full_name)
     return true;
 }
 
+bool JZJsonStream::isExists(const std::string& name) const
+{
+    return findValue(name) != nullptr;
+}
+
+// 与 switchToMember 同一套路径语法(点号分段 + 段尾 [idx]), 但只看不写:
+// 不 push/pop, 也不 makeError —— 找不到就是 nullptr。
+const Json::Value* JZJsonStream::findValue(const std::string& name) const
+{
+    if (m_values.empty())
+        return nullptr;
+
+    const Json::Value* value = m_values.back().value;
+    if (!value)
+        return nullptr;
+    if (name.empty())
+        return value;
+
+    vector<string> name_list = str_split(name, ".");
+    for (int i = 0; i < (int)name_list.size(); i++)
+    {
+        const string& seg = name_list[i];
+        if (seg.empty())
+            return nullptr;
+
+        string base_name = seg;
+        int array_idx = -1;
+        if (str_endsWith(seg, "]"))
+        {
+            int s = str_lastIndexOf(seg, "[");
+            if (s == -1)
+                return nullptr;
+            base_name = seg.substr(0, s);
+
+            string str_idx = seg.substr(s + 1, seg.size() - s - 2);
+            bool ok = false;
+            array_idx = str_toInt(str_idx, &ok);
+            if (!ok || array_idx < 0)
+                return nullptr;
+        }
+
+        if (value->type() != Json::objectValue || !value->isMember(base_name))
+            return nullptr;
+
+        value = &(*value)[base_name];
+        if (array_idx >= 0)
+        {
+            if (value->type() != Json::arrayValue || array_idx >= (int)value->size())
+                return nullptr;
+            value = &(*value)[array_idx];
+        }
+    }
+
+    return value;
+}
+
 void JZJsonStream::push(std::string name, Json::Value* value)
 {
     m_values.push_back({name, value});

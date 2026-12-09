@@ -112,20 +112,20 @@ struct JZCliModelConfig
     }
 };
 
-// 一个 bot = 一套"人格 + 工作目录 + 工具白名单", 定义只存在 cli 配置里(server 只是邀请)。
+// 一个 bot = 一套"人格 + 工作目录 + 工具白名单 + 模型", 完全独立, 不继承 cli 的任何配置。
 // 群里 @ 到的就是这个 id; 同一时刻多个群在聊 = 同一个 bot 的多个 agent 实例(各自一条任务)。
 struct JZCliBotConfig
 {
     std::string id;              // cli 内唯一, 也是派活时的锚点
     std::string name;            // 展示名(群里显示的就是它)
     std::string description;     // 人格描述, 拼进 system prompt 头部
-    std::string dir;             // 独立目录(相对 rootDir; 空 = bots/<id>, 解析配置时回填)
-    std::vector<std::string> tools;   // 工具白名单(空 = 不限, 继承 cli 配置)
-    std::string model;           // 空 = 继承 selectedModel
-    // 记忆开关: -1 = 继承顶层 memory.enabled; 0 = 这个 bot 不用记忆; 1 = 强制开。
+    std::string dir;             // 产物/记忆目录(相对 rootDir) —— 必填, 空 = 配置错误
+    std::vector<std::string> tools;   // 工具白名单(空 = 一个工具都不给, 不继承 cli)
+    std::string model;           // 固定模型名 —— 必填, 空 = 配置错误(不继承 selectedModel)
+    // 记忆开关: 0 = 关(默认) / 1 = 开; 不继承顶层 memory.enabled。
     //   关掉时两条路一起断: 开工不注入 <memory>(buildMemoryBlock) + 不注册 memory 工具。
     //   适合纯执行/对外 bot —— 记忆只进不出会每轮白烧 token, 也可能把旧结论带进无关任务。
-    int memoryOverride = -1;
+    int memoryOverride = 0;
 };
 
 struct JZCliConfig
@@ -135,9 +135,11 @@ struct JZCliConfig
     // cli 配置里的 bots[](唯一真源)。server 通过 hello 拿到清单并让人邀请进群。
     std::vector<JZCliBotConfig> bots;
 
-    // 工具名白名单(运行时覆盖用, 不来自配置文件): 空 = 不限。
+    // 工具名白名单(运行时覆盖用, 不来自配置文件): gated=false 才是"不限"。
+    // bot 任务固定 gated=true, 这时 toolAllow 为空 = 一个工具都不给(bot 不继承 cli 的工具集)。
     // 由 acquireTask 按 bot.tools 填, setupAgent 按名字过滤。
     std::vector<std::string> toolAllow;
+    bool toolGated = false;
     std::string version = "1.0.0";
 
     // 配置驱动的额外工具名(extraTools[] / agents[].tools[])。

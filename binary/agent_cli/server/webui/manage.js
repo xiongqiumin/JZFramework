@@ -5,6 +5,7 @@
   const $ = function (id) { return document.getElementById(id); };
   const isAdminRole = function (role) { return role === 'admin' || role === 'superadmin'; };
   const roleLabel = function (role) {
+    if (role === 'bot') return '助手';        // 兜底: bot 行不该出现在用户表里
     return role === 'superadmin' ? '超级管理员' : (role === 'admin' ? '管理员' : '成员');
   };
 
@@ -80,7 +81,9 @@
   // ---------------------------------------------------------------- 用户
   function renderUsers() {
     const tb = $('userTable').querySelector('tbody');
-    tb.innerHTML = S.users.map(function (u) {
+    // 用户表只列真人账号; bot(role='bot')在「bot」页管理, 不混进来
+    const users = S.users.filter(function (u) { return u.role !== 'bot'; });
+    tb.innerHTML = users.map(function (u) {
       const superAdmin = u.role === 'superadmin';
       const self = !!(S.me && S.me.id === u.id);
       const lockedStatus = superAdmin || self;
@@ -258,8 +261,8 @@
         '<td class="jz-table__mono">' + JZ.esc(b.userId) + '</td>' +
         '<td>' + JZ.esc(b.agentName || b.agentId) + '</td>' +
         '<td class="jz-table__mono">' + JZ.esc(b.dir || '—') + '</td>' +
-        '<td class="jz-table__mono">' + JZ.esc(b.model || '继承') + '</td>' +
-        '<td class="jz-table__mono">' + JZ.esc((b.tools || []).join(', ') || '继承全部') + '</td>' +
+        '<td class="jz-table__mono">' + JZ.esc(b.model || '—') + '</td>' +
+        '<td class="jz-table__mono">' + JZ.esc((b.tools || []).join(', ') || '（无工具）') + '</td>' +
         '<td>' + (!b.enabled
           ? '<span class="jz-badge jz-badge--warn">已停用</span>'
           : (b.online
@@ -300,9 +303,17 @@
 
   function botDialog(bot) {
     const isNew = !bot;
-    const b = bot || { name: '', agentId: '', dir: '', model: '', description: '', tools: [], memory: null, enabled: true };
+    // bot 不继承 cli: 新建时给一个独立目录的默认值( bots/<随机后缀> ), 让用户改;
+    // 模型没有默认值, 必须自己填(填 cli llm.models 里的名字)。
+    const b = bot || {
+      name: '', agentId: '', description: '', tools: [], memory: false, enabled: true,
+      dir: 'bots/bot-' + Date.now().toString(36), model: ''
+    };
     const tools = (b.tools || []).join(', ');
-    const mem = b.memory === true ? '1' : (b.memory === false ? '0' : '');
+    const mem = b.memory === true ? '1' : '0';
+    // 已存 bot 用过的模型名做候选(手填也允许 —— cli 可能配了多个模型)
+    const modelHint = (S.bots || []).map(function (x) { return x.model; })
+      .filter(Boolean).filter(function (v, i, a) { return a.indexOf(v) === i; });
     const body =
       '<div class="jz-field"><label class="jz-label">名字</label>' +
       '<input class="jz-input" id="botName" value="' + JZ.esc(b.name) + '"></div>' +
@@ -310,14 +321,17 @@
       '<input class="jz-input" id="botAgent" value="' + JZ.esc(b.agentId) + '" placeholder="例: cli-test"></div>' +
       '<div class="jz-field"><label class="jz-label">人格 / 提示词</label>' +
       '<textarea class="jz-input" id="botDesc" rows="3">' + JZ.esc(b.description) + '</textarea></div>' +
-      '<div class="jz-field"><label class="jz-label">产物目录（相对 cli rootDir，空 = bots/&lt;id&gt;）</label>' +
-      '<input class="jz-input" id="botDir" value="' + JZ.esc(b.dir) + '"></div>' +
-      '<div class="jz-field"><label class="jz-label">固定模型（空 = 继承 cli）</label>' +
-      '<input class="jz-input" id="botModel" value="' + JZ.esc(b.model) + '"></div>' +
-      '<div class="jz-field"><label class="jz-label">工具白名单（逗号分隔，空 = 继承全部）</label>' +
+      '<div class="jz-field"><label class="jz-label">产物目录（必填，相对 cli rootDir）</label>' +
+      '<input class="jz-input" id="botDir" value="' + JZ.esc(b.dir) + '" placeholder="例: bots/mybot"></div>' +
+      '<div class="jz-field"><label class="jz-label">固定模型（必填，不继承 cli）</label>' +
+      '<input class="jz-input" id="botModel" value="' + JZ.esc(b.model) + '" list="botModelList" placeholder="例: ugreen-ai-model">' +
+      '<datalist id="botModelList">' +
+      modelHint.map(function (m) { return '<option value="' + JZ.esc(m) + '">'; }).join('') +
+      '</datalist></div>' +
+      '<div class="jz-field"><label class="jz-label">工具白名单（逗号分隔，空 = 不给任何工具）</label>' +
       '<input class="jz-input" id="botTools" value="' + JZ.esc(tools) + '"></div>' +
-      '<div class="jz-field"><label class="jz-label">记忆（空 = 继承，1 = 开，0 = 关）</label>' +
-      '<input class="jz-input" id="botMem" value="' + mem + '"></div>';
+      '<div class="jz-field"><label class="jz-label">记忆（1 = 开，0 / 空 = 关）</label>' +
+      '<input class="jz-input" id="botMem" value="' + JZ.esc(mem) + '"></div>';
     dialog(isNew ? '新建 bot' : '编辑 bot：' + b.name, body,
       '<button class="jz-btn jz-btn--primary" id="botOk">保存</button>' +
       '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
@@ -329,13 +343,13 @@
         description: $('botDesc').value,
         dir: $('botDir').value.trim(),
         model: $('botModel').value.trim(),
-        memory: null
+        memory: false
       };
       if (!isNew) payload.userId = b.userId;
       if (!payload.name) { JZ.toast('名字不能为空', 'warn'); return; }
-      const memVal = $('botMem').value.trim();
-      if (memVal === '1') payload.memory = true;
-      else if (memVal === '0') payload.memory = false;
+      if (!payload.dir) { JZ.toast('产物目录不能为空（每个 bot 一个独立目录）', 'warn'); return; }
+      if (!payload.model) { JZ.toast('固定模型不能为空（bot 不继承 cli）', 'warn'); return; }
+      payload.memory = $('botMem').value.trim() === '1';
       payload.tools = $('botTools').value.split(',')
         .map(function (s) { return s.trim(); })
         .filter(function (s) { return s; });

@@ -80,6 +80,24 @@ static const char *kDefaultConfigJson = R"json({
 }
 )json";
 
+// agents[].tools / args: 字符串数组。不是数组 / 项不是字符串就当没配 ——
+// server 配置是"能读就读"(与 agent_cli 自己的严格配置不同), 不为一个拼错的数组拒绝启动。
+static void readStringArray(const Json::Value &obj, const char *name, std::vector<std::string> &out)
+{
+    const Json::Value *arr = obj.isMember(name) ? &obj[name] : nullptr;
+    if (!arr || !arr->isArray())
+        return;
+    for (Json::ArrayIndex i = 0; i < arr->size(); ++i)
+    {
+        // 单项交给 JZJsonStream 读: 不是字符串就跳过这一项(不整段丢弃)
+        JZJsonStream s(&(*arr)[i]);
+        std::string item;
+        s >> item;
+        if (!s.isError() && !item.empty())
+            out.push_back(item);
+    }
+}
+
 static string pathJoin(const string &dir, const string &name)
 {
     if (dir.empty())
@@ -297,16 +315,8 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
             as.readMemberDefault("name", ac.name, string());
             as.readMemberDefault("enabled", ac.enabled, true);
             as.readMemberDefault("dir", ac.dir, string());
-            const Json::Value *tools = a.isMember("tools") ? &a["tools"] : nullptr;
-            if (tools && tools->isArray())
-                for (Json::ArrayIndex k = 0; k < tools->size(); ++k)
-                    if ((*tools)[k].isString())
-                        ac.tools.push_back((*tools)[k].asString());
-            const Json::Value *args = a.isMember("args") ? &a["args"] : nullptr;
-            if (args && args->isArray())
-                for (Json::ArrayIndex k = 0; k < args->size(); ++k)
-                    if ((*args)[k].isString())
-                        ac.args.push_back((*args)[k].asString());
+            readStringArray(a, "tools", ac.tools);
+            readStringArray(a, "args", ac.args);
             if (!ac.name.empty())
                 config.agents.push_back(ac);
         }

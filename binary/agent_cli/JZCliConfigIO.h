@@ -4,6 +4,15 @@
 #include <string>
 
 #include "JZAgentCliTask.h"   // JZCliConfig
+#include "JZJsonStream.h"     // 配置读取/结构体反序列化统一用它
+
+// 配置子结构 ⇄ JSON(bots[] / nodes[] / mcp.servers[] / llm.models[] 共用):
+//   缺字段 = 结构体默认值, 类型不对 = 由 stream 记错(文案见 JZCliConfigIO.cpp)。
+// 所有"配置对象"的读取都走这些 operator>>, 别在各处再手写 isMember/asString。
+void operator>>(JZJsonStream &s, JZCliModelEntry &v);
+void operator>>(JZJsonStream &s, JZCliMcpServer &v);
+void operator>>(JZJsonStream &s, JZCliNodeConfig &v);
+void operator>>(JZJsonStream &s, JZCliBotConfig &v);
 
 // 读 agent_cli 的配置文件(config.json / agent1.json ...)。
 //   - 缺项 / 缺分组: 保持 JZCliConfig 里的默认值

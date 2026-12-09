@@ -1,11 +1,13 @@
 // wasm 双线程入口: 与 main.cpp 同构 —— 业务在 worker(app.exec() 阻塞),
 // 浏览器主线程只做 DOM/Canvas 回放。构建带 -sPROXY_TO_PTHREAD, main() 本身就在 worker。
-//   · 窗口: 视口 -> JZWindow 逻辑尺寸; resize 回调在主线程, 投递到业务线程改尺寸;
+//   · 屏幕: 页面指定的一块区域(jz_browser_bridge.js 的 setScreenArea, 默认整块视口),
+//           区域左上角 = 屏幕逻辑坐标原点; 本文件的窗口尺寸取区域尺寸, 再留出边距;
+//   · 窗口: 区域 -> JZWindow 逻辑尺寸 + moveScreen 在区域内摆位;
 //   · 循环: JZWebThread::run() 在 worker 上 processEvents + dealPaint(阻塞, 不轮询);
 //   · 渲染: JZMainThreadRenderBackend 把 JZLayer 交给主线程回放。
 //
 // ⚠ 三个尺寸别混:
-//   逻辑尺寸(JZWindow::width/height, DIP)  → 布局/坐标/游戏逻辑用它, 浏览器里 = 视口 CSS 像素;
+//   逻辑尺寸(JZWindow::width/height, DIP)  → 布局/坐标/游戏逻辑用它, 浏览器里 = 区域 CSS 像素;
 //   物理尺寸(canvas.width/height)          → 逻辑 × devicePixelRatio, 决定清晰度;
 //   CSS 显示尺寸(canvas.style.*)           → 恒等于逻辑尺寸(1:1), 不做整体缩放。
 //
@@ -14,23 +16,30 @@
 //   · 模块宏与库一致(-DHAS_JZWidget/...), 否则类布局不一致会越界写。
 #include <emscripten.h>
 
+#include <algorithm>
+
 #include "JZApplication.h"
+#include "JZScreen.h"
 #include "main_window.h"
 
 static JZApplication* g_app = nullptr;
 static MainWindow* g_window = nullptr;
 
-// 业务线程(worker): 同步读视口 CSS 尺寸 —— MAIN_THREAD_EM_ASM_INT 在主线程执行
-// JS(那里才有 window 对象), 把 int 返回值带回 worker, 期间 worker 阻塞、主线程不碰业务对象。
-static void syncViewportSize()
+// 屏幕区域 -> 窗口逻辑尺寸。
+// JZScreen(wasm 实现) 已按"页面指定区域"读几何, 且是经主线程读的(worker 上没有 DOM)。
+// 默认让窗口**铺满整个区域**(尺寸 = 区域尺寸, 位置 (0,0)): 不铺满就会在右侧/下方露出空白,
+// 看着像"窗口比屏幕小"。区域内偏移是后续 moveScreen 才做的事(弹层/自定位窗口),
+// 主窗口铺满才是正常形态; 也正因为没调 moveScreen, 后端 create 时会把 followArea 置真,
+// 区域尺寸变化时窗口自动跟着变。
+static void syncScreenSize()
 {
     if (!g_window)
         return;
-    int vw = MAIN_THREAD_EM_ASM_INT({ return window.innerWidth || 800; });
-    int vh = MAIN_THREAD_EM_ASM_INT({ return window.innerHeight || 600; });
-    if (vw < 320) vw = 320;
-    if (vh < 240) vh = 240;
-    g_window->resize(vw, vh);   // g_window 住在业务线程(worker), 这里就在 worker
+    JZScreen screen(0);
+    if (!screen.isValid())
+        return;
+    JZRect g = screen.geometry();
+    g_window->resize(std::max(1, g.width()), std::max(1, g.height()));
 }
 
 int main(int argc, char* argv[])
@@ -44,11 +53,11 @@ int main(int argc, char* argv[])
     g_app = &app;
 
     g_window = new MainWindow();
-    syncViewportSize();          // 必须在 show() 之前: 原生窗口一次就按最终尺寸创建
+    syncScreenSize();            // 必须在 show() 之前: 窗口一次就按最终尺寸/位置创建
     g_window->show();
 
-    // resize 由 jz_browser_bridge.js 的 window resize 监听 -> jzBrowserResize(handle, w, h)
-    // 投递到 worker(见 JZBrowserWindowBackend.cpp), 不用 html5 回调(PROXY_TO_PTHREAD 下会 deadlock)。
+    // 区域尺寸变化由 jz_browser_bridge.js 的 ResizeObserver 监听 -> jzBrowserResize 投递到 worker;
+    // 只有"尺寸跟随区域"的窗口(followArea)会跟着变 —— 本窗口显式 moveScreen 过, 宿主自己管。
 
     int rc = app.exec();
     delete g_window;

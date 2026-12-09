@@ -184,7 +184,10 @@ JZCanvas2DBackend::~JZCanvas2DBackend()
 void JZCanvas2DBackend::resetState()
 {
     m_state = StreamState();
-    m_state.clip = JZRect(0, 0, (int)m_w, (int)m_h);
+    // clip 的口径是**逻辑像素**(绘制任务里的坐标都是逻辑的), 不是渲染目标的物理尺寸 ——
+    // 直接拿 m_w/m_h 会让 clip 在 DPR>1 时偏小(m_scale 只能乘一次)。
+    const float s = m_scale > 0.0f ? m_scale : 1.0f;
+    m_state.clip = JZRect(0, 0, (int)std::lround(m_w / s), (int)std::lround(m_h / s));
     m_stateStack.clear();
     m_changeSaves = 0;
 }
@@ -261,13 +264,16 @@ void JZCanvas2DBackend::applyWorldTransform()
 void JZCanvas2DBackend::applyClipAndTransform(bool isPush)
 {
     bridge().call<void>("save");
-    // clip 在 JZPainter 里已经是显示坐标；Canvas 的 clip() 受当前变换影响，
-    // 所以先在单位矩阵下施加，再切回世界变换。
+    // clip 的口径是 JZPainter 的**逻辑**显示坐标; Canvas 的 clip() 受当前变换影响,
+    // 所以先在单位矩阵下施加, 再切回世界变换 —— 单位矩阵下坐标就是物理像素,
+    // 必须自己乘 m_scale(否则 DPR>1 时裁切区只有 1/scale, 右侧/下方一片未绘制)。
     bridge().call<void>("setTransform", 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
     const JZRect& r = m_state.clip;
-    if (!r.isEmpty())
-        bridge().call<void>("clipRect", (double)r.x(), (double)r.y(),
-                            (double)r.width(), (double)r.height());
+    if (!r.isEmpty()) {
+        const double s = m_scale > 0.0f ? (double)m_scale : 1.0;
+        bridge().call<void>("clipRect", (double)r.x() * s, (double)r.y() * s,
+                            (double)r.width() * s, (double)r.height() * s);
+    }
     applyWorldTransform();
     if (!isPush)
         ++m_changeSaves;

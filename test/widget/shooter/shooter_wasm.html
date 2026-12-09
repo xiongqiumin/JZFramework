@@ -2,20 +2,49 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>JZ Shooter (wasm)</title>
+  <title>JZ Shooter (wasm) — 屏幕区域</title>
   <style>
-    html, body { margin: 0; padding: 0; background: #111; overflow: hidden; }
-    canvas.jz-window { image-rendering: pixelated; }
-    /* 诊断用日志层: 页面加载/启动期的错误都写在这里, 截图即可看到 */
-    #jzlog {
-      position: fixed; left: 0; top: 0; right: 0; max-height: 40%; overflow: auto;
-      color: #6f6; font: 11px/1.35 monospace; background: rgba(0,0,0,.66);
-      white-space: pre-wrap; padding: 4px; z-index: 9999; margin: 0;
+    html, body { margin: 0; padding: 0; height: 100%; background: #111; overflow: hidden;
+                 font: 12px/1.45 "Microsoft YaHei", sans-serif; }
+    #stage { display: flex; height: 100%; }
+
+    /* 屏幕区域: 框架的 canvas 都建在这块里。
+       position:relative 建立包含块(canvas 的 absolute 以它为准);
+       overflow:hidden 是硬边界(移出去的窗口被裁掉, 不会盖住页面别处)。 */
+    #jz-screen {
+      position: relative; overflow: hidden;
+      flex: 1 1 auto; min-width: 0; min-height: 0; margin: 12px;
+      background: #1b1b1b; border: 1px solid #444; box-sizing: border-box;
     }
+    canvas.jz-window { image-rendering: pixelated; }
+
+    #side { flex: 0 0 auto; width: 320px; padding: 10px 12px; color: #ccc; background: #161616;
+            overflow: auto; }
+    #side b { color: #eee; }
+    #side .k { color: #7cf; font-family: monospace; }
+    button { margin: 3px 4px 3px 0; padding: 3px 9px; font: 12px sans-serif; cursor: pointer; }
+    /* 诊断日志: 页面加载/启动期的错误都写在这里, 截图即可看到 */
+    #jzlog { color: #6f6; font: 11px/1.35 monospace; background: rgba(0,0,0,.5);
+             white-space: pre-wrap; padding: 6px; margin: 8px 0 0; max-height: 52%; overflow: auto; }
   </style>
 </head>
 <body>
-  <pre id="jzlog"></pre>
+  <div id="stage">
+    <div id="jz-screen"></div>
+    <aside id="side">
+      <b>屏幕 = 左边这块 #jz-screen</b>
+      <div>canvas 建在区域里, 区域左上角就是屏幕逻辑坐标 <span class="k">(0,0)</span>；
+           区域是硬边界, 窗口移不出去。</div>
+      <div style="margin-top:8px">
+        <button id="btn-move-a">窗口 move(16,16)</button>
+        <button id="btn-move-b">窗口 move(150,100)</button>
+        <button id="btn-area">区域缩小 / 还原</button>
+        <button id="btn-follow">窗口跟随区域 开/关</button>
+      </div>
+      <pre id="jzlog"></pre>
+    </aside>
+  </div>
+
   <script>
     var logEl = document.getElementById('jzlog');
     function jzlog(s) { logEl.textContent += s + '\n'; }
@@ -35,23 +64,72 @@
   <script src="jz_browser_bridge.js"></script>
   <script>
     jzlog('bridges: JZCanvas2D=' + (typeof JZCanvas2D) + ' JZBrowser=' + (typeof JZBrowser));
-    // 诊断: 包一层看 C++ 到底有没有调窗口/画布桥
+
+    // 关键一步: 指定"屏幕区域"。必须在 wasm 产物/窗口创建之前给出 —— 之后给的也会把
+    // 已有 canvas 搬进新区域, 但窗口的初始尺寸/位置是按当时的区域算的。
+    JZBrowser.setScreenArea(document.getElementById('jz-screen'));
     (function () {
-      var wrap = function (obj, name) {
-        if (!obj || !obj[name]) return;
-        var orig = obj[name];
-        obj[name] = function () {
+      var a = JZBrowser.screenArea();
+      jzlog('screenArea=' + a.width + 'x' + a.height + ' @' + a.left + ',' + a.top);
+    })();
+
+    // 诊断: 记录窗口句柄 + 打印桥调用, 看 C++ 侧的初始位置/尺寸有没有传对
+    var winHandle = 0;
+    (function () {
+      var origCreate = JZBrowser.createWindow;
+      JZBrowser.createWindow = function () {
+        var r = origCreate.apply(JZBrowser, arguments);
+        winHandle = arguments[0];
+        jzlog('createWindow(handle=' + winHandle + ', ' + arguments[3] + 'x' + arguments[4] +
+              ', pos=' + (arguments[6] || 0) + ',' + (arguments[7] || 0) +
+              ', follow=' + arguments[8] + ') -> ' + r);
+        return r;
+      };
+      ['setClientSize', 'setScreenPos', 'activate', 'setTop'].forEach(function (n) {
+        var orig = JZBrowser[n];
+        if (!orig) return;
+        JZBrowser[n] = function () {
           var args = Array.prototype.slice.call(arguments);
-          var r = orig.apply(obj, args);
-          jzlog('bridge ' + name + '(' + args.map(function (a) {
-            return (typeof a === 'object') ? '[obj]' : a;
-          }).join(',') + ') -> ' + ((typeof r === 'object') ? '[obj]' : r));
+          var r = orig.apply(JZBrowser, args);
+          jzlog('bridge ' + n + '(' + args.join(',') + ')');
           return r;
         };
-      };
-      ['createWindow', 'destroyWindow', 'attachEvents', 'show', 'setClientSize'].forEach(function (n) { wrap(JZBrowser, n); });
-      ['init', 'initOffscreen', 'resize', 'beginFrame', 'endFrame', 'fillRect', 'drawText'].forEach(function (n) { wrap(JZCanvas2D, n); });
+      });
     })();
+
+    // 诊断按钮: 直接走桥(canvas 层)移动 —— 验证"窗口在区域内可以移动"
+    document.getElementById('btn-move-a').onclick = function () {
+      if (!winHandle) return jzlog('还没有窗口');
+      JZBrowser.setScreenPos(winHandle, 16, 16);
+      jzlog('move -> (16,16)');
+    };
+    document.getElementById('btn-move-b').onclick = function () {
+      if (!winHandle) return jzlog('还没有窗口');
+      JZBrowser.setScreenPos(winHandle, 150, 100);
+      jzlog('move -> (150,100)');
+    };
+
+    // 窗口尺寸跟随区域(开关): 打开后区域变化时窗口跟着变(走 jzBrowserResize 重建渲染目标)
+    // 主窗口默认就是"铺满区域", 所以初始为 true(与 C++ 侧 create 时的 followArea 一致)。
+    var follow = true;
+    document.getElementById('btn-follow').onclick = function () {
+      if (!winHandle) return jzlog('还没有窗口');
+      follow = !follow;
+      JZBrowser.setFollowArea(winHandle, follow);
+      jzlog('followArea=' + follow);
+    };
+
+    // 区域尺寸变化: 屏幕几何随之变; 尺寸"跟随区域"的窗口自动跟着变, 其余窗口不动。
+    var shrunk = false;
+    document.getElementById('btn-area').onclick = function () {
+      var el = document.getElementById('jz-screen');
+      shrunk = !shrunk;
+      el.style.flex = shrunk ? '0 0 460px' : '1 1 auto';
+      el.style.height = shrunk ? '340px' : '';
+      el.style.alignSelf = shrunk ? 'flex-start' : '';
+      var r = el.getBoundingClientRect();
+      jzlog('区域 -> ' + Math.round(r.width) + 'x' + Math.round(r.height));
+    };
   </script>
 
   <script>
@@ -65,11 +143,16 @@
   <script src="shooter.js"></script>
   <script>jzlog('shooter.js loaded');</script>
   <script>
-    // 诊断: 看窗口 canvas 有没有被 JZBrowser.createWindow 建出来, 尺寸对不对
+    // 诊断: canvas 是否真的建在区域里(DOM 父节点) + 位置/尺寸是否与框架一致
     setInterval(function () {
-      var n = document.querySelectorAll('canvas').length;
-      var c = document.querySelector('canvas.jz-window') || document.querySelector('canvas');
-      var info = n + ' canvas' + (c ? ' ' + c.width + 'x' + c.height + ' css=' + c.style.width + 'x' + c.style.height : '');
+      var area = document.getElementById('jz-screen');
+      var c = area.querySelector('canvas.jz-window');
+      if (!c) return;
+      var info = 'canvas 在区域内=' + (c.parentNode === area) +
+                 ' 尺寸=' + c.width + 'x' + c.height +
+                 ' css=' + c.style.width + 'x' + c.style.height +
+                 ' pos=' + c.style.left + ',' + c.style.top +
+                 ' 区域=' + Math.round(area.clientWidth) + 'x' + Math.round(area.clientHeight);
       if (info !== window.__lastCanvasInfo) {
         window.__lastCanvasInfo = info;
         jzlog('DOM: ' + info);

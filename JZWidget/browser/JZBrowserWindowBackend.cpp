@@ -4,22 +4,19 @@
 // JZWindow.cpp 一行都不用改 —— 与 JZWin32WindowBackend / JZVirtualWindowBackend
 // 走的是同一个 JZWindowBackend 接口。
 //
-// ⚠ 尚未编译验证(本机没有 emscripten)。落地前需要补这几处接线:
-//   1) JZDisplayDevice.cpp 的默认渲染后端:
-//        #if defined(__EMSCRIPTEN__)
-//        JZRenderBackend* jzCreateRenderBackend() { return new JZCanvas2DBackend(); }
-//        #else
-//        ... JZD2DBackend ...
-//        #endif
-//      (本文件的 create() 里已经显式 setRenderBackend, 这里只是让"未装后端"的路径也对)
-//   2) JZAbstractTextEdit.cpp 的 nativeHwndOf(): __EMSCRIPTEN__ 下返回 nullptr ——
-//      于是 updateIMEWindowPos() 会自动落到 win->setImeWindowPos(...) 这条
-//      "没有原生窗口"的路径(与虚拟桌面同一分支), 由本后端的 imeSetPosition 接管。
-//   3) JZWindow.cpp 顶部 include 了 JZWin32Thread.h 并直接用它的 wakeUp: wasm 下要
-//      换成 __EMSCRIPTEN__ 分支。主循环本身已经不在本文件里 —— JZCore/JZWebThread
-//      用 emscripten_set_main_loop 驱动 processEvents + dealPaint, 脏区走
-//      jzSchedulePaintOnMainThread() (wasm 实现在 JZWebThread.cpp)。
-//   4) JZWidget.cmake 的 EMSCRIPTEN 分支(见该文件末尾)。
+// 屏幕(设计见 jz_browser_bridge.js 头注释): 页面指定的一块 DOM 区域, 区域左上角 =
+// 框架屏幕逻辑坐标原点, 区域是硬边界。三条落地约定:
+//   1) create() 把 JZWindow::m_hasScreenPos 当初始位置传给 JS(与 Win32 后端同款), 窗口
+//      "一次就位", 不会先出现在区域左上角再跳过去;
+//   2) 位置/尺寸是两件事: setScreenPos 只管位置, setClientSize 只管尺寸(旧实现里
+//      JS 的 fitWindow 会把 left/top 归零, 已经改掉);
+//   3) 区域尺寸变化由 JS 的 ResizeObserver -> jzBrowserResize 投递到 worker, 这里补
+//      device->resize(物理像素) 再 windowResized(逻辑), 与 Win32 的 WM_SIZE 同款。
+//
+// ⚠ 桥是否可用只在**主线程**判断(onMainBridgeReady), 不从 worker 发起"就绪询问":
+//   桥的可用性是页面 script 顺序决定的静态事实, 而 worker 里永远没有 JZBrowser 全局;
+//   从 worker 问一次的写法(旧 jzBrowserMainReady)在主线程执行时还会自我代理成
+//   无限递归(Maximum call stack size exceeded)。
 #include "JZBrowserWindowBackend.h"
 
 #if defined(__EMSCRIPTEN__)
@@ -63,18 +60,24 @@ std::map<int, JZBrowserWindowBackend*>& registry()
 // 主线程读同一线性内存, 安全(与 JZMainThreadRenderBackend 传 canvasId 同款)。
 #define JZ_MAIN_CALL(op, h, a0, a1, d0) \
     MAIN_THREAD_EM_ASM({ _jzBrowserMainCall($0, $1, $2, $3, $4); }, (int)(op), (h), (int)(a0), (int)(a1), (double)(d0))
-#define JZ_MAIN_READY()  (MAIN_THREAD_EM_ASM_INT({ return _jzBrowserMainReady(); }) != 0)
 #define JZ_MAIN_DPR()    MAIN_THREAD_EM_ASM_DOUBLE({ return _jzBrowserMainDpr(); })
+
+// 没有"桥就绪吗"这种跨线程询问: 桥在不在是**页面 script 顺序**决定的静态事实
+// (两个桥必须写在 wasm 产物之前), worker 跑 main() 时主线程那批同步 script 早已跑完。
+// 建窗失败(返回值 0)本身就表达了"桥不可用", 诊断由主线程侧的 console.error 给出。
 
 val bridge()
 {
     return val::global("JZBrowser");
 }
 
-bool bridgeReady()
+// 主线程侧: 桥是否可用只在这里判断(worker 里既看不到 JZBrowser, 也不必问)。
+// ⚠ 这个判断只能在主线程做, 而且是"本地事实"; 从 worker 发起询问的写法(旧 jzBrowserMainReady)
+//   在主线程执行时又会同步调回主线程, 就是无限递归(Maximum call stack size exceeded)。
+bool onMainBridgeReady()
 {
-    // 业务线程调这个: val 只能主线程碰, 走代理。
-    return JZ_MAIN_READY();
+    val b = val::global("JZBrowser");
+    return !b.isUndefined() && !b.isNull();
 }
 
 JZBrowserWindowBackend* backendOf(int handle)
@@ -125,23 +128,29 @@ JZMouseEvent::Button toButton(int b)
 
 extern "C" {
 
-// 主线程: 桥是否就绪 / 像素比 / 建窗。返回值经 MAIN_THREAD_EM_ASM_INT/DOUBLE 带回 worker。
-EMSCRIPTEN_KEEPALIVE int jzBrowserMainReady()
-{
-    return bridgeReady() ? 1 : 0;
-}
-
+// 主线程: 像素比 / 建窗。返回值经 MAIN_THREAD_EM_ASM_INT/DOUBLE 带回 worker。
 EMSCRIPTEN_KEEPALIVE double jzBrowserMainDpr()
 {
     const double d = bridge().call<double>("devicePixelRatio");
     return d > 0.0 ? d : 1.0;
 }
 
+// 建窗失败(桥没加载/页面写错顺序)在这里给出一次性诊断, 不再单独做"就绪询问"。
 EMSCRIPTEN_KEEPALIVE int jzBrowserMainCreate(int handle, const char* cssId, const char* title,
-                                             int w, int h, double scale)
+                                             int w, int h, double scale,
+                                             int x, int y, int follow)
 {
+    if (!onMainBridgeReady()) {
+        val console = val::global("console");
+        if (!console.isUndefined() && !console.isNull()) {
+            console.call<void>("error", std::string(
+                "JZBrowser: jz_browser_bridge.js 没加载(bridge 必须写在 wasm 产物之前)"));
+        }
+        return 0;
+    }
     return bridge().call<bool>("createWindow", handle, std::string(cssId ? cssId : ""),
-                               std::string(title ? title : ""), w, h, scale) ? 1 : 0;
+                               std::string(title ? title : ""), w, h, scale,
+                               x, y, follow != 0) ? 1 : 0;
 }
 
 // 无返回值的统一入口: op = 方法编号, 参数用 int 槽传(字符串另走下面两个专用入口)。
@@ -156,7 +165,7 @@ enum JzBrowserMainOp {
 EMSCRIPTEN_KEEPALIVE void jzBrowserMainCall(int op, int handle,
                                             int a0, int a1, double d0)
 {
-    if (!bridgeReady())
+    if (!onMainBridgeReady())
         return;
     switch (op) {
     case JZ_BM_Destroy:      bridge().call<void>("destroyWindow", handle); break;
@@ -179,20 +188,20 @@ EMSCRIPTEN_KEEPALIVE void jzBrowserMainCall(int op, int handle,
 // 带 std::string 的两个: setTitle / imeSetPosition(后者全是 int, 用通用入口不便, 单列)。
 EMSCRIPTEN_KEEPALIVE void jzBrowserMainSetTitle(int handle, const char* title)
 {
-    if (bridgeReady())
+    if (onMainBridgeReady())
         bridge().call<void>("setTitle", handle, std::string(title ? title : ""));
 }
 
 EMSCRIPTEN_KEEPALIVE void jzBrowserMainImeSetPos(int handle, int x, int y, int w, int h)
 {
-    if (bridgeReady())
+    if (onMainBridgeReady())
         bridge().call<void>("imeSetPosition", handle, x, y, w, h);
 }
 
 // 坐标换算: 主线程算好写回 worker 传进来的指针(共享线性内存, 同步调用期间有效)。
 EMSCRIPTEN_KEEPALIVE void jzBrowserMainMapPoint(int handle, int x, int y, int toScreen, int* out)
 {
-    if (!bridgeReady()) { out[0] = x; out[1] = y; return; }
+    if (!onMainBridgeReady()) { out[0] = x; out[1] = y; return; }
     const char* name = toScreen ? "clientToScreen" : "screenToClient";
     val r = bridge().call<val>(name, handle, x, y);
     if (r.isUndefined() || r.isNull()) { out[0] = x; out[1] = y; return; }
@@ -203,7 +212,7 @@ EMSCRIPTEN_KEEPALIVE void jzBrowserMainMapPoint(int handle, int x, int y, int to
 // 抓像素: 主线程拿到 JS 数组, 写进 worker 给的缓冲(容量由调用方按 pw*ph*4 给足)。
 EMSCRIPTEN_KEEPALIVE int jzBrowserMainGrab(int handle, uint8_t* dst, int cap)
 {
-    if (!bridgeReady())
+    if (!onMainBridgeReady())
         return 0;
     val px = bridge().call<val>("grabPixels", handle);
     if (px.isUndefined() || px.isNull())
@@ -233,8 +242,6 @@ bool JZBrowserWindowBackend::create(JZWindow* w)
         return false;
     if (m_created)
         return true;
-    if (!bridgeReady())
-        return false;   // JZBrowser 桥没加载: 页面忘了引 jz_browser_bridge.js
 
     const int cw = std::max(1, w->width());
     const int ch = std::max(1, w->height());
@@ -247,10 +254,22 @@ bool JZBrowserWindowBackend::create(JZWindow* w)
     m_h = ch;
     m_window = w;
 
-    // 主线程建 DOM canvas; worker 阻塞期间 m_cssId/m_title 的 char* 有效。
+    // 初始位置: 与 Win32 后端同款(create 里读 m_hasScreenPos, 一次就位) ——
+    // 否则"先 moveScreen 再 show"的窗口会先出现在区域左上角再跳过去。
+    // 坐标是**区域坐标**(区域左上角 = 0,0), DOM 侧直接当 left/top 用。
+    m_x = w->m_hasScreenPos ? w->m_screenX : 0;
+    m_y = w->m_hasScreenPos ? w->m_screenY : 0;
+
+    // 尺寸跟随屏幕区域: 顶层普通窗口, 且宿主没有显式摆过位置(摆过的位置/尺寸归宿主管)。
+    // 弹层(有父窗口)不跟 —— 区域只是边界, 不替弹层决定尺寸。
+    const bool follow = !w->parentWidget() && !w->m_hasScreenPos
+                        && w->windowType() == JZWindow::Normal;
+
+    // 主线程建 DOM canvas(挂进屏幕区域容器); worker 阻塞期间 m_cssId/m_title 的 char* 有效。
     const int ok = MAIN_THREAD_EM_ASM_INT({
-        return _jzBrowserMainCreate($0, $1, $2, $3, $4, $5);
-    }, m_handle, m_cssId.c_str(), m_title.c_str(), cw, ch, (double)scale);
+        return _jzBrowserMainCreate($0, $1, $2, $3, $4, $5, $6, $7, $8);
+    }, m_handle, m_cssId.c_str(), m_title.c_str(), cw, ch, (double)scale,
+       m_x, m_y, follow ? 1 : 0);
     if (!ok)
         return false;
 
@@ -653,13 +672,24 @@ EMSCRIPTEN_KEEPALIVE int jzBrowserFocus(int handle, int got)
     return 1;
 }
 
+// 屏幕区域尺寸变化(JS 已把 canvas.width/height 改成新值) -> 同步到框架。
+// 与 Win32 的 WM_SIZE 同款: 先按物理像素重建渲染目标, 再改逻辑尺寸 + 重绘。
 EMSCRIPTEN_KEEPALIVE int jzBrowserResize(int handle, int cw, int ch)
 {
     JZBrowserWindowBackend* b = backendOf(handle);
     if (!b || !b->window())
         return 0;
     JZWindow* w = b->window();
-    runOnObject(w, [w, cw, ch]() { w->windowResized(cw, ch); });
+    runOnObject(w, [handle, w, cw, ch]() {
+        if (JZDisplayDevice* dev = w->device()) {
+            const float s = dev->scale() > 0.0f ? dev->scale() : 1.0f;
+            dev->resize((int)std::lround((double)cw * s), (int)std::lround((double)ch * s));
+        }
+        // 后端缓存尺寸(containsScreenPoint/grabClient 用); 按句柄重查, 避免捕获已析构的后端
+        if (JZBrowserWindowBackend* self = backendOf(handle))
+            self->syncClientSize(cw, ch);
+        w->windowResized(cw, ch);
+    });
     return 1;
 }
 

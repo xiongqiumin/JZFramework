@@ -21,7 +21,9 @@
 //                 composition 事件 -> JZImeEvent; 组字串仍由 JZAbstractTextEdit 自绘
 //   · 拖放/模态 = 未实现 (浏览器侧拖放走 DnD API, 模态用输入蒙版, 都不是本版范围)
 //
-// ⚠ 本文件尚未编译验证(本机无 emscripten)。配套改动见 .cpp 头部"接线清单"。
+// 屏幕: 页面指定的一块 DOM 区域(jz_browser_bridge.js 的 setScreenArea), 区域左上角 =
+// 框架屏幕逻辑坐标原点; canvas 建在区域里, 区域是硬边界(overflow:hidden)。
+// 窗口位置 = 区域坐标, create 时按 JZWindow 的 m_hasScreenPos 一次就位(与 Win32 后端同款)。
 //
 // 注意: 与 JZCanvas2DBackend 一样刻意不加 JZFRAMEWORK_API —— 它只进 wasm 产物。
 class JZBrowserWindowBackend : public JZWindowBackend
@@ -76,6 +78,10 @@ public:
 
     // 最近一次鼠标按下/移动的客户区逻辑坐标 (DOM 事件没有 GetCursorPos, updateCursor 要用)
     void setLastMousePos(const JZPoint& p) { m_lastMouse = p; m_hasMouse = true; }
+
+    // 屏幕区域尺寸变化时(DOM 侧已改, 框架逻辑尺寸随之改)同步后端缓存的客户区尺寸:
+    // containsScreenPoint / grabClient 用的都是这两个值。
+    void syncClientSize(int cw, int ch) { m_w = cw > 0 ? cw : 1; m_h = ch > 0 ? ch : 1; }
 
 private:
     bool m_created = false;

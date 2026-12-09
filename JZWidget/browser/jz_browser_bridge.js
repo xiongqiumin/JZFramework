@@ -1,7 +1,11 @@
 // JZBrowserWindowBackend 的 JS 侧桥接(窗口 = canvas, 输入 = 透明 textarea)。
 //
-// ⚠ 本文件尚未在真实浏览器里跑过(本机无 emscripten 工具链), 落地验证前先按本文末尾
-//   "接入步骤" 把页面搭起来。协议与 C++ 侧一一对应(见 JZBrowserWindowBackend.cpp 末尾)。
+// 屏幕 = 页面**指定的一块区域**(JZBrowser.setScreenArea): 该区域左上角就是框架"屏幕
+// 逻辑坐标"的原点, 顶层窗口(canvas)都创建在这块区域里, 只能在区域里 move, 区域是硬边界
+// (overflow:hidden)。没指定区域时退回整块视口。
+// ⚠ 跑在 worker 的 C++ 侧(MAIN_THREAD_EM_ASM)会直接调本文件的 API, 所以这里是**主线程**
+//   唯一的 DOM 入口: 任何"C++ 里用 embind 再去调本文件"的写法都会在主线程上自我代理,
+//   表现为 Maximum call stack size exceeded(见 JZBrowserWindowBackend.cpp 的 onMainBridgeReady)。
 //
 // 两块职责:
 //   1) 窗口: 建 canvas + 定位/显隐/z 序, 把 DOM 鼠标/滚轮事件翻译成框架事件;
@@ -23,6 +27,48 @@
   var IME_RESULT = 0x0800;
 
   var wins = Object.create(null);   // handle -> 窗口记录
+  var zCounter = 0;                 // 区域内叠放次序: 后激活的在上
+
+  // ==========================================================================
+  // 屏幕区域 (设计见文件头)
+  //   screenEl        : 区域元素; null = 整块视口
+  //   screenRectFixed : 直接给的矩形(视口 CSS 坐标), 与 screenEl 二选一
+  // 坐标系: 区域左上角 = (0,0)。窗口的 left/top、clientToScreen 的返回值都是这个坐标。
+  // ==========================================================================
+  var screenEl = null;
+  var screenRectFixed = null;
+  var lastAreaW = 0, lastAreaH = 0;
+
+  function areaRect() {
+    if (screenEl) {
+      var r = screenEl.getBoundingClientRect();
+      // 用客户区尺寸(不含 border, 含 padding): canvas 的 absolute 定位就是以包含块的
+      // padding box 为基准的, 用 rect 会把 1px 边框算进去, 窗口比可见区域大 2px 被裁掉。
+      return {
+        left: r.left, top: r.top,
+        width: screenEl.clientWidth || r.width,
+        height: screenEl.clientHeight || r.height
+      };
+    }
+    if (screenRectFixed) return screenRectFixed;
+    return {
+      left: 0, top: 0,
+      width: Math.max(1, global.innerWidth || 800),
+      height: Math.max(1, global.innerHeight || 600)
+    };
+  }
+
+  // canvas 的挂载点: 指定了区域就挂进区域(由它建立包含块 + 裁剪), 否则挂 body(旧行为)
+  function screenContainer() { return screenEl || document.body; }
+
+  // 窗口在区域坐标系里的偏移。有区域时 = canvas 与区域的 rect 差; 无区域时区域即视口,
+  // 差就是 canvas 在视口里的位置(与旧行为一致)。
+  function winOffset(win) {
+    var cr = win.canvas.getBoundingClientRect();
+    if (!screenEl) return { x: cr.left, y: cr.top };
+    var ar = areaRect();
+    return { x: cr.left - ar.left, y: cr.top - ar.top };
+  }
 
   function modsOf(e) {
     return (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0);
@@ -44,33 +90,73 @@
   // ---- 显示适配: 逻辑尺寸(cssW x cssH) 1:1 铺到 CSS 像素上 ----
   // 语义与 Windows 一致: 那里的窗口 800x600 是**逻辑像素**(DIP), 物理是 800*dpr;
   // 浏览器里 canvas 物理同样 = cssW*dpr, CSS 尺寸就取 cssW —— 不做任何整体缩放。
-  // 窗口"变小"应该由宿主改逻辑尺寸(视口 -> JZWindow::resize, 见 shooter 的 main_wasm.cpp),
-  // 而不是把一张大图缩小显示(那样字会变小且发虚)。
-  // ⚠ 保留 fit 字段与坐标换算: 万一将来允许缩放显示, 输入换算仍然正确。
+  // 窗口"变小"应该由宿主改逻辑尺寸(JZWindow::resize), 而不是把一张大图缩小显示(字会小且发虚)。
+  // ⚠ 只改尺寸,**不动 left/top**: 位置归 setScreenPos 管。旧实现在这里把 left/top 写回 0,
+  //   导致"move 过的窗口一改尺寸就弹回区域左上角"。
   function fitWindow(win) {
     if (!win || !win.cssW || !win.cssH) return;
     win.fit = 1;
     win.canvas.style.width = win.cssW + 'px';
     win.canvas.style.height = win.cssH + 'px';
-    win.canvas.style.left = '0px';
-    win.canvas.style.top = '0px';
   }
 
-  // 视口变化: 主线程监听 -> jzBrowserResize(handle, w, h) 投递到 worker 改 JZWindow 尺寸。
-  // (不用 emscripten_set_resize_callback_on_thread: PROXY_TO_PTHREAD 下有 deadlock issue。)
-  var fitBound = false;
-  function bindFit() {
-    if (fitBound) return;
-    fitBound = true;
-    global.addEventListener('resize', function () {
-      var f = fn('jzBrowserResize');
-      if (!f) return;
-      var vw = Math.max(1, global.innerWidth || 800);
-      var vh = Math.max(1, global.innerHeight || 600);
-      for (var h in wins) {
-        if (wins.hasOwnProperty(h)) f(parseInt(h, 10), vw, vh);
+  // z 序: 区域内按激活顺序叠放(DOM 末尾 = 最上, zIndex 兜底)
+  function raiseWindow(win) {
+    if (!win) return;
+    win.z = ++zCounter;
+    if (!win.alwaysOnTop) win.canvas.style.zIndex = String(win.z);
+    var c = screenContainer();
+    if (win.canvas.parentNode === c && c.lastChild !== win.canvas)
+      c.appendChild(win.canvas);   // textarea 在 body 上, 不会被带进来
+  }
+
+  // 区域尺寸变化: 屏幕几何跟着变(主线程每次现读 areaRect, C++ 侧 JZScreen 也每次现问),
+  // 并让"由宿主铺满区域"的窗口一起变:
+  //   followArea 且当前尺寸 == 旧区域尺寸 的窗口跟着变; 其余(弹层/宿主自己摆过的)不动。
+  // 区域只是边界, 不替窗口决定尺寸。
+  var areaBP = 0;   // 防重入: 改窗口尺寸本身可能再次触发观察
+  function onAreaChanged() {
+    var r = areaRect();
+    var aw = Math.max(1, Math.round(r.width));
+    var ah = Math.max(1, Math.round(r.height));
+    if (aw === lastAreaW && ah === lastAreaH) return;
+    var oldW = lastAreaW, oldH = lastAreaH;
+    lastAreaW = aw; lastAreaH = ah;
+    if (!oldW || !oldH || areaBP) return;
+    areaBP++;
+    try {
+      // wins 是 Object.create(null): 没有 hasOwnProperty; for-in 也只走自有属性
+      for (var k in wins) {
+        var win = wins[k];
+        if (!win.followArea) continue;   // 尺寸归区域管 = 铺满区域(宿主自己定的尺寸不受影响)
+        win.cssW = aw; win.cssH = ah;
+        win.canvas.width = Math.max(1, Math.round(aw * win.dpr));
+        win.canvas.height = Math.max(1, Math.round(ah * win.dpr));
+        fitWindow(win);
+        var f = fn('jzBrowserResize');
+        if (f) f(win.handle, aw, ah);   // worker: 同步逻辑尺寸 + 重建渲染目标
       }
-    });
+    } finally {
+      areaBP--;
+    }
+  }
+
+  // 监听: 视口变化(无区域时即屏幕, 有区域时影响布局) + 区域元素自身的尺寸变化
+  // (不用 emscripten_set_resize_callback_on_thread: PROXY_TO_PTHREAD 下有 deadlock issue。)
+  var areaWatch = null;
+  var areaResizeBound = false;
+  function bindAreaWatch() {
+    var r = areaRect();
+    lastAreaW = Math.max(1, Math.round(r.width));
+    lastAreaH = Math.max(1, Math.round(r.height));
+    if (!areaResizeBound) {
+      areaResizeBound = true;
+      global.addEventListener('resize', function () { onAreaChanged(); });
+    }
+    if (screenEl && typeof ResizeObserver !== 'undefined' && !areaWatch) {
+      areaWatch = new ResizeObserver(function () { onAreaChanged(); });
+      areaWatch.observe(screenEl);
+    }
   }
 
   // CSS 显示比例: 逻辑像素 -> CSS 像素(1:1 时为 1)
@@ -247,21 +333,76 @@
   }
 
   var api = {
+    // ---- 屏幕区域 ----
+
+    // 指定"屏幕": DOM 元素 | 元素 id | {left,top,width,height}(视口 CSS 坐标) | null(=视口)。
+    // 窗口创建前调用最稳妥; 创建后调用会把已有 canvas 搬进新区域(坐标口径不变)。
+    setScreenArea: function (target) {
+      if (typeof target === 'string') target = document.getElementById(target);
+      if (target && target.nodeType === 1) {
+        screenEl = target;
+        screenRectFixed = null;
+      } else if (target && typeof target === 'object' && target.width != null) {
+        screenEl = null;
+        screenRectFixed = {
+          left: target.left || 0,
+          top: target.top || 0,
+          width: Math.max(1, target.width),
+          height: Math.max(1, target.height)
+        };
+      } else {
+        screenEl = null;
+        screenRectFixed = null;   // 退回整块视口
+      }
+
+      // 已有窗口搬到新容器; 位置数值不变(仍是"区域坐标", 原点随区域走)
+      var cont = screenContainer();
+      for (var k in wins) {
+        var win = wins[k];
+        if (win.canvas.parentNode !== cont) cont.appendChild(win.canvas);
+      }
+      bindAreaWatch();
+      onAreaChanged();      // 换区域不改窗口尺寸, 只刷新 lastArea*
+      return true;
+    },
+
+    // 区域矩形(视口 CSS 坐标)。C++ 侧 JZScreen 据此当"屏幕几何"(只取 width/height)。
+    screenArea: function () {
+      var r = areaRect();
+      return {
+        left: r.left, top: r.top,
+        width: Math.max(1, Math.round(r.width)),
+        height: Math.max(1, Math.round(r.height))
+      };
+    },
+
     // ---- 窗口生命周期 ----
 
     // 建(或复用) canvas: cssId 同时是 canvas 的 DOM id, 也是 JZCanvas2DBackend 的 target。
-    createWindow: function (handle, cssId, title, w, h, dpr) {
+    // x/y     = 初始位置(**区域坐标**), 由框架在 create 时按 m_hasScreenPos 给 —— 一次就位,
+    //           不会"先出现在区域左上角再跳过去";
+    // follow    = 该窗口尺寸是否跟随屏幕区域尺寸(顶层主窗口), 见 onAreaChanged()。
+    createWindow: function (handle, cssId, title, w, h, dpr, x, y, follow) {
       if (!w || !h) return false;
+      var cont = screenContainer();
+      // 区域是硬边界: 容器必须建立包含块(position != static)且裁剪(overflow hidden),
+      // 否则窗口会被摆到页面别处、盖住区域外的东西。
+      if (screenEl) {
+        var cs = global.getComputedStyle(cont);
+        if (cs.position === 'static') cont.style.position = 'relative';
+        if (cs.overflow !== 'hidden') cont.style.overflow = 'hidden';
+      }
       var canvas = document.getElementById(cssId);
       if (!canvas) {
         canvas = document.createElement('canvas');
         canvas.id = cssId;
         canvas.className = 'jz-window';
-        document.body.appendChild(canvas);
       }
+      if (canvas.parentNode !== cont) cont.appendChild(canvas);
+
       canvas.style.position = 'absolute';
-      canvas.style.left = '0px';
-      canvas.style.top = '0px';
+      canvas.style.left = (x || 0) + 'px';
+      canvas.style.top = (y || 0) + 'px';
       canvas.style.width = w + 'px';
       canvas.style.height = h + 'px';
       canvas.width = Math.max(1, Math.round(w * dpr));
@@ -274,15 +415,19 @@
         canvas: canvas,
         ta: makeTextarea(cssId),
         dpr: dpr || 1,
-        cssW: w,             // 逻辑尺寸(框架侧定, 不随视口变)
+        cssW: w,             // 逻辑尺寸(框架侧定)
         cssH: h,
         fit: 1,              // 当前显示缩放(CSS 像素 / 逻辑像素)
+        followArea: !!follow,
+        alwaysOnTop: false,
+        z: 0,
         composing: false,
         imeOn: true,
         eventsAttached: false
       };
-      fitWindow(wins[handle]);   // 铺不满/超出视口时等比缩放居中(见 fitWindow)
-      bindFit();
+      fitWindow(wins[handle]);
+      raiseWindow(wins[handle]);
+      bindAreaWatch();
       return true;
     },
 
@@ -310,6 +455,7 @@
     },
 
     // 逻辑尺寸 + 物理尺寸(canvas.width/height)一起改; 框架侧随后会重建渲染目标。
+    // ⚠ 只改尺寸, 位置保持不变(旧实现在这里把 left/top 归零 -> move 过的窗口跳回角落)。
     setClientSize: function (handle, w, h, dpr) {
       var win = wins[handle];
       if (!win) return;
@@ -318,9 +464,11 @@
       win.cssH = h;
       win.canvas.width = Math.max(1, Math.round(w * win.dpr));
       win.canvas.height = Math.max(1, Math.round(h * win.dpr));
-      fitWindow(win);            // 尺寸变了重新算显示缩放(不直接写 style, 避免和 fit 打架)
+      fitWindow(win);
     },
 
+    // 窗口位置: 参数是**区域坐标**(区域左上角 = 0,0), canvas 就挂在区域容器里,
+    // 所以直接当 left/top 用(容器负责把区域自身在页面里的偏移算进去)。
     setScreenPos: function (handle, x, y) {
       var win = wins[handle];
       if (!win) return;
@@ -330,12 +478,23 @@
 
     setTop: function (handle, on) {
       var win = wins[handle];
-      if (win) win.canvas.style.zIndex = on ? '2147483640' : '0';
+      if (!win) return;
+      win.alwaysOnTop = !!on;
+      win.canvas.style.zIndex = on ? '2147483000' : String(win.z || 0);
     },
 
+    // 让某个窗口的尺寸跟随屏幕区域(运行时开关; createWindow 的 follow 参数是初始值)。
+    // 宿主想让主窗口铺满区域就打开它, 想让窗口自己定尺寸就关掉。
+    setFollowArea: function (handle, on) {
+      var win = wins[handle];
+      if (win) win.followArea = !!on;
+    },
+
+    // 激活 = 抬到区域内的最上层 + 把焦点交给输入法代理
     activate: function (handle) {
       var win = wins[handle];
       if (!win) return;
+      raiseWindow(win);
       try { win.ta.focus({ preventScroll: true }); } catch (err) { win.ta.focus(); }
     },
 
@@ -348,14 +507,15 @@
       return (global.devicePixelRatio || 1);
     },
 
-    // 视口(CSS 像素)坐标: 框架里"屏幕逻辑坐标"在浏览器就是视口坐标。
+    // 坐标换算: 框架"屏幕逻辑坐标" = **区域坐标**(区域左上角为原点)。
     // ⚠ canvas 可能被 fitWindow 等比缩放, 这里要按比例换算(逻辑像素 <-> CSS 像素)。
     clientToScreen: function (handle, x, y) {
       var win = wins[handle];
       if (!win) return { x: x, y: y };
       var r = win.canvas.getBoundingClientRect();
       var s = fitOf(win, r);
-      return { x: r.left + x * s, y: r.top + y * s };
+      var off = winOffset(win);
+      return { x: Math.round(off.x + x * s), y: Math.round(off.y + y * s) };
     },
 
     screenToClient: function (handle, x, y) {
@@ -363,7 +523,8 @@
       if (!win) return { x: x, y: y };
       var r = win.canvas.getBoundingClientRect();
       var s = fitOf(win, r);
-      return { x: (x - r.left) / s, y: (y - r.top) / s };
+      var off = winOffset(win);
+      return { x: Math.round((x - off.x) / s), y: Math.round((y - off.y) / s) };
     },
 
     // 抓一帧 (物理像素, RGBA)。仅供 grabClient/调试; 常规取帧走 device->snapshot。
@@ -401,20 +562,23 @@
         win.ta.style.left = '-10000px';
         win.ta.style.top = '-10000px';
       } else {
-        // 位置由 imeSetPosition 重新给
-        win.ta.style.left = '0px';
-        win.ta.style.top = '0px';
+        // 位置由 imeSetPosition 重新给; 先落在区域左上角(视口坐标 = 区域偏移)
+        var ar0 = areaRect();
+        win.ta.style.left = Math.round(ar0.left) + 'px';
+        win.ta.style.top = Math.round(ar0.top) + 'px';
       }
     },
 
-    // 组字/候选框的锚点: 框架给的屏幕逻辑坐标 = 视口 CSS 坐标, 直接当 fixed 定位用。
-    // 浏览器按这块 textarea 的 caret 摆候选窗, 所以定位要跟着输入行(而不是鼠标)。
+    // 组字/候选框的锚点: 框架给的屏幕逻辑坐标 = **区域坐标**; textarea 用 position:fixed
+    // (视口坐标), 所以这里要加上区域自身在页面里的偏移。浏览器按这块 textarea 的 caret
+    // 摆候选窗, 所以定位要跟着输入行(而不是鼠标)。
     imeSetPosition: function (handle, x, y, w, h) {
       var win = wins[handle];
       if (!win || !win.imeOn) return;
       var ta = win.ta;
-      ta.style.left = Math.round(x) + 'px';
-      ta.style.top = Math.round(y) + 'px';
+      var ar = areaRect();
+      ta.style.left = Math.round(x + ar.left) + 'px';
+      ta.style.top = Math.round(y + ar.top) + 'px';
       ta.style.width = Math.max(1, Math.round(w)) + 'px';
       ta.style.height = Math.max(1, Math.round(h)) + 'px';
       // 位置变化后确保 textarea 里 caret 在末尾(浏览器按它摆候选窗)
@@ -442,11 +606,18 @@
 // 接入步骤(落地时按这个顺序做, 每步都能单独验证):
 //
 //   1) 页面里先加载本文件与 jz_canvas2d_bridge.js (顺序任意), 再加载 emscripten 产物;
+//      建窗之前指定屏幕区域: JZBrowser.setScreenArea(document.getElementById('容器id'));
+//      (不指定 = 整块视口, 即旧行为)
 //   2) emcc 链接参数:
-//        -sEXPORTED_RUNTIME_METHODS=['ccall']
-//        -sEXPORTED_FUNCTIONS=['_main','_jzBrowserMouse','_jzBrowserKey','_jzBrowserText',
-//                              '_jzBrowserIme','_jzBrowserFocus','_jzBrowserResize']
-//      (EMSCRIPTEN_KEEPALIVE 已能导出, 上面只是显式列一遍便于排查)
+//        -sEXPORTED_RUNTIME_METHODS=ccall
+//        -sEXPORTED_FUNCTIONS=_main,_jzBrowserMouse,_jzBrowserKey,_jzBrowserText,
+//                              _jzBrowserIme,_jzBrowserFocus,_jzBrowserResize,
+//                              _jzBrowserMainDpr,_jzBrowserMainCreate,_jzBrowserMainCall,
+//                              _jzBrowserMainSetTitle,_jzBrowserMainImeSetPos,
+//                              _jzBrowserMainMapPoint,_jzBrowserMainGrab,
+//                              _jzBrowserMainScreenArea,_jzBrowserMainScreenDpr,
+//                              _jzMainCreate,_jzMainRender,_jzMainResize,_jzMainDestroy
+//      (MAIN_THREAD_EM_ASM 的代码块按名字直接调这些导出函数, 漏了就是 "not a function")
 //   3) 双线程(-sPROXY_TO_PTHREAD): main()/业务循环在 worker, JZApplication::exec()
 //      阻塞在 JZWebThread::run(); 本文件只做 DOM 事件转发(回调里调导出的 C 函数,
 //      那些函数把事件投递到 worker) + JZCanvas2D 命令回放。页面需 COOP/COEP 头。

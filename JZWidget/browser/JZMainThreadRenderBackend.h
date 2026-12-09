@@ -27,7 +27,8 @@
 // 代价: 业务线程的帧节奏被主线程的绘制时长绑定(背压), 这是同步方案的固有属性;
 //       若主线程当时正忙于长任务, worker 会一起等。
 //
-// ⚠ 未编译验证(本机无 emscripten)。
+// ⚠ 这里的 jzMain* 都是"主线程执行 asm 块 -> 调 wasm 函数"的形状, 不要在那些 wasm 函数里
+//   反向再用 worker 侧的代理(如 bridgeReady) —— 在主线程上会自我代理成无限递归。
 class JZMainThreadRenderBackend : public JZRenderBackend
 {
 public:

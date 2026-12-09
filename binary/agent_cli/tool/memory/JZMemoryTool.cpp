@@ -2,6 +2,8 @@
 
 #include <ctime>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "JZByteArray.h"
 #include "JZDir.h"
@@ -55,16 +57,23 @@ JZMemoryTool::JZMemoryTool()
         "踩过的坑; 最终做法)。\n"
         "scope=daily  当天的进展与一次性结论(默认)。按天自动分文件, 不会和旧日子混在一起。\n"
         "action=read    : 看记忆内容(scope 缺省 all = 全局 + 今天; 可加 date 看某一天)。\n"
+        "action=search  : 在记忆里按关键词找(全量扫描, 不建索引; 返回 文件:行号: 内容)。"
+        "query 空格分隔多个词 = 都要命中, 不区分大小写。scope 缺省 all = 全局 + 所有每日文件; "
+        "加 date 只看某一天; limit 限制返回行数(默认 20)。旧结论没被自动注入时, 用这个找。\n"
         "action=append  : 追加一条(自动带时间戳)。收尾前自检: 这次有没有值得下次复用的结论? "
         "有就写, 没有就不写。\n"
         "action=replace : 整份重写。只在需要精简/纠正过时结论时用, 重写前先 read, 别丢内容。";
-    def.parameters.push_back(makeParam("action", ParamType::String, "read / append / replace"));
+    def.parameters.push_back(makeParam("action", ParamType::String, "read / search / append / replace"));
     def.parameters.push_back(makeParam("scope", ParamType::String,
-        "global(跨任务长期) / daily(当天, 默认); read 时还可用 all"));
+        "global(跨任务长期) / daily(当天, 默认); read/search 时还可用 all"));
+    def.parameters.push_back(makeParam("query", ParamType::String,
+        "search 的关键词; 空格分隔多个词 = 全部命中(AND), 不区分大小写"));
     def.parameters.push_back(makeParam("text", ParamType::String,
         "append / replace 要写入的内容(append 一条一句或一小段; replace 是整份新内容)"));
     def.parameters.push_back(makeParam("date", ParamType::String,
-        "可选, YYYY-MM-DD; 只对 scope=daily 有效, 缺省今天"));
+        "可选, YYYY-MM-DD; daily 用。read 缺省今天, search 缺省=所有每日文件"));
+    def.parameters.push_back(makeParam("limit", ParamType::Number,
+        "可选, search 返回的最大行数(默认 20, 最多 100)"));
     def.required_parameters.push_back("action");
     setToolDefine(def);
 }
@@ -183,7 +192,9 @@ void JZMemoryTool::call(const ToolCall &params)
     string action = str_toLower(str_trimmed(params.params.get("action", "").asString()));
     string scopeText = str_toLower(str_trimmed(params.params.get("scope", "").asString()));
     string text = params.params.get("text", "").asString();
+    string query = str_trimmed(params.params.get("query", "").asString());
     string date = str_trimmed(params.params.get("date", "").asString());
+    bool dateGiven = !date.empty();          // search 用它区分"只看某天"和"所有天"
     if (date.empty())
         date = dateText(0);
     if (action.empty())
@@ -228,6 +239,134 @@ void JZMemoryTool::call(const ToolCall &params)
             out += "还没有记忆。后面得到值得复用的结论时, 用 memory append 写进来"
                    "(当天结论 scope=daily, 跨任务长期结论 scope=global)。";
         finish(params, true, out);
+        return;
+    }
+
+    // ---- search: 逐行扫记忆文件(够用的 grep) ----
+    if (action == "search")
+    {
+        bool readGlobal = (scopeText.empty() || scopeText == "all" || scopeText == "global");
+        bool readDaily = (scopeText.empty() || scopeText == "all" || scopeText == "daily");
+        if (!readGlobal && !readDaily)
+        {
+            finish(params, false, "scope 必须是 global / daily / all");
+            return;
+        }
+        if (query.empty())
+        {
+            finish(params, false, "search 需要 query(关键词; 空格分隔多个词 = 都要命中)");
+            return;
+        }
+
+        int limit = params.params.get("limit", 0).asInt();
+        if (limit <= 0)
+            limit = 20;
+        if (limit > 100)
+            limit = 100;
+
+        // 关键词: 空白切分。记忆是 append 的短条目, 词越多越准, 不必做分词/权重。
+        vector<string> words;
+        {
+            string cur;
+            for (size_t i = 0; i < query.size(); ++i)
+            {
+                char c = query[i];
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                {
+                    if (!cur.empty())
+                    {
+                        words.push_back(cur);
+                        cur.clear();
+                    }
+                }
+                else
+                {
+                    cur += c;
+                }
+            }
+            if (!cur.empty())
+                words.push_back(cur);
+        }
+
+        // 待扫文件: 新的在前(每日文件按文件名倒序), 命中数饱和时先看到最近的
+        vector<pair<string, bool>> files;      // (路径, 是否全局)
+        if (readGlobal)
+            files.push_back(make_pair(m_globalFile, true));
+        if (readDaily)
+        {
+            if (dateGiven)
+            {
+                files.push_back(make_pair(dailyFile(date), false));
+            }
+            else
+            {
+                JZDir dailyDir(codeNormalizePath(m_dir + "/daily"));
+                vector<JZFileInfo> list = dailyDir.entryInfoList(
+                    vector<string>(1, "*.md"), JZDir::Files | JZDir::NoDotAndDotDot,
+                    JZDir::SortName | JZDir::SortReversed);
+                for (size_t i = 0; i < list.size(); ++i)
+                    files.push_back(make_pair(
+                        codeNormalizePath(m_dir + "/daily/" + list[i].fileName()), false));
+            }
+        }
+
+        int totalHits = 0;
+        int shown = 0;
+        string out;
+        for (size_t i = 0; i < files.size(); ++i)
+        {
+            const bool isGlobal = files[i].second;
+            const string &file = files[i].first;
+            string raw;
+            if (!readRaw(file, raw))
+                continue;      // 还没写过(全局文件/某天文件不存在) = 跳过, 不算错
+
+            size_t pos = 0;
+            int lineNo = 0;
+            while (pos <= raw.size())
+            {
+                size_t nl = raw.find('\n', pos);
+                string line = (nl == string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
+                pos = (nl == string::npos) ? raw.size() + 1 : nl + 1;
+                ++lineNo;
+                if (!line.empty() && line[line.size() - 1] == '\r')
+                    line.erase(line.size() - 1);
+                if (line.empty())
+                    continue;
+
+                bool all = true;
+                for (size_t w = 0; w < words.size(); ++w)
+                {
+                    if (!str_contains(line, words[w], false))     // 不区分大小写
+                    {
+                        all = false;
+                        break;
+                    }
+                }
+                if (!all)
+                    continue;
+
+                ++totalHits;
+                if (shown >= limit)
+                    continue;        // 继续数总数, 只是不再列
+                ++shown;
+                out += (isGlobal ? "[全局] " : "[每日] ") + file + ":" + to_string(lineNo) + ": " +
+                       str_utf8_truncate(str_trimmed(line), 300) + "\n";
+            }
+        }
+
+        string head = "搜索 \"" + query + "\": 扫了 " + to_string(files.size()) + " 个记忆文件, 命中 " +
+                      to_string(totalHits) + " 行";
+        if (totalHits > shown)
+            head += "(只列最近的 " + to_string(shown) + " 行; 用 date 限定某天, 或换更精确的关键词)";
+        head += "\n";
+
+        if (totalHits == 0)
+        {
+            out = "没有命中。换个关键词试试, 或者用 action=read 直接看全文"
+                  "(read 的 scope=all 会带上全局和今天)。";
+        }
+        finish(params, true, head + out);
         return;
     }
 
@@ -300,5 +439,5 @@ void JZMemoryTool::call(const ToolCall &params)
         return;
     }
 
-    finish(params, false, "action 必须是 read / append / replace");
+    finish(params, false, "action 必须是 read / search / append / replace");
 }

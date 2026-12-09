@@ -32,7 +32,6 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
  id TEXT PRIMARY KEY,
  name TEXT NOT NULL UNIQUE,
- token_hash TEXT,
  password_salt TEXT NOT NULL DEFAULT '',
  password_hash TEXT NOT NULL DEFAULT '',
  role TEXT NOT NULL DEFAULT 'member',
@@ -50,11 +49,11 @@ CREATE TABLE IF NOT EXISTS spaces (
 CREATE TABLE IF NOT EXISTS space_members (
  space_id TEXT NOT NULL,
  kind TEXT NOT NULL,
- ref_id TEXT NOT NULL,
+ user_id TEXT NOT NULL,
  added_at INTEGER NOT NULL DEFAULT 0,
- PRIMARY KEY(space_id, kind, ref_id)
+ PRIMARY KEY(space_id, user_id)
 );
-CREATE INDEX IF NOT EXISTS idx_members_ref ON space_members(ref_id);
+CREATE INDEX IF NOT EXISTS idx_members_user ON space_members(user_id);
 CREATE TABLE IF NOT EXISTS channels (
  id TEXT PRIMARY KEY,
  space_id TEXT NOT NULL,
@@ -64,22 +63,46 @@ CREATE TABLE IF NOT EXISTS channels (
  created_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_channels_space ON channels(space_id, created_at);
-CREATE TABLE IF NOT EXISTS messages (
- id TEXT PRIMARY KEY,
- channel_id TEXT NOT NULL,
- seq INTEGER NOT NULL,
- sender_kind TEXT NOT NULL,
- sender_id TEXT NOT NULL,
- sender_name TEXT NOT NULL,
- text TEXT NOT NULL,
- task_id TEXT,
- mentions TEXT,
- links TEXT,
+-- bot 定义: 主键就是 users.id(role='bot')。换 cli 只改 agent_id。
+CREATE TABLE IF NOT EXISTS bots (
+ user_id TEXT PRIMARY KEY,
+ agent_id TEXT NOT NULL,
+ name TEXT NOT NULL,
+ description TEXT NOT NULL DEFAULT '',
+ dir TEXT NOT NULL DEFAULT '',
+ model TEXT NOT NULL DEFAULT '',
+ tools_json TEXT NOT NULL DEFAULT '[]',
+ memory_override INTEGER NOT NULL DEFAULT -1,
+ enabled INTEGER NOT NULL DEFAULT 1,
  created_at INTEGER NOT NULL DEFAULT 0,
- deleted INTEGER NOT NULL DEFAULT 0
+ updated_at INTEGER NOT NULL DEFAULT 0,
+ created_by TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_channel_seq ON messages(channel_id, seq);
-CREATE INDEX IF NOT EXISTS idx_msg_channel_time ON messages(channel_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_bots_agent ON bots(agent_id);
+-- 群聊推进状态: 一个 (channelId, userId) 一行。
+CREATE TABLE IF NOT EXISTS channel_meta (
+ channel_id TEXT NOT NULL,
+ user_id TEXT NOT NULL,
+ current_epoch INTEGER NOT NULL DEFAULT 1,
+ task_id TEXT NOT NULL DEFAULT '',
+ ctx_id TEXT NOT NULL DEFAULT '',
+ last_msg_seq INTEGER NOT NULL DEFAULT 0,
+ updated_at INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(channel_id, user_id)
+);
+-- 历代上下文: 每代一行, channel_meta 的 current_* 是最新代的投影。
+CREATE TABLE IF NOT EXISTS channel_epochs (
+ channel_id TEXT NOT NULL,
+ user_id TEXT NOT NULL,
+ epoch INTEGER NOT NULL,
+ task_id TEXT NOT NULL,
+ ctx_id TEXT NOT NULL,
+ reason TEXT NOT NULL DEFAULT '',
+ seq_from INTEGER NOT NULL DEFAULT 0,
+ seq_to INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(channel_id, user_id, epoch)
+);
 CREATE TABLE IF NOT EXISTS invites (
  id TEXT PRIMARY KEY,
  code TEXT NOT NULL UNIQUE,
@@ -115,6 +138,36 @@ def ensure_password_columns(conn):
             conn.execute("ALTER TABLE users ADD COLUMN %s TEXT NOT NULL DEFAULT ''" % col)
 
 
+def drop_legacy_token_hash(conn):
+    """users.token_hash 是早期"token 直接存用户表"的遗留列, 现在凭据全在 sessions 里。
+    老库该列是 NOT NULL UNIQUE, SQLite 删不掉带唯一约束的列, 只能重建表。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    if "token_hash" not in cols:
+        return
+    conn.executescript("""
+BEGIN;
+DROP TABLE IF EXISTS users_new;
+CREATE TABLE users_new (
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL UNIQUE,
+ password_salt TEXT NOT NULL DEFAULT '',
+ password_hash TEXT NOT NULL DEFAULT '',
+ role TEXT NOT NULL DEFAULT 'member',
+ status TEXT NOT NULL DEFAULT 'active',
+ created_at INTEGER NOT NULL DEFAULT 0,
+ last_login_at INTEGER NOT NULL DEFAULT 0,
+ created_by TEXT
+);
+INSERT INTO users_new(id, name, password_salt, password_hash, role, status,
+                      created_at, last_login_at, created_by)
+ SELECT id, name, password_salt, password_hash, role, status,
+        created_at, last_login_at, created_by FROM users;
+DROP TABLE users;
+ALTER TABLE users_new RENAME TO users;
+COMMIT;
+""")
+
+
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -135,6 +188,21 @@ def main() -> int:
     os.makedirs(data_dir, exist_ok=True)
     db_path = os.path.join(data_dir, "chat.db")
 
+    # 旧结构(全局 messages 表 / space_members.ref_id)按约定不迁移: 直接删库重建。
+    if os.path.exists(db_path) and not args.reset:
+        try:
+            c0 = sqlite3.connect(db_path)
+            cols = {r[1] for r in c0.execute("PRAGMA table_info(space_members)")}
+            has_msgs = c0.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'"
+            ).fetchone()
+            c0.close()
+            if "ref_id" in cols or has_msgs:
+                print("[schema] 检测到旧结构, 按约定不迁移: 自动删除旧库并重建")
+                args.reset = True
+        except sqlite3.DatabaseError:
+            pass
+
     if args.reset and os.path.exists(db_path):
         for suffix in ("", "-wal", "-shm"):
             p = db_path + suffix
@@ -146,6 +214,7 @@ def main() -> int:
     try:
         conn.executescript(SCHEMA)
         ensure_password_columns(conn)
+        drop_legacy_token_hash(conn)
         conn.commit()
 
         row = conn.execute("SELECT id FROM users WHERE name=?", (args.name,)).fetchone()
@@ -160,16 +229,16 @@ def main() -> int:
         if row:
             uid = row[0]
             conn.execute(
-                "UPDATE users SET token_hash=?, password_salt=?, password_hash=?,"
+                "UPDATE users SET password_salt=?, password_hash=?,"
                 " role='superadmin', status='active' WHERE id=?",
-                (uid, salt, digest, uid))
+                (salt, digest, uid))
         else:
             uid = "u%d-1" % now
             conn.execute(
-                "INSERT INTO users(id, name, token_hash, password_salt, password_hash,"
+                "INSERT INTO users(id, name, password_salt, password_hash,"
                 " role, status, created_at, last_login_at, created_by)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (uid, args.name, uid, salt, digest, "superadmin", "active", now, 0, "init_db"))
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (uid, args.name, salt, digest, "superadmin", "active", now, 0, "init_db"))
         # 改密后旧会话必须全部失效
         conn.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         conn.commit()

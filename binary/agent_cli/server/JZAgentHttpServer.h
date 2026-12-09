@@ -339,11 +339,11 @@ private:
     // 本站对外基址 "scheme://host": 按本次请求的 Host 现拼(反代一般保留 Host, 成员用什么域名
     // 访问它就是什么)。只有显式 trustProxy 才采信 X-Forwarded-Proto, 否则按本进程是否 TLS 定。
     std::string chatPublicBase(const JZHttpRequest &req) const;
-    // 群聊上下文代(epoch): ctxId = chat-<channel>-<agent>-<bot>-e<N>。
+    // 群聊上下文代(epoch): ctxId = chat-<channel>-<botUserId>-e<N>。
     // 同一代内所有 @bot 复用同一 ctxId(连续会话); 重置=递增新代, 旧代文件不动、可回溯。
-    std::string chatContextIdFor(const std::string &channelId, const std::string &agentId,
-                                 const std::string &botId);
-    std::string chatResetContextEpoch(const std::string &channelId, const std::string &botKey);
+    // 权威在 chat.db.channel_meta / channel_epochs, 这里的 map 只是进程内缓存。
+    std::string chatContextIdFor(const std::string &channelId, const std::string &userId);
+    std::string chatResetContextEpoch(const std::string &channelId, const std::string &userId);
     void chatInvalidateMembers(const std::string &spaceId);
     void chatLoadMembers(const std::string &spaceId);
     // bot 清单: agentId -> JSON 数组字符串(hello 上报, 离线保留最后一份)
@@ -461,7 +461,7 @@ private:
     // 群聊派活游标: key 同 m_chatCtxCurrent, value = 上次 @ 时已随提交带给 cli 的群消息 seq。
     // 派活只补该 seq 之后的群聊消息(之前的都在 bot 自己的 ctx 链里, 含压缩摘要); server 不改 ctx。
     std::map<std::string, long long> m_chatLastDispatchSeq;
-    long long chatLastDispatchSeq(const std::string &seqKey) const;
+    long long chatLastDispatchSeq(const std::string &channelId, const std::string &userId) const;
     // 群聊同 bot 复用 taskId: key = channelId+\x1f+botKey, value = 该链当前任务 taskId。
     // 在跑→插队(addPendingRequest), 空闲→接着说(recordContinue), 无→新建。不同 bot 不同 key。
     std::map<std::string, std::string> m_chatTaskIdCurrent;

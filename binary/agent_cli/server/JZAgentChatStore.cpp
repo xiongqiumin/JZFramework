@@ -16,7 +16,6 @@ const char *kChatDbSchema =
     "CREATE TABLE IF NOT EXISTS users ("
     " id TEXT PRIMARY KEY,"
     " name TEXT NOT NULL UNIQUE,"
-    " token_hash TEXT,"                       // 旧版遗留列, 不再用于登录; 新账号填 id 占位
     " password_salt TEXT NOT NULL DEFAULT '',"
     " password_hash TEXT NOT NULL DEFAULT '',"
     " role TEXT NOT NULL DEFAULT 'member',"
@@ -34,11 +33,11 @@ const char *kChatDbSchema =
     "CREATE TABLE IF NOT EXISTS space_members ("
     " space_id TEXT NOT NULL,"
     " kind TEXT NOT NULL,"
-    " ref_id TEXT NOT NULL,"
+    " user_id TEXT NOT NULL,"
     " added_at INTEGER NOT NULL DEFAULT 0,"
-    " PRIMARY KEY(space_id, kind, ref_id)"
+    " PRIMARY KEY(space_id, user_id)"
     ");"
-    "CREATE INDEX IF NOT EXISTS idx_members_ref ON space_members(ref_id);"
+    "CREATE INDEX IF NOT EXISTS idx_members_user ON space_members(user_id);"
     "CREATE TABLE IF NOT EXISTS channels ("
     " id TEXT PRIMARY KEY,"
     " space_id TEXT NOT NULL,"
@@ -48,23 +47,46 @@ const char *kChatDbSchema =
     " created_at INTEGER NOT NULL DEFAULT 0"
     ");"
     "CREATE INDEX IF NOT EXISTS idx_channels_space ON channels(space_id, created_at);"
-    "CREATE TABLE IF NOT EXISTS messages ("
-    " id TEXT PRIMARY KEY,"
-    " channel_id TEXT NOT NULL,"
-    " seq INTEGER NOT NULL,"
-    " sender_kind TEXT NOT NULL,"
-    " sender_id TEXT NOT NULL,"
-    " sender_name TEXT NOT NULL,"
-    " text TEXT NOT NULL,"
-    " task_id TEXT,"
-    " mentions TEXT,"
-    " links TEXT,"
-    " images TEXT,"
+    // bot 定义: 主键就是 users.id(role='bot'), 换 cli 只改 agent_id。
+    "CREATE TABLE IF NOT EXISTS bots ("
+    " user_id TEXT PRIMARY KEY,"
+    " agent_id TEXT NOT NULL,"
+    " name TEXT NOT NULL,"
+    " description TEXT NOT NULL DEFAULT '',"
+    " dir TEXT NOT NULL DEFAULT '',"
+    " model TEXT NOT NULL DEFAULT '',"
+    " tools_json TEXT NOT NULL DEFAULT '[]',"
+    " memory_override INTEGER NOT NULL DEFAULT -1,"
+    " enabled INTEGER NOT NULL DEFAULT 1,"
     " created_at INTEGER NOT NULL DEFAULT 0,"
-    " deleted INTEGER NOT NULL DEFAULT 0"
+    " updated_at INTEGER NOT NULL DEFAULT 0,"
+    " created_by TEXT"
     ");"
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_channel_seq ON messages(channel_id, seq);"
-    "CREATE INDEX IF NOT EXISTS idx_msg_channel_time ON messages(channel_id, created_at);"
+    "CREATE INDEX IF NOT EXISTS idx_bots_agent ON bots(agent_id);"
+    // 群聊推进状态: 一个 (channelId, userId) 一行; 服务重启直接读这张表。
+    "CREATE TABLE IF NOT EXISTS channel_meta ("
+    " channel_id TEXT NOT NULL,"
+    " user_id TEXT NOT NULL,"
+    " current_epoch INTEGER NOT NULL DEFAULT 1,"
+    " task_id TEXT NOT NULL DEFAULT '',"
+    " ctx_id TEXT NOT NULL DEFAULT '',"
+    " last_msg_seq INTEGER NOT NULL DEFAULT 0,"
+    " updated_at INTEGER NOT NULL DEFAULT 0,"
+    " PRIMARY KEY(channel_id, user_id)"
+    ");"
+    // 历代上下文: 每代一行, channel_meta 的 current_* 是最新代的投影。
+    "CREATE TABLE IF NOT EXISTS channel_epochs ("
+    " channel_id TEXT NOT NULL,"
+    " user_id TEXT NOT NULL,"
+    " epoch INTEGER NOT NULL,"
+    " task_id TEXT NOT NULL,"
+    " ctx_id TEXT NOT NULL,"
+    " reason TEXT NOT NULL DEFAULT '',"
+    " seq_from INTEGER NOT NULL DEFAULT 0,"
+    " seq_to INTEGER NOT NULL DEFAULT 0,"
+    " created_at INTEGER NOT NULL DEFAULT 0,"
+    " PRIMARY KEY(channel_id, user_id, epoch)"
+    ");"
     "CREATE TABLE IF NOT EXISTS invites ("
     " id TEXT PRIMARY KEY,"
     " code TEXT NOT NULL UNIQUE,"
@@ -101,17 +123,18 @@ long long nowMs()
     return (long long)JZDateTime::currentMSecsSinceEpoch();
 }
 
-JZChatMessage readMessage(const JZSqlQuery &q)
+JZChatMessage readMessage(const JZSqlQuery &q, const string &channelId)
 {
     JZChatMessage m;
+    m.channelId = channelId;   // 群由表名标识, 表里不再存 channel_id
     m.id = q.columnText(0);
-    m.channelId = q.columnText(1);
-    m.seq = q.columnInt64(2);
-    m.senderKind = q.columnText(3);
-    m.senderId = q.columnText(4);
-    m.senderName = q.columnText(5);
-    m.text = q.columnText(6);
-    m.taskId = q.columnText(7);
+    m.seq = q.columnInt64(1);
+    m.senderKind = q.columnText(2);
+    m.senderId = q.columnText(3);
+    m.senderName = q.columnText(4);
+    m.text = q.columnText(5);
+    m.taskId = q.columnText(6);
+    m.ctxId = q.columnText(7);
     m.mentionsJson = q.columnText(8);
     m.linksJson = q.columnText(9);
     m.imagesJson = q.columnText(10);
@@ -121,7 +144,7 @@ JZChatMessage readMessage(const JZSqlQuery &q)
 }
 
 const char *kMessageColumns =
-    "id, channel_id, seq, sender_kind, sender_id, sender_name, text, task_id,"
+    "id, seq, user_kind, user_id, user_name, text, task_id, ctx_id,"
     " mentions, links, images, created_at, deleted";
 
 } // namespace
@@ -164,8 +187,55 @@ bool JZAgentChatStore::open(std::string &error)
         return false;
     }
     m_db->setBusyTimeout(3000);
-    if (!m_db->exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;") ||
-        !m_db->exec(kChatDbSchema))
+    if (!m_db->exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"))
+    {
+        error = m_db->lastError();
+        jzWarning() << "群聊库初始化失败:" << m_db->lastError();
+        m_db->close();
+        delete m_db;
+        m_db = nullptr;
+        return false;
+    }
+
+    // 旧结构(全局 messages 表 / space_members.ref_id)不迁移: 直接删掉相关表, 由下面的
+    // schema 重建。账号 users/spaces/channels 保留, bot 定义与群状态需要重新配置。
+    if (tableHasColumn(m_db, "space_members", "ref_id") ||
+        tableHasColumn(m_db, "messages", "id"))
+    {
+        jzWarning() << "群聊库是旧结构, 按约定不迁移: 删除 messages/space_members/bots/channel_*";
+        vector<string> stale;
+        {
+            JZSqlQuery q;
+            if (q.prepare(*m_db, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'msg\\_%' ESCAPE '\\'"))
+            {
+                while (q.step())
+                    stale.push_back(q.columnText(0));
+            }
+        }
+        string sql = "DROP TABLE IF EXISTS messages;"
+                     "DROP TABLE IF EXISTS space_members;"
+                     "DROP TABLE IF EXISTS bots;"
+                     "DROP TABLE IF EXISTS channel_meta;"
+                     "DROP TABLE IF EXISTS channel_epochs;";
+        for (size_t i = 0; i < stale.size(); ++i)
+        {
+            string t = stale[i];
+            if (t.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos)
+                continue;
+            sql += "DROP TABLE IF EXISTS \"" + t + "\";";
+        }
+        if (!m_db->exec(sql))
+        {
+            error = m_db->lastError();
+            jzWarning() << "群聊库清理旧表失败:" << m_db->lastError();
+            m_db->close();
+            delete m_db;
+            m_db = nullptr;
+            return false;
+        }
+    }
+
+    if (!m_db->exec(kChatDbSchema))
     {
         error = m_db->lastError();
         jzWarning() << "群聊库初始化失败:" << m_db->lastError();
@@ -200,16 +270,41 @@ bool JZAgentChatStore::open(std::string &error)
         m_db = nullptr;
         return false;
     }
-    // 消息图片附件(旧库补列; 新库建表已带)
-    if (!tableHasColumn(m_db, "messages", "images") &&
-        !m_db->exec("ALTER TABLE messages ADD COLUMN images TEXT"))
+    // users.token_hash 是早期"token 直接存用户表"的遗留列, 现在凭据全在 sessions 里, 删掉。
+    // 老库该列是 NOT NULL UNIQUE, SQLite 删不了带唯一约束的列, 只能重建表(users 无人外键引用)。
+    if (tableHasColumn(m_db, "users", "token_hash"))
     {
-        error = m_db->lastError();
-        jzWarning() << "群聊库升级失败:" << m_db->lastError();
-        m_db->close();
-        delete m_db;
-        m_db = nullptr;
-        return false;
+        if (!m_db->exec(
+                "BEGIN;"
+                "DROP TABLE IF EXISTS users_new;"
+                "CREATE TABLE users_new ("
+                " id TEXT PRIMARY KEY,"
+                " name TEXT NOT NULL UNIQUE,"
+                " password_salt TEXT NOT NULL DEFAULT '',"
+                " password_hash TEXT NOT NULL DEFAULT '',"
+                " role TEXT NOT NULL DEFAULT 'member',"
+                " status TEXT NOT NULL DEFAULT 'active',"
+                " created_at INTEGER NOT NULL DEFAULT 0,"
+                " last_login_at INTEGER NOT NULL DEFAULT 0,"
+                " created_by TEXT"
+                ");"
+                "INSERT INTO users_new(id, name, password_salt, password_hash, role, status,"
+                " created_at, last_login_at, created_by)"
+                " SELECT id, name, password_salt, password_hash, role, status,"
+                " created_at, last_login_at, created_by FROM users;"
+                "DROP TABLE users;"
+                "ALTER TABLE users_new RENAME TO users;"
+                "COMMIT;"))
+        {
+            m_db->exec("ROLLBACK;");
+            error = m_db->lastError();
+            jzWarning() << "群聊库升级失败(删 users.token_hash):" << m_db->lastError();
+            m_db->close();
+            delete m_db;
+            m_db = nullptr;
+            return false;
+        }
+        jzInfo() << "群聊库升级: 已删除 users.token_hash 遗留列";
     }
     return true;
 }
@@ -249,23 +344,22 @@ bool JZAgentChatStore::createUser(const JZChatUser &u, const std::string &passwo
     }
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "INSERT INTO users(id, name, token_hash, password_salt, password_hash,"
+                   "INSERT INTO users(id, name, password_salt, password_hash,"
                    " role, status, created_at, last_login_at, created_by)"
-                   " VALUES(?,?,?,?,?,?,?,?,?,?)"))
+                   " VALUES(?,?,?,?,?,?,?,?,?)"))
     {
         error = q.lastError();
         return false;
     }
     q.bind(1, u.id);
     q.bind(2, u.name);
-    q.bind(3, u.id);   // 旧库的 token_hash 有 UNIQUE 约束, 用主键占位; 不再当凭据用
-    q.bind(4, passwordSalt);
-    q.bind(5, passwordHash);
-    q.bind(6, u.role.empty() ? string("member") : u.role);
-    q.bind(7, u.status.empty() ? string("active") : u.status);
-    q.bind(8, (int64_t)(u.createdAt > 0 ? u.createdAt : nowMs()));
-    q.bind(9, (int64_t)0);
-    q.bind(10, u.createdBy);
+    q.bind(3, passwordSalt);
+    q.bind(4, passwordHash);
+    q.bind(5, u.role.empty() ? string("member") : u.role);
+    q.bind(6, u.status.empty() ? string("active") : u.status);
+    q.bind(7, (int64_t)(u.createdAt > 0 ? u.createdAt : nowMs()));
+    q.bind(8, (int64_t)0);
+    q.bind(9, u.createdBy);
     // ⚠ INSERT/UPDATE 的 step() 返回 false 是**正常结束**(只有 SELECT 才"有行才 true"),
     //   判成功必须看 isDone(): false + isDone()=true = 语句跑完了。
     q.step();
@@ -694,7 +788,7 @@ vector<JZChatSpace> JZAgentChatStore::spacesOfUser(const std::string &userId) co
     if (!q.prepare(*m_db,
                    "SELECT s.id, s.name, s.owner_id, s.created_at FROM spaces s"
                    " JOIN space_members m ON m.space_id=s.id"
-                   " WHERE m.kind='user' AND m.ref_id=? ORDER BY s.created_at ASC"))
+                   " WHERE m.kind='user' AND m.user_id=? ORDER BY s.created_at ASC"))
         return out;
     q.bind(1, userId);
     while (q.step())
@@ -734,34 +828,34 @@ bool JZAgentChatStore::deleteSpace(const std::string &id)
 }
 
 bool JZAgentChatStore::addMember(const std::string &spaceId, const std::string &kind,
-                                 const std::string &refId)
+                                 const std::string &userId)
 {
-    if (!m_db || spaceId.empty() || refId.empty())
+    if (!m_db || spaceId.empty() || userId.empty())
         return false;
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "INSERT OR IGNORE INTO space_members(space_id, kind, ref_id, added_at)"
+                   "INSERT OR IGNORE INTO space_members(space_id, kind, user_id, added_at)"
                    " VALUES(?,?,?,?)"))
         return false;
     q.bind(1, spaceId);
     q.bind(2, kind);
-    q.bind(3, refId);
+    q.bind(3, userId);
     q.bind(4, (int64_t)nowMs());
     q.step();
     return true;
 }
 
 bool JZAgentChatStore::removeMember(const std::string &spaceId, const std::string &kind,
-                                    const std::string &refId)
+                                    const std::string &userId)
 {
     if (!m_db)
         return false;
     JZSqlQuery q;
-    if (!q.prepare(*m_db, "DELETE FROM space_members WHERE space_id=? AND kind=? AND ref_id=?"))
+    if (!q.prepare(*m_db, "DELETE FROM space_members WHERE space_id=? AND kind=? AND user_id=?"))
         return false;
     q.bind(1, spaceId);
     q.bind(2, kind);
-    q.bind(3, refId);
+    q.bind(3, userId);
     q.step();
     return true;
 }
@@ -773,7 +867,7 @@ vector<pair<string, string> > JZAgentChatStore::spaceMembers(const std::string &
         return out;
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "SELECT kind, ref_id FROM space_members WHERE space_id=? ORDER BY added_at ASC"))
+                   "SELECT kind, user_id FROM space_members WHERE space_id=? ORDER BY added_at ASC"))
         return out;
     q.bind(1, spaceId);
     while (q.step())
@@ -787,7 +881,7 @@ bool JZAgentChatStore::isSpaceMember(const std::string &spaceId, const std::stri
         return false;
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "SELECT 1 FROM space_members WHERE space_id=? AND kind='user' AND ref_id=? LIMIT 1"))
+                   "SELECT 1 FROM space_members WHERE space_id=? AND kind='user' AND user_id=? LIMIT 1"))
         return false;
     q.bind(1, spaceId);
     q.bind(2, userId);
@@ -889,11 +983,8 @@ bool JZAgentChatStore::deleteChannel(const std::string &id)
 {
     if (!m_db)
         return false;
-    JZSqlQuery q;
-    if (!q.prepare(*m_db, "DELETE FROM messages WHERE channel_id=?"))
-        return false;
-    q.bind(1, id);
-    q.step();
+    dropMessageTable(id);
+    deleteChannelStates(id);
 
     JZSqlQuery c;
     if (!c.prepare(*m_db, "DELETE FROM channels WHERE id=?"))
@@ -901,6 +992,53 @@ bool JZAgentChatStore::deleteChannel(const std::string &id)
     c.bind(1, id);
     c.step();
     return true;
+}
+
+// 一群一表: 表名 = "msg_<channelId>"。channelId 由 server 生成(ch<ms>-<n>),
+// 但仍做字符白名单, 不把外部字符串直接拼进 DDL。
+string JZAgentChatStore::msgTable(const std::string &channelId) const
+{
+    if (channelId.empty() ||
+        channelId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos)
+        return string();
+    return string("\"msg_") + channelId + "\"";
+}
+
+bool JZAgentChatStore::ensureMessageTable(const std::string &channelId)
+{
+    if (!m_db)
+        return false;
+    const string t = msgTable(channelId);
+    if (t.empty())
+        return false;
+    return m_db->exec(
+        "CREATE TABLE IF NOT EXISTS " + t + " ("
+        " id TEXT PRIMARY KEY,"
+        " seq INTEGER NOT NULL UNIQUE,"
+        " user_kind TEXT NOT NULL,"
+        " user_id TEXT NOT NULL,"
+        " user_name TEXT NOT NULL,"
+        " text TEXT NOT NULL,"
+        " task_id TEXT NOT NULL DEFAULT '',"
+        " ctx_id TEXT NOT NULL DEFAULT '',"
+        " mentions TEXT,"
+        " links TEXT,"
+        " images TEXT,"
+        " created_at INTEGER NOT NULL DEFAULT 0,"
+        " deleted INTEGER NOT NULL DEFAULT 0"
+        ");"
+        "CREATE INDEX IF NOT EXISTS \"idx_" + t.substr(1, t.size() - 2) + "_time\" ON " + t + "(created_at);"
+        "CREATE INDEX IF NOT EXISTS \"idx_" + t.substr(1, t.size() - 2) + "_task\" ON " + t + "(task_id);");
+}
+
+void JZAgentChatStore::dropMessageTable(const std::string &channelId)
+{
+    if (!m_db)
+        return;
+    const string t = msgTable(channelId);
+    if (t.empty())
+        return;
+    m_db->exec("DROP TABLE IF EXISTS " + t);
 }
 
 bool JZAgentChatStore::addMessage(JZChatMessage &msg, std::string &error)
@@ -919,36 +1057,41 @@ bool JZAgentChatStore::addMessage(JZChatMessage &msg, std::string &error)
         msg.id = nextId("m");
     if (msg.createdAt <= 0)
         msg.createdAt = nowMs();
+    if (!ensureMessageTable(msg.channelId))
+    {
+        error = "消息表建不起来: " + msg.channelId;
+        return false;
+    }
+    const string t = msgTable(msg.channelId);
 
     // seq 是 **channel 内** 的单调序号: 客户端按它增量拉, 不受别的群影响。
     {
         JZSqlQuery s;
-        if (!s.prepare(*m_db, "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE channel_id=?"))
+        if (!s.prepare(*m_db, "SELECT COALESCE(MAX(seq), 0) FROM " + t))
         {
             error = s.lastError();
             return false;
         }
-        s.bind(1, msg.channelId);
         msg.seq = s.step() ? s.columnInt64(0) + 1 : 1;
     }
 
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "INSERT INTO messages(id, channel_id, seq, sender_kind, sender_id, sender_name,"
-                   " text, task_id, mentions, links, images, created_at, deleted)"
+                   "INSERT INTO " + t + "(id, seq, user_kind, user_id, user_name,"
+                   " text, task_id, ctx_id, mentions, links, images, created_at, deleted)"
                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)"))
     {
         error = q.lastError();
         return false;
     }
     q.bind(1, msg.id);
-    q.bind(2, msg.channelId);
-    q.bind(3, (int64_t)msg.seq);
-    q.bind(4, msg.senderKind);
-    q.bind(5, msg.senderId);
-    q.bind(6, msg.senderName);
-    q.bind(7, msg.text);
-    q.bind(8, msg.taskId);
+    q.bind(2, (int64_t)msg.seq);
+    q.bind(3, msg.senderKind);
+    q.bind(4, msg.senderId);
+    q.bind(5, msg.senderName);
+    q.bind(6, msg.text);
+    q.bind(7, msg.taskId);
+    q.bind(8, msg.ctxId);
     q.bind(9, msg.mentionsJson);
     q.bind(10, msg.linksJson);
     q.bind(11, msg.imagesJson);
@@ -969,6 +1112,9 @@ vector<JZChatMessage> JZAgentChatStore::listMessages(const std::string &channelI
     vector<JZChatMessage> out;
     if (!m_db || channelId.empty())
         return out;
+    const string t = msgTable(channelId);
+    if (t.empty())
+        return out;
     if (limit <= 0)
         limit = 50;
     if (limit > 500)
@@ -978,70 +1124,452 @@ vector<JZChatMessage> JZAgentChatStore::listMessages(const std::string &channelI
     if (afterSeq >= 0)
     {
         if (!q.prepare(*m_db,
-                       "SELECT id, channel_id, seq, sender_kind, sender_id, sender_name, text,"
-                       " task_id, mentions, links, created_at, deleted FROM messages"
-                       " WHERE channel_id=? AND seq>? AND deleted=0 ORDER BY seq ASC LIMIT ?"))
+                       string("SELECT ") + kMessageColumns + " FROM " + t +
+                       " WHERE seq>? AND deleted=0 ORDER BY seq ASC LIMIT ?"))
             return out;
-        q.bind(1, channelId);
-        q.bind(2, (int64_t)afterSeq);
-        q.bind(3, limit);
+        q.bind(1, (int64_t)afterSeq);
+        q.bind(2, limit);
         while (q.step())
-            out.push_back(readMessage(q));
+            out.push_back(readMessage(q, channelId));
         return out;
     }
 
     // beforeSeq > 0: 往前翻(取最近的 beforeSeq 条, 再翻成升序)
     if (!q.prepare(*m_db,
-                   "SELECT id, channel_id, seq, sender_kind, sender_id, sender_name, text,"
-                   " task_id, mentions, links, created_at, deleted FROM messages"
-                   " WHERE channel_id=? AND seq<? AND deleted=0 ORDER BY seq DESC LIMIT ?"))
+                   string("SELECT ") + kMessageColumns + " FROM " + t +
+                   " WHERE seq<? AND deleted=0 ORDER BY seq DESC LIMIT ?"))
         return out;
-    q.bind(1, channelId);
-    q.bind(2, (int64_t)(beforeSeq > 0 ? beforeSeq : 0x7fffffffffffffffLL));
-    q.bind(3, limit);
+    q.bind(1, (int64_t)(beforeSeq > 0 ? beforeSeq : 0x7fffffffffffffffLL));
+    q.bind(2, limit);
     while (q.step())
-        out.push_back(readMessage(q));
+        out.push_back(readMessage(q, channelId));
     std::reverse(out.begin(), out.end());
     return out;
 }
 
-bool JZAgentChatStore::findMessage(const std::string &id, JZChatMessage &out) const
+bool JZAgentChatStore::findMessage(const std::string &channelId, const std::string &id,
+                                   JZChatMessage &out) const
 {
-    if (!m_db || id.empty())
+    if (!m_db || channelId.empty() || id.empty())
+        return false;
+    const string t = msgTable(channelId);
+    if (t.empty())
         return false;
     JZSqlQuery q;
-    if (!q.prepare(*m_db,
-                   "SELECT id, channel_id, seq, sender_kind, sender_id, sender_name, text,"
-                   " task_id, mentions, links, created_at, deleted FROM messages WHERE id=?"))
+    if (!q.prepare(*m_db, string("SELECT ") + kMessageColumns + " FROM " + t + " WHERE id=?"))
         return false;
     q.bind(1, id);
     if (!q.step())
         return false;
-    out = readMessage(q);
+    out = readMessage(q, channelId);
     return true;
 }
 
-bool JZAgentChatStore::deleteMessage(const std::string &id)
+bool JZAgentChatStore::deleteMessage(const std::string &channelId, const std::string &id)
 {
-    if (!m_db)
+    if (!m_db || channelId.empty() || id.empty())
+        return false;
+    const string t = msgTable(channelId);
+    if (t.empty())
         return false;
     JZSqlQuery q;
-    if (!q.prepare(*m_db, "UPDATE messages SET deleted=1, text='' WHERE id=?"))
+    if (!q.prepare(*m_db, "UPDATE " + t + " SET deleted=1, text='' WHERE id=?"))
         return false;
     q.bind(1, id);
     q.step();
     return true;
 }
 
+bool JZAgentChatStore::setMessageTask(const std::string &channelId, const std::string &id,
+                                      const std::string &taskId, const std::string &ctxId)
+{
+    if (!m_db || channelId.empty() || id.empty())
+        return false;
+    const string t = msgTable(channelId);
+    if (t.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "UPDATE " + t + " SET task_id=?, ctx_id=? WHERE id=?"))
+        return false;
+    q.bind(1, taskId);
+    q.bind(2, ctxId);
+    q.bind(3, id);
+    q.step();
+    return q.isDone();
+}
+
 int JZAgentChatStore::messageCount(const std::string &channelId) const
 {
-    if (!m_db)
+    if (!m_db || channelId.empty())
+        return 0;
+    const string t = msgTable(channelId);
+    if (t.empty())
         return 0;
     JZSqlQuery q;
-    if (!q.prepare(*m_db, "SELECT COUNT(*) FROM messages WHERE channel_id=? AND deleted=0"))
+    if (!q.prepare(*m_db, "SELECT COUNT(*) FROM " + t + " WHERE deleted=0"))
         return 0;
-    q.bind(1, channelId);
     if (!q.step())
         return 0;
     return q.columnInt(0);
+}
+
+// ---------------------------------------------------------------------------
+// bot 定义(bots + users)
+// ---------------------------------------------------------------------------
+bool JZAgentChatStore::createBot(const JZChatBot &b, string &error)
+{
+    if (!m_db || b.userId.empty() || b.name.empty())
+    {
+        error = "缺少 bot userId/name";
+        return false;
+    }
+    const long long now = nowMs();
+    // 同一个事务里建 users 行(role='bot', 无密码) + bots 行: 消息/成员/群状态都指向 users.id。
+    if (!m_db->exec("BEGIN;"))
+    {
+        error = m_db->lastError();
+        return false;
+    }
+    {
+        JZSqlQuery u;
+        if (!u.prepare(*m_db, "INSERT INTO users(id, name, password_salt, password_hash, role,"
+                              " status, created_at, last_login_at, created_by)"
+                              " VALUES(?,?,?,?,?,?,?,?,?)"))
+        {
+            m_db->exec("ROLLBACK;");
+            error = u.lastError();
+            return false;
+        }
+        u.bind(1, b.userId);
+        u.bind(2, b.name);
+        u.bind(3, string());
+        u.bind(4, string());
+        u.bind(5, string("bot"));
+        u.bind(6, b.enabled ? string("active") : string("disabled"));
+        u.bind(7, (int64_t)(b.createdAt > 0 ? b.createdAt : now));
+        u.bind(8, (int64_t)0);
+        u.bind(9, b.createdBy);
+        u.step();
+        if (!u.isDone())
+        {
+            m_db->exec("ROLLBACK;");
+            error = u.lastError();
+            return false;
+        }
+    }
+    {
+        JZSqlQuery q;
+        if (!q.prepare(*m_db,
+                       "INSERT INTO bots(user_id, agent_id, name, description, dir, model,"
+                       " tools_json, memory_override, enabled, created_at, updated_at, created_by)"
+                       " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"))
+        {
+            m_db->exec("ROLLBACK;");
+            error = q.lastError();
+            return false;
+        }
+        q.bind(1, b.userId);
+        q.bind(2, b.agentId);
+        q.bind(3, b.name);
+        q.bind(4, b.description);
+        q.bind(5, b.dir);
+        q.bind(6, b.model);
+        q.bind(7, b.toolsJson.empty() ? string("[]") : b.toolsJson);
+        q.bind(8, b.memoryOverride);
+        q.bind(9, b.enabled ? 1 : 0);
+        q.bind(10, (int64_t)(b.createdAt > 0 ? b.createdAt : now));
+        q.bind(11, (int64_t)now);
+        q.bind(12, b.createdBy);
+        q.step();
+        if (!q.isDone())
+        {
+            m_db->exec("ROLLBACK;");
+            error = q.lastError();
+            return false;
+        }
+    }
+    if (!m_db->exec("COMMIT;"))
+    {
+        error = m_db->lastError();
+        return false;
+    }
+    return true;
+}
+
+bool JZAgentChatStore::updateBot(const JZChatBot &b)
+{
+    if (!m_db || b.userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "UPDATE bots SET agent_id=?, name=?, description=?, dir=?, model=?,"
+                   " tools_json=?, memory_override=?, enabled=?, updated_at=? WHERE user_id=?"))
+        return false;
+    q.bind(1, b.agentId);
+    q.bind(2, b.name);
+    q.bind(3, b.description);
+    q.bind(4, b.dir);
+    q.bind(5, b.model);
+    q.bind(6, b.toolsJson.empty() ? string("[]") : b.toolsJson);
+    q.bind(7, b.memoryOverride);
+    q.bind(8, b.enabled ? 1 : 0);
+    q.bind(9, (int64_t)nowMs());
+    q.bind(10, b.userId);
+    q.step();
+    if (!q.isDone())
+        return false;
+    // users.name 是全局唯一显示名, 跟着改; status 与 enabled 同步
+    JZSqlQuery u;
+    if (!u.prepare(*m_db, "UPDATE users SET name=?, status=? WHERE id=?"))
+        return false;
+    u.bind(1, b.name);
+    u.bind(2, b.enabled ? string("active") : string("disabled"));
+    u.bind(3, b.userId);
+    u.step();
+    return u.isDone();
+}
+
+static JZChatBot readBot(const JZSqlQuery &q)
+{
+    JZChatBot b;
+    b.userId = q.columnText(0);
+    b.agentId = q.columnText(1);
+    b.name = q.columnText(2);
+    b.description = q.columnText(3);
+    b.dir = q.columnText(4);
+    b.model = q.columnText(5);
+    b.toolsJson = q.columnText(6);
+    b.memoryOverride = q.columnInt(7);
+    b.enabled = q.columnInt(8) != 0;
+    b.createdAt = q.columnInt64(9);
+    b.updatedAt = q.columnInt64(10);
+    b.createdBy = q.columnText(11);
+    return b;
+}
+
+bool JZAgentChatStore::findBot(const std::string &userId, JZChatBot &out) const
+{
+    if (!m_db || userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "SELECT user_id, agent_id, name, description, dir, model, tools_json,"
+                   " memory_override, enabled, created_at, updated_at, created_by"
+                   " FROM bots WHERE user_id=?"))
+        return false;
+    q.bind(1, userId);
+    if (!q.step())
+        return false;
+    out = readBot(q);
+    return true;
+}
+
+vector<JZChatBot> JZAgentChatStore::listBots() const
+{
+    vector<JZChatBot> out;
+    if (!m_db)
+        return out;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "SELECT user_id, agent_id, name, description, dir, model, tools_json,"
+                   " memory_override, enabled, created_at, updated_at, created_by"
+                   " FROM bots ORDER BY created_at ASC"))
+        return out;
+    while (q.step())
+        out.push_back(readBot(q));
+    return out;
+}
+
+bool JZAgentChatStore::deleteBot(const std::string &userId)
+{
+    if (!m_db || userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "DELETE FROM bots WHERE user_id=?"))
+        return false;
+    q.bind(1, userId);
+    q.step();
+    JZSqlQuery u;
+    if (!u.prepare(*m_db, "DELETE FROM users WHERE id=? AND role='bot'"))
+        return false;
+    u.bind(1, userId);
+    u.step();
+    // 顺手退掉所有群: 成员表 kind 只是标签, 按 user_id 删即可
+    JZSqlQuery mm;
+    if (mm.prepare(*m_db, "DELETE FROM space_members WHERE user_id=?"))
+    {
+        mm.bind(1, userId);
+        mm.step();
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 群聊推进状态 / 历代上下文
+// ---------------------------------------------------------------------------
+bool JZAgentChatStore::getChannelState(const std::string &channelId, const std::string &userId,
+                                       JZChatChannelState &out) const
+{
+    if (!m_db || channelId.empty() || userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "SELECT current_epoch, task_id, ctx_id, last_msg_seq, updated_at"
+                   " FROM channel_meta WHERE channel_id=? AND user_id=?"))
+        return false;
+    q.bind(1, channelId);
+    q.bind(2, userId);
+    if (!q.step())
+        return false;
+    out.channelId = channelId;
+    out.userId = userId;
+    out.currentEpoch = q.columnInt(0);
+    out.taskId = q.columnText(1);
+    out.ctxId = q.columnText(2);
+    out.lastMsgSeq = q.columnInt64(3);
+    out.updatedAt = q.columnInt64(4);
+    return true;
+}
+
+bool JZAgentChatStore::upsertChannelState(const JZChatChannelState &st)
+{
+    if (!m_db || st.channelId.empty() || st.userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "INSERT INTO channel_meta(channel_id, user_id, current_epoch, task_id,"
+                   " ctx_id, last_msg_seq, updated_at) VALUES(?,?,?,?,?,?,?)"
+                   " ON CONFLICT(channel_id, user_id) DO UPDATE SET"
+                   " current_epoch=excluded.current_epoch, task_id=excluded.task_id,"
+                   " ctx_id=excluded.ctx_id, last_msg_seq=excluded.last_msg_seq,"
+                   " updated_at=excluded.updated_at"))
+        return false;
+    q.bind(1, st.channelId);
+    q.bind(2, st.userId);
+    q.bind(3, st.currentEpoch);
+    q.bind(4, st.taskId);
+    q.bind(5, st.ctxId);
+    q.bind(6, (int64_t)st.lastMsgSeq);
+    q.bind(7, (int64_t)(st.updatedAt > 0 ? st.updatedAt : nowMs()));
+    q.step();
+    return q.isDone();
+}
+
+bool JZAgentChatStore::setChannelLastSeq(const std::string &channelId, const std::string &userId,
+                                         long long lastMsgSeq)
+{
+    if (!m_db || channelId.empty() || userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "UPDATE channel_meta SET last_msg_seq=?, updated_at=?"
+                   " WHERE channel_id=? AND user_id=?"))
+        return false;
+    q.bind(1, (int64_t)lastMsgSeq);
+    q.bind(2, (int64_t)nowMs());
+    q.bind(3, channelId);
+    q.bind(4, userId);
+    q.step();
+    return q.isDone() && m_db->changes() > 0;
+}
+
+vector<JZChatChannelState> JZAgentChatStore::listChannelStates() const
+{
+    vector<JZChatChannelState> out;
+    if (!m_db)
+        return out;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "SELECT channel_id, user_id, current_epoch, task_id, ctx_id, last_msg_seq,"
+                   " updated_at FROM channel_meta ORDER BY updated_at DESC"))
+        return out;
+    while (q.step())
+    {
+        JZChatChannelState s;
+        s.channelId = q.columnText(0);
+        s.userId = q.columnText(1);
+        s.currentEpoch = q.columnInt(2);
+        s.taskId = q.columnText(3);
+        s.ctxId = q.columnText(4);
+        s.lastMsgSeq = q.columnInt64(5);
+        s.updatedAt = q.columnInt64(6);
+        out.push_back(s);
+    }
+    return out;
+}
+
+bool JZAgentChatStore::appendEpoch(const JZChatEpoch &e)
+{
+    if (!m_db || e.channelId.empty() || e.userId.empty() || e.taskId.empty() || e.ctxId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "INSERT INTO channel_epochs(channel_id, user_id, epoch, task_id, ctx_id,"
+                   " reason, seq_from, seq_to, created_at) VALUES(?,?,?,?,?,?,?,?,?)"
+                   " ON CONFLICT(channel_id, user_id, epoch) DO UPDATE SET"
+                   " task_id=excluded.task_id, ctx_id=excluded.ctx_id, reason=excluded.reason,"
+                   " seq_from=excluded.seq_from, seq_to=excluded.seq_to"))
+        return false;
+    q.bind(1, e.channelId);
+    q.bind(2, e.userId);
+    q.bind(3, e.epoch);
+    q.bind(4, e.taskId);
+    q.bind(5, e.ctxId);
+    q.bind(6, e.reason);
+    q.bind(7, (int64_t)e.seqFrom);
+    q.bind(8, (int64_t)e.seqTo);
+    q.bind(9, (int64_t)(e.createdAt > 0 ? e.createdAt : nowMs()));
+    q.step();
+    return q.isDone();
+}
+
+vector<JZChatEpoch> JZAgentChatStore::listEpochs(const std::string &channelId,
+                                                 const std::string &userId) const
+{
+    vector<JZChatEpoch> out;
+    if (!m_db || channelId.empty() || userId.empty())
+        return out;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "SELECT epoch, task_id, ctx_id, reason, seq_from, seq_to, created_at"
+                   " FROM channel_epochs WHERE channel_id=? AND user_id=? ORDER BY epoch DESC"))
+        return out;
+    q.bind(1, channelId);
+    q.bind(2, userId);
+    while (q.step())
+    {
+        JZChatEpoch e;
+        e.channelId = channelId;
+        e.userId = userId;
+        e.epoch = q.columnInt(0);
+        e.taskId = q.columnText(1);
+        e.ctxId = q.columnText(2);
+        e.reason = q.columnText(3);
+        e.seqFrom = q.columnInt64(4);
+        e.seqTo = q.columnInt64(5);
+        e.createdAt = q.columnInt64(6);
+        out.push_back(e);
+    }
+    return out;
+}
+
+bool JZAgentChatStore::deleteChannelStates(const std::string &channelId)
+{
+    if (!m_db || channelId.empty())
+        return false;
+    {
+        JZSqlQuery q;
+        if (!q.prepare(*m_db, "DELETE FROM channel_meta WHERE channel_id=?"))
+            return false;
+        q.bind(1, channelId);
+        q.step();
+    }
+    {
+        JZSqlQuery q;
+        if (!q.prepare(*m_db, "DELETE FROM channel_epochs WHERE channel_id=?"))
+            return false;
+        q.bind(1, channelId);
+        q.step();
+    }
+    return true;
 }

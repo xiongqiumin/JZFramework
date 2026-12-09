@@ -149,9 +149,9 @@
     JZ.api('/api/admin/space/detail?id=' + encodeURIComponent(id)).then(function (sp) {
       S.spaceMembers = sp.members || [];
       const members = S.spaceMembers.map(function (m) {
-        return '<span class="chip">' + JZ.esc(m.name || m.refId) +
+        return '<span class="chip">' + JZ.esc(m.name || m.userId) +
           (m.kind === 'bot' ? ' <span style="opacity:.6">BOT</span>' : '') +
-          '<span class="x" data-rm="' + JZ.esc(m.kind) + '|' + JZ.esc(m.refId) + '">×</span></span>';
+          '<span class="x" data-rm="' + JZ.esc(m.kind) + '|' + JZ.esc(m.userId) + '">×</span></span>';
       }).join('') || '<span class="empty">还没有成员</span>';
 
       $('spaceDetail').innerHTML =
@@ -210,7 +210,7 @@
   function inviteDialog(spaceId) {
     JZ.api('/api/admin/bots').then(function (bj) {
       const bots = bj.bots || [];
-      const inSpace = (S.spaceMembers || []).map(function (m) { return m.kind + '|' + m.refId; });
+      const inSpace = (S.spaceMembers || []).map(function (m) { return m.kind + '|' + m.userId; });
       const candidates = [];
       S.users.forEach(function (u) {
         if (u.status === 'active' && inSpace.indexOf('user|' + u.id) < 0) {
@@ -218,8 +218,8 @@
         }
       });
       bots.forEach(function (b) {
-        if (inSpace.indexOf('bot|' + b.key) < 0) {
-          candidates.push({ kind: 'bot', id: b.key, name: b.name + (b.online ? '' : '（离线）') });
+        if (inSpace.indexOf('bot|' + b.userId) < 0) {
+          candidates.push({ kind: 'bot', id: b.userId, name: b.name + (b.online ? '' : '（离线）') });
         }
       });
       const opts = candidates.map(function (c) {
@@ -249,32 +249,110 @@
   }
 
   // ---------------------------------------------------------------- bot
+  // 定义在 server(bots 表), 管理台直接增删改; cli 只在派活时收下定义并执行。
   function renderBots() {
     const tb = $('botTable').querySelector('tbody');
-    tb.innerHTML = S.bots.map(function (b) {
+    tb.innerHTML = S.bots.map(function (b, i) {
       return '<tr>' +
         '<td>' + JZ.esc(b.name) + '</td>' +
-        '<td class="jz-table__mono">' + JZ.esc(b.id) + '</td>' +
-        '<td>' + JZ.esc(b.agentName) + '</td>' +
+        '<td class="jz-table__mono">' + JZ.esc(b.userId) + '</td>' +
+        '<td>' + JZ.esc(b.agentName || b.agentId) + '</td>' +
         '<td class="jz-table__mono">' + JZ.esc(b.dir || '—') + '</td>' +
+        '<td class="jz-table__mono">' + JZ.esc(b.model || '继承') + '</td>' +
         '<td class="jz-table__mono">' + JZ.esc((b.tools || []).join(', ') || '继承全部') + '</td>' +
-        '<td>' + (b.online
-          ? '<span class="jz-badge jz-badge--ok">在线</span>'
-          : '<span class="jz-badge jz-badge--warn">离线</span>') + '</td>' +
+        '<td>' + (!b.enabled
+          ? '<span class="jz-badge jz-badge--warn">已停用</span>'
+          : (b.online
+            ? '<span class="jz-badge jz-badge--ok">在线</span>'
+            : '<span class="jz-badge jz-badge--warn">离线</span>')) + '</td>' +
+        '<td class="jz-table__num">' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-bot-edit="' + i + '">编辑</button> ' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-bot-del="' + i + '">删除</button>' +
+        '</td>' +
         '</tr>';
-    }).join('') || '<tr><td colspan="6" class="empty">还没有 cli 上报 bot（在 cli 配置里加 bots[] 后重启）</td></tr>';
+    }).join('') || '<tr><td colspan="8" class="empty">还没有 bot，点右上「+ 新建 bot」创建</td></tr>';
   }
 
   function loadBots() {
     return JZ.api('/api/admin/bots').then(function (j) {
       S.bots = j.bots || [];
       renderBots();
+      if (!$('botTable').dataset.bound) {
+        $('botTable').dataset.bound = '1';
+        $('botTable').addEventListener('click', function (e) {
+          const ed = e.target.getAttribute && e.target.getAttribute('data-bot-edit');
+          const del = e.target.getAttribute && e.target.getAttribute('data-bot-del');
+          if (ed !== null && ed !== undefined) {
+            const b = S.bots[Number(ed)];
+            if (b) botDialog(b);
+          } else if (del !== null && del !== undefined) {
+            const b = S.bots[Number(del)];
+            if (!b) return;
+            if (!confirm('删除 bot「' + b.name + '」？定义会删掉，历史消息保留。')) return;
+            JZ.api('/api/admin/bots', { method: 'POST', body: { action: 'delete', userId: b.userId } })
+              .then(function () { loadBots(); JZ.toast('已删除', 'ok'); })
+              .catch(function (err) { JZ.toast(err.message, 'fail'); });
+          }
+        });
+      }
+    });
+  }
+
+  function botDialog(bot) {
+    const isNew = !bot;
+    const b = bot || { name: '', agentId: '', dir: '', model: '', description: '', tools: [], memory: null, enabled: true };
+    const tools = (b.tools || []).join(', ');
+    const mem = b.memory === true ? '1' : (b.memory === false ? '0' : '');
+    const body =
+      '<div class="jz-field"><label class="jz-label">名字</label>' +
+      '<input class="jz-input" id="botName" value="' + JZ.esc(b.name) + '"></div>' +
+      '<div class="jz-field"><label class="jz-label">所属 cli（agentId）</label>' +
+      '<input class="jz-input" id="botAgent" value="' + JZ.esc(b.agentId) + '" placeholder="例: cli-test"></div>' +
+      '<div class="jz-field"><label class="jz-label">人格 / 提示词</label>' +
+      '<textarea class="jz-input" id="botDesc" rows="3">' + JZ.esc(b.description) + '</textarea></div>' +
+      '<div class="jz-field"><label class="jz-label">产物目录（相对 cli rootDir，空 = bots/&lt;id&gt;）</label>' +
+      '<input class="jz-input" id="botDir" value="' + JZ.esc(b.dir) + '"></div>' +
+      '<div class="jz-field"><label class="jz-label">固定模型（空 = 继承 cli）</label>' +
+      '<input class="jz-input" id="botModel" value="' + JZ.esc(b.model) + '"></div>' +
+      '<div class="jz-field"><label class="jz-label">工具白名单（逗号分隔，空 = 继承全部）</label>' +
+      '<input class="jz-input" id="botTools" value="' + JZ.esc(tools) + '"></div>' +
+      '<div class="jz-field"><label class="jz-label">记忆（空 = 继承，1 = 开，0 = 关）</label>' +
+      '<input class="jz-input" id="botMem" value="' + mem + '"></div>';
+    dialog(isNew ? '新建 bot' : '编辑 bot：' + b.name, body,
+      '<button class="jz-btn jz-btn--primary" id="botOk">保存</button>' +
+      '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+    $('botOk').addEventListener('click', function () {
+      const payload = {
+        action: isNew ? 'create' : 'update',
+        name: $('botName').value.trim(),
+        agentId: $('botAgent').value.trim(),
+        description: $('botDesc').value,
+        dir: $('botDir').value.trim(),
+        model: $('botModel').value.trim(),
+        memory: null
+      };
+      if (!isNew) payload.userId = b.userId;
+      if (!payload.name) { JZ.toast('名字不能为空', 'warn'); return; }
+      const memVal = $('botMem').value.trim();
+      if (memVal === '1') payload.memory = true;
+      else if (memVal === '0') payload.memory = false;
+      payload.tools = $('botTools').value.split(',')
+        .map(function (s) { return s.trim(); })
+        .filter(function (s) { return s; });
+      JZ.api('/api/admin/bots', { method: 'POST', body: payload })
+        .then(function () {
+          $('dlg').hidden = true;
+          loadBots();
+          JZ.toast('已保存', 'ok');
+        })
+        .catch(function (err) { JZ.toast(err.message, 'fail'); });
     });
   }
 
   $('btnRefreshBots').addEventListener('click', function () {
     loadBots().then(function () { JZ.toast('已刷新', 'ok'); });
   });
+  $('btnNewBot').addEventListener('click', function () { botDialog(null); });
 
   // ---------------------------------------------------------------- 骨架
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
@@ -459,7 +537,7 @@
           '<td class="jz-table__mono">' + JZ.fmtTime(r.startMs) + '</td>' +
           '<td>' + JZ.esc(r.userName) + '</td>' +
           '<td>' + JZ.esc(r.agentId || '-') + '</td>' +
-          '<td>' + JZ.esc(r.botKey || '-') + '</td>' +
+          '<td>' + JZ.esc(r.userId || '-') + '</td>' +
           '<td>' + st + '</td>' +
           '<td class="jz-table__num">' + (r.requests || 0) + '</td>' +
           '<td class="jz-table__num">' + fmtCount(r.prompt) + '</td>' +
@@ -480,7 +558,7 @@
   function ctxAction(row, action) {
     if (action === 'reset' && !confirm('重置该群聊上下文？旧上下文会归档，下次 @bot 从全新上下文开始。')) return;
     JZ.api('/api/admin/chat/context', { method: 'POST', body: {
-      action: action, channelId: row.channelId, botKey: row.botKey
+      action: action, channelId: row.channelId, userId: row.userId
     } }).then(function (j) {
       JZ.toast(j.msg || (action === 'compress' ? '压缩任务已下发' : '已重置'), 'ok');
       loadCtx();
@@ -495,21 +573,21 @@
       tb.innerHTML = rows.map(function (r) {
         return '<tr>' +
           '<td>' + JZ.esc(r.channelName || r.channelId) + '</td>' +
-          '<td>' + JZ.esc(r.botName || r.botKey) + '</td>' +
+          '<td>' + JZ.esc(r.botName || r.userId) + '</td>' +
           '<td class="jz-table__num" title="' + JZ.esc(r.ctxId || '') + '">e' + (r.epoch || 1) + '</td>' +
           '<td class="jz-table__num">' + (r.msgCount || 0) + '</td>' +
           '<td class="jz-table__mono">' + (r.lastMs ? JZ.fmtTime(r.lastMs) : '—') + '</td>' +
           '<td class="jz-table__num">' +
           '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-ctx="compress"' +
-          ' data-cid="' + JZ.esc(r.channelId) + '" data-bk="' + JZ.esc(r.botKey) + '">压缩</button> ' +
+          ' data-cid="' + JZ.esc(r.channelId) + '" data-bk="' + JZ.esc(r.userId) + '">压缩</button> ' +
           '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-ctx="reset"' +
-          ' data-cid="' + JZ.esc(r.channelId) + '" data-bk="' + JZ.esc(r.botKey) + '">重置</button>' +
+          ' data-cid="' + JZ.esc(r.channelId) + '" data-bk="' + JZ.esc(r.userId) + '">重置</button>' +
           '</td></tr>';
       }).join('') || '<tr><td colspan="6" class="empty">还没有群聊上下文（先让 bot 在群里派过活）</td></tr>';
 
       Array.prototype.forEach.call(tb.querySelectorAll('[data-ctx]'), function (el) {
         el.addEventListener('click', function () {
-          ctxAction({ channelId: el.dataset.cid, botKey: el.dataset.bk }, el.dataset.ctx);
+          ctxAction({ channelId: el.dataset.cid, userId: el.dataset.bk }, el.dataset.ctx);
         });
       });
     }).catch(function (e) {

@@ -890,16 +890,28 @@ private:
             });
     }
 
+    // bot 定义现在存在 server 的 bots 表(不再由 cli 上报), 测试里直接建一个挂到
+    // 本用例启动的 cli(agentId=cli-test) 上, 定义与 writeConfigs 写的一致。
     void stepFetchBots()
     {
-        m_http->get(m_httpBase + "/api/admin/bots", m_adminToken, 10000,
+        Json::Value body(Json::objectValue);
+        body["action"] = "create";
+        body["agentId"] = "cli-test";
+        body["name"] = "评测Bot";
+        body["dir"] = "bot-1";
+        body["model"] = m_llm.name;
+        Json::Value tools(Json::arrayValue);
+        tools.append("file_sync");
+        tools.append("write_file");
+        tools.append("group_info");
+        body["tools"] = tools;
+        m_http->post(m_httpBase + "/api/admin/bots", m_adminToken, body, 10000,
             [this](int st, const Json::Value &j, const std::string &err) {
-                if (st != 200 || !j.isObject()) { failCase("拉 bot 清单失败: " + jsonErr(st, j, err)); return; }
-                const Json::Value &bots = j["bots"];
-                if (!bots.isArray() || bots.size() == 0) { failCase("没有 bot 可派活"); return; }
-                m_botKey = bots[0].get("key", "").asString();
-                m_botName = bots[0].get("name", "").asString();
-                if (m_botKey.empty()) { failCase("bot 清单缺 key"); return; }
+                if (st != 200 || !j.isObject()) { failCase("建 bot 失败: " + jsonErr(st, j, err)); return; }
+                const Json::Value &bot = j["bot"];
+                m_botKey = bot.get("id", "").asString();
+                m_botName = bot.get("name", "").asString();
+                if (m_botKey.empty()) { failCase("建 bot 响应缺 id"); return; }
                 stepAddBot();
             });
     }

@@ -301,20 +301,58 @@ std::string JZAgentCli::resolveModelName(const Json::Value &req, std::string &er
     return want;
 }
 
-const JZCliBotConfig *JZAgentCli::resolveBot(const Json::Value &req) const
+bool JZAgentCli::resolveBot(const Json::Value &req, JZCliBotConfig &out) const
 {
     if (!req.isObject() || !req.isMember("bot") || !req["bot"].isString())
-        return nullptr;
+        return false;
     const std::string id = req["bot"].asString();
     if (id.empty())
-        return nullptr;
+        return false;
     for (const JZCliBotConfig &b : m_config.bots)
     {
         if (b.id == id)
-            return &b;
+        {
+            out = b;
+            return true;
+        }
     }
-    jzWarning() << "任务请求里的 bot 不在配置中, 已按普通任务执行:" << id.c_str();
-    return nullptr;
+    // 本地没配这个 id: 用 server 下发的定义(bots 表权威在服务端)。
+    if (req.isMember("botConfig") && req["botConfig"].isObject())
+    {
+        const Json::Value &j = req["botConfig"];
+        out = JZCliBotConfig();
+        out.id = id;
+        out.name = j.get("name", id).asString();
+        out.description = j.get("description", "").asString();
+        out.dir = j.get("dir", "").asString();
+        out.model = j.get("model", "").asString();
+        if (j.isMember("memory") && j["memory"].isBool())
+            out.memoryOverride = j["memory"].asBool() ? 1 : 0;
+        if (j.isMember("tools") && j["tools"].isArray())
+        {
+            for (Json::ArrayIndex i = 0; i < j["tools"].size(); ++i)
+                if (j["tools"][i].isString())
+                    out.tools.push_back(j["tools"][i].asString());
+        }
+        // dir 空 = 这个 bot 独占 bots/<id>; 与配置解析同规则(不让 id 拼到工作区外)。
+        if (out.dir.empty())
+        {
+            std::string safe = id;
+            for (char &c : safe)
+            {
+                if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+                    c == '"' || c == '<' || c == '>' || c == '|')
+                    c = '_';
+            }
+            out.dir = "bots/" + safe;
+        }
+        if (out.name.empty())
+            out.name = id;
+        jzInfo() << "bot 用 server 下发的定义执行:" << id.c_str();
+        return true;
+    }
+    jzWarning() << "任务请求里的 bot 既不在配置中也没有下发定义, 已按普通任务执行:" << id.c_str();
+    return false;
 }
 
 static bool isAbsPath(const std::string &p)
@@ -521,7 +559,9 @@ void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Jso
         if (respond) respond(e);
         return;
     }
-    const JZCliBotConfig *bot = resolveBot(req);
+    JZCliBotConfig botCfg;
+    const bool hasBot = resolveBot(req, botCfg);
+    const JZCliBotConfig *bot = hasBot ? &botCfg : nullptr;
     if (m_pending.empty())
     {
         std::string error;

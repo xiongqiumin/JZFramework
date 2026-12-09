@@ -131,13 +131,14 @@
   <!-- bot -->
   <div class="panel" data-panel="bots">
     <div class="bar">
-      <span class="jz-label" style="margin:0">bot 定义在 cli 配置的 <code>bots[]</code> 里；这里只列出已上报的</span>
+      <span class="jz-label" style="margin:0">bot 定义存在 server 的 <code>bots</code> 表（主键就是 users.id）；换 cli 只改「所属 cli」</span>
       <span class="sp"></span>
       <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshBots">刷新</button>
+      <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewBot">+ 新建 bot</button>
     </div>
     <div class="jz-table-wrap">
       <table class="jz-table" id="botTable">
-        <thead><tr><th>名称</th><th>id</th><th>所属 cli</th><th>目录</th><th>工具</th><th>状态</th></tr></thead>
+        <thead><tr><th>名称</th><th>id (users.id)</th><th>所属 cli</th><th>目录</th><th>模型</th><th>工具</th><th>状态</th><th class="jz-table__num">操作</th></tr></thead>
         <tbody></tbody>
       </table>
     </div>

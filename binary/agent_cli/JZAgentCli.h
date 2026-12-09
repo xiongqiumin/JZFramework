@@ -91,8 +91,9 @@ public:
     // bot: 非空时按它的 dir/tools/model/persona 覆盖这条任务的配置(群聊派活用)
     JZAgentCliTask *acquireTask(const std::string &wantRoot, const std::string &wantModel,
                                 const JZCliBotConfig *bot, std::string &error);
-    // 任务请求里的 bot id(群里 @ 到的那个); 空/查不到 = 不覆盖
-    const JZCliBotConfig *resolveBot(const Json::Value &req) const;
+    // 任务请求里的 bot: 先按 id 找本地配置; 本地没有则用 server 随任务下发的
+    // req.botConfig(定义权威在 server 的 bots 表)。都没有 = 不覆盖, 按普通任务跑。
+    bool resolveBot(const Json::Value &req, JZCliBotConfig &out) const;
     // 任务结束: 从池里摘掉并 deleteLater(一次性对象)
     void releaseTask(JZAgentCliTask *task);
     // 任务请求里的 rootDir(网页上切换目录): 空 = 用配置; 不是目录则返回空并给 error

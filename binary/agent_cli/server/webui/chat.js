@@ -33,9 +33,9 @@
     return s ? s.slice(0, 1).toUpperCase() : '?';
   }
 
-  // 成员里的"我": 群成员同时包含 user 和 bot, 只有 user 且 refId == 自己的 id 才是自己
+  // 成员里的"我": 群成员同时包含 user 和 bot, 只有 user 且 userId == 自己的 id 才是自己
   function isMe(m) {
-    return !!(m && m.kind === 'user' && S.me && m.refId === S.me.id);
+    return !!(m && m.kind === 'user' && S.me && m.userId === S.me.id);
   }
 
   function escRe(s) {
@@ -82,7 +82,7 @@
   // 这条消息有没有 @ 我: 优先用服务端存的 mentions, 老消息没有就退回文本匹配
   function mentionedMe(m) {
     if (m.kind === 'system' || !S.me) return false;
-    if (m.senderId === S.me.id) return false;
+    if (m.userId === S.me.id) return false;
     if (Array.isArray(m.mentions) && m.mentions.length) {
       return m.mentions.some(function (x) { return x && x.kind === 'user' && x.id === S.me.id; });
     }
@@ -128,7 +128,7 @@
       const el = document.createElement('div');
       const isBot = m.kind === 'bot';
       // 状态以服务端推来的 chat_bot_state 为准(它带最新在线/忙/失败), 没推过才用进群快照
-      const st = (isBot && S.botState[m.refId]) || m;
+      const st = (isBot && S.botState[m.userId]) || m;
       const isFail = isBot && !!st.failed;
       const online = st.online !== false;
       const busy = isBot && !isFail && online && !!st.busy;
@@ -143,7 +143,7 @@
       else if (isBot && online) stTag = '空闲';
       el.className = 'member' + (isBot ? ' bot' : '') + (online ? ' is-online' : '') +
         (isFail ? ' is-fail' : '') + (busy ? ' is-busy' : '');
-      el.dataset.key = m.refId || '';          // 增量更新时定位
+      el.dataset.key = m.userId || '';         // 增量更新时定位
       el.innerHTML = '<span class="dot"></span>' +
         '<span class="name">' + JZ.esc(m.name) + '</span>' +
         (stTag ? '<span class="st">' + stTag + '</span>' : '') +
@@ -184,7 +184,7 @@
   function recoverBot(m, resetContext) {
     JZ.api('/api/admin/chat/health', {
       method: 'POST',
-      body: { channelId: S.channel.id, botKey: m.refId, action: 'recover', resetContext: resetContext }
+      body: { channelId: S.channel.id, botKey: m.userId, action: 'recover', resetContext: resetContext }
     }).then(function () {
       $('dlg').hidden = true;
       JZ.toast(resetContext ? '已恢复，并重置了上下文' : '已恢复，bot 可继续服务', 'ok');
@@ -350,9 +350,9 @@
     });
     let html = '<div class="msg ' + (isBot ? 'msg--bot' : 'msg--user') + (atMe ? ' msg--at-me' : '') +
       '" data-id="' + JZ.esc(m.id) + '">' +
-      '<div class="msg-avatar">' + JZ.esc(avatarChar(m.senderName)) + '</div>' +
+      '<div class="msg-avatar">' + JZ.esc(avatarChar(m.userName)) + '</div>' +
       '<div class="msg-body">' +
-      '<div class="msg-hd"><span class="msg-name">' + JZ.esc(m.senderName) + '</span>' +
+      '<div class="msg-hd"><span class="msg-name">' + JZ.esc(m.userName) + '</span>' +
       (isBot ? '<span class="msg-badge">BOT</span>' : '') +
       (atMe ? '<span class="msg-badge msg-badge--at">提到了我</span>' : '') +
       '<span class="msg-time">' + JZ.fmtTime(m.createdAt) + '</span></div>' +
@@ -363,12 +363,12 @@
     html += '<div class="msg-tools">';
     if (m.taskId && S.me && isAdminRole(S.me.role)) {
       // 任务详情 → 控制台对话: /agent?id=<agent>&task=<taskId>, 管理员可继续说, 回复自动回群
-      const ag = String(m.senderId || '').split('#')[0];
+      const ag = m.agentId || '';
       const q = ag ? '?id=' + encodeURIComponent(ag) + '&task=' : '?task=';
       html += '<a class="msg-tool" href="/agent' + q + encodeURIComponent(m.taskId) +
         '" target="_blank" rel="noopener">去控制台继续 ↗</a>';
     }
-    if (S.me && (isAdminRole(S.me.role) || m.senderId === S.me.id)) {
+    if (S.me && (isAdminRole(S.me.role) || m.userId === S.me.id)) {
       html += '<button class="msg-tool" data-del="' + JZ.esc(m.id) + '">删除</button>';
     }
     html += '</div></div></div>';
@@ -753,7 +753,7 @@
     const out = [];
     S.members.forEach(function (m) {
       if (text.indexOf('@' + m.name) >= 0) {
-        out.push({ kind: m.kind, id: m.refId, name: m.name });
+        out.push({ kind: m.kind, id: m.userId, name: m.name });
       }
     });
     return out;
@@ -900,7 +900,7 @@
       if (!S.channel || v.spaceId !== S.channel.spaceId) return;
       S.botState = {};
       (v.bots || []).forEach(function (b) {
-        if (b && b.botKey) S.botState[b.botKey] = b;
+        if (b && b.userId) S.botState[b.userId] = b;
       });
       renderMembers();
     });
@@ -910,10 +910,10 @@
     es.addEventListener('chat_typing', function (e) {
       let v;
       try { v = JSON.parse(e.data); } catch (_) { return; }
-      if (!S.channel || v.channelId !== S.channel.id || !v.botKey) return;
-      const cur = S.botState[v.botKey];
+      if (!S.channel || v.channelId !== S.channel.id || !v.userId) return;
+      const cur = S.botState[v.userId];
       if (cur && cur.busy === !!v.on) return;      // 当前认知已经一致, 不重画
-      S.botState[v.botKey] = Object.assign({}, cur || {}, { busy: !!v.on });
+      S.botState[v.userId] = Object.assign({}, cur || {}, { busy: !!v.on });
       renderMembers();
     });
 
@@ -1028,7 +1028,10 @@
     const id = e.target.getAttribute && e.target.getAttribute('data-del');
     if (!id) return;
     if (!confirm('删除这条消息?')) return;
-    JZ.api('/api/messages/delete', { method: 'POST', body: { id: id } })
+    JZ.api('/api/messages/delete', {
+      method: 'POST',
+      body: { id: id, channelId: S.channel ? S.channel.id : '' }
+    })
       .catch(function (err) { JZ.toast('删除失败: ' + err.message, 'fail'); });
   });
 

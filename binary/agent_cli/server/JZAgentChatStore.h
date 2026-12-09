@@ -69,16 +69,61 @@ struct JZChatMessage
     std::string id;
     std::string channelId;
     long long seq = 0;
-    std::string senderKind;  // user / bot / system
-    std::string senderId;    // userId, 或 "agentId#botId"
+    std::string senderKind;  // user / bot / system  (库里列名 user_kind)
+    std::string senderId;    // users.id (bot 也是 users 一行)
     std::string senderName;
     std::string text;
     std::string taskId;
+    std::string ctxId;          // 该任务对应的上下文(派活后回填)
     std::string mentionsJson;   // [{kind,id,name}]
     std::string linksJson;      // [{url,title}]  html 快照条目
     std::string imagesJson;     // [dataUrl,...]  图片附件(多模态)
     long long createdAt = 0;
     bool deleted = false;
+};
+
+// bot = users 里 role='bot' 的一行 + 这张表里的定义。主键就是 users.id,
+// 换 cli 只改 agent_id, 其余(成员/消息/群状态)一处都不用动。
+struct JZChatBot
+{
+    std::string userId;
+    std::string agentId;         // 指派到哪个 cli
+    std::string name;
+    std::string description;     // 人格/提示词
+    std::string dir;             // 产物目录, 相对 cli rootDir; 空 = bots/<userId>
+    std::string model;           // 固定模型名(不继承 cli selectedModel)
+    std::string toolsJson;       // 工具名白名单, '[]' = 继承
+    int memoryOverride = -1;     // -1 继承 / 0 关 / 1 开
+    bool enabled = true;
+    long long createdAt = 0;
+    long long updatedAt = 0;
+    std::string createdBy;
+};
+
+// 一个群聊 id(channelId + userId) 的当前推进状态。换 cli/换代都不变。
+struct JZChatChannelState
+{
+    std::string channelId;
+    std::string userId;
+    int currentEpoch = 1;
+    std::string taskId;
+    std::string ctxId;
+    long long lastMsgSeq = 0;
+    long long updatedAt = 0;
+};
+
+// 一代上下文: epoch 从 1 递增, 一个 taskId 一个 ctx 文件。
+struct JZChatEpoch
+{
+    std::string channelId;
+    std::string userId;
+    int epoch = 1;
+    std::string taskId;
+    std::string ctxId;
+    std::string reason;          // init / compress / manual
+    long long seqFrom = 0;
+    long long seqTo = 0;
+    long long createdAt = 0;
 };
 
 class JZAgentChatStore
@@ -133,9 +178,9 @@ public:
     std::vector<JZChatSpace> listSpaces() const;
     std::vector<JZChatSpace> spacesOfUser(const std::string &userId) const;
     bool deleteSpace(const std::string &id);
-    // 成员: kind = user / bot, refId 对 bot 是 "agentId#botId"
-    bool addMember(const std::string &spaceId, const std::string &kind, const std::string &refId);
-    bool removeMember(const std::string &spaceId, const std::string &kind, const std::string &refId);
+    // 成员: kind = user / bot(只是标签, 权威是 users.role), userId = users.id
+    bool addMember(const std::string &spaceId, const std::string &kind, const std::string &userId);
+    bool removeMember(const std::string &spaceId, const std::string &kind, const std::string &userId);
     std::vector<std::pair<std::string, std::string> > spaceMembers(const std::string &spaceId) const;
     bool isSpaceMember(const std::string &spaceId, const std::string &userId) const;
 
@@ -148,17 +193,47 @@ public:
     std::vector<JZChatChannel> listChannels(const std::string &spaceId) const;
     bool deleteChannel(const std::string &id);
 
+    // ---- bot 定义(bot 是 users 一行 + bots 一行) ----
+    // createBot 同时建 users(role='bot', 无密码) 与 bots 行
+    bool createBot(const JZChatBot &b, std::string &error);
+    bool updateBot(const JZChatBot &b);
+    bool findBot(const std::string &userId, JZChatBot &out) const;
+    std::vector<JZChatBot> listBots() const;
+    // 删 bot = 删 users 行 + bots 行(历史消息保留)
+    bool deleteBot(const std::string &userId);
+
+    // ---- 群聊推进状态(一个 channelId + userId 一行) ----
+    bool getChannelState(const std::string &channelId, const std::string &userId,
+                         JZChatChannelState &out) const;
+    bool upsertChannelState(const JZChatChannelState &st);
+    std::vector<JZChatChannelState> listChannelStates() const;
+    bool appendEpoch(const JZChatEpoch &e);
+    std::vector<JZChatEpoch> listEpochs(const std::string &channelId,
+                                        const std::string &userId) const;
+    // 只更新派活游标(热路径, 不碰其它列)
+    bool setChannelLastSeq(const std::string &channelId, const std::string &userId,
+                           long long lastMsgSeq);
+    bool deleteChannelStates(const std::string &channelId);
+
     // 追加一条消息: 内部按 channel 取 max(seq)+1, 返回带 id/seq/createdAt 的完整记录
     bool addMessage(JZChatMessage &msg, std::string &error);
     // afterSeq >= 0: 增量; beforeSeq > 0: 往前翻; 都是升序返回
     std::vector<JZChatMessage> listMessages(const std::string &channelId, long long afterSeq,
                                             long long beforeSeq, int limit) const;
-    bool findMessage(const std::string &id, JZChatMessage &out) const;
-    bool deleteMessage(const std::string &id);
+    bool findMessage(const std::string &channelId, const std::string &id,
+                     JZChatMessage &out) const;
+    bool deleteMessage(const std::string &channelId, const std::string &id);
     int messageCount(const std::string &channelId) const;
+    // 回填这条消息触发的任务(派活成功后调)
+    bool setMessageTask(const std::string &channelId, const std::string &id,
+                        const std::string &taskId, const std::string &ctxId);
 
 private:
     std::string nextId(const char *prefix);
+    // 一群一表: 表名 = msg_<channelId>。channelId 只允许 [A-Za-z0-9_-]。
+    bool ensureMessageTable(const std::string &channelId);
+    std::string msgTable(const std::string &channelId) const;
+    void dropMessageTable(const std::string &channelId);
 
     JZSqlDatabase *m_db = nullptr;
     std::string m_dataDir;

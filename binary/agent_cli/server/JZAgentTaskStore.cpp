@@ -358,7 +358,7 @@ bool JZAgentTaskStore::loadBillingRows(std::vector<JZAgentTaskRecord> &out) cons
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "SELECT task_id, agent_id, state, context_id, origin, start_ms,"
-                   " submitter_id, billing_json FROM tasks ORDER BY ord ASC"))
+                   " submitter_id, billing_json, usage_json FROM tasks ORDER BY ord ASC"))
         return false;
     while (q.step())
     {
@@ -371,6 +371,7 @@ bool JZAgentTaskStore::loadBillingRows(std::vector<JZAgentTaskRecord> &out) cons
         r.startMs = q.columnInt64(5);
         r.submitterId = q.columnText(6);
         r.billing = jsonFromStoredText(q.columnText(7));
+        r.usage = jsonFromStoredText(q.columnText(8));   // 上下文管理页要用 context_tokens
         out.push_back(std::move(r));
     }
     return true;

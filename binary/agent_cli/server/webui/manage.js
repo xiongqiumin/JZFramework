@@ -588,8 +588,10 @@
         return '<tr>' +
           '<td>' + JZ.esc(r.channelName || r.channelId) + '</td>' +
           '<td>' + JZ.esc(r.botName || r.userId) + '</td>' +
-          '<td class="jz-table__num" title="' + JZ.esc(r.ctxId || '') + '">e' + (r.epoch || 1) + '</td>' +
-          '<td class="jz-table__num">' + (r.msgCount || 0) + '</td>' +
+          '<td class="jz-table__mono" title="' + JZ.esc(r.ctxId || '') + '">e' + (r.epoch || 1) + '</td>' +
+          '<td title="当前上下文 ' + fmtCount(r.ctxTokens) + ' tok；该代共 ' + (r.msgCount || 0) + ' 条消息；' +
+            JZ.esc(r.ctxId || '') + '">' +
+            (r.ctxTokens ? fmtCount(r.ctxTokens) + ' tok' : '—') + '</td>' +
           '<td class="jz-table__mono">' + (r.lastMs ? JZ.fmtTime(r.lastMs) : '—') + '</td>' +
           '<td class="jz-table__num">' +
           '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-ctx="compress"' +

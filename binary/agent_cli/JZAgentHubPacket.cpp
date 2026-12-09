@@ -200,20 +200,20 @@ void JZHubPackTaskInputMiss::loadFromStream(JZDataStream &s)
     s >> taskId >> text;
 }
 
-// ---- taskTurnTimeout(server -> cli: 单轮时长超限提示) ----
-int JZHubPackTaskTurnTimeout::packetType() const
+// ---- taskInterrupt(server -> cli: 打断在跑任务, 下发收尾提示词) ----
+int JZHubPackTaskInterrupt::packetType() const
 {
-    return HubPack_taskTurnTimeout;
+    return HubPack_taskInterrupt;
 }
 
-void JZHubPackTaskTurnTimeout::saveToStream(JZDataStream &s) const
+void JZHubPackTaskInterrupt::saveToStream(JZDataStream &s) const
 {
-    s << taskId;
+    s << taskId << text;
 }
 
-void JZHubPackTaskTurnTimeout::loadFromStream(JZDataStream &s)
+void JZHubPackTaskInterrupt::loadFromStream(JZDataStream &s)
 {
-    s >> taskId;
+    s >> taskId >> text;
 }
 
 // ---- reset ----
@@ -354,6 +354,43 @@ void JZHubPackGroupInfoAck::loadFromStream(JZDataStream &s)
     encoding = readOptionalEncoding(s);
 }
 
+// ---- botCallReq(cli -> server) ----
+int JZHubPackBotCallReq::packetType() const
+{
+    return HubPack_botCallReq;
+}
+
+void JZHubPackBotCallReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << parentTaskId << target << text;
+}
+
+void JZHubPackBotCallReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> parentTaskId >> target >> text;
+}
+
+// ---- botCallAck ----
+JZHubPackBotCallAck::JZHubPackBotCallAck()
+{
+    ok = false;
+}
+
+int JZHubPackBotCallAck::packetType() const
+{
+    return HubPack_botCallAck;
+}
+
+void JZHubPackBotCallAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << taskId << botName;
+}
+
+void JZHubPackBotCallAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> taskId >> botName;
+}
+
 bool hubPackZipEncode(const std::string &plain, std::string &wire, uint8_t &encoding)
 {
     return hubZipEncode(plain, wire, encoding);
@@ -397,10 +434,12 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackTaskEnd>(HubPack_taskEnd);
         m->registPack<JZHubPackTaskInput>(HubPack_taskInput);
         m->registPack<JZHubPackTaskInputMiss>(HubPack_taskInputMiss);
-        m->registPack<JZHubPackTaskTurnTimeout>(HubPack_taskTurnTimeout);
+        m->registPack<JZHubPackTaskInterrupt>(HubPack_taskInterrupt);
         m->registPack<JZHubPackFsReq>(HubPack_fsReq);
         m->registPack<JZHubPackFsRes>(HubPack_fsRes);
         m->registPack<JZHubPackGroupInfoReq>(HubPack_groupInfoReq);
         m->registPack<JZHubPackGroupInfoAck>(HubPack_groupInfoAck);
+        m->registPack<JZHubPackBotCallReq>(HubPack_botCallReq);
+        m->registPack<JZHubPackBotCallAck>(HubPack_botCallAck);
     });
 }

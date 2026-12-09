@@ -78,6 +78,12 @@ struct JZChatMessage
     std::string mentionsJson;   // [{kind,id,name}]
     std::string linksJson;      // [{url,title}]  html 快照条目
     std::string imagesJson;     // [dataUrl,...]  图片附件(多模态)
+    // 这条消息是不是"完整的一轮回复":
+    //   ''            正常回复(跑到自然结束)
+    //   interrupted   被用户「停止执行」打断, 内容是中断前已产出的残段
+    //   timeout       单轮超时后 bot 被强制收尾, 内容是"总结当前进度"那一轮
+    // 打断类的正文照样入库(不白跑), 但界面上要能看出来不是完整答复。
+    std::string status;
     long long createdAt = 0;
     bool deleted = false;
 };

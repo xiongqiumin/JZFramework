@@ -336,6 +336,26 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// JZBotCallTool —— 把一件事交给**同群里的另一个 bot**(sub-agent, 异步)
+//
+// 只负责发起: 走控制面 requestBotCall 问 server 要一个子任务 id, 拿到就返回本格工具结果,
+// 父 bot 照常收尾这一轮; 子任务到终态后 server 会把结果追加回父任务(recordContinue),
+// 也就是"下一个用户回合"由 server 触发 —— 所以这里不需要等、也不该轮询。
+// 群/父任务都由任务上下文决定(channelId + taskId), 模型只能挑目标 bot 和写任务内容。
+// ---------------------------------------------------------------------------
+class JZBotCallTool : public JZAgentTool
+{
+public:
+    explicit JZBotCallTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / taskId / channelId(不拥有)
+};
+
+// ---------------------------------------------------------------------------
 // JZAgentCliTask —— 一个任务的执行体(未来可放独立线程)。
 //   一个 JZAgent + 一套工具/终端 + 一份任务状态; 一个 task 同一时刻只跑一个任务。
 //   与宿主之间只通过 m_cli 回调/信号通信: 事件、结果、忙闲、node 路由都由宿主统一出口,
@@ -363,6 +383,13 @@ public:
     void markBusy() { m_idleSinceMs = 0; }
     JZAgent *agent() const { return m_agent; }
 
+    // 打断在跑任务(用户语义打断 `@bot /stop` / 群聊单轮超时, 提示词由 server 下发):
+    // 立刻停掉当前这一轮 —— abortRun 关在途 LLM/工具, 禁工具后把 text 作为一轮新请求提交,
+    // 让 bot 基于现有上下文自己收尾。已产出的正文/已改的文件都留着, 会话不结束
+    // (任务照常走终态, 群里落一条带总结的回复)。
+    // ⚠ 与 stop/cancel 的区别: 不记 error 历史、不改 taskId、不杀会话。
+    void interruptRun(const std::string &text);
+
     // 当前状态快照(SSE 新连接时推过去)
     Json::Value stateJson() const;
 
@@ -373,6 +400,7 @@ public:
     friend class JZAgentCli;
     friend class JZFileSyncTool;   // 群文件空间同步工具: 借 task 的 hub 通道发 FileTrans
     friend class JZGroupInfoTool;  // 群信息工具: 借 task 的 hub 通道 + 当前 channelId
+    friend class JZBotCallTool;    // bot 互派工具: 借 task 的 hub 通道 + taskId + channelId
 
 protected:
     void setupAgent();
@@ -469,6 +497,8 @@ protected:
     bool m_loopActive = false;
     // 外部 stop() 期间屏蔽 onFinished(避免重入重试/验证); sigError 仍照常推事件。
     bool m_suppressFinish = false;
+    // 本任务被用户语义打断(interruptRun): 收尾轮跑完不再进验证循环/续跑, 直接成功终态。
+    bool m_interrupted = false;
     // 主动压缩任务(req.compress_only): 只把上下文折叠成摘要, 不回复用户。
     // 折叠完成由 onContextCompress(现有钩子)收尾, 失败则跳过重试直接按失败结束。
     bool m_compressOnly = false;

@@ -33,11 +33,13 @@ enum
     HubPack_taskEnd,                      // cli -> server: 任务回包(status/agent_reply/...)
     HubPack_taskInput,                    // server -> cli: 运行中任务追加 pending 用户消息(插队)
     HubPack_taskInputMiss,                // cli -> server: taskInput 未命中在跑任务, 请 server 补 recordContinue
-    HubPack_taskTurnTimeout,              // server -> cli: 单轮时长超限, 提示 cli 禁工具并注入总结词
+    HubPack_taskInterrupt,                // server -> cli: 打断在跑任务(语义打断/单轮超时共用), text 为下发提示词
     HubPack_fsReq,                        // server -> cli: 文件操作(列目录/读/新建/改名/删)
     HubPack_fsRes,                        // cli -> server: 上述结果
     HubPack_groupInfoReq,                 // cli -> server: 查询当前群的群信息(群名/成员/记录/文件空间)
     HubPack_groupInfoAck,                 // server -> cli: 上述结果
+    HubPack_botCallReq,                   // cli -> server: bot 派活(当前群内把任务交给另一个 bot)
+    HubPack_botCallAck,                   // server -> cli: 上述结果(受理则回子任务 taskId)
 };
 
 // cli -> server: 上线
@@ -144,9 +146,10 @@ public:
     std::string text;
 };
 
-// server -> cli: 群聊单轮时长超限提示 —— cli 收到后对在跑任务禁工具 + 注入总结提示词,
-// 让 bot 停下干活转为"总结当前状态/困难/下一步"(不取消任务)。
-class JZHubPackTaskTurnTimeout : public JZNetPack
+// server -> cli: 打断在跑任务 —— cli 收到后立刻 abortRun(关在途 LLM/工具) + 禁工具 +
+// 用 text 起一个收尾轮(基于当前上下文总结), 不取消任务、不结束会话。
+// 两个触发源共用: 用户语义打断(/stop)与群聊单轮超时; 提示词由 server 下发, cli 不写死。
+class JZHubPackTaskInterrupt : public JZNetPack
 {
 public:
     virtual int packetType() const;
@@ -154,6 +157,7 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::string taskId;
+    std::string text;   // 收尾轮的用户指令(不让调工具, 只做总结)
 };
 
 // server -> cli: 重置(scope = task / history)
@@ -263,6 +267,38 @@ public:
     std::string error;
     std::string info;         // JSON: {channelId, channelName, members[], messages[], fileSpace{}}
     uint8_t encoding = 0;     // 0=raw JSON, 1=zlib
+};
+
+// cli -> server: bot 派活。群里的 bot 把一件事交给同群另一个 bot(异步: 受理即回, 子任务
+// 完成后由 server 自己唤醒父 bot, 不走这条连接)。
+// channelId/parentTaskId 由 cli 从当前任务取, 模型只能指定 target/text。
+class JZHubPackBotCallReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;         // cli 生成, 回包对应
+    std::string parentTaskId;  // 发起方(父)任务, server 用它定位群/父 bot
+    std::string target;        // 目标 bot: 群里的名字或 user id
+    std::string text;          // 要它做的事
+};
+
+class JZHubPackBotCallAck : public JZNetPack
+{
+public:
+    JZHubPackBotCallAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    std::string taskId;        // 子任务 id(受理才有)
+    std::string botName;       // 目标 bot 展示名
 };
 
 // 控制面 JSON 载荷压缩: encoding=0 原始 JSON, 1=zlib。

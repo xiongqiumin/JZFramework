@@ -140,12 +140,13 @@ JZChatMessage readMessage(const JZSqlQuery &q, const string &channelId)
     m.imagesJson = q.columnText(10);
     m.createdAt = q.columnInt64(11);
     m.deleted = q.columnInt(12) != 0;
+    m.status = q.columnText(13);
     return m;
 }
 
 const char *kMessageColumns =
     "id, seq, user_kind, user_id, user_name, text, task_id, ctx_id,"
-    " mentions, links, images, created_at, deleted";
+    " mentions, links, images, created_at, deleted, status";
 
 } // namespace
 
@@ -1011,24 +1012,28 @@ bool JZAgentChatStore::ensureMessageTable(const std::string &channelId)
     const string t = msgTable(channelId);
     if (t.empty())
         return false;
-    return m_db->exec(
-        "CREATE TABLE IF NOT EXISTS " + t + " ("
-        " id TEXT PRIMARY KEY,"
-        " seq INTEGER NOT NULL UNIQUE,"
-        " user_kind TEXT NOT NULL,"
-        " user_id TEXT NOT NULL,"
-        " user_name TEXT NOT NULL,"
-        " text TEXT NOT NULL,"
-        " task_id TEXT NOT NULL DEFAULT '',"
-        " ctx_id TEXT NOT NULL DEFAULT '',"
-        " mentions TEXT,"
-        " links TEXT,"
-        " images TEXT,"
-        " created_at INTEGER NOT NULL DEFAULT 0,"
-        " deleted INTEGER NOT NULL DEFAULT 0"
-        ");"
-        "CREATE INDEX IF NOT EXISTS \"idx_" + t.substr(1, t.size() - 2) + "_time\" ON " + t + "(created_at);"
-        "CREATE INDEX IF NOT EXISTS \"idx_" + t.substr(1, t.size() - 2) + "_task\" ON " + t + "(task_id);");
+    if (!m_db->exec(
+            "CREATE TABLE IF NOT EXISTS " + t + " ("
+            " id TEXT PRIMARY KEY,"
+            " seq INTEGER NOT NULL UNIQUE,"
+            " user_kind TEXT NOT NULL,"
+            " user_id TEXT NOT NULL,"
+            " user_name TEXT NOT NULL,"
+            " text TEXT NOT NULL,"
+            " task_id TEXT NOT NULL DEFAULT '',"
+            " ctx_id TEXT NOT NULL DEFAULT '',"
+            " mentions TEXT,"
+            " links TEXT,"
+            " images TEXT,"
+            " created_at INTEGER NOT NULL DEFAULT 0,"
+            " deleted INTEGER NOT NULL DEFAULT 0,"
+            " status TEXT NOT NULL DEFAULT ''"
+            ");"
+            "CREATE INDEX IF NOT EXISTS \"idx_" + t.substr(1, t.size() - 2) + "_time\" ON " + t + "(created_at);"
+            "CREATE INDEX IF NOT EXISTS \"idx_" + t.substr(1, t.size() - 2) + "_task\" ON " + t + "(task_id);"))
+        return false;
+    // 不做列迁移: 表结构以本函数的 CREATE 为准, 老库缺列就删库重建(不写 ALTER 兼容)。
+    return true;
 }
 
 void JZAgentChatStore::dropMessageTable(const std::string &channelId)
@@ -1078,8 +1083,8 @@ bool JZAgentChatStore::addMessage(JZChatMessage &msg, std::string &error)
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "INSERT INTO " + t + "(id, seq, user_kind, user_id, user_name,"
-                   " text, task_id, ctx_id, mentions, links, images, created_at, deleted)"
-                   " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)"))
+                   " text, task_id, ctx_id, mentions, links, images, created_at, deleted, status)"
+                   " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)"))
     {
         error = q.lastError();
         return false;
@@ -1096,6 +1101,7 @@ bool JZAgentChatStore::addMessage(JZChatMessage &msg, std::string &error)
     q.bind(10, msg.linksJson);
     q.bind(11, msg.imagesJson);
     q.bind(12, (int64_t)msg.createdAt);
+    q.bind(13, msg.status);
     q.step();
     if (!q.isDone())
     {

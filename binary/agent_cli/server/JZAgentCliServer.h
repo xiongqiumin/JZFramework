@@ -173,6 +173,11 @@ jz_signals:
     // cli 请求当前群信息(群名/成员/最近记录/文件空间): http 域查聊天库后回 ack
     JZSignal<uint64_t, const std::string &, const std::string &>
         sigGroupInfoReq;                                       // conn, reqId, channelId
+    // cli 请求派活给同群另一个 bot: http 域校验 + 建子任务 + 回 ack
+    // 参数拆成基本类型: 自定义类做信号参数没有默认构造函数(callReq 是几条字符串, 拆开更省事)
+    JZSignal<uint64_t, const std::string &, const std::string &,
+             const std::string &, const std::string &>
+        sigBotCallReq;                                         // conn, reqId, parentTaskId, target, text
 
 private:
     void handlePacket(uint64_t conn, JZNetPackPtr pack);   // 收包统一分发(cli 域业务)

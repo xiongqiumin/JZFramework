@@ -142,6 +142,17 @@ void JZHubLink::onDisconnected()
         }
     }
 
+    // 派活回包同理: 断线时不能确定是否已受理, 直接报失败让 bot 自己决定重试。
+    {
+        std::map<std::string, BotCallHandler> waits;
+        waits.swap(m_botCallWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, string(), string(), "与 server 的连接已断开, 派活请求失败");
+        }
+    }
+
     notifyState();
     scheduleReconnect();
 }
@@ -255,11 +266,11 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         return;
     }
 
-    if (type == HubPack_taskTurnTimeout)
+    if (type == HubPack_taskInterrupt)
     {
-        JZHubPackTaskTurnTimeout *in = (JZHubPackTaskTurnTimeout *)pack.get();
-        if (m_onTurnTimeout)
-            m_onTurnTimeout(in->taskId);
+        JZHubPackTaskInterrupt *in = (JZHubPackTaskInterrupt *)pack.get();
+        if (m_onInterrupt)
+            m_onInterrupt(in->taskId, in->text);
         return;
     }
 
@@ -329,6 +340,56 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
             cb(true, info, string());
         return;
     }
+
+    // 派活回包(server 受理后回子任务 taskId)。
+    if (type == HubPack_botCallAck)
+    {
+        JZHubPackBotCallAck *ack = (JZHubPackBotCallAck *)pack.get();
+        auto it = m_botCallWaits.find(ack->reqId);
+        if (it == m_botCallWaits.end())
+            return;
+        BotCallHandler cb = it->second;
+        m_botCallWaits.erase(it);
+        if (!cb)
+            return;
+        cb(ack->ok, ack->taskId, ack->botName,
+           ack->ok ? string() : (ack->error.empty() ? string("派活失败") : ack->error));
+        return;
+    }
+}
+
+bool JZHubLink::requestBotCall(const std::string &parentTaskId, const std::string &target,
+                               const std::string &text, BotCallHandler cb)
+{
+    if (!m_client || !m_online || parentTaskId.empty())
+        return false;
+
+    // 派活要验群成员 + 建任务 + 落一条群消息, 比查群信息重, 给 20s。
+    static const int kBotCallTimeoutMs = 20000;
+
+    JZHubPackBotCallReq req;
+    req.reqId = "bc" + std::to_string(++m_botCallSeq);
+    req.parentTaskId = parentTaskId;
+    req.target = target;
+    req.text = text;
+    const string reqId = req.reqId;
+    m_botCallWaits[reqId] = std::move(cb);
+    if (!sendPack(&req))
+    {
+        m_botCallWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kBotCallTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_botCallWaits.find(reqId);
+        if (it == m_botCallWaits.end())
+            return;
+        BotCallHandler fail = it->second;
+        m_botCallWaits.erase(it);
+        if (fail)
+            fail(false, string(), string(), "派活超时(server 没有回包)");
+    });
+    return true;
 }
 
 bool JZHubLink::requestGroupInfo(const std::string &channelId, GroupInfoHandler cb)

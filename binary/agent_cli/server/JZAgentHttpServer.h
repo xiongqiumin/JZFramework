@@ -260,6 +260,10 @@ public:
     void onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 拉取 / POST 发送
     void onApiMessageDelete(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiSpaceMembersView(JZHttpServerClient *client, const JZHttpRequest &req); // 右侧成员列表
+    // 群聊 bot 打断(POST /api/chat/bots/interrupt)  body { channelId, userId, mode?, text? }
+    //   stop  = 停掉这个 bot 在本群这一轮(已产出的正文仍会落成消息), 右栏右键用;
+    //   steer = 语义打断(cli 立刻 abortRun + 禁工具 + 跑一个收尾轮), 输入框 `@bot /stop` 用。
+    void onApiChatBotInterrupt(JZHttpServerClient *client, const JZHttpRequest &req);
 
     // ---- 体验页(同源, 强制 CSP sandbox) ----
     void onSiteFile(JZHttpServerClient *client, const JZHttpRequest &req);
@@ -298,6 +302,15 @@ private:
     void chatDispatchMentions(const JZChatMessage &msg, const Json::Value &mentions,
                               const JZChatSession &who, const std::string &channelId,
                               const std::string &spaceId, const std::string &publicBase);
+    // 群聊开场白(群名/简介/文件空间约定): 只在首轮注入; 派活与 bot 互派共用。
+    std::string chatGroupPreamble(const std::string &channelId,
+                                  const std::string &publicBase) const;
+    // bot 派活(同群另一个 bot, 异步): 校验 + 建子任务 + 群里留痕, 受理即回子任务 id。
+    // 子任务结束后由 chatWakeParent 唤醒父 bot 再走一轮, 不走等待式回包。
+    void onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req);
+    void chatWakeParent(const std::string &childTaskId);
+    void chatRetryBotWakes();
+    std::string chatTaskReplyText(const std::string &taskId) const;
     // task 事件回流(只收 reply / 终态; 工具与思考只更新 typing)
     void chatOnTaskEvent(const std::string &taskId, const std::string &type,
                          const Json::Value &data);
@@ -440,8 +453,19 @@ private:
         long long lastTypingMs = 0;
         bool failed = false;
         std::string contextFailed;   // 上下文压缩失败原因(非空 = 需要管理员干预)
+        // 已被"停止执行"(右键成员列表): 已给 cli 发过 TaskCancel, 等终态收尾。
+        // 终态迟迟不来(取消被卡住)时由 reapStuckTasks 兜底强制收尾, 见 chatInterruptBot。
+        bool stopping = false;
+        long long stopAt = 0;
     };
     std::map<std::string, ChatRun> m_chatRuns;
+    // 这一轮是不是"被打断的": taskId -> interrupted(用户停止执行) / timeout(单轮超时总结)。
+    // 收尾时写进消息的 status 列。不能只放在 ChatRun 里 —— 停止执行的 15s 兜底会先把 run
+    // erase 掉, 之后的真终态还得靠这里认出"这条不是完整回复"。
+    std::map<std::string, std::string> m_chatInterruptStatus;
+    // 兜底已经收过尾、但任务本身还没终态的 taskId -> 收尾时间。真终态回来时 chatFinishRun
+    // 会再被调一次, 靠它跳过, 避免同一轮落出两条消息。
+    std::map<std::string, long long> m_chatClosedTasks;
     // 群聊 bot 健康状态: key = channelId+\x1f+botKey; 压缩失败后 bot 无法服务, 需管理员干预。
     struct ChatBotHealth
     {
@@ -450,6 +474,13 @@ private:
         std::string taskId;   // 失败那轮的任务(干预后重发/追溯)
     };
     std::map<std::string, ChatBotHealth> m_chatBotHealth;
+    // 群聊 bot 打断的统一入口(右栏右键 / 输入框 /stop 共用, 不要各写一份):
+    //   mode=stop  停掉本群这一轮(TaskCancel, 已产出的正文仍落库);
+    //   mode=steer 语义打断(cli abortRun 立刻停 + 禁工具 + 跑一个收尾轮, 不取消任务)。
+    // text 只有 steer 用, 空则用默认的"停止并收尾"指令。返回 0 成功, 否则 HTTP 码。
+    int chatInterruptBot(const std::string &channelId, const std::string &botKey,
+                         const std::string &mode, const std::string &byUserId,
+                         const std::string &text, std::string &error);
     // cli 回传的插队未命中: taskId -> 待补的文本(任务终态后 recordContinue 补上, 不丢弃)
     std::map<std::string, std::vector<std::string> > m_missInputs;
     void onHubTaskInputMiss(const std::string &taskId, const std::string &text);
@@ -466,6 +497,15 @@ private:
     // 在跑→插队(addPendingRequest), 空闲→接着说(recordContinue), 无→新建。不同 bot 不同 key。
     std::map<std::string, std::string> m_chatTaskIdCurrent;
     std::string chatTaskIdFor(const std::string &channelId, const std::string &botKey);
+    // bot 互派: 已经唤醒过父 bot 的子任务(幂等, 子任务可能先后收到 end/fail)。
+    std::set<std::string> m_botCallWoken;
+    // 子任务结束时父 bot 还在收尾/正忙: 记下来 5s 巡检重试(到点重建 body 再提交)。
+    struct BotWakeup
+    {
+        int tries = 0;
+        long long nextMs = 0;
+    };
+    std::map<std::string, BotWakeup> m_botCallWakes;   // childTaskId -> 待重试
     // cli 上报的 bot 清单: agentId -> bots JSON 数组字符串
     std::map<std::string, std::string> m_botCache;
     std::string m_botCacheFile;

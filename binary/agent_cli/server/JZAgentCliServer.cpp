@@ -231,7 +231,7 @@ JZAgentCliServer::JZAgentCliServer(JZObject *parent)
     : JZObject(parent),
       sigHello(this), sigAgentGone(this), sigTaskEvent(this),
       sigTaskInputMiss(this), sigTaskEnd(this), sigTaskFailed(this), sigFsResult(this),
-      sigGroupInfoReq(this),
+      sigGroupInfoReq(this), sigBotCallReq(this),
       m_fileTrans(this),
       m_taskStore(std::string())
 {
@@ -613,6 +613,14 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         // 群信息在 http 域(m_chat), cli 域只做转发, 回包也由 http 域组好后 sendPack。
         JZHubPackGroupInfoReq *req = (JZHubPackGroupInfoReq *)pack.get();
         sigGroupInfoReq.emit(conn, req->reqId, req->channelId);
+        return;
+    }
+
+    if (type == HubPack_botCallReq)
+    {
+        // 派活同样在 http 域(聊天库/任务表), cli 域只转发; 受理回 ack, 结果由 server 唤醒父 bot。
+        JZHubPackBotCallReq *req = (JZHubPackBotCallReq *)pack.get();
+        sigBotCallReq.emit(conn, req->reqId, req->parentTaskId, req->target, req->text);
         return;
     }
 }

@@ -852,7 +852,7 @@ void JZAgentCli::startServerLink()
     });
     m_hub->setTaskCancelHandler([this](const std::string &taskId) { onHubTaskCancel(taskId); });
     m_hub->setResetHandler([this](const std::string &scope) { onHubReset(scope); });
-    // 群聊插队: 运行中任务追加 pending 用户消息 → addPendingRequest(随工具/回复完成后一起提交)。
+    // 群聊插队(普通排队): addPendingRequest —— 随工具/回复完成后一起提交, 不打断当前轮。
     // 未命中在跑任务(竞态窗口, 任务已结束/未开始)不丢弃: 回传 server, 由它补 recordContinue。
     m_hub->setTaskInputHandler([this](const std::string &taskId, const std::string &text)
     {
@@ -868,22 +868,20 @@ void JZAgentCli::startServerLink()
         agentLog("taskInput 未命中在跑任务, 回传 server 补提交: " + taskId);
         m_hub->sendTaskInputMiss(taskId, text);
     });
-    // 群聊单轮时长超限: abortRun 立即中断在途 LLM/工具(abortRun=llmEnd(false), 不清历史、
-    // 不发 sigFinished) → 禁工具 → request 基于当前上下文发起总结轮, 让 bot 收尾总结。
-    m_hub->setTaskTurnTimeoutHandler([this](const std::string &taskId)
+    // 打断在跑任务(用户语义打断 / 群聊单轮超时共用): 提示词由 server 下发, cli 不写死。
+    // interruptRun = abortRun(关在途 LLM/工具, 保持会话与历史) + 禁工具 + 起一个收尾轮。
+    m_hub->setTaskInterruptHandler([this](const std::string &taskId, const std::string &text)
     {
         for (JZAgentCliTask *w : m_tasks)
         {
             if (w->taskId() == taskId && w->busy() && w->agent())
             {
-                JZAgent *a = w->agent();
-                a->abortRun();          // 立即中断当前生成/工具(保持会话与历史)
-                a->disableToolCall();   // 后续轮次不再调工具(结果只回"已禁用")
-                a->request("执行时间过长，是否遇到困难？请简单总结当前任务状态、遇到的困难以及下一步计划，不要调用工具。");
+                agentLog("taskInterrupt: " + taskId);
+                w->interruptRun(text);
                 return;
             }
         }
-        agentLog("taskTurnTimeout 未命中在跑任务: " + taskId);
+        agentLog("taskInterrupt 未命中在跑任务: " + taskId);
     });
     // 管理台的文件树: 在**本机**执行 server 发来的文件操作, 结果原样带回
     m_hub->setFsHandler([this](const std::string &op, const std::string &body)

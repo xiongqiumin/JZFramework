@@ -15,6 +15,7 @@
     msgs: [],
     es: null,
     mention: { open: false, items: [], sel: 0, start: -1 },
+    slash: { open: false, items: [], sel: 0 },   // 输入框命令弹窗(/stop …)
     botState: {},                         // botKey -> {online,busy,failed,...}: chat_bot_state 推来的权威状态
     atBottom: true,
     tab: 'members',                       // 右栏: members / files
@@ -26,6 +27,7 @@
   const thread = $('thread');
   const input = $('input');
   const mentionPop = $('mentionPop');
+  const slashPop = $('slashPop');
 
   // ---------------------------------------------------------------- 渲染
   function avatarChar(name) {
@@ -157,6 +159,22 @@
         // 失败原因/任务号在推送来的状态里, 合并进快照成员再弹框
         el.addEventListener('click', function () { botFailDialog(Object.assign({}, m, st)); });
       }
+      // 右键 bot: 运行中给「停止执行」, 失败态给「恢复服务」(admin)。普通成员没可用项就不弹。
+      // 成员列表每次状态推送都会整体重绘, 监听器随节点一起丢, 不用解绑。
+      if (isBot) {
+        el.addEventListener('contextmenu', function (ev) {
+          const items = [];
+          if (busy) {
+            items.push({ label: '停止执行', danger: true, run: function () { stopBotRun(m, st); } });
+          }
+          if (isFail && S.me && isAdminRole(S.me.role)) {
+            items.push({ label: '恢复服务', run: function () { botFailDialog(Object.assign({}, m, st)); } });
+          }
+          if (!items.length) { closeBotMenu(); return; }
+          ev.preventDefault();
+          botMenuAt(ev.clientX, ev.clientY, items);
+        });
+      }
       box.appendChild(el);
     });
   }
@@ -180,6 +198,64 @@
     $('recOk').addEventListener('click', function () { recoverBot(m, false); });
     $('recReset').addEventListener('click', function () { recoverBot(m, true); });
   }
+
+  // ---------------------------------------------------------------- 成员右键菜单
+  // 目前只有「停止执行」(mode=stop, 硬停这一轮) + 失败态的「恢复服务」。
+  // 语义打断(mode=steer, 立刻停机 + 收尾轮)走输入框 `@bot /stop`, 不在这里加第二入口。
+  let botMenu = null;
+  function closeBotMenu() {
+    if (botMenu) { botMenu.remove(); botMenu = null; }
+  }
+  function botMenuAt(x, y, items) {
+    closeBotMenu();
+    botMenu = document.createElement('div');
+    botMenu.className = 'ctx-menu';
+    items.forEach(function (it) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ctx-item' + (it.danger ? ' is-danger' : '');
+      b.textContent = it.label;
+      b.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        closeBotMenu();
+        it.run();
+      });
+      botMenu.appendChild(b);
+    });
+    document.body.appendChild(botMenu);
+    // 先量后定位: 贴右边/下边时往回收, 不出屏
+    const r = botMenu.getBoundingClientRect();
+    botMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+    botMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+  }
+  // 停止 = 停掉它在这个群的这一轮。已产出的正文仍会落成一条消息(不白跑),
+  // 任务本身由 cli 侧取消; 之后要它继续, 重新 @ 一次即可。
+  function stopBotRun(m, st) {
+    if (!S.channel) return;
+    dialog('停止执行?',
+      '<div class="jz-field"><label class="jz-label">' + JZ.esc(m.name) + '</label>' +
+      '<div class="fail-reason">停掉它在这个群里的这一轮' +
+      (st && st.runningTaskId ? '（任务 ' + JZ.esc(st.runningTaskId) + '）' : '') +
+      '。已经产出的内容会保留成一条回复；需要它再做，重新 @ 一次即可。</div></div>',
+      '<button class="jz-btn jz-btn--primary" id="stopOk" type="button">停止执行</button>' +
+      '<button class="jz-btn jz-btn--ghost" type="button" data-close="1">算了</button>');
+    $('stopOk').addEventListener('click', function () {
+      $('dlg').hidden = true;
+      JZ.api('/api/chat/bots/interrupt', {
+        method: 'POST',
+        body: { channelId: S.channel.id, userId: m.userId, mode: 'stop' }
+      }).then(function () {
+        JZ.toast('已让「' + m.name + '」停下', 'ok');
+      }).catch(function (e) { JZ.toast('停止失败: ' + e.message, 'fail'); });
+    });
+  }
+  document.addEventListener('click', closeBotMenu);
+  document.addEventListener('contextmenu', function (ev) {
+    // 成员上的 contextmenu 已 preventDefault, 这里只收"点在别处"的那种
+    if (!ev.defaultPrevented) closeBotMenu();
+  });
+  window.addEventListener('resize', closeBotMenu);
+  window.addEventListener('scroll', closeBotMenu, true);
 
   function recoverBot(m, resetContext) {
     JZ.api('/api/admin/chat/health', {
@@ -348,13 +424,18 @@
       seenCard[l.url] = 1;
       cards.push(l);
     });
+    // 打断产生的内容不是完整答复: 停止执行 -> 中断前的残段, 超时 -> 被强制收尾的总结轮
+    const cut = m.status === 'interrupted' ? '已打断'
+      : (m.status === 'timeout' ? '超时总结' : '');
     let html = '<div class="msg ' + (isBot ? 'msg--bot' : 'msg--user') + (atMe ? ' msg--at-me' : '') +
+      (cut ? ' msg--cut' : '') +
       '" data-id="' + JZ.esc(m.id) + '">' +
       '<div class="msg-avatar">' + JZ.esc(avatarChar(m.userName)) + '</div>' +
       '<div class="msg-body">' +
       '<div class="msg-hd"><span class="msg-name">' + JZ.esc(m.userName) + '</span>' +
       (isBot ? '<span class="msg-badge">BOT</span>' : '') +
       (atMe ? '<span class="msg-badge msg-badge--at">提到了我</span>' : '') +
+      (cut ? '<span class="msg-badge msg-badge--cut">' + cut + '</span>' : '') +
       '<span class="msg-time">' + JZ.fmtTime(m.createdAt) + '</span></div>' +
       bodyHtml(m.text, cards);
     (m.images || []).forEach(function (src) {
@@ -759,10 +840,57 @@
     return out;
   }
 
+  // ---------------------------------------------------------------- 命令(/xxx)
+  // 输入框里打 `/` 弹命令列表。目前只有 /stop: `@bot /stop` = 对这个 bot 做语义打断
+  // (server mode=steer: cli 立刻 abortRun 停掉在途 LLM/工具 + 禁工具, 再跑一个收尾轮让 bot
+  //  说明进度; 不取消任务、已做的工作不丢)。
+  // 命令消息**不发到群里**当普通消息, 也不派活 —— 拦截在 send() 最前面。
+  const SLASH_CMDS = [
+    { cmd: '/stop', desc: '让 @ 的 bot 立刻停下（已做的工作保留，它会说明进度）' }
+  ];
+
+  function tip(msg) {
+    const el = $('composerTip');
+    el.textContent = msg;
+    setTimeout(function () { if (el.textContent === msg) el.textContent = ''; }, 4000);
+  }
+
+  // 按空白切词找命令: `@bot /stop` / `/stop` 都认, 但不认 URL 里的 /
+  function parseCommand(text) {
+    const m = /(^|\s)(\/[a-z]+)(?=\s|$)/i.exec(text);
+    if (!m) return null;
+    const name = m[2].toLowerCase();
+    const known = SLASH_CMDS.some(function (c) { return c.cmd === name; });
+    // 目标 bot: 消息里第一个被 @ 的 bot
+    const bot = collectMentions(text).filter(function (x) { return x.kind === 'bot'; })[0] || null;
+    return { name: name, known: known, bot: bot };
+  }
+
+  function runCommand(cmd) {
+    if (!cmd.known) { tip('没有这个命令：' + cmd.name); return; }
+    if (!cmd.bot) { tip('先用 @ 指定要打断的 bot，再输入 ' + cmd.name); return; }
+    if (cmd.name === '/stop') {
+      JZ.api('/api/chat/bots/interrupt', {
+        method: 'POST',
+        body: { channelId: S.channel.id, userId: cmd.bot.id, mode: 'steer' }
+      }).then(function () {
+        input.value = '';
+        autoGrow();
+        closeSlash();
+        JZ.toast('已停止「' + cmd.bot.name + '」，它正在说明进度', 'ok');
+      }).catch(function (e) {
+        tip('打断失败: ' + e.message);
+      });
+    }
+  }
+
   function send() {
     const text = input.value.trim();
     const imgs = PENDING_IMGS.map(function (i) { return i.dataUrl; });
     if ((!text && !imgs.length) || !S.channel) return;
+    // 只拦**已知**命令; 不认识的 /xxx 照常当普通消息发出去(别把正常内容吞了)
+    const cmd = parseCommand(text);
+    if (cmd && cmd.known) { runCommand(cmd); return; }
     const mentions = collectMentions(text);
     input.value = '';
     autoGrow();
@@ -845,6 +973,64 @@
     const np = at + m.name.length + 2;
     input.setSelectionRange(np, np);
     closeMention();
+    autoGrow();
+    input.focus();
+  }
+
+  // ---------------------------------------------------------------- 命令弹窗
+  // 与 @ 弹窗同构, 但前缀不同(@ /), 两者不会同时开。命令表见上面的 SLASH_CMDS。
+  function currentSlashQuery() {
+    const pos = input.selectionStart;
+    const before = input.value.slice(0, pos);
+    const m = /(^|\s)\/([a-z]*)$/i.exec(before);
+    if (!m) return null;
+    return { start: before.length - m[2].length - 1, query: m[2].toLowerCase() };
+  }
+
+  function closeSlash() {
+    S.slash.open = false;
+    slashPop.hidden = true;
+    slashPop.innerHTML = '';
+  }
+
+  function renderSlash(q) {
+    const items = SLASH_CMDS.filter(function (c) {
+      return !q || c.cmd.toLowerCase().indexOf('/' + q) === 0;
+    });
+    if (!items.length) { closeSlash(); return; }
+    S.slash.open = true;
+    S.slash.items = items;
+    if (S.slash.sel >= items.length) S.slash.sel = 0;
+    slashPop.hidden = false;
+    slashPop.innerHTML = items.map(function (c, i) {
+      return '<div class="slash-item' + (i === S.slash.sel ? ' is-sel' : '') + '" data-i="' + i + '">' +
+        '<span class="cmd">' + JZ.esc(c.cmd) + '</span>' +
+        '<span class="desc">' + JZ.esc(c.desc) + '</span></div>';
+    }).join('');
+    Array.prototype.forEach.call(slashPop.children, function (el) {
+      el.addEventListener('mousedown', function (e) {
+        e.preventDefault();
+        pickSlash(+el.dataset.i);
+      });
+    });
+  }
+
+  function pickSlash(i) {
+    const c = S.slash.items[i];
+    if (!c) return;
+    const pos = input.selectionStart;
+    const before = input.value.slice(0, pos);
+    const m = /(^|\s)\/([a-z]*)$/i.exec(before);
+    const at = m ? before.length - m[2].length - 1 : pos;
+    const head = input.value.slice(0, at);
+    const after = input.value.slice(pos);
+    // `@bot/stop` 这种黏连要补个空格: 命令按空白切词, 黏在 @ 后面就认不出来
+    const pad = (head && !/\s$/.test(head)) ? ' ' : '';
+    const ins = pad + c.cmd + ' ';
+    input.value = head + ins + after;
+    const np = head.length + ins.length;
+    input.setSelectionRange(np, np);
+    closeSlash();
     autoGrow();
     input.focus();
   }
@@ -937,12 +1123,48 @@
   // ---------------------------------------------------------------- 事件绑定
   input.addEventListener('input', function () {
     autoGrow();
+    // 命令弹窗优先: 光标前是 `/xxx`(行首或空白后) 就只弹命令, 不弹 @
+    const sq = currentSlashQuery();
+    if (sq) { renderSlash(sq.query); closeMention(); return; }
+    closeSlash();
     const q = currentMentionQuery();
     if (q) renderMention(q.query);
     else closeMention();
   });
 
   input.addEventListener('keydown', function (e) {
+    if (S.slash.open) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        S.slash.sel = (S.slash.sel + 1) % S.slash.items.length;
+        renderSlash('');
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        S.slash.sel = (S.slash.sel - 1 + S.slash.items.length) % S.slash.items.length;
+        renderSlash('');
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        pickSlash(S.slash.sel);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        // 已经打完整命令(`/stop`)就直接发出去, 不再要求按两次回车去"补全";
+        // 只打了 `/st` 这种半截才走补全。
+        const sq = currentSlashQuery();
+        const exact = sq && S.slash.items.some(function (c) { return c.cmd === '/' + sq.query; });
+        if (!exact) {
+          e.preventDefault();
+          pickSlash(S.slash.sel);
+          return;
+        }
+        closeSlash();   // 落到下面的发送逻辑
+      }
+      if (e.key === 'Escape') { closeSlash(); return; }
+    }
     if (S.mention.open) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();

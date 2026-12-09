@@ -409,6 +409,7 @@ JZ_CHAT_HANDLER(ApiChannelUpdateHandler, onApiChannelUpdate)
 JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
 JZ_CHAT_HANDLER(ApiMessageDeleteHandler, onApiMessageDelete)
 JZ_CHAT_HANDLER(ApiSpaceMembersViewHandler, onApiSpaceMembersView)
+JZ_CHAT_HANDLER(ApiChatBotInterruptHandler, onApiChatBotInterrupt)
 JZ_CHAT_HANDLER(ApiSpaceFilesHandler, onApiSpaceFiles)
 JZ_CHAT_HANDLER(ApiSpaceFileUploadHandler, onApiSpaceFileUpload)
 JZ_CHAT_HANDLER(ApiSpaceFileMkdirHandler, onApiSpaceFileMkdir)
@@ -1146,6 +1147,17 @@ bool JZAgentHttpServer::start(std::string &error)
     {
         onCliGroupInfoReq(conn, reqId, channelId);
     });
+    connect(&m_cliLink->sigBotCallReq, this,
+            [this](uint64_t conn, const std::string &reqId, const std::string &parentTaskId,
+                   const std::string &target, const std::string &text)
+    {
+        JZHubPackBotCallReq req;
+        req.reqId = reqId;
+        req.parentTaskId = parentTaskId;
+        req.target = target;
+        req.text = text;
+        onCliBotCallReq(conn, req);
+    });
     if (!m_cliLink->startHub(m_config.hub.bind, m_config.hub.port, m_config.hub.token, error))
         return false;
     // 5s 巡检(心跳回收/卡死任务/卡死 fs/鉴权过期/SSE 心跳): 与控制面一起起来
@@ -1245,6 +1257,8 @@ void JZAgentHttpServer::onCliTaskEnd(const std::string &taskId, const Json::Valu
     }
     // 群聊派出去的活: 把累积的 reply 落成一条 bot 消息(不在这里就永远只在 typing)
     chatFinishRun(taskId);
+    // 这条是 bot 互派的子任务 -> 让父 bot 接着走一轮(异步回收端)
+    chatWakeParent(taskId);
 
     auto pit = m_taskWaiters.find(taskId);
     if (pit == m_taskWaiters.end())
@@ -1279,6 +1293,8 @@ void JZAgentHttpServer::onCliTaskFailed(const std::string &taskId, const std::st
         finishTaskStreams(taskId);
     }
     flushTaskMissInputs(taskId);
+    // 子任务失败/超时同样要回执给父 bot(否则父 bot 会永远等一个它不知道的死活)
+    chatWakeParent(taskId);
 }
 
 // ---------------------------------------------------------------------------
@@ -1725,11 +1741,15 @@ void JZAgentHttpServer::reapStuckTasks()
             if (nowEpoch - rec.startMs < m_config.http.chatTurnTimeoutMs)
                 continue;
             m_turnTimeoutNotified.insert(rec.taskId);
+            // 收尾时标记: bot 被强制收尾后回的那个"总结"不是正常答复, 落库消息带 status=timeout
+            m_chatInterruptStatus[rec.taskId] = "timeout";
             const uint64_t conn = m_cliLink->connOf(rec.agentId);
             if (conn != 0 && m_cliLink->hasHub())
             {
-                JZHubPackTaskTurnTimeout tt;
+                // 与语义打断同一个包, 只是提示词不同: cli 侧 abortRun + 禁工具 + 起收尾轮
+                JZHubPackTaskInterrupt tt;
                 tt.taskId = rec.taskId;
+                tt.text = "执行时间过长，是否遇到困难？请简单总结当前任务状态、遇到的困难以及下一步计划，不要调用工具。";
                 m_cliLink->sendPack(conn, &tt);
             }
         }
@@ -1747,6 +1767,39 @@ void JZAgentHttpServer::reapStuckTasks()
         respondJsonAsync(pt.client, 504,
                          rec ? m_cliLink->taskJson(*rec) : Json::Value(Json::objectValue),
                          pt.acceptEncoding);
+    }
+
+    // bot 互派: 子任务结束时父 bot 还在收尾(常见于秒级子任务)的重试队列
+    chatRetryBotWakes();
+
+    // 「停止执行」的兜底: cli 迟迟不回终态(取消被卡住/正在跑长工具)时, 15s 后先把群里
+    // 这一轮收掉 —— 已产出的正文照常落成消息。任务本身仍归 cli 通信类的无响应超时判死,
+    // 这里不替它 recordFail(它可能还在真跑, 贸然判死会让回来的结果无处可落)。
+    if (!m_chatRuns.empty())
+    {
+        const int64_t nowMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+        vector<string> stuck;
+        for (auto &rk : m_chatRuns)
+            if (rk.second.stopping && rk.second.stopAt > 0 && nowMs - rk.second.stopAt > 15000)
+                stuck.push_back(rk.first);
+        for (size_t i = 0; i < stuck.size(); ++i)
+        {
+            jzWarning().noquote() << "停止执行超时收尾:" << stuck[i].c_str();
+            chatFinishRun(stuck[i]);
+        }
+    }
+
+    // 兜底收尾记录: 正常几百毫秒后就被真终态清掉; 任务一直不回终态时靠这里过期, 不攒内存。
+    if (!m_chatClosedTasks.empty())
+    {
+        const int64_t nowMs3 = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+        for (auto it = m_chatClosedTasks.begin(); it != m_chatClosedTasks.end();)
+        {
+            if (nowMs3 - it->second > 600000)
+                it = m_chatClosedTasks.erase(it);
+            else
+                ++it;
+        }
     }
 }
 
@@ -3719,6 +3772,8 @@ static bool isMemberApi(const string &path)
     if (path == "/api/channels") return true;
     if (path == "/api/messages" || path == "/api/messages/delete") return true;
     if (path == "/api/space/members") return true;
+    // 停止群里某个 bot 的执行: 群成员都能按(群里 bot 是公共资源), 群范围由 handler 复核
+    if (path == "/api/chat/bots/interrupt") return true;
     // 群文件: 成员在自己的群里看/传/改名/删。root 由 server 定死在群空间内(见 chatSpaceRoot),
     // 与管理台 /api/fs* 的"任意 root"不同, 所以可以放给普通成员。
     if (path == "/api/space/files" || path == "/api/space/files/upload" ||
@@ -3959,6 +4014,8 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/messages", new ApiMessagesHandler(this));
     m_http->addRoute("/api/messages/delete", new ApiMessageDeleteHandler(this));
     m_http->addRoute("/api/space/members", new ApiSpaceMembersViewHandler(this));
+    // 群聊 bot 打断: 右栏成员列表右键「停止执行」(mode=stop; mode=steer 语义打断先占位)
+    m_http->addRoute("/api/chat/bots/interrupt", new ApiChatBotInterruptHandler(this));
     // 群文件(成员可用): 列表/上传/目录/改名/删除。root 固定在群空间内, 与管理台 /api/fs* 并存。
     m_http->addRoute("/api/space/files", new ApiSpaceFilesHandler(this));
     m_http->addRoute("/api/space/files/upload", new ApiSpaceFileUploadHandler(this));

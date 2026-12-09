@@ -49,7 +49,10 @@ public:
     // server 下发任务的入口(taskId 由 server 生成, 回包时要带回)
     typedef std::function<void(const std::string &taskId, const Json::Value &body)> SubmitHandler;
     typedef std::function<void(const std::string &taskId)> TaskIdHandler;
+    // 普通插队: 等当前这步(工具/回复)结束再作为 user 消息提交(Codex Queue 语义)。
     typedef std::function<void(const std::string &taskId, const std::string &text)> TaskInputHandler;
+    // 打断: 立刻 abortRun + 禁工具 + 用 text 起收尾轮。语义打断与单轮超时共用, 只是提示词不同。
+    typedef std::function<void(const std::string &taskId, const std::string &text)> TaskInterruptHandler;
 
     // 远端文件操作(管理台的文件树/目录选择器): server 只给 op + JSON 参数,
     // 由 cli 在**自己这台机器**上执行 —— 所以文件树看到的是目标 agent 的文件系统。
@@ -80,7 +83,7 @@ public:
     void setTaskSubmitHandler(SubmitHandler h) { m_onSubmit = std::move(h); }
     void setTaskCancelHandler(TaskIdHandler h) { m_onCancel = std::move(h); }
     void setTaskInputHandler(TaskInputHandler h) { m_onInput = std::move(h); }
-    void setTaskTurnTimeoutHandler(TaskIdHandler h) { m_onTurnTimeout = std::move(h); }
+    void setTaskInterruptHandler(TaskInterruptHandler h) { m_onInterrupt = std::move(h); }
     void setResetHandler(std::function<void(const std::string &scope)> h) { m_onReset = std::move(h); }
     void setStateHandler(std::function<void()> h) { m_onState = std::move(h); }
 
@@ -104,6 +107,15 @@ public:
     typedef std::function<void(bool ok, const Json::Value &info, const std::string &error)>
         GroupInfoHandler;
     bool requestGroupInfo(const std::string &channelId, GroupInfoHandler cb);
+
+    // bot 派活(cli -> server 请求-回包): 群里的 bot 把任务交给同群另一个 bot。
+    // 异步语义: server 受理(子任务已入队)就回包, 子任务结束后由 server 唤醒父 bot,
+    // 不在这条连接上下发结果。同样承诺恰好回调一次(回包 / 超时 / 断开)。
+    typedef std::function<void(bool ok, const std::string &taskId, const std::string &botName,
+                               const std::string &error)>
+        BotCallHandler;
+    bool requestBotCall(const std::string &parentTaskId, const std::string &target,
+                        const std::string &text, BotCallHandler cb);
 
 protected:
     // 异步提交前先预检: 超限不让 formatPacket 触发 FATAL, 直接断开让 cli 重连。
@@ -139,11 +151,14 @@ protected:
     std::map<std::string, GroupInfoHandler> m_groupInfoWaits;  // reqId -> 回调
     int m_groupInfoSeq = 0;
 
+    std::map<std::string, BotCallHandler> m_botCallWaits;      // reqId -> 回调
+    int m_botCallSeq = 0;
+
     std::function<std::string()> m_nodesProvider;
     SubmitHandler m_onSubmit;
     TaskIdHandler m_onCancel;
     TaskInputHandler m_onInput;
-    TaskIdHandler m_onTurnTimeout;
+    TaskInterruptHandler m_onInterrupt;
     FsHandler m_onFs;
     std::function<void(const std::string &)> m_onReset;
     std::function<void()> m_onState;

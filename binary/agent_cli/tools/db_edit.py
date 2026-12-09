@@ -207,7 +207,8 @@ def ensure_message_table(conn, ch):
         ' links TEXT,'
         ' images TEXT,'
         ' created_at INTEGER NOT NULL DEFAULT 0,'
-        ' deleted INTEGER NOT NULL DEFAULT 0)' % t)
+        ' deleted INTEGER NOT NULL DEFAULT 0,'
+        ' status TEXT NOT NULL DEFAULT \'\')' % t)
     return t
 
 
@@ -244,15 +245,15 @@ def insert_one_message(conn, o, name_to_id):
     mid = o.get('id') or ('m%d-%d' % (now_ms(), seq))
     conn.execute(
         'INSERT INTO "%s"(id,seq,user_kind,user_id,user_name,text,task_id,ctx_id,'
-        'mentions,links,images,created_at,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)' % t,
+        'mentions,links,images,created_at,deleted,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)' % t,
         (mid, seq, kind, sender_id, name, text, o.get('task_id', ''), o.get('ctx_id', ''),
-         mentions, o.get('links', ''), images, created, 0))
+         mentions, o.get('links', ''), images, created, 0, o.get('status', '')))
     return datetime.fromtimestamp(created / 1000).strftime('%Y-%m-%d %H:%M')
 
 
 MESSAGE_COLUMNS = ('id', 'seq', 'user_kind', 'user_id', 'user_name',
                    'text', 'task_id', 'ctx_id', 'mentions', 'links', 'images',
-                   'created_at', 'deleted')
+                   'created_at', 'deleted', 'status')
 
 
 def message_tables(conn):

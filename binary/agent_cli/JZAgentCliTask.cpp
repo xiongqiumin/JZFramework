@@ -358,6 +358,25 @@ void JZAgentCliTask::endLoop()
     m_cli->onTaskFinished(this);
 }
 
+void JZAgentCliTask::interruptRun(const std::string &text)
+{
+    if (!m_agent || !m_loopActive)
+    {
+        agentLog("interruptRun 未命中在跑任务: " + m_taskId);
+        return;
+    }
+
+    // 语义打断与单轮超时共用: 立即中断当前生成/工具(保持会话与历史) + 禁工具,
+    // 再提交一个"只做总结"的收尾轮 —— 提示词由 server 下发, 这里不写死。
+    m_agent->abortRun();
+    m_agent->disableToolCall();
+    // 收尾轮跑完直接终态, 不再进验证/重试/续跑(onLoopFinished 见 m_interrupted 短路);
+    // 这个开关和 disableToolCall 都是粘性的, 由 runTask 开头统一复位。
+    m_interrupted = true;
+    agentLog(logTextLine("interrupt", text));
+    m_agent->request(text);
+}
+
 bool JZAgentCliTask::cancelLocalTask(const std::string &reason)
 {
     if (!m_agent || !m_loopActive)
@@ -895,6 +914,18 @@ static std::string clipForModel(const std::string& out)
 
 void JZAgentCliTask::onLoopFinished()
 {
+    // 0) 用户语义打断: 收尾轮(interruptRun 提交的那一轮)跑完就到此为止 —— 不再跑验证、
+    //    不再续跑, 否则"停止"又变成接着干活。已产出的正文照常回给 server(群里落一条带总结的
+    //    回复), 任务照常走 success 终态, 会话不结束。
+    if (m_interrupted)
+    {
+        agentLog(logTextLine("interrupt_done", "finish"));
+        m_interrupted = false;
+        respondTask("success", m_loopRound, m_accumReply, "", "");
+        endLoop();
+        return;
+    }
+
     // 1) 无验证命令 = 无验证: 没有判定标准, 默认按"通过"收尾。
     //    但**一个字都没输出**还带错误, 说明这轮根本没跑成(连不上模型/重试耗尽),
     //    必须判 failed —— 否则终态是"已完成 + error + 无回复", 自相矛盾。
@@ -1056,6 +1087,9 @@ void JZAgentCliTask::setupAgent()
     // 群信息(群名/成员/最近聊天/文件空间): 数据在 server 聊天库, 借 hub 控制面问一次。
     // 与 file_sync 一样不走 ICodeToolHost; 不在群聊任务里(channelId 为空)时调用会直接拒绝。
     addTool("group_info", new JZGroupInfoTool(this));
+    // bot 互派(sub-agent): 群里的 bot 把任务交给同群另一个 bot, 异步回收(server 叫醒)。
+    // 同样借 hub 控制面; 不在群聊任务里、目标不在本群、目标正忙等情况在调用时逐条拒绝。
+    addTool("call_bot", new JZBotCallTool(this));
 
     if (m_config.allowTerminal)
     {
@@ -1541,6 +1575,11 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
     // 忙闲由 master 在 dispatchTo 里按全部队列汇总上报, 不能用 q0 的局部状态。
     m_failed = false;
     m_cancelled = false;
+    // 任务对象/agent 是池化复用的: 上一个任务可能被"打断/单轮超时"禁过工具, 新任务必须复位,
+    // 否则这一整个任务都调不了工具(disableToolCall 是粘性的)。
+    m_interrupted = false;
+    if (m_agent)
+        m_agent->enableToolCall();
     m_lastError.clear();
     m_lastErrorCode = JZAgent::None;
     m_errorRetries = 0;
@@ -1988,6 +2027,14 @@ void JZAgentCliTask::onFinished()
     if (!m_accumReply.empty())
         agentLog(logTextLine("reply", m_accumReply));
 
+    // 语义打断的收尾轮: 成功/报错都直接收尾(onLoopFinished 里有 m_interrupted 短路),
+    // 不让错误重试把"停止"又变成再跑几轮。
+    if (m_interrupted)
+    {
+        onLoopFinished();
+        return;
+    }
+
     // agent 报错: 在(分档的)重试预算内"接着发继续任务"/"让它改一版", 而不是直接判失败
     // (预算用完才走原流程: 有验证脚本就交给验证循环处理)
     // ⚠ 主动压缩任务(compress_only)不重试: 压缩失败就按失败结束, 不能让重试变成一次对话。
@@ -2335,4 +2382,87 @@ void JZGroupInfoTool::call(const ToolCall &params)
         });
     if (!started)
         finish(params, false, "群信息请求发送失败（与 server 的控制面连接不可用）");
+}
+
+// ==================== JZBotCallTool ====================
+JZBotCallTool::JZBotCallTool(JZAgentCliTask *task)
+    : m_task(task)
+{
+    ToolDefine def;
+    def.name = "call_bot";
+    def.description =
+        "把一件事交给**同群里的另一个 bot**（子任务）。\n"
+        "异步：调用后立即返回，不等它做完。它到终态之后 server 会带着它的结果自动叫醒你，"
+        "你那时再汇总/收尾/回用户 —— 所以本轮调用完就正常结束，不要轮询、不要为同一件事重复调用。\n"
+        "适合拆分专业活（让擅长某个方向的 bot 产出内容或文件），你负责把结果整合交付。\n"
+        "限制：只能派给本群成员里的 bot（名字见 group_info）、不能派给自己、不能派给正在忙的 bot、"
+        "子任务不能再往下派（最多一层）。";
+    auto param = [](const std::string &name, const std::string &desc) {
+        ParamSchema p;
+        p.name = name;
+        p.description = desc;
+        p.type = ParamType::String;
+        return p;
+    };
+    def.parameters.push_back(param("bot", "目标 bot 的名字（或 user id，见 group_info 的成员列表）"));
+    def.parameters.push_back(param("task", "要它做的事：目标、输入（文件路径/链接）、输出要求都写清楚"));
+    def.required_parameters.push_back("bot");
+    def.required_parameters.push_back("task");
+    setToolDefine(def);
+}
+
+void JZBotCallTool::finish(const ToolCall &call, bool ok, const std::string &text)
+{
+    ToolCallResult result;
+    result.id = call.id;
+    result.isOk = ok;
+    result.result = text;
+    sigResult.emit(result);
+}
+
+void JZBotCallTool::call(const ToolCall &params)
+{
+    if (!m_task || !m_task->m_cli || !m_task->m_cli->hub() || !m_task->m_cli->hub()->online())
+    {
+        finish(params, false, "cli 未连接 server，不能派活");
+        return;
+    }
+    if (m_task->m_publishChannelId.empty())
+    {
+        finish(params, false, "当前任务不在群聊里（控制台/脚本任务没有群），不能派活给别的 bot");
+        return;
+    }
+    if (m_task->m_taskId.empty())
+    {
+        finish(params, false, "当前任务没有 taskId，不能派活");
+        return;
+    }
+    const string target = params.params.get("bot", "").asString();
+    const string text = params.params.get("task", "").asString();
+    if (target.empty() || text.empty())
+    {
+        finish(params, false, "bot 和 task 都必须给：bot 是群里成员的名字，task 要写清目标/输入/输出");
+        return;
+    }
+
+    // 只发起: server 受理后会立刻回子任务 id; 结果不在这条连接上等(它到终态时 server 叫醒我们)。
+    // 回调由 hub 保证恰好一次(回包 / 20s 超时 / 断线); 等这一格工具结果时任务是 busy, 捕获 this 安全。
+    const string parentTaskId = m_task->m_taskId;
+    bool started = m_task->m_cli->hub()->requestBotCall(parentTaskId, target, text,
+        [this, params, target](bool ok, const string &taskId, const string &botName,
+                               const string &error)
+        {
+            if (!ok)
+            {
+                finish(params, false, error.empty() ? string("派活失败") : error);
+                return;
+            }
+            const string who = botName.empty() ? target : botName;
+            const string hint = "已把这件事交给「" + who + "」（子任务 " + taskId + "）。\n"
+                                "它是异步执行的：做完之后你会被自动叫醒，届时会拿到它的结果。\n"
+                                "现在请正常结束本轮（可以先在群里说一句已转交），不要轮询状态、不要重复派同一件事。";
+            finish(params, true, hint);
+        });
+    if (!started)
+        finish(params, false, "派活请求发送失败（与 server 的控制面连接不可用）");
 }

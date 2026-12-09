@@ -112,6 +112,15 @@ add_custom_command(TARGET agent_server_test POST_BUILD
             "$<TARGET_FILE_DIR:agent_server_test>/data/agent_server_test"
     COMMENT "Copy benchmark/server evaluation set next to agent_server_test (data/agent_server_test)")
 
+# 冒烟用例(smoke/order_verify.py)要自己往 chat.db 灌用户/消息, 把 db_edit.py 一并铺过去
+add_custom_command(TARGET agent_server_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:agent_server_test>/data/agent_server_test/tools"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/db_edit.py"
+            "$<TARGET_FILE_DIR:agent_server_test>/data/agent_server_test/tools/db_edit.py"
+    COMMENT "Copy db_edit.py for smoke cases (data/agent_server_test/tools)")
+
 # 模型配置: 读 exe 同目录 test_llm.json(与 agent_cli_test / judge_agent 同一份)
 add_custom_command(TARGET agent_server_test POST_BUILD
     COMMAND ${CMAKE_COMMAND}

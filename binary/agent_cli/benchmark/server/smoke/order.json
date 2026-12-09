@@ -1,0 +1,9 @@
+{
+  "name": "smoke_order_count",
+  "purpose": "定餐统计冒烟(纯 python): 不用 setup, verify 里用 tools/db_edit.py 注册 8 个用户; 真实三次提交 —— 灌 a~d 四条 +1 → 异步提交「统计一下有几个人」(不等回复) → 等任务启动(快照定格)后灌 e/f 两条 → 等回复断言 4 人且本轮背景不含 e/f → 灌 g/h 两条 → 同步提交「再统计一下有几个人」断言 8 人 → 第三问「提交到回复之间 / 回复之后到本次提交各新来几个人」断言食客5/6 与 7/8 归段正确; 同时检查群聊背景格式(自己的回复夹在中间时输出三行时序锚点[以上是你执行上一轮任务期间收到的消息]/<bot> 在此给出上一轮的回复/[以上回复之后收到的消息], 在窗口开头则不输出; 段头时间精确到秒; 上一轮回复正文不复述)。",
+  "prompt": "统计有,多少人要定餐",
+  "maxAttempts": 1,
+  "timeout": 240,
+  "verify": "python ${data}/smoke/order_verify.py --server ${server} --token ${token} --channel ${channel} --space ${space} --bot ${bot} --bot-name ${botName} --server-data ${serverData} --timeout 240",
+  "retryHint": ""
+}

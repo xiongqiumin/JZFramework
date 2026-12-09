@@ -92,30 +92,77 @@ static string jsonQuoteUtf8(const string &s)
 
 // 群聊历史 -> 结构化文本: 时间相近的发言归为一段, 段头给时间范围,
 // 段内每条一行 JSON(带 user/content), 不同用户各自一条, 模型能按人/按时间读。
-// 相邻两条间隔 <= 1 小时算同一段; 超过就另起一段。
+// 相邻两条间隔 <= 1 小时算同一段; 超过就另起一段(纯时间空档不给标记, 空档本身没信息)。
 static const long long kChatHistoryGroupGapMs = 60 * 60 * 1000;
 
-static string formatChatHistory(const vector<JZChatMessage> &msgs)
+// excludeBotId: 这个 bot 自己发的那几轮回复。它已经在 bot 的 ctx 链里(上一轮的 assistant),
+// 再当"群聊记录"复述一遍就是同一条回复出现两次 —— 模型会以为别人也这么说过,
+// 页面上的提示词里也是肉眼可见的重复。
+// 但那条回复占着时间线上的一个点("我在这儿干完了一轮"), 整条删掉会让前后两段对话
+// 看起来是紧挨着发生的。所以正文不重复、时间线保留: 换成一行纯文本 `<名字> 任务完成`,
+// 并把前后各自断开成段。
+static string formatChatHistory(const vector<JZChatMessage> &msgs,
+                                const string &excludeBotId = string())
 {
     if (msgs.empty())
         return string();
+    const auto isSelf = [&excludeBotId](const JZChatMessage &m) {
+        return !excludeBotId.empty() && m.senderKind == "bot" && m.senderId == excludeBotId;
+    };
 
     string out;
     size_t begin = 0;
     while (begin < msgs.size())
     {
+        // 自己干完的那一轮: 自成一行标记, 不跟前后发言并成一段
+        if (isSelf(msgs[begin]))
+        {
+            // 只有夹在两段别人发言中间才值得标记(=有人插话, 时间线断了)。
+            // 开头/结尾那条就是本次上下文本身: 后面的发言紧接它, 不必额外提示。
+            const bool hasPrev = begin > 0 && !isSelf(msgs[begin - 1]);
+            const bool hasNext = begin + 1 < msgs.size() && !isSelf(msgs[begin + 1]);
+            if (!hasPrev || !hasNext)
+            {
+                ++begin;
+                continue;
+            }
+
+            const JZChatMessage &m = msgs[begin];
+            // 老数据里 bot 的 user_name 可能是空或直接存了 id, 别让"b179... 任务完成"这种脏名字进 prompt
+            string botName = m.senderName;
+            if (botName.empty() || botName == m.senderId)
+                botName = "助手";
+            // 这三行是窗口里唯一的时序锚点: 用户会问"你干活期间来了几个, 回复之后又来了几个"。
+            // 必须说"上一轮": 窗口里夹在中间的这条是上一轮的回复, 写成"本次任务"会把
+            // 上一轮执行期间进来的 +1 指到当前这轮去(实测模型据此把两段人数全都算进回复之后)。
+            // 上下两段各自成行, 别塞进一个长句的括号里, 括号里的补充说明会被直接忽略。
+            // 也不写具体时刻: 回复落库和前后发言常挤在同一秒, 比时间反而倒挂。
+            out += "[以上是你执行上一轮任务期间收到的消息]\n";
+            string note = botName + " 在此给出上一轮的回复";
+            // 打断/超时的回复不是完整答复, 别让模型当成"上一轮已经彻底办完了"
+            if (m.status == "interrupted")
+                note += "(被打断, 回复不完整)";
+            else if (m.status == "timeout")
+                note += "(超时, 只是阶段性总结)";
+            out += note + "\n";
+            out += "[以上回复之后收到的消息]\n";
+            ++begin;
+            continue;
+        }
+
         size_t end = begin + 1;
-        while (end < msgs.size() &&
+        while (end < msgs.size() && !isSelf(msgs[end]) &&
                msgs[end].createdAt - msgs[end - 1].createdAt <= kChatHistoryGroupGapMs)
             ++end;
 
         const long long from = msgs[begin].createdAt;
         const long long to = msgs[end - 1].createdAt;
+        // 段头到秒: 群聊里"我回复前后"常常落在同一分钟, 只给分钟就分不出先后。
         const string fromText = from > 0
-            ? JZDateTime::fromMSecsSinceEpoch(from).toString("yyyy-MM-dd HH:mm")
+            ? JZDateTime::fromMSecsSinceEpoch(from).toString("yyyy-MM-dd HH:mm:ss")
             : string("未知时间");
         const string toText = to > 0
-            ? JZDateTime::fromMSecsSinceEpoch(to).toString("yyyy-MM-dd HH:mm")
+            ? JZDateTime::fromMSecsSinceEpoch(to).toString("yyyy-MM-dd HH:mm:ss")
             : string("未知时间");
         out += fromText + " to " + toText + "\n";
 
@@ -2668,7 +2715,7 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
             for (auto &m : between)
                 if (m.seq < msg.seq)
                     prior.push_back(m);
-            history = formatChatHistory(prior);
+            history = formatChatHistory(prior, key);
         }
         // 同一 taskId 接着说时别再注入群信息: 每轮都带会在 A2A history 里堆满重复的
         // 群名/简介/文件约定。首轮带一次就够, 之后的轮次 ctx 里还在。
@@ -3072,7 +3119,7 @@ std::string JZAgentHttpServer::chatContextualPrompt(const std::string &taskId, c
     vector<JZChatMessage> recent = (m_chat && lastSeq > 0)
         ? m_chat->listMessages(channelId, lastSeq, (long long)0x7FFFFFFFFFFFFFFFLL, 2000)
         : vector<JZChatMessage>();
-    const string history = formatChatHistory(recent);
+    const string history = formatChatHistory(recent, r->billing.get("botKey", "").asString());
     string prompt;
     if (!history.empty())
         prompt += "以下是群聊里最近的对话:\n" + history + "\n";

@@ -56,6 +56,22 @@
   }
   $('dlgX').addEventListener('click', function () { $('dlg').hidden = true; });
 
+  // 复制到剪贴板: https 走 clipboard(), 内网 http 里 navigator.clipboard 可能不存在, 退回临时 textarea
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) { /* 复制失败就让用户手动选中 */ }
+    document.body.removeChild(ta);
+  }
+
   function passwordDialog(title, password, extra) {
     dialog(title,
       (extra ? '<div class="kv" style="margin-bottom:8px">' + extra + '</div>' : '') +
@@ -64,19 +80,65 @@
       '<button class="jz-btn jz-btn--primary" id="pwCopy">复制</button>' +
       '<button class="jz-btn jz-btn--ghost" data-close="1">关闭</button>');
     $('pwCopy').addEventListener('click', function () {
-      const text = $('pwBox').textContent;
-      if (navigator.clipboard) navigator.clipboard.writeText(text);
-      else {
-        const r = document.createRange();
-        r.selectNodeContents($('pwBox'));
-        const sel = getSelection();
-        sel.removeAllRanges();
-        sel.addRange(r);
-        document.execCommand('copy');
-      }
+      copyText($('pwBox').textContent);
       JZ.toast('已复制', 'ok');
     });
   }
+
+  // ---------------------------------------------------------------- 邀请链接
+  // 账号只有一条创建路径: 管理员生成一次性链接, 用户打开 /register?invite=code 自己填名字+密码。
+  // 接口: POST /api/admin/invites {expiresDays} → {url}; GET 列出最近的链接及状态。
+  let lastInviteUrl = '';
+
+  function inviteLinkDialog() {
+    JZ.api('/api/admin/invites').then(function (j) {
+      const active = (j.invites || []).filter(function (x) { return x.state === 'active'; });
+      const rows = active.map(function (x) {
+        return '<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">' +
+          '<span class="token-box" style="flex:1;margin:0">' + JZ.esc(x.url) + '</span>' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-copy="' + JZ.esc(x.url) + '">复制</button>' +
+          '<span class="jz-label" style="margin:0">' +
+          (x.expiresAt ? JZ.fmtTime(x.expiresAt) + ' 过期' : '不过期') + '</span></div>';
+      }).join('') || '<div class="empty" style="padding:2px 0">还没有未使用的链接</div>';
+
+      dialog('邀请链接',
+        (lastInviteUrl
+          ? '<div class="jz-field"><label class="jz-label">刚生成的链接（复制给新用户）</label>' +
+          '<div class="token-box" id="invNew">' + JZ.esc(lastInviteUrl) + '</div></div>'
+          : '') +
+        '<div class="jz-field"><label class="jz-label" for="invDays">新链接有效期</label>' +
+        '<select class="jz-input" id="invDays">' +
+        '<option value="7">7 天</option><option value="1">1 天</option>' +
+        '<option value="30">30 天</option><option value="0">永不过期</option></select>' +
+        '<p style="margin:6px 0 0;font-size:11px;color:var(--jz-muted)">' +
+        '链接一次性：注册成功即作废。对方打开后自己填用户名和密码，角色固定为「成员」。</p></div>' +
+        '<div class="jz-label">未使用的链接</div>' + rows,
+        '<button class="jz-btn jz-btn--primary" id="invGen">生成</button>' +
+        '<button class="jz-btn jz-btn--ghost" data-close="1">关闭</button>');
+
+      Array.prototype.forEach.call($('dlgBody').querySelectorAll('[data-copy]'), function (el) {
+        el.addEventListener('click', function () {
+          copyText(el.dataset.copy);
+          JZ.toast('已复制', 'ok');
+        });
+      });
+      $('invGen').addEventListener('click', function () {
+        const days = Number($('invDays').value);
+        JZ.api('/api/admin/invites', {
+          method: 'POST', body: { expiresDays: isNaN(days) ? 7 : days }
+        }).then(function (r) {
+          lastInviteUrl = r.url || '';
+          inviteLinkDialog();
+          JZ.toast('已生成，把链接发给对方', 'ok');
+        }).catch(function (e) { JZ.toast(e.message, 'fail'); });
+      });
+    }).catch(function (e) { JZ.toast(e.message, 'fail'); });
+  }
+
+  $('btnNewInvite').addEventListener('click', function () {
+    lastInviteUrl = '';
+    inviteLinkDialog();
+  });
 
   // ---------------------------------------------------------------- 用户
   function renderUsers() {

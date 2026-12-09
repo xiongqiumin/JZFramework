@@ -118,7 +118,9 @@
   <!-- 用户 -->
   <div class="panel is-active" data-panel="users">
     <div class="bar">
-      <span class="jz-label" style="margin:0">已注册用户；可改角色、禁用/启用、重置密码（超级管理员密码只能本人改）。注册后到群聊页「成员」把他加进群。</span>
+      <span class="jz-label" style="margin:0">新建账号只能发邀请链接（一次性）；已注册的可改角色、禁用/启用、重置密码（超级管理员密码只能本人改）。注册后到群聊页「成员」把他加进群。</span>
+      <span class="sp"></span>
+      <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewInvite">+ 生成邀请链接</button>
     </div>
     <div class="jz-table-wrap">
       <table class="jz-table" id="userTable">
@@ -244,6 +246,6 @@
 
 <script src="/common.js?v=6"></script>
 <script src="/ui/site-header.js?v=2"></script>
-<script src="/manage.js?v=3"></script>
+<script src="/manage.js?v=4"></script>
 </body>
 </html>

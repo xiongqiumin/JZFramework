@@ -439,7 +439,6 @@ void JZHubLink::sendHello()
     hello.contextWindow = m_config.contextWindow;
     hello.modelWindows = m_config.modelWindows;
     hello.nodes = nodesJson();
-    hello.bots = m_config.bots;
     sendPack(&hello);
 }
 

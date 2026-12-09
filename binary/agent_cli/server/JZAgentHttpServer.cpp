@@ -1053,7 +1053,6 @@ bool JZAgentHttpServer::init(const JZCliServerConfig &config, std::string &error
 
     // 数据目录: 空 = <exeDir>/data。任务库/群聊库/ctx/agents.json 全在它下面。
     // 任务库的数据目录由 JZAgentCliServer::loadTaskStore(dataDir()) 在 start() 时设。
-    m_botCacheFile = dataDir() + "/bots.json";
 
     // 账号 + 群聊库: 打不开就直接失败 —— 没有它就是"未初始化", 起来也只能登录不了。
     {
@@ -1067,7 +1066,6 @@ bool JZAgentHttpServer::init(const JZCliServerConfig &config, std::string &error
                     " —— 请先运行 tools/init_db.py 初始化";
             return false;
         }
-        loadBotCache();
         if (m_chat->countUsers() == 0)
             jzWarning() << "账号库为空: 先运行 tools/init_db.py 创建管理员, 否则无法登录";
     }
@@ -1191,11 +1189,6 @@ void JZAgentHttpServer::onCliHello(uint64_t conn, const JZHubPackHello &hello)
     JZCliServerOnlineAgent *agent = m_cliLink->agentOf(conn);
     if (!agent)
         return;
-
-    // bot 清单: cli 配置里的 bots[](id/name/description/dir/tools)。
-    // 群聊邀请的就是这里面的项, 所以上线就缓存下来(离线保留最后一份)。
-    m_botCache[agent->agentId] = hello.bots;
-    saveBotCache();
 
     // 记进"曾经连过"的档案(离线后列表仍然认得出这台)
     KnownAgent known;
@@ -3412,8 +3405,8 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     if (!wantRoot.empty())
         cliBody["rootDir"] = wantRoot;
 
-    // 群聊 bot: cli 按 id 找自己配置里的 bots[], 覆盖人格/目录/工具白名单。
-    // 这里只透传, 不做校验 —— 定义的真源在 cli, server 多一道校验反而会两边不一致。
+    // 群聊 bot: cli 按 users.id 认人, 定义随 body.botConfig 一起下发(真源在 chat.db)。
+    // 这里只透传 id, 不做校验。
     const string wantBot = body.get("bot", "").asString();
     if (!wantBot.empty())
         cliBody["bot"] = wantBot;

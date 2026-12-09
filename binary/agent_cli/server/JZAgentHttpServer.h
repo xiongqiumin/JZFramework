@@ -359,13 +359,9 @@ private:
     std::string chatResetContextEpoch(const std::string &channelId, const std::string &userId);
     void chatInvalidateMembers(const std::string &spaceId);
     void chatLoadMembers(const std::string &spaceId);
-    // bot 清单: agentId -> JSON 数组字符串(hello 上报, 离线保留最后一份)
-    std::string botsOfAgent(const std::string &agentId) const;
     bool findBot(const std::string &botKey, Json::Value &bot, std::string &agentId,
                  std::string &botId) const;
     Json::Value allBotsJson() const;
-    void saveBotCache();
-    void loadBotCache();
 
 
     bool startHttp(std::string &error);
@@ -506,9 +502,6 @@ private:
         long long nextMs = 0;
     };
     std::map<std::string, BotWakeup> m_botCallWakes;   // childTaskId -> 待重试
-    // cli 上报的 bot 清单: agentId -> bots JSON 数组字符串
-    std::map<std::string, std::string> m_botCache;
-    std::string m_botCacheFile;
     // 空间 -> 用户 id 列表(广播时按它过滤; 成员变更时失效)
     std::map<std::string, std::vector<std::string> > m_spaceUsers;
 

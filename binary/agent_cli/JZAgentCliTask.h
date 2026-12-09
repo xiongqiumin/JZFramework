@@ -113,10 +113,11 @@ struct JZCliModelConfig
 };
 
 // 一个 bot = 一套"人格 + 工作目录 + 工具白名单 + 模型", 完全独立, 不继承 cli 的任何配置。
-// 群里 @ 到的就是这个 id; 同一时刻多个群在聊 = 同一个 bot 的多个 agent 实例(各自一条任务)。
+// **定义唯一真源在 server 的 bots 表**(管理台维护), 随任务一起下发 req.botConfig;
+// cli 配置文件里没有这一项, 也不缓存 —— 群里 @ 到的就是这个 users.id。
 struct JZCliBotConfig
 {
-    std::string id;              // cli 内唯一, 也是派活时的锚点
+    std::string id;              // server 侧 users.id, 也是派活时的锚点
     std::string name;            // 展示名(群里显示的就是它)
     std::string description;     // 人格描述, 拼进 system prompt 头部
     std::string dir;             // 产物/记忆目录(相对 rootDir) —— 必填, 空 = 配置错误
@@ -131,9 +132,6 @@ struct JZCliBotConfig
 struct JZCliConfig
 {
     std::string agentName = "agent_cli";
-
-    // cli 配置里的 bots[](唯一真源)。server 通过 hello 拿到清单并让人邀请进群。
-    std::vector<JZCliBotConfig> bots;
 
     // 工具名白名单(运行时覆盖用, 不来自配置文件): gated=false 才是"不限"。
     // bot 任务固定 gated=true, 这时 toolAllow 为空 = 一个工具都不给(bot 不继承 cli 的工具集)。
@@ -173,10 +171,6 @@ struct JZCliConfig
     bool memoryEnabled = true;
     std::string memoryFile;
     int memoryMaxBytes = 8192;
-
-    // bot 人格(运行时覆盖, 不来自顶层配置): 群聊派活时由 bots[].description 填。
-    // 放在 system prompt **最前面** —— 它是"你是谁", 应该压过后面那一大段通用规则。
-    std::string persona;
 
     std::string systemExtra;
     std::string systemExtraFile;
@@ -471,8 +465,14 @@ protected:
     JZMemoryTool *m_memory = nullptr;
     int m_systemPromptBytes = 0;
 
+    // ---- 任务上下文(全部运行时从任务请求取, 不进 JZCliConfig) ----
+    // 当前任务的群 channelId(空 = 控制台/脚本, 只能走公共空间); runTask 里从 req.channelId 填。
+    std::string m_publishChannelId;
+    // bot 人格(server bots 行的 description, 随 req.botConfig 下发); runTask 里填,
+    // buildSystemPrompt 把它放在**最前面** —— 它是"你是谁", 应该压过后面那一大段通用规则。
+    std::string m_botPersona;
+
     // ---- server 文件空间(file_sync 工具) ----
-    std::string m_publishChannelId;                 // 当前任务的群 channelId(空 = 控制台/脚本, 只能走公共空间)
     // FileTrans taskId -> done(taskId, ok, ListDir 结果); 由 file_sync 工具注册、onPublishFinished 触发
     std::map<int, std::function<void(bool, const std::vector<std::string> &)>> m_publishWaits;
     bool m_publishConnected = false;                // FileTrans 完成信号是否已连

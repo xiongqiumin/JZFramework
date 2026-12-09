@@ -43,7 +43,6 @@ struct JZCliServerOnlineAgent
     int contextWindow = 0;        // 当前模型上下文窗口(cli 上报)
     std::string modelWindows;     // 各模型窗口 JSON 对象字符串(cli 上报)
     std::string nodes;         // 节点清单 JSON 数组字符串(cli 上报)
-    std::string bots;          // bot 清单 JSON 数组字符串(cli 配置里的 bots[])
     bool busy = false;
     int round = 0;
     std::string taskId;

@@ -268,22 +268,6 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
     }
     fprintf(stderr, "  工作区    %s\n",
             (config.rootDir.empty() ? string(JZDir::currentPath() + "  (配置为空, 取进程目录)") : config.rootDir).c_str());
-    // bot 目录: 每个 bot 一个独立工作区, 产物与 .jzagent/memory 都落在下面(互不共享)
-    for (const JZCliBotConfig &b : config.bots)
-    {
-        string dir = b.dir.empty() ? string("(未配置, 管理台必填)") : b.dir;
-        const bool abs = !b.dir.empty() && (b.dir[0] == '/' || b.dir[0] == '\\' ||
-                                            (b.dir.size() > 1 && b.dir[1] == ':'));
-        if (!b.dir.empty() && !abs)
-            dir = (config.rootDir.empty() ? JZDir::currentPath() : config.rootDir) + "/" + dir;
-        // 记忆开关: bot 独立配置(0 关 / 1 开), 不继承顶层 memory.enabled
-        const bool botMemory = (b.memoryOverride == 1);
-        if (botMemory)
-            fprintf(stderr, "  bot 目录  %-12s %s  (记忆 %s/.jzagent/memory)\n",
-                    b.id.c_str(), dir.c_str(), dir.c_str());
-        else
-            fprintf(stderr, "  bot 目录  %-12s %s  (记忆 关)\n", b.id.c_str(), dir.c_str());
-    }
     fprintf(stderr, "  授信目录  %s\n", trusted.empty() ? "(无)" : trusted.c_str());
     fprintf(stderr, "  工具      终端=%s  文件=%s  网络=%s\n",
             config.allowTerminal ? "开" : "关", config.allowFileTools ? "开" : "关",

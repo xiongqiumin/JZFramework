@@ -283,7 +283,7 @@ void operator>>(JZJsonStream &s, JZCliBotConfig &v)
     }
 }
 
-// 数组里的一项(如 bots[2]): 出错时把下标前缀拼进中文错误
+// 数组里的一项(如 mcp.servers[2]): 出错时把下标前缀拼进中文错误
 template <class T>
 static bool cfgParseItem(const Json::Value &item, const std::string &pathPrefix,
                          T &out, std::string &error)
@@ -602,59 +602,8 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         }
     }
 
-    // bots[]: 群聊里的 bot 定义(**唯一真源**在 cli 配置, server 只读)。
-    //   id 必填且 cli 内唯一 —— 群里 @ 就是按它找人的, 重名会派给错的 bot。
-    const Json::Value *bots = cfg.value("bots");
-    if (bots && !bots->isNull())
-    {
-        if (!bots->isArray())
-        {
-            error = "bots 必须是数组";
-            return false;
-        }
-        for (Json::ArrayIndex i = 0; i < bots->size(); ++i)
-        {
-            JZCliBotConfig bc;
-            if (!cfgParseItem((*bots)[i], "bots[" + std::to_string(i) + "]", bc, error))
-                return false;
-            // 空工具名没有意义, 过滤掉(白名单按名字匹配)
-            std::vector<std::string> tools;
-            for (const std::string &t : bc.tools)
-            {
-                if (!t.empty())
-                    tools.push_back(t);
-            }
-            bc.tools = tools;
-            if (bc.id.empty())
-            {
-                error = "bots[" + std::to_string(i) + "].id 不能为空";
-                return false;
-            }
-            if (bc.name.empty())
-                bc.name = bc.id;
-            // dir / model 都是必填: bot 完全独立, 不继承 cli 的工作区与 selectedModel。
-            // 空着会静默落进共享工作区、跑 cli 默认模型, 群聊里就会出现"同一个目录/同一个模型"的串味。
-            if (bc.dir.empty())
-            {
-                error = "bots[" + std::to_string(i) + "].dir 不能为空(相对 rootDir 的独立目录, 例: bots/mybot)";
-                return false;
-            }
-            if (bc.model.empty())
-            {
-                error = "bots[" + std::to_string(i) + "].model 不能为空(填 llm.models 里的模型名)";
-                return false;
-            }
-            for (const JZCliBotConfig &old : config.bots)
-            {
-                if (old.id == bc.id)
-                {
-                    error = "bots[" + std::to_string(i) + "].id 重复: " + bc.id;
-                    return false;
-                }
-            }
-            config.bots.push_back(bc);
-        }
-    }
+    // bots[] 不在 cli 配置里: bot 定义唯一真源是 server 的 bots 表(管理台维护),
+    // 每条任务把 req.botConfig 一起下发(解析见 resolveBot → operator>> JZCliBotConfig)。
 
     // 日志(全局项, 不归终端)
     cfg.str("logFile", config.logFile);

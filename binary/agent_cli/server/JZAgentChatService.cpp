@@ -385,49 +385,7 @@ static Json::Value messageJson(const JZChatMessage &m, const string &agentId = s
     return j;
 }
 
-// ---------------------------------------------------------------------------
-// 数据目录 / bot 缓存
-// ---------------------------------------------------------------------------
-void JZAgentHttpServer::loadBotCache()
-{
-    m_botCache.clear();
-    ifstream ifs(m_botCacheFile.c_str(), ios::binary);
-    if (!ifs)
-        return;
-    stringstream ss;
-    ss << ifs.rdbuf();
-    Json::Value root;
-    if (!parseJson(ss.str(), root) || !root.isObject())
-        return;
-    for (auto it = root.begin(); it != root.end(); ++it)
-    {
-        if (it->isString())
-            m_botCache[it.key().asString()] = it->asString();
-    }
-}
-
-void JZAgentHttpServer::saveBotCache()
-{
-    if (m_botCacheFile.empty())
-        return;
-    Json::Value root(Json::objectValue);
-    for (auto &kv : m_botCache)
-        root[kv.first] = kv.second;
-    JZDir dir;
-    dir.mkpath(dataDir());
-    ofstream ofs(m_botCacheFile.c_str(), ios::binary | ios::trunc);
-    if (!ofs)
-        return;
-    ofs << Json::FastWriter().write(root);
-}
-
-string JZAgentHttpServer::botsOfAgent(const string &agentId) const
-{
-    auto it = m_botCache.find(agentId);
-    return it == m_botCache.end() ? string() : it->second;
-}
-
-// bot 定义在 chat.db(bots + users), 不再是 cli 上报的 bots[] 清单。
+// bot 定义在 chat.db(bots + users), 不依赖 cli 上报(hello 里也早就不带了)。
 // 这里把一行转成下发给 cli / 给网页用的 json:
 //   id/key = users.id, agentId 表示"指派到哪个 cli", tools 用数组。
 static Json::Value botJsonOf(const JZChatBot &b)

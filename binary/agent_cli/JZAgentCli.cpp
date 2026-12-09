@@ -308,30 +308,22 @@ bool JZAgentCli::resolveBot(const Json::Value &req, JZCliBotConfig &out) const
     const std::string id = req["bot"].asString();
     if (id.empty())
         return false;
-    for (const JZCliBotConfig &b : m_config.bots)
-    {
-        if (b.id == id)
-        {
-            out = b;
-            return true;
-        }
-    }
-    // 本地没配这个 id: 用 server 下发的定义(bots 表权威在服务端)。
+    // bot 定义唯一真源在 server 的 bots 表(chat.db): 随任务下发 req.botConfig,
+    // cli 侧不缓存、也没有本地 bots[] 可查。
     if (req.isMember("botConfig") && req["botConfig"].isObject())
     {
         const Json::Value &j = req["botConfig"];
         out = JZCliBotConfig();
         JZJsonStream bs(&j);
-        bs >> out;      // 与配置里的 bots[] 同一份字段定义(见 JZCliConfigIO.h)
+        bs >> out;      // 字段定义见 JZCliConfigIO.h(operator>> JZCliBotConfig)
         out.id = id;    // id 以任务里的 bot 名为准(botConfig.id 只是冗余)
         // dir / model 必填(管理台保证非空): 这里不再兜底成 bots/<id> 或 selectedModel,
         // 缺项由 acquireTask 直接报错 —— 宁可这条任务失败, 也别悄悄继承 cli 的配置。
         if (out.name.empty())
             out.name = id;
-        jzInfo() << "bot 用 server 下发的定义执行:" << id.c_str();
         return true;
     }
-    jzWarning() << "任务请求里的 bot 既不在配置中也没有下发定义, 已按普通任务执行:" << id.c_str();
+    jzWarning() << "任务请求里的 bot 没有下发定义(botConfig), 已按普通任务执行:" << id.c_str();
     return false;
 }
 
@@ -389,8 +381,6 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
     // bot 覆盖: 人格 + 工具白名单 + 模型 + 记忆开关 —— 全部独立, 一项都不继承 cli。
     if (bot)
     {
-        if (!bot->description.empty())
-            cfg.persona = bot->description;
         // 白名单生效: 哪怕 tools 为空也 gated, 表示"一个工具都不给"(不继承 cli 的工具集)
         cfg.toolGated = true;
         cfg.toolAllow = bot->tools;
@@ -498,18 +488,8 @@ void JZAgentCli::pumpQueue()
     while (!m_pending.empty())
     {
         std::string error;
-        const JZCliBotConfig *bot = nullptr;
-        if (!m_pending.front().botId.empty())
-        {
-            for (const JZCliBotConfig &b : m_config.bots)
-            {
-                if (b.id == m_pending.front().botId)
-                {
-                    bot = &b;
-                    break;
-                }
-            }
-        }
+        // bot 定义入队时就已从请求(botConfig)解析好, 这里直接带过去(不用再查配置)
+        const JZCliBotConfig *bot = m_pending.front().hasBot ? &m_pending.front().bot : nullptr;
         JZAgentCliTask *t = acquireTask(m_pending.front().rootDir, m_pending.front().modelName,
                                         bot, error);
         if (!t)
@@ -585,7 +565,9 @@ void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Jso
     q.taskId = taskId;
     q.rootDir = root;
     q.modelName = model;
-    q.botId = bot ? bot->id : std::string();
+    q.hasBot = (bot != nullptr);
+    if (bot)
+        q.bot = *bot;
     q.respond = respond;
     q.onReady = onReady;
     m_pending.push_back(q);
@@ -804,29 +786,6 @@ void JZAgentCli::startServerLink()
     cfg.modelWindows = Json::FastWriter().write(modelWindowsJson());
     while (!cfg.modelWindows.empty() && (cfg.modelWindows.back() == '\n' || cfg.modelWindows.back() == '\r'))
         cfg.modelWindows.pop_back();
-    // bot 清单: 群里能邀请的就是这里面的项。服务器只读不写, 定义始终以 cli 配置为准。
-    {
-        Json::Value arr(Json::arrayValue);
-        for (const JZCliBotConfig &b : m_config.bots)
-        {
-            Json::Value o(Json::objectValue);
-            o["id"] = b.id;
-            o["name"] = b.name.empty() ? b.id : b.name;
-            o["description"] = b.description;
-            o["dir"] = b.dir;
-            o["model"] = b.model;
-            // 记忆开关就是 bot 自己的配置(0 关 / 1 开), 不继承顶层
-            o["memory"] = (b.memoryOverride == 1);
-            Json::Value tools(Json::arrayValue);
-            for (const std::string &t : b.tools)
-                tools.append(t);
-            o["tools"] = tools;
-            arr.append(o);
-        }
-        cfg.bots = Json::FastWriter().write(arr);
-        while (!cfg.bots.empty() && (cfg.bots.back() == '\n' || cfg.bots.back() == '\r'))
-            cfg.bots.pop_back();
-    }
     cfg.host = m_config.server.host;
     cfg.port = m_config.server.port;
     cfg.token = m_config.server.token;

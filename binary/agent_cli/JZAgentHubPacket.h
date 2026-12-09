@@ -59,9 +59,7 @@ public:
     int contextWindow = 160000;  // 当前模型上下文窗口
     std::string modelWindows;    // 各模型窗口 JSON 对象字符串
     std::string nodes;        // 节点清单 JSON 数组: [{name,target,online,busy,nodeName,rootDir,shell,error}]
-    // bot 清单 JSON 数组(cli 配置里的 bots[]): [{id,name,description,dir,tools[],model}]
-    // 群聊邀请的就是这里面的项。
-    std::string bots;
+    // (不再上报 bot 清单: bot 定义在 server 的 chat.db bots 表, 随任务下发 req.botConfig)
 };
 
 // server -> cli: hello 的回应

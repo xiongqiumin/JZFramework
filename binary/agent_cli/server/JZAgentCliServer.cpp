@@ -344,7 +344,6 @@ void JZAgentCliServer::registerHello(uint64_t conn, const JZHubPackHello &hello,
     agent.contextWindow = hello.contextWindow;
     agent.modelWindows = hello.modelWindows;
     agent.nodes = hello.nodes;
-    agent.bots = hello.bots;
     agent.lastSeen = lastSeen;
     m_onlineByConn[conn] = agent;
     m_connByAgent[agent.agentId] = conn;

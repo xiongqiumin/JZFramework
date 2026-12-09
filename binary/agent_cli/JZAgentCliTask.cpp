@@ -1085,11 +1085,12 @@ void JZAgentCliTask::setupAgent()
         m_tools.push_back(tool);
     };
 
-    // 群信息(群名/成员/最近聊天/文件空间): 数据在 server 聊天库, 借 hub 控制面问一次。
-    // 与 file_sync 一样不走 ICodeToolHost; 不在群聊任务里(channelId 为空)时调用会直接拒绝。
+    // 群相关工具恒定注册(不按"在不在群里"分两套工具表):
+    //   group_info 群信息(群名/成员/最近聊天/文件空间), 数据在 server 聊天库, 借 hub 问一次;
+    //   call_bot   群里的 bot 把任务交给同群另一个 bot, 异步回收(server 叫醒)。
+    // 群由任务上下文(m_publishChannelId, runTask 里从请求填)决定, 模型改不了、也没有越界面;
+    // 非群任务(控制台/脚本)调用时工具自己回"当前任务不在群聊里", 不需要在注册时判断。
     addTool("group_info", new JZGroupInfoTool(this));
-    // bot 互派(sub-agent): 群里的 bot 把任务交给同群另一个 bot, 异步回收(server 叫醒)。
-    // 同样借 hub 控制面; 不在群聊任务里、目标不在本群、目标正忙等情况在调用时逐条拒绝。
     addTool("call_bot", new JZBotCallTool(this));
 
     if (m_config.allowTerminal)
@@ -1208,15 +1209,16 @@ void JZAgentCliTask::setupAgent()
 string JZAgentCliTask::buildSystemPrompt() const
 {
     string text;
-    // bot 人格(群里 @ 到的那个 bot): 放在最前面, 它决定"你是谁/怎么说话"。
-    if (!m_config.persona.empty())
-        text += m_config.persona + "\n\n";
+    // bot 人格(群里 @ 到的那个 bot, server bots 行的 description): 放在最前面,
+    // 它决定"你是谁/怎么说话", 要压过后面这段通用规则。
+    if (!m_botPersona.empty())
+        text += m_botPersona + "\n\n";
     text += "You are an autonomous coding agent running on the user's machine, driven "
             "by a server control plane (tasks are dispatched over the local hub).\n";
     text += "Working directory: " + m_config.rootDir + "  —— 相对路径以它为基准。\n";
     text += "Available tools:\n";
-    text += "  group_info     当前群的信息(群名/成员/最近 50 条聊天/群文件空间约定), 无参数。"
-            "被 @ 在群里、需要知道都有谁、之前聊过什么、产物该放哪时调用。\n";
+    // 群信息不在这里写一段: 工具自己的 description 里已经说清"查什么、什么时候用",
+    // 派活时 server 下发的任务正文也带着群名/channelId/文件约定 —— 提示词里再抄一遍是重复。
     if (m_config.allowTerminal)
     {
         text += "  terminal_run    执行一条 shell 命令(整条交给 shell, 一次一条; 细则见下面的 Shell notes)。\n";
@@ -1490,8 +1492,28 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
         if (respond) respond(e);
         return;
     }
-    // 群空间发布的位置: 任务带 channelId(群聊派活)才允许 publish; 控制台/脚本没有 → 拒绝。
-    m_publishChannelId = req.isMember("channelId") ? req["channelId"].asString() : std::string();
+    // 当前任务的群: 只有任务请求带 channelId(群聊派活)才有; 控制台/脚本任务为空 →
+    // 群相关工具(group_info/call_bot)与 file_sync 的 group 空间都会明确拒绝。
+    // 这里是**唯一**来源, 工具在调用时才读它(注册工具表时还不需要知道群)。
+    m_publishChannelId = (req.isObject() && req.isMember("channelId")
+                          && req["channelId"].isString())
+                             ? req["channelId"].asString()
+                             : std::string();
+    // bot 人格: 定义在 server 的 bots 表, 随任务下发(req.botConfig.description)。
+    // 人格只有拿到本条请求才知道, 所以系统提示词在这里(而非 init)重建一次 ——
+    // 位于 request() 之前, agent 还是 Inactive, setSystemPrompt 才被允许。
+    {
+        const Json::Value &bc = req.isObject() ? req["botConfig"] : Json::Value::nullSingleton();
+        m_botPersona = (bc.isObject() && bc.isMember("description") && bc["description"].isString())
+                           ? bc["description"].asString()
+                           : std::string();
+        if (!m_botPersona.empty())
+        {
+            const string sysPrompt = buildSystemPrompt();
+            m_agent->setSystemPrompt(sysPrompt);
+            m_systemPromptBytes = (int)sysPrompt.size();
+        }
+    }
     // MCP 还没初始化完(有 server 没连出结果): 先拒绝 —— 任务一旦开跑, 稍后连上的远端工具
     // 就挂不进 agent 了(JZAgent 只允许在 Inactive 改工具表), 那还不如让提交方等几秒再来。
     if (!m_cli->m_mcpInitDone)

@@ -191,7 +191,9 @@ protected:
         std::string taskId;
         std::string rootDir;      // 这条任务的工作目录(入队时已解析校验)
         std::string modelName;    // 这条任务选的模型(入队时已解析校验)
-        std::string botId;        // 群聊 bot(空 = 普通任务); 出队时按它重新查配置
+        // 群聊 bot 定义(入队时就按请求的 botConfig 解析好, 出队直接用)
+        bool hasBot = false;
+        JZCliBotConfig bot;
 
         std::function<void(const Json::Value &)> respond;
         std::function<void(JZAgentCliTask *)> onReady;   // 派发前回调, 供宿主接 agent 信号

@@ -40,9 +40,10 @@ static string parentDirOf(const string &p)
     return p.substr(0, pos);
 }
 
-Json::Value list(const string &inputPath, const string &defaultDir, string &error)
+bool list(const string &inputPath, const string &defaultDir, ListResult &out, string &error)
 {
     error.clear();
+    out = ListResult();
 
     string path = inputPath;
     if (path.empty())
@@ -55,79 +56,59 @@ Json::Value list(const string &inputPath, const string &defaultDir, string &erro
     if (!info.exists() || !info.isDir())
     {
         error = "目录不存在: " + path;
-        return Json::Value();
+        return false;
     }
 
-    Json::Value out(Json::objectValue);
-    out["path"] = path;
-
+    out.path = path;
     // 父目录: 到盘符根("C:/")或 "/" 就没了
-    string parent = path;
-    while (parent.size() > 1 && parent.back() == '/')
-        parent.pop_back();
-    const size_t pos = parent.find_last_of('/');
-    if (pos == 0)
-        parent = "/";
-    else if (pos == 2 && parent.size() >= 3 && parent[1] == ':')
-        parent = parent.substr(0, 3);
-    else if (pos == string::npos && parent.size() == 2 && parent[1] == ':')
-        parent = string();                       // "C:" 就是 C 盘根, 没有上级
-    else if (pos != string::npos)
-        parent = parent.substr(0, pos);
-    out["parent"] = (parent == path) ? string() : parent;
+    const string parent = parentDirOf(path);
+    out.parent = (parent == path) ? string() : parent;
 
     vector<string> names = JZDir(path).entryList(vector<string>(), JZDir::Dirs | JZDir::NoDotAndDotDot);
     std::sort(names.begin(), names.end());
-    Json::Value dirs(Json::arrayValue);
     for (const string &n : names)
     {
-        Json::Value d(Json::objectValue);
-        d["name"] = n;
-        d["path"] = path + "/" + n;
-        dirs.append(d);
+        ListEntry d;
+        d.name = n;
+        d.path = path + "/" + n;
+        out.dirs.push_back(d);
     }
-    out["dirs"] = dirs;
 
     // 文件(文件树的只读浏览): 名字/大小/修改时间。内容不在这里, 走 read。
     vector<string> files = JZDir(path).entryList(vector<string>(), JZDir::Files | JZDir::NoDotAndDotDot);
     std::sort(files.begin(), files.end());
-    Json::Value farr(Json::arrayValue);
     for (const string &n : files)
     {
-        const string fp = path + "/" + n;
-        JZFileInfo fi(fp);
-        Json::Value f(Json::objectValue);
-        f["name"] = n;
-        f["path"] = fp;
-        f["size"] = (Json::Int64)fi.size();
-        f["mtime"] = (Json::Int64)fi.lastModified();
-        farr.append(f);
-        if (farr.size() >= 3000)      // 超大目录截断, 免得一次回几十 MB JSON
+        ListEntry f;
+        f.name = n;
+        f.path = path + "/" + n;
+        JZFileInfo fi(f.path);
+        f.size = (int64_t)fi.size();
+        f.mtime = (int64_t)fi.lastModified();
+        out.files.push_back(f);
+        if (out.files.size() >= 3000)   // 超大目录截断, 免得一次回几十 MB
             break;
     }
-    out["files"] = farr;
 
     // 根(盘符)列表: 网页上像 VSCode 的"打开文件夹"那样, 可以从别的盘开始。
     // 不引平台头文件, 直接试 A: .. Z: 是否存在(26 次 stat, 可忽略)。
-    Json::Value drives(Json::arrayValue);
     for (char ch = 'A'; ch <= 'Z'; ++ch)
     {
         const string d = string(1, ch) + ":/";
         if (JZFileInfo(d).exists() && JZFileInfo(d).isDir())
-            drives.append(d);
+            out.drives.push_back(d);
     }
-    if (drives.empty())
-        drives.append("/");
-    out["drives"] = drives;
+    if (out.drives.empty())
+        out.drives.push_back("/");
 
     // 主目录: 界面上放个"快捷入口"
     const char *home = getenv("USERPROFILE");
     if (!home || !*home)
         home = getenv("HOME");
     if (home && *home)
-        out["home"] = codeNormalizePath(home);
+        out.home = codeNormalizePath(home);
 
-    return out;
+    return true;
 }
 
 bool readFile(const string &inputPath, int64_t maxBytes, string &data,

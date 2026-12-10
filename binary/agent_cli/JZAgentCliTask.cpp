@@ -14,12 +14,15 @@
 #include "JZPlatform.h"
 #include "JZProcess.h"       // 验证命令的异步执行(超时/进程树收尾)
 #include "JZVirtualTerminal.h"
-#include "json/json.h"
 #include "JZLog.h"              // JZLogManager / LogModule_Agent / LOG_INFO
 #include "JZUtf8Iterator.h"     // 验证输出按字符(码点)截断, 不切坏多字节字符
 
 #include <algorithm>            // std::min(日志摘要里取首行片段)
 #include <string>
+
+// 上下文历史 <-> 控制面结构(定义在文件后半, 这里先声明给 runTask 用)
+static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
+                                      std::shared_ptr<LLMHistory> &out);
 
 // 回合诊断日志: 把工具调用 / 思考 / 回复 / 输入 记进独立的 Agent 日志模块(模块 id = LogModule_Agent)。
 // 该模块不走 Console, 只有配置 logFile 才落盘到 <logFile目录>/Agent.log, 没配就不打印。
@@ -300,11 +303,10 @@ bool JZAgentCliTask::init(const JZCliConfig &config, std::string &error)
     return true;
 }
 
-void JZAgentCliTask::pushEvent(const std::string &type, const Json::Value &data)
+void JZAgentCliTask::pushEvent(const std::string &type, const jz_hub::TaskEventData &data)
 {
     if (!m_cli)
         return;
-    m_cli->pushEvent(type, data);                       // 本地 SSE 订阅者
     if (m_cli->m_hub && !m_taskId.empty())
         m_cli->m_hub->sendTaskEvent(m_taskId, type, data);  // 控制面(server)状态推进
 }
@@ -321,20 +323,6 @@ void JZAgentCliTask::onPublishFinished(int taskId, bool ok, const std::vector<st
         done(ok, list);
 }
 
-Json::Value JZAgentCliTask::stateJson() const
-{
-    Json::Value j(Json::objectValue);
-    j["busy"] = (bool)m_busy;
-    j["taskId"] = m_taskId;
-    j["round"] = m_loopRound;
-    j["verify_cmd"] = m_verifyCmd;
-    j["prompt"] = m_currentPrompt;
-    j["reply"] = m_accumReply;
-    j["think"] = m_accumThink;
-    j["last_verify_output"] = m_lastVerifyOutput;
-    return j;
-}
-
 void JZAgentCliTask::endLoop()
 {
     killVerify();
@@ -343,8 +331,8 @@ void JZAgentCliTask::endLoop()
         int killed = m_termPool->cancelAll();     // 并发时可能停掉多条
         if (killed > 0)
         {
-            Json::Value e;
-            e["killed"] = killed;
+            jz_hub::TaskEventData e;
+            e.killed = killed;
             pushEvent("terminal_cleanup", e);
         }
     }
@@ -431,8 +419,8 @@ void JZAgentCliTask::onReply(const std::string &text)
 
     if (m_cli->hasEventConsumer())
     {
-        Json::Value d;
-        d["text"] = text;
+        jz_hub::TaskEventData d;
+        d.text = text;
         pushEvent("reply", d);
     }
 }
@@ -445,8 +433,8 @@ void JZAgentCliTask::onThinking(const std::string &text)
     if (!m_cli->hasEventConsumer())
         return;
 
-    Json::Value d;
-    d["text"] = text;
+    jz_hub::TaskEventData d;
+    d.text = text;
     pushEvent("thinking", d);
 }
 
@@ -462,10 +450,10 @@ void JZAgentCliTask::onToolCall(const ToolCall &call)
     if (!m_cli->hasEventConsumer())
         return;
 
-    Json::Value d;
-    d["id"] = call.id;      // provider 的 tool call id: 实时/归档/重建都用它配对, 不再另发
-    d["name"] = call.function_name;
-    d["args"] = call.function_args;
+    jz_hub::TaskEventData d;
+    d.id = call.id;      // provider 的 tool call id: 实时/归档/重建都用它配对, 不再另发
+    d.name = call.function_name;
+    d.args = call.function_args;
     pushEvent("tool_call", d);
 }
 
@@ -497,10 +485,10 @@ void JZAgentCliTask::onToolResult(const ToolCallResult &result)
     if (!m_cli->hasEventConsumer())
         return;
 
-    Json::Value d;
-    d["id"] = result.id;    // 与 tool_call 同一个 id: 网页靠它把结果填回那一行
-    d["ok"] = result.isOk;  // 工具级失败(如 modify_file 找不到 old_str)也要在网页标红
-    d["result"] = result.result;
+    jz_hub::TaskEventData d;
+    d.id = result.id;    // 与 tool_call 同一个 id: 网页靠它把结果填回那一行
+    d.ok = result.isOk;  // 工具级失败(如 modify_file 找不到 old_str)也要在网页标红
+    d.result = result.result;
     pushEvent("tool_result", d);
 }
 
@@ -578,13 +566,15 @@ void JZAgentCliTask::scheduleErrorRetry(RetryMode mode)
     m_failed = false;
     m_lastError.clear();
 
-    Json::Value d;
-    d["error"] = err;
-    d["code"] = (int)m_lastErrorCode;
-    d["mode"] = fix ? "fix" : "continue";    // fix = 让模型换做法; continue = 从中断处接着干
-    d["retry"] = next;
-    d["max_retries"] = budget;
-    d["delay_ms"] = m_retryDelayMs;
+    jz_hub::EventRetryData rd;
+    rd.error = err;
+    rd.code = (int)m_lastErrorCode;
+    rd.mode = fix ? "fix" : "continue";    // fix = 让模型换做法; continue = 从中断处接着干
+    rd.retry = next;
+    rd.max_retries = budget;
+    rd.delay_ms = m_retryDelayMs;
+    jz_hub::TaskEventData d;
+    d.retry = JZOptional<jz_hub::EventRetryData>::Some(rd);
     pushEvent("retry", d);
 
     jzWarning().nospace() << "agent 报错, 第 " << next << "/" << budget
@@ -936,8 +926,8 @@ void JZAgentCliTask::onLoopFinished()
         // 上下文压缩失败(历史太大, 摘要请求没回来): 群聊 bot 需要管理员干预, 单独上报事件。
         if (m_failed && m_lastError.find("历史压缩请求失败") != std::string::npos)
         {
-            Json::Value cf;
-            cf["text"] = m_lastError;
+            jz_hub::TaskEventData cf;
+            cf.text = m_lastError;
             pushEvent("context_failed", cf);
         }
         respondTask(ok ? "success" : "failed", m_loopRound, m_accumReply, "",
@@ -984,12 +974,14 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
 
     m_lastVerifyOutput = out;
 
-    Json::Value ve;
-    ve["round"] = m_loopRound;
-    ve["exit_code"] = exitCode;
-    ve["output"] = out;
-    ve["passed"] = (exitCode == 0);
-    ve["max_rounds"] = m_maxLoopRounds;
+    jz_hub::EventVerifyData vd;
+    vd.round = m_loopRound;
+    vd.exit_code = exitCode;
+    vd.output = out;
+    vd.passed = (exitCode == 0);
+    vd.max_rounds = m_maxLoopRounds;
+    jz_hub::TaskEventData ve;
+    ve.verify = JZOptional<jz_hub::EventVerifyData>::Some(vd);
     pushEvent("verify", ve);
 
     if (exitCode == 0)
@@ -1510,22 +1502,20 @@ string JZAgentCliTask::buildMemoryBlock() const
 
 // ==========================================================================
 // HTTP 传输 + 验证脚本门控循环
-void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Json::Value &)> respond)
+void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
+                             std::function<void(const jz_hub::TaskEndResult &)> respond)
 {
     if (m_busy)
     {
         // 队列内串行: 走到这里说明调度有 bug, 或者提交方绕过了 submitTask
-        Json::Value e; e["error"] = "a task is already running";
+        jz_hub::TaskEndResult e; e.error = "a task is already running";
         if (respond) respond(e);
         return;
     }
     // 当前任务的群: 只有任务请求带 channelId(群聊派活)才有; 控制台/脚本任务为空 →
     // 群相关工具(group_info/call_bot)不给挂, file_sync 的 group 空间也会明确拒绝。
     // 这里是**唯一**来源 —— 所以群工具也只能在这里挂(setupAgent 时还不知道有没有群)。
-    m_publishChannelId = (req.isObject() && req.isMember("channelId")
-                          && req["channelId"].isString())
-                             ? req["channelId"].asString()
-                             : std::string();
+    m_publishChannelId = req.channelId;
     if (!m_publishChannelId.empty())
         attachGroupTools();
     // bot 人格: 定义在 server 的 bots 表, 随任务下发(req.botConfig.description)。
@@ -1534,14 +1524,8 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
     // 这两段都只有拿到本条请求才知道, 所以系统提示词在这里(而非 init)重建一次 ——
     // 位于 request() 之前, agent 还是 Inactive, setSystemPrompt 才被允许。
     {
-        const Json::Value &bc = req.isObject() ? req["botConfig"] : Json::Value::nullSingleton();
-        m_botPersona = (bc.isObject() && bc.isMember("description") && bc["description"].isString())
-                           ? bc["description"].asString()
-                           : std::string();
-        m_groupContext = (req.isObject() && req.isMember("groupContext") &&
-                          req["groupContext"].isString())
-                             ? req["groupContext"].asString()
-                             : std::string();
+        m_botPersona = req.botConfig.isSome() ? req.botConfig.value().description : std::string();
+        m_groupContext = req.groupContext;
         // 系统提示词每轮按当前输入重建(不冻结): 一致性由"上下文指纹"校验兜底 ——
         // 上一轮模型看到的上下文 hash 会随 ctx 快照发回来, 加载后重算不一致就判失败(见下)。
         const string sysPrompt = buildSystemPrompt();
@@ -1561,11 +1545,11 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
                 waiting += ", ";
             waiting += s.name;
         }
-        Json::Value e;
-        e["error"] = "MCP 初始化中("
-                     + (waiting.empty() ? (to_string(m_cli->m_mcpPending) + " 个连接") : waiting)
-                     + "), 稍后再提交 —— 连不上也没关系, 全部有结果后就会放行";
-        e["mcp_pending"] = m_cli->m_mcpPending;
+        jz_hub::TaskEndResult e;
+        e.error = "MCP 初始化中("
+                  + (waiting.empty() ? (to_string(m_cli->m_mcpPending) + " 个连接") : waiting)
+                  + "), 稍后再提交 —— 连不上也没关系, 全部有结果后就会放行";
+        e.mcp_pending = m_cli->m_mcpPending;
         if (respond) respond(e);
         return;
     }
@@ -1575,45 +1559,40 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
     // text 用 dumpSystemPrompt()(带技能摘要) = 真正发给模型的 system 内容。
     if (m_cli && m_cli->m_hub && !m_taskId.empty())
     {
-        Json::Value d(Json::objectValue);
-        d["text"] = m_agent->dumpSystemPrompt();
-        Json::Value skills(Json::arrayValue);
+        jz_hub::SystemPromptData sp;
+        sp.text = m_agent->dumpSystemPrompt();
         for (const std::string &name : m_agent->skillNames())
         {
-            Json::Value s(Json::objectValue);
-            s["name"] = name;
-            if (const SkillDefine *def = m_agent->skill(name))
-                s["tips"] = def->tips;
-            skills.append(s);
+            const SkillDefine *def = m_agent->skill(name);
+            sp.skills.push_back(def && !def->tips.empty() ? (name + " —— " + def->tips) : name);
         }
-        Json::Value tools(Json::arrayValue);
         for (const std::string &name : m_agent->toolNames())
         {
-            Json::Value t(Json::objectValue);
-            t["name"] = name;
-            if (const JZAgentTool *tool = m_agent->tool(name))
-                t["description"] = tool->toolDefine().description;
-            tools.append(t);
+            const JZAgentTool *tool = m_agent->tool(name);
+            sp.tools.push_back(tool && !tool->toolDefine().description.empty()
+                                   ? (name + " —— " + tool->toolDefine().description)
+                                   : name);
         }
-        d["skills"] = skills;
-        d["tools"] = tools;
+        jz_hub::TaskEventData d;
+        d.system_prompt = JZOptional<jz_hub::SystemPromptData>::Some(sp);
         m_cli->m_hub->sendTaskEvent(m_taskId, "system_prompt", d);
     }
     std::string imgError;
     std::vector<std::string> images = extractImages(req, imgError);
     if (!imgError.empty())
     {
-        Json::Value e; e["error"] = imgError;
+        jz_hub::TaskEndResult e; e.error = imgError;
         if (respond) respond(e);
         return;
     }
     std::string prompt = extractUserText(req);
     // 主动压缩任务: 只压缩上下文, 不需要用户文字(compress_only 免于空任务检查)。
-    m_compressOnly = req.isMember("compress_only") && req["compress_only"].asBool();
+    m_compressOnly = req.compress_only;
     // 文字与图片都空才算空任务(允许"只发截图", 与 code_agent 的 request() 同一口径)
     if (prompt.empty() && images.empty() && !m_compressOnly)
     {
-        Json::Value e; e["error"] = "no prompt found (need 'prompt' / 'messages', or 'images')";
+        jz_hub::TaskEndResult e;
+        e.error = "no prompt found (need 'prompt' / 'messages', or 'images')";
         if (respond) respond(e);
         return;
     }
@@ -1626,18 +1605,25 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
     //   加载完再算一遍; 不一致 = 中间被改过(丢消息 / 换提示词 / 拼接出错), 直接拒绝执行 ——
     //   上下文错了比失败更贵(模型会基于错的历史做出"合理"的错决定)。
     {
-        if (req.isMember("context") && req["context"].isObject())
+        if (req.context.isSome())
         {
+            const jz_hub::TaskContext &src = req.context.value();
             LLMContext ctx;
-            if (ctx.fromJson(req["context"]))
+            // 用量直接取结构字段(旧路径是经 JSON 中转再 fromJson)
+            ctx.usage.prompt_tokens = (int)src.usage.prompt_tokens;
+            ctx.usage.completion_tokens = (int)src.usage.completion_tokens;
+            ctx.usage.total_tokens = (int)src.usage.total_tokens;
+            ctx.usage.cached_tokens = (int)src.usage.cached_tokens;
+            for (const auto &m : src.history)
             {
-                m_agent->loadContext(ctx);
-                agentLog("续会话: 载入历史 " + std::to_string(ctx.history.size()) + " 条");
+                std::shared_ptr<LLMHistory> h;
+                if (historyFromContextMessage(m, h))
+                    ctx.history.push_back(h);
             }
+            m_agent->loadContext(ctx);
+            agentLog("续会话: 载入历史 " + std::to_string(ctx.history.size()) + " 条");
         }
-        const string expect = req.isMember("contextHash") && req["contextHash"].isString()
-                                  ? req["contextHash"].asString()
-                                  : string();
+        const string expect = req.contextHash;
         if (!expect.empty())
         {
             const string got = m_agent->contextHash();
@@ -1650,12 +1636,12 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
                 agentLog(msg);
                 // 按"失败"收尾(不是"空任务"式的同步拒绝): 群里会看到失败原因, bot 进失败态
                 // 等管理员处理 —— 上下文已经被改坏的话, 让它继续接活只会一直基于错的历史瞎答。
-                Json::Value e(Json::objectValue);
-                e["status"] = "failed";
-                e["error"] = msg;
-                e["agent_reply"] = msg;
-                e["contextHash"] = got;
-                e["expectedContextHash"] = expect;
+                jz_hub::TaskEndResult e;
+                e.status = "failed";
+                e.error = msg;
+                e.agent_reply = msg;
+                e.contextHash = got;
+                e.expectedContextHash = expect;
                 if (respond) respond(e);
                 return;
             }
@@ -1666,22 +1652,22 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
     // 长期记忆: 开工时把记忆注入任务消息(不是 system prompt —— 那个是进程级的, 改一次
     // 就把 KV 前缀缓存整段作废)。use_memory=false 可单次关掉(评测/一次性任务用)。
     std::string memoryBlock;
-    if (req.isMember("use_memory") ? req["use_memory"].asBool() : true)
+    if (req.use_memory.isSome() ? req.use_memory.value() : true)
         memoryBlock = buildMemoryBlock();
 
-    std::string script = req.isMember("verify_script") ? req["verify_script"].asString() : "";
-    std::string explicitCmd = req.isMember("verify_cmd") ? req["verify_cmd"].asString() : "";
+    std::string script = req.verify_script;
+    std::string explicitCmd = req.verify_cmd;
     m_verifyCmd = deriveVerifyCmd(script, explicitCmd);
-    // 默认值来自配置(verify.maxRounds / verify.timeoutMs), 本次请求可覆盖
-    m_verifyTimeoutMs = req.isMember("verify_timeout") ? req["verify_timeout"].asInt() : m_config.verifyTimeoutMs;
-    m_maxLoopRounds = req.isMember("max_verify_rounds") ? req["max_verify_rounds"].asInt() : m_config.verifyMaxRounds;
+    // 默认值来自配置(verify.maxRounds / verify.timeoutMs), 本次请求可覆盖(缺省 = 0 = 不覆盖)
+    m_verifyTimeoutMs = req.verify_timeout.isSome() ? (int)req.verify_timeout.value() : m_config.verifyTimeoutMs;
+    m_maxLoopRounds = req.max_verify_rounds.isSome() ? (int)req.max_verify_rounds.value() : m_config.verifyMaxRounds;
     if (m_verifyTimeoutMs <= 0) m_verifyTimeoutMs = 60000;
     if (m_maxLoopRounds <= 0) m_maxLoopRounds = 30;
 
     // 出错自动重试: 默认取配置(llm.maxRetries / llm.maxFixRetries / llm.retryDelayMs), 本次请求可覆盖
-    m_maxErrorRetries = req.isMember("max_retries") ? req["max_retries"].asInt() : m_config.maxRetries;
-    m_maxFixRetries = req.isMember("max_fix_retries") ? req["max_fix_retries"].asInt() : m_config.maxFixRetries;
-    m_retryDelayMs = req.isMember("retry_delay_ms") ? req["retry_delay_ms"].asInt() : m_config.retryDelayMs;
+    m_maxErrorRetries = req.max_retries.isSome() ? (int)req.max_retries.value() : m_config.maxRetries;
+    m_maxFixRetries = req.max_fix_retries.isSome() ? (int)req.max_fix_retries.value() : m_config.maxFixRetries;
+    m_retryDelayMs = req.retry_delay_ms.isSome() ? (int)req.retry_delay_ms.value() : m_config.retryDelayMs;
     if (m_maxErrorRetries < 0) m_maxErrorRetries = 0;
     if (m_maxFixRetries < 0) m_maxFixRetries = 0;
     if (m_retryDelayMs < 0) m_retryDelayMs = 0;
@@ -1715,13 +1701,15 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
     m_loopEpoch++;          // 新任务: 作废上一个任务残留的延时重试
     m_dropHistorySeq = 0;   // 上一个任务被删过, 不能连累这一条的回填
 
-    Json::Value start;
-    start["verify_cmd"] = m_verifyCmd;
-    start["max_rounds"] = m_maxLoopRounds;
-    start["max_retries"] = m_maxErrorRetries;
-    start["max_fix_retries"] = m_maxFixRetries;
-    start["memory_bytes"] = (int)memoryBlock.size();      // 0 = 没带记忆(未启用/还没记忆/本次关掉)
-    start["images"] = (int)images.size();                 // 附图张数(网页/脚本据此提示; 图本身不进事件流)
+    jz_hub::EventTaskStartData st;
+    st.verify_cmd = m_verifyCmd;
+    st.max_rounds = m_maxLoopRounds;
+    st.max_retries = m_maxErrorRetries;
+    st.max_fix_retries = m_maxFixRetries;
+    st.memory_bytes = (int64_t)memoryBlock.size();   // 0 = 没带记忆(未启用/还没记忆/本次关掉)
+    st.images = (int)images.size();                  // 附图张数(网页/脚本据此提示; 图本身不进事件流)
+    jz_hub::TaskEventData start;
+    start.task_start = JZOptional<jz_hub::EventTaskStartData>::Some(st);
     pushEvent("task_start", start);
 
     // 主动压缩任务: 不回复用户, 只把当前上下文交给 LLM 折叠成摘要。
@@ -1783,8 +1771,7 @@ void JZAgentCliTask::pushHistory(const std::string &prompt, const std::string &v
 }
 
 void JZAgentCliTask::finishHistory(const std::string &status, int rounds, const std::string &reply,
-                               const std::string &verifyOut, const std::string &err,
-                               const Json::Value &usage)
+                               const std::string &verifyOut, const std::string &err)
 {
     if (m_dropHistorySeq)   // 这条记录已被网页删掉: 收尾不再补写
     {
@@ -1804,8 +1791,6 @@ void JZAgentCliTask::finishHistory(const std::string &status, int rounds, const 
         it.verifyOut = verifyOut;
         it.error = err;
         it.endMs = nowMs();
-        if (usage.isObject())
-            it.usage = usage;
         return;
     }
 
@@ -1816,8 +1801,6 @@ void JZAgentCliTask::finishHistory(const std::string &status, int rounds, const 
     m_history.back().verifyOut = verifyOut;
     m_history.back().error = err;
     m_history.back().endMs = nowMs();
-    if (usage.isObject())
-        m_history.back().usage = usage;
 }
 
 bool JZAgentCliTask::removeHistory(int seq)
@@ -1842,63 +1825,48 @@ bool JZAgentCliTask::dropRunningHistory()
     return false;
 }
 
-Json::Value JZAgentCliTask::recentJson() const
-{
-    Json::Value arr(Json::arrayValue);
-    for (auto it = m_history.rbegin(); it != m_history.rend(); ++it)
-    {
-        Json::Value j;
-        j["seq"] = it->seq;
-        j["prompt"] = it->prompt;
-        j["verify_cmd"] = it->verifyCmd;
-        j["status"] = it->status;
-        j["reply"] = it->reply;
-        j["verify_output"] = it->verifyOut;
-        j["error"] = it->error;
-        j["rounds"] = it->rounds;
-        j["start_ms"] = (Json::Int64)it->startMs;
-        j["end_ms"] = (Json::Int64)it->endMs;
-        if (it->usage.isObject())
-            j["usage"] = it->usage;
-        arr.append(j);
-    }
-    return arr;
-}
-
 void JZAgentCliTask::respondTask(const std::string &status, int rounds, const std::string &reply,
                              const std::string &verifyOut, const std::string &err)
 {
-    Json::Value r;
-    r["status"] = status;
-    r["verify_rounds"] = rounds;
-    r["retries"] = m_errorRetries + m_fixRetries;   // 本次任务用掉的重试次数(两档合计)
-    r["retries_transient"] = m_errorRetries;        // 其中"继续"档
-    r["retries_fix"] = m_fixRetries;                // 其中"改一版"档
-    r["agent_reply"] = reply;
-    r["last_verify_output"] = verifyOut;
-    r["modelName"] = m_config.selectedModel;   // 网页按这个模型的窗口画上下文圈
+    jz_hub::TaskEndResult r;
+    r.status = status;
+    r.verify_rounds = rounds;
+    r.retries = m_errorRetries + m_fixRetries;   // 本次任务用掉的重试次数(两档合计)
+    r.retries_transient = m_errorRetries;        // 其中"继续"档
+    r.retries_fix = m_fixRetries;                // 其中"改一版"档
+    r.agent_reply = reply;
+    r.last_verify_output = verifyOut;
+    r.modelName = m_config.selectedModel;   // 网页按这个模型的窗口画上下文圈
     // 本任务累计 token 用量随包带出: 任务对象是一次性的, 结束后 agent 就没了 ——
     // 统计方(评测/网页)读这个字段即可。agent 走本类已有的 agent() 访问器。
     JZAgent *a = agent();
     if (a)
-        r["contextHash"] = a->lastContextHash();   // 最近一轮真实请求的上下文指纹(排查用)
+        r.contextHash = a->lastContextHash();   // 最近一轮真实请求的上下文指纹(排查用)
     if (a && a->context())
     {
         // 最后一次压缩之后的快照；压缩前用量已在 context_compress 事件里落盘。
-        Json::Value usage = a->context()->usage.toJson();
+        const JZAgentTokenUsage &u = a->context()->usage;
+        jz_hub::ContextUsage usage;
+        usage.prompt_tokens = u.prompt_tokens;
+        usage.completion_tokens = u.completion_tokens;
+        usage.total_tokens = u.total_tokens;
+        usage.cached_tokens = u.cached_tokens;
+        r.usage = JZOptional<jz_hub::ContextUsage>::Some(usage);
         // 与"计费总量"不同口径: windowTokens() = 最后一轮实际会发出的上下文
-        usage["context_tokens"] = a->windowTokens();
-        r["usage"] = usage;
+        r.context_tokens = a->windowTokens();
+        // 计时/投机采样: 只有 llama.cpp 系的端点会给(其余全 0), 评测脚本用它算速度
+        r.prompt_ms = JZOptional<int64_t>::Some((int64_t)u.prompt_ms);
+        r.predicted_ms = JZOptional<int64_t>::Some((int64_t)u.predicted_ms);
+        r.pred_ms = JZOptional<double>::Some(u.predicted_ms);
+        r.draft_tokens = JZOptional<int32_t>::Some(u.draft_tokens);
+        r.draft_accepted_tokens = JZOptional<int32_t>::Some(u.draft_accepted_tokens);
     }
     if (!err.empty())
-        r["error"] = err;
-    // task_end 只发本地 SSE; 控制面由下面的 taskEnd 包唯一承载。
-    // 以前 pushEvent 会同时发 taskEvent + taskEnd 两份完整结果, 线上直接翻倍。
-    if (m_cli)
-        m_cli->pushEvent("task_end", r);
+        r.error = err;
+    // task_end 只承载 taskEnd 包; 以前 pushEvent 会同时发 taskEvent + taskEnd 两份, 线上直接翻倍。
     m_lastResult = r;              // 留一份: 断连期间跑完的任务, 重连时靠 hello 帧补给界面
     m_hasLastResult = true;
-    finishHistory(status, rounds, reply, verifyOut, err, r["usage"]);   // 归档进"最近任务"
+    finishHistory(status, rounds, reply, verifyOut, err);   // 归档进"最近任务"
 
     // 对话快照不再走 task_end: 已由 sigLLMHistory 的 context_history 增量交给 server。
 
@@ -1913,47 +1881,28 @@ void JZAgentCliTask::resetHistory()
     m_history.clear();
     m_historySeq = 0;
     m_hasLastResult = false;
-    m_lastResult = Json::nullValue;
+    m_lastResult = jz_hub::TaskEndResult();
 }
 
-string JZAgentCliTask::extractUserText(const Json::Value &params)
+string JZAgentCliTask::extractUserText(const jz_hub::TaskSubmitBody &req)
 {
-    const Json::Value &msgs = params["messages"];
-    if (msgs.isArray())
+    // messages: 只取 role=user 的文本段(content 是纯文本, 多模态部分在 parts 里)
+    string out;
+    for (const auto &m : req.messages)
     {
-        string out;
-        for (Json::ArrayIndex i = 0; i < msgs.size(); ++i)
+        if (m.role != "user")
+            continue;
+        out += m.content;
+        for (const auto &p : m.parts)
         {
-            const Json::Value &m = msgs[i];
-            string role = m.get("role", "").asString();
-            const Json::Value &c = m["content"];
-            if (role != "user")
-                continue;
-            if (c.isString())
-            {
-                out += c.asString();
-            }
-            else if (c.isArray())
-            {
-                for (Json::ArrayIndex j = 0; j < c.size(); ++j)
-                {
-                    const Json::Value &p = c[j];
-                    if (p.isObject() && p["type"].asString() == "text")
-                        out += p["text"].asString();
-                    else if (p.isString())
-                        out += p.asString();
-                }
-            }
+            if (p.type == "text" && p.text.isSome())
+                out += p.text.value();
         }
-        if (!out.empty())
-            return out;
     }
-    // 退化: 直接给 prompt / text 字段
-    if (params.isMember("prompt") && params["prompt"].isString())
-        return params["prompt"].asString();
-    if (params.isMember("text") && params["text"].isString())
-        return params["text"].asString();
-    return string();
+    if (!out.empty())
+        return out;
+    // 退化: 直接给 prompt 字段
+    return req.prompt;
 }
 
 // 收集图片附件(多模态)。两种写法都收 —— 与 OpenAI 的 messages 一致, 网页/脚本可直接搬:
@@ -1963,16 +1912,14 @@ string JZAgentCliTask::extractUserText(const Json::Value &params)
 // ⚠ 上限是硬约束(kMaxTaskImages / kMaxImageChars): 超了就报错, 不静默截断 —— 否则
 //   提交方以为图发过去了、模型却看不到, 排查起来很费劲。
 
-std::vector<std::string> JZAgentCliTask::extractImages(const Json::Value &params, string &error)
+std::vector<std::string> JZAgentCliTask::extractImages(const jz_hub::TaskSubmitBody &req,
+                                                     string &error)
 {
     std::vector<std::string> out;
     string bad;
     size_t total = 0;
 
-    auto add = [&](const Json::Value &v) {
-        if (!v.isString())
-            return;
-        string url = v.asString();
+    auto add = [&](const string &url) {
         if (url.empty())
             return;
         if ((int)url.size() > kMaxImageChars)
@@ -2000,40 +1947,19 @@ std::vector<std::string> JZAgentCliTask::extractImages(const Json::Value &params
         out.push_back(url);
     };
 
-    const Json::Value &images = params["images"];
-    if (images.isArray())
-    {
-        for (Json::ArrayIndex i = 0; i < images.size(); ++i)
-            add(images[i]);
-    }
-    else if (images.isString())
-    {
-        add(images);
-    }
+    // "images": [...] —— 单张也允许(上层按重复项处理, 这里按列表)
+    for (const auto &url : req.images)
+        add(url);
 
-    // messages 写法: 只取 user 消息 content 数组里的 image_url 部分(与 extractUserText 同一套遍历)
-    const Json::Value &msgs = params["messages"];
-    if (msgs.isArray())
+    // messages 写法: 只取 user 消息 parts 里的 image_url 部分(与 extractUserText 同一套遍历)
+    for (const auto &m : req.messages)
     {
-        for (Json::ArrayIndex i = 0; i < msgs.size(); ++i)
+        if (m.role != "user")
+            continue;
+        for (const auto &p : m.parts)
         {
-            const Json::Value &m = msgs[i];
-            if (m.get("role", "").asString() != "user")
-                continue;
-            const Json::Value &c = m["content"];
-            if (!c.isArray())
-                continue;
-            for (Json::ArrayIndex j = 0; j < c.size(); ++j)
-            {
-                const Json::Value &p = c[j];
-                if (!p.isObject() || p["type"].asString() != "image_url")
-                    continue;
-                const Json::Value &iu = p["image_url"];
-                if (iu.isObject())
-                    add(iu.get("url", ""));
-                else if (iu.isString())
-                    add(iu);
-            }
+            if (p.type == "image_url" && p.url.isSome())
+                add(p.url.value());
         }
     }
 
@@ -2089,15 +2015,17 @@ void JZAgentCliTask::onError(const std::string &err)
                                               : false;
 
     // sigError 实时推给网页: 任务中途出错(LLM 失败/拒答/取消等)不再只能等最后回包
-    Json::Value d;
-    d["text"] = err;
-    d["round"] = m_loopRound;
-    d["loop_active"] = m_loopActive;
-    d["code"] = (int)m_lastErrorCode;    // 错误分类, 见 JZAgent::AgentError
-    d["retry"] = (mode == RetryFix) ? m_fixRetries : m_errorRetries;   // 该档已用掉的重试次数
-    d["retry_mode"] = (mode == RetryFix) ? "fix" : (mode == RetryTransient ? "continue" : "none");
-    d["retryable"] = retryable;          // 还会自动重试吗(网页据此提示"将自动重试")
-    d["canceled"] = (m_lastErrorCode == JZAgent::UserCancelError);   // 取消: 网页显示"取消"
+    jz_hub::EventErrorData ed;
+    ed.text = err;
+    ed.round = m_loopRound;
+    ed.loop_active = m_loopActive;
+    ed.code = (int)m_lastErrorCode;    // 错误分类, 见 JZAgent::AgentError
+    ed.retry = (mode == RetryFix) ? m_fixRetries : m_errorRetries;   // 该档已用掉的重试次数
+    ed.retry_mode = (mode == RetryFix) ? "fix" : (mode == RetryTransient ? "continue" : "none");
+    ed.retryable = retryable;          // 还会自动重试吗(网页据此提示"将自动重试")
+    ed.canceled = (m_lastErrorCode == JZAgent::UserCancelError);   // 取消: 网页显示"取消"
+    jz_hub::TaskEventData d;
+    d.error = JZOptional<jz_hub::EventErrorData>::Some(ed);
     pushEvent("error", d);
 
     // 历史里的 error 由 JZAgent::llmError() 统一记(见 pushErrorHistory), 这里只推实时事件。
@@ -2106,7 +2034,19 @@ void JZAgentCliTask::onError(const std::string &err)
 void JZAgentCliTask::onContextCompress(const JZAgentTokenUsage &u)
 {
     // 压缩前用量单独落一条事件；task_end 的 usage 只记压缩后的那一段。
-    pushEvent("context_compress", u.toJson());
+    jz_hub::ContextCompressData cd;
+    cd.prompt_tokens = u.prompt_tokens;
+    cd.completion_tokens = u.completion_tokens;
+    cd.total_tokens = u.total_tokens;
+    cd.cached_tokens = u.cached_tokens;
+    cd.prompt_ms = (int64_t)u.prompt_ms;
+    cd.predicted_ms = (int64_t)u.predicted_ms;
+    cd.pred_ms = u.predicted_ms;
+    cd.draft_tokens = u.draft_tokens;
+    cd.draft_accepted_tokens = u.draft_accepted_tokens;
+    jz_hub::TaskEventData d;
+    d.context_compress = JZOptional<jz_hub::ContextCompressData>::Some(cd);
+    pushEvent("context_compress", d);
     if (m_compressOnly)
     {
         // 主动压缩任务: 折叠完成(摘要已由 sigLLMHistory 增量回写 server ctx), 收尾无正文。
@@ -2116,16 +2056,115 @@ void JZAgentCliTask::onContextCompress(const JZAgentTokenUsage &u)
     }
 }
 
+// LLMHistory -> 控制面的 ContextMessage(强类型, 不再经 JSON 中转)。
+// role/kind 的字符串口径与 LLMHistory::toJson 保持一致(user/assistant/system/thinking/error,
+// message/context_start/summary), server 侧的存档与聊天记录重建都按这套词。
+static string historyRoleText(LLMHistory::Role r)
+{
+    switch (r)
+    {
+    case LLMHistory::User:      return "user";
+    case LLMHistory::Assistant: return "assistant";
+    case LLMHistory::System:    return "system";
+    case LLMHistory::Thinking:  return "thinking";
+    case LLMHistory::Error:     return "error";
+    }
+    return "message";
+}
+
+static string historyKindText(LLMHistory::Kind k)
+{
+    switch (k)
+    {
+    case LLMHistory::ContextStart: return "context_start";
+    case LLMHistory::Summary:      return "summary";
+    case LLMHistory::Message:      break;
+    }
+    return "message";
+}
+
+static jz_hub::ContextMessage contextMessageFromHistory(const LLMHistory &h)
+{
+    jz_hub::ContextMessage m;
+    m.kind = historyKindText(h.kind);
+    m.role = historyRoleText(h.role);
+    m.at = h.at;
+    m.id = h.id;
+    m.error = h.error;
+    // 多模态: 图片本身不写进存档, 只留占位(与 server 侧旧口径一致)
+    m.content = h.content;
+    for (size_t i = 0; i < h.images.size(); ++i)
+        m.content += "[图片]";
+    for (const auto &tc : h.toolRequest)
+    {
+        jz_hub::ToolCall c;
+        c.id = tc.id;
+        c.name = tc.function_name;
+        c.args = tc.function_args;
+        m.tool_calls.push_back(c);
+    }
+    for (const auto &tr : h.toolResponse)
+    {
+        jz_hub::ToolResult r;
+        r.id = tr.id;
+        r.ok = tr.isOk;
+        r.result = tr.result;
+        m.tool_response.push_back(r);
+    }
+    return m;
+}
+
+// ContextMessage(线上结构) -> LLMHistory。续会话时把 server 存下的历史灌回 agent。
+static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
+                                      std::shared_ptr<LLMHistory> &out)
+{
+    auto h = std::make_shared<LLMHistory>();
+    if (m.role == "user")            h->role = LLMHistory::User;
+    else if (m.role == "assistant")  h->role = LLMHistory::Assistant;
+    else if (m.role == "system")     h->role = LLMHistory::System;
+    else if (m.role == "thinking")   h->role = LLMHistory::Thinking;
+    else if (m.role == "error")      h->role = LLMHistory::Error;
+    else
+        return false;
+
+    if (m.kind == "context_start")      h->kind = LLMHistory::ContextStart;
+    else if (m.kind == "summary")       h->kind = LLMHistory::Summary;
+    else                                h->kind = LLMHistory::Message;
+
+    h->id = m.id;
+    h->at = m.at;
+    h->content = m.content;
+    h->error = m.error;
+    for (const auto &c : m.tool_calls)
+    {
+        ToolCall tc;
+        tc.id = c.id;
+        tc.function_name = c.name;
+        tc.function_args = c.args;
+        h->toolRequest.push_back(tc);
+    }
+    for (const auto &r : m.tool_response)
+    {
+        ToolCallResult tr;
+        tr.id = r.id;
+        tr.isOk = r.ok;
+        tr.result = r.result;
+        h->toolResponse.push_back(tr);
+    }
+    out = h;
+    return true;
+}
+
 void JZAgentCliTask::onLLMHistory(std::shared_ptr<LLMHistory> h)
 {
     if (!h)
         return;
-    // 只推给 server 维护 ctx 文件, 不进网页过程流(由 onHubPackTaskEvent 分流)。
-    Json::Value d = h->toJson();
-    // 随增量把"这条之后模型会看到的上下文"的指纹一起给 server: server 存进 ctx 快照,
+    // 只推给 server 维护 ctx 文件, 不进网页过程流(由 handlePacket 分流)。
+    // 随增量把"这条之后模型会看到的上下文"的指纹一起给 server: 存进 ctx 快照,
     // 下次派活原样发回来, 由 runTask 加载后重算比对(不一致直接失败)。
-    // 每条历史都带一次, 保证 server 手上始终是"最后一条消息之后"的那个 hash。
-    d["contextHash"] = m_agent->contextHash();
+    jz_hub::TaskEventData d;
+    d.context_history = JZOptional<jz_hub::ContextMessage>::Some(contextMessageFromHistory(*h));
+    d.contextHash = m_agent ? m_agent->contextHash() : std::string();
     pushEvent("context_history", d);
 }
 
@@ -2360,61 +2399,42 @@ void JZFileSyncTool::call(const ToolCall &params)
 }
 
 // ==================== JZGroupInfoTool ====================
-// 群信息 JSON -> 模型可读文本。字段由 server 的 JZAgentHttpServer::buildGroupInfo() 填:
-// channelId/channelName/members[{kind,id,name}]/messages[{...}]/
-// fileSpace{remoteBase,downloadBase,files[{path,size,mtime,url}]}
-static string formatGroupInfo(const Json::Value &info)
+// 群信息结构 -> 模型可读文本。字段由 server 按 jz_hub::GroupInfo 填(控制面回包)。
+static string formatGroupInfo(const jz_hub::GroupInfo &info)
 {
-    const string channelId = info.get("channelId", "").asString();
-    const string channelName = info.get("channelName", "").asString();
     string text;
-    text += "群: " + (channelName.empty() ? channelId : channelName) + "（channelId=" + channelId + "）\n";
+    text += "群: " + (info.channelName.empty() ? info.channelId : info.channelName) +
+            "（channelId=" + info.channelId + "）\n";
     // 群简介(建群人填写的群定位/约定), 没填就不占行
-    const string desc = info.get("description", "").asString();
-    if (!desc.empty())
-        text += "群简介: " + desc + "\n";
+    if (!info.description.empty())
+        text += "群简介: " + info.description + "\n";
 
-    const Json::Value &members = info["members"];
-    if (members.isArray() && members.size() > 0)
+    if (!info.members.empty())
     {
         string line;
-        for (Json::ArrayIndex i = 0; i < members.size(); ++i)
+        for (const auto &m : info.members)
         {
-            const Json::Value &m = members[i];
-            const string kind = m.get("kind", "").asString();
-            string name = m.get("name", "").asString();
-            if (name.empty())
-                name = m.get("id", "").asString();
+            string name = m.name.empty() ? m.id : m.name;
             if (name.empty())
                 continue;
             if (!line.empty())
                 line += ", ";
-            line += (kind == "bot" ? string("[bot] ") : string()) + name;
+            line += (m.kind == "bot" ? string("[bot] ") : string()) + name;
         }
-        text += "成员(" + std::to_string(static_cast<int>(members.size())) + "): " + line + "\n";
+        text += "成员(" + std::to_string(static_cast<int>(info.members.size())) + "): " + line + "\n";
     }
 
-    const Json::Value &messages = info["messages"];
-    if (messages.isArray() && messages.size() > 0)
+    if (!info.messages.empty())
     {
         text += "最近聊天（按时间升序）:\n";
-        for (Json::ArrayIndex i = 0; i < messages.size(); ++i)
+        for (const auto &m : info.messages)
         {
-            const Json::Value &m = messages[i];
-            string who = m.get("senderName", "").asString();
-            if (who.empty())
-                who = m.get("senderId", "").asString();
             string ts;
-            const Json::Value &cv = m["createdAt"];
-            long long created = 0;
-            if (cv.isString())
-                created = str_toInt64(cv.asString());
-            else if (cv.isNumeric())
-                created = cv.asInt64();
+            const long long created = str_toInt64(m.createdAt);
             if (created > 0)
                 ts = "[" + JZDateTime::fromMSecsSinceEpoch(created).toString("MM-dd HH:mm") + "] ";
             // 逐条限长: 50 条全文可能上万字节, 工具结果会整段进上下文
-            text += "  " + ts + who + ": " + logSummary(m.get("text", "").asString(), 400) + "\n";
+            text += "  " + ts + m.senderName + ": " + logSummary(m.text, 400) + "\n";
         }
     }
     else
@@ -2422,37 +2442,27 @@ static string formatGroupInfo(const Json::Value &info)
         text += "最近聊天:（无）\n";
     }
 
-    const Json::Value &fs = info["fileSpace"];
-    if (fs.isObject())
+    // 产物就存在群空间里, 所以"有哪些文件 / 链接是什么"是群信息的一部分:
+    // 直接列出来, 引用旧产物不用再翻聊天记录。
+    text += "群文件空间: file_sync 的 remote 以 \"" + info.fileSpace.remoteBase + "\" 开头\n";
+    if (!info.fileSpace.files.empty())
     {
-        // 产物就存在群空间里, 所以"有哪些文件 / 链接是什么"是群信息的一部分:
-        // 直接列出来, 引用旧产物不用再翻聊天记录。
-        text += "群文件空间: file_sync 的 remote 以 \"" + fs.get("remoteBase", "").asString() +
-                "\" 开头\n";
-        const Json::Value &files = fs["files"];
-        if (files.isArray() && files.size() > 0)
+        text += "已有文件(新→旧):\n";
+        for (const auto &f : info.fileSpace.files)
         {
-            text += "已有文件(新→旧):\n";
-            for (Json::ArrayIndex i = 0; i < files.size(); ++i)
-            {
-                const Json::Value &f = files[i];
-                const string path = f.get("path", "").asString();
-                if (path.empty())
-                    continue;
-                string line = "  " + path;
-                const Json::Int64 mtime = f.get("mtime", 0).asInt64();
-                if (mtime > 0)
-                    line += "  " + JZDateTime::fromMSecsSinceEpoch(mtime).toString("MM-dd HH:mm");
-                const string url = f.get("url", "").asString();
-                if (!url.empty())
-                    line += "  " + url;
-                text += line + "\n";
-            }
+            if (f.path.empty())
+                continue;
+            string line = "  " + f.path;
+            if (f.mtime > 0)
+                line += "  " + JZDateTime::fromMSecsSinceEpoch(f.mtime).toString("MM-dd HH:mm");
+            if (f.url.isSome() && !f.url.value().empty())
+                line += "  " + f.url.value();
+            text += line + "\n";
         }
-        else
-        {
-            text += "已有文件:（空）\n";
-        }
+    }
+    else
+    {
+        text += "已有文件:（空）\n";
     }
     return text;
 }
@@ -2496,7 +2506,7 @@ void JZGroupInfoTool::call(const ToolCall &params)
     // 任务在等这一格工具结果时是 busy 状态, 不会被回收, 捕获 this 安全。
     const string channelId = m_task->m_publishChannelId;
     bool started = m_task->m_cli->hub()->requestGroupInfo(channelId,
-        [this, params](bool ok, const Json::Value &info, const string &error)
+        [this, params](bool ok, const jz_hub::GroupInfo &info, const string &error)
         {
             if (!ok)
             {

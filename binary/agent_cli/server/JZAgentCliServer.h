@@ -29,7 +29,9 @@
 #include "jz_hub_protocol_pb.h" // 控制面载荷 + ctx 结构(jz_proto_json.py 生成)
 #include "json/json.h"
 
+using jz_hub::ContextMessage;
 using jz_hub::SystemPrompt;
+using jz_hub::SystemPromptData;
 using jz_hub::TaskContext;
 
 class JZNetServer;
@@ -113,7 +115,7 @@ public:
     void recordContinue(const std::string &taskId, const Json::Value &body);
     void recordEnd(const std::string &taskId, const Json::Value &result);
     void recordFail(const std::string &taskId, const std::string &state, const std::string &error);
-    void recordEvent(const std::string &taskId, const std::string &type, const std::string &data);
+    void recordEvent(const std::string &taskId, const std::string &type, const Json::Value &data);
     Json::Value taskJson(const TaskRecord &r, int evLimit = 1000) const;
     Json::Value taskUsageTurn(const TaskRecord &r) const;
     // origin 留空 = 不过滤; "user" = 只要人下发的
@@ -125,11 +127,13 @@ public:
     std::string contextFile(const std::string &contextId) const;
     // 读整档合成结构: history 为空 = 没有可继续的上下文。业务侧只见结构, 不见 Json::Value。
     TaskContext loadContextFile(const std::string &contextId) const;
-    void applyContextMessage(const std::string &taskId, const Json::Value &msg);
+    // ctxHash 是"这条之后模型会看到的上下文指纹"(只落 CtxHash 记录, 不进历史)
+    void applyContextMessage(const std::string &taskId, const ContextMessage &msg,
+                             const std::string &ctxHash);
     // 系统提示词(含 skills/tools)也落 ctx: 任务记录会被裁, ctx 是唯一真源,
     // 事后拿 taskId 还能回查"这一轮到底给模型发了什么"。⚠ 纯存档: 只写不读回,
     // 不进 ctx 主体(loadContextFile 跳过该记录), 只有网页/排查经 systemPromptRecord 取。
-    void applyContextSystemPrompt(const std::string &taskId, const Json::Value &data);
+    void applyContextSystemPrompt(const std::string &taskId, const SystemPromptData &data);
     // 按 taskId 取 ctx 里那条系统提示词存档(现读文件; taskId 为空 = 没有)。仅用于显示。
     SystemPrompt systemPromptRecord(const std::string &contextId, const std::string &taskId) const;
     // admin 排障: 把 ctx 二进制存档解成可读 JSON(brief=true 时正文截断到 200 字)

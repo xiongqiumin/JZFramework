@@ -576,6 +576,7 @@ private:
     struct PendingFs
     {
         std::string agentId;
+        std::string op;                // list / read / create / rename / delete(回包按它解结构)
         JZHttpServerClient *client = nullptr;
         std::string kind;              // "json" = 结构化结果; "raw" = 文件原始字节
         int64_t deadline = 0;          // tick 计数, 超时回 504

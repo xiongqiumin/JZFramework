@@ -3,8 +3,7 @@
 
 #include <cstdint>
 #include <string>
-
-#include "JZJson.h"
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // 文件树 / 目录选择器用的文件操作 —— **一份实现, 两处使用**:
@@ -18,13 +17,33 @@
 //
 // 读文件有 maxBytes 上限: 控制面单个包上限已提到 10MB, 但远端读文件仍按网页可用量截断
 // (调用方传 160KB 左右, truncated 告诉前端"只给了一段")。
+//
+// ⚠ 这里只返回**强类型结构**: 需要 JSON 的只有 HTTP 出口(/api/fs), 由调用方在边界转。
 // ---------------------------------------------------------------------------
 namespace JZFileOps
 {
+struct ListEntry
+{
+    std::string name;
+    std::string path;
+    int64_t size = 0;    // 目录项不用
+    int64_t mtime = 0;   // 目录项不用
+};
+
+struct ListResult
+{
+    std::string path;
+    std::string parent;
+    std::string home;
+    std::vector<ListEntry> dirs;
+    std::vector<ListEntry> files;
+    std::vector<std::string> drives;
+};
+
 // 列目录。path 为空 → 用 defaultDir(再空则进程当前目录)。
-// 成功返回 {path, parent, dirs:[{name,path}], files:[{name,path,size,mtime}], drives:[...], home}
-// 失败返回 null 并填 error(文案与以前 /api/fs 一致: "目录不存在: ...")。
-Json::Value list(const std::string &path, const std::string &defaultDir, std::string &error);
+// 失败返回 false 并填 error(文案与以前 /api/fs 一致: "目录不存在: ...")。
+bool list(const std::string &path, const std::string &defaultDir, ListResult &out,
+          std::string &error);
 
 // 读文件原始字节(最多 maxBytes)。二进制安全。truncated = 文件比 maxBytes 大。
 bool readFile(const std::string &path, int64_t maxBytes, std::string &data,

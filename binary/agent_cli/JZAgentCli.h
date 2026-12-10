@@ -9,9 +9,9 @@
 #include <vector>
 
 #include "JZAgentCliTask.h"
+#include "JZHubLink.h"            // 控制面连接 + 文件操作结果结构
 #include "jz_hub_protocol_pb.h"   // 节点清单结构
 
-class JZHubLink;
 class JZNodeLink;
 class JZMcpClient;
 class JZTimer;
@@ -56,8 +56,6 @@ public:
 
     // remote_ssh 的 host(节点名) -> 连接(名字为空或找不到返回 nullptr); 供工具与自检使用
     JZNodeLink *nodeLink(const std::string &name) const;
-    // 节点状态(JSON 数组): /info、控制面 hello/心跳、管理台共用同一份口径
-    Json::Value nodesJson() const;
 
     // 起 MCP 客户端: 按配置(mcp.servers)逐个**异步**连接外部 MCP 服务器, 连上后把
     // 远端工具登记进 agent(见 JZMcpClient / JZAgent::addMcp)。
@@ -65,22 +63,17 @@ public:
     // 连接晚于首个任务则挂不上(JZAgent 只在 Inactive 允许改工具表), 只记一条警告。
     void startMcp();
 
-    // 事件出口(任务层与管理台共用): 工作实例经 eventSink 汇总到 master, master 再上报 hub。
-    void pushEvent(const std::string &type, const Json::Value &data);
-
-    // 每个模型的上下文窗口(name -> token 数), 控制面 hello/心跳用
-
-
     // 进程内提交任务(测试/宿主): 返回本次任务对象; onReady 在 runTask 之前回调,
     // 调用方可在此直接接 task->agent() 的信号做监控。排队时返回 nullptr 并写 error。
-    JZAgentCliTask *submitTaskForHost(const Json::Value &req,
-                                      std::function<void(const Json::Value &)> respond,
+    JZAgentCliTask *submitTaskForHost(const jz_hub::TaskSubmitBody &req,
+                                      std::function<void(const jz_hub::TaskEndResult &)> respond,
                                       std::function<void(JZAgentCliTask *)> onReady,
                                       std::string &error);
 
     // 任务提交核心: hub / 宿主 API 共用; respond 在循环结束(成功/失败/取消)时回调一次,
-    // 带回 {status, verify_rounds, agent_reply, last_verify_output, error?}。
-    void submitTask(const Json::Value &req, std::function<void(const Json::Value &)> respond,
+    // 带回 TaskEndResult(status/verify_rounds/agent_reply/last_verify_output/error/...)。
+    void submitTask(const jz_hub::TaskSubmitBody &req,
+                    std::function<void(const jz_hub::TaskEndResult &)> respond,
                     std::function<void(JZAgentCliTask *)> onReady = nullptr);
 
     // ---- 任务池(动态创建 + 空闲回收) ----
@@ -94,18 +87,17 @@ public:
                                 const JZCliBotConfig *bot, std::string &error);
     // 任务请求里的 bot: 先按 id 找本地配置; 本地没有则用 server 随任务下发的
     // req.botConfig(定义权威在 server 的 bots 表)。都没有 = 不覆盖, 按普通任务跑。
-    bool resolveBot(const Json::Value &req, JZCliBotConfig &out) const;
+    bool resolveBot(const jz_hub::TaskSubmitBody &req, JZCliBotConfig &out) const;
     // 任务结束: 从池里摘掉并 deleteLater(一次性对象)
     void releaseTask(JZAgentCliTask *task);
     // 任务请求里的 rootDir(网页上切换目录): 空 = 用配置; 不是目录则返回空并给 error
-    std::string resolveRootDir(const Json::Value &req, std::string &error) const;
+    std::string resolveRootDir(const jz_hub::TaskSubmitBody &req, std::string &error) const;
     // 任务请求里的 modelName(网页「模型」下拉): 空 = 用配置; 配了 llm.models 时只认名单内的名字
-    std::string resolveModelName(const Json::Value &req, std::string &error) const;
+    std::string resolveModelName(const jz_hub::TaskSubmitBody &req, std::string &error) const;
     void recycleIdleTasks();
 
     // ---- 任务队列(task.queues) ----
     // 每个队列一个独立 JZAgent(独立会话/上下文), 队列内串行、队列间并发。
-    Json::Value queuesJson() const;          // /info 用: [{queue, busy, round, taskId}]
     bool anyBusy() const;                    // 是否还有队列在跑(管理台/测试用)
     int pendingCount() const;                // 排队中的任务数
     int queueCount() const { return (int)m_tasks.size(); }
@@ -115,24 +107,17 @@ public:
 
 
 protected:
-    void onTaskReply(JZAgentCliTask* task, const std::string& text);
-    void onTaskThinking(JZAgentCliTask* task, const std::string& text);
-    void onTaskToolCall(JZAgentCliTask* task, const ToolCall& call);
-    void onTaskToolResult(JZAgentCliTask* task, const ToolCallResult& result);
-    void onTaskError(JZAgentCliTask* task,const std::string& err);
     void onTaskFinished(JZAgentCliTask *task);
 
     void setupAgent();
     std::string buildSystemPrompt() const;
 
     // ---- 任务队列 ----
-    bool initWorkers(std::string &error);     // queues>1: 建"工作实例"(每个一套 JZAgent + 工具)
-    void runTask(const Json::Value &req, std::function<void(const Json::Value &)> respond);  // 引擎本体
-    void dispatchTo(JZAgentCliTask *task, const Json::Value &req, const std::string &taskId,
-                    std::function<void(const Json::Value &)> respond);
+    void dispatchTo(JZAgentCliTask *task, const jz_hub::TaskSubmitBody &req,
+                    const std::string &taskId,
+                    std::function<void(const jz_hub::TaskEndResult &)> respond);
     void pumpQueue();                         // 有队列空出来时派发排队任务
     int idleWorker() const;                   // 找一个空闲队列, 没有返回 -1
-    void onWorkerEvent(int queue, const std::string &type, const Json::Value &data);
     void syncHubState();                            // 汇总所有队列的忙闲/当前任务并立即上报
     void cancelNodeExec(const void *owner);          // 只取消指定队列发起的远端命令
 
@@ -145,10 +130,10 @@ protected:
 
     // 记忆(全局 + 每日)在任务层: 见 JZAgentCliTask::memoryDir / buildMemoryBlock。
 
-    // 在线 hub 或 worker 的 eventSink 才需要生成详细过程事件。
+    // 只有挂了控制面(server)才需要生成详细过程事件: 事件唯一出口就是 hub。
     bool hasEventConsumer() const
     {
-        return hubOnline() || (bool)m_eventSink;
+        return hubOnline();
     }
 
     // master: 取消全部排队与在跑任务; worker: 只取消自己。单任务取消走 cancelLocalTask,
@@ -158,12 +143,11 @@ protected:
     void resetHistory();
 
     // 控制面下发(由 JZHubLink 回调)
-    void onHubTaskSubmit(const std::string &taskId, const Json::Value &body);
+    void onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSubmitBody &body);
     void onHubTaskCancel(const std::string &taskId);
     void onHubReset(const std::string &scope);
-    // 远端文件操作(管理台文件树): server 只给 op + JSON 参数, 在**本机**执行
-    bool onHubFs(const std::string &op, const std::string &body, std::string &resBody,
-                 int64_t &size, int64_t &mtime, bool &truncated, std::string &error);
+    // 远端文件操作(管理台文件树): server 只给 op + 强类型参数, 在**本机**执行
+    bool onHubFs(const std::string &op, const jz_hub::FsReqBody &body, JZHubLink::FsResult &out);
     std::vector<jz_hub::NodeInfo> nodesStruct() const;
 
     JZCliConfig m_config;
@@ -189,7 +173,7 @@ protected:
     std::vector<JZAgentCliTask *> m_tasks;       // [0] = this; 其余由 initWorkers() 建
     struct QueuedTask
     {
-        Json::Value req;
+        jz_hub::TaskSubmitBody req;
         std::string taskId;
         std::string rootDir;      // 这条任务的工作目录(入队时已解析校验)
         std::string modelName;    // 这条任务选的模型(入队时已解析校验)
@@ -197,14 +181,12 @@ protected:
         bool hasBot = false;
         JZCliBotConfig bot;
 
-        std::function<void(const Json::Value &)> respond;
+        std::function<void(const jz_hub::TaskEndResult &)> respond;
         std::function<void(JZAgentCliTask *)> onReady;   // 派发前回调, 供宿主接 agent 信号
     };
     // 任务对象是**一次性**的: 派发时新建, 回完包就销毁。m_tasks 里只有"正在跑"的。
     std::deque<QueuedTask> m_pending;          // 全忙时排队(FIFO 派发)
     std::string m_queueName = "q0";
-    // worker -> master 的事件出口(带队列下标); master 自己为 null
-    std::function<void(int, const std::string &, const Json::Value &)> m_eventSink;
     // 节点路由: worker 自己不连 node, 用 master 的那批连接(见 nodeLink())
     std::function<void(const void *)> m_nodeCancel;
     bool m_cancelling = false;                      // master 持有: 全局/单任务取消收尾期间禁止重入派发

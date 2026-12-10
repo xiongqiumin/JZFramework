@@ -313,50 +313,6 @@ void JZHubPackBotCallAck::loadFromStream(JZDataStream &s)
     s >> reqId >> ok >> error >> taskId >> botName;
 }
 
-// ---- 结构 <-> Json::Value 边界转换(生成代码同时带两套序列化) ----
-template <class T>
-static Json::Value hubStructToJson(const T &v)
-{
-    Json::Value out(Json::objectValue);
-    JZJsonStream s(&out);
-    s << v;
-    return out;
-}
-
-template <class T>
-static void hubJsonToStruct(const Json::Value &j, T &v)
-{
-    JZJsonStream s(&j);
-    s >> v;
-}
-
-Json::Value hubToJson(const jz_hub::TaskSubmitBody &v) { return hubStructToJson(v); }
-Json::Value hubToJson(const jz_hub::TaskEventData &v) { return hubStructToJson(v); }
-Json::Value hubToJson(const jz_hub::TaskEndResult &v) { return hubStructToJson(v); }
-Json::Value hubToJson(const jz_hub::FsReqBody &v) { return hubStructToJson(v); }
-Json::Value hubToJson(const jz_hub::GroupInfo &v) { return hubStructToJson(v); }
-void hubFromJson(const Json::Value &j, jz_hub::TaskSubmitBody &v) { hubJsonToStruct(j, v); }
-void hubFromJson(const Json::Value &j, jz_hub::TaskEventData &v) { hubJsonToStruct(j, v); }
-void hubFromJson(const Json::Value &j, jz_hub::TaskEndResult &v) { hubJsonToStruct(j, v); }
-void hubFromJson(const Json::Value &j, jz_hub::FsReqBody &v) { hubJsonToStruct(j, v); }
-void hubFromJson(const Json::Value &j, jz_hub::GroupInfo &v) { hubJsonToStruct(j, v); }
-void hubFromJson(const Json::Value &j, jz_hub::ContextMessage &v) { hubJsonToStruct(j, v); }
-void hubFromJson(const Json::Value &j, jz_hub::BotConfig &v) { hubJsonToStruct(j, v); }
-void hubFromJson(const Json::Value &j, jz_hub::TaskContext &v) { hubJsonToStruct(j, v); }
-void hubFromJson(const Json::Value &j, std::vector<jz_hub::ChatMessage> &v)
-{
-    JZJsonStream s(&j);
-    s >> v;
-}
-
-Json::Value hubToJson(const std::vector<jz_hub::NodeInfo> &v)
-{
-    Json::Value arr(Json::arrayValue);
-    for (const auto &n : v)
-        arr.append(hubStructToJson(n));
-    return arr;
-}
-
 bool hubPackSendable(const JZNetPack *pack)
 {
     if (!pack)

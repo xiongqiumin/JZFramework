@@ -4,6 +4,7 @@
 #include "JZNet/JZNetServer.h"   // 控制面(hub): cli 出站连进来的 JZNetServer
 #include "JZAgentAuth.h"          // 密码 KDF / 会话 token 哈希 / 登录 cookie
 #include "JZAgentHubPacket.h"    // 控制面协议(cli <-> server)
+#include "JZHubJson.h"           // 控制面结构 -> 网页 JSON(只在 HTTP 出口)
 #include "JZHttpServer.h"        // 后台网页 / 管理 API
 #include "JZHttpStaticFiles.h"
 #include "JZInprocCli.h"          // inproc 模式: cli 跑在同进程的独立线程里(源码引用)
@@ -166,9 +167,20 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
         JZJsonStream js(&body);
         js.readMemberDefault("prompt", submit.body.prompt, string());
         js.readMemberDefault("modelName", submit.body.modelName, string());
-        js.readMemberDefault("use_memory", submit.body.use_memory, false);
-        js.readMemberDefault("max_retries", submit.body.max_retries, (int32_t)0);
-        js.readMemberDefault("max_rounds", submit.body.max_rounds, (int32_t)0);
+        // 缺省即 false / 0(与旧行为一致: HTTP 层不显式给就是不覆盖成"配置默认值")
+        {
+            bool v = false;
+            js.readMemberDefault("use_memory", v, false);
+            submit.body.use_memory = JZOptional<bool>::Some(v);
+        }
+        {
+            int32_t v = 0;
+            js.readMemberDefault("max_retries", v, (int32_t)0);
+            submit.body.max_retries = JZOptional<int32_t>::Some(v);
+            v = 0;
+            js.readMemberDefault("max_rounds", v, (int32_t)0);
+            submit.body.max_rounds = JZOptional<int32_t>::Some(v);
+        }
         js.readMemberDefault("rootDir", submit.body.rootDir, string());
         js.readMemberDefault("bot", submit.body.bot, string());
         js.readMemberDefault("channelId", submit.body.channelId, string());
@@ -179,7 +191,10 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
             for (Json::ArrayIndex i = 0; i < body["images"].size(); ++i)
                 submit.body.images.push_back(body["images"][i].asString());
         if (body["messages"].isArray())
-            hubFromJson(body["messages"], submit.body.messages);
+        {
+            JZJsonStream ms(&body["messages"]);
+            ms >> submit.body.messages;
+        }
         if (body.isMember("botConfig") && body["botConfig"].isObject())
         {
             // botConfig 来自 server 的 bots 表, 字段名与结构略有差异(userId 而非 id)。
@@ -215,7 +230,8 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
         if (body.isMember("context") && body["context"].isObject())
         {
             jz_hub::TaskContext tc;
-            hubFromJson(body["context"], tc);
+            JZJsonStream cs(&body["context"]);
+            cs >> tc;
             submit.body.context = JZOptional<jz_hub::TaskContext>::Some(tc);
         }
     }
@@ -1375,9 +1391,13 @@ bool JZAgentHttpServer::fsForward(const string &agentId, const string &op, const
     JZHubPackFsReq req;
     req.reqId = "fs" + to_string(++m_fsSeq) + "-" + to_string(JZPlatform::getTickCountMs());
     req.op = op;
-    hubFromJson(body, req.body);
+    {
+        JZJsonStream bs(&body);
+        bs >> req.body;
+    }
 
     PendingFs p;
+    p.op = op;
     p.agentId = agentId;
     p.client = client;
     p.kind = kind;
@@ -1463,11 +1483,28 @@ void JZAgentHttpServer::onHubFsRes(const JZHubPackFsRes &res)
         return;
     }
 
-    Json::Value j;
-    if (!parseJsonText(body, j))
+    // list / create / rename / delete: 回包是结构体的 JZDataStream 二进制, 在这里解成网页要的 JSON
+    Json::Value j(Json::objectValue);
+    JZByteArray buf(res.body.constData(), res.body.size());
+    JZDataStream ds(&buf);
+    if (p.op == "list")
+    {
+        jz_hub::FsListResult list;
+        ds >> list;
+        j = hubJsonOf(list);
+    }
+    else
+    {
+        jz_hub::FsChangeResult change;
+        ds >> change;
+        j["ok"] = true;
+        j["path"] = change.path;
+        j["kind"] = change.kind;
+    }
+    if (ds.isError())
     {
         Json::Value e(Json::objectValue);
-        e["error"] = "cli 返回的文件结果不是合法 JSON";
+        e["error"] = "cli 返回的文件结果解不开(协议不匹配?)";
         respondJsonAsync(p.client, 502, e, p.acceptEncoding);
         return;
     }
@@ -1541,7 +1578,8 @@ void JZAgentHttpServer::onCliGroupInfoReq(uint64_t conn, const std::string &reqI
     if (buildGroupInfo(channelId, info, error))
     {
         ack.ok = true;
-        hubFromJson(info, ack.info);
+        JZJsonStream is(&info);
+        is >> ack.info;    // 群信息本体在聊天库(JSON 模型), 这里是控制面唯一的一次转换
     }
     else
     {
@@ -2019,7 +2057,7 @@ Json::Value JZAgentHttpServer::knownAgentsJson() const
                 j["round"] = o->round;
                 j["lastSeen"] = (Json::Int64)o->lastSeen;
                 j["lastEventType"] = o->lastEventType;
-                j["nodes"] = hubToJson(o->nodes);
+                j["nodes"] = hubNodesJson(o->nodes);
             }
         }
         items.push_back(j);
@@ -2636,7 +2674,7 @@ Json::Value JZAgentHttpServer::agentCardJson(const string &id) const
     meta["firstSeen"] = (Json::Int64)firstSeen;
     meta["lastSeen"] = (Json::Int64)lastSeen;
     meta["connects"] = connects;
-    meta["nodes"] = hubToJson(onlineNodes);
+    meta["nodes"] = hubNodesJson(onlineNodes);
     card["metadata"] = meta;
     return card;
 }
@@ -2748,12 +2786,42 @@ void JZAgentHttpServer::onApiFs(JZHttpServerClient *client, const JZHttpRequest 
     // 本机(没指定 agentId / agent 已离线): 直接读盘
     const string def;
     string error;
-    Json::Value j = JZFileOps::list(path, def, error);
-    if (j.isNull())
+    JZFileOps::ListResult r;
+    if (!JZFileOps::list(path, def, r, error))
     {
         respondJson(client, req, 404, Json::Value(error));
         return;
     }
+    // 目录树回包的 JSON 形状(与远端 cli 回包同一份口径)
+    Json::Value j(Json::objectValue);
+    j["path"] = r.path;
+    j["parent"] = r.parent;
+    if (!r.home.empty())
+        j["home"] = r.home;
+    Json::Value dirs(Json::arrayValue);
+    for (const auto &d : r.dirs)
+    {
+        Json::Value one(Json::objectValue);
+        one["name"] = d.name;
+        one["path"] = d.path;
+        dirs.append(one);
+    }
+    j["dirs"] = dirs;
+    Json::Value files(Json::arrayValue);
+    for (const auto &f : r.files)
+    {
+        Json::Value one(Json::objectValue);
+        one["name"] = f.name;
+        one["path"] = f.path;
+        one["size"] = (Json::Int64)f.size;
+        one["mtime"] = (Json::Int64)f.mtime;
+        files.append(one);
+    }
+    j["files"] = files;
+    Json::Value drives(Json::arrayValue);
+    for (const auto &d : r.drives)
+        drives.append(d);
+    j["drives"] = drives;
     respondJson(client, req, 200, j);
 }
 
@@ -2983,26 +3051,24 @@ void JZAgentHttpServer::onApiSpaceFiles(JZHttpServerClient *client, const JZHttp
     Json::Value files(Json::arrayValue);
     string error;
     // 目录还不存在 = 群里还没人传过东西, 当空目录返回(不报错)
-    Json::Value j = JZFileOps::list(abs, abs, error);
-    if (!j.isNull())
+    JZFileOps::ListResult r;
+    if (JZFileOps::list(abs, abs, r, error))
     {
-        const Json::Value &ds = j["dirs"];
-        for (Json::ArrayIndex i = 0; i < ds.size(); ++i)
+        for (const auto &d : r.dirs)
         {
-            Json::Value d(Json::objectValue);
-            d["name"] = ds[i]["name"];
-            d["path"] = spaceRelOf(root, ds[i]["path"].asString());
-            dirs.append(d);
+            Json::Value one(Json::objectValue);
+            one["name"] = d.name;
+            one["path"] = spaceRelOf(root, d.path);
+            dirs.append(one);
         }
-        const Json::Value &fs = j["files"];
-        for (Json::ArrayIndex i = 0; i < fs.size(); ++i)
+        for (const auto &f : r.files)
         {
-            Json::Value f(Json::objectValue);
-            f["name"] = fs[i]["name"];
-            f["path"] = spaceRelOf(root, fs[i]["path"].asString());
-            f["size"] = fs[i]["size"];
-            f["mtime"] = fs[i]["mtime"];
-            files.append(f);
+            Json::Value one(Json::objectValue);
+            one["name"] = f.name;
+            one["path"] = spaceRelOf(root, f.path);
+            one["size"] = (Json::Int64)f.size;
+            one["mtime"] = (Json::Int64)f.mtime;
+            files.append(one);
         }
     }
     out["dirs"] = dirs;

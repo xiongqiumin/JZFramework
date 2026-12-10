@@ -12,7 +12,6 @@
 #include "JZStd.h"           // str_toLower / str_trimmed
 #include "JZVirtualTerminal.h"
 #include "JZFileOps.h"          // 远端文件操作(管理台文件树): 与本机 /api/fs 同一份实现
-#include "json/json.h"
 #include "JZLog.h"              // JZLogManager / LogModule_Agent / LOG_INFO
 #include "JZUtf8Iterator.h"     // 验证输出按字符(码点)截断, 不切坏多字节字符
 
@@ -255,9 +254,9 @@ bool JZAgentCli::init(const JZCliConfig &config, std::string &error)
     return true;
 }
 
-std::string JZAgentCli::resolveRootDir(const Json::Value &req, std::string &error) const
+std::string JZAgentCli::resolveRootDir(const jz_hub::TaskSubmitBody &req, std::string &error) const
 {
-    std::string want = req.isObject() ? req.get("rootDir", "").asString() : std::string();
+    std::string want = req.rootDir;
     if (want.empty())
         return m_config.rootDir;      // 没指定 = 用配置的根目录
     want = codeNormalizePath(want);
@@ -270,18 +269,10 @@ std::string JZAgentCli::resolveRootDir(const Json::Value &req, std::string &erro
     return want;
 }
 
-std::string JZAgentCli::resolveModelName(const Json::Value &req, std::string &error) const
+std::string JZAgentCli::resolveModelName(const jz_hub::TaskSubmitBody &req, std::string &error) const
 {
-    std::string want;
-    if (req.isObject())
-    {
-        // modelName 与网页 /api/agent 的字段同名; model 是给脚本用的短别名
-        if (req.isMember("modelName") && req["modelName"].isString())
-            want = req["modelName"].asString();
-        else if (req.isMember("model") && req["model"].isString())
-            want = req["model"].asString();
-    }
-    want = str_trimmed(want);
+    // modelName 与网页 /api/agent 的字段同名(脚本侧的 model 短别名在 HTTP 边界已归一)
+    std::string want = str_trimmed(req.modelName);
     if (want.empty())
         return m_config.selectedModel;
     // 配了候选名单就只认名单内的模型; 没配则允许任务临时指定(例如网页设置里的自定义名字)。
@@ -301,26 +292,26 @@ std::string JZAgentCli::resolveModelName(const Json::Value &req, std::string &er
     return want;
 }
 
-bool JZAgentCli::resolveBot(const Json::Value &req, JZCliBotConfig &out) const
+bool JZAgentCli::resolveBot(const jz_hub::TaskSubmitBody &req, JZCliBotConfig &out) const
 {
-    if (!req.isObject() || !req.isMember("bot") || !req["bot"].isString())
-        return false;
-    const std::string id = req["bot"].asString();
+    const std::string id = req.bot;
     if (id.empty())
         return false;
     // bot 定义唯一真源在 server 的 bots 表(chat.db): 随任务下发 req.botConfig,
     // cli 侧不缓存、也没有本地 bots[] 可查。
-    if (req.isMember("botConfig") && req["botConfig"].isObject())
+    if (req.botConfig.isSome())
     {
-        const Json::Value &j = req["botConfig"];
+        const jz_hub::BotConfig &b = req.botConfig.value();
         out = JZCliBotConfig();
-        JZJsonStream bs(&j);
-        bs >> out;      // 字段定义见 JZCliConfigIO.h(operator>> JZCliBotConfig)
+        out.description = b.description;
+        out.dir = b.dir;
+        out.tools = b.tools;
+        out.model = b.model;
+        out.memoryOverride = b.memoryOverride;
         out.id = id;    // id 以任务里的 bot 名为准(botConfig.id 只是冗余)
         // dir / model 必填(管理台保证非空): 这里不再兜底成 bots/<id> 或 selectedModel,
         // 缺项由 acquireTask 直接报错 —— 宁可这条任务失败, 也别悄悄继承 cli 的配置。
-        if (out.name.empty())
-            out.name = id;
+        out.name = b.name.empty() ? id : b.name;
         return true;
     }
     jzWarning() << "任务请求里的 bot 没有下发定义(botConfig), 已按普通任务执行:" << id.c_str();
@@ -455,15 +446,16 @@ int JZAgentCli::idleWorker() const
     return -1;
 }
 
-void JZAgentCli::dispatchTo(JZAgentCliTask *task, const Json::Value &req,
+void JZAgentCli::dispatchTo(JZAgentCliTask *task, const jz_hub::TaskSubmitBody &req,
                             const std::string &taskId,
-                            std::function<void(const Json::Value &)> respond)
+                            std::function<void(const jz_hub::TaskEndResult &)> respond)
 {
     task->setTaskId(taskId);
     task->markBusy();
     // 任务对象是"一次性"的: 回完包就销毁(deleteLater, 不会在回调栈里析构)。
     // 注意必须先去 taskId 再销毁 —— 中间不要再碰 task。
-    std::function<void(const Json::Value &)> cb = [this, task, respond](const Json::Value &res)
+    std::function<void(const jz_hub::TaskEndResult &)> cb = [this, task, respond](
+                                                                const jz_hub::TaskEndResult &res)
     {
         task->setTaskId("");
         if (respond)
@@ -503,7 +495,8 @@ void JZAgentCli::pumpQueue()
     }
 }
 
-void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Json::Value &)> respond,
+void JZAgentCli::submitTask(const jz_hub::TaskSubmitBody &req,
+                            std::function<void(const jz_hub::TaskEndResult &)> respond,
                             std::function<void(JZAgentCliTask *)> onReady)
 {
     const std::string taskId = m_currentTaskId;
@@ -512,8 +505,8 @@ void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Jso
     const std::string root = resolveRootDir(req, rootError);
     if (root.empty())
     {
-        Json::Value e;
-        e["error"] = rootError;
+        jz_hub::TaskEndResult e;
+        e.error = rootError;
         if (respond) respond(e);
         return;
     }
@@ -521,8 +514,8 @@ void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Jso
     const std::string model = resolveModelName(req, modelError);
     if (model.empty())
     {
-        Json::Value e;
-        e["error"] = modelError;
+        jz_hub::TaskEndResult e;
+        e.error = modelError;
         if (respond) respond(e);
         return;
     }
@@ -542,8 +535,8 @@ void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Jso
         }
         if (!error.empty())
         {
-            Json::Value e;
-            e["error"] = error;
+            jz_hub::TaskEndResult e;
+            e.error = error;
             if (respond) respond(e);
             return;
         }
@@ -552,11 +545,11 @@ void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Jso
     const int cap = m_config.task.maxPending;
     if (cap <= 0 || (int)m_pending.size() >= cap)
     {
-        Json::Value e;
-        e["error"] = "所有任务都在跑, 且排队已满(" + std::to_string(m_pending.size()) + "/" +
-                     std::to_string(cap) + "), 稍后重试";
-        e["queue_full"] = true;
-        e["queues"] = (int)m_tasks.size();
+        jz_hub::TaskEndResult e;
+        e.error = "所有任务都在跑, 且排队已满(" + std::to_string(m_pending.size()) + "/" +
+                  std::to_string(cap) + "), 稍后重试";
+        e.queue_full = true;
+        e.queues = (int)m_tasks.size();
         if (respond) respond(e);
         return;
     }
@@ -574,15 +567,15 @@ void JZAgentCli::submitTask(const Json::Value &req, std::function<void(const Jso
     jzInfo() << "任务排队: " << m_pending.size() << "/" << cap;
 }
 
-JZAgentCliTask *JZAgentCli::submitTaskForHost(const Json::Value &req,
-                                              std::function<void(const Json::Value &)> respond,
+JZAgentCliTask *JZAgentCli::submitTaskForHost(const jz_hub::TaskSubmitBody &req,
+                                              std::function<void(const jz_hub::TaskEndResult &)> respond,
                                               std::function<void(JZAgentCliTask *)> onReady,
                                               std::string &error)
 {
     // 用 shared_ptr 捕获状态: 若任务被排队, 回调会在之后异步触发, 不能捕栈上引用。
     auto out = std::make_shared<JZAgentCliTask *>(nullptr);
     auto responded = std::make_shared<bool>(false);
-    auto wrappedRespond = [responded, respond](const Json::Value &r) {
+    auto wrappedRespond = [responded, respond](const jz_hub::TaskEndResult &r) {
         *responded = true;
         if (respond)
             respond(r);
@@ -598,29 +591,6 @@ JZAgentCliTask *JZAgentCli::submitTaskForHost(const Json::Value &req,
     return *out;
 }
 
-void JZAgentCli::onWorkerEvent(int q, const std::string &type, const Json::Value &data)
-{
-    const std::string tid = (q >= 0 && q < (int)m_tasks.size()) ? m_tasks[q]->taskId() : std::string();
-    if (m_hub && !tid.empty())
-        m_hub->sendTaskEvent(tid, type, data);
-}
-
-Json::Value JZAgentCli::queuesJson() const
-{
-    Json::Value arr(Json::arrayValue);
-    for (size_t i = 0; i < m_tasks.size(); ++i)
-    {
-        Json::Value q;
-        q["queue"] = (int)i;
-        q["busy"] = m_tasks[i]->busy();
-        q["round"] = 0;
-        q["taskId"] = m_tasks[i]->taskId();
-        q["idleMs"] = (Json::Int64)m_tasks[i]->idleSinceMs();
-        arr.append(q);
-    }
-    return arr;
-}
-
 bool JZAgentCli::anyBusy() const
 {
     for (JZAgentCliTask *t : m_tasks)
@@ -632,37 +602,6 @@ bool JZAgentCli::anyBusy() const
 int JZAgentCli::pendingCount() const
 {
     return (int)m_pending.size();
-}
-
-// ---- 任务 -> 宿主的事件出口(任务对象只回调这里, 不自己持有 SSE / hub 订阅者) ----
-void JZAgentCli::onTaskReply(JZAgentCliTask *task, const std::string &text)
-{
-    Json::Value d; d["text"] = text;
-    task->pushEvent("reply", d);
-}
-
-void JZAgentCli::onTaskThinking(JZAgentCliTask *task, const std::string &text)
-{
-    Json::Value d; d["text"] = text;
-    task->pushEvent("thinking", d);
-}
-
-void JZAgentCli::onTaskToolCall(JZAgentCliTask *task, const ToolCall &call)
-{
-    Json::Value d; d["id"] = call.id; d["name"] = call.function_name; d["args"] = call.function_args;
-    task->pushEvent("tool_call", d);
-}
-
-void JZAgentCli::onTaskToolResult(JZAgentCliTask *task, const ToolCallResult &result)
-{
-    Json::Value d; d["id"] = result.id; d["ok"] = result.isOk; d["result"] = result.result;
-    task->pushEvent("tool_result", d);
-}
-
-void JZAgentCli::onTaskError(JZAgentCliTask *task, const std::string &err)
-{
-    Json::Value d; d["error"] = err;
-    task->pushEvent("error", d);
 }
 
 void JZCliToolHost::refresh()
@@ -792,7 +731,8 @@ void JZAgentCli::startServerLink()
 
     m_hub = new JZHubLink(cfg, this);
     m_hub->setNodesProvider([this]() { return nodesStruct(); });
-    m_hub->setTaskSubmitHandler([this](const std::string &taskId, const Json::Value &body)
+    m_hub->setTaskSubmitHandler([this](const std::string &taskId,
+                                       const jz_hub::TaskSubmitBody &body)
     {
         onHubTaskSubmit(taskId, body);
     });
@@ -830,10 +770,10 @@ void JZAgentCli::startServerLink()
         agentLog("taskInterrupt 未命中在跑任务: " + taskId);
     });
     // 管理台的文件树: 在**本机**执行 server 发来的文件操作, 结果原样带回
-    m_hub->setFsHandler([this](const std::string &op, const std::string &body)
+    m_hub->setFsHandler([this](const std::string &op, const jz_hub::FsReqBody &body)
     {
         JZHubLink::FsResult r;
-        r.ok = onHubFs(op, body, r.body, r.size, r.mtime, r.truncated, r.error);
+        onHubFs(op, body, r);
         return r;
     });
     m_hub->setStateHandler([this]()
@@ -872,7 +812,7 @@ void JZAgentCli::syncHubState()
     m_hub->setTaskState(anyBusy(), round, taskId);
 }
 
-void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const Json::Value &body)
+void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSubmitBody &body)
 {
     // 提交统一走 submitTask 调度: 有空闲队列立即跑, 全忙进 FIFO 排队(maxPending 上限)。
     // ⚠ submitTask 的"排队已满/参数错"是**同步**回调的, 那时在跑的任务还没结束 ——
@@ -881,12 +821,12 @@ void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const Json::Value &b
     m_currentTaskId = taskId;
 
     const std::string tid = taskId;
-    submitTask(body, [this, tid, prev](const Json::Value &res)
+    submitTask(body, [this, tid, prev](const jz_hub::TaskEndResult &res)
     {
         if (m_hub)
             m_hub->sendTaskEnd(tid, res);
 
-        const bool earlyFail = !res.isMember("status");   // 同步失败只带 error
+        const bool earlyFail = res.status.empty();   // 同步失败只带 error
         m_currentTaskId = earlyFail ? prev : std::string();
         syncHubState();
     });
@@ -909,12 +849,9 @@ void JZAgentCli::onHubTaskCancel(const std::string &taskId)
             continue;
         QueuedTask t = *it;
         m_pending.erase(it);
-        Json::Value r;
-        r["status"] = "cancelled";
-        r["verify_rounds"] = 0;
-        r["agent_reply"] = "";
-        r["last_verify_output"] = "";
-        r["error"] = "任务在排队中被取消";
+        jz_hub::TaskEndResult r;
+        r.status = "cancelled";
+        r.error = "任务在排队中被取消";
         if (t.respond)
             t.respond(r);   // managed 的 respond 已负责发送 taskEnd, 不能再发第二次
         return;
@@ -948,105 +885,88 @@ void JZAgentCli::onHubReset(const std::string &scope)
 //   边界与 server 本机的 /api/fs 完全一致(见 JZFileOps.h): 读全盘, 写只能在 root 内。
 //   ⚠ 单包上限 10MB: read 仍截到 160KB, truncated 让前端知道"只给了一段"。
 // ---------------------------------------------------------------------------
-bool JZAgentCli::onHubFs(const std::string &op, const std::string &bodyText, std::string &resBody,
-                         int64_t &size, int64_t &mtime, bool &truncated, std::string &error)
+bool JZAgentCli::onHubFs(const std::string &op, const jz_hub::FsReqBody &body,
+                         JZHubLink::FsResult &out)
 {
-    resBody.clear();
-    size = 0;
-    mtime = 0;
-    truncated = false;
-    error.clear();
-
-    Json::Value body(Json::objectValue);
-    if (!bodyText.empty())
-    {
-        Json::Reader reader;
-        if (!reader.parse(bodyText, body) || !body.isObject())
-        {
-            error = "fsReq 的 body 不是 JSON 对象";
-            return false;
-        }
-    }
-
-    const std::string path = body.get("path", "").asString();
+    out = JZHubLink::FsResult();
+    const std::string path = body.path;
 
     if (op == "list")
     {
         // defaultDir: 没给 path 时从哪开始(一般就是这台 cli 的工作区)
-        const std::string def = body.get("defaultDir", "").asString();
-        const Json::Value j = JZFileOps::list(path, def.empty() ? m_config.rootDir : def, error);
-        if (j.isNull())
+        JZFileOps::ListResult r;
+        if (!JZFileOps::list(path, body.defaultDir.empty() ? m_config.rootDir : body.defaultDir,
+                             r, out.error))
             return false;
-        resBody = Json::FastWriter().write(j);
+        out.list.path = r.path;
+        out.list.parent = r.parent;
+        out.list.home = r.home;
+        out.list.drives = r.drives;
+        for (const auto &d : r.dirs)
+        {
+            jz_hub::FsDirEntry e;
+            e.name = d.name;
+            e.path = d.path;
+            out.list.dirs.push_back(e);
+        }
+        for (const auto &f : r.files)
+        {
+            jz_hub::FsFileEntry e;
+            e.name = f.name;
+            e.path = f.path;
+            e.size = f.size;
+            e.mtime = f.mtime;
+            out.list.files.push_back(e);
+        }
+        out.ok = true;
         return true;
     }
     if (op == "read")
     {
-        int64_t maxBytes = body.get("maxBytes", (int64_t)(160 * 1024)).asInt64();
-        if (maxBytes <= 0 || maxBytes > 200 * 1024)
+        int64_t maxBytes = body.maxBytes;
+        if (maxBytes <= 0)
+            maxBytes = 160 * 1024;      // 网页可用量(调用方一般显式给)
+        if (maxBytes > 200 * 1024)
             maxBytes = 200 * 1024;      // 包上限的硬顶
-        if (!JZFileOps::readFile(path, maxBytes, resBody, size, mtime, truncated, error))
+        if (!JZFileOps::readFile(path, maxBytes, out.data, out.size, out.mtime, out.truncated,
+                                 out.error))
             return false;
+        out.ok = true;
         return true;
     }
     if (op == "create")
     {
-        const bool isDir = body.get("kind", "dir").asString() == "dir";
+        const bool isDir = body.kind.empty() || body.kind == "dir";
         std::string outPath;
-        if (!JZFileOps::create(body.get("root", "").asString(), body.get("dir", "").asString(),
-                               body.get("name", "").asString(), isDir, outPath, error))
+        if (!JZFileOps::create(body.root, body.dir, body.name, isDir, outPath, out.error))
             return false;
-        Json::Value j(Json::objectValue);
-        j["ok"] = true;
-        j["path"] = outPath;
-        j["kind"] = isDir ? "dir" : "file";
-        resBody = Json::FastWriter().write(j);
+        out.change.path = outPath;
+        out.change.kind = isDir ? "dir" : "file";
+        out.ok = true;
         return true;
     }
     if (op == "rename")
     {
         std::string outPath;
-        if (!JZFileOps::renamePath(body.get("root", "").asString(), path,
-                                   body.get("name", "").asString(), outPath, error))
+        if (!JZFileOps::renamePath(body.root, path, body.name, outPath, out.error))
             return false;
-        Json::Value j(Json::objectValue);
-        j["ok"] = true;
-        j["path"] = outPath;
-        resBody = Json::FastWriter().write(j);
+        out.change.path = outPath;
+        out.change.kind = "file";
+        out.ok = true;
         return true;
     }
     if (op == "delete")
     {
-        if (!JZFileOps::remove(body.get("root", "").asString(), path, error))
+        if (!JZFileOps::remove(body.root, path, out.error))
             return false;
-        Json::Value j(Json::objectValue);
-        j["ok"] = true;
-        resBody = Json::FastWriter().write(j);
+        out.change.path = path;
+        out.change.kind = "file";
+        out.ok = true;
         return true;
     }
 
-    error = "不支持的文件操作: " + op;
+    out.error = "不支持的文件操作: " + op;
     return false;
-}
-
-Json::Value JZAgentCli::nodesJson() const
-{
-    // 节点状态只有一个出口: /info、控制面 hello/心跳、管理台都取这里, 免得三处口径不一。
-    Json::Value nodes(Json::arrayValue);
-    for (JZNodeLink *link : m_nodeLinks)
-    {
-        Json::Value item(Json::objectValue);
-        item["name"] = link->config().name;
-        item["target"] = link->config().host + ":" + std::to_string(link->config().port);
-        item["online"] = link->online();
-        item["busy"] = link->busy();
-        item["nodeName"] = link->nodeName();
-        item["rootDir"] = link->rootDir();
-        item["shell"] = link->shell();
-        item["error"] = link->lastError();
-        nodes.append(item);
-    }
-    return nodes;
 }
 
 std::vector<jz_hub::NodeInfo> JZAgentCli::nodesStruct() const
@@ -1249,13 +1169,6 @@ void JZAgentCli::finishMcpPending()
     }
 }
 
-void JZAgentCli::pushEvent(const std::string &type, const Json::Value &data)
-{
-    // 工作实例没有自己的控制面, 事件统一交给 master(带队列下标); master 侧这里无需本地广播。
-    if (m_eventSink)
-        m_eventSink(0, type, data);
-}
-
 bool JZAgentCli::cancelTask(const std::string &reason)
 {
     // 排队任务也算"在途": 派发/回收的窗口里可能 m_tasks 已空但 m_pending 还有任务,
@@ -1273,12 +1186,9 @@ bool JZAgentCli::cancelTask(const std::string &reason)
     pending.swap(m_pending);
     for (QueuedTask &t : pending)
     {
-        Json::Value r;
-        r["status"] = "cancelled";
-        r["verify_rounds"] = 0;
-        r["agent_reply"] = "";
-        r["last_verify_output"] = "";
-        r["error"] = reason;
+        jz_hub::TaskEndResult r;
+        r.status = "cancelled";
+        r.error = reason;
         if (t.respond)
         {
             t.respond(r);

@@ -12,9 +12,9 @@
 // 设计见 docs/agent-hub-design.md §4:
 //   - cli **主动**连 server(出站), 所以内网机器不用 frp / 不用端口映射;
 //   - 整条链路上 cli 永远是 client: 控制面连 server, 执行面连 node;
-//   - 业务载荷(prompt/验证参数/事件/回包)原样放在 **JSON 字符串**里, 与现有
-//     POST /task 的字段完全一致 —— 这样 cli 侧直接复用 submitTask(), server 侧
-//     不需要跟着 agent 的字段变化改协议(加字段只改 JSON, 不动包结构)。
+//   - 业务载荷(prompt/验证参数/事件/回包)一律是 jz_hub 强类型结构
+//     (hub_protocol.proto + JZDataStream 二进制), **链路与两侧内部都不再有
+//     JSON 文本**; 需要 JSON 的只有对外 HTTP 响应(网页/脚本), 由 server 出口转换。
 //
 // ⚠ 单包上限默认 10MB(JZNetPackManager): 载荷是 JZDataStream 二进制结构,
 //   事件正文超限时由 JZHubLink 退到 truncated 结构, 避免大编译日志把连接打成畸形包。
@@ -294,24 +294,6 @@ public:
     std::string taskId;        // 子任务 id(受理才有)
     std::string botName;       // 目标 bot 展示名
 };
-
-// 结构 <-> Json::Value 边界转换: 线上是二进制(结构), 业务层仍可用 JSON。
-// 两端的收发适配层(JZHubLink / server 发包处)各调一次, 不改下游业务逻辑。
-Json::Value hubToJson(const jz_hub::TaskSubmitBody &v);
-Json::Value hubToJson(const jz_hub::TaskEventData &v);
-Json::Value hubToJson(const jz_hub::TaskEndResult &v);
-Json::Value hubToJson(const jz_hub::FsReqBody &v);
-Json::Value hubToJson(const jz_hub::GroupInfo &v);
-Json::Value hubToJson(const std::vector<jz_hub::NodeInfo> &v);
-void hubFromJson(const Json::Value &j, jz_hub::TaskSubmitBody &v);
-void hubFromJson(const Json::Value &j, jz_hub::TaskEventData &v);
-void hubFromJson(const Json::Value &j, jz_hub::TaskEndResult &v);
-void hubFromJson(const Json::Value &j, jz_hub::FsReqBody &v);
-void hubFromJson(const Json::Value &j, jz_hub::GroupInfo &v);
-void hubFromJson(const Json::Value &j, jz_hub::ContextMessage &v);
-void hubFromJson(const Json::Value &j, jz_hub::BotConfig &v);
-void hubFromJson(const Json::Value &j, jz_hub::TaskContext &v);
-void hubFromJson(const Json::Value &j, std::vector<jz_hub::ChatMessage> &v);
 
 // 发包前预检: JZNetPackManager 上限内的包才交给 JZNetClient/JZNetServer 异步提交。
 // 序列化走和 JZNetPacketProcessor::formatPacket 一样的规则, 但超限只返回 false, 不记 FATAL。

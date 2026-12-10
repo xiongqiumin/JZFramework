@@ -12,6 +12,7 @@
 #include "JZAgent.h"          // JZAgent / JZAgentConfig / ToolCall / ToolCallResult
 #include "JZCodeTools.h"      // ICodeToolHost / JZVirtualTerminalConfig / TrustedDir
 #include "JZVirtualTerminal.h"
+#include "jz_hub_protocol_pb.h"   // 任务请求/事件/回包的强类型载荷(线上与控制面同一套)
 
 class JZAgentTool;
 class JZVirtualTerminal;
@@ -266,7 +267,6 @@ struct JZCliHistoryItem
     int rounds = 0;
     int64_t startMs = 0;
     int64_t endMs = 0;
-    Json::Value usage;           // 本次任务的 token 用量(含 cached_tokens), 收尾时回填
 };
 
 // ---------------------------------------------------------------------------
@@ -366,7 +366,9 @@ public:
     bool init(const JZCliConfig &config, std::string &error);
 
     // 引擎入口: 一次"提交 → 验证 → 重试"循环; 结束时 respond 回调一次。
-    void runTask(const Json::Value &req, std::function<void(const Json::Value &)> respond);
+    // 请求/回包都是控制面的强类型结构(jz_hub) —— cli 内部不再有 JSON。
+    void runTask(const jz_hub::TaskSubmitBody &req,
+                 std::function<void(const jz_hub::TaskEndResult &)> respond);
 
     // ---- 任务池状态(宿主调度用) ----
     bool busy() const { return m_busy; }
@@ -385,9 +387,6 @@ public:
     // (任务照常走终态, 群里落一条带总结的回复)。
     // ⚠ 与 stop/cancel 的区别: 不记 error 历史、不改 taskId、不杀会话。
     void interruptRun(const std::string &text);
-
-    // 当前状态快照(SSE 新连接时推过去)
-    Json::Value stateJson() const;
 
     // 网页删历史条目: 按 seq 删掉一条记录(在跑的那条也会删, 收尾时不再回填)
     bool removeHistory(int seq);
@@ -413,8 +412,8 @@ protected:
     std::string buildMemoryBlock() const;
     std::string deriveVerifyCmd(const std::string &script, const std::string &explicitCmd) const;
     std::string resolveProgram(const std::vector<std::string> &cands, const std::string &fallback) const;
-    std::string extractUserText(const Json::Value &params);
-    std::vector<std::string> extractImages(const Json::Value &params, std::string &error);
+    std::string extractUserText(const jz_hub::TaskSubmitBody &req);
+    std::vector<std::string> extractImages(const jz_hub::TaskSubmitBody &req, std::string &error);
 
     // 验证循环
     void runVerifyAsync(const std::string &cmd, int timeoutMs, const std::string &cwd,
@@ -433,9 +432,7 @@ protected:
     void resetHistory();
     void pushHistory(const std::string &prompt, const std::string &verifyCmd);
     void finishHistory(const std::string &status, int rounds, const std::string &reply,
-                       const std::string &verifyOut, const std::string &err,
-                       const Json::Value &usage = Json::Value());
-    Json::Value recentJson() const;
+                       const std::string &verifyOut, const std::string &err);
     static int64_t nowMs();
 
     // JZAgent 信号
@@ -454,8 +451,8 @@ protected:
     std::string buildRetryPrompt(RetryMode mode, JZAgent::AgentError code, const std::string &err) const;
     void scheduleErrorRetry(RetryMode mode);
 
-    // 事件出口: 统一交给宿主(SSE / 控制面 / 日志), 任务自己不持有订阅者。
-    void pushEvent(const std::string &type, const Json::Value &data);
+    // 事件出口: 统一交给宿主(控制面 / 日志), 任务自己不持有订阅者。
+    void pushEvent(const std::string &type, const jz_hub::TaskEventData &data);
 
     // FileTrans 完成信号: 触发对应 file_sync 工具的 done 回调(taskId, ok, ListDir 结果)
     void onPublishFinished(int taskId, bool ok, const std::vector<std::string> &list);
@@ -491,7 +488,7 @@ protected:
     std::string m_taskId;             // 控制面任务 id; HTTP 任务为空
     int64_t m_idleSinceMs = 0;        // 空闲起点(ms); 0 = 忙/刚创建
     std::atomic<bool> m_busy{false};
-    std::function<void(const Json::Value &)> m_respond;
+    std::function<void(const jz_hub::TaskEndResult &)> m_respond;
 
     // ---- 单任务状态 ----
     std::atomic<bool> m_failed{false};
@@ -543,7 +540,7 @@ protected:
     int m_historySeq = 0;
     int m_dropHistorySeq = 0;   // 已被删掉的"运行中"条目: 收尾时跳过回填
     static const int kHistoryMax = 20;
-    Json::Value m_lastResult;
+    jz_hub::TaskEndResult m_lastResult;
     bool m_hasLastResult = false;
 };
 

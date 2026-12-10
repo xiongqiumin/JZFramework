@@ -47,25 +47,28 @@ public:
     };
 
     // server 下发任务的入口(taskId 由 server 生成, 回包时要带回)
-    typedef std::function<void(const std::string &taskId, const Json::Value &body)> SubmitHandler;
+    typedef std::function<void(const std::string &taskId, const jz_hub::TaskSubmitBody &body)> SubmitHandler;
     typedef std::function<void(const std::string &taskId)> TaskIdHandler;
     // 普通插队: 等当前这步(工具/回复)结束再作为 user 消息提交(Codex Queue 语义)。
     typedef std::function<void(const std::string &taskId, const std::string &text)> TaskInputHandler;
     // 打断: 立刻 abortRun + 禁工具 + 用 text 起收尾轮。语义打断与单轮超时共用, 只是提示词不同。
     typedef std::function<void(const std::string &taskId, const std::string &text)> TaskInterruptHandler;
 
-    // 远端文件操作(管理台的文件树/目录选择器): server 只给 op + JSON 参数,
+    // 远端文件操作(管理台的文件树/目录选择器): server 只给 op + 强类型参数,
     // 由 cli 在**自己这台机器**上执行 —— 所以文件树看到的是目标 agent 的文件系统。
+    // 结果按 op 二选一填 list / change; read 走 data(原始字节)。
     struct FsResult
     {
         bool ok = false;
         std::string error;
-        std::string body;        // list/create/rename/delete: JSON; read: 原始字节
-        int64_t size = 0;        // read: 文件总大小
+        jz_hub::FsListResult list;     // op=list
+        jz_hub::FsChangeResult change; // op=create/rename/delete
+        std::string data;              // op=read: 原始字节
+        int64_t size = 0;              // read: 文件总大小
         int64_t mtime = 0;
-        bool truncated = false;  // read: 只给了前一段(包上限)
+        bool truncated = false;        // read: 只给了前一段(包上限)
     };
-    typedef std::function<FsResult(const std::string &op, const std::string &body)> FsHandler;
+    typedef std::function<FsResult(const std::string &op, const jz_hub::FsReqBody &body)> FsHandler;
     void setFsHandler(FsHandler h) { m_onFs = std::move(h); }
 
     explicit JZHubLink(const Config &config, JZObject *parent = nullptr);
@@ -92,8 +95,9 @@ public:
     // 任务状态变化时调一次(心跳定时器会带着它上报)
     void setTaskState(bool busy, int round, const std::string &taskId);
 
-    void sendTaskEvent(const std::string &taskId, const std::string &type, const Json::Value &data);
-    void sendTaskEnd(const std::string &taskId, const Json::Value &result);
+    void sendTaskEvent(const std::string &taskId, const std::string &type,
+                       const jz_hub::TaskEventData &data);
+    void sendTaskEnd(const std::string &taskId, const jz_hub::TaskEndResult &result);
     void sendTaskInputMiss(const std::string &taskId, const std::string &text);
 
     // 文件同步通道: 与任务控制面共用同一条 TCP(文件包在 onPacket 里按 isFilePack 分流)。
@@ -104,7 +108,7 @@ public:
     // 数据在 server 的聊天库, cli 拿不到, 所以走控制面问 server, 回包异步回调。
     // 承诺**恰好回调一次**: 正常回包 / 超时 / 连接断开, 三选一 —— 工具层靠它回包给模型,
     // 漏掉一次就是"整轮挂在这一格工具上"。
-    typedef std::function<void(bool ok, const Json::Value &info, const std::string &error)>
+    typedef std::function<void(bool ok, const jz_hub::GroupInfo &info, const std::string &error)>
         GroupInfoHandler;
     bool requestGroupInfo(const std::string &channelId, GroupInfoHandler cb);
 

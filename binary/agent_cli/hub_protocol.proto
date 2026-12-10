@@ -103,9 +103,10 @@ message TaskSubmitBody
     repeated string images;
     repeated ChatMessage messages;
     string modelName;
-    bool use_memory;
-    int32 max_retries;
-    int32 max_rounds;
+    // 这些是可选的"本次请求覆盖配置"项: 没有 = 用 cli 的配置默认值(不能用 0/false 冒充缺省)
+    optional bool use_memory;
+    optional int32 max_retries;
+    optional int32 max_rounds;
     string rootDir;
     string bot;
     string channelId;
@@ -113,10 +114,10 @@ message TaskSubmitBody
     bool compress_only;
     string verify_script;
     string verify_cmd;
-    int32 verify_timeout;
-    int32 max_verify_rounds;
-    int32 max_fix_retries;
-    int32 retry_delay_ms;
+    optional int32 verify_timeout;
+    optional int32 max_verify_rounds;
+    optional int32 max_fix_retries;
+    optional int32 retry_delay_ms;
     optional BotConfig botConfig;
     optional TaskContext context;
     string contextHash;
@@ -201,6 +202,7 @@ message TaskEventData
     optional SystemPromptData system_prompt;
     optional ContextCompressData context_compress;
     optional ContextMessage context_history;
+    string contextHash;          // context_history 专用: 这条之后模型会看到的上下文指纹
     int32 killed;                // terminal_cleanup
     string raw;                  // 兜底: 解析不了的原始文本
 }
@@ -224,6 +226,12 @@ message TaskEndResult
     int32 mcp_pending;
     optional ContextUsage usage;
     int64 context_tokens;
+    // 计时/投机采样(llama.cpp 才有): 只在任务回包里给评测/脚本算速度, 网页不用。
+    optional int64 prompt_ms;
+    optional int64 predicted_ms;
+    optional double pred_ms;
+    optional int32 draft_tokens;
+    optional int32 draft_accepted_tokens;
 }
 
 // ---- fs 操作 ----

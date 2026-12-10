@@ -593,12 +593,13 @@ protected:
         if (verifyCmd.empty() && (!m_case.expectContains.empty() || !m_case.expectEquals.empty()))
             verifyCmd = buildStdoutVerifyCmd(cfg, root, m_case);
 
-        Json::Value req;
-        req["prompt"] = prompt;
+        // 请求是控制面的强类型结构(cli 内部不再有 JSON)
+        jz_hub::TaskSubmitBody req;
+        req.prompt = prompt;
         if (!verifyCmd.empty())
-            req["verify_cmd"] = expandVerifyCmd(verifyCmd, root);
-        req["verify_timeout"] = m_case.timeoutMs;
-        req["max_verify_rounds"] = m_case.maxAttempts;
+            req.verify_cmd = expandVerifyCmd(verifyCmd, root);
+        req.verify_timeout = JZOptional<int32_t>::Some(m_case.timeoutMs);
+        req.max_verify_rounds = JZOptional<int32_t>::Some(m_case.maxAttempts);
 
         jzDebug().nospace() << clr(CLR_YELLOW) << "==== 用例[" << m_case.name
                             << "] 开始 (maxAttempts=" << m_case.maxAttempts
@@ -619,13 +620,13 @@ protected:
         std::string submitErr;
         JZAgentCliTask *task = cli->submitTaskForHost(
             req,
-            [this](const Json::Value &r) { onSubmitDone(r); },
+            [this](const jz_hub::TaskEndResult &r) { onSubmitDone(r); },
             [this](JZAgentCliTask *t) { attachAgentMonitors(t->agent()); },
             submitErr);
         if (!task && !submitErr.empty())
         {
-            Json::Value e;
-            e["error"] = submitErr;
+            jz_hub::TaskEndResult e;
+            e.error = submitErr;
             onSubmitDone(e);
         }
     }
@@ -682,52 +683,47 @@ protected:
         jzDebug().nospace() << "  " << color << tag.c_str() << t.c_str() << clr(CLR_RESET);
     }
 
-    void onSubmitDone(const Json::Value &r)
+    void onSubmitDone(const jz_hub::TaskEndResult &r)
     {
         m_result.llmMs += (int)(JZPlatform::getTickCountMs() - m_llmStartMs);
 
-        std::string status;
-        if (r.isMember("status") && r["status"].isString())
-            status = r["status"].asString();
-        else if (r.isMember("error"))
+        std::string status = r.status;
+        if (status.empty() && !r.error.empty())
             status = "error";   // 忙 / 空 prompt 等前置错误
 
         m_result.lastStatus = status;
         m_result.passed = (status == "success");
 
-        if (r.isMember("verify_rounds"))
-            m_result.attempts = r["verify_rounds"].asInt();
-        else
-            m_result.attempts = 1;
+        m_result.attempts = r.status.empty() ? 1 : r.verify_rounds;
 
-        if (r.isMember("last_verify_output"))
-            m_result.lastVerifyOutput = r["last_verify_output"].asString();
-        if (r.isMember("error"))
-            m_result.lastAgentError = r["error"].asString();
-        if (r.isMember("agent_reply"))
-            m_result.lastVerifyOutput += "\n[agent_reply] " + r["agent_reply"].asString();
+        m_result.lastVerifyOutput = r.last_verify_output;
+        m_result.lastAgentError = r.error;
+        if (!r.agent_reply.empty())
+            m_result.lastVerifyOutput += "\n[agent_reply] " + r.agent_reply;
 
         // 本用例累计 token: 任务对象是一次性的(结束后 agent 就没了), 所以用量由任务随回包
-        // 带出(respondTask 里的 "usage"); 这里不再从 JZAgentCli 摸 agent。
-        if (r.isMember("usage") && r["usage"].isObject())
+        // 带出(TaskEndResult.usage); 这里不再从 JZAgentCli 摸 agent。
+        if (r.usage.isSome())
         {
-            const Json::Value &u = r["usage"];
-            m_result.promptTokens = u.get("prompt_tokens", 0).asInt();
-            m_result.completionTokens = u.get("completion_tokens", 0).asInt();
-            m_result.totalTokens = u.get("total_tokens", 0).asInt();
-            m_result.cachedTokens = u.get("cached_tokens", 0).asInt();
+            const jz_hub::ContextUsage &u = r.usage.value();
+            m_result.promptTokens = (int)u.prompt_tokens;
+            m_result.completionTokens = (int)u.completion_tokens;
+            m_result.totalTokens = (int)u.total_tokens;
+            m_result.cachedTokens = (int)u.cached_tokens;
             // 与"计费总量"不同口径: context_tokens = 最后一轮实际会发出的上下文
             // (锚点那条 usage.prompt_tokens, 含 system+工具+历史, 不含思考)。
-            m_result.contextTokens = u.get("context_tokens", 0).asInt();
+            m_result.contextTokens = (int)r.context_tokens;
             if (m_result.contextTokens > m_maxContextTokens)
             {
                 m_maxContextTokens = m_result.contextTokens;
                 m_maxContextName = m_result.name;
             }
-            m_result.promptMs = u.get("prompt_ms", 0).asDouble();
-            m_result.predMs = u.get("pred_ms", 0).asDouble();
-            m_result.draftN = u.get("draft_tokens", 0).asInt();
-            m_result.draftAccepted = u.get("draft_accepted_tokens", 0).asInt();
+            // 计时/投机采样由任务回包顶层的可选字段带出(只有 llama.cpp 端点会给)
+            m_result.promptMs = r.prompt_ms.isSome() ? (double)r.prompt_ms.value() : 0.0;
+            m_result.predMs = r.pred_ms.isSome() ? r.pred_ms.value() : 0.0;
+            m_result.draftN = r.draft_tokens.isSome() ? r.draft_tokens.value() : 0;
+            m_result.draftAccepted = r.draft_accepted_tokens.isSome()
+                                         ? r.draft_accepted_tokens.value() : 0;
             m_totalPrompt += m_result.promptTokens;
             m_totalCompletion += m_result.completionTokens;
             m_totalTokens += m_result.totalTokens;

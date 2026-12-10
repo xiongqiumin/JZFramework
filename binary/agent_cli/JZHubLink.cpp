@@ -12,17 +12,10 @@ using namespace std;
 
 // 事件单包上限: 网页 <=128KiB 滚到可见自动回拉, 更大保留点击确认 —— 这里必须
 // 高于 128KiB, 否则超过阈值的内容在上行时就只剩预览, 点确认也取不到完整内容。
-// 1MiB 仍远低于 JZNetPackManager 默认单包上限(10MB); 超了不硬切 JSON,
-// 换成一个说明性的小对象(带原始 bytes + 4KiB preview)。
+// 1MiB 仍远低于 JZNetPackManager 默认单包上限(10MB); 超了不硬切正文,
+// 换成一个说明性的结构(带原始 bytes + 4KiB preview)。
 static const size_t kMaxEventBytes = 1024 * 1024;
 static const size_t kPreviewBytes = 4 * 1024;
-
-static string stripNewline(string s)
-{
-    while (!s.empty() && (s.back() == '\n' || s.back() == '\r'))
-        s.pop_back();
-    return s;
-}
 
 // 按 UTF-8 边界往回退, 避免切出半个多字节字符
 static string headBytes(const string &s, size_t n)
@@ -34,24 +27,18 @@ static string headBytes(const string &s, size_t n)
     return s.substr(0, n);
 }
 
-// 二进制载荷不再 zlib/JSON 序列化; 只在结构化后的文本明显超限时退到 truncated 结构。
-// 返回 false 表示需要截断(调用方填 truncated 字段)。
-static bool capEventData(const Json::Value &v, size_t maxBytes,
-                         jz_hub::TaskEventData &out, string &preview, int64_t &bytes)
+// 事件正文里最可能是"大段文本"的那几份, 供超限时做预览(不解析、不拼 JSON)。
+static string eventPreviewSource(const jz_hub::TaskEventData &d)
 {
-    hubFromJson(v, out);
-    string text = stripNewline(Json::FastWriter().write(v));
-    bytes = (int64_t)text.size();
-    if (bytes <= (int64_t)maxBytes)
-        return true;
-    preview = headBytes(text, kPreviewBytes);
-    return false;
-}
-
-static bool parseJson(const string &text, Json::Value &out)
-{
-    Json::Reader reader;
-    return reader.parse(text, out) && !out.isNull();
+    string out = d.text;
+    if (d.result.size() > out.size()) out = d.result;
+    if (d.args.size() > out.size()) out = d.args;
+    if (d.raw.size() > out.size()) out = d.raw;
+    if (d.error.isSome() && d.error.value().text.size() > out.size())
+        out = d.error.value().text;
+    if (d.verify.isSome() && d.verify.value().output.size() > out.size())
+        out = d.verify.value().output;
+    return out;
 }
 
 JZHubLink::JZHubLink(const Config &config, JZObject *parent)
@@ -129,7 +116,7 @@ void JZHubLink::onDisconnected()
         for (auto &kv : waits)
         {
             if (kv.second)
-                kv.second(false, Json::Value(), "与 server 的连接已断开, 群信息查询失败");
+                kv.second(false, jz_hub::GroupInfo(), "与 server 的连接已断开, 群信息查询失败");
         }
     }
 
@@ -210,15 +197,15 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         JZHubPackTaskSubmit *in = (JZHubPackTaskSubmit *)pack.get();
         if (!m_acceptTasks)
         {
-            Json::Value r;
-            r["status"] = "failed";
-            r["error"] = "server 处于维护模式, 不接受任务";
+            jz_hub::TaskEndResult r;
+            r.status = "failed";
+            r.error = "server 处于维护模式, 不接受任务";
             sendTaskEnd(in->taskId, r);
             return;
         }
         jzInfo().noquote().nospace() << "收到任务: " << in->taskId;
         if (m_onSubmit)
-            m_onSubmit(in->taskId, hubToJson(in->body));
+            m_onSubmit(in->taskId, in->body);
         return;
     }
 
@@ -269,20 +256,33 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         }
         else
         {
-            // 线上是结构, 本机文件操作接口仍用 JSON/原始字节
-            Json::Value bodyJson = hubToJson(in->body);
-            const string bodyText = stripNewline(Json::FastWriter().write(bodyJson));
-            r = m_onFs(in->op, bodyText);
+            r = m_onFs(in->op, in->body);
         }
 
         JZHubPackFsRes res;
         res.reqId = in->reqId;
         res.ok = r.ok;
         res.error = r.error;
-        res.body = JZByteArray(r.body.data(), (int)r.body.size());  // read=原始字节, 其余=JSON 文本
         res.size = r.size;
         res.mtime = r.mtime;
         res.truncated = r.truncated;
+        {
+            // read = 原始字节; list/change = 结构体的 JZDataStream 二进制(不再拼 JSON 文本)
+            JZByteArray buf;
+            if (in->op == "read")
+                buf = JZByteArray(r.data.data(), (int)r.data.size());
+            else if (in->op == "list" && r.ok)
+            {
+                JZDataStream s(&buf, JZ::WriteOnly);
+                s << r.list;
+            }
+            else if (r.ok)
+            {
+                JZDataStream s(&buf, JZ::WriteOnly);
+                s << r.change;
+            }
+            res.body = buf;
+        }
         sendPack(&res);
         return;
     }
@@ -299,9 +299,9 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         if (!cb)
             return;
         if (!ack->ok)
-            cb(false, Json::Value(), ack->error.empty() ? string("群信息查询失败") : ack->error);
+            cb(false, jz_hub::GroupInfo(), ack->error.empty() ? string("群信息查询失败") : ack->error);
         else
-            cb(true, hubToJson(ack->info), string());
+            cb(true, ack->info, string());
         return;
     }
 
@@ -383,7 +383,7 @@ bool JZHubLink::requestGroupInfo(const std::string &channelId, GroupInfoHandler 
         GroupInfoHandler fail = it->second;
         m_groupInfoWaits.erase(it);
         if (fail)
-            fail(false, Json::Value(), "群信息查询超时(server 没有回包)");
+            fail(false, jz_hub::GroupInfo(), "群信息查询超时(server 没有回包)");
     });
     return true;
 }
@@ -448,7 +448,8 @@ void JZHubLink::setTaskState(bool busy, int round, const string &taskId)
     sendHeartbeat();
 }
 
-void JZHubLink::sendTaskEvent(const string &taskId, const string &type, const Json::Value &data)
+void JZHubLink::sendTaskEvent(const string &taskId, const string &type,
+                              const jz_hub::TaskEventData &data)
 {
     if (!m_client || !m_online || taskId.empty())
         return;
@@ -456,81 +457,23 @@ void JZHubLink::sendTaskEvent(const string &taskId, const string &type, const Js
     JZHubPackTaskEvent ev;
     ev.taskId = taskId;
     ev.type = type;
-    // context_history 的 data 本身就是一条 ContextMessage(带 contextHash),
-    // 不是 TaskEventData 的扁平字段 —— 必须整体塞进子结构, 否则 server 收包后字段全空。
-    if (type == "context_history")
+    ev.data = data;
+
+    // 载荷结构已经"一次成型"(cli 侧不再有 JSON 可裁), 超限只按结构体积判,
+    // 退到 truncated(原始字节数 + 4KiB 预览), 绝不硬切正文。
     {
-        // cli 上报的 history 没有 taskId/seq(由 server 盖章), JZJsonStream 严格模式
-        // 遇到缺字段会报错并跳过后续字段 —— 先补默认值再转结构。
-        Json::Value fill(data);
-        if (!fill.isObject())
-            fill = Json::Value(Json::objectValue);
-        const char *defaults[] = {"taskId", "kind", "role", "content", "error"};
-        for (const char *k : defaults)
-            if (!fill.isMember(k))
-                fill[k] = "";
-        if (!fill.isMember("at")) fill["at"] = (Json::Int64)0;
-        if (!fill.isMember("id")) fill["id"] = (Json::Int64)0;
-        if (!fill.isMember("seq")) fill["seq"] = (Json::Int64)0;
-        // 原始 tool_calls 是 OpenAI 形状 {id, function:{name,arguments}},
-        // 结构里是扁平 {id,name,args} —— 转成结构字段名, 否则 name/args 全丢。
-        if (fill["tool_calls"].isArray())
+        JZByteArray buf;
+        JZDataStream s(&buf, JZ::WriteOnly);
+        s << data;
+        if (!s.isError() && (int64_t)buf.size() > (int64_t)kMaxEventBytes)
         {
-            Json::Value flat(Json::arrayValue);
-            for (Json::ArrayIndex i = 0; i < fill["tool_calls"].size(); ++i)
-            {
-                const Json::Value &tc = fill["tool_calls"][i];
-                Json::Value o(Json::objectValue);
-                o["id"] = tc.get("id", "");
-                if (tc.isMember("name") || tc.isMember("args"))
-                {
-                    o["name"] = tc.get("name", "");
-                    o["args"] = tc.get("args", "");
-                }
-                else
-                {
-                    const Json::Value &fn = tc["function"];
-                    o["name"] = fn.get("name", "");
-                    o["args"] = fn.get("arguments", "");
-                }
-                flat.append(o);
-            }
-            fill["tool_calls"] = flat;
+            jz_hub::EventTruncated tr;
+            tr.truncated = true;
+            tr.bytes = (int64_t)buf.size();
+            tr.preview = headBytes(eventPreviewSource(data), kPreviewBytes);
+            ev.data = jz_hub::TaskEventData();
+            ev.data.truncated = JZOptional<jz_hub::EventTruncated>::Some(tr);
         }
-        else
-            fill["tool_calls"] = Json::Value(Json::arrayValue);
-        if (!fill.isMember("tool_response")) fill["tool_response"] = Json::Value(Json::arrayValue);
-        // content 可能是多模态数组: 拼 text 段, 图片用占位, 否则 string 字段读不动
-        if (fill["content"].isArray())
-        {
-            string text;
-            const Json::Value &parts = fill["content"];
-            for (Json::ArrayIndex i = 0; i < parts.size(); ++i)
-            {
-                const Json::Value &p = parts[i];
-                if (!p.isObject())
-                    continue;
-                const string one = p.get("text", "").asString();
-                text += one.empty() ? ((p.get("type", "").asString() == "image_url") ? "[图片]" : string()) : one;
-            }
-            fill["content"] = text;
-        }
-        jz_hub::ContextMessage cm;
-        hubFromJson(fill, cm);
-        ev.data.context_history = JZOptional<jz_hub::ContextMessage>::Some(cm);
-        sendPack(&ev);
-        return;
-    }
-    string preview;
-    int64_t bytes = 0;
-    if (!capEventData(data, kMaxEventBytes, ev.data, preview, bytes))
-    {
-        jz_hub::EventTruncated tr;
-        tr.truncated = true;
-        tr.bytes = bytes;
-        tr.preview = preview;
-        ev.data = jz_hub::TaskEventData();
-        ev.data.truncated = JZOptional<jz_hub::EventTruncated>::Some(tr);
     }
     sendPack(&ev);
 }
@@ -545,7 +488,7 @@ void JZHubLink::sendTaskInputMiss(const string &taskId, const string &text)
     sendPack(&miss);
 }
 
-void JZHubLink::sendTaskEnd(const string &taskId, const Json::Value &result)
+void JZHubLink::sendTaskEnd(const string &taskId, const jz_hub::TaskEndResult &result)
 {
     if (!m_client || !m_online)
     {
@@ -555,7 +498,7 @@ void JZHubLink::sendTaskEnd(const string &taskId, const Json::Value &result)
 
     JZHubPackTaskEnd end;
     end.taskId = taskId;
-    hubFromJson(result, end.result);
+    end.result = result;
     sendPack(&end);
 }
 

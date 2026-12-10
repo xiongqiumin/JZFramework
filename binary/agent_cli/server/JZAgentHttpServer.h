@@ -13,6 +13,7 @@
 #include "JZNet/JZNetPacket.h"   // JZNetPackPtr
 #include "JZObject.h"
 #include "JZAgentCliServer.h"    // 在线表/传输层(快照等 inline 需要完整类型)
+#include "JZSiteRuntime.h"       // 页面级 server-side JS 运行时
 
 class JZHttpServer;
 
@@ -111,6 +112,17 @@ struct JZCliServerHubConfig
 
 // 在线连接表(JZCliServerOnlineAgent / m_onlineByConn / m_connByAgent)已归
 // JZAgentCliServer(见 JZAgentCliServer.h): 连接是 cli 通信的状态, http server 只经接口访问。
+// 页面级 server-side JS(体验页的动态后端; 实现见 JZSiteRuntime.h)
+//   页面目录里有 dist/server.js 或 server.js 时, /site-app/<botUserId>/<页面>/ 会执行它。
+struct JZCliServerSiteConfig
+{
+    bool enabled = true;         // 关了就只走 /site/ 静态
+    int maxApps = 8;             // 同时存活的引擎数(一个 app 一条线程)
+    int requestTimeoutMs = 2000; // 单请求执行上限; 到点抢占式中断
+    int idleSeconds = 120;       // 无人访问多少秒后释放
+    std::string tscPath;         // 发布时编译 server.ts 用的 tsc; 空 = <exeDir>/ts_compiler/tsc/tsc.exe
+};
+
 // JZAgentHttpServer 配置: 后台网页 + 被管理的一系列 agent_cli + 控制面
 struct JZCliServerConfig
 {
@@ -135,6 +147,8 @@ struct JZCliServerConfig
     // 管理的一系列 agent_cli(各作为一个子进程拉起并监管)
     std::vector<JZCliServerAgentConfig> agents;
 
+    // 页面级 server-side JS
+    JZCliServerSiteConfig site;
 };
 
 // 单个被管理 agent 的运行实例(实现细节, 见 cpp)
@@ -275,6 +289,13 @@ public:
     // ---- 体验页(同源, 强制 CSP sandbox) ----
     void onSiteFile(JZHttpServerClient *client, const JZHttpRequest &req);
 
+    // ---- 体验页动态后端: /site-app/<botUserId>/<页面目录>/, 执行页面目录里的 server.js ----
+    void onSiteApp(JZHttpServerClient *client, const JZHttpRequest &req);
+    // ---- 发布: POST /api/site/publish {botUserId, page}, 编译 server.ts → dist/server.js ----
+    void onApiSitePublish(JZHttpServerClient *client, const JZHttpRequest &req);
+    // ---- 数据 API: /api/site/data/<token> —— 只接受 loopback 来源(GET 读 / POST 写) ----
+    void onApiSiteData(JZHttpServerClient *client, const JZHttpRequest &req);
+
     // ---- 群文件空间下载: /space/<channelId>/<space>/<name> ----
     // 产物由 bot 经 FileTrans 推到 server 侧 spaces 目录, 仅群成员/admin 可下载。
     void onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &req);
@@ -392,6 +413,10 @@ private:
     void chatLoadMembers(const std::string &spaceId);
     bool findBot(const std::string &botKey, Json::Value &bot, std::string &agentId,
                  std::string &botId) const;
+    // /site-app/<botUserId>/<页面目录>/ 的目录解析: 结果必须在 bot 目录内, 且已存在。
+    // 失败时 error 是给用户看的一句话(404/403 由调用方定状态码)。
+    bool siteDirOf(const std::string &botUserId, const std::string &pageRel,
+                   std::string &dir, std::string &error);
     Json::Value allBotsJson() const;
 
 
@@ -418,6 +443,8 @@ private:
 
     JZCliServerConfig m_config;
     JZHttpServer *m_http = nullptr;
+    // 页面级 server-side JS: 懒创建(见 JZSiteRuntime), 仅 site.enabled 时存在
+    JZSiteRuntime *m_siteRuntime = nullptr;
 
     // init() 时读入的 PEM 内容(证书文件读不到就直接启动失败, 不静默降级成明文 HTTP)
     std::string m_httpCertPem;

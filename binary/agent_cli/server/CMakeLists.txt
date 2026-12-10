@@ -16,6 +16,9 @@ add_executable(agent_cli_server
     JZAgentAuth.h
     JZAgentAuth.cpp
     JZAgentChatService.cpp
+    JZAgentSiteApp.cpp
+    JZSiteRuntime.h
+    JZSiteRuntime.cpp
     JZInprocCli.h
     JZInprocCli.cpp
     JZServerExtraTools.h

@@ -1,5 +1,6 @@
 #ifndef JS_ENGINE_H_
 #define JS_ENGINE_H_
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -346,6 +347,18 @@ public:
     void setInterruption(bool flag);
     bool isInterruption() const;
     void wait(int ms);  // 会被打断
+
+    // ---- 抢占式中断(宿主用来给"一段代码"设时限) ----
+    // setInterruption() 是**协作式**的: 只有 JS 自己查 isInterruption() 才生效, 死循环照样卡住。
+    // 这一组挂的是 quickjs 的 JS_SetInterruptHandler: 到点(或 abortSoon)后 quickjs 在字节码
+    // 循环/函数调用边界抛 InternalError("interrupted"), 于是 eval/callFunction 立刻返回异常。
+    //   · deadline 用 steady_clock 毫秒; msFromNow <= 0 = 清除;
+    //   · 任何线程都可以调(内部只动原子量), 典型用法: 宿主线程设时限, 引擎线程在跑 JS;
+    //   · 中断抛出的异常会把引擎置成 Engine_error(与普通 JS 异常一致), 宿主决定是否重置。
+    void setInterruptDeadline(int msFromNow);
+    void abortSoon();          // 立即中断下一轮检查
+    void clearInterrupt();     // 清 deadline + abort
+    bool interruptExpired() const;
 
     // ---- process.exit / process.exitCode(对齐 Node; JS 侧包装见 registConsole 的 process) ----
     //   process.exit(n)     -> requestProcessExit(n): 记退出码 + 请求宿主退出
@@ -727,6 +740,10 @@ protected:
     int m_pendingWork;       // 外部模块挂起的原生异步任务数量(见 addPendingWork)
     JZJSEngineStatus m_status;
     bool m_interrupt;    
+
+    // 抢占式中断(见 setInterruptDeadline): 0 = 没设时限。只在 init 里挂的 quickjs 中断回调读。
+    std::atomic<long long> m_interruptDeadline{0};
+    std::atomic<bool> m_abortRequested{false};
 
     // process.exit / process.exitCode 的状态(见 requestProcessExit)
     int m_processExitCode;         // 记录的退出码(默认 0)

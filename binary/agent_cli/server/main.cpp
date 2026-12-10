@@ -52,6 +52,13 @@ static const char *kDefaultConfigJson = R"json({
     "logRotateDaily": false,
     "dataDir":        "",
     "sitesDir":       "",
+    "site": {
+        "enabled":          true,
+        "maxApps":          8,
+        "requestTimeoutMs": 2000,
+        "idleSeconds":      120,
+        "tscPath":          ""
+    },
     "http": {
         "bind":   "127.0.0.1",
         "port":   8088,
@@ -287,6 +294,15 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     if (!config.sitesDir.empty())
         config.sitesDir = resolvePath(cfgDir, config.sitesDir);
 
+    // 页面级 server-side JS(体验页动态后端): 见 JZSiteRuntime.h
+    readBool(root, "site", "enabled", "siteEnabled", config.site.enabled);
+    readInt(root, "site", "maxApps", "siteMaxApps", config.site.maxApps);
+    readInt(root, "site", "requestTimeoutMs", "siteRequestTimeoutMs", config.site.requestTimeoutMs);
+    readInt(root, "site", "idleSeconds", "siteIdleSeconds", config.site.idleSeconds);
+    readString(root, "site", "tscPath", "siteTscPath", config.site.tscPath);
+    if (!config.site.tscPath.empty())
+        config.site.tscPath = resolvePath(cfgDir, config.site.tscPath);
+
     config.http.certFile = resolvePath(cfgDir, config.http.certFile);
     config.http.keyFile = resolvePath(cfgDir, config.http.keyFile);
 
@@ -384,8 +400,31 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
     }
 }
 
+// Debug CRT 的断言默认是**弹窗**(Abort/Retry/Ignore): 服务进程没人去点, 弹出来就是"卡住",
+// 也看不到报告。这里默认改成写 stderr(会进 Server 日志), 需要弹窗时设 JZ_ASSERT_MODE=window。
+#ifdef _WIN32
+#include <crtdbg.h>
+#endif
+static void jzInstallAssertReporter()
+{
+#ifdef _WIN32
+    const char *mode = getenv("JZ_ASSERT_MODE");
+    if (mode && (_stricmp(mode, "window") == 0 || _stricmp(mode, "dialog") == 0))
+        return;   // 显式要求弹窗: 保持 CRT 默认
+#if defined(_DEBUG)
+    _set_error_mode(_OUT_TO_STDERR);
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+#endif
+#endif
+}
+
 int main(int argc, char *argv[])
 {
+    jzInstallAssertReporter();
+
     JZCommandLineParser parser;
     parser.setDescription("JZAgentHttpServer - agent_cli 管理服务器(控制面 + 管理台)\n");
 

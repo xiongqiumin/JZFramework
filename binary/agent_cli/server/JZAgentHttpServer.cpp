@@ -152,7 +152,13 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
 {
     Json::Value body(cliBody);
     if (ctx.isObject())
+    {
         body["context"] = ctx;
+        // 上下文指纹随快照一起回给 cli: 它加载完重算一遍, 不一致就拒绝执行(见 runTask)。
+        // 降级路径(下面的历史裁剪/正文截断)会 removeMember 掉它 —— 那份 ctx 已经不是原样了。
+        if (ctx.isMember("contextHash"))
+            body["contextHash"] = ctx["contextHash"];
+    }
     submit.taskId = taskId;
     submit.encoding = 0;
     string plain = stripJsonNewline(Json::FastWriter().write(body));
@@ -214,6 +220,7 @@ static bool fitTaskSubmitContext(Json::Value &ctx, const Json::Value &cliBody,
             cut.append(hist[j]);
         Json::Value tryCtx(ctx);
         tryCtx["history"] = cut;
+        tryCtx.removeMember("contextHash");    // 裁过历史, 指纹失效, 不能拿来做校验
         if (buildTaskSubmitPack(taskId, cliBody, tryCtx, submit))
         {
             jzInfo() << "续会话上下文超过控制面包上限, 丢弃最早的 " << i << " 条历史";
@@ -229,6 +236,7 @@ static bool fitTaskSubmitContext(Json::Value &ctx, const Json::Value &cliBody,
         Json::Value &hist2 = tryCtx["history"];
         for (Json::ArrayIndex i = 0; i < hist2.size(); i++)
             capContextMessage(hist2[i], limit);
+        tryCtx.removeMember("contextHash");    // 正文被截过, 指纹失效
         if (buildTaskSubmitPack(taskId, cliBody, tryCtx, submit))
         {
             jzInfo() << "续会话上下文超过控制面包上限, 正文裁到 " << limit << " 字节/条";
@@ -419,6 +427,9 @@ JZ_CHAT_HANDLER(ApiSpaceFileMkdirHandler, onApiSpaceFileMkdir)
 JZ_CHAT_HANDLER(ApiSpaceFileRenameHandler, onApiSpaceFileRename)
 JZ_CHAT_HANDLER(ApiSpaceFileDeleteHandler, onApiSpaceFileDelete)
 JZ_CHAT_HANDLER(SiteFileHandler, onSiteFile)
+JZ_CHAT_HANDLER(SiteAppHandler, onSiteApp)
+JZ_CHAT_HANDLER(ApiSitePublishHandler, onApiSitePublish)
+JZ_CHAT_HANDLER(ApiSiteDataHandler, onApiSiteData)
 JZ_CHAT_HANDLER(SpaceFileHandler, onSpaceFile)
 
 #undef JZ_CHAT_HANDLER
@@ -1001,6 +1012,10 @@ JZAgentHttpServer::JZAgentHttpServer(JZObject *parent)
 
 JZAgentHttpServer::~JZAgentHttpServer()
 {
+    // 页面级 JS 运行时: 先停引擎线程(每个 app 一条线程), 再删对象
+    delete m_siteRuntime;
+    m_siteRuntime = nullptr;
+
     for (auto &kv : m_agents)
     {
         // inproc: 先让线程退出(join 之后才安全 delete, 否则线程还在跑对象就没了)
@@ -3859,6 +3874,9 @@ static bool isMemberApi(const string &path)
         return true;
     if (path == "/api/events") return true;        // 群聊也用这条常连(任务帧只有 admin 页面消费)
     if (path == "/api/site/link") return true;     // 群聊里解析体验页链接
+    // 页面数据 API: 不按登录判(页面 JS 没有 cookie), 由 handler 卡 loopback 来源 + token
+    if (path.compare(0, 15, "/api/site/data/") == 0)
+        return true;
     return false;
 }
 
@@ -3867,6 +3885,12 @@ bool JZAgentHttpServer::httpAuthGuard(JZHttpServerClient *client, const JZHttpRe
     const string &path = req.path();
     if (path.compare(0, 5, "/api/") != 0)
         return true;                     // 静态页/JS/CSS 放行(内容不含数据)
+
+    // 页面数据 API: 页面在 CSP sandbox 的不透明源里, 发不出 cookie(Sec-Fetch-Site 也是
+    // cross-site)。它的凭证是 URL 里的 per-app token(渲染 HTML 时由 ctx.api 下发), 由
+    // handler 校验; 没有 cookie 可用 ⇒ 不存在 CSRF, 所以这条前缀整体放行。
+    if (path.compare(0, 15, "/api/site/data/") == 0)
+        return true;
 
     // ⓪ CSRF: 跨站请求直接拒。cookie 即凭据的模型下, 这是最重要的一道。
     if (isCrossSiteRequest(req))
@@ -3996,6 +4020,30 @@ bool JZAgentHttpServer::startHttp(std::string &error)
 {
     m_http = new JZHttpServer(this);
 
+    // 页面级 server-side JS(体验页动态后端): 只有 site.enabled 时才建运行时;
+    // 引擎是**按需**起的(见 JZSiteRuntime), 这里只准备空表 + 限额。
+    if (m_config.site.enabled)
+    {
+        JZSiteLimits lim;
+        lim.maxApps = m_config.site.maxApps > 0 ? m_config.site.maxApps : 8;
+        lim.requestTimeoutMs = m_config.site.requestTimeoutMs > 0 ? m_config.site.requestTimeoutMs : 2000;
+        lim.idleMs = (m_config.site.idleSeconds > 0 ? m_config.site.idleSeconds : 120) * 1000;
+        m_siteRuntime = new JZSiteRuntime();
+        m_siteRuntime->setLimits(lim);
+        // 数据 API 就走本进程这个 http server(同端口), 不另起服务。
+        // 引擎里的 fetch 是进程内落点, 这个 URL 只是"前缀/标识"; curl 调试走真实 HTTP,
+        // 但 handler 只认 loopback 来源。
+        m_siteRuntime->setApiBase("http://127.0.0.1:" + std::to_string(m_config.http.port) +
+                                  "/api/site/data");
+        jzInfo().noquote() << "[site] 页面 JS 后端已启用: 上限 " << lim.maxApps
+                           << " 个应用, 单请求 " << lim.requestTimeoutMs << "ms, 空闲 "
+                           << (lim.idleMs / 1000) << "s 释放";
+    }
+    else
+    {
+        jzInfo() << "[site] 页面 JS 后端已关闭(site.enabled=false): /site-app 不可用, /site/ 静态照旧";
+    }
+
     // HTTPS: 证书在 init() 里已读进内存(读不到就不会走到这里)。
     //   只给 cert/key、不给 sslCa ⇒ 单向 TLS(仅加密, 不验客户端)。
     //   客户端证书(mTLS)已于 2026-11-14 移除, 应用层鉴权(登录/token)后续补。
@@ -4103,6 +4151,12 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/space/files/delete", new ApiSpaceFileDeleteHandler(this));
     // 体验页: 同源静态, 响应头强制 CSP sandbox(见 onSiteFile)
     m_http->addRoute("/site/<path:path>", new SiteFileHandler(this));
+    // 体验页的**动态后端**: 页面目录里的 server.js 在 server 进程里执行(见 JZSiteRuntime)
+    m_http->addRoute("/site-app/<path:path>", new SiteAppHandler(this));
+    // 发布(编译 server.ts → dist/server.js): 仅登录用户; 目录/文件仍受 bot 目录约束
+    m_http->addRoute("/api/site/publish", new ApiSitePublishHandler(this));
+    // 页面数据 API: 页面 JS 的 fetch 落点; handler 里只放行 loopback 来源(见 onApiSiteData)
+    m_http->addRoute("/api/site/data/<path:path>", new ApiSiteDataHandler(this));
     // 群文件空间下载: /space/<channelId>/<space>/<name>(仅群成员/admin)
     m_http->addRoute("/space/<path:path>", new SpaceFileHandler(this));
 

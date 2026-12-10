@@ -441,6 +441,38 @@ public:
         return JS_DupValue(ctx, v);   // 交给 JS 的那份要 dup(栈里那份是借用)
     }
 
+    // 抢占式中断回调(见 JZJSEngine::setInterruptDeadline): quickjs 在字节码循环/调用边界调它,
+    // 返回 1 即抛 InternalError("interrupted")。**跑在引擎线程**, 只读原子量, 不碰 JS/不加锁。
+    static void jz_interrupt_debug(const char* text)
+    {
+        const char* path = getenv("JZ_JS_INTERRUPT_DEBUG");
+        if (!path)
+            return;
+        if (FILE* f = fopen(path, "a"))
+        {
+            fprintf(f, "%s\n", text);
+            fclose(f);
+        }
+    }
+
+    static int js_interrupt_handler(JSRuntime* /*rt*/, void* opaque)
+    {
+        JZJSEngine* engine = (JZJSEngine*)opaque;
+        const bool hit = engine && engine->interruptExpired();
+        if (getenv("JZ_JS_INTERRUPT_DEBUG"))
+        {
+            static std::atomic<long long> calls{0};
+            const long long n = calls.fetch_add(1) + 1;
+            if (n <= 3 || (n % 5000) == 0 || hit)
+            {
+                char buf[160];
+                snprintf(buf, sizeof(buf), "[jzjs] handler call#%lld hit=%d", n, hit ? 1 : 0);
+                jz_interrupt_debug(buf);
+            }
+        }
+        return hit ? 1 : 0;
+    }
+
     static void js_promise_reject(JSContext* ctx, JSValueConst promise, JSValueConst reason, bool is_handled,
                                   void* opaque)
     {
@@ -678,6 +710,10 @@ void JZJSEngine::initJSEnv()
 
     m_rt = JS_NewRuntime();
 
+    // 抢占式中断钩子: 宿主可给"这一段 JS"设时限(见 setInterruptDeadline)。
+    // 没有它, 死循环 / 超长正则回退 只能靠 JS 自己查 isInterruption() —— LLM 生成的代码不会查。
+    JS_SetInterruptHandler(m_rt, &JSInter::js_interrupt_handler, this);
+
     // Debug 下的泄漏转储: 设环境变量 JZ_JS_LEAK_DUMP=1 时, JS_FreeRuntime 在**释放前/断言前**
     // 会把"引用计数仍不为 0(即被 JS 堆之外持有)的对象"按类名+引用计数打出来
     // (quickjs.c 的 `Object leaks:`, 需要 ENABLE_DUMPS —— 它在 !NDEBUG 下自动定义, 见 quickjs.c:84-86;
@@ -762,6 +798,55 @@ void JZJSEngine::deinitJSEnv()
 void JZJSEngine::setInterruption(bool flag)
 {
     m_interrupt = flag;
+}
+
+static long long jz_js_now_ms()
+{
+    using namespace std::chrono;
+    return (long long)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+void JZJSEngine::setInterruptDeadline(int msFromNow)
+{
+    if (msFromNow <= 0)
+        m_interruptDeadline.store(0);
+    else
+        m_interruptDeadline.store(jz_js_now_ms() + msFromNow);
+    if (getenv("JZ_JS_INTERRUPT_DEBUG"))
+        fprintf(stderr, "[jzjs] deadline set: +%dms -> %lld (now %lld)\n",
+                msFromNow, (long long)m_interruptDeadline.load(), jz_js_now_ms());
+}
+
+void JZJSEngine::abortSoon()
+{
+    m_abortRequested.store(true);
+}
+
+void JZJSEngine::clearInterrupt()
+{
+    m_interruptDeadline.store(0);
+    m_abortRequested.store(false);
+}
+
+bool JZJSEngine::interruptExpired() const
+{
+    const bool abort = m_abortRequested.load();
+    const long long deadline = m_interruptDeadline.load();
+    const long long now = jz_js_now_ms();
+    if (getenv("JZ_JS_INTERRUPT_DEBUG"))
+    {
+        static std::atomic<long long> lastSeen{-1};
+        if (deadline != lastSeen.exchange(deadline))
+        {
+            char buf[256];
+            snprintf(buf, sizeof(buf), "[jzjs] deadline changed: %lld (now %lld, abort=%d)",
+                     deadline, now, abort ? 1 : 0);
+            JSInter::jz_interrupt_debug(buf);
+        }
+    }
+    if (abort)
+        return true;
+    return deadline != 0 && now >= deadline;
 }
 
 bool JZJSEngine::isInterruption() const

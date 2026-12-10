@@ -2102,6 +2102,7 @@ static jz_hub::ContextMessage contextMessageFromHistory(const LLMHistory &h)
     {
         jz_hub::ToolCall c;
         c.id = tc.id;
+        c.type = tc.type;
         c.name = tc.function_name;
         c.args = tc.function_args;
         m.tool_calls.push_back(c);
@@ -2143,11 +2144,9 @@ static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
     {
         ToolCall tc;
         tc.id = c.id;
-        // type 不进线缆(老 ctx 存档里没有这个字段, 加进结构会让旧记录整批解析失败),
-        // 但它是**模型载荷的一部分**(LLMHistory::toJson 会写 tool_calls[].type),
-        // OpenAI 兼容协议里这个值恒为 "function" —— 少了它, 续会话重算 payload 指纹
-        // 必然和上一轮对不上(contextHash 校验就是这么炸的)。
-        tc.type = "function";
+        // type 是**模型载荷的一部分**(LLMHistory::toJson 会写 tool_calls[].type),
+        // 必须原样带回, 否则续会话重算 payload 指纹与上一轮对不上。
+        tc.type = c.type;
         tc.function_name = c.name;
         tc.function_args = c.args;
         h->toolRequest.push_back(tc);

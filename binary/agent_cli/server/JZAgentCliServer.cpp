@@ -914,13 +914,11 @@ int JZAgentCliServer::deleteTasksOfAgent(const std::string &agentId)
 //   type: 1=ContextMessage, 2=ContextUsage, 3=SystemPrompt, 4=contextHash(string)
 //   hash 单独一条, 取最后一条覆盖(后写的才是"最后一条消息之后"的指纹)。
 // 崩在写一半只会毁掉尾记录(size 校验失败跳过), 前面的照样能读。
-// v2: ContextMessage 末尾多了 images(多模态 data URL)。v1 的 payload 少这个字段,
-//     读档时按"尾补一个空计数"兼容(见 loadContextFile), 老会话的历史不会丢。
+// v2: ContextMessage 带 images(多模态 data URL)。版本不符按"新会话"处理(不做旧格式兼容)。
 namespace
 {
 const char kCtxMagic[4] = {'J', 'Z', 'C', 'T'};
 const uint32_t kCtxVersion = 2;
-const uint32_t kCtxVersionLegacy = 1;   // 没有 ContextMessage.images
 enum CtxRecordType : uint8_t
 {
     CtxMsg = 1,
@@ -1023,10 +1021,8 @@ TaskContext JZAgentCliServer::loadContextFile(const string &contextId) const
         return ctx;                // 老格式 / 坏头: 当新会话(不做兼容)
     uint32_t ver = 0;
     memcpy(&ver, all.data() + sizeof(kCtxMagic), sizeof(ver));
-    if (ver != kCtxVersion && ver != kCtxVersionLegacy)
-        return ctx;
-    // v1: ContextMessage 还没有 images 尾字段(见下面的尾补空计数)
-    const bool legacyMsg = (ver < kCtxVersion);
+    if (ver != kCtxVersion)
+        return ctx;                // 旧版存档: 当新会话(不做跨版本兼容)
 
     int badRecords = 0;
     size_t pos = headerSize;
@@ -1043,16 +1039,6 @@ TaskContext JZAgentCliServer::loadContextFile(const string &contextId) const
         }
         JZByteArray payload(all.data() + pos, (int)size);
         pos += size;
-
-        if (legacyMsg && type == CtxMsg)
-        {
-            // v1 的 ContextMessage 没有末尾的 images(repeated string): 按新结构读会越界报错,
-            // 整条消息被当坏记录丢掉 —— 这里补一个"空数组"的计数, 老历史就能原样读回来。
-            // ⚠ 老文件(v1 头)里后来追加的记录也是新布局: 它们自己带 images, 补的这 4 字节
-            //   落在末尾不会被读, 所以同一文件里新旧记录混着也没问题(故**不要**去升级文件头)。
-            const int32_t emptyCount = 0;
-            payload.append((const char *)&emptyCount, sizeof(emptyCount));
-        }
 
         JZDataStream s(&payload);
         if (type == CtxMsg)

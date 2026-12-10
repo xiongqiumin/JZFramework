@@ -99,6 +99,12 @@ class Client:
         require(prompt, "system prompt is empty")
         return prompt
 
+    def debug_task(self, task_id):
+        """admin 排障快照: A2A task + ctx 历史 + system prompt(只读)。"""
+        st, j = http_json("GET", self.base + "/api/admin/debug/task?brief=1&taskId="
+                          + urllib.parse.quote(task_id), token=self.token, timeout=15)
+        return st, j
+
     def post_text_as(self, text, token):
         st, j = http_json("POST", self.base + "/api/messages", {
             "channelId": self.channel,

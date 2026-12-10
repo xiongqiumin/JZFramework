@@ -472,7 +472,33 @@ void JZHubLink::sendTaskEvent(const string &taskId, const string &type, const Js
         if (!fill.isMember("at")) fill["at"] = (Json::Int64)0;
         if (!fill.isMember("id")) fill["id"] = (Json::Int64)0;
         if (!fill.isMember("seq")) fill["seq"] = (Json::Int64)0;
-        if (!fill.isMember("tool_calls")) fill["tool_calls"] = Json::Value(Json::arrayValue);
+        // 原始 tool_calls 是 OpenAI 形状 {id, function:{name,arguments}},
+        // 结构里是扁平 {id,name,args} —— 转成结构字段名, 否则 name/args 全丢。
+        if (fill["tool_calls"].isArray())
+        {
+            Json::Value flat(Json::arrayValue);
+            for (Json::ArrayIndex i = 0; i < fill["tool_calls"].size(); ++i)
+            {
+                const Json::Value &tc = fill["tool_calls"][i];
+                Json::Value o(Json::objectValue);
+                o["id"] = tc.get("id", "");
+                if (tc.isMember("name") || tc.isMember("args"))
+                {
+                    o["name"] = tc.get("name", "");
+                    o["args"] = tc.get("args", "");
+                }
+                else
+                {
+                    const Json::Value &fn = tc["function"];
+                    o["name"] = fn.get("name", "");
+                    o["args"] = fn.get("arguments", "");
+                }
+                flat.append(o);
+            }
+            fill["tool_calls"] = flat;
+        }
+        else
+            fill["tool_calls"] = Json::Value(Json::arrayValue);
         if (!fill.isMember("tool_response")) fill["tool_response"] = Json::Value(Json::arrayValue);
         // content 可能是多模态数组: 拼 text 段, 图片用占位, 否则 string 字段读不动
         if (fill["content"].isArray())

@@ -187,7 +187,7 @@ struct JZCameraDriverDShow::Impl
         if (!pin)
             return;
         ComPtr<IAMStreamConfig> sc;
-        if (FAILED(pin->QueryInterface(IID_PPV_ARGS(&sc))) || !sc)
+        if (FAILED(static_cast<IUnknown *>(pin.Get())->QueryInterface(IID_PPV_ARGS(&sc))) || !sc)
             return;
 
         int count = 0, capSize = 0;
@@ -272,7 +272,7 @@ struct JZCameraDriverDShow::Impl
 
         ComPtr<IBaseFilter> grabberFilter;
         hr = CoCreateInstance(sampleGrabberClsid(), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&grabberFilter));
-        if (FAILED(hr) || FAILED(grabberFilter->QueryInterface(IID_PPV_ARGS(&grabber))) || !grabber)
+        if (FAILED(hr) || FAILED(static_cast<IUnknown *>(grabberFilter.Get())->QueryInterface(IID_PPV_ARGS(&grabber))) || !grabber)
         {
             jzWarning() << "JZCameraDriverDShow: create SampleGrabber failed, hr=" << (long)hr;
             releaseGraph();
@@ -334,7 +334,7 @@ struct JZCameraDriverDShow::Impl
 
         grabber->SetOneShot(FALSE);
         grabber->SetBufferSamples(TRUE);
-        if (FAILED(graph->QueryInterface(IID_PPV_ARGS(&control))) || !control || FAILED(control->Run()))
+        if (FAILED(static_cast<IUnknown *>(graph.Get())->QueryInterface(IID_PPV_ARGS(&control))) || !control || FAILED(control->Run()))
         {
             jzWarning() << "JZCameraDriverDShow: start graph failed";
             releaseGraph();

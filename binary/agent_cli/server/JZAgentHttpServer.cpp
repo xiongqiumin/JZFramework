@@ -160,7 +160,65 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
             body["contextHash"] = ctx["contextHash"];
     }
     submit.taskId = taskId;
-    hubFromJson(body, submit.body);
+    // 逐字段容错读取: readMember 严格模式下任意字段类型不符就会中断后续字段,
+    // channelId/botConfig 这类关键字段不能因为 context 里的可选字段缺失而丢掉。
+    {
+        JZJsonStream js(&body);
+        js.readMemberDefault("prompt", submit.body.prompt, string());
+        js.readMemberDefault("modelName", submit.body.modelName, string());
+        js.readMemberDefault("use_memory", submit.body.use_memory, false);
+        js.readMemberDefault("max_retries", submit.body.max_retries, (int32_t)0);
+        js.readMemberDefault("max_rounds", submit.body.max_rounds, (int32_t)0);
+        js.readMemberDefault("rootDir", submit.body.rootDir, string());
+        js.readMemberDefault("bot", submit.body.bot, string());
+        js.readMemberDefault("channelId", submit.body.channelId, string());
+        js.readMemberDefault("groupContext", submit.body.groupContext, string());
+        js.readMemberDefault("compress_only", submit.body.compress_only, false);
+        js.readMemberDefault("contextHash", submit.body.contextHash, string());
+        if (body["images"].isArray())
+            for (Json::ArrayIndex i = 0; i < body["images"].size(); ++i)
+                submit.body.images.push_back(body["images"][i].asString());
+        if (body["messages"].isArray())
+            hubFromJson(body["messages"], submit.body.messages);
+        if (body.isMember("botConfig") && body["botConfig"].isObject())
+        {
+            // botConfig 来自 server 的 bots 表, 字段名与结构略有差异(userId 而非 id)。
+            // 逐字段容错读, 严格 readMember 遇到缺字段会中断后续 dir/model。
+            const Json::Value &bj = body["botConfig"];
+            JZJsonStream bs(&bj);
+            jz_hub::BotConfig bc;
+            bs.readMemberDefault("id", bc.id, string());
+            bs.readMemberDefault("userId", bc.userId, string());
+            bs.readMemberDefault("name", bc.name, string());
+            bs.readMemberDefault("description", bc.description, string());
+            bs.readMemberDefault("dir", bc.dir, string());
+            bs.readMemberDefault("model", bc.model, string());
+            bs.readMemberDefault("enabled", bc.enabled, false);
+            {
+                int64_t t = 0;
+                bs.readMemberDefault("createdAt", t, (int64_t)0);
+                bc.createdAt = t;
+            }
+            {
+                int64_t t = 0;
+                bs.readMemberDefault("updatedAt", t, (int64_t)0);
+                bc.updatedAt = t;
+            }
+            bs.readMemberDefault("createdBy", bc.createdBy, string());
+            if (bj["tools"].isArray())
+                for (Json::ArrayIndex i = 0; i < bj["tools"].size(); ++i)
+                    bc.tools.push_back(bj["tools"][i].asString());
+            if (bc.id.empty())
+                bc.id = bc.userId;
+            submit.body.botConfig = JZOptional<jz_hub::BotConfig>::Some(bc);
+        }
+        if (body.isMember("context") && body["context"].isObject())
+        {
+            jz_hub::TaskContext tc;
+            hubFromJson(body["context"], tc);
+            submit.body.context = JZOptional<jz_hub::TaskContext>::Some(tc);
+        }
+    }
     return hubPackSendable(&submit);
 }
 
@@ -411,6 +469,7 @@ JZ_CHAT_HANDLER(ApiAdminBotsHandler, onApiAdminBots)
 JZ_CHAT_HANDLER(ApiAdminBillingHandler, onApiAdminBilling)
 JZ_CHAT_HANDLER(ApiAdminChatContextHandler, onApiAdminChatContext)
 JZ_CHAT_HANDLER(ApiAdminChatHealthHandler, onApiAdminChatHealth)
+JZ_CHAT_HANDLER(ApiAdminDebugTaskHandler, onApiAdminDebugTask)
 JZ_CHAT_HANDLER(ApiAdminSchedulesHandler, onApiAdminSchedules)
 JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
 JZ_CHAT_HANDLER(ApiChannelsReadHandler, onApiChannelsRead)
@@ -1579,7 +1638,8 @@ bool JZAgentHttpServer::buildGroupInfo(const std::string &channelId, Json::Value
         o["senderKind"] = msgs[i].senderKind;
         o["senderName"] = msgs[i].senderName;
         o["text"] = msgs[i].text;
-        o["createdAt"] = (Json::Int64)msgs[i].createdAt;
+        // 用 string 传时间: JZJsonStream 的 int64 严格模式不认 JsonCpp 的 uintValue(大正数)
+        o["createdAt"] = to_string((long long)msgs[i].createdAt);
         messages.append(o);
     }
     info["messages"] = messages;
@@ -2337,6 +2397,38 @@ void JZAgentHttpServer::onApiTaskDetail(JZHttpServerClient *client, const JZHttp
     // 不落段: 正在攒的 thinking/reply 以 metadata.open 的形式带给网页(它按实时缓冲接着显示),
     // 落成事件会让同一段内容出现两个 id, 收尾时反而覆盖。
     respondJson(client, req, 200, m_cliLink->taskJson(*r));
+}
+
+// GET /api/admin/debug/task?taskId=...&contextId=...&brief=1
+// admin 排障用: 一次拿到 A2A Task + ctx 二进制存档解出来的历史 + 系统提示词存档。
+// 只读, 不改任何状态。taskId / contextId 至少给一个。
+void JZAgentHttpServer::onApiAdminDebugTask(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!adminGuard(client, req))
+        return;
+
+    const string taskId = req.queryParam("taskId");
+    string contextId = req.queryParam("contextId");
+    Json::Value out(Json::objectValue);
+    JZAgentCliServer::TaskRecord *rec = nullptr;
+    if (!taskId.empty())
+    {
+        rec = m_cliLink->findTask(taskId);
+        if (!rec)
+        {
+            respondJson(client, req, 404, Json::Value("找不到任务: " + taskId));
+            return;
+        }
+        out["task"] = m_cliLink->taskJson(*rec);
+        if (contextId.empty())
+            contextId = rec->contextId;
+    }
+    out["contextId"] = contextId;
+    if (!contextId.empty())
+        out["ctx"] = m_cliLink->debugContextJson(contextId, req.queryParam("brief") == "1");
+    if (!taskId.empty() && !contextId.empty())
+        out["systemPrompt"] = systemPromptToJson(m_cliLink->systemPromptRecord(contextId, taskId));
+    respondJson(client, req, 200, out);
 }
 
 // 事件分页: before=<offset> 往前翻(加载更多); after=<seq> 往后增量(选中任务实时更新)。
@@ -3488,7 +3580,11 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     // 这里只透传 id, 不做校验。
     const string wantBot = body.get("bot", "").asString();
     if (!wantBot.empty())
+    {
         cliBody["bot"] = wantBot;
+        if (body.isMember("botConfig") && body["botConfig"].isObject())
+            cliBody["botConfig"] = body["botConfig"];
+    }
 
     // 群聊位置: 把 channelId 原样透传给 cli —— 工具按它把产物落到对应群的空间。
     if (body.isMember("channelId") && body["channelId"].isString())
@@ -4128,6 +4224,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/admin/billing", new ApiAdminBillingHandler(this));
     m_http->addRoute("/api/admin/chat/context", new ApiAdminChatContextHandler(this));
     m_http->addRoute("/api/admin/chat/health", new ApiAdminChatHealthHandler(this));
+    m_http->addRoute("/api/admin/debug/task", new ApiAdminDebugTaskHandler(this));
     m_http->addRoute("/api/admin/schedules", new ApiAdminSchedulesHandler(this));
     m_http->addRoute("/api/channels", new ApiChannelsHandler(this));
     m_http->addRoute("/api/channels/read", new ApiChannelsReadHandler(this));

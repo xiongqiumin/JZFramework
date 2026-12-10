@@ -341,6 +341,13 @@ void hubFromJson(const Json::Value &j, jz_hub::TaskEndResult &v) { hubJsonToStru
 void hubFromJson(const Json::Value &j, jz_hub::FsReqBody &v) { hubJsonToStruct(j, v); }
 void hubFromJson(const Json::Value &j, jz_hub::GroupInfo &v) { hubJsonToStruct(j, v); }
 void hubFromJson(const Json::Value &j, jz_hub::ContextMessage &v) { hubJsonToStruct(j, v); }
+void hubFromJson(const Json::Value &j, jz_hub::BotConfig &v) { hubJsonToStruct(j, v); }
+void hubFromJson(const Json::Value &j, jz_hub::TaskContext &v) { hubJsonToStruct(j, v); }
+void hubFromJson(const Json::Value &j, std::vector<jz_hub::ChatMessage> &v)
+{
+    JZJsonStream s(&j);
+    s >> v;
+}
 
 Json::Value hubToJson(const std::vector<jz_hub::NodeInfo> &v)
 {

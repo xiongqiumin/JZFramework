@@ -309,6 +309,9 @@ void hubFromJson(const Json::Value &j, jz_hub::TaskEndResult &v);
 void hubFromJson(const Json::Value &j, jz_hub::FsReqBody &v);
 void hubFromJson(const Json::Value &j, jz_hub::GroupInfo &v);
 void hubFromJson(const Json::Value &j, jz_hub::ContextMessage &v);
+void hubFromJson(const Json::Value &j, jz_hub::BotConfig &v);
+void hubFromJson(const Json::Value &j, jz_hub::TaskContext &v);
+void hubFromJson(const Json::Value &j, std::vector<jz_hub::ChatMessage> &v);
 
 // 发包前预检: JZNetPackManager 上限内的包才交给 JZNetClient/JZNetServer 异步提交。
 // 序列化走和 JZNetPacketProcessor::formatPacket 一样的规则, 但超限只返回 false, 不记 FATAL。

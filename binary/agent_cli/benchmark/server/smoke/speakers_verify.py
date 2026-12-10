@@ -36,15 +36,21 @@ def main():
     require(prompts, "task has no user_msg")
     last = prompts[-1]
 
+    # 群背景格式: 当前是 JSON 行 {"user":name,"content":text}; 旧版是 "name: text"。
+    # 两种都认, 但归属必须正确(不能把 admin 的话挂到 customer 名下)。
     admin_line = state["adminName"] + ": " + state["adminMark"]
     customer_line = state["customerName"] + ": " + state["customerMark"]
-    swapped_admin = state["customerName"] + ": " + state["adminMark"]
-    swapped_customer = state["adminName"] + ": " + state["customerMark"]
+    admin_json = '"user": "%s", "content": "%s"' % (state["adminName"], state["adminMark"])
+    customer_json = '"user": "%s", "content": "%s"' % (state["customerName"], state["customerMark"])
 
-    require(admin_line in last, "context missing admin line: %s" % safe(admin_line))
-    require(customer_line in last, "context missing customer line: %s" % safe(customer_line))
-    require(swapped_admin not in last, "admin message attributed to customer")
-    require(swapped_customer not in last, "customer message attributed to admin")
+    require(admin_line in last or admin_json in last,
+            "context missing admin line: %s" % safe(admin_line))
+    require(customer_line in last or customer_json in last,
+            "context missing customer line: %s" % safe(customer_line))
+    require(state["customerName"] + ": " + state["adminMark"] not in last,
+            "admin message attributed to customer")
+    require(state["adminName"] + ": " + state["customerMark"] not in last,
+            "customer message attributed to admin")
     require("以下是群聊里最近的对话" in last, "context should contain group background block")
     require(last.count(CASE_MARK) == 1, "current message duplicated")
     require(last.rstrip().endswith(CASE_MARK), "prompt should end with current message")

@@ -2405,7 +2405,12 @@ static string formatGroupInfo(const Json::Value &info)
             if (who.empty())
                 who = m.get("senderId", "").asString();
             string ts;
-            const Json::Int64 created = m.get("createdAt", 0).asInt64();
+            const Json::Value &cv = m["createdAt"];
+            long long created = 0;
+            if (cv.isString())
+                created = str_toInt64(cv.asString());
+            else if (cv.isNumeric())
+                created = cv.asInt64();
             if (created > 0)
                 ts = "[" + JZDateTime::fromMSecsSinceEpoch(created).toString("MM-dd HH:mm") + "] ";
             // 逐条限长: 50 条全文可能上万字节, 工具结果会整段进上下文

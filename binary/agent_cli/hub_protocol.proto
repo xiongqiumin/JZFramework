@@ -84,6 +84,7 @@ message ChatMessage
 message BotConfig
 {
     string id;
+    string userId;        // botJsonOf 里唯一标识是 userId(users.id), id 是其别名
     string name;
     string description;
     string dir;
@@ -275,7 +276,7 @@ message GroupMessage
     string senderKind;
     string senderName;
     string text;
-    int64 createdAt;
+    string createdAt;        // 毫秒时间字符串(避免 JsonCpp uintValue 与 int64 严格读取不匹配)
 }
 message GroupFile
 {

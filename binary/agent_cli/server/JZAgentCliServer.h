@@ -132,6 +132,8 @@ public:
     void applyContextSystemPrompt(const std::string &taskId, const Json::Value &data);
     // 按 taskId 取 ctx 里那条系统提示词存档(现读文件; taskId 为空 = 没有)。仅用于显示。
     SystemPrompt systemPromptRecord(const std::string &contextId, const std::string &taskId) const;
+    // admin 排障: 把 ctx 二进制存档解成可读 JSON(brief=true 时正文截断到 200 字)
+    Json::Value debugContextJson(const std::string &contextId, bool brief) const;
     void dropContextIfUnused(const std::string &contextId);
 
     // ---- 运行中任务执行状态(无响应超时判定) ----

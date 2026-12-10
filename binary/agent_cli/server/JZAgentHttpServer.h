@@ -269,6 +269,7 @@ public:
     void onApiAdminBilling(JZHttpServerClient *client, const JZHttpRequest &req);    // 群聊计费统计
     void onApiAdminChatContext(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊上下文(查看/重置/压缩)
     void onApiAdminChatHealth(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊 bot 健康状态(列表/恢复失败态)
+    void onApiAdminDebugTask(JZHttpServerClient *client, const JZHttpRequest &req);   // 排障: 任务+ctx 全貌(admin)
     // 定时任务(群聊 × bot): 到点由 server 自动向 bot 派一轮活, 回复落回该群。
     //   GET  /api/admin/schedules              → {schedules:[...]}
     //   POST /api/admin/schedules {action...}  → create / update / delete / toggle / run

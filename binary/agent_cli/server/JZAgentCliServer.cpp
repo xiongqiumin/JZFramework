@@ -89,12 +89,18 @@ static ContextMessage contextMessageFromJson(const Json::Value &msg)
             JZJsonStream cs(&(*calls)[i]);
             ToolCall tc;
             cs.readMemberDefault("id", tc.id, string());
-            const Json::Value *fn = cs.findValue("function");
-            if (fn)
+            // 兼容两种形状: 新扁平 {id,name,args}(cli 已转) 与原始 OpenAI {id,function:{name,arguments}}
+            cs.readMemberDefault("name", tc.name, string());
+            cs.readMemberDefault("args", tc.args, string());
+            if (tc.name.empty())
             {
-                JZJsonStream fs(fn);
-                fs.readMemberDefault("name", tc.name, string());
-                fs.readMemberDefault("arguments", tc.args, string());
+                const Json::Value *fn = cs.findValue("function");
+                if (fn)
+                {
+                    JZJsonStream fs(fn);
+                    fs.readMemberDefault("name", tc.name, string());
+                    fs.readMemberDefault("arguments", tc.args, string());
+                }
             }
             m.tool_calls.push_back(tc);
         }
@@ -1240,6 +1246,56 @@ SystemPrompt JZAgentCliServer::systemPromptRecord(const string &contextId, const
         if (!s.isError() && sp.taskId == taskId)
             out = sp;              // 续聊会追加多条, 取最后一条
     }
+    return out;
+}
+
+Json::Value JZAgentCliServer::debugContextJson(const string &contextId, bool brief) const
+{
+    Json::Value out(Json::objectValue);
+    out["contextId"] = contextId;
+    out["file"] = contextFile(contextId);
+    TaskContext ctx = loadContextFile(contextId);
+
+    Json::Value hist(Json::arrayValue);
+    for (const auto &m : ctx.history)
+    {
+        Json::Value j(Json::objectValue);
+        j["taskId"] = m.taskId;
+        j["kind"] = m.kind;
+        j["role"] = m.role;
+        j["at"] = (Json::Int64)m.at;
+        j["id"] = (Json::Int64)m.id;
+        j["seq"] = (Json::Int64)m.seq;
+        string text = m.content;
+        if (brief && text.size() > 200)
+            text = text.substr(0, 200) + "...";
+        j["content"] = text;
+        j["contentBytes"] = (int)m.content.size();
+        Json::Value calls(Json::arrayValue);
+        for (const auto &tc : m.tool_calls)
+        {
+            Json::Value cj(Json::objectValue);
+            cj["name"] = tc.name;
+            cj["args"] = brief ? tc.args.substr(0, 200) : tc.args;
+            calls.append(cj);
+        }
+        j["toolCalls"] = calls;
+        Json::Value results(Json::arrayValue);
+        for (const auto &tr : m.tool_response)
+        {
+            Json::Value rj(Json::objectValue);
+            rj["id"] = tr.id;
+            rj["ok"] = tr.ok;
+            rj["result"] = brief ? tr.result.substr(0, 200) : tr.result;
+            results.append(rj);
+        }
+        j["toolResults"] = results;
+        hist.append(j);
+    }
+    out["history"] = hist;
+    out["contextHash"] = ctx.contextHash;
+    JZJsonStream us(&out["usage"]);
+    us << ctx.usage;
     return out;
 }
 

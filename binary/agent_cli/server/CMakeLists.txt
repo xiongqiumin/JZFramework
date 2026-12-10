@@ -41,6 +41,14 @@ add_custom_command(TARGET agent_cli_server POST_BUILD
         $<TARGET_FILE_DIR:agent_cli_server>/server_web/ui
     COMMENT "copy server web (server_web/ + shared ui/)")
 
+# 内置 skills: 拷到 <exeDir>/skills/(部署时铺给 bot 的 <工作区>/.jzagent/skills)
+#   源在 binary/agent_cli/skills/<名字>/skill.md —— 与 JZAgent 的加载格式一致。
+add_custom_command(TARGET agent_cli_server POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${JZFRAMEWORK_ROOT_DIR}/binary/agent_cli/skills
+        $<TARGET_FILE_DIR:agent_cli_server>/skills
+    COMMENT "copy built-in skills (skills/<name>/skill.md)")
+
 # 初始化账号库: 随 exe 拷到 <exeDir>/tools/, 现场直接
 #   python tools/init_db.py --data <exeDir>/data
 add_custom_command(TARGET agent_cli_server POST_BUILD

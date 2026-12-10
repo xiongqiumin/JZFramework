@@ -2746,9 +2746,17 @@ void JZAgentHttpServer::onApiChatBotInterrupt(JZHttpServerClient *client, const 
 // 首轮之后要么丢掉、要么每轮重复堆。
 // @bot 派活 / bot 互派 / 定时任务 / 子任务回执唤醒四处共用 —— 口径必须一致, 否则同一个 bot
 // 换个入口就不知道文件放哪。
-string JZAgentHttpServer::chatGroupPreamble(const string &channelId, const string &publicBase) const
+string JZAgentHttpServer::chatGroupPreamble(const string &channelId, const string &publicBase,
+                                           const string &botUserId) const
 {
     string prompt;
+    if (!botUserId.empty())
+    {
+        // 动态页面(server.ts)的链接前缀是 /site-app/<botUserId>/<页面目录>/:
+        // 不告诉它自己的 users.id, 它就只能编一个链接, 交付出去是 404。
+        prompt += "你的 botUserId=" + botUserId +
+                  "(动态网页的链接前缀 = /site-app/" + botUserId + "/<页面目录>/)\n";
+    }
     JZChatChannel channel;
     if (m_chat && m_chat->findChannel(channelId, channel))
     {
@@ -2889,7 +2897,7 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
         body["botConfig"] = bot;         // 定义以 server 的 bots 表为准, 随任务一起下发
         body["channelId"] = channelId;
         // 群背景(群名/简介/文件空间约定) → cli 的 system prompt(不占对话历史, 每轮都在)
-        body["groupContext"] = chatGroupPreamble(channelId, publicBase);
+        body["groupContext"] = chatGroupPreamble(channelId, publicBase, botId);
         body["submitter"] = who.userId;   // 任务表记提交者, 计费/配额都靠它
         body["contextId"] = ctxId;
         body["origin"] = "chat";
@@ -3481,7 +3489,7 @@ void JZAgentHttpServer::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq
     body["bot"] = targetBotKey;
     body["botConfig"] = targetBot;
     body["channelId"] = channelId;
-    body["groupContext"] = chatGroupPreamble(channelId, m_config.http.publicBase);
+    body["groupContext"] = chatGroupPreamble(channelId, m_config.http.publicBase, targetBotKey);
     // 归属派活的 bot: 群聊日配额按"人"算, 子任务不该算到被 @ 的那个人头上
     body["submitter"] = fromBotKey;
     body["contextId"] = ctxId;
@@ -3683,7 +3691,7 @@ void JZAgentHttpServer::chatWakeParent(const string &childTaskId)
     body["botConfig"] = bot;
     body["channelId"] = channelId;
     // 父任务若是新建(而不是接着说), system prompt 也要带群背景; 接着说的轮次这个字段会被忽略
-    body["groupContext"] = chatGroupPreamble(channelId, m_config.http.publicBase);
+    body["groupContext"] = chatGroupPreamble(channelId, m_config.http.publicBase, bid);
     body["submitter"] = parent->submitterId;
     body["contextId"] = parent->contextId;
     body["origin"] = "chat";
@@ -4360,7 +4368,7 @@ void JZAgentHttpServer::fireSchedule(JZChatSchedule &sch, long long nowMs)
     body["bot"] = b.userId;                 // cli 按 users.id 认人
     body["botConfig"] = botJsonOf(b);       // 定义以 server 的 bots 表为准
     body["channelId"] = sch.channelId;
-    body["groupContext"] = chatGroupPreamble(sch.channelId, m_config.http.publicBase);
+    body["groupContext"] = chatGroupPreamble(sch.channelId, m_config.http.publicBase, b.userId);
     body["submitter"] = sch.createdBy;      // 计费/追溯记在计划创建人头上
     body["contextId"] = ctxId;
     body["origin"] = "schedule";

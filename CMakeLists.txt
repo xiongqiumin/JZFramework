@@ -117,13 +117,12 @@ endif()
 #     JZFramework(全局 C++14) 里, 既编不过也污染核心库。
 set(JZ_MODULE_LIST JZCore JZNet JZAgent JZAudio JZCamera JZCoroutine JZCrashReport
         JZFrp JZGpio JZHttpServer JZJson JZDatabase JZMcpServer JZModbus JZNode
-        JZOTA JZSensor JZSerialPort JZTest JZCompress JZXml JZDocument)
+        JZOTA JZSensor JZSerialPort JZTest JZCompress JZXml JZDocument JZJSEngine)
 
 # JZWidget(自绘 UI)依赖平台窗口/字体等能力, 目前只在 Windows 下参与构建。
 # 关掉它以后 HAS_JZWidget 为假, 各模块里依赖 UI 的源文件会自动跳过(见 JZFramework.cmake)。
 # WASM/浏览器: 走 cmake/wasm.cmake 独立分支; Android: 走 cmake/android.cmake 独立分支, 都不在这里。
 if(WIN32)
-    list(APPEND JZ_MODULE_LIST JZJSEngine)
     list(APPEND JZ_MODULE_LIST JZWidget)
 endif()
 

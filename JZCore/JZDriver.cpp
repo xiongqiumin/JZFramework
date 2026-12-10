@@ -26,6 +26,7 @@
 #endif
 
 #ifdef HAS_JZCamera
+#include "JZCamera/JZCameraDriver.h"
 #if defined(_WIN32)
 #include "JZCamera/JZCameraDriverDShow.h"
 #elif defined(ESP_PLATFORM)

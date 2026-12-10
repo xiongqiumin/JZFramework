@@ -318,13 +318,6 @@ public:
     // 最近一次真实对话请求(不含压缩请求)算出来的值; 空 = 还没发过请求。
     std::string lastContextHash() const { return m_lastContextHash; }
 
-    // 图片只跟"本轮请求"走: 响应一回来就把历史里的 image_url(data URL)降级成
-    // content 末尾的 "[图片]" 占位并清空 images。理由:
-    //   · 图片是**当轮输入**, 后面每一轮/下一个任务再把整段 base64 重发一遍纯属浪费;
-    //   · ctx 存档不存图片(只留占位), 历史若还留着 data URL, 续会话重算的上下文指纹
-    //     必然和存档口径对不上 —— 降级后"历史 = 存档 = 提交"三方一致, 校验才成立。
-    void degradeHistoryImages();
-
     void addTool(JZAgentTool *tool);
     // 摘掉一个工具(与 addTool 对称, 运行期同样拒绝)。工具对象归 agent 所有,
     // 这里只从工具表摘掉并 deleteLater; 调用方若另有外部指针表, 自己维护。

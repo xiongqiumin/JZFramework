@@ -2190,26 +2190,32 @@ void JZAgentHttpServer::removePageStream(JZHttpServerClient *client)
 // 网页长连不走"每请求鉴权": 连接建立后就一直推。会话失效(重新登录顶号 / 改密 / 删号)后
 // 那条流还活着的话, 被顶掉的页面会继续收到所有推送 —— 所以在登录成功处立即复核一次,
 // 再由 15s 心跳兜底。失效就推一帧 session_revoked(前端跳登录页)然后关流。
-void JZAgentHttpServer::kickStalePageStreams()
+void JZAgentHttpServer::kickStalePageStreams(const string &reasonArg, const string &onlyUserId)
 {
     if (m_pageStreams.empty() || !m_chat)
         return;
+    const string reason = reasonArg.empty() ? "revoked" : reasonArg;
+    const string message = reason == "password_changed"
+                               ? "密码已修改，请重新登录"
+                               : "账号在别处登录, 当前会话已失效";
     const vector<PageStream> streams = m_pageStreams;   // 拷贝: 关流会改容器
     for (const PageStream &ps : streams)
     {
         if (!ps.client)
             continue;
+        if (!onlyUserId.empty() && ps.userId != onlyUserId)
+            continue;
         JZChatUser u;
         if (!ps.tokenHash.empty() && m_chat->findSessionUser(ps.tokenHash, u))
             continue;                                    // 会话还有效
         Json::Value v(Json::objectValue);
-        v["reason"] = "revoked";                                     // 机器可读, 前端定文案
-        v["message"] = "账号在别处登录, 当前会话已失效";
+        v["reason"] = reason;                                        // 机器可读, 前端定文案
+        v["message"] = message;
         const string chunk = sseChunk(makeSseFrame("session_revoked", toJsonLine(v)));
         ps.client->write(chunk.data(), (int)chunk.size(), false);
         removePageStream(ps.client);
         ps.client->deleteLater();       // 析构里 closeConn, 浏览器侧看到流结束
-        jzInfo().noquote() << "会话失效, 关闭网页长连: user=" << ps.userId;
+        jzInfo().noquote() << "会话失效, 关闭网页长连: user=" << ps.userId << ", reason=" << reason;
     }
 }
 
@@ -2217,27 +2223,24 @@ void JZAgentHttpServer::broadcastPageEvent(const string &name, const Json::Value
 {
     if (m_pageStreams.empty())
         return;
+    // 这里只走管理面事件(task/deleted/agents): 普通成员页面不消费, 也不能看到
+    // 别人的任务状态/事件预览。群聊事件由 chatBroadcast 按 space_members 过滤。
     const string chunk = sseChunk(makeSseFrame(name, toJsonLine(v)));
     const vector<PageStream> streams = m_pageStreams;   // 拷贝: 写失败可能回收
-    for (const PageStream &ps : streams)
-        ps.client->write(chunk.data(), (int)chunk.size(), false);
-}
-
-void JZAgentHttpServer::broadcastAgentEvent()
-{
-    if (m_pageStreams.empty())
-        return;
-    Json::Value v(Json::objectValue);
-    v["kind"] = "agents";
-    v["agents"] = m_cliLink->onlineAgentsJson();
-    // 只推给管理员(群聊页不需要, 也不该暴露机器的目录/模型)
-    const string chunk = sseChunk(makeSseFrame("agents", toJsonLine(v)));
-    const vector<PageStream> streams = m_pageStreams;
     for (const PageStream &ps : streams)
     {
         if (ps.role == "admin" || ps.role == "superadmin")
             ps.client->write(chunk.data(), (int)chunk.size(), false);
     }
+}
+
+void JZAgentHttpServer::broadcastAgentEvent()
+{
+    Json::Value v(Json::objectValue);
+    v["kind"] = "agents";
+    v["agents"] = m_cliLink->onlineAgentsJson();
+    // 群聊页不需要, 也不该暴露机器的目录/模型; 与 task/deleted 共用 admin 过滤
+    broadcastPageEvent("agents", v);
 }
 
 // 记录被删了: 正在跟这条任务的网页收到一帧 deleted 后关流, 免得它们等一个永远不来的终态

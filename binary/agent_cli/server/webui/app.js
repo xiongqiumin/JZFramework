@@ -1843,9 +1843,11 @@ function openEvents() {
   });
   // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
   // 交给 common.js 的遮罩: 说明原因, 用户点「重新登录」再去登录页。
-  EVT.addEventListener('session_revoked', () => {
+  EVT.addEventListener('session_revoked', (e) => {
     try { EVT.close(); } catch (_) { /* 忽略 */ }
-    if (window.JZ) JZ.sessionKicked(); else location.replace('/login');
+    let reason = '';
+    try { reason = (JSON.parse(e.data || '{}').reason) || ''; } catch (_) { /* 忽略 */ }
+    if (window.JZ) JZ.sessionKicked(reason); else location.replace('/login');
   });
   // 断开时 EventSource 自己会重连(readyState=CONNECTING), 这里不急着判死:
   // 真断了会体现为"20s 收不到任何帧"(见 startEvtWatch)

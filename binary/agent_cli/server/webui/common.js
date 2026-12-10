@@ -81,9 +81,10 @@ window.JZ = (function () {
   }
 
   // 同一页只弹一次(长连推帧 + 随后某个请求 401 会各来一次)
-  function sessionKicked() {
+  function sessionKicked(reason) {
     if (kickedShown) return;
     kickedShown = true;
+    var byPassword = reason === 'password_changed';
     ensureKickedCss();
     var box = document.createElement('div');
     box.className = 'jz-kicked';
@@ -93,9 +94,12 @@ window.JZ = (function () {
     box.innerHTML =
       '<div class="jz-kicked__box">' +
         '<div class="jz-kicked__ico" aria-hidden="true">!</div>' +
-        '<h2 class="jz-kicked__t" id="jz-kicked-t">账号已在别处登录</h2>' +
-        '<p class="jz-kicked__d">当前设备已退出登录，页面不再更新。' +
-          '如果不是你本人的操作，请立即修改密码。</p>' +
+        '<h2 class="jz-kicked__t" id="jz-kicked-t">' +
+          (byPassword ? '密码已修改' : '账号已在别处登录') + '</h2>' +
+        '<p class="jz-kicked__d">' +
+          (byPassword ? '当前设备已退出登录，请使用新密码重新登录。'
+                      : '当前设备已退出登录，页面不再更新。如果不是你本人的操作，请立即修改密码。') +
+        '</p>' +
         '<button type="button" class="jz-kicked__btn">重新登录</button>' +
       '</div>';
     document.body.appendChild(box);
@@ -108,7 +112,7 @@ window.JZ = (function () {
   // 会话失效统一入口。reason 已知就直接处理; 不知道(调用点只有 HTTP 状态码)就探一次
   // /api/auth/me 把 reason 问出来 —— 只有"曾经登录过但 token 被删"才弹遮罩。
   function authFail(reason) {
-    if (reason === 'revoked') { sessionKicked(); return; }
+    if (reason === 'revoked' || reason === 'password_changed') { sessionKicked(reason); return; }
     if (reason === 'none') { location.replace(loginUrl()); return; }
     fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' })
       .then(function (r) {

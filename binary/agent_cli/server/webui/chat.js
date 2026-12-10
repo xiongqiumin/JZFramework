@@ -1242,9 +1242,11 @@
 
     // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
     // 交给公共遮罩(说明原因 + 用户点「重新登录」再去登录页), 不要静默跳走。
-    es.addEventListener('session_revoked', function () {
+    es.addEventListener('session_revoked', function (e) {
       try { es.close(); } catch (_) { /* 忽略 */ }
-      if (window.JZ) JZ.sessionKicked(); else location.replace('/login');
+      let reason = '';
+      try { reason = (JSON.parse(e.data || '{}').reason) || ''; } catch (_) { /* 忽略 */ }
+      if (window.JZ) JZ.sessionKicked(reason); else location.replace('/login');
     });
 
     es.onerror = function () {

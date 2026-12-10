@@ -689,31 +689,22 @@ void JZAgentHttpServer::onApiAuthPassword(JZHttpServerClient *client, const JZHt
         respondJson(client, req, 500, Json::Value("密码处理失败"));
         return;
     }
-    const string oldHash = jzAuthHashToken(sessionTokenOf(req));
     m_chat->setUserPassword(s.userId, salt2, hash2);
 
-    // 改密一律清掉该用户的全部会话(旧 token 立即失效), 再给当前设备换发一条。
-    const string tk = jzAuthRandomToken();
-    const string newHash = jzAuthHashToken(tk);
+    // 改密 = 全部设备登出: 删掉该用户全部会话(含当前这条), 不再自动换发 token。
+    // 长连也按 password_changed 关掉, 前端统一提示"密码已修改, 请重新登录"。
     m_chat->deleteSessionsOfUser(s.userId);
-    m_chat->createSession(newHash, s.userId, 0);
-
-    // 当前浏览器已打开的长连(SSE)持有的正是旧 token: 直接升级到新 token, 不做"踢自己下线"。
-    for (auto &ps : m_pageStreams)
-    {
-        if (ps.tokenHash == oldHash)
-            ps.tokenHash = newHash;
-    }
-    kickStalePageStreams();
+    kickStalePageStreams("password_changed", s.userId);
 
     const bool secure = isClientHttps(req, m_config.http.sslEnabled);
-    const JZHttpCookie cookie = jzAuthLoginCookie(tk, secure);
+    const JZHttpCookie cookie = jzAuthClearCookie(secure);
     Json::Value j(Json::objectValue);
     j["ok"] = true;
     j["passwordChanged"] = true;
-    j["token"] = tk;              // 脚本缓存了 token 的话换成这个(旧 token 已失效)
+    j["needLogin"] = true;
+    j["message"] = "密码已修改，请重新登录";
     respondJson(client, req, 200, j, &cookie);
-    jzInfo().noquote().nospace() << "改密: " << s.name << " (" << s.role << "), 该账号其它会话已失效";
+    jzInfo().noquote().nospace() << "改密: " << s.name << " (" << s.role << "), 全部会话已失效, 需重新登录";
 }
 
 // ---------------------------------------------------------------------------
@@ -1809,6 +1800,16 @@ bool JZAgentHttpServer::chatCanSeeChannel(const JZChatSession &s, const string &
     return m_chat->isSpaceMember(spaceId, s.userId);
 }
 
+bool JZAgentHttpServer::chatCanSpeakChannel(const JZChatSession &s, const string &channelId,
+                                            string &spaceId) const
+{
+    // 可见不等于可发言: admin 全局可见, 但没进群成员表就不能往群里发消息。
+    // 普通用户在 chatCanSeeChannel 里已经查过成员, 这里统一再查一次, 让 admin 走同一条门槛。
+    if (!chatCanSeeChannel(s, channelId, spaceId))
+        return false;
+    return m_chat && m_chat->isSpaceMember(spaceId, s.userId);
+}
+
 void JZAgentHttpServer::chatBroadcast(const string &spaceId, const string &event,
                                      const Json::Value &v)
 {
@@ -2100,9 +2101,9 @@ void JZAgentHttpServer::onApiMessages(JZHttpServerClient *client, const JZHttpRe
     const string cid = body.get("channelId", "").asString();
     const string text = body.get("text", "").asString();
     string sid;
-    if (!chatCanSeeChannel(s, cid, sid))
+    if (!chatCanSpeakChannel(s, cid, sid))
     {
-        respondJson(client, req, 403, Json::Value("无权在该群聊发言"));
+        respondJson(client, req, 403, Json::Value("你不在该群聊成员中，不能发言"));
         return;
     }
     // 图片附件: [dataUrl,...] —— 上限与 cli 的 extractImages 对齐(8 张 / 单张 8M 字符)
@@ -4089,6 +4090,7 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
     //   末尾是 "utf-8" 不是 "html", 判出来的 isHtml 恒为 false → 所有 HTML 都被
     //   打上 attachment, 预览链接一点就变下载。
     const bool isHtml = ctype.compare(0, 9, "text/html") == 0;
+    const bool isSvg = ctype == "image/svg+xml";
     if (isHtml)
     {
         // 与 /site/ 同款硬门: sandbox 让页面不能以同源身份调 /api/*
@@ -4102,6 +4104,19 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
         resp.setBody(injectSnapProbe(data));
         client->response(resp, req);
         return;
+    }
+    if (isSvg)
+    {
+        // SVG 也是完整 XML 文档: 直接打开时 <script>/onload 会在本站 origin 执行。
+        // 跟 HTML 预览一样用 sandbox 隔成 opaque origin, 但不给 allow-scripts,
+        // 并显式 script-src 'none' —— 保留内联预览, 脚本彻底不跑。
+        resp.setHeader("Content-Security-Policy",
+                       "sandbox; "
+                       "default-src 'none'; "
+                       "script-src 'none'; "
+                       "img-src 'self' data: blob: https: http:; "
+                       "style-src 'self' data: 'unsafe-inline'; "
+                       "font-src 'self' data: https: http:;");
     }
 
     // 非 HTML: 浏览器能直接渲染的类型 inline 预览(图片/PDF/文本/JSON), 其余 attachment 下载。

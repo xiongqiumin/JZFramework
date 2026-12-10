@@ -119,7 +119,9 @@
           }
           if (!r.ok) { fail((j && j.error) || ('HTTP ' + r.status)); return; }
           close();
-          if (window.JZ && JZ.toast) JZ.toast('密码已修改，其它设备已退出', 'ok');
+          // 改密不再自动续期: 当前会话也已失效, 统一弹窗提示重新登录
+          if (window.JZ && JZ.sessionKicked) JZ.sessionKicked('password_changed');
+          else location.replace('/login');
         });
       }).catch(function () { fail('网络异常，请稍后再试'); });
     }

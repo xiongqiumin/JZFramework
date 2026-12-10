@@ -385,6 +385,9 @@ private:
     std::string chatSpaceOfChannel(const std::string &channelId) const;
     bool chatCanSeeChannel(const JZChatSession &s, const std::string &channelId,
                            std::string &spaceId) const;
+    // 可发言 = 可见 + 必须是 space_members 里的 user 成员。admin 全局可见, 但没入群不能往群里发消息。
+    bool chatCanSpeakChannel(const JZChatSession &s, const std::string &channelId,
+                             std::string &spaceId) const;
     // 空间可见性(群文件接口用): channelId = "public" 是公共空间(登录即可, 不绑群),
     // 其余等价于 chatCanSeeChannel。见 JZAgentHttpServer.cpp 的 kChatPublicSpaceId。
     bool chatCanSeeSpace(const JZChatSession &s, const std::string &channelId,
@@ -492,9 +495,11 @@ private:
     std::vector<PageStream> m_pageStreams;    // GET /api/events
     void openPageStream(JZHttpServerClient *client, const JZHttpRequest &req);
     void removePageStream(JZHttpServerClient *client);
-    // 复核所有网页长连: 会话已失效(被顶号/改密/删号)的推一帧 session_revoked 并关流。
-    // 长连不走每请求鉴权, 不主动复核的话被顶掉的页面会一直收推送。
-    void kickStalePageStreams();
+    // 复核网页长连: 会话失效推 session_revoked 并关流; reason 可指定 password_changed。
+    // onlyUserId 非空时只踢这个人(改密用, 避免把别人的过期连接也标成"密码已修改")。
+    void kickStalePageStreams(const std::string &reason = std::string(),
+                              const std::string &onlyUserId = std::string());
+    // 管理面事件(task/deleted/agents): 只推 admin; 群聊事件走 chatBroadcast 按成员过滤。
     void broadcastPageEvent(const std::string &name, const Json::Value &v);
     void broadcastAgentEvent();
 

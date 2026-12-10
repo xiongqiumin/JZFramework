@@ -530,6 +530,8 @@ def _enum_code(e):
 
 void operator>>(JZJsonStream& s, {name}& t);
 void operator<<(JZJsonStream& s, const {name}& t);
+JZDataStream& operator>>(JZDataStream& s, {name}& t);
+JZDataStream& operator<<(JZDataStream& s, const {name}& t);
 """
 
 
@@ -546,6 +548,21 @@ def _enum_impl(e):
 void operator<<(JZJsonStream& s, const {name}& t)
 {{
     s << static_cast<int>(t);
+}}
+
+JZDataStream& operator>>(JZDataStream& s, {name}& t)
+{{
+    int v = 0;
+    s >> v;
+    if (!s.isError())
+        t = static_cast<{name}>(v);
+    return s;
+}}
+
+JZDataStream& operator<<(JZDataStream& s, const {name}& t)
+{{
+    s << static_cast<int>(t);
+    return s;
 }}
 """
 
@@ -570,6 +587,8 @@ def _message_code(m, type_qname):
 
 void operator>>(JZJsonStream& s, {name}& t);
 void operator<<(JZJsonStream& s, const {name}& t);
+JZDataStream& operator>>(JZDataStream& s, {name}& t);
+JZDataStream& operator<<(JZDataStream& s, const {name}& t);
 """
 
 
@@ -591,6 +610,9 @@ def _message_impl(m, type_qname):
 
     read_block = "\n".join(read_lines) if read_lines else "    // (无字段)"
     write_block = "\n".join(write_lines) if write_lines else "    // (无字段)"
+    # 二进制: 按字段声明顺序逐个读写; JZOptional<T> / vector / map 走 JZDataStream 的自由函数。
+    bin_read = "\n".join(f"    s >> t.{f['name']};" for f in m["fields"]) or "    // (无字段)"
+    bin_write = "\n".join(f"    s << t.{f['name']};" for f in m["fields"]) or "    // (无字段)"
 
     return f"""void operator>>(JZJsonStream& s, {name}& t)
 {{
@@ -600,6 +622,18 @@ def _message_impl(m, type_qname):
 void operator<<(JZJsonStream& s, const {name}& t)
 {{
 {write_block}
+}}
+
+JZDataStream& operator>>(JZDataStream& s, {name}& t)
+{{
+{bin_read}
+    return s;
+}}
+
+JZDataStream& operator<<(JZDataStream& s, const {name}& t)
+{{
+{bin_write}
+    return s;
 }}
 """
 
@@ -616,6 +650,7 @@ def generate(enums, messages, proto_path, header_path, cpp_path, includes=None):
     hparts.append(f"#define {guard}")
     hparts.append("")
     hparts.append('#include "JZJsonStream.h"')
+    hparts.append('#include "JZDataStream.h"')   # 同一份结构同时支持二进制(JZDataStream)序列化
     hparts.append("#include <string>")
     hparts.append("#include <vector>")
     hparts.append("#include <map>")

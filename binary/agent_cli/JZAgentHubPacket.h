@@ -2,6 +2,7 @@
 #define JZ_AGENT_HUB_PACKET_H_
 
 #include "JZNet/JZNetPacket.h"
+#include "jz_hub_protocol_pb.h"   // 控制面载荷结构(JZDataStream 二进制序列化)
 
 // ⚠ 位置: 同 JZAgentNodePacket.h —— 只服务 agent_cli 这一族 exe, 不属于 JZFramework
 //   的导出面, 编进静态库 agent_cli_packet; 因此这里的类和函数**不带** JZFRAMEWORK_API。
@@ -15,8 +16,8 @@
 //     POST /task 的字段完全一致 —— 这样 cli 侧直接复用 submitTask(), server 侧
 //     不需要跟着 agent 的字段变化改协议(加字段只改 JSON, 不动包结构)。
 //
-// ⚠ 单包上限默认 10MB(JZNetPackManager): 事件里的工具输出先 zlib, 压后仍超既有小上限才裁
-//   (见 JZHubLink 里的 capPayload), 避免一次大编译日志把连接打成畸形包。
+// ⚠ 单包上限默认 10MB(JZNetPackManager): 载荷是 JZDataStream 二进制结构,
+//   事件正文超限时由 JZHubLink 退到 truncated 结构, 避免大编译日志把连接打成畸形包。
 //   发包前用 hubPackSendable() 预检: JZNetClient/JZNetServer::sendPacket 是
 //   异步提交, 格式化失败不会再有回执; 太大就在应用层处理, 不让通用网络层兜。
 // ---------------------------------------------------------------------------
@@ -57,8 +58,8 @@ public:
     std::string project;      // 项目名(一个 cli 一个 project, 网页按它筛选)
     std::string modelName;    // 当前模型(不传 token)
     int contextWindow = 160000;  // 当前模型上下文窗口
-    std::string modelWindows;    // 各模型窗口 JSON 对象字符串
-    std::string nodes;        // 节点清单 JSON 数组: [{name,target,online,busy,nodeName,rootDir,shell,error}]
+    std::map<std::string, int32_t> modelWindows;  // 各模型 contextWindow
+    std::vector<jz_hub::NodeInfo> nodes;          // 节点清单
     // (不再上报 bot 清单: bot 定义在 server 的 chat.db bots 表, 随任务下发 req.botConfig)
 };
 
@@ -91,7 +92,7 @@ public:
     bool busy = false;
     int round = 0;
     std::string taskId;
-    std::string nodes;        // 同 hello.nodes(节点上下线/忙闲变化靠它刷新)
+    std::vector<jz_hub::NodeInfo> nodes;   // 同 hello.nodes(节点上下线/忙闲变化靠它刷新)
 };
 
 // server -> cli: 提交任务；body 就是 POST /task 的请求体
@@ -103,8 +104,7 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::string taskId;       // server 生成, 回包任务用
-    std::string body;         // JSON(encoding=1 时为 zlib 字节)
-    uint8_t encoding = 0;     // 0=raw JSON, 1=zlib
+    jz_hub::TaskSubmitBody body;  // 任务载荷(强类型)
 };
 
 // server -> cli: 取消任务(等价 POST /reset scope=task)
@@ -178,9 +178,8 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::string taskId;
-    std::string type;         // thinking / reply / tool_call / tool_result / verify / error / task_start / task_end ...
-    std::string data;         // JSON(encoding=1 时为 zlib 字节)
-    uint8_t encoding = 0;     // 0=raw JSON, 1=zlib
+    std::string type;         // thinking / reply / tool_call / tool_result / verify / error / task_start ...
+    jz_hub::TaskEventData data;  // 按 type 填对应字段
 };
 
 // cli -> server: 任务回包(与 POST /task 的回包一致)
@@ -192,8 +191,7 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::string taskId;
-    std::string result;       // JSON: {status, verify_rounds, agent_reply, last_verify_output, error?}
-    uint8_t encoding = 0;     // 0=raw JSON, 1=zlib
+    jz_hub::TaskEndResult result;
 };
 
 // ---------------------------------------------------------------------------
@@ -215,7 +213,7 @@ public:
 
     std::string reqId;        // server 生成, 回包对应
     std::string op;           // list / read / create / rename / delete
-    std::string body;         // JSON: 各 op 的参数(见 JZAgentCli::onHubFsReq)
+    jz_hub::FsReqBody body;   // 各 op 的参数(见 JZAgentCli::onHubFsReq)
 };
 
 class JZHubPackFsRes : public JZNetPack
@@ -230,11 +228,10 @@ public:
     std::string reqId;
     bool ok = false;
     std::string error;
-    std::string body;         // op=list/create/rename/delete: JSON; op=read: 原始字节
+    JZByteArray body;         // op=list: FsListResult 序列化; create/rename/delete: FsChangeResult; read: 原始字节
     int64_t size = 0;         // 读文件: 文件总大小(不是 body 的大小)
     int64_t mtime = 0;
     bool truncated = false;   // 读文件: 只给了前一段
-    uint8_t encoding = 0;     // 0=raw body, 1=zlib
 };
 
 // cli -> server: 查询当前群的群信息(群聊记录/成员/文件空间), 仿 fsReq 的 reqId 请求-回包。
@@ -263,8 +260,7 @@ public:
     std::string reqId;
     bool ok = false;
     std::string error;
-    std::string info;         // JSON: {channelId, channelName, members[], messages[], fileSpace{}}
-    uint8_t encoding = 0;     // 0=raw JSON, 1=zlib
+    jz_hub::GroupInfo info;
 };
 
 // cli -> server: bot 派活。群里的 bot 把一件事交给同群另一个 bot(异步: 受理即回, 子任务
@@ -299,10 +295,20 @@ public:
     std::string botName;       // 目标 bot 展示名
 };
 
-// 控制面 JSON 载荷压缩: encoding=0 原始 JSON, 1=zlib。
-// agent_cli 和 server 同版本发布, 都带解压; 包尾 encoding 字段只负责区分本包是否压缩。
-bool hubPackZipEncode(const std::string &plain, std::string &wire, uint8_t &encoding);
-bool hubPackZipDecode(const std::string &wire, uint8_t encoding, std::string &plain);
+// 结构 <-> Json::Value 边界转换: 线上是二进制(结构), 业务层仍可用 JSON。
+// 两端的收发适配层(JZHubLink / server 发包处)各调一次, 不改下游业务逻辑。
+Json::Value hubToJson(const jz_hub::TaskSubmitBody &v);
+Json::Value hubToJson(const jz_hub::TaskEventData &v);
+Json::Value hubToJson(const jz_hub::TaskEndResult &v);
+Json::Value hubToJson(const jz_hub::FsReqBody &v);
+Json::Value hubToJson(const jz_hub::GroupInfo &v);
+Json::Value hubToJson(const std::vector<jz_hub::NodeInfo> &v);
+void hubFromJson(const Json::Value &j, jz_hub::TaskSubmitBody &v);
+void hubFromJson(const Json::Value &j, jz_hub::TaskEventData &v);
+void hubFromJson(const Json::Value &j, jz_hub::TaskEndResult &v);
+void hubFromJson(const Json::Value &j, jz_hub::FsReqBody &v);
+void hubFromJson(const Json::Value &j, jz_hub::GroupInfo &v);
+void hubFromJson(const Json::Value &j, jz_hub::ContextMessage &v);
 
 // 发包前预检: JZNetPackManager 上限内的包才交给 JZNetClient/JZNetServer 异步提交。
 // 序列化走和 JZNetPacketProcessor::formatPacket 一样的规则, 但超限只返回 false, 不记 FATAL。

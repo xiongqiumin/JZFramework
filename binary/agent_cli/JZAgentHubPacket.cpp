@@ -1,69 +1,7 @@
 #include <mutex>
 
 #include "JZAgentHubPacket.h"
-#include "JZCompress.h"
 #include "JZDebug.h"
-
-namespace
-{
-// zlib 比 gzip 少了文件头/尾, 适合已经由 JZNet 加密的内部协议。
-// 只有压缩后确实更小才启用, 避免给小 JSON 增加无用开销。
-const size_t kHubZipMinBytes = 4 * 1024;
-
-bool hubZipEncode(const std::string &plain, std::string &wire, uint8_t &encoding)
-{
-    wire = plain;
-    encoding = 0;
-    if (plain.size() < kHubZipMinBytes)
-        return true;
-
-    JZByteArray in(plain.data(), (int)plain.size());
-    auto r = jzCompressBlock(in, JZCompressAlgorithm::Zlib);
-    if (!r.isOk() || r.value().isEmpty() || r.value().size() >= (int)plain.size())
-        return true;
-
-    wire.assign(r.value().constData(), r.value().size());
-    encoding = 1;
-    return true;
-}
-
-static uint8_t readOptionalEncoding(JZDataStream &s)
-{
-    uint8_t enc = 0;
-    s >> enc;
-    if (s.isError())
-    {
-        // 老包没有尾字段: 读到越界(或读到下个包的头字节)都回退为未压缩。
-        s.clearError();
-        return 0;
-    }
-    return enc <= 1 ? enc : 0;
-}
-
-bool hubZipDecode(const std::string &wire, uint8_t encoding, std::string &plain)
-{
-    if (encoding == 0)
-    {
-        plain = wire;
-        return true;
-    }
-    if (encoding != 1)
-    {
-        jzWarning() << "控制面未知压缩编码:" << (int)encoding;
-        return false;
-    }
-
-    JZByteArray in(wire.data(), (int)wire.size());
-    auto r = jzDecompressBlock(in, JZCompressAlgorithm::Zlib);
-    if (!r.isOk())
-    {
-        jzWarning() << "控制面 zlib 解压失败, 字节数:" << wire.size();
-        return false;
-    }
-    plain.assign(r.value().constData(), r.value().size());
-    return true;
-}
-} // namespace
 
 // ---------------------------------------------------------------------------
 // 与 JZAgentNodePacket 同一套规则: 只做字段序列化, 不含业务逻辑。
@@ -141,15 +79,12 @@ int JZHubPackTaskSubmit::packetType() const
 
 void JZHubPackTaskSubmit::saveToStream(JZDataStream &s) const
 {
-    s << taskId << body << encoding;
+    s << taskId << body;
 }
 
 void JZHubPackTaskSubmit::loadFromStream(JZDataStream &s)
 {
     s >> taskId >> body;
-    if (s.isError())
-        return;
-    encoding = readOptionalEncoding(s);
 }
 
 // ---- taskCancel ----
@@ -240,15 +175,12 @@ int JZHubPackTaskEvent::packetType() const
 
 void JZHubPackTaskEvent::saveToStream(JZDataStream &s) const
 {
-    s << taskId << type << data << encoding;
+    s << taskId << type << data;
 }
 
 void JZHubPackTaskEvent::loadFromStream(JZDataStream &s)
 {
     s >> taskId >> type >> data;
-    if (s.isError())
-        return;
-    encoding = readOptionalEncoding(s);
 }
 
 // ---- taskEnd ----
@@ -259,15 +191,12 @@ int JZHubPackTaskEnd::packetType() const
 
 void JZHubPackTaskEnd::saveToStream(JZDataStream &s) const
 {
-    s << taskId << result << encoding;
+    s << taskId << result;
 }
 
 void JZHubPackTaskEnd::loadFromStream(JZDataStream &s)
 {
     s >> taskId >> result;
-    if (s.isError())
-        return;
-    encoding = readOptionalEncoding(s);
 }
 
 // ---- fsReq(server -> cli: 在 cli 本机做一次文件操作) ----
@@ -302,15 +231,12 @@ int JZHubPackFsRes::packetType() const
 
 void JZHubPackFsRes::saveToStream(JZDataStream &s) const
 {
-    s << reqId << ok << error << body << size << mtime << truncated << encoding;
+    s << reqId << ok << error << body << size << mtime << truncated;
 }
 
 void JZHubPackFsRes::loadFromStream(JZDataStream &s)
 {
     s >> reqId >> ok >> error >> body >> size >> mtime >> truncated;
-    if (s.isError())
-        return;
-    encoding = readOptionalEncoding(s);
 }
 
 // ---- groupInfoReq(cli -> server) ----
@@ -333,7 +259,6 @@ void JZHubPackGroupInfoReq::loadFromStream(JZDataStream &s)
 JZHubPackGroupInfoAck::JZHubPackGroupInfoAck()
 {
     ok = false;
-    encoding = 0;
 }
 
 int JZHubPackGroupInfoAck::packetType() const
@@ -343,15 +268,12 @@ int JZHubPackGroupInfoAck::packetType() const
 
 void JZHubPackGroupInfoAck::saveToStream(JZDataStream &s) const
 {
-    s << reqId << ok << error << info << encoding;
+    s << reqId << ok << error << info;
 }
 
 void JZHubPackGroupInfoAck::loadFromStream(JZDataStream &s)
 {
     s >> reqId >> ok >> error >> info;
-    if (s.isError())
-        return;
-    encoding = readOptionalEncoding(s);
 }
 
 // ---- botCallReq(cli -> server) ----
@@ -391,14 +313,41 @@ void JZHubPackBotCallAck::loadFromStream(JZDataStream &s)
     s >> reqId >> ok >> error >> taskId >> botName;
 }
 
-bool hubPackZipEncode(const std::string &plain, std::string &wire, uint8_t &encoding)
+// ---- 结构 <-> Json::Value 边界转换(生成代码同时带两套序列化) ----
+template <class T>
+static Json::Value hubStructToJson(const T &v)
 {
-    return hubZipEncode(plain, wire, encoding);
+    Json::Value out(Json::objectValue);
+    JZJsonStream s(&out);
+    s << v;
+    return out;
 }
 
-bool hubPackZipDecode(const std::string &wire, uint8_t encoding, std::string &plain)
+template <class T>
+static void hubJsonToStruct(const Json::Value &j, T &v)
 {
-    return hubZipDecode(wire, encoding, plain);
+    JZJsonStream s(&j);
+    s >> v;
+}
+
+Json::Value hubToJson(const jz_hub::TaskSubmitBody &v) { return hubStructToJson(v); }
+Json::Value hubToJson(const jz_hub::TaskEventData &v) { return hubStructToJson(v); }
+Json::Value hubToJson(const jz_hub::TaskEndResult &v) { return hubStructToJson(v); }
+Json::Value hubToJson(const jz_hub::FsReqBody &v) { return hubStructToJson(v); }
+Json::Value hubToJson(const jz_hub::GroupInfo &v) { return hubStructToJson(v); }
+void hubFromJson(const Json::Value &j, jz_hub::TaskSubmitBody &v) { hubJsonToStruct(j, v); }
+void hubFromJson(const Json::Value &j, jz_hub::TaskEventData &v) { hubJsonToStruct(j, v); }
+void hubFromJson(const Json::Value &j, jz_hub::TaskEndResult &v) { hubJsonToStruct(j, v); }
+void hubFromJson(const Json::Value &j, jz_hub::FsReqBody &v) { hubJsonToStruct(j, v); }
+void hubFromJson(const Json::Value &j, jz_hub::GroupInfo &v) { hubJsonToStruct(j, v); }
+void hubFromJson(const Json::Value &j, jz_hub::ContextMessage &v) { hubJsonToStruct(j, v); }
+
+Json::Value hubToJson(const std::vector<jz_hub::NodeInfo> &v)
+{
+    Json::Value arr(Json::arrayValue);
+    for (const auto &n : v)
+        arr.append(hubStructToJson(n));
+    return arr;
 }
 
 bool hubPackSendable(const JZNetPack *pack)

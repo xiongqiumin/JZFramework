@@ -5,8 +5,10 @@
 #include <type_traits>
 #include <map>
 #include <vector>
+#include <utility>
 #include "JZByteArray.h"
 #include "JZFile.h"
+#include "JZOptional.h"
 #include <cstring>
 
 // ---- 编译期主机字节序(静态判断) ----
@@ -509,6 +511,41 @@ JZDataStream &operator >> (JZDataStream &s, std::map<K,V> &vec)
         vec[k] = v;
     }
 
+    return s;
+}
+
+// JZOptional<T>: 1 字节 has 标志 + 有值时跟 T。和 vector/map 一样是自由函数,
+// 生成的结构体/JZOptional 成员可直接 s << opt / s >> opt。
+template<class T>
+JZDataStream &operator<<(JZDataStream &s, const JZOptional<T> &opt)
+{
+    if (s.isError())
+        return s;
+    const bool has = opt.isSome();
+    s << has;
+    if (has)
+        s << opt.value();
+    return s;
+}
+
+template<class T>
+JZDataStream &operator>>(JZDataStream &s, JZOptional<T> &opt)
+{
+    if (s.isError())
+        return s;
+    bool has = false;
+    s >> has;
+    if (s.isError())
+        return s;
+    if (!has)
+    {
+        opt.reset();
+        return s;
+    }
+    T value;
+    s >> value;
+    if (!s.isError())
+        opt = std::move(value);
     return s;
 }
 

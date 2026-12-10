@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "JZAgentCliTask.h"
+#include "jz_hub_protocol_pb.h"   // 节点清单结构
 
 class JZHubLink;
 class JZNodeLink;
@@ -68,7 +69,7 @@ public:
     void pushEvent(const std::string &type, const Json::Value &data);
 
     // 每个模型的上下文窗口(name -> token 数), 控制面 hello/心跳用
-    Json::Value modelWindowsJson() const;
+
 
     // 进程内提交任务(测试/宿主): 返回本次任务对象; onReady 在 runTask 之前回调,
     // 调用方可在此直接接 task->agent() 的信号做监控。排队时返回 nullptr 并写 error。
@@ -163,7 +164,7 @@ protected:
     // 远端文件操作(管理台文件树): server 只给 op + JSON 参数, 在**本机**执行
     bool onHubFs(const std::string &op, const std::string &body, std::string &resBody,
                  int64_t &size, int64_t &mtime, bool &truncated, std::string &error);
-    std::string nodesJsonString() const;
+    std::vector<jz_hub::NodeInfo> nodesStruct() const;
 
     JZCliConfig m_config;
 

@@ -6,6 +6,7 @@
 #include <string>
 
 #include "JZJson.h"
+#include "jz_hub_protocol_pb.h"     // 控制面载荷结构
 #include "JZNet/JZNetFileTrans.h"   // 文件同步通道(与任务控制面共用同一条 TCP)
 #include "JZNet/JZNetPacket.h"      // JZNetPackPtr(onPacket 的入参)
 #include "JZObject.h"
@@ -39,7 +40,7 @@ public:
         std::string project;      // 项目名(一个 cli 一个 project)
         std::string modelName;
         int contextWindow = 0;        // 当前模型的上下文窗口(cli 从模型配置上报)
-        std::string modelWindows;     // 各模型窗口 JSON 对象字符串
+        std::map<std::string, int32_t> modelWindows;  // 各模型窗口
         std::string host;         // server 地址
         int port = 8090;
         std::string token;
@@ -75,9 +76,9 @@ public:
     const std::string &lastError() const { return m_lastError; }
     int64_t lastAckServerTimeMs() const { return m_serverTimeMs; }
 
-    // 节点清单(JSON 数组字符串)。server 靠它显示"这台 cli 挂了哪些 node";
+    // 节点清单。server 靠它显示"这台 cli 挂了哪些 node";
     // 每次 hello/心跳都重新取一次, 所以节点上下线不用额外包。
-    void setNodesProvider(std::function<std::string()> provider) { m_nodesProvider = std::move(provider); }
+    void setNodesProvider(std::function<std::vector<jz_hub::NodeInfo>()> provider) { m_nodesProvider = std::move(provider); }
 
     void setTaskSubmitHandler(SubmitHandler h) { m_onSubmit = std::move(h); }
     void setTaskCancelHandler(TaskIdHandler h) { m_onCancel = std::move(h); }
@@ -125,7 +126,6 @@ protected:
     void sendHello();
     void sendHeartbeat();
     void scheduleReconnect();
-    std::string nodesJson() const;
     void notifyState();
 
     Config m_config;
@@ -153,7 +153,7 @@ protected:
     std::map<std::string, BotCallHandler> m_botCallWaits;      // reqId -> 回调
     int m_botCallSeq = 0;
 
-    std::function<std::string()> m_nodesProvider;
+    std::function<std::vector<jz_hub::NodeInfo>()> m_nodesProvider;
     SubmitHandler m_onSubmit;
     TaskIdHandler m_onCancel;
     TaskInputHandler m_onInput;

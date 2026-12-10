@@ -160,9 +160,7 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
             body["contextHash"] = ctx["contextHash"];
     }
     submit.taskId = taskId;
-    submit.encoding = 0;
-    string plain = stripJsonNewline(Json::FastWriter().write(body));
-    hubPackZipEncode(plain, submit.body, submit.encoding);
+    hubFromJson(body, submit.body);
     return hubPackSendable(&submit);
 }
 
@@ -1318,7 +1316,7 @@ bool JZAgentHttpServer::fsForward(const string &agentId, const string &op, const
     JZHubPackFsReq req;
     req.reqId = "fs" + to_string(++m_fsSeq) + "-" + to_string(JZPlatform::getTickCountMs());
     req.op = op;
-    req.body = Json::FastWriter().write(body);
+    hubFromJson(body, req.body);
 
     PendingFs p;
     p.agentId = agentId;
@@ -1379,14 +1377,7 @@ void JZAgentHttpServer::onHubFsRes(const JZHubPackFsRes &res)
     if (!p.client)
         return;
 
-    string body;
-    if (!hubPackZipDecode(res.body, res.encoding, body))
-    {
-        Json::Value e(Json::objectValue);
-        e["error"] = "cli 返回的文件内容解压失败";
-        respondJsonAsync(p.client, 502, e, p.acceptEncoding);
-        return;
-    }
+    const string body(res.body.constData(), res.body.size());
 
     if (!res.ok)
     {
@@ -1491,13 +1482,7 @@ void JZAgentHttpServer::onCliGroupInfoReq(uint64_t conn, const std::string &reqI
     if (buildGroupInfo(channelId, info, error))
     {
         ack.ok = true;
-        const string plain = Json::FastWriter().write(info);
-        ack.info = plain;
-        ack.encoding = 0;
-        string wire;
-        hubPackZipEncode(plain, wire, ack.encoding);
-        if (ack.encoding == 1)
-            ack.info = wire;
+        hubFromJson(info, ack.info);
     }
     else
     {
@@ -1974,9 +1959,7 @@ Json::Value JZAgentHttpServer::knownAgentsJson() const
                 j["round"] = o->round;
                 j["lastSeen"] = (Json::Int64)o->lastSeen;
                 j["lastEventType"] = o->lastEventType;
-                Json::Value nodes;
-                if (parseJsonText(o->nodes, nodes))
-                    j["nodes"] = nodes;
+                j["nodes"] = hubToJson(o->nodes);
             }
         }
         items.push_back(j);
@@ -2476,7 +2459,8 @@ Json::Value JZAgentHttpServer::agentCardJson(const string &id) const
     bool online = false, builtin = false, busy = false;
     long long firstSeen = 0, lastSeen = 0;
     int connects = 0, round = 0;
-    string taskId, nodesText;
+    string taskId;
+    std::vector<jz_hub::NodeInfo> onlineNodes;
 
     auto ki = m_known.find(id);
     if (ki != m_known.end())
@@ -2500,7 +2484,7 @@ Json::Value JZAgentHttpServer::agentCardJson(const string &id) const
             busy = o->busy;
             taskId = o->taskId;
             round = o->round;
-            nodesText = o->nodes;
+            onlineNodes = o->nodes;
             lastSeen = o->lastSeen;
             if (!o->modelName.empty()) modelName = o->modelName;
             if (!o->rootDir.empty()) rootDir = o->rootDir;
@@ -2535,20 +2519,15 @@ Json::Value JZAgentHttpServer::agentCardJson(const string &id) const
     s["tags"].append(builtin ? "builtin" : "remote");
     skills.append(s);
 
-    Json::Value nodes(Json::arrayValue);
-    parseJsonText(nodesText, nodes);
-    if (nodes.isArray())
+    for (const auto &node : onlineNodes)
     {
-        for (Json::ArrayIndex i = 0; i < nodes.size(); ++i)
-        {
-            Json::Value n(Json::objectValue);
-            n["id"] = "node:" + nodes[i].get("name", "").asString();
-            n["name"] = nodes[i].get("name", "node").asString();
-            n["description"] = "远端执行节点: " + nodes[i].get("target", "").asString();
-            n["tags"] = Json::Value(Json::arrayValue);
-            n["tags"].append("node");
-            skills.append(n);
-        }
+        Json::Value n(Json::objectValue);
+        n["id"] = "node:" + node.name;
+        n["name"] = node.name.empty() ? string("node") : node.name;
+        n["description"] = "远端执行节点: " + node.target;
+        n["tags"] = Json::Value(Json::arrayValue);
+        n["tags"].append("node");
+        skills.append(n);
     }
     card["skills"] = skills;
     // 不声明 securitySchemes: 客户端证书(mTLS)已移除; 会话 token 通过 cookie / Bearer 传递。
@@ -2565,7 +2544,7 @@ Json::Value JZAgentHttpServer::agentCardJson(const string &id) const
     meta["firstSeen"] = (Json::Int64)firstSeen;
     meta["lastSeen"] = (Json::Int64)lastSeen;
     meta["connects"] = connects;
-    meta["nodes"] = nodes.isArray() ? nodes : Json::Value(Json::arrayValue);
+    meta["nodes"] = hubToJson(onlineNodes);
     card["metadata"] = meta;
     return card;
 }
@@ -2630,11 +2609,12 @@ void JZAgentHttpServer::onApiAgentSystemPrompt(JZHttpServerClient *client, const
     // ctx 里那份存档是持久的, 事件缺什么就用同一个 taskId 的存档补(取最后一条)。
     if ((prompt.empty() || skills.empty() || tools.empty()) && !rec->contextId.empty())
     {
-        const Json::Value s = m_cliLink->systemPromptRecord(rec->contextId, taskId);
-        if (s.isObject())
+        const SystemPrompt saved = m_cliLink->systemPromptRecord(rec->contextId, taskId);
+        if (!saved.taskId.empty())
         {
+            const Json::Value s = systemPromptToJson(saved);
             if (prompt.empty())
-                prompt = s.get("text", "").asString();
+                prompt = saved.text;
             if (skills.empty() && s["skills"].isArray())
                 skills = s["skills"];
             if (tools.empty() && s["tools"].isArray())
@@ -3545,8 +3525,8 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
             return 409;
         }
         // 续聊上下文以 ctx 文件为准: 没有就没法真正接着聊, 不要静默当新会话跑。
-        Json::Value savedCtx = m_cliLink->loadContextFile(contRec->contextId);
-        if (!savedCtx.isObject() || !savedCtx["history"].isArray() || savedCtx["history"].empty())
+        const TaskContext savedCtx = m_cliLink->loadContextFile(contRec->contextId);
+        if (savedCtx.history.empty())
         {
             error = "任务 " + contId + " 没有可继续的上下文";
             ack["error"] = error;
@@ -3618,7 +3598,7 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     JZAgentCliServer::TaskRecord *recCtx = m_cliLink->findTask(taskId);
     Json::Value submitCtx;
     if (recCtx)
-        submitCtx = m_cliLink->loadContextFile(recCtx->contextId);
+        submitCtx = taskContextToJson(m_cliLink->loadContextFile(recCtx->contextId));
     // 压缩只影响"发给模型的这一段": ctx 文件保留完整历史(聊天记录要用),
     // 取上下文时从最后一条 summary 开始截 —— 摘要在内, 它前面的都是被压缩掉的旧消息。
     trimHistoryToLastSummary(submitCtx);

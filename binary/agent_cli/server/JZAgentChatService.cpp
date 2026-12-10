@@ -1493,9 +1493,8 @@ void JZAgentHttpServer::onApiAdminChatContext(JZHttpServerClient *client, const 
             }
             o["lastMs"] = (Json::Int64)r.startMs;
             o["msgCount"] = 0;
-            Json::Value ctx = m_cliLink->loadContextFile(r.contextId);
-            if (ctx.isObject() && ctx["history"].isArray())
-                o["msgCount"] = (int)ctx["history"].size();
+            const TaskContext ctx = m_cliLink->loadContextFile(r.contextId);
+            o["msgCount"] = (int)ctx.history.size();
             // 当前上下文大小: 取该链最后一条任务带回的 usage.context_tokens
             // (= cli 的 windowTokens(), 最后一轮真正会发给模型的量), 和控制台的上下文圈同口径。
             // 老任务没有 usage 或模型不上报时为 0, 网页退化成 "—"。
@@ -1552,8 +1551,8 @@ void JZAgentHttpServer::onApiAdminChatContext(JZHttpServerClient *client, const 
     }
 
     // compress: 下发 compress_only 维护任务
-    Json::Value ctx = m_cliLink->loadContextFile(ctxId);
-    const int histCount = (ctx.isObject() && ctx["history"].isArray()) ? (int)ctx["history"].size() : 0;
+    const TaskContext ctx = m_cliLink->loadContextFile(ctxId);
+    const int histCount = (int)ctx.history.size();
     if (histCount == 0)
     {
         respondJson(client, req, 400, Json::Value("没有可压缩的上下文(该代还没产生对话)"));

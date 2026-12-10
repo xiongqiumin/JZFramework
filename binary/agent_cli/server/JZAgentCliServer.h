@@ -26,9 +26,17 @@
 #include "JZNet/JZNetPacket.h"
 #include "JZAgentHubPacket.h"   // 控制面包类型(信号参数需要完整类型)
 #include "JZAgentTaskStore.h"   // 任务历史: SQLite 摘要库(JZAgentTaskRecord)
+#include "jz_hub_protocol_pb.h" // 控制面载荷 + ctx 结构(jz_proto_json.py 生成)
 #include "json/json.h"
 
+using jz_hub::SystemPrompt;
+using jz_hub::TaskContext;
+
 class JZNetServer;
+
+// 结构 -> Json::Value 只用于 API/SSE 出参与控制面提交(业务侧一律用结构)
+Json::Value taskContextToJson(const TaskContext &ctx);
+Json::Value systemPromptToJson(const SystemPrompt &s);
 
 // 已上线的一台 agent_cli(控制面连接)的视图
 struct JZCliServerOnlineAgent
@@ -41,8 +49,8 @@ struct JZCliServerOnlineAgent
     std::string project;       // 项目名(cli 上报): 一个 cli 一个 project
     std::string modelName;
     int contextWindow = 0;        // 当前模型上下文窗口(cli 上报)
-    std::string modelWindows;     // 各模型窗口 JSON 对象字符串(cli 上报)
-    std::string nodes;         // 节点清单 JSON 数组字符串(cli 上报)
+    std::map<std::string, int32_t> modelWindows;  // 各模型 contextWindow(cli 上报)
+    std::vector<jz_hub::NodeInfo> nodes;          // 节点清单(cli 上报)
     bool busy = false;
     int round = 0;
     std::string taskId;
@@ -80,7 +88,7 @@ public:
     // ---- 在线表(连接是 cli 通信的状态, 归本类所有) ----
     void registerHello(uint64_t conn, const JZHubPackHello &hello, int64_t lastSeen);
     void updateHeartbeat(uint64_t conn, bool busy, int round, const std::string &taskId,
-                         const std::string &nodes, int64_t lastSeen);
+                         const std::vector<jz_hub::NodeInfo> &nodes, int64_t lastSeen);
     JZCliServerOnlineAgent *agentOf(uint64_t conn);
     const JZCliServerOnlineAgent *agentOf(uint64_t conn) const;
     uint64_t connOf(const std::string &agentId) const;
@@ -115,16 +123,15 @@ public:
 
     // ---- 会话上下文存档: 一个 contextId 一个文件(data/ctx/<id>.json, 内容是 JSONL) ----
     std::string contextFile(const std::string &contextId) const;
-    Json::Value loadContextFile(const std::string &contextId) const;   // 没有 → null
-    // 追加一条记录(一行): 只写新字节, 不重写已有内容。
-    void appendContextRecord(const std::string &contextId, const Json::Value &rec);
+    // 读整档合成结构: history 为空 = 没有可继续的上下文。业务侧只见结构, 不见 Json::Value。
+    TaskContext loadContextFile(const std::string &contextId) const;
     void applyContextMessage(const std::string &taskId, const Json::Value &msg);
     // 系统提示词(含 skills/tools)也落 ctx: 任务记录会被裁, ctx 是唯一真源,
     // 事后拿 taskId 还能回查"这一轮到底给模型发了什么"。⚠ 纯存档: 只写不读回,
     // 不进 ctx 主体(loadContextFile 跳过该记录), 只有网页/排查经 systemPromptRecord 取。
     void applyContextSystemPrompt(const std::string &taskId, const Json::Value &data);
-    // 按 taskId 取 ctx 里那条系统提示词存档(现读文件; 没有 → null)。仅用于显示。
-    Json::Value systemPromptRecord(const std::string &contextId, const std::string &taskId) const;
+    // 按 taskId 取 ctx 里那条系统提示词存档(现读文件; taskId 为空 = 没有)。仅用于显示。
+    SystemPrompt systemPromptRecord(const std::string &contextId, const std::string &taskId) const;
     void dropContextIfUnused(const std::string &contextId);
 
     // ---- 运行中任务执行状态(无响应超时判定) ----
@@ -206,7 +213,7 @@ private:
     std::vector<std::string> m_taskOrder;           // 插入顺序(裁剪最老的)
     JZAgentTaskStore m_taskStore;                   // 摘要常驻, 详情按需解析
     std::string m_ctxDir;                    // <dataDir>/ctx
-    std::map<std::string, Json::Value> m_contextCache;
+    std::map<std::string, TaskContext> m_contextCache;
     std::map<std::string, RunningTask> m_runningTasks;  // taskId -> 执行状态
 };
 

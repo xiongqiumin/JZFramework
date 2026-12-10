@@ -5,22 +5,149 @@
 #include "JZDateTime.h"          // currentMSecsSinceEpoch
 #include "JZDebug.h"
 #include "JZDir.h"               // mkpath(data/ctx)
+#include "JZJsonStream.h"        // 落盘 JSON 的字段读取统一走它: 类型不符只记错, 不抛异常
 #include "JZPlatform.h"          // getTickCountMs
 #include "JZNet/JZNetServer.h"
 
 #include <algorithm>
 #include <cstdio>        // remove/rename: ctx 整档重写
+#include <cstring>       // memcpy/memcmp: ctx 二进制头
 #include <ctime>         // localtime_s: 计费高峰系数
 #include <fstream>
 #include <sstream>
 
 using namespace std;
+using namespace jz_hub;          // 控制面载荷 + ctx 结构
 
 // ---- 任务记录本地 helper(与 http 域共用口径, 各自编译单元内 static) ----
 static bool parseJsonText(const string &text, Json::Value &out)
 {
     Json::Reader reader;
     return reader.parse(text, out) && !out.isNull();
+}
+
+// 任务事件里的字段读取走 JZJsonStream: 类型不符只记错, 不抛异常。
+static string jsonStringField(const Json::Value &v, const char *name)
+{
+    JZJsonStream s(&v);
+    string out;
+    s.readMemberDefault(name, out, string());
+    return out;
+}
+
+static Json::Int64 jsonIntField(const Json::Value &v, const char *name)
+{
+    JZJsonStream s(&v);
+    Json::Int64 out = 0;
+    s.readMemberDefault(name, out, (Json::Int64)0);
+    return out;
+}
+
+// ---- 入站边界: cli 上报的 Json::Value -> ctx 结构(业务侧只碰结构) ----
+// content 可能是 string, 也可能是多模态数组
+//   [{type:text,text:...},{type:image_url,image_url:{url:data:image/...}}]
+// 归一成结构里的 string: 拼 text 段, 图片段用占位符, 不把 base64 写进存档。
+static string contentTextFromJson(const Json::Value &msg)
+{
+    JZJsonStream s(&msg);
+    string text;
+    s.readMemberDefault("content", text, string());
+    if (!text.empty())
+        return text;
+    const Json::Value *arr = s.findValue("content");
+    if (!arr || !arr->isArray())
+        return string();
+    string out;
+    for (Json::ArrayIndex i = 0; i < arr->size(); ++i)
+    {
+        JZJsonStream ps(&(*arr)[i]);
+        string one, type;
+        ps.readMemberDefault("text", one, string());
+        ps.readMemberDefault("type", type, string());
+        out += one.empty() ? ((type == "image_url") ? "[图片]" : string()) : one;
+    }
+    return out;
+}
+
+static ContextMessage contextMessageFromJson(const Json::Value &msg)
+{
+    ContextMessage m;
+    JZJsonStream s(&msg);
+    s.readMemberDefault("kind", m.kind, string());
+    s.readMemberDefault("role", m.role, string());
+    s.readMemberDefault("at", m.at, (int64_t)0);
+    s.readMemberDefault("id", m.id, (int64_t)0);
+    s.readMemberDefault("seq", m.seq, (int64_t)0);
+    s.readMemberDefault("error", m.error, string());
+    m.content = contentTextFromJson(msg);
+
+    const Json::Value *calls = s.findValue("tool_calls");
+    if (calls && calls->isArray())
+    {
+        for (Json::ArrayIndex i = 0; i < calls->size(); ++i)
+        {
+            JZJsonStream cs(&(*calls)[i]);
+            ToolCall tc;
+            cs.readMemberDefault("id", tc.id, string());
+            const Json::Value *fn = cs.findValue("function");
+            if (fn)
+            {
+                JZJsonStream fs(fn);
+                fs.readMemberDefault("name", tc.name, string());
+                fs.readMemberDefault("arguments", tc.args, string());
+            }
+            m.tool_calls.push_back(tc);
+        }
+    }
+    const Json::Value *responses = s.findValue("tool_response");
+    if (responses && responses->isArray())
+    {
+        for (Json::ArrayIndex i = 0; i < responses->size(); ++i)
+        {
+            JZJsonStream rs(&(*responses)[i]);
+            ToolResult tr;
+            rs.readMemberDefault("id", tr.id, string());
+            rs.readMemberDefault("ok", tr.ok, false);
+            rs.readMemberDefault("result", tr.result, string());
+            m.tool_response.push_back(tr);
+        }
+    }
+    return m;
+}
+
+// skills/tools 在存档里按 JSON 数组文本保真(出参时再 parse 回 Json::Value)
+static string jsonArrayText(const Json::Value &v)
+{
+    return v.isArray() ? Json::FastWriter().write(v) : string("[]");
+}
+
+static Json::Value textToJsonArray(const string &text)
+{
+    Json::Value parsed;
+    if (parseJsonText(text, parsed) && parsed.isArray())
+        return parsed;
+    return Json::Value(Json::arrayValue);
+}
+
+Json::Value taskContextToJson(const TaskContext &ctx)
+{
+    Json::Value out(Json::objectValue);
+    JZJsonStream s(&out);
+    s << ctx;
+    return out;
+}
+
+Json::Value systemPromptToJson(const SystemPrompt &sp)
+{
+    Json::Value out(Json::objectValue);
+    JZJsonStream s(&out);
+    s << sp;
+    // 存档里 skills/tools 以 JSON 数组文本保真; 出参还原成数组(与旧 API 形状一致)
+    out.removeMember("skillsJson");
+    out.removeMember("toolsJson");
+    out["skills"] = textToJsonArray(sp.skillsJson);
+    out["tools"] = textToJsonArray(sp.toolsJson);
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -350,7 +477,8 @@ void JZAgentCliServer::registerHello(uint64_t conn, const JZHubPackHello &hello,
 }
 
 void JZAgentCliServer::updateHeartbeat(uint64_t conn, bool busy, int round,
-                                       const std::string &taskId, const std::string &nodes,
+                                       const std::string &taskId,
+                                       const std::vector<jz_hub::NodeInfo> &nodes,
                                        int64_t lastSeen)
 {
     auto it = m_onlineByConn.find(conn);
@@ -428,21 +556,15 @@ Json::Value JZAgentCliServer::onlineAgentsJson() const
         j["modelName"] = a.modelName;
         j["contextWindow"] = a.contextWindow;
         {
-            Json::Value mw;
-            Json::Reader reader;
-            if (reader.parse(a.modelWindows, mw) && mw.isObject())
+            Json::Value mw(Json::objectValue);
+            Json::Value list(Json::arrayValue);
+            for (const auto &kv : a.modelWindows)
             {
-                j["modelWindows"] = mw;
-                Json::Value list(Json::arrayValue);
-                for (const std::string &name : mw.getMemberNames())
-                    list.append(name);
-                j["modelList"] = list;
+                mw[kv.first] = kv.second;
+                list.append(kv.first);
             }
-            else
-            {
-                j["modelWindows"] = Json::Value(Json::objectValue);
-                j["modelList"] = Json::Value(Json::arrayValue);
-            }
+            j["modelWindows"] = mw;
+            j["modelList"] = list;
         }
         j["busy"] = a.busy;
         j["round"] = a.round;
@@ -451,12 +573,7 @@ Json::Value JZAgentCliServer::onlineAgentsJson() const
         j["lastSeen"] = (Json::Int64)a.lastSeen;
         j["lastEventType"] = a.lastEventType;
         j["lastEvent"] = a.lastEventData;   // JSON 字符串(已按包上限裁过)
-        Json::Value nodes;
-        Json::Reader r;
-        if (r.parse(a.nodes, nodes))
-            j["nodes"] = nodes;
-        else
-            j["nodes"] = Json::Value(Json::arrayValue);
+        j["nodes"] = hubToJson(a.nodes);
         arr.append(j);
     }
     return arr;
@@ -541,13 +658,18 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
     if (type == HubPack_taskEvent)
     {
         JZHubPackTaskEvent *ev = (JZHubPackTaskEvent *)pack.get();
-        std::string data;
-        if (!hubPackZipDecode(ev->data, ev->encoding, data))
-            return;
         Json::Value evData;
-        Json::Reader reader;
-        if (!reader.parse(data, evData))
-            evData = Json::Value(data);   // 解不开就当成一段纯文本事件传下去
+        if (ev->type == "context_history" && ev->data.context_history.isSome())
+        {
+            // 子结构本身就是整条 ContextMessage, 直接还原(不能走扁平 TaskEventData)
+            JZJsonStream cjs(&evData);
+            cjs << ev->data.context_history.value();
+        }
+        else
+            evData = hubToJson(ev->data);   // 线上结构 -> 业务层 JSON
+        std::string data = Json::FastWriter().write(evData);
+        while (!data.empty() && (data.back() == '\n' || data.back() == '\r'))
+            data.pop_back();
         if (ev->type == "context_history")
         {
             // 模型上下文增量: 只更新 ctx 文件, 不进 Task.events/SSE 过程流。
@@ -584,20 +706,7 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         agent->busy = false;
         agent->taskId.clear();
 
-        std::string resultText;
-        if (!hubPackZipDecode(end->result, end->encoding, resultText))
-        {
-            resultText.clear();
-            jzWarning() << "taskEnd 解压失败: " << end->taskId;
-        }
-        Json::Value result;
-        Json::Reader reader;
-        if (!reader.parse(resultText, result) || !result.isObject())
-        {
-            result = Json::Value(Json::objectValue);
-            result["status"] = "failed";
-            result["error"] = "cli 返回的任务结果不是合法 JSON";
-        }
+        Json::Value result = hubToJson(end->result);
         recordEnd(end->taskId, result);   // 落记录 + 计费
         clearTaskRunning(end->taskId);
         sigTaskEnd.emit(end->taskId, result);   // http: SSE 终态 + 群聊回帖 + 挂起请求回包
@@ -707,16 +816,13 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
     if (r.taskId.empty())
         return out;
 
-    Json::Value ctx;
+    TaskContext ctx;
     auto it = m_contextCache.find(r.contextId);
     if (it != m_contextCache.end())
         ctx = it->second;
     else if (!r.contextId.empty())
         ctx = loadContextFile(r.contextId);
-    if (!ctx.isObject())
-        return out;
-    const Json::Value &hist = ctx["history"];
-    if (!hist.isArray())
+    if (ctx.history.empty())
         return out;
 
     auto pushEvent = [&out](const char *type, Json::Value data, Json::Int64 at, const Json::Value &id)
@@ -730,80 +836,62 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
         out.append(e);
     };
 
-    for (const auto &m : hist)
+    for (const auto &m : ctx.history)
     {
-        if (!m.isObject())
-            continue;
-        if (m.get("taskId", "").asString() != r.taskId)
+        if (m.taskId != r.taskId)
             continue;   // 别的任务的消息(同一条会话的上一轮)
-        const string kind = m.get("kind", "").asString();
-        if (kind == "summary")
+        if (m.kind == "summary")
             continue;   // 压缩摘要是内部消息, 不进界面
-        const string role = m.get("role", "").asString();
-        const Json::Int64 at = m.get("at", (Json::Int64)0).asInt64();
-        const Json::Int64 mid = m.get("id", (Json::Int64)0).asInt64();
+        const Json::Int64 at = m.at, mid = m.id;
 
-        if (role == "thinking")
+        if (m.role == "thinking")
         {
             Json::Value d(Json::objectValue);
-            d["text"] = m.get("content", "").asString();
+            d["text"] = m.content;
             pushEvent("thinking", d, at, mid);
             continue;
         }
-        if (role == "error")
+        if (m.role == "error")
         {
             Json::Value d(Json::objectValue);
-            d["text"] = m.get("content", "").asString();
-            const string code = m.get("error", "").asString();
-            if (!code.empty())
-                d["code"] = code;
-            if (code == "cancel")
+            d["text"] = m.content;
+            if (!m.error.empty())
+                d["code"] = m.error;
+            if (m.error == "cancel")
                 d["canceled"] = true;
             pushEvent("error", d, at, mid);
             continue;
         }
-        if (role == "user")
+        if (m.role == "user")
         {
             Json::Value d(Json::objectValue);
-            d["text"] = m.get("content", "").asString();
+            d["text"] = m.content;
             pushEvent("user_msg", d, at, mid);
             continue;
         }
-        if (role == "assistant")
+        if (m.role == "assistant")
         {
-            const string content = m.get("content", "").asString();
-            if (!content.empty())
+            if (!m.content.empty())
             {
                 Json::Value d(Json::objectValue);
-                d["text"] = content;
+                d["text"] = m.content;
                 pushEvent("reply", d, at, mid);
             }
-            const Json::Value &calls = m["tool_calls"];
-            if (calls.isArray())
+            for (const auto &tc : m.tool_calls)
             {
-                for (const auto &tc : calls)
-                {
-                    Json::Value d(Json::objectValue);
-                    Json::Value tcid = tc.get("id", "");
-                    d["id"] = tcid.asString();
-                    const Json::Value &fn = tc["function"];
-                    d["name"] = fn.get("name", "").asString();
-                    d["args"] = fn.get("arguments", "").asString();
-                    pushEvent("tool_call", d, at, tcid);
-                }
+                Json::Value d(Json::objectValue);
+                d["id"] = tc.id;
+                d["name"] = tc.name;
+                d["args"] = tc.args;
+                pushEvent("tool_call", d, at, Json::Value(tc.id));
             }
-            const Json::Value &responses = m["tool_response"];
-            if (responses.isArray())
+            for (const auto &tr : m.tool_response)
             {
-                for (const auto &rr : responses)
-                {
-                    Json::Value d(Json::objectValue);
-                    Json::Value rid = rr.get("id", "");
-                    d["id"] = rid.asString();
-                    d["ok"] = rr.get("ok", false).asBool();
-                    d["result"] = rr.get("result", "").asString();
-                    pushEvent("tool_result", d, at, rid);
-                }
+                Json::Value d(Json::objectValue);
+                d["id"] = tr.id;
+                d["ok"] = tr.ok;
+                d["result"] = tr.result;
+                pushEvent("tool_result", d, at, Json::Value(tr.id));
             }
             continue;
         }
@@ -816,28 +904,23 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
 JZAgentCliServer::LastMessage JZAgentCliServer::lastHistory(const TaskRecord &r) const
 {
     LastMessage out;
-    Json::Value ctx;
+    TaskContext ctx;
     auto it = m_contextCache.find(r.contextId);
     if (it != m_contextCache.end())
         ctx = it->second;
     else if (!r.contextId.empty())
         ctx = loadContextFile(r.contextId);
-    if (!ctx.isObject())
+    if (ctx.history.empty())
         return out;
-    const Json::Value &hist = ctx["history"];
-    if (!hist.isArray())
-        return out;
-    for (int i = (int)hist.size() - 1; i >= 0; --i)
+    for (int i = (int)ctx.history.size() - 1; i >= 0; --i)
     {
-        const Json::Value &m = hist[i];
-        if (!m.isObject())
+        const ContextMessage &m = ctx.history[i];
+        if (m.taskId != r.taskId)
             continue;
-        if (m.get("taskId", "").asString() != r.taskId)
+        if (m.kind == "summary")
             continue;
-        if (m.get("kind", "").asString() == "summary")
-            continue;
-        out.role = m.get("role", "").asString();
-        out.error = m.get("error", "").asString();
+        out.role = m.role;
+        out.error = m.error;
         return out;
     }
     return out;
@@ -904,12 +987,54 @@ int JZAgentCliServer::deleteTasksOfAgent(const std::string &agentId)
     return removed;
 }
 
-// ---- 会话上下文存档: data/ctx/<contextId>.json, 一个会话一个文件 ----
-// 内容是 JSONL, 一行一条记录, 只追加:
-//   {"t":"msg","m":{...}}     一条历史消息
-//   {"t":"usage","u":{...}}   usage 快照(读到就覆盖)
-//   {"t":"system","s":{...}}  某轮任务的系统提示词(+skills/tools), 按 taskId 回查
-// 一条消息只追加一次(代价 O(1)); 崩在写一半也只毁掉最后一行, 其余照样能读。
+// ---- 会话上下文存档: data/ctx/<contextId>.bin, 一个会话一个文件 ----
+// 二进制记录流(只追加): [4B magic "JZCT"][u32 version]
+//   每条 [u8 type][u32 size][payload = JZDataStream 序列化的结构]
+//   type: 1=ContextMessage, 2=ContextUsage, 3=SystemPrompt, 4=contextHash(string)
+//   hash 单独一条, 取最后一条覆盖(后写的才是"最后一条消息之后"的指纹)。
+// 崩在写一半只会毁掉尾记录(size 校验失败跳过), 前面的照样能读。
+namespace
+{
+const char kCtxMagic[4] = {'J', 'Z', 'C', 'T'};
+const uint32_t kCtxVersion = 1;
+enum CtxRecordType : uint8_t
+{
+    CtxMsg = 1,
+    CtxUsage = 2,
+    CtxSystem = 3,
+    CtxHash = 4,
+};
+
+// 一条记录的字节: [u8 type][u32 size][裸 payload]
+// payload 是结构序列化后的字节, 不通过 JZByteArray 再包一层(否则双重长度前缀)。
+static JZByteArray encodeCtxRecord(uint8_t type, const JZByteArray &payload)
+{
+    JZByteArray out;
+    out.append((const char *)&type, sizeof(type));
+    const uint32_t size = (uint32_t)payload.size();
+    out.append((const char *)&size, sizeof(size));
+    out.append(payload.constData(), payload.size());
+    return out;
+}
+
+// 确保文件有头; 没有就写一个。返回是否已就绪。
+static bool ensureCtxHeader(const string &path)
+{
+    {
+        ifstream chk(path, ios::binary | ios::ate);
+        if (chk && chk.tellg() >= (std::streamoff)(sizeof(kCtxMagic) + sizeof(uint32_t)))
+            return true;
+    }
+    ofstream ofs(path, ios::binary | ios::trunc);
+    if (!ofs)
+        return false;
+    ofs.write(kCtxMagic, sizeof(kCtxMagic));
+    uint32_t ver = kCtxVersion;
+    ofs.write((const char *)&ver, sizeof(ver));
+    return ofs.good();
+}
+} // namespace
+
 string JZAgentCliServer::contextFile(const string &contextId) const
 {
     string safe;
@@ -923,127 +1048,108 @@ string JZAgentCliServer::contextFile(const string &contextId) const
         safe = "ctx";
     if (safe != contextId)
         safe += "-" + to_string(std::hash<string>()(contextId));
-    return m_ctxDir + "/" + safe + ".json";
+    return m_ctxDir + "/" + safe + ".bin";
 }
 
-// 追加一条记录(一行)。只写新字节, 不碰已有内容。
-void JZAgentCliServer::appendContextRecord(const string &contextId, const Json::Value &rec)
+// 追加一条二进制记录。只写新字节, 不碰已有内容。
+static void appendCtxRecord(const string &path, uint8_t type, const JZByteArray &payload)
 {
-    if (m_ctxDir.empty() || contextId.empty() || !rec.isObject())
-        return;
-    const string path = contextFile(contextId);
-
-    // 上次崩在写一半时尾行没有换行, 新记录会粘上去一起作废: 先补一个换行,
-    // 让那半行自成一个坏行(读时跳过), 这条不受影响。
-    bool needNewline = false;
+    if (!ensureCtxHeader(path))
     {
-        ifstream chk(path, ios::binary | ios::ate);
-        if (chk)
-        {
-            const std::streamoff n = chk.tellg();
-            if (n > 0)
-            {
-                chk.seekg(n - 1);
-                char c = 0;
-                if (chk.get(c))
-                    needNewline = (c != '\n');
-            }
-        }
+        jzWarning() << "会话上下文建头失败:" << path.c_str();
+        return;
     }
-
+    const JZByteArray rec = encodeCtxRecord(type, payload);
     ofstream ofs(path, ios::binary | ios::app);
     if (!ofs)
     {
         jzWarning() << "会话上下文追加失败:" << path.c_str();
         return;
     }
-    if (needNewline)
-        ofs << '\n';
-    ofs << Json::FastWriter().write(rec);
+    ofs.write(rec.constData(), rec.size());
     ofs.flush();
     if (!ofs)
-        jzWarning() << "会话上下文追加失败(可能只写了半行):" << path.c_str();
+        jzWarning() << "会话上下文追加失败(可能只写了半条):" << path.c_str();
 }
 
-Json::Value JZAgentCliServer::loadContextFile(const string &contextId) const
+template <class T>
+static void appendCtxStruct(const string &path, uint8_t type, const T &value)
 {
+    JZByteArray payload;
+    {
+        JZDataStream s(&payload, JZ::WriteOnly);
+        s << value;
+    }
+    appendCtxRecord(path, type, payload);
+}
+
+TaskContext JZAgentCliServer::loadContextFile(const string &contextId) const
+{
+    TaskContext ctx;
     if (m_ctxDir.empty() || contextId.empty())
-        return Json::Value();
+        return ctx;
     const string path = contextFile(contextId);
     ifstream ifs(path, ios::binary);
     if (!ifs)
-        return Json::Value();      // 没存过(新会话 / 老记录 / 已清理): 从零开始
+        return ctx;                // 没存过(新会话 / 老记录 / 已清理): 从零开始
 
-    Json::Value ctx;               // 逐行拼出来的 ctx; null = 一行都没读到
-    auto ensureCtx = [&ctx]() -> Json::Value &
-    {
-        if (!ctx.isObject())
-        {
-            ctx = Json::Value(Json::objectValue);
-            ctx["history"] = Json::Value(Json::arrayValue);
-        }
-        else if (!ctx["history"].isArray())
-            ctx["history"] = Json::Value(Json::arrayValue);
+    string all((istreambuf_iterator<char>(ifs)), istreambuf_iterator<char>());
+    const size_t headerSize = sizeof(kCtxMagic) + sizeof(uint32_t);
+    if (all.size() < headerSize || memcmp(all.data(), kCtxMagic, sizeof(kCtxMagic)) != 0)
+        return ctx;                // 老格式 / 坏头: 当新会话(不做兼容)
+    uint32_t ver = 0;
+    memcpy(&ver, all.data() + sizeof(kCtxMagic), sizeof(ver));
+    if (ver != kCtxVersion)
         return ctx;
-    };
-    auto appendMsg = [&ensureCtx](const Json::Value &m)
-    {
-        if (m.isObject())
-            ensureCtx()["history"].append(m);
-    };
 
-    string line;
-    int badLines = 0;
-    while (std::getline(ifs, line))
+    int badRecords = 0;
+    size_t pos = headerSize;
+    while (pos + 5 <= all.size())
     {
-        if (line.empty() || line == "\r")
-            continue;
-        Json::Value j;
-        if (!parseJsonText(line, j) || !j.isObject())
+        const uint8_t type = (uint8_t)all[pos];
+        uint32_t size = 0;
+        memcpy(&size, all.data() + pos + 1, sizeof(size));
+        pos += 5;
+        if (size > all.size() - pos)
         {
-            ++badLines;            // 崩在写一半的尾行 / 脏行: 只丢这一条
-            continue;
+            ++badRecords;          // 崩在写一半的尾记录: 后续也没法对齐了
+            break;
         }
-        const string t = j.get("t", "").asString();
-        if (t == "msg")
-        {
-            appendMsg(j["m"]);
-            continue;
-        }
-        if (t == "usage")
-        {
-            ensureCtx()["usage"] = j["u"];
-            continue;
-        }
-        if (t == "system")
-        {
-            // 系统提示词存档: 只给网页显示/排查回查(systemPromptRecord 直接扫文件),
-            // 不进 ctx 主体 —— 不缓存、不参与拼历史, 也就不可能被下发。
-            continue;
-        }
-        if (t == "hash")
-        {
-            // 上下文指纹(cli 每轮回传): 只用于"下次派活时校验", 不进 history。
-            // 取最后一行: ctx 是追加写的, 后写的才是"最后一条消息之后"的指纹。
-            ensureCtx()["contextHash"] = j["h"];
-            continue;
-        }
-        ++badLines;
-    }
+        JZByteArray payload(all.data() + pos, (int)size);
+        pos += size;
 
-    if (!ctx.isObject())
-        return Json::Value();      // 全是坏行: 当新会话
-    if (!ctx["usage"].isObject())
-    {
-        ctx["usage"] = Json::Value(Json::objectValue);
-        ctx["usage"]["prompt_tokens"] = 0;
-        ctx["usage"]["completion_tokens"] = 0;
-        ctx["usage"]["total_tokens"] = 0;
-        ctx["usage"]["cached_tokens"] = 0;
+        JZDataStream s(&payload);
+        if (type == CtxMsg)
+        {
+            ContextMessage m;
+            s >> m;
+            if (!s.isError())
+                ctx.history.push_back(m);
+            else
+                ++badRecords;
+        }
+        else if (type == CtxUsage)
+        {
+            s >> ctx.usage;
+            if (s.isError())
+                ++badRecords;
+        }
+        else if (type == CtxSystem)
+        {
+            // 系统提示词存档: 只给网页回查(systemPromptRecord 扫文件), 不进 ctx 主体。
+        }
+        else if (type == CtxHash)
+        {
+            s >> ctx.contextHash;  // 取最后一条: 后写的才是最新指纹
+            if (s.isError())
+                ++badRecords;
+        }
+        else
+            ++badRecords;
     }
-    if (badLines > 0)
-        jzWarning() << "会话上下文跳过 " << to_string(badLines).c_str()
-                    << " 行坏记录:" << path.c_str();
+    if (badRecords > 0)
+        jzWarning() << "会话上下文跳过 " << to_string(badRecords).c_str()
+                    << " 条无法识别的记录:" << path.c_str();
     return ctx;
 }
 
@@ -1054,56 +1160,29 @@ void JZAgentCliServer::applyContextMessage(const string &taskId, const Json::Val
         return;
 
     const string &id = r->contextId;
-    Json::Value ctx;
+    TaskContext ctx;
     auto it = m_contextCache.find(id);
     if (it != m_contextCache.end())
         ctx = it->second;
     else
         ctx = loadContextFile(id);
-    if (!ctx.isObject())
-        ctx = Json::Value(Json::objectValue);
-    if (!ctx.isMember("history") || !ctx["history"].isArray())
-        ctx["history"] = Json::Value(Json::arrayValue);
-    if (!ctx.isMember("usage") || !ctx["usage"].isObject())
-    {
-        ctx["usage"] = Json::Value(Json::objectValue);
-        ctx["usage"]["prompt_tokens"] = 0;
-        ctx["usage"]["completion_tokens"] = 0;
-        ctx["usage"]["total_tokens"] = 0;
-        ctx["usage"]["cached_tokens"] = 0;
-    }
 
-    Json::Value stamped = msg;
-    // 上下文指纹是给"下次派活校验"用的元信息: 不进历史(不发给模型, fromJson 也不认)。
-    const string ctxHash = msg.get("contextHash", "").asString();
-    stamped.removeMember("contextHash");
-    stamped["taskId"] = taskId;
+    ContextMessage m = contextMessageFromJson(msg);
+    m.taskId = taskId;
+    // 上下文指纹是给"下次派活校验"用的元信息: 不进历史, 另落一行 hash。
+    const string ctxHash = jsonStringField(msg, "contextHash");
     // 群聊派活: 这条 user 消息对应群里的 seq(创建/续聊时记的游标)。盖上以后才能拿它
-    // 和 channel_meta.last_msg_seq 对账, 判断上下文有没有缺条。cli 侧 fromJson 不认这个
-    // 字段, 不会传给模型。
-    if (stamped.get("role", "").asString() == "user" && !stamped.isMember("seq")
-        && r->billing.isObject())
-    {
-        const Json::Int64 seq = r->billing.get("lastMsgSeq", (Json::Int64)0).asInt64();
-        if (seq > 0)
-            stamped["seq"] = seq;
-    }
+    // 和 channel_meta.last_msg_seq 对账, 判断上下文有没有缺条。
+    if (m.role == "user" && m.seq == 0 && r->billing.isObject())
+        m.seq = jsonIntField(r->billing, "lastMsgSeq");
 
-    ctx["history"].append(stamped);
-
-    // 落盘只追加这一条, 不再整档重写。
-    Json::Value rec(Json::objectValue);
-    rec["t"] = "msg";
-    rec["m"] = stamped;
-    appendContextRecord(id, rec);
+    ctx.history.push_back(m);
+    const string path = contextFile(id);
+    appendCtxStruct(path, CtxMsg, m);
     if (!ctxHash.empty())
     {
-        // 另落一行指纹: 与消息分开存, 加载时只更新"本 ctx 的最新指纹", 不进历史。
-        ctx["contextHash"] = ctxHash;
-        Json::Value href(Json::objectValue);
-        href["t"] = "hash";
-        href["h"] = ctxHash;
-        appendContextRecord(id, href);
+        ctx.contextHash = ctxHash;
+        appendCtxStruct(path, CtxHash, ctxHash);
     }
     m_contextCache[id] = ctx;
 }
@@ -1117,44 +1196,49 @@ void JZAgentCliServer::applyContextSystemPrompt(const string &taskId, const Json
     // 一条记录 = 一轮任务的那份提示词。text 是真正发给模型的内容(dumpSystemPrompt),
     // skills/tools 是当时实际加载/注册的表 —— 它们只存在于 cli 进程, 事后就没了。
     // 纯存档: 只往文件尾追加一行, 既不进 m_contextCache, 也不参与下发。
-    Json::Value entry(Json::objectValue);
-    entry["taskId"] = taskId;
-    entry["at"] = (Json::Int64)JZDateTime::currentMSecsSinceEpoch();
-    entry["text"] = data.get("text", "").asString();
-    entry["skills"] = (data["skills"].isArray()) ? data["skills"] : Json::Value(Json::arrayValue);
-    entry["tools"] = (data["tools"].isArray()) ? data["tools"] : Json::Value(Json::arrayValue);
-
-    Json::Value rec(Json::objectValue);
-    rec["t"] = "system";
-    rec["s"] = entry;
-    appendContextRecord(r->contextId, rec);
+    SystemPrompt sp;
+    sp.taskId = taskId;
+    sp.at = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    sp.text = jsonStringField(data, "text");
+    sp.skillsJson = jsonArrayText(data["skills"]);
+    sp.toolsJson = jsonArrayText(data["tools"]);
+    appendCtxStruct(contextFile(r->contextId), CtxSystem, sp);
 }
 
 // 系统提示词存档只给网页显示/排查用: 现读文件、按 taskId 取最后一条(续聊会追加多条),
 // 从不经 ctx 对象, 所以谁也不可能把它拼进下发给 cli 的历史里。
-Json::Value JZAgentCliServer::systemPromptRecord(const string &contextId, const string &taskId) const
+SystemPrompt JZAgentCliServer::systemPromptRecord(const string &contextId, const string &taskId) const
 {
+    SystemPrompt out;
     if (m_ctxDir.empty() || contextId.empty() || taskId.empty())
-        return Json::Value();
+        return out;
 
     ifstream ifs(contextFile(contextId), ios::binary);
     if (!ifs)
-        return Json::Value();
+        return out;
+    string all((istreambuf_iterator<char>(ifs)), istreambuf_iterator<char>());
+    const size_t headerSize = sizeof(kCtxMagic) + sizeof(uint32_t);
+    if (all.size() < headerSize || memcmp(all.data(), kCtxMagic, sizeof(kCtxMagic)) != 0)
+        return out;
 
-    Json::Value out;
-    string line;
-    while (std::getline(ifs, line))
+    size_t pos = headerSize;
+    while (pos + 5 <= all.size())
     {
-        // 先做便宜的字符串预筛, 绝大多数 msg 行不用解析
-        if (line.find("\"system\"") == string::npos || line.find(taskId) == string::npos)
+        const uint8_t type = (uint8_t)all[pos];
+        uint32_t size = 0;
+        memcpy(&size, all.data() + pos + 1, sizeof(size));
+        pos += 5;
+        if (size > all.size() - pos)
+            break;
+        JZByteArray payload(all.data() + pos, (int)size);
+        pos += size;
+        if (type != CtxSystem)
             continue;
-        Json::Value j;
-        if (!parseJsonText(line, j) || !j.isObject() || j.get("t", "").asString() != "system")
-            continue;
-        const Json::Value &s = j["s"];
-        if (!s.isObject() || s.get("taskId", "").asString() != taskId)
-            continue;
-        out = s;
+        JZDataStream s(&payload);
+        SystemPrompt sp;
+        s >> sp;
+        if (!s.isError() && sp.taskId == taskId)
+            out = sp;              // 续聊会追加多条, 取最后一条
     }
     return out;
 }
@@ -1424,8 +1508,11 @@ void JZAgentCliServer::appendTaskEvent(TaskRecord *r, const string &type, const 
     // reply/thinking 是逐 token 来的: 攒成一整段再落一条, 否则 events 全是碎片。
     if (type == "reply" || type == "thinking")
     {
-        const string text = data.isString() ? data.asString()
-                          : (data.isObject() ? data.get("text", "").asString() : string());
+        JZJsonStream ds(&data);
+        string text;
+        ds >> text;                            // 常见形状: data 自身就是字符串
+        if (ds.isError())
+            text = jsonStringField(data, "text");  // 或 {text:...} 对象
         if (r->openKind == type)
         {
             r->openText += text;
@@ -1443,8 +1530,9 @@ void JZAgentCliServer::appendTaskEvent(TaskRecord *r, const string &type, const 
     e["seq"] = ++r->eventSeq;
     e["at"] = (Json::Int64)JZDateTime::currentMSecsSinceEpoch();
     e["type"] = type;
-    if (data.isObject() && data["id"].isString() && !data["id"].asString().empty())
-        e["id"] = data["id"];
+    const string eventId = jsonStringField(data, "id");
+    if (!eventId.empty())
+        e["id"] = eventId;
     e["data"] = data;
     r->events.push_back(toJsonLine(e));
     r->lastEventType = type;
@@ -1504,7 +1592,7 @@ Json::Value JZAgentCliServer::taskUsageTurn(const TaskRecord &r) const
         if (!u.isObject())
             return;
         for (const char *k : kKeys)
-            out[k] = out[k].asInt64() + u.get(k, 0).asInt64();
+            out[k] = jsonIntField(out, k) + jsonIntField(u, k);
     };
 
     addUsage(r.usage);
@@ -1516,7 +1604,7 @@ Json::Value JZAgentCliServer::taskUsageTurn(const TaskRecord &r) const
         Json::Value e;
         if (!parseJsonText(r.events[i], e) || !e.isObject())
             continue;
-        if (e.get("type", "").asString() == "user_msg")
+        if (jsonStringField(e, "type") == "user_msg")
         {
             hasUser = true;
             lastUser = i;
@@ -1529,13 +1617,16 @@ Json::Value JZAgentCliServer::taskUsageTurn(const TaskRecord &r) const
         Json::Value e;
         if (!parseJsonText(r.events[i], e) || !e.isObject())
             continue;
-        if (e.get("type", "").asString() != "context_compress")
+        if (jsonStringField(e, "type") != "context_compress")
             continue;
         Json::Value d = e["data"];
-        if (d.isString())
+        JZJsonStream ds(&d);
+        string raw;
+        ds >> raw;
+        if (!ds.isError())
         {
             Json::Value parsed;
-            if (parseJsonText(d.asString(), parsed))
+            if (parseJsonText(raw, parsed))
                 d = parsed;
         }
         addUsage(d);

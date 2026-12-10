@@ -783,15 +783,15 @@ void JZAgentCli::startServerLink()
     cfg.project = m_config.rootDir;      // project 就是工作区根目录
     cfg.modelName = m_config.selectedModel;
     cfg.contextWindow = jzCliContextWindow(m_config, m_config.selectedModel);
-    cfg.modelWindows = Json::FastWriter().write(modelWindowsJson());
-    while (!cfg.modelWindows.empty() && (cfg.modelWindows.back() == '\n' || cfg.modelWindows.back() == '\r'))
-        cfg.modelWindows.pop_back();
+    for (const auto &m : m_config.model.models)
+        if (m.contextWindow > 0)
+            cfg.modelWindows[m.name] = m.contextWindow;
     cfg.host = m_config.server.host;
     cfg.port = m_config.server.port;
     cfg.token = m_config.server.token;
 
     m_hub = new JZHubLink(cfg, this);
-    m_hub->setNodesProvider([this]() { return nodesJsonString(); });
+    m_hub->setNodesProvider([this]() { return nodesStruct(); });
     m_hub->setTaskSubmitHandler([this](const std::string &taskId, const Json::Value &body)
     {
         onHubTaskSubmit(taskId, body);
@@ -1049,12 +1049,23 @@ Json::Value JZAgentCli::nodesJson() const
     return nodes;
 }
 
-std::string JZAgentCli::nodesJsonString() const
+std::vector<jz_hub::NodeInfo> JZAgentCli::nodesStruct() const
 {
-    std::string s = Json::FastWriter().write(nodesJson());
-    while (!s.empty() && (s.back() == '\n' || s.back() == '\r'))
-        s.pop_back();
-    return s;
+    std::vector<jz_hub::NodeInfo> nodes;
+    for (JZNodeLink *link : m_nodeLinks)
+    {
+        jz_hub::NodeInfo n;
+        n.name = link->config().name;
+        n.target = link->config().host + ":" + std::to_string(link->config().port);
+        n.online = link->online();
+        n.busy = link->busy();
+        n.nodeName = link->nodeName();
+        n.rootDir = link->rootDir();
+        n.shell = link->shell();
+        n.error = link->lastError();
+        nodes.push_back(n);
+    }
+    return nodes;
 }
 
 JZNodeLink *JZAgentCli::nodeLink(const std::string &name) const
@@ -1236,17 +1247,6 @@ void JZAgentCli::finishMcpPending()
         m_mcpInitDone = true;
         jzInfo() << "MCP 初始化完毕 —— 现在可以提交任务了";
     }
-}
-
-Json::Value JZAgentCli::modelWindowsJson() const
-{
-    Json::Value obj(Json::objectValue);
-    for (const auto &m : m_config.model.models)
-    {
-        if (m.contextWindow > 0)
-            obj[m.name] = m.contextWindow;
-    }
-    return obj;
 }
 
 void JZAgentCli::pushEvent(const std::string &type, const Json::Value &data)

@@ -36,6 +36,10 @@ add_executable(agent_cli
     main.cpp
 )
 
+# 控制面载荷结构: hub_protocol.proto -> jz_hub_pb.h/.cpp (JZDataStream 二进制读写)
+# 放顶层: cli 与 server 都要用同一套结构, 协议库 PUBLIC 带出去。
+jz_add_proto_json(jz_hub_proto hub_protocol.proto)
+
 # ---------------------------------------------------------------------------
 # agent_cli_packet —— 这一族的**线上协议**(执行面 + 控制面)共用静态库
 #
@@ -51,7 +55,7 @@ add_library(agent_cli_packet STATIC
     JZAgentNodePacket.h
     JZAgentNodePacket.cpp
 )
-target_link_libraries(agent_cli_packet PUBLIC JZFramework)
+target_link_libraries(agent_cli_packet PUBLIC JZFramework jz_hub_proto)
 # PUBLIC: server/ node/ test/ 这几个子目录里的源文件都按裸名 include 这两个头。
 target_include_directories(agent_cli_packet PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

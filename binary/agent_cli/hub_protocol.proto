@@ -1,0 +1,301 @@
+// agent_cli <-> agent_cli_server 控制面载荷的结构定义。
+// jz_proto_json.py 生成 JZDataStream 二进制序列化 (struct + operator<< / >>)。
+// 所有包内业务载荷都是强类型结构, 不再有 JSON 字符串字段。
+
+package jz_hub;
+
+// ---- 通用 / 节点 ----
+message NodeInfo
+{
+    string name;
+    string target;
+    bool online;
+    bool busy;
+    string nodeName;
+    string rootDir;
+    string shell;
+    string error;
+}
+
+// ---- 会话上下文快照(server -> cli, 随 TaskSubmit 下发) ----
+message ToolCall
+{
+    string id;
+    string name;
+    string args;
+}
+message ToolResult
+{
+    string id;
+    bool ok;
+    string result;
+}
+message ContextMessage
+{
+    string taskId;
+    string kind;
+    string role;
+    int64 at;
+    int64 id;
+    int64 seq;
+    string content;
+    string error;
+    repeated ToolCall tool_calls;
+    repeated ToolResult tool_response;
+}
+message ContextUsage
+{
+    int64 prompt_tokens;
+    int64 completion_tokens;
+    int64 total_tokens;
+    int64 cached_tokens;
+}
+message TaskContext
+{
+    repeated ContextMessage history;
+    ContextUsage usage;
+    string contextHash;
+}
+
+// ctx 存档里的系统提示词( skills/tools 以 JSON 数组文本保真 )
+message SystemPrompt
+{
+    string taskId;
+    int64 at;
+    string text;
+    string skillsJson;
+    string toolsJson;
+}
+
+// ---- TaskSubmit.body ----
+// 多模态 part: type=text 时 text 有效; type=image_url 时 url 有效(JZOptional 区分)。
+message ContentPart
+{
+    string type;                 // text / image_url
+    optional string text;
+    optional string url;
+}
+message ChatMessage
+{
+    string role;
+    string content;              // 纯文本(images 另走 TaskSubmit.images)
+    repeated ContentPart parts;  // cli 直达路径的多模态 content
+}
+message BotConfig
+{
+    string id;
+    string name;
+    string description;
+    string dir;
+    string model;
+    repeated string tools;
+    bool memory;
+    int32 memoryOverride;
+    bool enabled;
+    string createdAt;
+    string updatedAt;
+    string createdBy;
+}
+message TaskSubmitBody
+{
+    string prompt;
+    repeated string images;
+    repeated ChatMessage messages;
+    string modelName;
+    bool use_memory;
+    int32 max_retries;
+    int32 max_rounds;
+    string rootDir;
+    string bot;
+    string channelId;
+    string groupContext;
+    bool compress_only;
+    string verify_script;
+    string verify_cmd;
+    int32 verify_timeout;
+    int32 max_verify_rounds;
+    int32 max_fix_retries;
+    int32 retry_delay_ms;
+    optional BotConfig botConfig;
+    optional TaskContext context;
+    string contextHash;
+}
+
+// ---- TaskEvent.data (按 type 分字段, 全部可选) ----
+message EventErrorData
+{
+    string text;
+    int32 round;
+    bool loop_active;
+    int32 code;                  // 富形状 code
+    optional string codeText;   // 简形状 error
+    int32 retry;
+    string retry_mode;
+    bool retryable;
+    bool canceled;
+}
+message EventVerifyData
+{
+    int32 round;
+    int32 exit_code;
+    string output;
+    bool passed;
+    int32 max_rounds;
+}
+message EventRetryData
+{
+    string error;
+    int32 code;
+    string mode;
+    int32 retry;
+    int32 max_retries;
+    int32 delay_ms;
+}
+message EventTaskStartData
+{
+    string verify_cmd;
+    int32 max_rounds;
+    int32 max_retries;
+    int32 max_fix_retries;
+    int64 memory_bytes;
+    int32 images;
+}
+message EventTruncated
+{
+    bool truncated;
+    int64 bytes;
+    string preview;
+}
+message SystemPromptData
+{
+    string text;
+    repeated string skills;      // {name,tips} 简化为文本列表(展示用)
+    repeated string tools;       // {name,description} 简化为文本列表
+}
+message ContextCompressData
+{
+    int64 prompt_tokens;
+    int64 completion_tokens;
+    int64 total_tokens;
+    int64 cached_tokens;
+    int64 prompt_ms;
+    int64 predicted_ms;
+    double pred_ms;
+    int32 draft_tokens;
+    int32 draft_accepted_tokens;
+}
+message TaskEventData
+{
+    string text;                 // reply/thinking/error/context_failed
+    string id;                   // tool_call/tool_result
+    string name;                 // tool_call
+    string args;                 // tool_call
+    bool ok;                     // tool_result
+    string result;               // tool_result
+    optional EventErrorData error;
+    optional EventVerifyData verify;
+    optional EventRetryData retry;
+    optional EventTaskStartData task_start;
+    optional EventTruncated truncated;
+    optional SystemPromptData system_prompt;
+    optional ContextCompressData context_compress;
+    optional ContextMessage context_history;
+    int32 killed;                // terminal_cleanup
+    string raw;                  // 兜底: 解析不了的原始文本
+}
+
+// ---- TaskEnd.result ----
+message TaskEndResult
+{
+    string status;
+    int32 verify_rounds;
+    int32 retries;
+    int32 retries_transient;
+    int32 retries_fix;
+    string agent_reply;
+    string last_verify_output;
+    string modelName;
+    string contextHash;
+    string expectedContextHash;
+    string error;
+    bool queue_full;
+    int32 queues;
+    int32 mcp_pending;
+    optional ContextUsage usage;
+    int64 context_tokens;
+}
+
+// ---- fs 操作 ----
+message FsReqBody
+{
+    string path;
+    string defaultDir;
+    int64 maxBytes;
+    string root;
+    string dir;
+    string name;
+    string kind;
+}
+message FsDirEntry
+{
+    string name;
+    string path;
+}
+message FsFileEntry
+{
+    string name;
+    string path;
+    int64 size;
+    int64 mtime;
+}
+message FsListResult
+{
+    string path;
+    string parent;
+    repeated FsDirEntry dirs;
+    repeated FsFileEntry files;
+    repeated string drives;
+    string home;
+}
+message FsChangeResult
+{
+    string path;
+    string kind;
+}
+
+// ---- group info ----
+message GroupMember
+{
+    string kind;                 // user / bot
+    string id;
+    string name;
+}
+message GroupMessage
+{
+    string senderKind;
+    string senderName;
+    string text;
+    int64 createdAt;
+}
+message GroupFile
+{
+    string path;
+    int64 size;
+    int64 mtime;
+    optional string url;
+}
+message GroupFileSpace
+{
+    string remoteBase;
+    string downloadBase;
+    repeated GroupFile files;
+}
+message GroupInfo
+{
+    string channelId;
+    string channelName;
+    string description;
+    repeated GroupMember members;
+    repeated GroupMessage messages;
+    GroupFileSpace fileSpace;
+}

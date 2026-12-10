@@ -27,6 +27,7 @@ add_executable(agent_cli_server
 
 # agent_cli_core: inproc 模式**源码引用** cli(跑在同进程的线程里); process 模式仍 exec 独立 exe
 # agent_tool: server 内置 agent 复用同一份终端/文件工具(与 agent_cli 一致)
+# jz_hub_proto 经 agent_cli_packet PUBLIC 带出(ctx 与协议共用一套 jz_hub 结构)
 target_link_libraries(agent_cli_server PRIVATE agent_cli_core agent_cli_packet agent_tool)
 
 # 管理台网页: 唯一网页源在 binary/agent_cli/server/webui,

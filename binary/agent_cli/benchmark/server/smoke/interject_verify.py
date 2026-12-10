@@ -17,6 +17,7 @@ import argparse
 import glob
 import json
 import os
+import struct
 import sys
 import time
 
@@ -40,34 +41,83 @@ def msg_text(m):
     return "".join((p.get("text") or "") for p in parts if isinstance(p, dict))
 
 
+class BinReader:
+    """最小 JZDataStream 读取器: string=i32长度+字节, int64=8字节, bool=1字节。"""
+    def __init__(self, data):
+        self.d = data
+        self.p = 0
+
+    def i32(self):
+        v = struct.unpack_from("<i", self.d, self.p)[0]
+        self.p += 4
+        return v
+
+    def i64(self):
+        v = struct.unpack_from("<q", self.d, self.p)[0]
+        self.p += 8
+        return v
+
+    def byte(self):
+        v = self.d[self.p]
+        self.p += 1
+        return v
+
+    def string(self):
+        n = self.i32()
+        if n < 0 or self.p + n > len(self.d):
+            raise ValueError("bad string length %d at %d" % (n, self.p))
+        v = self.d[self.p:self.p + n].decode("utf-8", "replace")
+        self.p += n
+        return v
+
+    def vector(self, read_elem):
+        n = self.i32()
+        return [read_elem(self) for _ in range(max(0, n))]
+
+    def done(self):
+        return self.p >= len(self.d)
+
+
 def read_ctx(path):
+    """读二进制 ctx: [JZCT][u32 ver] + 多条 [u8 type][u32 size][裸 payload]。
+    CtxMsg=1 的 payload 是 ContextMessage: taskId/kind/role/at/id/seq/content/error/...
+    """
     users, assistants = [], []
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue        # 崩在写一半的尾行: 跳过(与 server 自愈口径一致)
-            if not isinstance(rec, dict) or rec.get("t") != "msg":
-                continue
-            m = rec.get("m") or {}
-            role = m.get("role") or ""
-            text = msg_text(m)
-            if role == "user":
-                users.append(text)
-            elif role == "assistant" and text:
-                assistants.append(text)
+    data = open(path, "rb").read()
+    if data[:4] != b"JZCT":
+        require(False, "ctx 存档头不是 JZCT: %s" % safe(path))
+    pos = 8                      # magic(4) + version(4)
+    while pos + 5 <= len(data):
+        typ = data[pos]
+        size = struct.unpack_from("<I", data, pos + 1)[0]
+        pos += 5
+        if size > len(data) - pos:
+            break                # 崩在写一半的尾记录
+        payload = data[pos:pos + size]
+        pos += size
+        if typ != 1:             # CtxMsg
+            continue
+        try:
+            r = BinReader(payload)
+            task_id = r.string()
+            kind = r.string()
+            role = r.string()
+            r.i64(); r.i64(); r.i64()          # at / id / seq
+            text = r.string()                  # content
+        except (struct.error, ValueError):
+            continue
+        if role == "user":
+            users.append(text)
+        elif role == "assistant" and text:
+            assistants.append(text)
     return users, assistants
 
 
 def ctx_file(ctx_dir, ctx_id):
     # contextFile() 会对非法字符做替换并加 -hash 后缀, 所以按前缀找(这个用例只有一条 ctx)
-    hits = [p for p in glob.glob(os.path.join(ctx_dir, "*.json"))
+    hits = [p for p in glob.glob(os.path.join(ctx_dir, "*.bin"))
             if os.path.basename(p).startswith(ctx_id)]
-    require(hits, "ctx 存档不存在: %s" % safe(os.path.join(ctx_dir, ctx_id + "*.json")))
+    require(hits, "ctx 存档不存在: %s" % safe(os.path.join(ctx_dir, ctx_id + "*.bin")))
     return hits[0]
 
 

@@ -2094,10 +2094,7 @@ static jz_hub::ContextMessage contextMessageFromHistory(const LLMHistory &h)
     m.at = h.at;
     m.id = h.id;
     m.error = h.error;
-    // 多模态: 图片本身不写进存档, 只留占位(与 server 侧旧口径一致)
     m.content = h.content;
-    for (size_t i = 0; i < h.images.size(); ++i)
-        m.content += "[图片]";
     for (const auto &tc : h.toolRequest)
     {
         jz_hub::ToolCall c;

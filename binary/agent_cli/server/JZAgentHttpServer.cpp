@@ -428,7 +428,6 @@ JZ_CHAT_HANDLER(ApiSpaceFileRenameHandler, onApiSpaceFileRename)
 JZ_CHAT_HANDLER(ApiSpaceFileDeleteHandler, onApiSpaceFileDelete)
 JZ_CHAT_HANDLER(SiteFileHandler, onSiteFile)
 JZ_CHAT_HANDLER(SiteAppHandler, onSiteApp)
-JZ_CHAT_HANDLER(ApiSitePublishHandler, onApiSitePublish)
 JZ_CHAT_HANDLER(ApiSiteDataHandler, onApiSiteData)
 JZ_CHAT_HANDLER(SpaceFileHandler, onSpaceFile)
 
@@ -3508,7 +3507,7 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     if (!wantBot.empty())
         cliBody["bot"] = wantBot;
 
-    // 群聊位置: publish 工具要往当前群的空间发布, 需要 channelId 原样透传。
+    // 群聊位置: 把 channelId 原样透传给 cli —— 工具按它把产物落到对应群的空间。
     if (body.isMember("channelId") && body["channelId"].isString())
         cliBody["channelId"] = body["channelId"];
     // 群背景(群名/简介/文件空间约定): 进 cli 的 system prompt —— 不占对话历史, 每轮都在。
@@ -4030,6 +4029,18 @@ bool JZAgentHttpServer::startHttp(std::string &error)
         lim.idleMs = (m_config.site.idleSeconds > 0 ? m_config.site.idleSeconds : 120) * 1000;
         m_siteRuntime = new JZSiteRuntime();
         m_siteRuntime->setLimits(lim);
+        // 随包编译器: 固定 <exeDir>/ts_compiler/tsc(Windows tsc.exe / Linux tsc);
+        // 页面目录里有 server.ts 且比产物新时, 首次访问会用它异步编译。
+        string tsc = m_config.site.tscPath;
+        if (tsc.empty())
+        {
+#ifdef _WIN32
+            tsc = JZPlatform::applicationDirPath() + "/ts_compiler/tsc/tsc.exe";
+#else
+            tsc = JZPlatform::applicationDirPath() + "/ts_compiler/tsc/tsc";
+#endif
+        }
+        m_siteRuntime->setTscPath(tsc);
         // 数据 API 就走本进程这个 http server(同端口), 不另起服务。
         // 引擎里的 fetch 是进程内落点, 这个 URL 只是"前缀/标识"; curl 调试走真实 HTTP,
         // 但 handler 只认 loopback 来源。
@@ -4151,11 +4162,10 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/space/files/delete", new ApiSpaceFileDeleteHandler(this));
     // 体验页: 同源静态, 响应头强制 CSP sandbox(见 onSiteFile)
     m_http->addRoute("/site/<path:path>", new SiteFileHandler(this));
-    // 体验页的**动态后端**: 页面目录里的 server.js 在 server 进程里执行(见 JZSiteRuntime)
+    // 体验页的**动态后端**: 页面目录里的 server.ts/server.js 在 server 进程里执行
+    // (server.ts 在首次访问时异步编译, 见 JZSiteRuntime)
     m_http->addRoute("/site-app/<path:path>", new SiteAppHandler(this));
-    // 发布(编译 server.ts → dist/server.js): 仅登录用户; 目录/文件仍受 bot 目录约束
-    m_http->addRoute("/api/site/publish", new ApiSitePublishHandler(this));
-    // 页面数据 API: 页面 JS 的 fetch 落点; handler 里只放行 loopback 来源(见 onApiSiteData)
+    // 页面数据 API: 页面里的浏览器 JS 调它读写自己的数据(见 onApiSiteData)
     m_http->addRoute("/api/site/data/<path:path>", new ApiSiteDataHandler(this));
     // 群文件空间下载: /space/<channelId>/<space>/<name>(仅群成员/admin)
     m_http->addRoute("/space/<path:path>", new SpaceFileHandler(this));

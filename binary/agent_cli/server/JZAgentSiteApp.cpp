@@ -1,14 +1,14 @@
 // ===========================================================================
 // 体验页的动态后端(页面级 server-side JS)的 HTTP 面:
-//   GET/POST /site-app/<botUserId>/<页面目录>/   → 执行该目录的 server.js, 返回它产出的 HTML
-//   POST     /api/site/publish                   → 把 server.ts 编译成 dist/server.js(发布期 tsc)
+//   GET/POST /site-app/<botUserId>/<页面目录>/  → 执行该目录的 server.js/server.ts,
+//                                                返回它产出的 HTML
+//   GET/POST /api/site/data/<token>            → 页面里的浏览器 JS 读写自己的数据
 //
-// 为什么单独一个文件: 这两条路由和"群聊/任务/空间"无关, 只是"页面 + 它的 JS 后端";
-// 放在 JZAgentChatService.cpp(已经很大)里会淹没上下文。运行时本体见 JZSiteRuntime.h。
+// 编译不在这里: server.ts 比产物新时, 由运行时(JZSiteRuntime)在首次访问那一刻异步编译。
+// 本文件只管"HTTP 进 / HTTP 出"与目录解析, 运行时本体见 JZSiteRuntime.h。
 // ===========================================================================
 #include "JZAgentHttpServer.h"
 
-#include <cstdio>
 #include <fstream>
 #include <sstream>
 
@@ -18,8 +18,6 @@
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZHttpServer.h"
-#include "JZPlatform.h"
-#include "JZProcess.h"
 
 using namespace std;
 
@@ -78,126 +76,6 @@ void siteRedirectLogin(JZHttpServerClient *client, const JZHttpRequest &req)
     resp.setHeader("Cache-Control", "no-cache");
     resp.setBody("");
     client->response(resp, req);
-}
-
-string readAll(const string &path)
-{
-    ifstream ifs(path.c_str(), ios::binary);
-    if (!ifs)
-        return string();
-    stringstream ss;
-    ss << ifs.rdbuf();
-    return ss.str();
-}
-
-bool writeAll(const string &path, const string &text)
-{
-    ofstream ofs(path.c_str(), ios::binary);
-    if (!ofs)
-        return false;
-    ofs << text;
-    return (bool)ofs;
-}
-
-#ifdef _WIN32
-#include <windows.h>
-// 子进程(cmd/tsc)在中文 Windows 上可能吐 GBK/OEM 字节; 先按 UTF-8 验一遍, 不合法再转。
-static string siteToUtf8(const string &raw)
-{
-    if (raw.empty())
-        return raw;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), (int)raw.size(),
-                            nullptr, 0) > 0)
-        return raw;   // 已经是 UTF-8
-    const int wlen = MultiByteToWideChar(CP_ACP, 0, raw.data(), (int)raw.size(), nullptr, 0);
-    if (wlen <= 0)
-        return raw;
-    std::wstring w((size_t)wlen, L'\0');
-    MultiByteToWideChar(CP_ACP, 0, raw.data(), (int)raw.size(), &w[0], wlen);
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, nullptr, 0, nullptr, nullptr);
-    string out((size_t)n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, &out[0], n, nullptr, nullptr);
-    return out;
-}
-#endif
-
-// 跑一个外部工具并抓 stdout+stderr(用框架的 JZProcess, 不用 _popen/CreateProcess)。
-// ⚠ 这条调用会**阻塞当前线程**到编译结束(publish 是低频操作; 小工程 tsc 约 1s);
-//   以后要异步化就把它挪到线程池, 接口不用改。
-int runToolCapture(const string &program, const std::vector<string> &args, string &out)
-{
-    JZProcess proc;
-    if (!proc.start(program, args))
-    {
-        out = "启动失败: " + program + "\n" + proc.lastStartError();
-        return -1;
-    }
-    if (!proc.waitForFinished(60000))
-    {
-        proc.killProcess();
-        out = "编译超时(60s): " + program;
-        return -1;
-    }
-    const JZByteArray so = proc.readAllStandardOutput();
-    const JZByteArray se = proc.readAllStandardError();
-    string log;
-    if (so.data() && so.size() > 0)
-        log.append(so.data(), so.size());
-    if (se.data() && se.size() > 0)
-        log.append(se.data(), se.size());
-#ifdef _WIN32
-    out = siteToUtf8(log);
-#else
-    out = log;
-#endif
-    return proc.exitCode();
-}
-
-// 发布时给页面目录铺的 TS 契约: LLM 只要写 server.ts, 类型检查就靠这份 d.ts。
-const char *kAppDts = R"ts(// 宿主提供的类型契约(发布时自动铺到页面目录; 请勿手改, 会被覆盖)
-// 页面脚本是"脚本模式"(没有 import/export), 顶层写函数即入口:
-//   function render(ctx: JzSiteCtx) { ... }   // GET: 返回 HTML 字符串
-//   function handle(ctx: JzSiteCtx) { ... }   // POST: 动作
-//
-// ⚠ server.js 只做**数据面**: 它不提供 fetch/kv/fs, 不主动拉数据。
-//   需要数据时, 把 ctx.api 写进页面, 由**浏览器里的 JS** 去 fetch:
-//     GET  <ctx.api>?key=visits           -> { ok, value: <json|null> }
-//     POST <ctx.api> { key, value }       -> { ok }     // value 为 null = 删除
-interface JzSiteCtx {
-  method: string;                        // GET / POST ...
-  path: string;                          // 原始 URL path
-  page: string;                          // 页面目录(相对 bot 目录)
-  query: { [k: string]: string };
-  body: string;                          // 原始请求体(表单/AJAX 自己解析)
-  user: { id: string; name: string; role: string };
-  api: string;                           // 数据 API 基址(带本页 token) —— 给浏览器用
-}
-
-type JzSiteResult =
-  | string                                                       // 直接当 HTML
-  | { status?: number; html?: string; json?: any; contentType?: string };
-)ts";
-
-// ⚠ "module": "None" 在随包 tsgo(TS7) 上不合法(TS6046, 只认 commonjs/esnext/nodenext...)。
-// 这里用 esnext: 脚本里没有 import/export 时 tsc 仍按**脚本**输出(顶层函数留在全局),
-// 正好对上宿主 eval 的语义。
-const char *kTsConfig = R"json({
-  "compilerOptions": {
-    "target": "ES2020",
-    "module": "esnext",
-    "lib": ["ES2020"],
-    "strict": false,
-    "skipLibCheck": true,
-    "types": [],
-    "outDir": "dist"
-  },
-  "files": ["server.ts", "app.d.ts"]
-}
-)json";
-
-string exeDirOf()
-{
-    return JZPlatform::applicationDirPath();
 }
 
 } // namespace
@@ -306,13 +184,15 @@ void JZAgentHttpServer::onSiteApp(JZHttpServerClient *client, const JZHttpReques
         return;
     }
 
-    // ⚠ JZDir::exists(path) 判的是目录; 判文件必须用 JZFile::exists
+    // ⚠ JZDir::exists(path) 判的是目录; 判文件必须用 JZFile::exists。
+    //   server.ts 也算动态页: 首次访问时运行时会把编译成 dist/server.js(异步 tsc)。
     const bool hasDist = JZFile::exists(dir + "/dist/server.js");
     const bool hasPlain = JZFile::exists(dir + "/server.js");
-    if (!hasDist && !hasPlain)
+    const bool hasTs = JZFile::exists(dir + "/server.ts");
+    if (!hasDist && !hasPlain && !hasTs)
     {
         siteRespondText(client, req, 404,
-                        "这个目录还不是动态页: 没有 dist/server.js(也没有 server.js)。\n"
+                        "这个目录还不是动态页: 没有 server.ts / server.js。\n"
                         "静态页请继续用 /site/" + botUserId + "/" + pageRel + "/index.html",
                         "text/plain; charset=utf-8", true);
         return;
@@ -352,116 +232,6 @@ void JZAgentHttpServer::onSiteApp(JZHttpServerClient *client, const JZHttpReques
 
     if (!r.ok)
         jzWarning().noquote() << "[site] " << appKey << " 执行失败: " << r.error;
-}
-
-// ---------------------------------------------------------------------------
-// POST /api/site/publish {botUserId, page}
-//   页面目录里有 server.ts 就编译成 dist/server.js(tsc, 发布期, 不在运行期 transpile);
-//   编译失败把 tsc 的首条错误原样回给调用方(通常是 bot 自己, 它改完再发)。
-// ---------------------------------------------------------------------------
-void JZAgentHttpServer::onApiSitePublish(JZHttpServerClient *client, const JZHttpRequest &req)
-{
-    if (req.method() != JZHttpRequest::POST)
-    {
-        siteRespondJson(client, req, 405, Json::Value("该接口只接受 POST"));
-        return;
-    }
-    const JZChatSession s = sessionOf(req);
-    if (!s.valid)
-    {
-        siteRespondJson(client, req, 401, Json::Value("未登录"));
-        return;
-    }
-
-    Json::Value body;
-    Json::Reader reader;
-    const string text(req.body().data() ? req.body().data() : "", req.body().size());
-    if (!reader.parse(text, body) || !body.isObject())
-    {
-        siteRespondJson(client, req, 400, Json::Value("body 需要 JSON: {botUserId, page}"));
-        return;
-    }
-    const string botUserId = body.get("botUserId", "").asString();
-    string pageRel = body.get("page", "").asString();
-    while (!pageRel.empty() && pageRel[pageRel.size() - 1] == '/')
-        pageRel.pop_back();
-    if (botUserId.empty() || pageRel.empty())
-    {
-        siteRespondJson(client, req, 400, Json::Value("botUserId / page 都要给"));
-        return;
-    }
-
-    string dir, err;
-    if (!siteDirOf(botUserId, pageRel, dir, err))
-    {
-        siteRespondJson(client, req, 404, Json::Value(err));
-        return;
-    }
-
-    const string tsFile = dir + "/server.ts";
-    if (!JZFile::exists(tsFile))
-    {
-        Json::Value out(Json::objectValue);
-        out["ok"] = JZFile::exists(dir + "/dist/server.js");
-        out["message"] = out["ok"].asBool()
-                             ? "没有 server.ts, 沿用已有的 dist/server.js"
-                             : "目录里没有 server.ts(也没有 dist/server.js)";
-        siteRespondJson(client, req, 200, out);
-        return;
-    }
-
-    // 契约文件缺失时补上(不覆盖已有的, 免得把改过的 tsconfig 冲掉)
-    if (!JZFile::exists(dir + "/app.d.ts"))
-        writeAll(dir + "/app.d.ts", kAppDts);
-    if (!JZFile::exists(dir + "/tsconfig.json"))
-        writeAll(dir + "/tsconfig.json", kTsConfig);
-
-    // 随包编译器固定放在 <exeDir>/ts_compiler/tsc/(windows: tsc.exe, linux: tsc),
-    // 与 code_runtime/code_agent 同一布局; config 的 site.tscPath 可覆盖。
-    string tsc = m_config.site.tscPath;
-    if (tsc.empty())
-    {
-#ifdef _WIN32
-        tsc = exeDirOf() + "/ts_compiler/tsc/tsc.exe";
-#else
-        tsc = exeDirOf() + "/ts_compiler/tsc/tsc";
-#endif
-    }
-    if (!JZFile::exists(tsc))
-    {
-        Json::Value out(Json::objectValue);
-        out["ok"] = false;
-        out["message"] = "找不到 tsc: " + tsc + "(可在 config.json 的 site.tscPath 指定)";
-        siteRespondJson(client, req, 200, out);
-        return;
-    }
-
-    jzInfo().noquote() << "[site] 发布编译: " << tsc << " -p " << dir;
-    string log;
-    const int code = runToolCapture(tsc, {"-p", dir}, log);
-    const bool built = (code == 0) && JZFile::exists(dir + "/dist/server.js");
-
-    Json::Value out(Json::objectValue);
-    out["ok"] = built;
-    out["exitCode"] = code;
-    out["log"] = log;
-    out["appUrl"] = "/site-app/" + botUserId + "/" + pageRel + "/";
-    // 只摘第一行 error TS####(其余留给需要深挖的人看 log)
-    if (!built)
-    {
-        string first;
-        size_t pos = log.find("error TS");
-        if (pos != string::npos)
-        {
-            size_t eol = log.find('\n', pos);
-            first = log.substr(pos, eol == string::npos ? string::npos : eol - pos);
-        }
-        out["error"] = first;
-    }
-    jzInfo().noquote() << "[site] 发布 " << botUserId << "/" << pageRel
-                       << (built ? " 成功" : " 失败")
-                       << (log.empty() ? "" : (": " + log.substr(0, 300)));
-    siteRespondJson(client, req, 200, out);
 }
 
 // ---------------------------------------------------------------------------

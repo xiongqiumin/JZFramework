@@ -1,7 +1,13 @@
 #include "JZSiteRuntime.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>   // MultiByteToWideChar(编译器输出可能是 ACP 编码)
+#endif
+
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -16,9 +22,13 @@
 #include "JZDebug.h"
 #include "JZDir.h"
 #include "JZFile.h"
+#include "JZFileInfo.h"
+#include "JZObject.h"
+#include "JZProcess.h"
 #include "JZSemaphore.h"
 #include "JZSqlDatabase.h"
 #include "JZThread.h"
+#include "JZTimer.h"
 #include "JZJSEngine.h"
 #include "JZJSBind.h"
 
@@ -38,6 +48,36 @@ std::string readTextFile(const std::string &path)
         return std::string();
     return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
 }
+
+bool writeAllText(const std::string &path, const std::string &text)
+{
+    std::ofstream ofs(path.c_str(), std::ios::binary);
+    if (!ofs)
+        return false;
+    ofs << text;
+    return (bool)ofs;
+}
+
+#ifdef _WIN32
+// 编译器/子进程在中文 Windows 上可能吐 ACP(GBK) 字节: 先按 UTF-8 验, 不合法再转。
+std::string toUtf8(const std::string &raw)
+{
+    if (raw.empty())
+        return raw;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), (int)raw.size(),
+                            nullptr, 0) > 0)
+        return raw;
+    const int wlen = MultiByteToWideChar(CP_ACP, 0, raw.data(), (int)raw.size(), nullptr, 0);
+    if (wlen <= 0)
+        return raw;
+    std::wstring w((size_t)wlen, L'\0');
+    MultiByteToWideChar(CP_ACP, 0, raw.data(), (int)raw.size(), &w[0], wlen);
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, nullptr, 0, nullptr, nullptr);
+    std::string out((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, &out[0], n, nullptr, nullptr);
+    return out;
+}
+#endif
 
 std::string jsToString(JSContext *ctx, JSValue v)
 {
@@ -103,12 +143,142 @@ std::string randomToken()
     return s;
 }
 
+std::string htmlEscape(const std::string &s)
+{
+    std::string out;
+    out.reserve(s.size() + 32);
+    for (char c : s)
+    {
+        switch (c)
+        {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+// 编译/加载失败时给访问者看的页面(不是 JSON, 也不是一句纯文本)
+std::string siteFailurePage(const std::string &title, const std::string &detail)
+{
+    std::string html =
+        "<!doctype html><meta charset=\"utf-8\">"
+        "<title>页面出错</title>"
+        "<style>body{font:14px/1.6 -apple-system,Segoe UI,Microsoft YaHei,sans-serif;"
+        "margin:32px;color:#222}pre{background:#f6f8fa;border:1px solid #e1e4e8;"
+        "border-radius:6px;padding:12px;white-space:pre-wrap;word-break:break-all}</style>"
+        "<h2>页面出错</h2><p>" + htmlEscape(title) + "</p>";
+    if (!detail.empty())
+        html += "<pre>" + htmlEscape(detail) + "</pre>";
+    return html;
+}
+
+// 首次访问正好赶上编译时给的自刷新页(不阻塞等 tsc)
+std::string siteCompilingPage()
+{
+    return "<!doctype html><meta charset=\"utf-8\">"
+           "<meta http-equiv=\"refresh\" content=\"2\">"
+           "<title>正在编译</title>"
+           "<style>body{font:14px/1.6 -apple-system,Segoe UI,Microsoft YaHei,sans-serif;"
+           "margin:32px;color:#222}</style>"
+           "<h2>页面正在编译</h2><p>几秒后会自动刷新；编译失败会显示编译器报错。</p>";
+}
+
+std::string siteCompiledPath(const std::string &dir)
+{
+    return dir + "/dist/server.js";
+}
+
+std::string sitePlainPath(const std::string &dir)
+{
+    return dir + "/server.js";
+}
+
+// 源码(server.ts / 手写 server.js)里最新的 mtime。
+// ⚠ 只算**源**, 不算产物 dist/server.js: 编译失败时 tsc 往往也会写产物(除非 noEmitOnError),
+//   把产物算进来会让"源没变"看起来变了 ⇒ 每个访问者都触发一次重编译。
+long long siteSourceStamp(const std::string &dir)
+{
+    long long stamp = 0;
+    const std::string files[] = {dir + "/server.ts", sitePlainPath(dir)};
+    for (const std::string &f : files)
+    {
+        if (!JZFile::exists(f))
+            continue;
+        const long long t = JZFileInfo(f).lastModified();
+        if (t > stamp)
+            stamp = t;
+    }
+    return stamp;
+}
+
+// ⚠ JZDir::exists(path) 判的是**目录**(内部走 dirExists), 判文件要用 JZFile::exists
+bool siteNeedCompile(const std::string &dir)
+{
+    const std::string ts = dir + "/server.ts";
+    if (!JZFile::exists(ts))
+        return false;
+    const std::string js = siteCompiledPath(dir);
+    if (!JZFile::exists(js))
+        return true;
+    return JZFileInfo(ts).lastModified() > JZFileInfo(js).lastModified();
+}
+
+// tsc 需要的两份宿主文件(编译时自动补齐; 只补缺, 不覆盖玩家改过的版本)
+const char *kSiteAppDts = R"ts(// 宿主提供的类型契约(编译时自动铺到页面目录; 请勿手改, 会被覆盖)
+// 页面脚本是"脚本模式"(没有 import/export), 顶层写函数即入口:
+//   function render(ctx: JzSiteCtx) { ... }   // GET: 返回 HTML 字符串
+//   function handle(ctx: JzSiteCtx) { ... }   // POST: 动作
+//
+// ⚠ server.js 只做**数据面**: 它不提供 fetch/kv/fs, 不主动拉数据。
+//   需要数据时, 把 ctx.api 写进页面, 由**浏览器里的 JS** 去 fetch:
+//     GET  <ctx.api>?key=visits           -> { ok, value: <json|null> }
+//     POST <ctx.api> { key, value }       -> { ok }     // value 为 null = 删除
+interface JzSiteCtx {
+  method: string;                        // GET / POST ...
+  path: string;                          // 原始 URL path
+  page: string;                          // 页面目录(相对 bot 目录)
+  query: { [k: string]: string };
+  body: string;                          // 原始请求体(表单/AJAX 自己解析)
+  user: { id: string; name: string; role: string };
+  api: string;                           // 数据 API 基址(带本页 token) —— 给浏览器用
+}
+
+type JzSiteResult =
+  | string                                                       // 直接当 HTML
+  | { status?: number; html?: string; json?: any; contentType?: string };
+)ts";
+
+// ⚠ "module": "None" 在随包 tsgo(TS7) 上不合法(TS6046, 只认 commonjs/esnext/nodenext...)。
+// 这里用 esnext: 脚本里没有 import/export 时 tsc 仍按**脚本**输出(顶层函数留在全局),
+// 正好对上宿主 eval 的语义。
+const char *kSiteTsConfig = R"json({
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "esnext",
+    "lib": ["ES2020"],
+    "strict": false,
+    "skipLibCheck": true,
+    "types": [],
+    // 类型错误时**不要**写产物: 否则那份坏 JS 会被当成"最新"加载, 还会把时间戳搅乱
+    "noEmitOnError": true,
+    "outDir": "dist"
+  },
+  "files": ["server.ts", "app.d.ts"]
+}
+)json";
+
 } // namespace
 
 // ===========================================================================
 // 一个页面应用 = 一条线程 + 一份引擎
 //   server.js 只做"数据面": 拿 ctx、返回页面/接口内容; **不提供 fetch** —— 它不主动拉数据,
 //   数据由 server 通过数据 API 中转(浏览器那边自己 fetch)。
+//   编译不在这里: server.ts 的编译由运行时在主线程用 JZProcess 的信号异步做(见 CompileJob),
+//   编译好了才创建/加载本实例。
 // ===========================================================================
 class JZSiteApp : public JZThread
 {
@@ -128,14 +298,15 @@ protected:
     void run() override;
 
 private:
-    bool loadApp(std::string &error);
+    bool loadScript(std::string &error);
+    void markReady(bool failed, const std::string &error);
     bool invokeLocal(const Json::Value &request, JZSiteResponse &out);
-    std::string scriptPath() const;
 
     std::string m_dir;
     int m_timeoutMs;
     JZJSEngine m_engine;
     std::string m_loadError;
+    bool m_engineStarted = false;
     bool m_hasRender = false;
     bool m_hasHandle = false;
 
@@ -153,46 +324,37 @@ JZSiteApp::JZSiteApp(std::string dir, int timeoutMs)
 
 JZSiteApp::~JZSiteApp() = default;
 
-std::string JZSiteApp::scriptPath() const
-{
-    // ⚠ JZDir::exists(path) 判的是**目录**(内部走 dirExists), 判文件要用 JZFile::exists
-    const std::string dist = m_dir + "/dist/server.js";
-    if (JZFile::exists(dist))
-        return dist;
-    const std::string plain = m_dir + "/server.js";
-    if (JZFile::exists(plain))
-        return plain;
-    return std::string();
-}
-
 void JZSiteApp::run()
 {
     std::string error;
-    if (!loadApp(error))
-    {
-        m_loadError = error;
-        m_failed.store(true);
-        {
-            std::lock_guard<std::mutex> lock(m_readyMutex);
-            m_ready = true;
-        }
-        m_readyCv.notify_all();
-        jzWarning().noquote() << "[site] 应用加载失败 " << m_dir << ": " << error;
-        return;
-    }
+    const bool ok = loadScript(error);
+    markReady(!ok, ok ? std::string() : error);
 
+    // 事件循环: 请求投递(runOnThread)、引擎自己的定时器都靠它泵
+    JZThread::exec();
+
+    if (m_engineStarted)
+    {
+        m_engine.clearInterrupt();
+        m_engine.deinit();
+        m_engineStarted = false;
+    }
+    jzInfo().noquote() << "[site] 应用已释放 " << m_dir;
+}
+
+void JZSiteApp::markReady(bool failed, const std::string &error)
+{
+    if (failed)
+    {
+        m_loadError = error.empty() ? std::string("页面应用加载失败") : error;
+        m_failed.store(true);
+        jzWarning().noquote() << "[site] 应用加载失败 " << m_dir << ": " << m_loadError;
+    }
     {
         std::lock_guard<std::mutex> lock(m_readyMutex);
         m_ready = true;
     }
     m_readyCv.notify_all();
-
-    // 事件循环: 请求投递(runOnThread)、引擎自己的 setTimeout/setInterval 都靠它泵
-    JZThread::exec();
-
-    m_engine.clearInterrupt();
-    m_engine.deinit();
-    jzInfo().noquote() << "[site] 应用已释放 " << m_dir;
 }
 
 bool JZSiteApp::waitReady(int timeoutMs, std::string &error)
@@ -211,17 +373,21 @@ bool JZSiteApp::waitReady(int timeoutMs, std::string &error)
     return true;
 }
 
-bool JZSiteApp::loadApp(std::string &error)
+bool JZSiteApp::loadScript(std::string &error)
 {
-    const std::string script = scriptPath();
-    if (script.empty())
+    // 有编译产物就用产物, 否则退化到手写 server.js
+    std::string script = siteCompiledPath(m_dir);
+    if (!JZFile::exists(script))
+        script = sitePlainPath(m_dir);
+    if (!JZFile::exists(script))
     {
-        error = "目录里没有 dist/server.js(也没有 server.js)";
+        error = "目录里既没有 server.ts 也没有 server.js";
         return false;
     }
 
     m_engine.setWorkDir(m_dir);
     m_engine.init();
+    m_engineStarted = true;
 
     // 页面 JS 里**不注册任何宿主能力**(没有 kv/fs/net/fetch):
     //   它的职责只是"拿 ctx、返回内容"; 数据读写由 server 的数据 API 中转(见 onApiSiteData),
@@ -260,14 +426,6 @@ bool JZSiteApp::loadApp(std::string &error)
 
 void JZSiteApp::invoke(const Json::Value &request, JZSiteResponse &out, int timeoutMs)
 {
-    if (m_failed.load())
-    {
-        out.status = 503;
-        out.error = m_loadError;
-        out.body = m_loadError;
-        return;
-    }
-
     auto result = std::make_shared<JZSiteResponse>();
     auto done = std::make_shared<JZSemaphore>();
     auto req = std::make_shared<Json::Value>(request);
@@ -405,7 +563,7 @@ void JZSiteApp::stopAndWait()
 }
 
 // ===========================================================================
-// 运行时: 引擎表 + 数据 API(按 app 分库) + 空闲回收
+// 运行时: 引擎表 + 编译任务(主线程, JZProcess 信号) + 数据 API + 空闲回收
 // ===========================================================================
 struct JZSiteRuntime::Impl
 {
@@ -414,6 +572,8 @@ struct JZSiteRuntime::Impl
         std::shared_ptr<JZSiteApp> app;
         long long lastUsed = 0;
         int refs = 0;
+        // 编译成功后置位: 下次空闲时重装这个 app(旧实例还跑着上一版 JS)
+        bool reloadPending = false;
     };
 
     struct AppRec
@@ -430,14 +590,28 @@ struct JZSiteRuntime::Impl
         std::string error;
     };
 
+    // 一次 server.ts -> dist/server.js 的编译(只在主线程创建/收尾; 用 JZProcess 的信号)
+    struct CompileJob
+    {
+        JZProcess *proc = nullptr;
+        JZTimer *timer = nullptr;
+        bool running = true;
+        bool ok = false;
+        long long stamp = 0;
+        std::string log;
+    };
+
     mutable std::mutex mutex;
     std::map<std::string, Entry> apps;          // appKey -> 引擎实例
     std::map<std::string, AppRec> recs;         // appKey -> 目录/token(引擎释放后仍保留)
     std::map<std::string, std::string> byToken; // token -> appKey
-    std::map<std::string, std::shared_ptr<KvConn>> kvs;   // appKey -> SQLite(HTTP 线程用)
+    std::map<std::string, std::shared_ptr<KvConn>> kvs;      // appKey -> SQLite(HTTP 线程用)
+    std::map<std::string, std::shared_ptr<CompileJob>> jobs; // appKey -> 编译任务
 
     JZSiteLimits limits;
     std::string apiBase;
+    std::string tscPath;
+    JZObject *jobHost = nullptr;   // 编译任务的信号接收者(主线程对象)
 
     std::thread janitor;
     std::condition_variable janitorCv;
@@ -565,7 +739,7 @@ struct JZSiteRuntime::Impl
         return conn;
     }
 
-    // 数据 API 的读/写: 不经过引擎线程(页面 JS 正卡在 fetch 里等它)
+    // ---- 数据 API 的读/写(HTTP 线程; 不经过引擎线程, 页面 JS 正卡在 fetch 里等它) ----
     JZSiteDataResult read(const std::string &token, const std::string &key)
     {
         JZSiteDataResult r;
@@ -666,6 +840,177 @@ struct JZSiteRuntime::Impl
         return r;
     }
 
+    // ---- 编译: 启动(主线程, 立即返回) ----
+    void startCompile(const std::string &appKey, const std::string &dir)
+    {
+        if (!jobHost)
+            jobHost = new JZObject(nullptr);   // 信号接收者; 主线程对象
+
+        if (JZFile::exists(dir + "/app.d.ts") == false)
+            writeAllText(dir + "/app.d.ts", kSiteAppDts);
+        if (JZFile::exists(dir + "/tsconfig.json") == false)
+            writeAllText(dir + "/tsconfig.json", kSiteTsConfig);
+
+        auto job = std::make_shared<CompileJob>();
+        job->stamp = siteSourceStamp(dir);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            jobs[appKey] = job;
+        }
+
+        if (tscPath.empty() || !JZFile::exists(tscPath))
+        {
+            job->ok = false;
+            job->running = false;
+            job->log = "找不到随包 tsc: " + tscPath +
+                       "\n期望位置: <exeDir>/ts_compiler/tsc/(Windows tsc.exe / Linux tsc)";
+            jzWarning().noquote() << "[site] " << job->log;
+            return;
+        }
+
+        job->proc = new JZProcess(jobHost);
+        connect(&job->proc->sigFinished, jobHost, [this, appKey, job](int exitCode, JZProcess::ExitStatus) {
+            finishCompile(appKey, job, exitCode);
+        });
+        // 输出用 sigReadyRead 增量收; 进程结束后再 readAll 可能撞上已回收的管道(踩过 abort)
+        connect(&job->proc->sigReadyReadStandardOutput, jobHost, [job]() {
+            if (job->proc)
+            {
+                const JZByteArray b = job->proc->readAllStandardOutput();
+                if (b.data() && b.size() > 0)
+                    job->log.append(b.data(), b.size());
+            }
+        });
+        connect(&job->proc->sigReadyReadStandardError, jobHost, [job]() {
+            if (job->proc)
+            {
+                const JZByteArray b = job->proc->readAllStandardError();
+                if (b.data() && b.size() > 0)
+                    job->log.append(b.data(), b.size());
+            }
+        });
+
+        // 编译最多 60s: 超时就杀掉(访问者不会一直等, 首次访问会拿到"正在编译"页)
+        job->timer = new JZTimer(jobHost);
+        job->timer->setSingleShot(true);
+        connect(&job->timer->sigTimeout, jobHost, [job]() {
+            if (job->proc && job->proc->state() != JZProcess::NotRunning)
+                job->proc->killProcess();
+            job->log += "\n编译超时(60s), 已终止";
+        });
+        job->timer->start(60000);
+
+        jzInfo().noquote() << "[site] 编译中 " << dir;
+        if (!job->proc->start(tscPath, {"-p", dir}))
+        {
+            job->running = false;
+            job->ok = false;
+            job->log += "编译器启动失败: " + job->proc->lastStartError();
+            if (job->timer)
+                job->timer->stop();
+            jzWarning().noquote() << "[site] 编译启动失败 " << dir << ": " << job->log;
+        }
+    }
+
+    void finishCompile(const std::string &appKey, std::shared_ptr<CompileJob> job, int exitCode)
+    {
+        if (!job->running)
+            return;
+        job->running = false;
+        if (job->timer)
+            job->timer->stop();
+
+        // 收尾: 把管道里最后一块取掉(sigReadyRead 不保证送达最后一段)。
+        if (job->proc)
+        {
+            const JZByteArray so = job->proc->readAllStandardOutput();
+            const JZByteArray se = job->proc->readAllStandardError();
+            if (so.data() && so.size() > 0)
+                job->log.append(so.data(), so.size());
+            if (se.data() && se.size() > 0)
+                job->log.append(se.data(), se.size());
+        }
+
+        // ⚠ 不要在 sigFinished 回调里 deleteLater: 状态还在派发中。收尾的对象投递到
+        //   主线程事件循环里再删。
+        JZProcess *proc = job->proc;
+        JZTimer *timer = job->timer;
+        job->proc = nullptr;
+        job->timer = nullptr;
+        if (proc || timer)
+        {
+            runOnObject(jobHost, [proc, timer]() {
+                if (proc)
+                    proc->deleteLater();
+                if (timer)
+                    timer->deleteLater();
+            });
+        }
+#ifdef _WIN32
+        job->log = toUtf8(job->log);
+#endif
+
+        job->ok = (exitCode == 0) && JZFile::exists(siteCompiledPath(resolveDir(appKey)));
+        if (job->ok)
+        {
+            // 新产物落地: 让正在跑的旧实例下次请求前重装(否则刷新页面还是上一版 JS)
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = apps.find(appKey);
+            if (it != apps.end())
+                it->second.reloadPending = true;
+        }
+        if (!job->ok)
+            jzWarning().noquote() << "[site] 编译失败 " << resolveDir(appKey) << ":\n" << job->log;
+        else
+            jzInfo().noquote() << "[site] 编译完成 " << resolveDir(appKey);
+    }
+
+    // 返回: true = 这次不该再往下走(已给出"正在编译/编译失败"页)
+    bool gateCompile(const std::string &appKey, const std::string &dir, JZSiteResponse &out)
+    {
+        if (!siteNeedCompile(dir))
+            return false;
+
+        std::shared_ptr<CompileJob> job;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = jobs.find(appKey);
+            if (it != jobs.end())
+                job = it->second;
+        }
+
+        const long long stamp = siteSourceStamp(dir);
+        if (!job || (!job->running && job->stamp != stamp))
+        {
+            startCompile(appKey, dir);
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = jobs.find(appKey);
+            job = (it != jobs.end()) ? it->second : nullptr;
+        }
+        if (!job)
+        {
+            out.status = 500;
+            out.contentType = "text/html; charset=utf-8";
+            out.body = siteFailurePage("编译任务创建失败", "");
+            return true;
+        }
+        if (job->running)
+        {
+            out.status = 200;
+            out.contentType = "text/html; charset=utf-8";
+            out.body = siteCompilingPage();
+            return true;
+        }
+        if (!job->ok)
+        {
+            out.status = 500;
+            out.contentType = "text/html; charset=utf-8";
+            out.error = "编译失败";
+            out.body = siteFailurePage("编译失败(server.ts)", job->log);
+            return true;
+        }
+        return false;
+    }
 };
 
 JZSiteRuntime::JZSiteRuntime() : m_impl(new Impl())
@@ -713,6 +1058,18 @@ std::string JZSiteRuntime::apiBase() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     return m_impl->apiBase;
+}
+
+void JZSiteRuntime::setTscPath(const std::string &path)
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    m_impl->tscPath = path;
+}
+
+std::string JZSiteRuntime::tscPath() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->tscPath;
 }
 
 std::string JZSiteRuntime::apiUrlFor(const std::string &appKey, const std::string &appDir,
@@ -771,6 +1128,30 @@ JZSiteResponse JZSiteRuntime::run(const std::string &appKey, const std::string &
     JZSiteResponse out;
     out.status = 500;
 
+    // 1) server.ts 比产物新(或产物还没有): 先编译 —— 首次访问返回"正在编译"页, 不阻塞
+    m_impl->ensureRec(appKey, appDir);
+    if (m_impl->gateCompile(appKey, appDir, out))
+        return out;
+
+    // 2) 刚编译出新产物: 若旧实例空闲, 收掉它(下一段会重建并加载新 JS)
+    {
+        std::shared_ptr<JZSiteApp> stale;
+        {
+            std::lock_guard<std::mutex> lock(m_impl->mutex);
+            auto it = m_impl->apps.find(appKey);
+            if (it != m_impl->apps.end() && it->second.reloadPending && it->second.refs == 0)
+            {
+                stale = it->second.app;
+                m_impl->apps.erase(it);
+            }
+        }
+        if (stale)
+        {
+            jzInfo().noquote() << "[site] 重新装载(编译产物更新) " << appDir;
+            stale->stopAndWait();
+        }
+    }
+
     if (!m_impl->makeRoom())
     {
         out.status = 503;
@@ -778,9 +1159,6 @@ JZSiteResponse JZSiteRuntime::run(const std::string &appKey, const std::string &
         out.body = out.error;
         return out;
     }
-
-    // 登记目录 + token(数据 API 要按 token 找到这个 app 的库; 引擎释放后仍保留)
-    m_impl->ensureRec(appKey, appDir);
 
     std::shared_ptr<JZSiteApp> app;
     bool created = false;
@@ -791,7 +1169,7 @@ JZSiteResponse JZSiteRuntime::run(const std::string &appKey, const std::string &
         {
             if (it->second.app->isFailed())
             {
-                // 上次加载失败: 丢掉, 下次请求重新加载(改了脚本就能自愈)
+                // 加载失败(脚本语法/入口缺失): 丢掉, 下次请求重试(改了脚本就能自愈)
                 m_impl->apps.erase(it);
             }
             else
@@ -821,11 +1199,12 @@ JZSiteResponse JZSiteRuntime::run(const std::string &appKey, const std::string &
     }
 
     std::string readyError;
-    if (!app->waitReady(m_impl->limits.requestTimeoutMs + 3000, readyError))
+    if (!app->waitReady(10000, readyError))
     {
-        out.status = 503;
+        out.status = 500;
+        out.contentType = "text/html; charset=utf-8";
         out.error = readyError;
-        out.body = readyError;
+        out.body = siteFailurePage(readyError, "");
     }
     else
     {

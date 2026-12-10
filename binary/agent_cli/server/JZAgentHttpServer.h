@@ -120,7 +120,7 @@ struct JZCliServerSiteConfig
     int maxApps = 8;             // 同时存活的引擎数(一个 app 一条线程)
     int requestTimeoutMs = 2000; // 单请求执行上限; 到点抢占式中断
     int idleSeconds = 120;       // 无人访问多少秒后释放
-    std::string tscPath;         // 发布时编译 server.ts 用的 tsc; 空 = <exeDir>/ts_compiler/tsc/tsc.exe
+    std::string tscPath;         // 首次访问时编译 server.ts 用的 tsc; 空 = <exeDir>/ts_compiler/tsc/(windows tsc.exe / linux tsc)
 };
 
 // JZAgentHttpServer 配置: 后台网页 + 被管理的一系列 agent_cli + 控制面
@@ -291,9 +291,7 @@ public:
 
     // ---- 体验页动态后端: /site-app/<botUserId>/<页面目录>/, 执行页面目录里的 server.js ----
     void onSiteApp(JZHttpServerClient *client, const JZHttpRequest &req);
-    // ---- 发布: POST /api/site/publish {botUserId, page}, 编译 server.ts → dist/server.js ----
-    void onApiSitePublish(JZHttpServerClient *client, const JZHttpRequest &req);
-    // ---- 数据 API: /api/site/data/<token> —— 只接受 loopback 来源(GET 读 / POST 写) ----
+    // ---- 数据 API: /api/site/data/<token>(GET 读 / POST 写; 页面里的浏览器 JS 调) ----
     void onApiSiteData(JZHttpServerClient *client, const JZHttpRequest &req);
 
     // ---- 群文件空间下载: /space/<channelId>/<space>/<name> ----

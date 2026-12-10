@@ -24,6 +24,7 @@
 static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
                                       std::shared_ptr<LLMHistory> &out);
 
+
 // 回合诊断日志: 把工具调用 / 思考 / 回复 / 输入 记进独立的 Agent 日志模块(模块 id = LogModule_Agent)。
 // 该模块不走 Console, 只有配置 logFile 才落盘到 <logFile目录>/Agent.log, 没配就不打印。
 //
@@ -1604,6 +1605,8 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     //   server 把"上一轮模型实际看到的上下文"的指纹随快照发回来(req.contextHash),
     //   加载完再算一遍; 不一致 = 中间被改过(丢消息 / 换提示词 / 拼接出错), 直接拒绝执行 ——
     //   上下文错了比失败更贵(模型会基于错的历史做出"合理"的错决定)。
+    //   ⚠ 比的是整段 payload(JZAgent::contextHash): system 与工具表在同一段会话里**不应该变** ——
+    //     真变了就说明有问题, 校验就该拦住, 别为了"让它过"去弱化指纹口径。
     {
         if (req.context.isSome())
         {
@@ -2139,6 +2142,11 @@ static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
     {
         ToolCall tc;
         tc.id = c.id;
+        // type 不进线缆(老 ctx 存档里没有这个字段, 加进结构会让旧记录整批解析失败),
+        // 但它是**模型载荷的一部分**(LLMHistory::toJson 会写 tool_calls[].type),
+        // OpenAI 兼容协议里这个值恒为 "function" —— 少了它, 续会话重算 payload 指纹
+        // 必然和上一轮对不上(contextHash 校验就是这么炸的)。
+        tc.type = "function";
         tc.function_name = c.name;
         tc.function_args = c.args;
         h->toolRequest.push_back(tc);

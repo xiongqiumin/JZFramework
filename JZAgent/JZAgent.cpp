@@ -1686,8 +1686,25 @@ void JZAgent::processResponseDelta(const std::string &content,
         LLMHistory::mergeUsageJson(usage, reply.usage);
 }
 
+// 图片只在"发出它的那一轮"有效: 响应回来即把历史里的 data URL 换成占位。
+// 之后的轮次/任务不再重发 base64; 历史于是与 ctx 存档(只留占位)同形, contextHash 可复现。
+void JZAgent::degradeHistoryImages()
+{
+    for (auto &h : m_context.history)
+    {
+        if (!h || h->images.empty())
+            continue;
+        for (size_t i = 0; i < h->images.size(); ++i)
+            h->content += "[图片]";
+        h->images.clear();
+    }
+}
+
 void JZAgent::finalizeResponse()
 {
+    // 响应已收全: 本轮带出去的图片到此为止, 先降级再拼后续历史/下一轮请求。
+    degradeHistoryImages();
+
     if (!m_replyHistory)
         return;
 

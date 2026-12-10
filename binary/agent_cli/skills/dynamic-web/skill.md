@@ -18,7 +18,7 @@ description: 做"会跑在服务器上"的动态网页：页面目录里写 serv
 ```
 
 `dist/server.js`、`app.d.ts`、`tsconfig.json` **不要手写**，server 编译时自动生成。
-写完 `server.ts` 就行 —— 没有"发布/编译"命令，**第一次有人打开页面时自动编译**。
+写完 `server.ts` 就行，**第一次有人打开页面时自动编译**。
 
 ## 怎么写 server.ts
 

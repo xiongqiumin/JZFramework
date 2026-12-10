@@ -1,0 +1,9 @@
+{
+  "name": "page_render",
+  "purpose": "渲染验证用例：要 agent 产出一个「打开后必须由 JS 改写 DOM」的自包含页面，verify 用真实无头浏览器（msedge/chrome --dump-dom）渲染后断言 JS 真的执行了。这是 server 侧无头浏览器路线的可行性探针。",
+  "prompt": "做一个「浏览器渲染自检」页面，用来确认页面里的 JS 能正常执行。要求：\n1) 用 write_file 在工作区**根目录**写 preview.html（文件名就是 preview.html，不要建子目录），必须是**单文件自包含 HTML**（CSS/JS 内联，不引用任何 http/https 外部资源）；\n2) 页面里有 `<div id=\"app\">正在加载…</div>` 作为初始内容；\n3) 页面内联 JS 在 DOMContentLoaded 之后用 setTimeout 50ms 执行：把 #app 的 textContent 改成「渲染完成」，并执行 `document.body.dataset.render = \"ok\"`；\n4) 同时用 JS 对数组 [1,2,3] 求「长度」和「求和」，把结果写进一个 `<span id=\"sum\">`，文本格式必须恰好是「合计 3 项，总和 6」（两个数字都必须由 JS 计算得出，不要写死）；\n5) 页面里还要有 3 张特性卡片，每张的 class 必须是 `card`，各含一个标题和一句描述；\n6) 最后用 file_sync 同步到群文件空间：method 传 push_file，local 传 preview.html，remote 传 default/preview.html，并把下载链接告知用户。",
+  "maxAttempts": 3,
+  "timeout": 300,
+  "verify": "python ${data}/design/render_verify.py --root ${root}",
+  "retryHint": "上次的页面没通过渲染检查。请按这些点改 preview.html：①必须是单文件自包含（不允许 http/https 外部资源）；②初始内容写「正在加载…」；③DOMContentLoaded 后用 setTimeout 50ms 把 #app 文本改成「渲染完成」并设置 document.body.dataset.render = \"ok\"；④用 JS 对 [1,2,3] 算长度与求和，写入 `<span id=\"sum\">`，文本恰好是「合计 3 项，总和 6」；⑤有 3 个 class=\"card\" 的卡片；⑥改完重新 file_sync push_file 到 default/preview.html，并给出链接。"
+}

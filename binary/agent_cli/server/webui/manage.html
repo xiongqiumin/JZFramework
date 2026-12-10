@@ -111,6 +111,7 @@
   <div class="tab" data-tab="tasks">任务记录</div>
   <div class="tab" data-tab="billing">计费</div>
   <div class="tab" data-tab="bots">Bot</div>
+  <div class="tab" data-tab="schedules">定时任务</div>
 </nav>
 
 <div id="body">
@@ -149,6 +150,22 @@
     <div class="jz-table-wrap">
       <table class="jz-table" id="botTable">
         <thead><tr><th>名称</th><th>id (users.id)</th><th>所属 cli</th><th>目录</th><th>模型</th><th>工具</th><th>状态</th><th class="jz-table__num">操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- 定时任务: 到点由 server 自动向群里的 bot 派一轮活, 回复落回该群 -->
+  <div class="panel" data-panel="schedules">
+    <div class="bar">
+      <span class="jz-label" style="margin:0">到点由 server 自动向群里的 bot 派一轮活，回复照常落到该群（时间按服务器本地时区）</span>
+      <span class="sp"></span>
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshSchedules">刷新</button>
+      <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewSchedule">+ 新建定时任务</button>
+    </div>
+    <div class="jz-table-wrap">
+      <table class="jz-table" id="scheduleTable">
+        <thead><tr><th>状态</th><th>群</th><th>Bot</th><th>名称</th><th>计划</th><th>下次触发</th><th>上次</th><th>内容</th><th class="jz-table__num">操作</th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
@@ -254,6 +271,6 @@
 
 <script src="/common.js?v=6"></script>
 <script src="/ui/site-header.js?v=2"></script>
-<script src="/manage.js?v=7"></script>
+<script src="/manage.js?v=8"></script>
 </body>
 </html>

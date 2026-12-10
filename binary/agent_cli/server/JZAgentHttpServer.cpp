@@ -404,6 +404,7 @@ JZ_CHAT_HANDLER(ApiAdminBotsHandler, onApiAdminBots)
 JZ_CHAT_HANDLER(ApiAdminBillingHandler, onApiAdminBilling)
 JZ_CHAT_HANDLER(ApiAdminChatContextHandler, onApiAdminChatContext)
 JZ_CHAT_HANDLER(ApiAdminChatHealthHandler, onApiAdminChatHealth)
+JZ_CHAT_HANDLER(ApiAdminSchedulesHandler, onApiAdminSchedules)
 JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
 JZ_CHAT_HANDLER(ApiChannelUpdateHandler, onApiChannelUpdate)
 JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
@@ -1164,6 +1165,7 @@ bool JZAgentHttpServer::start(std::string &error)
     {
         m_cliLink->reapDeadConnections();     // 心跳超时的 agent(内部 emit sigAgentGone)
         reapStuckTasks();     // 群聊单轮超时提示 + 无响应超时(判失败/取消在 cli 类)
+        runDueSchedules();    // 定时任务到点触发(群聊 × bot, origin='schedule')
         reapStuckFs();        // 远端文件操作卡住(agent 掉线/正在跑任务)不能把 HTTP 挂死
         pruneAuthFails();     // 鉴权失败记录(过期就丢, 别被扫描器撑大)
         // 顺便当 SSE 心跳: 网页靠"20s 收不到任何帧"判断下行断了(前端 EVT_LAST)
@@ -4026,6 +4028,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/admin/billing", new ApiAdminBillingHandler(this));
     m_http->addRoute("/api/admin/chat/context", new ApiAdminChatContextHandler(this));
     m_http->addRoute("/api/admin/chat/health", new ApiAdminChatHealthHandler(this));
+    m_http->addRoute("/api/admin/schedules", new ApiAdminSchedulesHandler(this));
     m_http->addRoute("/api/channels", new ApiChannelsHandler(this));
     m_http->addRoute("/api/channels/update", new ApiChannelUpdateHandler(this));
     m_http->addRoute("/api/messages", new ApiMessagesHandler(this));

@@ -1641,7 +1641,9 @@ string JZAgentHttpServer::chatContextIdFor(const string &channelId, const string
     for (size_t i = 0; i < recs.size(); ++i)
     {
         const JZAgentTaskRecord &r = recs[i];
-        if (r.origin != "chat" || !r.billing.isObject())
+        // 定时任务(origin='schedule')跑的是同一条群聊链: 兜底恢复上下文时也要算进来,
+        // 否则服务重启后只被定时任务推进过的会话会被当成新会话(e1)从头开始。
+        if ((r.origin != "chat" && r.origin != "schedule") || !r.billing.isObject())
             continue;
         if (r.billing.get("channelId", "").asString() != channelId ||
             r.billing.get("botKey", "").asString() != userId)
@@ -1725,7 +1727,7 @@ std::string JZAgentHttpServer::chatTaskIdFor(const string &channelId, const stri
     for (size_t i = 0; i < recs.size(); ++i)
     {
         const JZAgentTaskRecord &r = recs[i];
-        if (r.origin != "chat" || !r.billing.isObject())
+        if ((r.origin != "chat" && r.origin != "schedule") || !r.billing.isObject())
             continue;
         if (r.billing.get("channelId", "").asString() != channelId ||
             r.billing.get("botKey", "").asString() != userId)
@@ -2929,9 +2931,10 @@ void JZAgentHttpServer::chatFinishRun(const string &taskId)
     else
     {
         // 控制台/接口接着说(recordContinue)没有 ChatRun: 从任务记录反查群聊来源,
-        // 把这轮回复也回发到对应群聊。
+        // 把这轮回复也回发到对应群聊。origin='schedule' 也是群聊里的任务(重启后 ChatRun 没了),
+        // 同样要能把回复落回原群。
         JZAgentCliServer::TaskRecord *r = m_cliLink->findTask(taskId);
-        if (!r || r->origin != "chat" || !r->billing.isObject())
+        if (!r || (r->origin != "chat" && r->origin != "schedule") || !r->billing.isObject())
             return;
         const string channelId = r->billing.get("channelId", "").asString();
         const string botKey = r->billing.get("botKey", "").asString();
@@ -3958,4 +3961,525 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
         resp.setHeader("Content-Disposition", "attachment; filename=\"" + safeName + "\"");
     }
     client->response(resp, req);
+}
+
+// ---------------------------------------------------------------------------
+// 定时任务(群聊 × bot)
+//
+// 设计取舍(与 doc/数据流字典.md §0.8 对齐, 但定义放 chat.db.schedules 而不是
+// tasks.schedule_json):
+//   · 任务记录是"一次执行"的历史, 会被裁剪/删除; 定时任务定义是长期配置, 必须独立存,
+//     否则删一次任务记录就把计划弄丢了。挂在 chat.db 是因为它属于"群 + bot"这个协作域。
+//   · 触发不走新链路: 到点后按群聊派活的同一套语义 submitTask(origin='schedule'),
+//     回复经 ChatRun 回发到原群 —— 群里看到的就是 bot 定时发了一条消息。
+//   · 计划用简化版 rrule(spec_json): once / interval / daily / weekly。够用且不用引 cron 解析。
+//
+// 一次触发的完整顺序:
+//   先算下次触发并落库 → 校验(bot/群/在线/失败态/正忙) → 失败只记 last_error 并跳过
+//   → 写一条 system 消息(群里能看到触发点) → 以 origin='schedule' 提交
+//   → 成功建 ChatRun(回复落群) / 失败记错误并广播系统提示
+//
+// ⚠ 先落 nextRun 再派活: 派活失败/agent 离线时也不能让这条计划每 5s 命中一次。
+// ---------------------------------------------------------------------------
+
+static string scheduleTitleOf(const JZChatSchedule &s)
+{
+    if (!str_trimmed(s.title).empty())
+        return str_trimmed(s.title);
+    return str_utf8_truncate(str_trimmed(s.prompt), 24);
+}
+
+long long JZAgentHttpServer::nextScheduleRunMs(const std::string &specJson, long long fromMs,
+                                               std::string &error)
+{
+    error.clear();
+    Json::Value spec;
+    if (!parseJson(specJson, spec) || !spec.isObject())
+    {
+        error = "计划必须是 JSON 对象";
+        return 0;
+    }
+    const string kind = spec.get("kind", "").asString();
+    const JZDateTime from = JZDateTime::fromMSecsSinceEpoch(fromMs);
+
+    if (kind == "interval")
+    {
+        int mins = spec.get("minutes", 0).asInt();
+        if (mins < 1)
+            mins = 1;
+        if (mins > 7 * 24 * 60)
+            mins = 7 * 24 * 60;      // 上限一周: 再长直接改用 daily/weekly
+        return fromMs + (long long)mins * 60 * 1000;
+    }
+
+    if (kind == "daily" || kind == "weekly")
+    {
+        const int hour = spec.get("hour", 9).asInt();
+        const int minute = spec.get("minute", 0).asInt();
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59)
+        {
+            error = "hour 必须 0..23, minute 必须 0..59";
+            return 0;
+        }
+        // 今天的目标时刻; <= from 就往后挪(日任务 +1 天, 周任务找下一个同日)
+        JZDateTime cand(from.year(), from.month(), from.day(), hour, minute, 0);
+        long long ms = cand.toMSecsSinceEpoch();
+        if (kind == "daily")
+            return ms > fromMs ? ms : cand.addDays(1).toMSecsSinceEpoch();
+
+        const int weekday = spec.get("weekday", 1).asInt();   // 0=周日 … 6=周六(tm_wday 同口径)
+        if (weekday < 0 || weekday > 6)
+        {
+            error = "weekday 必须 0..6(0=周日)";
+            return 0;
+        }
+        int days = (weekday - from.weekDay() + 7) % 7;
+        if (days == 0 && ms <= fromMs)
+            days = 7;
+        return days > 0 ? cand.addDays(days).toMSecsSinceEpoch() : ms;
+    }
+
+    if (kind == "once")
+    {
+        const long long atMs = (long long)spec.get("atMs", (Json::Int64)0).asInt64();
+        if (atMs <= 0)
+        {
+            error = "once 缺少 atMs(epoch 毫秒)";
+            return 0;
+        }
+        if (atMs <= fromMs)
+        {
+            error = "一次性任务的时间已过";
+            return 0;
+        }
+        return atMs;
+    }
+
+    error = "kind 只支持 once / interval / daily / weekly";
+    return 0;
+}
+
+Json::Value JZAgentHttpServer::scheduleJson(const JZChatSchedule &s) const
+{
+    Json::Value o(Json::objectValue);
+    o["id"] = s.id;
+    o["channelId"] = s.channelId;
+    JZChatChannel ch;
+    o["channelName"] = (m_chat && m_chat->findChannel(s.channelId, ch)) ? ch.name : s.channelId;
+    o["userId"] = s.userId;
+    Json::Value bot;
+    string agentId, botId;
+    const bool found = findBot(s.userId, bot, agentId, botId);
+    o["botName"] = found ? bot.get("name", s.userId).asString() : s.userId;
+    o["agentId"] = found ? agentId : string();
+    o["agentOnline"] = found && m_cliLink && m_cliLink->connOf(agentId) != 0;
+    o["title"] = s.title;
+    o["prompt"] = s.prompt;
+    Json::Value spec;
+    o["spec"] = parseJson(s.specJson, spec) ? spec : Json::Value();
+    o["nextRunMs"] = (Json::Int64)s.nextRunMs;
+    o["enabled"] = s.enabled;
+    o["createdBy"] = s.createdBy;
+    o["createdAt"] = (Json::Int64)s.createdAt;
+    o["lastRunMs"] = (Json::Int64)s.lastRunMs;
+    o["lastTaskId"] = s.lastTaskId;
+    o["lastError"] = s.lastError;
+    o["runCount"] = s.runCount;
+    return o;
+}
+
+void JZAgentHttpServer::runDueSchedules()
+{
+    if (!m_chat || !m_cliLink)
+        return;
+    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    // 一次最多 8 条: 服务停机一天后重启, 不能一口气把几十条计划全补跑一遍。
+    vector<JZChatSchedule> due = m_chat->listDueSchedules(now, 8);
+    for (size_t i = 0; i < due.size(); ++i)
+        fireSchedule(due[i], now);
+}
+
+void JZAgentHttpServer::fireSchedule(JZChatSchedule &sch, long long nowMs)
+{
+    Json::Value spec;
+    if (!parseJson(sch.specJson, spec) || !spec.isObject())
+    {
+        m_chat->setScheduleEnabled(sch.id, false);
+        m_chat->markScheduleRun(sch.id, nowMs, 0, string(), "计划格式非法, 已自动停用");
+        jzWarning() << "定时任务计划非法, 已停用:" << sch.id.c_str();
+        return;
+    }
+    const string kind = spec.get("kind", "").asString();
+    const bool once = (kind == "once");
+
+    // 先算下次触发(一次性任务跑完即 nextRun=0); 后面任何一次跳过都写这一份。
+    string specError;
+    const long long nextRun = once ? 0 : nextScheduleRunMs(sch.specJson, nowMs, specError);
+    if (!once && nextRun <= 0)
+    {
+        m_chat->setScheduleEnabled(sch.id, false);
+        m_chat->markScheduleRun(sch.id, nowMs, 0, string(),
+                                specError.empty() ? string("计划已失效") : specError);
+        jzWarning().noquote() << "定时任务计划失效, 已停用: " << sch.id << " " << specError.c_str();
+        return;
+    }
+
+    auto skip = [&](const string &why)
+    {
+        m_chat->markScheduleRun(sch.id, nowMs, nextRun, string(), why);
+        if (once)
+            m_chat->setScheduleEnabled(sch.id, false);   // 一次性任务错过就不再补
+        jzInfo().noquote() << "定时任务跳过(" << why.c_str() << "): " << sch.id.c_str();
+    };
+
+    JZChatBot b;
+    if (!m_chat->findBot(sch.userId, b) || !b.enabled)
+    {
+        skip("bot 已删除或停用");
+        return;
+    }
+    JZChatChannel ch;
+    if (!m_chat->findChannel(sch.channelId, ch))
+    {
+        skip("群已删除");
+        return;
+    }
+    const string spaceId = ch.spaceId;
+    if (spaceId.empty())
+    {
+        skip("群空间不存在");
+        return;
+    }
+    if (m_cliLink->connOf(b.agentId) == 0)
+    {
+        skip("所属 cli 不在线");
+        return;
+    }
+
+    // 失败态(上下文压缩失败等)下不派活: 与群里 @bot 同一口径, 等管理员在后台恢复。
+    auto hit = m_chatBotHealth.find(sch.channelId + "\x1f" + sch.userId);
+    if (hit != m_chatBotHealth.end() && hit->second.failed)
+    {
+        skip("bot 处于失败态, 待管理员恢复");
+        return;
+    }
+
+    const string key = sch.channelId + "\x1f" + sch.userId;
+    const string chainTaskId = chatTaskIdFor(sch.channelId, sch.userId);
+    if (!chainTaskId.empty())
+    {
+        JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(chainTaskId);
+        const bool busy = rec && (rec->state == "TASK_STATE_SUBMITTED" ||
+                                  rec->state == "TASK_STATE_WORKING" ||
+                                  rec->state == "TASK_STATE_INPUT_REQUIRED" ||
+                                  rec->state == "TASK_STATE_AUTH_REQUIRED");
+        if (busy)
+        {
+            skip("bot 正在忙, 本次跳过");
+            return;
+        }
+    }
+
+    const string title = scheduleTitleOf(sch);
+    const string ctxId = chatContextIdFor(sch.channelId, sch.userId);
+
+    // 触发留痕: 群里先落一条系统消息, bot 的回复不会凭空出现。
+    {
+        JZChatMessage note;
+        note.channelId = sch.channelId;
+        note.senderKind = "system";
+        note.senderId = "schedule";
+        note.senderName = "定时任务";
+        note.text = "⏰ 定时任务「" + title + "」触发";
+        string err;
+        if (m_chat->addMessage(note, err))
+            chatBroadcast(spaceId, "chat", messageJson(note));
+    }
+
+    string prompt;
+    // 首轮(这条任务链还没派过活)才带群名/文件空间约定, 与 @bot 派活同口径;
+    // 之后的轮次这些已在 ctx 里, 重复注入只会在 history 里堆噪声。
+    if (chainTaskId.empty())
+        prompt += chatGroupPreamble(sch.channelId, m_config.http.publicBase);
+    prompt += "【定时任务「" + title + "」自动触发】这一轮不是用户在说话，是定时计划到点自动执行的。\n";
+    prompt += "请完成下面这件事，结果直接作为回复发在本群（群成员会看到）：\n";
+    prompt += sch.prompt;
+
+    Json::Value body(Json::objectValue);
+    body["agentId"] = b.agentId;
+    body["bot"] = b.userId;                 // cli 按 users.id 认人
+    body["botConfig"] = botJsonOf(b);       // 定义以 server 的 bots 表为准
+    body["channelId"] = sch.channelId;
+    body["submitter"] = sch.createdBy;      // 计费/追溯记在计划创建人头上
+    body["contextId"] = ctxId;
+    body["origin"] = "schedule";
+    body["botKey"] = sch.userId;
+    // prompt 已经是写给 bot 的完整说明: 不再套"某人正在群里说话"那层背景
+    // (chatContextualPrompt 见 wakeup 直接返回空; 复用 bot 互派的同一标志)。
+    body["wakeup"] = true;
+    body["taskTimeoutMs"] = 900000;
+    if (!chainTaskId.empty())
+        body["taskId"] = chainTaskId;       // 空闲: 接着这条群聊任务链走(上下文连续)
+    {
+        Json::Value part(Json::objectValue);
+        part["text"] = prompt;
+        body["message"]["parts"].append(part);
+    }
+
+    Json::Value ack;
+    string error;
+    const int code = submitTask(body, nullptr, ack, error, "schedule");
+    if (code >= 400)
+    {
+        m_chat->markScheduleRun(sch.id, nowMs, nextRun, string(), error);
+        if (once)
+            m_chat->setScheduleEnabled(sch.id, false);
+        Json::Value sys;
+        sys["channelId"] = sch.channelId;
+        sys["text"] = "定时任务「" + title + "」派活失败: " + error;
+        chatBroadcast(spaceId, "chat_system", sys);
+        jzWarning().noquote() << "定时任务派活失败: " << sch.id << " " << error.c_str();
+        return;
+    }
+
+    const string taskId = ack.get("id", "").asString();
+    m_chatTaskIdCurrent[key] = taskId;
+    if (m_chat)
+    {
+        JZChatChannelState st;
+        st.channelId = sch.channelId;
+        st.userId = sch.userId;
+        st.ctxId = ctxId;
+        st.taskId = taskId;
+        st.lastMsgSeq = chatLastDispatchSeq(sch.channelId, sch.userId);
+        st.updatedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+        string base;
+        int ep = 1;
+        chatCtxParseEpoch(ctxId, base, ep);
+        st.currentEpoch = ep;
+        m_chat->upsertChannelState(st);
+    }
+
+    // 这一轮回复同样要回显到群聊: 与派活时一样建 ChatRun。
+    ChatRun run;
+    run.taskId = taskId;
+    run.channelId = sch.channelId;
+    run.spaceId = spaceId;
+    run.botKey = sch.userId;
+    run.agentId = b.agentId;
+    run.botName = b.name;
+    run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+    m_chatRuns[taskId] = run;
+
+    chatTyping(spaceId, sch.channelId, sch.userId, run.botName, true);
+    chatPushBotStates(spaceId);
+    m_chat->markScheduleRun(sch.id, nowMs, nextRun, taskId, string());
+    // 一次性任务跑完即收尾: next_run=0 本来就不会再命中, 但把 enabled 也置 0 才能让
+    // 列表/接口一眼看出"这条已经结束", 而不是永远挂着一个"启用"的空计划。
+    if (once)
+        m_chat->setScheduleEnabled(sch.id, false);
+    jzInfo().noquote().nospace() << "定时任务触发: " << sch.id << " \"" << title.c_str()
+                                 << "\" -> " << taskId << " (" << b.agentId.c_str() << ")";
+}
+
+void JZAgentHttpServer::onApiAdminSchedules(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!adminGuard(client, req))
+        return;
+    if (!m_chat)
+    {
+        respondJson(client, req, 503, Json::Value("聊天库未打开"));
+        return;
+    }
+
+    if (req.methodString() == "GET")
+    {
+        vector<JZChatSchedule> list = m_chat->listSchedules(req.queryParam("channelId"));
+        Json::Value arr(Json::arrayValue);
+        for (size_t i = 0; i < list.size(); ++i)
+            arr.append(scheduleJson(list[i]));
+        Json::Value j(Json::objectValue);
+        j["schedules"] = arr;
+        respondJson(client, req, 200, j);
+        return;
+    }
+
+    if (!requirePost(client, req))
+        return;
+    Json::Value body;
+    if (!parseJson(bodyText(req), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
+        return;
+    }
+    const string action = body.get("action", "").asString();
+    const string id = body.get("id", "").asString();
+
+    if (action == "delete")
+    {
+        if (id.empty() || !m_chat->deleteSchedule(id))
+        {
+            respondJson(client, req, 404, Json::Value("定时任务不存在"));
+            return;
+        }
+        Json::Value j(Json::objectValue);
+        j["ok"] = true;
+        respondJson(client, req, 200, j);
+        return;
+    }
+
+    if (action == "toggle")
+    {
+        JZChatSchedule s;
+        if (!m_chat->findSchedule(id, s))
+        {
+            respondJson(client, req, 404, Json::Value("定时任务不存在"));
+            return;
+        }
+        const bool enabled = body.get("enabled", !s.enabled).asBool();
+        // 停用再启用: 到点时刻若已过去, 从"现在"重新算一次, 避免一启用就补跑旧时刻。
+        if (enabled && s.nextRunMs > 0 &&
+            s.nextRunMs <= (long long)JZDateTime::currentMSecsSinceEpoch())
+        {
+            string err;
+            const long long next =
+                nextScheduleRunMs(s.specJson, JZDateTime::currentMSecsSinceEpoch(), err);
+            s.nextRunMs = next > 0 ? next : 0;
+            m_chat->updateSchedule(s);
+        }
+        m_chat->setScheduleEnabled(id, enabled);
+        m_chat->findSchedule(id, s);
+        Json::Value j(Json::objectValue);
+        j["ok"] = true;
+        j["schedule"] = scheduleJson(s);
+        respondJson(client, req, 200, j);
+        return;
+    }
+
+    if (action == "run")
+    {
+        JZChatSchedule s;
+        if (!m_chat->findSchedule(id, s))
+        {
+            respondJson(client, req, 404, Json::Value("定时任务不存在"));
+            return;
+        }
+        // "立即执行" = 把下次触发时刻改成现在, 交给 5s 巡检走同一条触发路径
+        // (不在这里直接派活: 校验/失败处理/留痕只有一份)。
+        s.nextRunMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+        s.enabled = true;
+        m_chat->updateSchedule(s);
+        Json::Value j(Json::objectValue);
+        j["ok"] = true;
+        j["schedule"] = scheduleJson(s);
+        respondJson(client, req, 200, j);
+        return;
+    }
+
+    JZChatSchedule s;
+    if (action == "update")
+    {
+        if (id.empty() || !m_chat->findSchedule(id, s))
+        {
+            respondJson(client, req, 404, Json::Value("定时任务不存在"));
+            return;
+        }
+    }
+    else
+    {
+        s.createdBy = sessionOf(req).userId;   // 缺省 action = 新建
+        s.enabled = true;
+    }
+
+    if (body.isMember("channelId"))
+        s.channelId = body["channelId"].asString();
+    if (body.isMember("userId"))
+        s.userId = body["userId"].asString();
+    if (body.isMember("title"))
+        s.title = body["title"].asString();
+    if (body.isMember("prompt"))
+        s.prompt = body["prompt"].asString();
+    if (body.isMember("enabled"))
+        s.enabled = body["enabled"].asBool();
+
+    s.prompt = str_utf8_truncate(str_trimmed(s.prompt), 4000);
+    if (s.channelId.empty() || s.userId.empty() || s.prompt.empty())
+    {
+        respondJson(client, req, 400, Json::Value("channelId / userId / prompt 都不能为空"));
+        return;
+    }
+
+    JZChatChannel ch;
+    if (!m_chat->findChannel(s.channelId, ch))
+    {
+        respondJson(client, req, 404, Json::Value("群聊不存在"));
+        return;
+    }
+    JZChatBot bot;
+    if (!m_chat->findBot(s.userId, bot) || !bot.enabled)
+    {
+        respondJson(client, req, 400, Json::Value("bot 不存在或已停用"));
+        return;
+    }
+    // 注意不能用 isSpaceMember(): 它按 kind='user' 过滤, bot 在 space_members 里是 kind='bot'。
+    // 这里要的是"这个 bot(userId) 在这个群的空间成员里", 人和 bot 一视同仁按 user_id 比。
+    bool inSpace = false;
+    {
+        vector<pair<string, string> > ms = m_chat->spaceMembers(ch.spaceId);
+        for (size_t i = 0; i < ms.size(); ++i)
+            if (ms[i].second == s.userId)
+            {
+                inSpace = true;
+                break;
+            }
+    }
+    if (!inSpace)
+    {
+        respondJson(client, req, 400, Json::Value("这个 bot 不在该群里, 先把它加进群成员"));
+        return;
+    }
+
+    Json::Value spec = body["spec"];
+    if (!spec.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("缺少 spec(计划)"));
+        return;
+    }
+    string specError;
+    const long long next = nextScheduleRunMs(jsonLine(spec),
+                                             (long long)JZDateTime::currentMSecsSinceEpoch(),
+                                             specError);
+    if (next <= 0)
+    {
+        respondJson(client, req, 400, Json::Value(specError.empty() ? "计划无效" : specError));
+        return;
+    }
+    s.specJson = jsonLine(spec);
+    s.nextRunMs = next;
+    s.lastError.clear();
+
+    bool ok = false;
+    if (action == "update")
+        ok = m_chat->updateSchedule(s);
+    else
+    {
+        const string newId = m_chat->createSchedule(s);
+        ok = !newId.empty();
+        if (ok)
+            s.id = newId;
+    }
+    if (!ok)
+    {
+        respondJson(client, req, 500, Json::Value("保存失败"));
+        return;
+    }
+    if (!s.id.empty())
+        m_chat->findSchedule(s.id, s);   // 取回落库后的完整记录(含自动生成的时间/id)
+
+    Json::Value j(Json::objectValue);
+    j["ok"] = true;
+    j["schedule"] = scheduleJson(s);
+    respondJson(client, req, 200, j);
+    jzInfo().noquote().nospace() << "定时任务保存: " << s.id << " channel=" << s.channelId
+                                 << " bot=" << s.userId;
 }

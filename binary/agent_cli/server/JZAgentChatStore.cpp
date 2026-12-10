@@ -87,6 +87,27 @@ const char *kChatDbSchema =
     " created_at INTEGER NOT NULL DEFAULT 0,"
     " PRIMARY KEY(channel_id, user_id, epoch)"
     ");"
+    // 定时任务: 一个 (channel_id, user_id=bot) 可以挂多条; next_run_ms 由 5s 巡检判断。
+    // spec_json 是简化版 rrule(once/interval/daily/weekly), 解析在 JZAgentHttpServer 里做。
+    "CREATE TABLE IF NOT EXISTS schedules ("
+    " id TEXT PRIMARY KEY,"
+    " channel_id TEXT NOT NULL,"
+    " user_id TEXT NOT NULL,"
+    " title TEXT NOT NULL DEFAULT '',"
+    " prompt TEXT NOT NULL DEFAULT '',"
+    " spec_json TEXT NOT NULL DEFAULT '',"
+    " next_run_ms INTEGER NOT NULL DEFAULT 0,"
+    " enabled INTEGER NOT NULL DEFAULT 1,"
+    " created_by TEXT,"
+    " created_at INTEGER NOT NULL DEFAULT 0,"
+    " updated_at INTEGER NOT NULL DEFAULT 0,"
+    " last_run_ms INTEGER NOT NULL DEFAULT 0,"
+    " last_task_id TEXT NOT NULL DEFAULT '',"
+    " last_error TEXT NOT NULL DEFAULT '',"
+    " run_count INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, next_run_ms);"
+    "CREATE INDEX IF NOT EXISTS idx_schedules_channel ON schedules(channel_id, created_at);"
     "CREATE TABLE IF NOT EXISTS invites ("
     " id TEXT PRIMARY KEY,"
     " code TEXT NOT NULL UNIQUE,"
@@ -1578,4 +1599,190 @@ bool JZAgentChatStore::deleteChannelStates(const std::string &channelId)
         q.step();
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// 定时任务
+// ---------------------------------------------------------------------------
+static const char *kScheduleColumns =
+    "id, channel_id, user_id, title, prompt, spec_json, next_run_ms, enabled, created_by,"
+    " created_at, updated_at, last_run_ms, last_task_id, last_error, run_count";
+
+static JZChatSchedule readSchedule(const JZSqlQuery &q)
+{
+    JZChatSchedule s;
+    s.id = q.columnText(0);
+    s.channelId = q.columnText(1);
+    s.userId = q.columnText(2);
+    s.title = q.columnText(3);
+    s.prompt = q.columnText(4);
+    s.specJson = q.columnText(5);
+    s.nextRunMs = q.columnInt64(6);
+    s.enabled = q.columnInt(7) != 0;
+    s.createdBy = q.columnText(8);
+    s.createdAt = q.columnInt64(9);
+    s.updatedAt = q.columnInt64(10);
+    s.lastRunMs = q.columnInt64(11);
+    s.lastTaskId = q.columnText(12);
+    s.lastError = q.columnText(13);
+    s.runCount = q.columnInt(14);
+    return s;
+}
+
+string JZAgentChatStore::createSchedule(const JZChatSchedule &s)
+{
+    if (!m_db || s.channelId.empty() || s.userId.empty() || s.prompt.empty())
+        return string();
+    JZChatSchedule in = s;
+    if (in.id.empty())
+        in.id = nextId("sch");
+    const long long now = nowMs();
+    in.createdAt = in.createdAt > 0 ? in.createdAt : now;
+    in.updatedAt = now;
+
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "INSERT INTO schedules(id, channel_id, user_id, title, prompt, spec_json,"
+                   " next_run_ms, enabled, created_by, created_at, updated_at, last_run_ms,"
+                   " last_task_id, last_error, run_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"))
+        return string();
+    q.bind(1, in.id);
+    q.bind(2, in.channelId);
+    q.bind(3, in.userId);
+    q.bind(4, in.title);
+    q.bind(5, in.prompt);
+    q.bind(6, in.specJson);
+    q.bind(7, (int64_t)in.nextRunMs);
+    q.bind(8, in.enabled ? 1 : 0);
+    q.bind(9, in.createdBy);
+    q.bind(10, (int64_t)in.createdAt);
+    q.bind(11, (int64_t)in.updatedAt);
+    q.bind(12, (int64_t)in.lastRunMs);
+    q.bind(13, in.lastTaskId);
+    q.bind(14, in.lastError);
+    q.bind(15, in.runCount);
+    q.step();
+    if (!q.isDone())
+        return string();
+    return in.id;
+}
+
+bool JZAgentChatStore::updateSchedule(const JZChatSchedule &s)
+{
+    if (!m_db || s.id.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "UPDATE schedules SET title=?, prompt=?, spec_json=?, next_run_ms=?,"
+                   " enabled=?, updated_at=? WHERE id=?"))
+        return false;
+    q.bind(1, s.title);
+    q.bind(2, s.prompt);
+    q.bind(3, s.specJson);
+    q.bind(4, (int64_t)s.nextRunMs);
+    q.bind(5, s.enabled ? 1 : 0);
+    q.bind(6, (int64_t)nowMs());
+    q.bind(7, s.id);
+    q.step();
+    return q.isDone() && m_db->changes() > 0;
+}
+
+bool JZAgentChatStore::deleteSchedule(const std::string &id)
+{
+    if (!m_db || id.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "DELETE FROM schedules WHERE id=?"))
+        return false;
+    q.bind(1, id);
+    q.step();
+    return q.isDone() && m_db->changes() > 0;
+}
+
+bool JZAgentChatStore::findSchedule(const std::string &id, JZChatSchedule &out) const
+{
+    if (!m_db || id.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, string("SELECT ") + kScheduleColumns + " FROM schedules WHERE id=?"))
+        return false;
+    q.bind(1, id);
+    if (!q.step())
+        return false;
+    out = readSchedule(q);
+    return true;
+}
+
+vector<JZChatSchedule> JZAgentChatStore::listSchedules(const std::string &channelId) const
+{
+    vector<JZChatSchedule> out;
+    if (!m_db)
+        return out;
+    const string base = string("SELECT ") + kScheduleColumns + " FROM schedules";
+    JZSqlQuery q;
+    if (!channelId.empty())
+    {
+        if (!q.prepare(*m_db, base + " WHERE channel_id=? ORDER BY created_at ASC"))
+            return out;
+        q.bind(1, channelId);
+    }
+    else if (!q.prepare(*m_db, base + " ORDER BY created_at ASC"))
+        return out;
+    while (q.step())
+        out.push_back(readSchedule(q));
+    return out;
+}
+
+vector<JZChatSchedule> JZAgentChatStore::listDueSchedules(long long nowMs, int limit) const
+{
+    vector<JZChatSchedule> out;
+    if (!m_db)
+        return out;
+    if (limit <= 0)
+        limit = 8;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, string("SELECT ") + kScheduleColumns +
+                             " FROM schedules WHERE enabled=1 AND next_run_ms>0 AND next_run_ms<=?"
+                             " ORDER BY next_run_ms ASC LIMIT ?"))
+        return out;
+    q.bind(1, (int64_t)nowMs);
+    q.bind(2, limit);
+    while (q.step())
+        out.push_back(readSchedule(q));
+    return out;
+}
+
+bool JZAgentChatStore::markScheduleRun(const std::string &id, long long lastRunMs,
+                                       long long nextRunMs, const std::string &lastTaskId,
+                                       const std::string &error)
+{
+    if (!m_db || id.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "UPDATE schedules SET last_run_ms=?, next_run_ms=?, last_task_id=?,"
+                   " last_error=?, run_count=run_count+1, updated_at=? WHERE id=?"))
+        return false;
+    q.bind(1, (int64_t)lastRunMs);
+    q.bind(2, (int64_t)nextRunMs);
+    q.bind(3, lastTaskId);
+    q.bind(4, error);
+    q.bind(5, (int64_t)nowMs());
+    q.bind(6, id);
+    q.step();
+    return q.isDone();
+}
+
+bool JZAgentChatStore::setScheduleEnabled(const std::string &id, bool enabled)
+{
+    if (!m_db || id.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "UPDATE schedules SET enabled=?, updated_at=? WHERE id=?"))
+        return false;
+    q.bind(1, enabled ? 1 : 0);
+    q.bind(2, (int64_t)nowMs());
+    q.bind(3, id);
+    q.step();
+    return q.isDone() && m_db->changes() > 0;
 }

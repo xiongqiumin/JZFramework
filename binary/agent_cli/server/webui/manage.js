@@ -42,7 +42,8 @@
     if (st && taskState(t) === 'TASK_STATE_WORKING') return Math.max(0, (Date.now() - st) / 1000).toFixed(0) + 's';
     return '—';
   }
-  const S = { me: null, users: [], invites: [], bots: [], spaceId: '', channelId: '', channelName: '' };
+  const S = { me: null, users: [], invites: [], bots: [], schedules: [],
+    spaceId: '', channelId: '', channelName: '' };
 
   // ---------------------------------------------------------------- 弹窗
   function dialog(title, bodyHtml, footHtml) {
@@ -446,6 +447,225 @@
   });
   $('btnNewBot').addEventListener('click', function () { botDialog(null); });
 
+  // ---------------------------------------------------------------- 定时任务
+  // server 侧机制: chat.db.schedules + 5s 巡检; 到点以 origin='schedule' 向群里的 bot 派活,
+  // 回复由 ChatRun 落回同一个群。网页只做增删改查 + 立即执行。
+  const SCHED_WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+  const SCHED_KIND = [['daily', '每天'], ['weekly', '每周'], ['interval', '固定间隔'], ['once', '一次性']];
+
+  function specText(spec) {
+    if (!spec || !spec.kind) return '—';
+    const p = function (n) { return (n < 10 ? '0' : '') + n; };
+    if (spec.kind === 'interval') return '每 ' + (spec.minutes || 1) + ' 分钟';
+    if (spec.kind === 'daily') return '每天 ' + p(spec.hour || 0) + ':' + p(spec.minute || 0);
+    if (spec.kind === 'weekly')
+      return '每周' + (SCHED_WEEK[spec.weekday || 0] || '一') + ' ' +
+        p(spec.hour || 0) + ':' + p(spec.minute || 0);
+    if (spec.kind === 'once') return '一次性 ' + JZ.fmtTime(spec.atMs);
+    return '—';
+  }
+
+  function renderSchedules() {
+    const tb = $('scheduleTable').querySelector('tbody');
+    tb.innerHTML = S.schedules.map(function (s, i) {
+      const onceDone = !s.enabled && s.spec && s.spec.kind === 'once' && !s.nextRunMs;
+      const st = onceDone
+        ? '<span class="jz-badge jz-badge--info">已完成</span>'
+        : (!s.enabled
+          ? '<span class="jz-badge jz-badge--warn">已停用</span>'
+          : (s.agentOnline
+            ? '<span class="jz-badge jz-badge--ok">启用</span>'
+            : '<span class="jz-badge jz-badge--warn">cli 离线</span>'));
+      const last = s.lastRunMs
+        ? JZ.fmtTime(s.lastRunMs) + (s.lastError ? '（' + s.lastError + '）' : '')
+        : '—';
+      return '<tr>' +
+        '<td>' + st + '</td>' +
+        '<td>' + JZ.esc(s.channelName || s.channelId) + '</td>' +
+        '<td>' + JZ.esc((s.botName || s.userId) + (s.agentOnline ? '' : '（离线）')) + '</td>' +
+        '<td>' + JZ.esc(s.title || '—') + '</td>' +
+        '<td class="jz-table__mono">' + JZ.esc(specText(s.spec)) + '</td>' +
+        '<td class="jz-table__mono">' + (s.nextRunMs ? JZ.fmtTime(s.nextRunMs) : '—') + '</td>' +
+        '<td>' + JZ.esc(last) + '</td>' +
+        '<td class="jz-table__mono" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+          JZ.esc(s.prompt || '') + '</td>' +
+        '<td class="jz-table__num">' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-sch-run="' + i + '">立即</button> ' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-sch-toggle="' + i + '">' +
+            (s.enabled ? '停用' : '启用') + '</button> ' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-sch-edit="' + i + '">编辑</button> ' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-sch-del="' + i + '">删除</button>' +
+        '</td></tr>';
+    }).join('') || '<tr><td colspan="9" class="empty">还没有定时任务，点右上「+ 新建定时任务」</td></tr>';
+  }
+
+  function loadSchedules() {
+    return JZ.api('/api/admin/schedules').then(function (j) {
+      S.schedules = j.schedules || [];
+      renderSchedules();
+    });
+  }
+
+  function scheduleAction(body, okText) {
+    return JZ.api('/api/admin/schedules', { method: 'POST', body: body })
+      .then(function () { loadSchedules(); if (okText) JZ.toast(okText, 'ok'); })
+      .catch(function (err) { JZ.toast(err.message, 'fail'); });
+  }
+
+  function bindScheduleTable() {
+    if ($('scheduleTable').dataset.bound) return;
+    $('scheduleTable').dataset.bound = '1';
+    $('scheduleTable').addEventListener('click', function (e) {
+      const attr = function (n) { return e.target.getAttribute && e.target.getAttribute(n); };
+      const run = attr('data-sch-run');
+      const tg = attr('data-sch-toggle');
+      const ed = attr('data-sch-edit');
+      const del = attr('data-sch-del');
+      if (run != null) {
+        const s = S.schedules[Number(run)];
+        if (s) scheduleAction({ action: 'run', id: s.id }, '已排入，5 秒内触发');
+      } else if (tg != null) {
+        const s = S.schedules[Number(tg)];
+        if (s) scheduleAction({ action: 'toggle', id: s.id, enabled: !s.enabled }, '已更新');
+      } else if (ed != null) {
+        const s = S.schedules[Number(ed)];
+        if (s) scheduleDialog(s);
+      } else if (del != null) {
+        const s = S.schedules[Number(del)];
+        if (!s) return;
+        if (!confirm('删除定时任务「' + (s.title || s.prompt) + '」？')) return;
+        scheduleAction({ action: 'delete', id: s.id }, '已删除');
+      }
+    });
+  }
+
+  function scheduleDialog(sch) {
+    const isNew = !sch;
+    const spec = (sch && sch.spec) || { kind: 'daily', hour: 9, minute: 0 };
+    const p = function (n) { return (n < 10 ? '0' : '') + n; };
+    // 群和 bot 清单: 网页的 /api/channels(管理员=全部空间) + /api/admin/bots
+    Promise.all([
+      JZ.api('/api/channels'),
+      (S.bots && S.bots.length) ? Promise.resolve({ bots: S.bots }) : JZ.api('/api/admin/bots')
+    ]).then(function (r) {
+      const spaces = (r[0] && r[0].spaces) || [];
+      const bots = (r[1] && r[1].bots) || [];
+      const chOpts = [];
+      spaces.forEach(function (sp) {
+        (sp.channels || []).forEach(function (c) {
+          chOpts.push('<option value="' + JZ.esc(c.id) + '"' +
+            (sch && sch.channelId === c.id ? ' selected' : '') + '>' +
+            JZ.esc(sp.name ? (sp.name + ' / ' + c.name) : c.name) + '</option>');
+        });
+      });
+      const botOpts = bots.map(function (b) {
+        return '<option value="' + JZ.esc(b.userId) + '"' +
+          (sch && sch.userId === b.userId ? ' selected' : '') + '>' +
+          JZ.esc(b.name + (b.online ? '' : '（离线）')) + '</option>';
+      });
+
+      const kind = spec.kind || 'daily';
+      const atMs = (spec.kind === 'once' && spec.atMs) ? spec.atMs : (Date.now() + 3600 * 1000);
+      const dt = new Date(atMs);
+      const localDT = dt.getFullYear() + '-' + p(dt.getMonth() + 1) + '-' + p(dt.getDate()) +
+        'T' + p(dt.getHours()) + ':' + p(dt.getMinutes());
+
+      const body =
+        '<div class="jz-field"><label class="jz-label">群</label>' +
+        '<select class="jz-input" id="schChannel">' +
+          (chOpts.join('') || '<option value="">（没有群，先去群聊页建群）</option>') + '</select></div>' +
+        '<div class="jz-field"><label class="jz-label">Bot（必须已经是该群成员）</label>' +
+        '<select class="jz-input" id="schBot">' +
+          (botOpts.join('') || '<option value="">（没有 bot，先去 Bot 页创建）</option>') + '</select></div>' +
+        '<div class="jz-field"><label class="jz-label">名称（可空，默认取指令前 24 字）</label>' +
+        '<input class="jz-input" id="schTitle" value="' + JZ.esc(sch ? (sch.title || '') : '') + '"></div>' +
+        '<div class="jz-field"><label class="jz-label">任务内容（到点发给 bot 的指令）</label>' +
+        '<textarea class="jz-input" id="schPrompt" rows="4" placeholder="例: 汇总今天群里的待办，@相关同学">' +
+          JZ.esc(sch ? (sch.prompt || '') : '') + '</textarea></div>' +
+        '<div class="jz-field"><label class="jz-label">计划</label>' +
+        '<select class="jz-input" id="schKind">' +
+          SCHED_KIND.map(function (k) {
+            return '<option value="' + k[0] + '"' + (kind === k[0] ? ' selected' : '') + '>' +
+              k[1] + '</option>';
+          }).join('') + '</select></div>' +
+        '<div class="jz-field" id="schTimeRow"><label class="jz-label">时间（服务器本地时区，24 小时制）</label>' +
+        '<div style="display:flex;gap:8px;align-items:center">' +
+          '<input class="jz-input" id="schHour" type="number" min="0" max="23" style="width:90px" value="' +
+            (spec.hour == null ? 9 : spec.hour) + '"> : ' +
+          '<input class="jz-input" id="schMin" type="number" min="0" max="59" style="width:90px" value="' +
+            (spec.minute == null ? 0 : spec.minute) + '"></div></div>' +
+        '<div class="jz-field" id="schWeekRow"><label class="jz-label">星期</label>' +
+        '<select class="jz-input" id="schWeek">' +
+          SCHED_WEEK.map(function (w, i) {
+            return '<option value="' + i + '"' + ((spec.weekday == null ? 1 : spec.weekday) === i ? ' selected' : '') +
+              '>周' + w + '</option>';
+          }).join('') + '</select></div>' +
+        '<div class="jz-field" id="schIntervalRow"><label class="jz-label">间隔（分钟，1~10080）</label>' +
+        '<input class="jz-input" id="schMinutes" type="number" min="1" max="10080" value="' +
+          (spec.minutes == null ? 30 : spec.minutes) + '"></div>' +
+        '<div class="jz-field" id="schOnceRow"><label class="jz-label">触发时间</label>' +
+        '<input class="jz-input" id="schOnce" type="datetime-local" value="' + localDT + '"></div>';
+
+      dialog(isNew ? '新建定时任务' : ('编辑定时任务：' + (sch.title || '')), body,
+        '<button class="jz-btn jz-btn--primary" id="schOk">保存</button>' +
+        '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+
+      function syncRows() {
+        const k = $('schKind').value;
+        $('schTimeRow').hidden = !(k === 'daily' || k === 'weekly');
+        $('schWeekRow').hidden = k !== 'weekly';
+        $('schIntervalRow').hidden = k !== 'interval';
+        $('schOnceRow').hidden = k !== 'once';
+      }
+      $('schKind').addEventListener('change', syncRows);
+      syncRows();
+
+      $('schOk').addEventListener('click', function () {
+        const channelId = $('schChannel').value;
+        const userId = $('schBot').value;
+        const prompt = $('schPrompt').value.trim();
+        if (!channelId || !userId) { JZ.toast('先选群和 bot', 'warn'); return; }
+        if (!prompt) { JZ.toast('任务内容不能为空', 'warn'); return; }
+        const kindSel = $('schKind').value;
+        const specOut = { kind: kindSel };
+        if (kindSel === 'daily' || kindSel === 'weekly') {
+          specOut.hour = parseInt($('schHour').value, 10) || 0;
+          specOut.minute = parseInt($('schMin').value, 10) || 0;
+          if (kindSel === 'weekly') specOut.weekday = parseInt($('schWeek').value, 10) || 0;
+        } else if (kindSel === 'interval') {
+          specOut.minutes = parseInt($('schMinutes').value, 10) || 30;
+        } else if (kindSel === 'once') {
+          const v = $('schOnce').value;
+          const ms = v ? new Date(v).getTime() : 0;
+          if (!ms) { JZ.toast('请选择一次性任务的触发时间', 'warn'); return; }
+          specOut.atMs = ms;
+        }
+        const payload = {
+          action: isNew ? 'create' : 'update',
+          channelId: channelId,
+          userId: userId,
+          title: $('schTitle').value.trim(),
+          prompt: prompt,
+          spec: specOut
+        };
+        if (!isNew) payload.id = sch.id;
+        JZ.api('/api/admin/schedules', { method: 'POST', body: payload })
+          .then(function () {
+            $('dlg').hidden = true;
+            loadSchedules();
+            JZ.toast('已保存', 'ok');
+          })
+          .catch(function (err) { JZ.toast(err.message, 'fail'); });
+      });
+    }).catch(function (e) { JZ.toast('加载群/bot 清单失败: ' + e.message, 'fail'); });
+  }
+
+  $('btnRefreshSchedules').addEventListener('click', function () {
+    bindScheduleTable();
+    loadSchedules().then(function () { JZ.toast('已刷新', 'ok'); });
+  });
+  $('btnNewSchedule').addEventListener('click', function () { scheduleDialog(null); });
+
   // ---------------------------------------------------------------- 骨架
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
     tab.addEventListener('click', function () {
@@ -462,6 +682,7 @@
       if (tab.dataset.tab === 'channels') loadChannelsAdmin();
       if (tab.dataset.tab === 'tasks') loadTasksAdmin();
       if (tab.dataset.tab === 'billing') loadBilling();
+      if (tab.dataset.tab === 'schedules') { bindScheduleTable(); loadSchedules(); }
     });
   });
 

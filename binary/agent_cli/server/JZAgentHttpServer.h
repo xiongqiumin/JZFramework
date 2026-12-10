@@ -253,6 +253,10 @@ public:
     void onApiAdminBilling(JZHttpServerClient *client, const JZHttpRequest &req);    // 群聊计费统计
     void onApiAdminChatContext(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊上下文(查看/重置/压缩)
     void onApiAdminChatHealth(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊 bot 健康状态(列表/恢复失败态)
+    // 定时任务(群聊 × bot): 到点由 server 自动向 bot 派一轮活, 回复落回该群。
+    //   GET  /api/admin/schedules              → {schedules:[...]}
+    //   POST /api/admin/schedules {action...}  → create / update / delete / toggle / run
+    void onApiAdminSchedules(JZHttpServerClient *client, const JZHttpRequest &req);
 
     // ---- 群聊(登录用户) ----
     void onApiChannels(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 列表 / POST 新建
@@ -309,6 +313,17 @@ private:
     // 子任务结束后由 chatWakeParent 唤醒父 bot 再走一轮, 不走等待式回包。
     void onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req);
     void chatWakeParent(const std::string &childTaskId);
+
+    // ---- 定时任务(实现见 JZAgentChatService.cpp) ----
+    // 5s 巡检: 到点且启用的定时任务逐条触发(一次最多 8 条, 防止停机后一次补跑一整批)。
+    void runDueSchedules();
+    // 触发一条: 校验 bot/群/在线 → 算出下次触发先落库(失败不会 5s 热循环) → 派活。
+    // 任务以 origin='schedule' 走 submitTask, 回复经 ChatRun 落回该群。
+    void fireSchedule(JZChatSchedule &sch, long long nowMs);
+    // 简化版 rrule → 下次触发时刻(epoch ms); 非法/已过期返回 0 并填 error。
+    static long long nextScheduleRunMs(const std::string &specJson, long long fromMs,
+                                       std::string &error);
+    Json::Value scheduleJson(const JZChatSchedule &s) const;
     void chatRetryBotWakes();
     std::string chatTaskReplyText(const std::string &taskId) const;
     // task 事件回流(只收 reply / 终态; 工具与思考只更新 typing)

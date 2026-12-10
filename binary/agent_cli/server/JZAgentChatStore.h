@@ -118,6 +118,30 @@ struct JZChatChannelState
     long long updatedAt = 0;
 };
 
+// 定时任务: 一个群里的一个 bot 按周期自动跑一轮。
+//   触发在 server 侧(5s 巡检): 到点就向 bot 下发一条 origin='schedule' 的任务,
+//   回复照常落到这个群。spec_json 是简化版 rrule(见 JZAgentHttpServer::nextScheduleRunMs)。
+struct JZChatSchedule
+{
+    std::string id;
+    std::string channelId;    // 落到哪个群
+    std::string userId;       // bot 的 users.id
+    std::string title;        // 显示名(空 = 用 prompt 前缀)
+    std::string prompt;       // 触发时给 bot 的指令
+    // {"kind":"once","atMs":N} / {"kind":"interval","minutes":N}
+    // {"kind":"daily","hour":H,"minute":M} / {"kind":"weekly","weekday":W,"hour":H,"minute":M}
+    std::string specJson;
+    long long nextRunMs = 0;  // 下次触发(epoch ms); 0 = 不再触发
+    bool enabled = true;
+    std::string createdBy;
+    long long createdAt = 0;
+    long long updatedAt = 0;
+    long long lastRunMs = 0;
+    std::string lastTaskId;
+    std::string lastError;    // 上次跳过的原因(离线/正忙/配置失效), 只给人看
+    int runCount = 0;
+};
+
 // 一代上下文: epoch 从 1 递增, 一个 taskId 一个 ctx 文件。
 struct JZChatEpoch
 {
@@ -220,6 +244,21 @@ public:
     bool setChannelLastSeq(const std::string &channelId, const std::string &userId,
                            long long lastMsgSeq);
     bool deleteChannelStates(const std::string &channelId);
+
+    // ---- 定时任务(channelId × bot) ----
+    // 只存定义与"下次触发时刻", 不存执行状态(任务本身仍进 tasks.db)。
+    std::string createSchedule(const JZChatSchedule &s);       // 返回新 id; 失败空串
+    bool updateSchedule(const JZChatSchedule &s);              // 按 id 覆盖可控字段
+    bool deleteSchedule(const std::string &id);
+    bool findSchedule(const std::string &id, JZChatSchedule &out) const;
+    // channelId 空 = 全部(管理台列表)
+    std::vector<JZChatSchedule> listSchedules(const std::string &channelId = std::string()) const;
+    // 到点且启用的前 limit 条(按 next_run_ms 升序)
+    std::vector<JZChatSchedule> listDueSchedules(long long nowMs, int limit) const;
+    // 触发后回写: 上次触发 / 下次触发 / 上次任务 / 跳过原因(run_count 自增)
+    bool markScheduleRun(const std::string &id, long long lastRunMs, long long nextRunMs,
+                         const std::string &lastTaskId, const std::string &error);
+    bool setScheduleEnabled(const std::string &id, bool enabled);
 
     // 追加一条消息: 内部按 channel 取 max(seq)+1, 返回带 id/seq/createdAt 的完整记录
     bool addMessage(JZChatMessage &msg, std::string &error);

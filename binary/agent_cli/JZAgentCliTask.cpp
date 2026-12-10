@@ -2094,7 +2094,10 @@ static jz_hub::ContextMessage contextMessageFromHistory(const LLMHistory &h)
     m.at = h.at;
     m.id = h.id;
     m.error = h.error;
+    // 多模态: content 原样, 图片(data URL)单独走结构字段原样存档 —— 续会话灌回历史后
+    // 必须与当时提交的 payload 一字不差, 否则重算 contextHash 必然和上一轮对不上。
     m.content = h.content;
+    m.images = h.images;
     for (const auto &tc : h.toolRequest)
     {
         jz_hub::ToolCall c;
@@ -2135,6 +2138,7 @@ static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
     h->at = m.at;
     h->content = m.content;
     h->error = m.error;
+    h->images = m.images;      // 多模态原样还原(与存档一致, 指纹才对得上)
     for (const auto &c : m.tool_calls)
     {
         ToolCall tc;

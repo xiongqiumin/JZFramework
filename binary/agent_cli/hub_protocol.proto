@@ -42,6 +42,10 @@ message ContextMessage
     string error;
     repeated ToolCall tool_calls;
     repeated ToolResult tool_response;
+    // 多模态图片(data URL), 原样存档: 续会话灌回历史后必须与当时提交的 payload 一致,
+    // 否则重算 contextHash 必然和上一轮对不上。⚠ 必须留在**最后一个字段**
+    // (ctx 存档 v1 没有它, 读档时按尾补一个空计数来做兼容, 顺序变了那招就失效)。
+    repeated string images;
 }
 message ContextUsage
 {

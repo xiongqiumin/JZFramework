@@ -17,6 +17,20 @@ using namespace std;
 static const size_t kMaxEventBytes = 1024 * 1024;
 static const size_t kPreviewBytes = 4 * 1024;
 
+// context_history 是**存档数据**(server 要按它重建会话历史), 不能像网页事件那样截成
+// 一段预览 —— 截了就等于把这条消息从历史里抹掉。它按单包上限(JZNetPackManager 10MB)
+// 留足余量; 单条消息的图超过这个量级才退到"丢图保消息"。
+static const size_t kMaxCtxEventBytes = 8 * 1024 * 1024;
+
+// 结构序列化后的字节数(与发包同一套规则, 只量长度)
+static size_t hubEventBytes(const jz_hub::TaskEventData &d)
+{
+    JZByteArray buf;
+    JZDataStream s(&buf, JZ::WriteOnly);
+    s << d;
+    return s.isError() ? (size_t)-1 : (size_t)buf.size();
+}
+
 // 按 UTF-8 边界往回退, 避免切出半个多字节字符
 static string headBytes(const string &s, size_t n)
 {
@@ -461,19 +475,33 @@ void JZHubLink::sendTaskEvent(const string &taskId, const string &type,
 
     // 载荷结构已经"一次成型"(cli 侧不再有 JSON 可裁), 超限只按结构体积判,
     // 退到 truncated(原始字节数 + 4KiB 预览), 绝不硬切正文。
+    // context_history 是存档数据, 阈值放大到单包上限附近(见 kMaxCtxEventBytes)。
+    const bool isCtx = (type == "context_history");
+    size_t bytes = hubEventBytes(data);
+    if (bytes > (isCtx ? kMaxCtxEventBytes : kMaxEventBytes))
     {
-        JZByteArray buf;
-        JZDataStream s(&buf, JZ::WriteOnly);
-        s << data;
-        if (!s.isError() && (int64_t)buf.size() > (int64_t)kMaxEventBytes)
+        // 单条消息的图把包撑爆了: 先丢图保住消息本身(历史少一张图, 总比整条消息没了强)
+        if (isCtx && data.context_history.isSome() && !data.context_history.value().images.empty())
         {
-            jz_hub::EventTruncated tr;
-            tr.truncated = true;
-            tr.bytes = (int64_t)buf.size();
-            tr.preview = headBytes(eventPreviewSource(data), kPreviewBytes);
-            ev.data = jz_hub::TaskEventData();
-            ev.data.truncated = JZOptional<jz_hub::EventTruncated>::Some(tr);
+            jz_hub::TaskEventData slim = data;
+            slim.context_history.value().images.clear();
+            jzWarning() << "context_history 超过单包余量, 丢弃该条消息的图片: bytes="
+                        << (int64_t)bytes;
+            bytes = hubEventBytes(slim);
+            if (bytes <= kMaxCtxEventBytes)
+            {
+                ev.data = slim;
+                sendPack(&ev);
+                return;
+            }
         }
+
+        jz_hub::EventTruncated tr;
+        tr.truncated = true;
+        tr.bytes = (int64_t)bytes;
+        tr.preview = headBytes(eventPreviewSource(data), kPreviewBytes);
+        ev.data = jz_hub::TaskEventData();
+        ev.data.truncated = JZOptional<jz_hub::EventTruncated>::Some(tr);
     }
     sendPack(&ev);
 }

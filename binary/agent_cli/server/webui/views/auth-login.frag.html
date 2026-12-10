@@ -1,0 +1,26 @@
+<form class="login-card" id="loginForm" autocomplete="off">
+    <h1>JZ Agent</h1>
+    <p>用账号密码登录，浏览器会记住会话</p>
+
+    <div class="jz-field">
+      <label class="jz-label" for="name">用户名</label>
+      <input class="jz-input" id="name" name="name" autocomplete="username"
+             placeholder="你的用户名" spellcheck="false" autofocus>
+    </div>
+
+    <div class="jz-field">
+      <label class="jz-label" for="password">密码</label>
+      <input class="jz-input" id="password" name="password" type="password"
+             autocomplete="current-password" placeholder="登录密码">
+    </div>
+
+    <div class="login-err" id="err"></div>
+
+    <div class="login-actions">
+      <button class="jz-btn jz-btn--primary" type="submit" id="submitBtn">登录</button>
+    </div>
+
+    <div class="login-foot">
+      还没有账号？向管理员要一条<strong>邀请链接</strong>，打开后自己填名字和密码即可注册。
+    </div>
+  </form>

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>页面不存在 · JZ Agent</title>
+<link rel="stylesheet" href="/ui/tokens.css?v=2">
+<link rel="stylesheet" href="/ui/base.css?v=2">
+<link rel="stylesheet" href="/ui/components.css?v=4">
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    background: var(--jz-bg); color: var(--jz-text);
+  }
+  .nf-card {
+    width: 420px; max-width: calc(100vw - 32px);
+    padding: 28px 24px 22px; border-radius: 12px;
+    background: var(--jz-panel); border: 1px solid var(--jz-border);
+    box-shadow: var(--jz-shadow-2);
+  }
+  .nf-card h1 { font-size: 18px; margin: 0 0 6px; }
+  .nf-card p { font-size: 12.5px; color: var(--jz-muted); line-height: 1.7; margin: 0 0 18px; }
+  .nf-card .u { font-family: var(--jz-mono); color: var(--jz-text); }
+</style>
+</head>
+<body>
+  <div class="nf-card">
+    <h1>页面不存在</h1>
+    <p>这个地址没有对应的页面：<span class="u" id="u"></span><br>
+       可能是链接写错，或者功能已经改名。</p>
+    <a class="jz-btn jz-btn--primary" href="/chat">回到群聊</a>
+  </div>
+  <script>
+    /* 只显示路径, 不显示查询串(避免把链接里的参数回显成可点/可搜索的文本) */
+    document.getElementById('u').textContent = location.pathname;
+  </script>
+</body>
+</html>

@@ -179,7 +179,8 @@
   var frame = $('frame'), phone = $('phone'), stage = $('stage'), msg = $('msg');
   var btnClear = $('btnClearCookie');
 
-  var TARGET = '/mobile.html?id=a1';
+  // 单页化(2026-12-10)后没有独立 mobile.html: 统一走 /agent 路由, ?ui=mobile 强制手机壳
+  var TARGET = '/agent?ui=mobile&id=a1';
 
   function setMsg(text, kind) {
     msg.textContent = text;

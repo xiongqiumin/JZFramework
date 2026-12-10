@@ -1,0 +1,48 @@
+/* ===========================================================================
+   spa.css —— 单页外壳的骨架样式
+   目标: 让各视图原来的"整页"布局(高度 100% / flex 列)在 #viewRoot 里照旧成立。
+   · 原页面都是 <body class="..."> 直接当 flex 列容器; 这里是 body > header + #viewRoot
+   · 视图 CSS 按路由动态加载/卸载(chat.css / app.css / mobile.css 互相有少量同名选择器,
+     例如 .msg 的 display 不同, 同时挂会打架), 所以这里只放与视图无关的骨架。
+   ========================================================================== */
+html, body { height: 100%; margin: 0; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--jz-bg);
+  color: var(--jz-text);
+}
+
+/* 视图容器: 占满 header 之外的剩余高度; 各视图内部仍按 flex:1 撑开 */
+#viewRoot {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.spa-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 登录/注册: 居中卡片(原来写在 body 上, 现在落在容器上) */
+.spa-view.is-auth {
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 24px 0;
+  background: var(--jz-bg);
+}
+
+/* 控制台模板自己写死 height:100dvh(整页时代是对的), 有 header 后要按容器高度 */
+#viewAgent .ag-app,
+#viewAgentMobile .ag-app { height: 100%; }
+
+/* .spa-view 自带 display:flex, 会盖掉 UA 的 [hidden]{display:none}, 这里显式压住 */
+[hidden] { display: none !important; }

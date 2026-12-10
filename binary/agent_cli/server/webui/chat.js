@@ -17,13 +17,20 @@
     mention: { open: false, items: [], sel: 0, start: -1 },
     slash: { open: false, items: [], sel: 0 },   // 输入框命令弹窗(/stop …)
     botState: {},                         // botKey -> {online,busy,failed,...}: chat_bot_state 推来的权威状态
+    userState: {},                        // userId -> {online}: chat_user_state 推来的人的在线状态
     atBottom: true,
     tab: 'members',                       // 右栏: members / files
     fileDir: '',                          // 群文件当前目录(相对群空间根, ""=根)
     files: { dirs: [], files: [] }
   };
 
-  const $ = function (id) { return document.getElementById(id); };
+  // 视图脚本: 元素查询限定在本视图片段内(spa.js 在加载脚本前设 window.__JZ_VIEW__)。
+  // 视图 keep-alive 时 #thread/#btnSend 等 id 会同时存在多份, 全局 getElementById 会拿到别人的。
+  const VIEW = window.__JZ_VIEW__ || document;
+  const $ = function (id) {
+    const el = VIEW.querySelector('#' + id);
+    return el || document['getElementById'](id);
+  };
   const thread = $('thread');
   const input = $('input');
   const mentionPop = $('mentionPop');
@@ -93,6 +100,25 @@
   }
 
   // 左侧 = 扁平群聊列表: 所有空间下的群平铺成一个列表, 不显示空间分组。
+  // 排序 = 最后一条消息倒序(有新消息的群浮到上面), 没有消息的群按建群时间排在后面。
+  // 右侧状态: 有 @ 我 → 红色 "@N" 药丸 + 群名加粗; 只有未读 → 一个小红点。
+  function sideSortKey(ch) {
+    return (ch.lastAt || ch.createdAt || 0);
+  }
+
+  function channelById(cid) {
+    for (let i = 0; i < S.spaces.length; i++) {
+      const hit = (S.spaces[i].channels || []).find(function (c) { return c.id === cid; });
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function mentionsMe(m) {
+    return !!(m && S.me && Array.isArray(m.mentions) &&
+      m.mentions.some(function (x) { return x && x.kind === 'user' && x.id === S.me.id; }));
+  }
+
   function renderSide() {
     const box = $('spaceList');
     box.innerHTML = '';
@@ -104,20 +130,71 @@
       box.innerHTML = '<div class="space-name">还没有加入任何群聊<br>请联系管理员邀请</div>';
       return;
     }
+    all.sort(function (a, b) {
+      const d = sideSortKey(b.ch) - sideSortKey(a.ch);
+      return d !== 0 ? d : (b.ch.createdAt || 0) - (a.ch.createdAt || 0);
+    });
     all.forEach(function (item) {
       const ch = item.ch;
+      const unread = ch.unread | 0, men = ch.unreadMentions | 0;
       const el = document.createElement('div');
-      el.className = 'channel' + (S.channel && S.channel.id === ch.id ? ' is-active' : '');
+      el.className = 'channel' + (S.channel && S.channel.id === ch.id ? ' is-active' : '') +
+        (men ? ' has-mention' : '');
       el.dataset.id = ch.id;
       el.title = '群聊 #' + ch.name + '（' + item.sp.name + '）' +
-        (ch.description ? '\n' + ch.description : '');
-      el.innerHTML = '<span class="hash">#</span><span>' + JZ.esc(ch.name) + '</span>' +
-        (ch.messageCount ? '<span class="cnt">' + ch.messageCount + '</span>' : '');
+        (ch.description ? '\n' + ch.description : '') +
+        '\n共 ' + (ch.messageCount || 0) + ' 条消息' +
+        (unread ? '\n未读 ' + unread + (men ? '，其中 ' + men + ' 条 @ 你' : '') : '');
+      const badge = men
+        ? '<span class="badge" title="' + men + ' 条 @ 你">@' + (men > 99 ? '99+' : men) + '</span>'
+        : (unread ? '<span class="dot-badge" title="' + unread + ' 条未读"></span>' : '');
+      el.innerHTML = '<span class="hash">#</span><span>' + JZ.esc(ch.name) + '</span>' + badge;
       el.addEventListener('click', function () {
         selectChannel(ch.id, item.sp.id, ch.name);
       });
       box.appendChild(el);
     });
+  }
+
+  // 标题栏提示: 其它群里有 @ 我 的未读时, 前面挂 "(N)"; 正在看的群不算。
+  function updateTitle() {
+    if (location.pathname !== '/chat') return;      // 切到别的视图时别抢标题
+    let men = 0;
+    S.spaces.forEach(function (sp) {
+      (sp.channels || []).forEach(function (ch) {
+        if (S.channel && ch.id === S.channel.id) return;
+        men += (ch.unreadMentions | 0);
+      });
+    });
+    document.title = (men ? '(' + (men > 99 ? '99+' : men) + ') ' : '') + '群聊 · JZ Agent';
+  }
+
+  // 标已读: 本地清零 + 上报"我的游标到这"(失败无所谓, 下次打开这个群会再报一次)。
+  function markRead(cid, seq) {
+    const ch = channelById(cid);
+    let n = seq || 0;
+    if (ch) {
+      if (n < (ch.readSeq || 0)) n = ch.readSeq || 0;
+      ch.readSeq = n;
+      ch.unread = 0;
+      ch.unreadMentions = 0;
+    }
+    renderSide();
+    updateTitle();
+    if (!cid || !n) return;
+    JZ.api('/api/channels/read', { method: 'POST', body: { channelId: cid, seq: n } })
+      .catch(function () { /* 离线/失败: 下次进来再报 */ });
+  }
+
+  // 收到一条消息: 更新侧栏元数据(最后消息时间/序号/总数), 让群按活跃度排上去。
+  // 未读不在这里加 —— 由调用方按"是不是当前群/窗口在不在前台"决定。
+  function noteMessage(m) {
+    const ch = channelById(m.channelId);
+    if (!ch) return false;
+    ch.messageCount = (ch.messageCount || 0) + 1;
+    ch.lastSeq = Math.max(ch.lastSeq || 0, m.seq || 0);
+    ch.lastAt = m.createdAt || Date.now();
+    return true;
   }
 
   function renderMembers() {
@@ -130,10 +207,12 @@
     S.members.forEach(function (m) {
       const el = document.createElement('div');
       const isBot = m.kind === 'bot';
-      // 状态以服务端推来的 chat_bot_state 为准(它带最新在线/忙/失败), 没推过才用进群快照
+      // 状态以服务端推来的状态为准(bot: chat_bot_state; 人: chat_user_state), 没推过才用进群快照
       const st = (isBot && S.botState[m.userId]) || m;
+      const us = (!isBot && S.userState[m.userId]) || m;
       const isFail = isBot && !!st.failed;
-      const online = st.online !== false;
+      // 人: 有开着的页面常连才算在线; 没收到过推送时用快照(同样是服务端算的)
+      const online = isBot ? (st.online !== false) : (us.online !== false);
       const busy = isBot && !isFail && online && !!st.busy;
       // 身份标签(最右, 一直保留): bot 就是 BOT, 人不分状态
       const tag = isBot ? 'BOT'
@@ -370,7 +449,7 @@
   window.addEventListener('message', function (e) {
     const d = e.data;
     if (!d || d.jzSnap !== 1) return;
-    const list = document.querySelectorAll('.snap-body iframe');
+    const list = VIEW.querySelectorAll('.snap-body iframe');
     for (let i = 0; i < list.length; i++) {
       if (list[i].contentWindow === e.source) { fitSnap(list[i], +d.w || 0, +d.h || 0); return; }
     }
@@ -479,19 +558,9 @@
     thread.insertAdjacentHTML('beforeend', msgHtml(m));
     snapWatch();
     if (S.atBottom) thread.scrollTop = thread.scrollHeight;
-    // 侧栏计数不需要精确, 收到新消息就刷新一下列表里的未读数
-    bumpChannelCount(m.channelId);
-  }
-
-  function bumpChannelCount(cid) {
-    S.spaces.forEach(function (sp) {
-      (sp.channels || []).forEach(function (ch) {
-        if (ch.id !== cid) return;
-        ch.messageCount = (ch.messageCount || 0) + 1;
-        if (S.channel && S.channel.id === cid) return;
-        renderSide();
-      });
-    });
+    // 侧栏: 元数据 + 重新排序(有新消息的群浮上去)
+    noteMessage(m);
+    renderSide();
   }
 
   // ---------------------------------------------------------------- 右栏 tab / 群文件
@@ -515,7 +584,7 @@
     }
     setMembersFolded(false);          // 顶栏「成员」「群文件」= 展开
     S.tab = name;
-    Array.prototype.forEach.call(document.querySelectorAll('.side-tab'), function (b) {
+    Array.prototype.forEach.call(VIEW.querySelectorAll('.side-tab'), function (b) {
       b.classList.toggle('is-active', b.dataset.tab === name);
     });
     $('paneMembers').hidden = (name !== 'members');
@@ -724,6 +793,7 @@
     S.channel = { id: id, spaceId: spaceId, name: name, description: desc };
     S.msgs = [];
     S.botState = {};     // 换群: 上一群的推送状态不能带过来
+    S.userState = {};    // 同理: 人的在线表按空间推, 换群先清空(快照里会带一份准确的)
     S.fileDir = '';
     S.files = { dirs: [], files: [] };
     thread.innerHTML = '<div class="jz-empty">加载中…</div>';
@@ -750,6 +820,9 @@
       S.atBottom = true;
       if (S.tab === 'files') loadSpaceFiles('');   // 右栏正在看群文件, 切群后跟着刷新
       input.focus();
+      // 打开即读: 拉到的最新一条就是已读到的地方(服务端会把它夹到真实最大 seq)
+      const maxSeq = S.msgs.reduce(function (n, x) { return Math.max(n, x.seq || 0); }, 0);
+      markRead(id, maxSeq);
     }).catch(function (e) {
       thread.innerHTML = '<div class="jz-empty">' + JZ.esc(e.message) + '</div>';
     });
@@ -759,6 +832,7 @@
     return JZ.api('/api/channels').then(function (j) {
       S.spaces = j.spaces || [];
       renderSide();
+      updateTitle();
       // ?channel=<id> 深链: 从管理后台「群聊管理」点进入直达指定群; 找不到就进第一个群。
       const want = new URLSearchParams(location.search).get('channel');
       let first = null;
@@ -772,6 +846,14 @@
       selectChannel(hit.ch.id, hit.sp.id, hit.ch.name);
     });
   }
+
+  // 窗口回到前台且正停在群聊: 后台期间攒的未读当场清掉(人已经看到了)
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) return;
+    if (location.pathname !== '/chat' || !S.channel) return;
+    const ch = channelById(S.channel.id);
+    markRead(S.channel.id, ch ? (ch.lastSeq || 0) : 0);
+  });
 
   // 兜底: 手动改地址栏再前进/后退, 或从 bfcache 恢复时, 让视图跟 url 对齐。
   // 正常切群不产生历史项, 所以这里基本不会被触发。
@@ -1070,13 +1152,33 @@
     es.addEventListener('chat', function (e) {
       let m;
       try { m = JSON.parse(e.data); } catch (_) { return; }
-      // 只处理当前群; 其它群只更新计数(避免把别人的消息塞进当前上下文)
-      if (S.channel && m.channelId !== S.channel.id) {
-        bumpChannelCount(m.channelId);
+      const mine = !!(S.me && m.userId === S.me.id);
+      // 别的群: 只更新侧栏(未读红点 / @ 提示 / 排序), 不往当前上下文里塞
+      if (!S.channel || m.channelId !== S.channel.id) {
+        if (!noteMessage(m)) return;                  // 不在列表里(新群?)先不管, 下次拉列表会带出来
+        if (!mine) {
+          const ch = channelById(m.channelId);
+          if (ch) {
+            ch.unread = (ch.unread || 0) + 1;
+            if (mentionsMe(m)) ch.unreadMentions = (ch.unreadMentions || 0) + 1;
+          }
+        }
+        renderSide();
+        updateTitle();
         return;
       }
-      if (m.channelId !== (S.channel && S.channel.id)) return;
+      // 当前群: 窗口在前台 = 当场标已读; 在后台就先记成未读(回到前台再清)
       appendMsg(m);
+      if (document.hidden && !mine) {
+        const ch = channelById(m.channelId);
+        if (ch) {
+          ch.unread = (ch.unread || 0) + 1;
+          if (mentionsMe(m)) ch.unreadMentions = (ch.unreadMentions || 0) + 1;
+        }
+        renderSide();
+      } else {
+        markRead(m.channelId, m.seq);
+      }
     });
 
     es.addEventListener('chat_delete', function (e) {
@@ -1108,6 +1210,18 @@
       S.botState = {};
       (v.bots || []).forEach(function (b) {
         if (b && b.userId) S.botState[b.userId] = b;
+      });
+      renderMembers();
+    });
+
+    // 人的在线状态(有没有页面常连): 有人打开/关闭页面时服务端推一份该空间的全量表, 整体替换。
+    es.addEventListener('chat_user_state', function (e) {
+      let v;
+      try { v = JSON.parse(e.data); } catch (_) { return; }
+      if (!S.channel || v.spaceId !== S.channel.spaceId) return;
+      S.userState = {};
+      (v.users || []).forEach(function (u) {
+        if (u && u.userId) S.userState[u.userId] = u;
       });
       renderMembers();
     });
@@ -1246,7 +1360,7 @@
   });
 
   // 右栏 tab: 顶栏两个按钮 + tab 头, 都走 setPane
-  Array.prototype.forEach.call(document.querySelectorAll('.side-tab'), function (b) {
+  Array.prototype.forEach.call(VIEW.querySelectorAll('.side-tab'), function (b) {
     b.addEventListener('click', function () { setPane(b.dataset.tab); });
   });
   $('btnMembers').addEventListener('click', function () { setPane('members'); });

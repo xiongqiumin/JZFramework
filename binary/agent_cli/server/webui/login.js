@@ -9,6 +9,20 @@
   const btn = document.getElementById('submitBtn');
 
   function showErr(msg) {
+    errBox.classList.remove('is-note');
+    errBox.textContent = msg || '';
+  }
+
+  // 被顶号/改密/删号后被送回登录页: 说清"为什么掉线"(橙色提示, 不是登录失败的红字)。
+  // spa.js 启动时若 401 带 reason=revoked 会留一个 sessionStorage 标记, 这里读完即清。
+  var KICKED_NOTE = '账号已在别处登录，当前设备已退出，请重新登录';
+  var kickedFlag = false;
+  try {
+    kickedFlag = sessionStorage.getItem('jz.kicked') === '1';
+    sessionStorage.removeItem('jz.kicked');
+  } catch (e) { /* 隐私模式 */ }
+  function showNote(msg) {
+    errBox.classList.add('is-note');
     errBox.textContent = msg || '';
   }
 
@@ -27,8 +41,16 @@
   }
 
   // 已经登录过: 直接按角色跳走, 不用再输一次
-  fetch('/api/auth/me', { credentials: 'same-origin' })
-    .then(function (r) { return r.ok ? r.json() : null; })
+  fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' })
+    .then(function (r) {
+      if (r.ok) return r.json();
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        // 401 有两种: 没登录过(正常, 什么都不说) / 带着已失效的 token(被顶号、改密、删号)。
+        // 后者要在表单上方说明一句 —— 否则用户只会看到"莫名其妙又回到登录页"。
+        if (kickedFlag || (j && j.reason === 'revoked')) showNote(KICKED_NOTE);
+        return null;
+      });
+    })
     .then(function (me) {
       if (!me) return;
       location.replace(landing(me));

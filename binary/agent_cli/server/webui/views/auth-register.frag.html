@@ -1,36 +1,4 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>注册 · JZ Agent</title>
-<link rel="stylesheet" href="/ui/tokens.css">
-<link rel="stylesheet" href="/ui/base.css">
-<link rel="stylesheet" href="/ui/components.css">
-<style>
-  html, body { height: 100%; }
-  body {
-    display: flex; align-items: center; justify-content: center;
-    background: var(--jz-bg); margin: 0;
-  }
-  .reg-card {
-    width: 380px; max-width: calc(100vw - 32px);
-    background: var(--jz-panel);
-    border: 1px solid var(--jz-border);
-    border-radius: 12px;
-    padding: 28px 24px 22px;
-    box-shadow: var(--jz-shadow-2);
-  }
-  .reg-card h1 { font-size: 18px; margin: 0 0 4px; }
-  .reg-card p  { font-size: 12px; color: var(--jz-muted); margin: 0 0 20px; }
-  .reg-err { color: var(--jz-fail); font-size: 12px; min-height: 16px; margin-top: 10px; }
-  .reg-card .jz-btn { width: 100%; justify-content: center; }
-  .reg-foot { margin-top: 16px; font-size: 11px; color: var(--jz-muted); }
-  .reg-foot a { color: var(--jz-accent); }
-</style>
-</head>
-<body>
-  <form class="reg-card" id="regForm" autocomplete="off">
+<form class="reg-card" id="regForm" autocomplete="off">
     <h1>加入 JZ Agent</h1>
     <p>设置名字和密码（输两次）就能开始（管理员会把你拉进群聊）</p>
 
@@ -63,7 +31,3 @@
       已有账号？<a href="/login">用账号密码登录</a>
     </div>
   </form>
-
-<script src="/register.js"></script>
-</body>
-</html>

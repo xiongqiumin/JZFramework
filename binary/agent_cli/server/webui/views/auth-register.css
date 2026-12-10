@@ -1,0 +1,14 @@
+.reg-card {
+    width: 380px; max-width: calc(100vw - 32px);
+    background: var(--jz-panel);
+    border: 1px solid var(--jz-border);
+    border-radius: 12px;
+    padding: 28px 24px 22px;
+    box-shadow: var(--jz-shadow-2);
+  }
+  .reg-card h1 { font-size: 18px; margin: 0 0 4px; }
+  .reg-card p  { font-size: 12px; color: var(--jz-muted); margin: 0 0 20px; }
+  .reg-err { color: var(--jz-fail); font-size: 12px; min-height: 16px; margin-top: 10px; }
+  .reg-card .jz-btn { width: 100%; justify-content: center; }
+  .reg-foot { margin-top: 16px; font-size: 11px; color: var(--jz-muted); }
+  .reg-foot a { color: var(--jz-accent); }

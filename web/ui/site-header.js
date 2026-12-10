@@ -170,6 +170,12 @@
     });
   }
 
+  // 单页壳(spa.js)切换路由后要重算"当前项"; 用户信息沿用本文件自己拉的那一次。
+  window.JZHeader = {
+    refresh: function () { markActive(); },
+    fillUser: function (me) { fillUser(me); }
+  };
+
   markActive();
   fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' })
     .then(function (r) { return r.ok ? r.json() : null; })

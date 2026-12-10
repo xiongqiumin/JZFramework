@@ -1,32 +1,3 @@
-<!DOCTYPE html>
-<html lang="zh">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>对话 · JZAgent</title>
-<link rel="stylesheet" href="/ui/tokens.css?v=2">
-<link rel="stylesheet" href="/ui/base.css?v=2">
-<link rel="stylesheet" href="/ui/components.css?v=4">
-<link rel="stylesheet" href="/ui/site-header.css">
-<!-- 代码高亮: vendor 里是本地文件(不走 CDN, 断网也能用) -->
-<link rel="stylesheet" href="/vendor/atom-one-dark.min.css?v=1">
-<link rel="stylesheet" href="/vendor/katex/katex.min.css?v=1">
-<link rel="stylesheet" href="/app.css?v=61">
-</head>
-<body data-page="agent">
-<header class="jz-site-header">
-  <a class="jz-site-brand" href="/">JZ Agent</a>
-  <nav class="jz-site-nav">
-    <a href="/chat">群聊</a>
-    <a href="/agent" data-admin-only hidden>控制台</a>
-    <a href="/manage" data-admin-only hidden>管理后台</a>
-  </nav>
-  <span class="jz-site-spacer"></span>
-  <span class="jz-site-user" data-user-name></span>
-  <button class="jz-btn jz-btn--ghost jz-btn--sm" data-password hidden>改密码</button>
-  <button class="jz-btn jz-btn--ghost jz-btn--sm" data-logout hidden>退出</button>
-</header>
-
 <div class="ag-app" id="app">
   <!-- VSCode 那种最左侧竖排按钮: 切侧栏视图 -->
   <nav class="ag-rail" id="rail">
@@ -239,12 +210,3 @@
     <button class="jz-btn jz-btn--primary" id="btnNewOk" type="button">创建</button>
   </div>
 </dialog>
-
-<script src="/ui/jz-ui.js?v=2"></script>
-<script src="/ui/site-header.js?v=2"></script>
-<script src="/vendor/highlight.min.js?v=1"></script>
-<script src="/vendor/katex/katex.min.js?v=1"></script>
-<script src="/common.js?v=6"></script>
-<script src="/boot.js?v=12"></script>
-</body>
-</html>

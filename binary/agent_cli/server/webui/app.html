@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>JZ Agent</title>
+<link rel="stylesheet" href="/ui/tokens.css?v=2">
+<link rel="stylesheet" href="/ui/base.css?v=2">
+<link rel="stylesheet" href="/ui/components.css?v=4">
+<link rel="stylesheet" href="/ui/site-header.css">
+<link rel="stylesheet" href="/spa.css?v=1">
+</head>
+<body>
+<script>
+/* 手机类名必须在任何视图脚本前确定(app.js 在加载时读 body.is-mobile 决定控制台模板);
+   ?ui=mobile|desktop 可强制覆盖, 便于真机/自动化验证。 */
+(function () {
+  var ua = (navigator.userAgent || '').toLowerCase();
+  var mobile = /(mobile|android|iphone|ipad|ipod|windows phone|blackberry|iemobile|webos)/.test(ua);
+  var force = new URLSearchParams(location.search).get('ui');
+  if (force === 'mobile') mobile = true;
+  if (force === 'desktop') mobile = false;
+  if (mobile) document.body.className += ' is-mobile';
+})();
+</script>
+
+<!-- 统一页头: 品牌 + 全站导航(管理员项由 site-header.js 按角色显示) + 当前用户 -->
+<header class="jz-site-header" id="siteHeader">
+  <a class="jz-site-brand" href="/" data-spa-link>JZ Agent</a>
+  <nav class="jz-site-nav">
+    <a href="/chat" data-spa-link>群聊</a>
+    <a href="/agent" data-spa-link data-admin-only hidden>控制台</a>
+    <a href="/manage" data-spa-link data-admin-only hidden>管理后台</a>
+  </nav>
+  <span class="jz-site-spacer"></span>
+  <span class="jz-site-user" data-user-name></span>
+  <button class="jz-btn jz-btn--ghost jz-btn--sm" data-password hidden>改密码</button>
+  <button class="jz-btn jz-btn--ghost jz-btn--sm" data-logout hidden>退出</button>
+</header>
+
+<!-- 视图挂载点: 每个视图 mount 一次后常驻(隐藏), 切换不重新加载脚本/DOM -->
+<main id="viewRoot"></main>
+
+<script src="/common.js?v=6"></script>
+<script src="/ui/site-header.js?v=3"></script>
+<script src="/spa.js?v=5"></script>
+</body>
+</html>

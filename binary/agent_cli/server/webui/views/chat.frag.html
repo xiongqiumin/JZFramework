@@ -1,30 +1,4 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>群聊 · JZ Agent</title>
-<link rel="stylesheet" href="/ui/tokens.css">
-<link rel="stylesheet" href="/ui/base.css">
-<link rel="stylesheet" href="/ui/components.css">
-<link rel="stylesheet" href="/ui/site-header.css">
-<link rel="stylesheet" href="/chat.css?v=2">
-</head>
-<body data-page="chat">
 
-<!-- 统一页头: 品牌 + 全站导航(管理员项由 site-header.js 按角色显示) + 当前用户 -->
-<header class="jz-site-header">
-  <a class="jz-site-brand" href="/">JZ Agent</a>
-  <nav class="jz-site-nav">
-    <a href="/chat">群聊</a>
-    <a href="/agent" data-admin-only hidden>控制台</a>
-    <a href="/manage" data-admin-only hidden>管理后台</a>
-  </nav>
-  <span class="jz-site-spacer"></span>
-  <span class="jz-site-user" data-user-name></span>
-  <button class="jz-btn jz-btn--ghost jz-btn--sm" data-password hidden>改密码</button>
-  <button class="jz-btn jz-btn--ghost jz-btn--sm" data-logout hidden>退出</button>
-</header>
 
 <div id="layout">
 
@@ -116,9 +90,3 @@
   <div class="jz-dialog__bd" id="dlgBody"></div>
   <div class="jz-dialog__ft" id="dlgFoot"></div>
 </div>
-
-<script src="/common.js?v=6"></script>
-<script src="/ui/site-header.js?v=2"></script>
-<script src="/chat.js?v=7"></script>
-</body>
-</html>

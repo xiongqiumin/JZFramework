@@ -2,7 +2,12 @@
 (function () {
   'use strict';
 
-  const $ = function (id) { return document.getElementById(id); };
+  // 与 chat.js 同款: 查询限定在本视图片段内(views/manage.frag.html), 避免拿到别的视图的同名 id。
+  const VIEW = window.__JZ_VIEW__ || document;
+  const $ = function (id) {
+    const el = VIEW.querySelector('#' + id);
+    return el || document['getElementById'](id);
+  };
   const isAdminRole = function (role) { return role === 'admin' || role === 'superadmin'; };
   const roleLabel = function (role) {
     if (role === 'bot') return '助手';        // 兜底: bot 行不该出现在用户表里
@@ -285,7 +290,7 @@
     loadCtx(channelId);
   }
 
-  Array.prototype.forEach.call(document.querySelectorAll('[data-back-channels]'), function (el) {
+  Array.prototype.forEach.call(VIEW.querySelectorAll('[data-back-channels]'), function (el) {
     el.addEventListener('click', showChannelList);
   });
 
@@ -667,16 +672,16 @@
   $('btnNewSchedule').addEventListener('click', function () { scheduleDialog(null); });
 
   // ---------------------------------------------------------------- 骨架
-  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
+  Array.prototype.forEach.call(VIEW.querySelectorAll('.tab'), function (tab) {
     tab.addEventListener('click', function () {
-      Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
+      Array.prototype.forEach.call(VIEW.querySelectorAll('.tab'), function (t) {
         t.classList.remove('is-active');
       });
-      Array.prototype.forEach.call(document.querySelectorAll('.panel'), function (p) {
+      Array.prototype.forEach.call(VIEW.querySelectorAll('.panel'), function (p) {
         p.classList.remove('is-active');
       });
       tab.classList.add('is-active');
-      const panel = document.querySelector('.panel[data-panel="' + tab.dataset.tab + '"]');
+      const panel = VIEW.querySelector('.panel[data-panel="' + tab.dataset.tab + '"]');
       if (panel) panel.classList.add('is-active');
       if (tab.dataset.tab === 'bots') loadBots();
       if (tab.dataset.tab === 'channels') loadChannelsAdmin();

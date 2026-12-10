@@ -1,0 +1,24 @@
+.login-card {
+    width: 360px; max-width: calc(100vw - 32px);
+    background: var(--jz-panel);
+    border: 1px solid var(--jz-border);
+    border-radius: 12px;
+    padding: 28px 24px 22px;
+    box-shadow: var(--jz-shadow-2);
+  }
+  .login-card h1 { font-size: 18px; margin: 0 0 4px; }
+  .login-card p  { font-size: 12px; color: var(--jz-muted); margin: 0 0 20px; }
+  .login-card input {
+    width: 100%; box-sizing: border-box;
+    font-family: var(--jz-mono);
+    letter-spacing: .3px;
+  }
+  .login-err {
+    color: var(--jz-fail); font-size: 12px;
+    min-height: 16px; margin-top: 10px; word-break: break-all;
+  }
+  /* 会话被顶/改密后回到登录页的说明: 不是登录失败, 用警告色 */
+  .login-err.is-note { color: var(--jz-warn); }
+  .login-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .login-actions .jz-btn { flex: 1; justify-content: center; }
+  .login-foot { margin-top: 18px; font-size: 11px; color: var(--jz-muted); line-height: 1.6; }

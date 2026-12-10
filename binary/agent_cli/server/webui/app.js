@@ -14,6 +14,15 @@
        401 一律跳 /login; 403(不是管理员)跳 /chat。这里不碰 token。
    ========================================================================== */
 
+// 视图脚本: 元素查询限定在本视图片段内(spa.js 在加载脚本前设 window.__JZ_VIEW__)。
+// 视图 keep-alive 时 #thread/#tabs 等 id 会同时存在多份(群聊/管理台), 全局 getElementById
+// 永远返回文档里第一个, 会操作到别的视图的 DOM。
+const VIEW = window.__JZ_VIEW__ || document;
+const $ = function (id) {
+  const el = VIEW.querySelector('#' + id);
+  return el || document['getElementById'](id);
+};
+
 const PAGE = document.body.dataset.page || 'agent';
 const api = (p) => '/api/' + p;
 const QS = new URLSearchParams(location.search);
@@ -73,7 +82,7 @@ function authDenied(status) {
 }
 
 function showFatal(text) {
-  const el = document.getElementById('msg');
+  const el = $('msg');
   if (el) el.textContent = text;
   if (window.console) console.error(text);
 }
@@ -340,7 +349,7 @@ function badge(t) {
    轮询偶尔也会超时一次。规则: 连续 2 次失败才算断; 恢复时静默收起提示条。 */
 const CONN = { lost: false, reason: '', since: 0, fails: 0 };
 function setConn(ok, reason) {
-  const bar = document.getElementById('connBar');
+  const bar = $('connBar');
   if (ok) {
     CONN.fails = 0;
     if (!CONN.lost) return;
@@ -357,7 +366,7 @@ function setConn(ok, reason) {
   if (CONN.lost && CONN.reason === why) return;   // 同一个原因不重复刷
   CONN.lost = true; CONN.reason = why; CONN.since = Date.now();
   if (!bar) return;
-  const t = document.getElementById('connText');
+  const t = $('connText');
   if (t) t.textContent = '连接断开：' + why + '（' + hhmm(CONN.since) + '）· 正在自动重连…';
   bar.classList.remove('hidden');
 }
@@ -501,7 +510,7 @@ function dropTasks(ids) {
   AG.tasks = AG.tasks.filter(t => !gone[taskId(t)]);
   if (gone[AG.sel]) { AG.sel = ''; AG.sig = ''; syncTaskUrl(NEW_TASK_MARK); }
   renderSide(); renderHead(); renderTask(true, 'top');
-  if (document.getElementById('fPrompt')) syncComposer();   // 删的正是那条在跑的: 输入框要立刻解锁
+  if ($('fPrompt')) syncComposer();   // 删的正是那条在跑的: 输入框要立刻解锁
 }
 
 /* ============================ /  Agent 列表 ============================ */
@@ -528,7 +537,7 @@ function agentRow(a) {
 }
 
 async function loadAgentsPage() {
-  const metaEl = document.getElementById('meta');
+  const metaEl = $('meta');
   let s;
   try { s = await getJson(api('status')); }
   catch (e) { metaEl.textContent = '请求失败: ' + e; return; }
@@ -542,11 +551,11 @@ async function loadAgentsPage() {
     + ' · 在线 ' + online + ' 台';
 
   // 逐项判空: 页面模板可能和脚本不是同一版(浏览器缓存/半更新), 别整页崩在这
-  const selfHead = document.getElementById('selfHead');
+  const selfHead = $('selfHead');
   if (selfHead) selfHead.classList.toggle('hidden', !selfs.length);
-  const selfList = document.getElementById('selfList');
+  const selfList = $('selfList');
   if (selfList) selfList.innerHTML = selfs.map(agentRow).join('');
-  const cliList = document.getElementById('cliList');
+  const cliList = $('cliList');
   if (cliList) cliList.innerHTML = clis.length
     ? clis.map(agentRow).join('')
     : `<div class="conn conn--empty">还没有 agent cli 连过。<br>
@@ -878,7 +887,7 @@ function sideItemHtml(t) {
   </div>`;
 }
 function renderSide() {
-  const box = document.getElementById('taskList');
+  const box = $('taskList');
   if (!box) return;
   // 每个分组里都按"最后一次会话/活动"倒序; 在跑的任务活动时间最新, 自然排在今天最上面
   const list = AG.tasks.slice().sort((a, b) => lastMs(b) - lastMs(a));
@@ -907,7 +916,7 @@ function renderSide() {
     };
   });
   const running = AG.tasks.filter(isRunning).length;
-  const sub = document.getElementById('sideSub');
+  const sub = $('sideSub');
   if (sub && SIDE.view === 'chats') {          // 文件/主机视图有自己的副标题
     sub.textContent = AG.tasks.length
       ? `${AG.tasks.length} 个队列${running ? ' · ' + running + ' 个在跑' : ''}`
@@ -940,9 +949,9 @@ function startNewTask() {
   renderSide();
   renderTask(true, '');
   syncTaskUrl(NEW_TASK_MARK);
-  const box = document.getElementById('thread');
+  const box = $('thread');
   if (box) box.scrollTop = box.scrollHeight;
-  const prompt = document.getElementById('fPrompt');
+  const prompt = $('fPrompt');
   if (prompt) prompt.focus();
   closeNav();
 }
@@ -960,21 +969,21 @@ function selectTask(id, scroll) {
   closeNav();
 }
 // 抽屉只属于桌面/平板侧栏; 手机端是 L1/L2 两级页面, 不用 is-nav
-function openNav() { const el = document.getElementById('app'); if (el) el.classList.add('is-nav'); }
-function closeNav() { const el = document.getElementById('app'); if (el) el.classList.remove('is-nav'); }
+function openNav() { const el = $('app'); if (el) el.classList.add('is-nav'); }
+function closeNav() { const el = $('app'); if (el) el.classList.remove('is-nav'); }
 
 /* 会话历史滚动: 离底部远了就给圆形向下箭头, 点一下跳到最新。 */
 function threadAtBottom(box) {
   return !box || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
 }
 function updateJumpLatest() {
-  const box = document.getElementById('thread');
-  const btn = document.getElementById('btnJumpLatest');
+  const box = $('thread');
+  const btn = $('btnJumpLatest');
   if (!box || !btn) return;
   btn.classList.toggle('hidden', threadAtBottom(box));
 }
 function jumpToLatest() {
-  const box = document.getElementById('thread');
+  const box = $('thread');
   if (!box) return;
   box.scrollTop = box.scrollHeight;
   updateJumpLatest();
@@ -982,7 +991,7 @@ function jumpToLatest() {
 
 /* 右栏: 只渲染选中的那条任务(一条 = 一个队列), 没有选中就显示欢迎 */
 function renderTask(force, scrollMode) {
-  const box = document.getElementById('thread');
+  const box = $('thread');
   if (!box) return;
   const t = AG.tasks.filter(x => taskId(x) === AG.sel)[0];
   const sig = t
@@ -1066,9 +1075,9 @@ async function loadOlderEvents(id, btn) {
 
 function renderHead() {
   const info = AG.info || {};
-  const title = document.getElementById('headTitle');
-  const sub = document.getElementById('headSub');
-  const acts = document.getElementById('headActs');
+  const title = $('headTitle');
+  const sub = $('headSub');
+  const acts = $('headActs');
   const online = info.online !== false;
   title.textContent = AG.id || 'agent';
   if (IS_MOBILE && MOBILE.dir) title.textContent = AG.id + ' / ' + projName(MOBILE.dir);
@@ -1085,22 +1094,22 @@ function renderHead() {
   acts.innerHTML = `${running ? '<button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnCancelTask" type="button">取消任务</button>' : ''}
     <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnSystemPrompt" type="button" title="查看本会话实际使用的系统提示词">系统提示词</button>
     <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnRefresh" type="button">刷新</button>`;
-  const c = document.getElementById('btnCancelTask');
+  const c = $('btnCancelTask');
   if (c) c.onclick = async () => {
     c.disabled = true;
     const r = await cancelTask(taskId(running));
     if (window.JzUI) JzUI.toast(r.ok ? '已请求取消' : '取消失败：' + r.error, r.ok ? 'warn' : 'fail');
     loadTasks();
   };
-  document.getElementById('btnRefresh').onclick = () => {
+  $('btnRefresh').onclick = () => {
     AG.sig = '';
     if (AG.sel) AG.detailLoaded[AG.sel] = false;   // 手动刷新: 详情也重拉
     loadTasks();
   };
-  document.getElementById('btnSystemPrompt').onclick = async () => {
+  $('btnSystemPrompt').onclick = async () => {
     const id = AG.sel;
     if (!id) { if (window.JzUI) JzUI.toast('先选一个会话', 'warn'); return; }
-    const btn = document.getElementById('btnSystemPrompt');
+    const btn = $('btnSystemPrompt');
     btn.disabled = true;
     try {
       const j = await getJson(api('agent/system-prompt?taskId=' + encodeURIComponent(id)));
@@ -1140,11 +1149,11 @@ function renderHead() {
 }
 
 function syncComposer() {
-  const ta = document.getElementById('fPrompt');
-  const send = document.getElementById('btnSend');
-  const msg = document.getElementById('msg');
+  const ta = $('fPrompt');
+  const send = $('btnSend');
+  const msg = $('msg');
   // 网页提交验证链路临时下线: 不再取验证标记节点
-  // const chip = document.getElementById('btnVerify');
+  // const chip = $('btnVerify');
   const running = AG.tasks.some(isRunning);
   const online = !AG.info || AG.info.online !== false;
 
@@ -1214,14 +1223,14 @@ function dirPickStart() {
 }
 
 async function openDirDlg(agentId) {
-  const dlg = document.getElementById('dlgDir');
+  const dlg = $('dlgDir');
   if (!dlg) return;
   DIR_TARGET = agentId || AG.id;
   // 给别的 agent 选目录时默认值来自主机列表 —— 它可能还没加载过(没切过"主机"视图)
   if (DIR_TARGET !== AG.id && !(HOSTS && HOSTS.loaded)) {
     try { await loadHosts(); } catch (e) { /* 拿不到就退回默认目录 */ }
   }
-  const inp = document.getElementById('fDirPath');
+  const inp = $('fDirPath');
   if (inp) inp.value = dirPickStart();
   if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
   else dlg.setAttribute('open', '');
@@ -1230,7 +1239,7 @@ async function openDirDlg(agentId) {
 }
 
 function closeDirDlg() {
-  const dlg = document.getElementById('dlgDir');
+  const dlg = $('dlgDir');
   if (!dlg) return;
   if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
 }
@@ -1251,7 +1260,7 @@ function splitDirQuery(raw) {
 }
 
 function renderDirPickList() {
-  const listEl = document.getElementById('dirList');
+  const listEl = $('dirList');
   if (!listEl) return;
   if (!DIR_ITEMS.length) {
     listEl.innerHTML = '<div class="dpick__empty">'
@@ -1277,7 +1286,7 @@ function renderDirPickList() {
 }
 
 function markDirSel() {
-  const listEl = document.getElementById('dirList');
+  const listEl = $('dirList');
   if (!listEl) return;
   const rows = listEl.querySelectorAll('.dpick-row');
   rows.forEach((b, i) => b.classList.toggle('is-sel', i === DIR_SEL));
@@ -1288,7 +1297,7 @@ function markDirSel() {
 /* 进入某个目录: 只把输入框指过去并刷新候选, **不确认**
    (点目录行、点 ".."、回车都走这里; 确认只走顶部按钮) */
 function dirPickEnter(path) {
-  const inp = document.getElementById('fDirPath');
+  const inp = $('fDirPath');
   if (!inp) return;
   inp.value = String(path || '').replace(/[\/\\]+$/, '') + '/';
   DIR_SEL = 0;
@@ -1336,8 +1345,8 @@ async function loadDirPool() {
    ② 该目录下的子文件夹(按最后一段过滤)
    ③ 输入不带路径时, 再把这台 agent 用过的历史目录按名字过滤一遍 */
 async function refreshDirPick() {
-  const inp = document.getElementById('fDirPath');
-  const listEl = document.getElementById('dirList');
+  const inp = $('fDirPath');
+  const listEl = $('dirList');
   if (!inp || !listEl) return;
 
   const raw = inp.value.trim().replace(/\\/g, '/');
@@ -1426,9 +1435,9 @@ function useDirDlg() {
 
 /* ---- 终端(仅 cli 后端有; server 返回 404 就整块隐藏) ---- */
 function renderTerminal(d) {
-  const box = document.getElementById('termBox');
-  const list = document.getElementById('termList');
-  const hint = document.getElementById('termHint');
+  const box = $('termBox');
+  const list = $('termList');
+  const hint = $('termHint');
   if (!box || !list) return;
   const runs = (d && d.runs) || [];
   box.classList.toggle('hidden', !runs.length);   // 没有后台命令就整块不占版面
@@ -1454,7 +1463,7 @@ async function loadTerminal() {
     const d = await getJson(api('terminal'));
     renderTerminal(d);
   } catch (e) {
-    const box = document.getElementById('termBox');
+    const box = $('termBox');
     if (box) box.classList.add('hidden');     // server 没有这个接口
   }
 }
@@ -1505,7 +1514,7 @@ async function loadTasks(fresh) {
       if (i >= 0) AG.tasks[i] = keep;
     }
   } catch (e) {
-    document.getElementById('msg').textContent = '读取任务失败: ' + e;
+    $('msg').textContent = '读取任务失败: ' + e;
     return;
   }
   AG.busy = AG.tasks.some(isRunning);
@@ -1614,7 +1623,7 @@ async function loadFullEvent(tid, seq) {
   if (!t || !seq) return;
   const key = tid + ':' + seq;
   FULL_LOAD_TRIED.add(key);                  // 自动和手动都只试一次, 失败留给点击重试
-  const tip = document.querySelector('#thread .cs-load[data-seq="' + seq + '"]');
+  const tip = VIEW.querySelector('#thread .cs-load[data-seq="' + seq + '"]');
   if (tip) { tip.classList.add('is-loading'); tip.textContent = '加载中…'; }
   try {
     const d = await getJson(api('tasks/events?id=' + encodeURIComponent(tid)
@@ -1882,7 +1891,7 @@ function fmtBytes(n) {
 
 /* 输入框内的缩略图条: 图 + 右上角删除 + 悬停详情(文件名/尺寸/大小) */
 function renderImgs() {
-  const box = document.getElementById('imgList');
+  const box = $('imgList');
   if (!box) return;
   if (!PENDING_IMGS.length) {
     box.innerHTML = '';
@@ -1922,7 +1931,7 @@ function readImageFile(file) {
 }
 
 async function addImageFiles(files) {
-  const msg = document.getElementById('msg');
+  const msg = $('msg');
   const picked = Array.from(files || []).filter(f => f && /^image\//.test(f.type || ''));
   if (!picked.length) { msg.textContent = '只能加图片文件'; return; }
   for (const f of picked) {
@@ -1944,8 +1953,8 @@ async function addImageFiles(files) {
 
 let SUBMIT_LOCK = false;
 async function doSend() {
-  const ta = document.getElementById('fPrompt');
-  const msg = document.getElementById('msg');
+  const ta = $('fPrompt');
+  const msg = $('msg');
   const text = ta.value.trim();
   const imgs = PENDING_IMGS.map(i => i.dataUrl);
   // 只发图不发字也允许（后端 extractImages 支持 prompt 为空）
@@ -1953,7 +1962,7 @@ async function doSend() {
   if (!AG.id) { msg.textContent = '还没有 agent'; return; }
   if (SUBMIT_LOCK) return;
   SUBMIT_LOCK = true;
-  ta.disabled = true; document.getElementById('btnSend').disabled = true;
+  ta.disabled = true; $('btnSend').disabled = true;
   msg.dataset.blocked = ''; msg.textContent = '已排队，等待 agent 接单…';
 
   const ctxKey = 'jz.ctx.' + AG.id;
@@ -1986,7 +1995,7 @@ async function doSend() {
       fail = '连不上服务（server / agent 可能已停，或地址不通）';
   } finally {
     SUBMIT_LOCK = false;
-    ta.disabled = false; document.getElementById('btnSend').disabled = false;
+    ta.disabled = false; $('btnSend').disabled = false;
   }
   if (!r || !r.ok) {
     syncComposer();
@@ -2033,20 +2042,20 @@ function modelOptions() {
   return opts;
 }
 function closeModelMenu() {
-  const menu = document.getElementById('modelMenu');
-  const btn = document.getElementById('btnModel');
+  const menu = $('modelMenu');
+  const btn = $('btnModel');
   if (menu) menu.classList.add('hidden');
   if (btn) btn.setAttribute('aria-expanded', 'false');
 }
 function renderModel() {
-  const label = document.getElementById('modelLabel');
+  const label = $('modelLabel');
   if (!label) return;
   const saved = selectedModel();
   const def = (AG.info && AG.info.modelName) || '';
   const picked = saved || def;
   label.textContent = picked || '默认模型';
   label.title = saved ? ('本次任务: ' + saved) : (def ? ('默认: ' + def) : '未配置模型');
-  const menu = document.getElementById('modelMenu');
+  const menu = $('modelMenu');
   if (!menu) return;
   const item = (name, text) => '<button type="button" class="model-item'
     + (name === saved ? ' is-on' : '') + '" data-model="' + esc(name) + '" role="menuitem">'
@@ -2059,15 +2068,15 @@ function renderModel() {
 }
 function chooseModel(name) {
   lsSet(MODEL_KEY, (name || '').trim());
-  const f = document.getElementById('fModel');
+  const f = $('fModel');
   if (f) f.value = selectedModel();
   closeModelMenu();
   renderModel();
 }
 function toggleModelMenu(e) {
   if (e && e.stopPropagation) e.stopPropagation();
-  const menu = document.getElementById('modelMenu');
-  const btn = document.getElementById('btnModel');
+  const menu = $('modelMenu');
+  const btn = $('btnModel');
   if (!menu || !btn) return;
   const open = menu.classList.contains('hidden');
   menu.classList.toggle('hidden', !open);
@@ -2076,22 +2085,22 @@ function toggleModelMenu(e) {
 
 /* ---- 设置弹窗 ---- */
 function openSettings() {
-  const dlg = document.getElementById('dlgSettings');
-  const fModel = document.getElementById('fModel');
+  const dlg = $('dlgSettings');
+  const fModel = $('fModel');
   if (fModel) {
     fModel.value = selectedModel();
-    const choices = document.getElementById('modelChoices');
+    const choices = $('modelChoices');
     if (choices) choices.innerHTML = modelOptions().map(n => '<option value="' + esc(n) + '"></option>').join('');
   }
   if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
   else dlg.setAttribute('open', '');
 }
 function closeSettings() {
-  const dlg = document.getElementById('dlgSettings');
+  const dlg = $('dlgSettings');
   if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
 }
 function saveSettings() {
-  const fModel = document.getElementById('fModel');
+  const fModel = $('fModel');
   if (fModel) lsSet(MODEL_KEY, fModel.value.trim());
   closeSettings();
   syncComposer();
@@ -2111,7 +2120,7 @@ const edById = (id) => ED.list.filter(t => t.id === id)[0];
 const edFileId = (p) => 'f:' + p;
 
 function renderTabs() {
-  const box = document.getElementById('tabs');
+  const box = $('tabs');
   if (!box) return;
   box.innerHTML = ED.list.map(t => `<button class="tab${t.id === ED.act ? ' is-on' : ''}"
       type="button" data-tab-id="${esc(t.id)}" title="${esc(t.path || t.title)}"
@@ -2129,7 +2138,7 @@ function activateTab(id) {
   const t = edById(id) || ED.list[0];
   ED.act = t.id;
   // 两个内容区互斥: 对话 / 文件
-  document.querySelectorAll('.pane').forEach(p => {
+  VIEW.querySelectorAll('.pane').forEach(p => {
     const on = t.kind === 'chat' ? p.dataset.pane === 'chat' : p.dataset.pane === 'preview';
     p.classList.toggle('hidden', !on);
   });
@@ -2178,10 +2187,10 @@ function withLineNumbers(html) {
 }
 
 function paintFileTab(t) {
-  const pp = document.getElementById('prevPath');
-  const meta = document.getElementById('prevMeta');
-  const body = document.getElementById('prevBody');
-  const copy = document.getElementById('btnPrevCopy');
+  const pp = $('prevPath');
+  const meta = $('prevMeta');
+  const body = $('prevBody');
+  const copy = $('btnPrevCopy');
   if (pp) { pp.textContent = t.path; pp.title = t.path; }
   if (meta) meta.textContent = t.note || '';
   if (body) {
@@ -2207,16 +2216,16 @@ function paintFileTab(t) {
 const NEW = { mode: 'create', dir: '', kind: 'dir', path: '' };
 
 function openNewDlg(kind) {
-  const dlg = document.getElementById('dlgNew');
+  const dlg = $('dlgNew');
   if (!dlg) return;
   NEW.mode = 'create';
   NEW.dir = CTX.path;
   NEW.kind = kind;
   const isDir = kind === 'dir';
-  document.getElementById('dlgNewTitle').textContent = isDir ? '新建文件夹' : '新建文件';
-  document.getElementById('lblNewName').textContent = isDir ? '文件夹名' : '文件名';
-  document.getElementById('newNote').textContent = '在 ' + relPath(NEW.dir) + ' 下创建';
-  const inp = document.getElementById('fNewName');
+  $('dlgNewTitle').textContent = isDir ? '新建文件夹' : '新建文件';
+  $('lblNewName').textContent = isDir ? '文件夹名' : '文件名';
+  $('newNote').textContent = '在 ' + relPath(NEW.dir) + ' 下创建';
+  const inp = $('fNewName');
   inp.value = '';
   inp.placeholder = isDir ? '例如 components' : '例如 notes.md';
   if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
@@ -2226,14 +2235,14 @@ function openNewDlg(kind) {
 
 /* 重命名: 复用同一个输入框, 预填当前名字(不用 prompt —— 它会被拦、样式也不受控) */
 function openRenameDlg(path) {
-  const dlg = document.getElementById('dlgNew');
+  const dlg = $('dlgNew');
   if (!dlg) return;
   NEW.mode = 'rename';
   NEW.path = path;
-  document.getElementById('dlgNewTitle').textContent = '重命名';
-  document.getElementById('lblNewName').textContent = '新名字';
-  document.getElementById('newNote').textContent = relPath(path);
-  const inp = document.getElementById('fNewName');
+  $('dlgNewTitle').textContent = '重命名';
+  $('lblNewName').textContent = '新名字';
+  $('newNote').textContent = relPath(path);
+  const inp = $('fNewName');
   inp.value = baseName(path);
   inp.placeholder = '新名字';
   if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
@@ -2242,7 +2251,7 @@ function openRenameDlg(path) {
 }
 
 function closeNewDlg() {
-  const dlg = document.getElementById('dlgNew');
+  const dlg = $('dlgNew');
   if (!dlg) return;
   if (typeof dlg.close === 'function') { if (dlg.open) dlg.close(); }
   else dlg.removeAttribute('open');
@@ -2267,14 +2276,14 @@ async function refreshTreeDir(dir) {
 }
 
 async function submitNew() {
-  const inp = document.getElementById('fNewName');
+  const inp = $('fNewName');
   const name = (inp.value || '').trim();
   if (!name) {
     if (window.JzUI) JzUI.toast('名字不能为空', 'warn');
     inp.focus();
     return;
   }
-  const btn = document.getElementById('btnNewOk');
+  const btn = $('btnNewOk');
   btn.disabled = true;
   try {
     if (NEW.mode === 'rename') {
@@ -2393,7 +2402,7 @@ function bindBackdropClose(dlg, closeFn) {
 /* 绑定 onclick 的 null 安全版本: 少一个元素不该把整页初始化打断
    (之前 btnVerify 被误删, 直接抛 TypeError, 后面所有绑定都没跑) */
 function on(id, fn) {
-  const el = document.getElementById(id);
+  const el = $(id);
   if (el) el.onclick = fn;
   return el;
 }
@@ -2401,11 +2410,11 @@ function on(id, fn) {
 function initChatPage() {
   // 回车/点击发送统一由 JZ.composer 绑定, 这里不再单独 on('btnSend')
   on('btnJumpLatest', jumpToLatest);
-  const threadBox = document.getElementById('thread');
+  const threadBox = $('thread');
   if (threadBox) threadBox.addEventListener('scroll', updateJumpLatest, { passive: true });
   on('btnModel', toggleModelMenu);
   document.addEventListener('click', (e) => {
-    const pick = document.getElementById('modelPick');
+    const pick = $('modelPick');
     if (pick && !pick.contains(e.target)) closeModelMenu();
   });
   // 被截断的事件(内容过大): 点一行就按 seq 取回那一条完整内容
@@ -2421,11 +2430,11 @@ function initChatPage() {
   // on('btnVerify', openSettings);
   on('btnSetSave', saveSettings);
   on('btnSetClose', closeSettings);
-  bindBackdropClose(document.getElementById('dlgSettings'), closeSettings);
+  bindBackdropClose($('dlgSettings'), closeSettings);
 
   // 工作目录选择(仿 VSCode Quick Open: 输入即筛选, ↑↓/Enter/Esc)
   on('btnDirUse', useDirDlg);
-  const fDirPath = document.getElementById('fDirPath');
+  const fDirPath = $('fDirPath');
   if (fDirPath) {
     fDirPath.addEventListener('input', () => {
       clearTimeout(DIR_TIMER);
@@ -2442,11 +2451,11 @@ function initChatPage() {
       dirPickEnter(it ? it.path : DIR_CUR);
     });
   }
-  bindBackdropClose(document.getElementById('dlgDir'), closeDirDlg);
+  bindBackdropClose($('dlgDir'), closeDirDlg);
   on('btnDirCancel', closeDirDlg);      // 全屏后点不到 backdrop, 需要显式取消
 
   // Activity Bar: 文件 / 主机 / 会话
-  document.querySelectorAll('#rail .rail-btn[data-view]').forEach(b => {
+  VIEW.querySelectorAll('#rail .rail-btn[data-view]').forEach(b => {
     b.onclick = () => setSideView(b.dataset.view);
   });
   initSplitter();      // 侧栏宽度可拖
@@ -2466,12 +2475,12 @@ function initChatPage() {
   // 与群聊页共用同一个输入框控件: Enter 发送 / Shift+Enter 换行 /
   // 输入法组字不误发 / 自动增高 / 附图(按钮、粘贴、拖拽)全在 JZ.composer 里。
   COMPOSER = JZ.composer({
-    root: document.querySelector('.jz-composer.cs-composer'),
-    input: document.getElementById('fPrompt'),
-    send: document.getElementById('btnSend'),
-    imgBtn: document.getElementById('btnImg'),
-    file: document.getElementById('fImg'),
-    imgList: document.getElementById('imgList'),
+    root: VIEW.querySelector('.jz-composer.cs-composer'),
+    input: $('fPrompt'),
+    send: $('btnSend'),
+    imgBtn: $('btnImg'),
+    file: $('fImg'),
+    imgList: $('imgList'),
     placeholder: IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送 / Shift+Enter 换行',
     enterToSend: !IS_MOBILE,          // 手机输入法: Enter 只换行, 点按钮发送
     onSend: doSend,
@@ -2480,22 +2489,22 @@ function initChatPage() {
   });
 
   // 左栏(窄屏是抽屉)
-  const btnNew = document.getElementById('btnNewTask');
+  const btnNew = $('btnNewTask');
   if (btnNew) btnNew.onclick = () => {
     activateTab('chat');
     AG.ctx = '';                       // 新建 = 另起会话, 不接上一条
     lsSet('jz.ctx.' + AG.id, '');
     startNewTask();
   };
-  const btnSide = document.getElementById('btnSide');
+  const btnSide = $('btnSide');
   if (btnSide) btnSide.onclick = openNav;
-  const btnSideClose = document.getElementById('btnSideClose');
+  const btnSideClose = $('btnSideClose');
   if (btnSideClose) btnSideClose.onclick = closeNav;
-  const scrim = document.getElementById('scrim');
+  const scrim = $('scrim');
   if (scrim) scrim.onclick = closeNav;
 
   // 文件树右键菜单: 点条目执行, 点别处 / Esc / 滚动都关掉
-  const ctxMenu = document.getElementById('ctxMenu');
+  const ctxMenu = $('ctxMenu');
   if (ctxMenu) {
     ctxMenu.querySelectorAll('button[data-act]').forEach(b => {
       b.onclick = (ev) => {
@@ -2532,12 +2541,12 @@ function initChatPage() {
   });
 
   // 新建文件夹/文件 的输入框
-  const dlgNew = document.getElementById('dlgNew');
+  const dlgNew = $('dlgNew');
   if (dlgNew) {
-    document.getElementById('btnNewOk').onclick = submitNew;
-    document.getElementById('btnNewCancel').onclick = closeNewDlg;
-    document.getElementById('btnNewClose').onclick = closeNewDlg;
-    document.getElementById('fNewName').onkeydown = (ev) => {
+    $('btnNewOk').onclick = submitNew;
+    $('btnNewCancel').onclick = closeNewDlg;
+    $('btnNewClose').onclick = closeNewDlg;
+    $('fNewName').onkeydown = (ev) => {
       if (ev.key === 'Enter') { ev.preventDefault(); submitNew(); }
       else if (ev.key === 'Escape') { ev.preventDefault(); closeNewDlg(); }
     };
@@ -2558,7 +2567,7 @@ function initChatPage() {
   window.addEventListener('offline', () => setConn(false, '浏览器已离线'));
   window.addEventListener('online', () => { setConn(true); loadTasks(); });
 
-  const termBox = document.getElementById('termBox');
+  const termBox = $('termBox');
   if (termBox) termBox.addEventListener('toggle', () => { if (termBox.open) loadTerminal(); });
 
   // 桌面打开页面一律落在侧栏「会话」(任务页), 不沿用上次的文件 tab;
@@ -2574,8 +2583,8 @@ function initChatPage() {
     })
     .then(() => { syncComposer(); loadTerminal(); })
     .catch((e) => {
-      document.getElementById('headSub').textContent = '读取失败: ' + e;
-      document.getElementById('thread').innerHTML =
+      $('headSub').textContent = '读取失败: ' + e;
+      $('thread').innerHTML =
         `<div class="jz-empty">拿不到这台 agent 的信息：${esc(String(e))}<br>
           server 上不存在这个 id，或者它已经被移除。</div>`;
     });
@@ -2592,16 +2601,16 @@ function setSideView(name) {
   if (!SIDE_TITLE[name]) name = 'files';
   SIDE.view = name;
   lsSet(SIDE_KEY, name);
-  document.querySelectorAll('#rail .rail-btn[data-view]').forEach(b =>
+  VIEW.querySelectorAll('#rail .rail-btn[data-view]').forEach(b =>
     b.classList.toggle('is-on', b.dataset.view === name));
-  document.querySelectorAll('.side-view').forEach(v =>
+  VIEW.querySelectorAll('.side-view').forEach(v =>
     v.classList.toggle('hidden', v.dataset.view !== name));
   // 文件视图的标题栏另外一套: 折叠箭头 + 大写项目名 + 右侧图标组(刷新/折叠全部…)
   const isFiles = name === 'files';
-  const t = document.getElementById('sideTitle');
-  const sub = document.getElementById('sideSub');
-  const toggle = document.getElementById('btnSideCollapse');
-  const acts = document.getElementById('sideActs');
+  const t = $('sideTitle');
+  const sub = $('sideSub');
+  const toggle = $('btnSideCollapse');
+  const acts = $('sideActs');
   if (t) {
     t.classList.toggle('is-file', isFiles);
     t.textContent = isFiles ? fsTitle() : SIDE_TITLE[name];
@@ -2623,14 +2632,14 @@ function setSideView(name) {
 const SIDEW_KEY = 'jz.sidew';
 
 function applySideWidth(px) {
-  const app = document.getElementById('app');
+  const app = $('app');
   if (app && px > 0) app.style.setProperty('--ag-side-w', Math.round(px) + 'px');
 }
 
 function initSplitter() {
-  const app = document.getElementById('app');
-  const sp = document.getElementById('agSplitter');
-  const side = document.getElementById('agSide');
+  const app = $('app');
+  const sp = $('agSplitter');
+  const side = $('agSide');
   if (!app || !sp || !side) return;
 
   applySideWidth(parseInt(lsGet(SIDEW_KEY), 10) || 0);   // 上次拖到的宽度
@@ -2676,7 +2685,7 @@ const FS = { root: '', open: {}, nodes: {}, collapsed: false, sel: '' };
 
 /* 记"当前选中的那一项": F2 和右键都靠它定位(没有多选, 就是最近点过的那行) */
 function markTreeSel(btn) {
-  document.querySelectorAll('#fsTree .fs-row.is-sel').forEach(x => x.classList.remove('is-sel'));
+  VIEW.querySelectorAll('#fsTree .fs-row.is-sel').forEach(x => x.classList.remove('is-sel'));
   btn.classList.add('is-sel');
   FS.sel = btn.dataset.file || btn.dataset.dir || '';
   FS.selIsDir = !!btn.dataset.dir;
@@ -2690,8 +2699,8 @@ function fsTitle() {
 
 /* 标题栏左边的 ⌄: 折叠整个文件树(标题栏保留) */
 function fsApplyCollapse() {
-  const tree = document.getElementById('fsTree');
-  const btn = document.getElementById('btnSideCollapse');
+  const tree = $('fsTree');
+  const btn = $('btnSideCollapse');
   if (tree) tree.classList.toggle('hidden', !!FS.collapsed);
   if (btn) btn.classList.toggle('is-collapsed', !!FS.collapsed);
 }
@@ -2699,11 +2708,11 @@ function fsApplyCollapse() {
 function fsEnter(force) {
   const root = workdir();
   if (force || FS.root !== root) { FS.root = root; FS.open = {}; FS.nodes = {}; }
-  const title = document.getElementById('sideTitle');
+  const title = $('sideTitle');
   if (title && SIDE.view === 'files') title.textContent = fsTitle();
   fsApplyCollapse();
   if (!root) {
-    const box = document.getElementById('fsTree');
+    const box = $('fsTree');
     if (box) box.innerHTML = '<div class="jz-empty">还没有工作区：在「主机」里选一个目录</div>';
     return;
   }
@@ -2740,7 +2749,7 @@ const CTX = { path: '', isDir: false };
 
 function showCtxMenu(ev, path, isDir) {
   ev.preventDefault();
-  const m = document.getElementById('ctxMenu');
+  const m = $('ctxMenu');
   if (!m) return;
   CTX.path = path || '';
   CTX.isDir = !!isDir;
@@ -2762,7 +2771,7 @@ function showCtxMenu(ev, path, isDir) {
 }
 
 function hideCtxMenu() {
-  const m = document.getElementById('ctxMenu');
+  const m = $('ctxMenu');
   if (m) m.classList.add('hidden');
 }
 
@@ -2806,7 +2815,7 @@ function copyPath(p, label) {
 }
 
 function fsRender() {
-  const box = document.getElementById('fsTree');
+  const box = $('fsTree');
   if (!box) return;
   if (!FS.root) { box.innerHTML = '<div class="jz-empty">还没有工作区</div>'; return; }
   box.innerHTML = fsRows(FS.root, 0);
@@ -2874,7 +2883,7 @@ function decodeBytes(bytes) {
 const HOSTS = { list: [], loaded: false, busy: false, collapsed: {}, sel: '' };
 
 async function loadHosts(force) {
-  const box = document.getElementById('hostsList');
+  const box = $('hostsList');
   if (!box) return;
   if (HOSTS.loaded && !force) { renderHosts(); return; }   // 有缓存: 立刻画
   if (HOSTS.busy) return;
@@ -2910,7 +2919,7 @@ async function loadHosts(force) {
 }
 
 function renderHosts() {
-  const box = document.getElementById('hostsList');
+  const box = $('hostsList');
   if (!box) return;
   if (!HOSTS.list.length) { box.innerHTML = '<div class="jz-empty">没有可用的 agent</div>'; return; }
   const cur = workdir();
@@ -2967,7 +2976,7 @@ function renderHosts() {
   box.querySelectorAll('.host-add').forEach(b => {
     b.onclick = (ev) => { ev.stopPropagation(); openDirDlg(b.dataset.agent); };
   });
-  const sub = document.getElementById('sideSub');
+  const sub = $('sideSub');
   if (sub && SIDE.view === 'hosts') sub.textContent = HOSTS.list.length + ' 个 agent';
 }
 
@@ -3044,16 +3053,16 @@ function historyHtml(hist) {
 }
 function renderDetail(t) {
   CURRENT_TASK = t;
-  const detailBox = document.getElementById('detail');
+  const detailBox = $('detail');
   if (!detailBox) return;                       // 页面模板里没有详情面板就什么也不做
   detailBox.classList.remove('hidden');
-  document.getElementById('detailHead').innerHTML = `<div class="task-head">
+  $('detailHead').innerHTML = `<div class="task-head">
       <div><span class="task-head__id">${esc(taskId(t))}</span> ${badge(t)}</div>
       <div class="muted">${esc(taskAgent(t))} · ${taskCost(t)} · ${taskRounds(t)} 轮 · ${fmtTime(meta(t).startMs)} → ${fmtTime(meta(t).endMs)} ${taskContextRing(t)}</div>
       <div class="muted">contextId: <code>${esc(t.contextId || '-')}</code>
         ${meta(t).parentTaskId ? ' · 父任务 <code>' + esc(meta(t).parentTaskId) + '</code>' : ''}</div>
     </div>`;
-  const acts = document.getElementById('detailActs');
+  const acts = $('detailActs');
   acts.innerHTML = `
     ${isRunning(t) ? `<button class="jz-btn jz-btn--sm" id="btnCancelTask">取消 Task</button>` : ''}
     <button class="jz-btn jz-btn--sm" id="btnDeleteTask">删除记录</button>
@@ -3061,14 +3070,14 @@ function renderDetail(t) {
     <button class="jz-btn jz-btn--sm" id="btnRefreshDetail">刷新</button>
     <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnCloseDetail">关闭</button>
     <span class="logbar__hint" id="detailMsg"></span>`;
-  const cancelBtn = document.getElementById('btnCancelTask');
+  const cancelBtn = $('btnCancelTask');
   if (cancelBtn) cancelBtn.onclick = async () => {
     cancelBtn.disabled = true;
     const r = await cancelTask(taskId(t));
-    document.getElementById('detailMsg').textContent = r.ok ? '已请求取消' : '取消失败：' + r.error;
+    $('detailMsg').textContent = r.ok ? '已请求取消' : '取消失败：' + r.error;
     loadDetail(taskId(t), true);
   };
-  const delBtn = document.getElementById('btnDeleteTask');
+  const delBtn = $('btnDeleteTask');
   if (delBtn) delBtn.onclick = async () => {
     delBtn.disabled = true;
     const r = await deleteTaskRecords([taskId(t)], { running: isRunning(t) });
@@ -3081,16 +3090,16 @@ function renderDetail(t) {
     if (window.JzUI) JzUI.toast('已删除', 'ok');
     refreshListOnly();
   };
-  document.getElementById('btnRefreshDetail').onclick = () => loadDetail(taskId(t), true);
-  document.getElementById('btnCloseDetail').onclick = closeDetail;
+  $('btnRefreshDetail').onclick = () => loadDetail(taskId(t), true);
+  $('btnCloseDetail').onclick = closeDetail;
 
-  document.getElementById('detailEvents').innerHTML = eventHtml(taskEvents(t));
-  document.getElementById('detailArtifacts').innerHTML = artifactHtml(t.artifacts);
-  const hist = document.getElementById('detailHistory');
+  $('detailEvents').innerHTML = eventHtml(taskEvents(t));
+  $('detailArtifacts').innerHTML = artifactHtml(t.artifacts);
+  const hist = $('detailHistory');
   hist.innerHTML = historyHtml(t.history);
   hist.style.display = (t.history && t.history.length) ? '' : 'none';
   const err = statusMessage(t);
-  document.getElementById('detailBody').innerHTML = `
+  $('detailBody').innerHTML = `
     <div class="kv"><span class="k">指令</span><span class="v"><pre class="jz-log" style="max-height:180px">${esc(taskPrompt(t))}</pre></span></div>
     <div class="kv"><span class="k">验证命令</span><span class="v">${meta(t).verifyCmd ? '<code>' + esc(meta(t).verifyCmd) + '</code>' : '<span class="muted">(无)</span>'}</span></div>
     <div class="kv"><span class="k">状态说明</span><span class="v">${err ? '<span style="color:var(--jz-fail)">' + esc(err) + '</span>' : '<span class="muted">(无)</span>'}</span></div>
@@ -3101,9 +3110,9 @@ async function loadDetail(id, fromStream) {
   let t;
   try { t = await getJson(api('tasks/detail?id=' + encodeURIComponent(id))); }
   catch (e) {
-    const box = document.getElementById('detail');
+    const box = $('detail');
     if (box) box.classList.remove('hidden');
-    const body = document.getElementById('detailBody');
+    const body = $('detailBody');
     if (body) body.innerHTML = `<span style="color:var(--jz-fail)">读取失败: ${esc(e)}</span>`;
     return;
   }
@@ -3114,7 +3123,7 @@ async function loadDetail(id, fromStream) {
 function closeDetail() {
   closeDetailWatch();
   DETAIL_ID = ''; CURRENT_TASK = null;
-  const box = document.getElementById('detail');
+  const box = $('detail');
   if (box) box.classList.add('hidden');
   history.replaceState(null, '', 'tasks' + location.search);
 }
@@ -3127,7 +3136,7 @@ function projName(p) {
 /* 按 project 过滤(服务端暂无该参数): 下拉里只列当前结果里出现过的 project,
    没选 = 全部任务。任务详情不受影响 —— 点进去看到的是这条任务自己的历史。 */
 function filterByProject(list) {
-  const sel = document.getElementById('fProject');
+  const sel = $('fProject');
   if (!sel) return list;
   const projects = Array.from(new Set(list.map(t => (meta(t) || {}).project).filter(Boolean))).sort();
   const cur = sel.value;
@@ -3140,22 +3149,22 @@ function filterByProject(list) {
 async function refreshListOnly() {
   try {
     const data = await getJson(api(listQuery()));
-    document.getElementById('listBody').innerHTML = taskRows(filterByProject(data.tasks || []));
+    $('listBody').innerHTML = taskRows(filterByProject(data.tasks || []));
     bindTaskRows();
   } catch (e) { /* 列表刷新失败不影响详情 */ }
 }
 function listQuery() {
-  const agent = document.getElementById('fAgent').value;
-  const state = document.getElementById('fState').value;
-  const limit = document.getElementById('fLimit').value || 50;
-  const all = document.getElementById('fAllOrigin') && document.getElementById('fAllOrigin').checked;
+  const agent = $('fAgent').value;
+  const state = $('fState').value;
+  const limit = $('fLimit').value || 50;
+  const all = $('fAllOrigin') && $('fAllOrigin').checked;
   return 'tasks?limit=' + encodeURIComponent(limit) +
     (agent ? '&agentId=' + encodeURIComponent(agent) : '') +
     (state ? '&state=' + encodeURIComponent(state) : '') +
     (all ? '' : '&origin=user');
 }
 function bindTaskRows() {
-  document.querySelectorAll('#listBody tr[data-task]').forEach(tr => {
+  VIEW.querySelectorAll('#listBody tr[data-task]').forEach(tr => {
     tr.onclick = () => {
       // 任务详情统一去控制台: 打开 /agent?id=<agent>&task=<taskId>, 管理员可继续说
       const id = tr.dataset.task;
@@ -3164,7 +3173,7 @@ function bindTaskRows() {
       window.open('/agent' + q + encodeURIComponent(id), '_blank', 'noopener');
     };
   });
-  document.querySelectorAll('#listBody [data-del]').forEach(btn => {
+  VIEW.querySelectorAll('#listBody [data-del]').forEach(btn => {
     btn.onclick = async (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       const id = btn.dataset.del;
@@ -3178,7 +3187,7 @@ function bindTaskRows() {
   });
 }
 async function loadTasksPage() {
-  const fAgent = document.getElementById('fAgent');
+  const fAgent = $('fAgent');
   if (fAgent.options.length <= 1) {
     let ids = [];
     try { const s = await getJson(api('status')); ids = (s.known || s.online || []).map(a => a.agentId); }
@@ -3187,16 +3196,16 @@ async function loadTasksPage() {
   }
   const url = new URL(location.href);
   if (url.searchParams.get('agentId')) fAgent.value = url.searchParams.get('agentId');
-  if (url.searchParams.get('state')) document.getElementById('fState').value = url.searchParams.get('state');
+  if (url.searchParams.get('state')) $('fState').value = url.searchParams.get('state');
   let data;
   try { data = await getJson(api(listQuery())); }
-  catch (e) { document.getElementById('meta').textContent = '读取失败: ' + e; return; }
+  catch (e) { $('meta').textContent = '读取失败: ' + e; return; }
   const list = data.tasks || [];
   const shown = filterByProject(list);
-  document.getElementById('meta').textContent =
+  $('meta').textContent =
     `共 ${data.totalSize || 0} 条记录，当前显示 ${shown.length} 条`;
-  document.getElementById('hint').textContent = '点击任务行，在控制台里继续对话';
-  document.getElementById('listBody').innerHTML = taskRows(shown);
+  $('hint').textContent = '点击任务行，在控制台里继续对话';
+  $('listBody').innerHTML = taskRows(shown);
   bindTaskRows();
   // 旧书签 ?id=<taskId>: 直接打开控制台对话
   const id = url.searchParams.get('id');
@@ -3214,14 +3223,14 @@ async function loadTasksPage() {
 
 /* ---- 手机导航: L1 主机页 → L2 工作区(会话/文件/历史/代码预览) ---- */
 function showPane(name) {
-  document.querySelectorAll('.pane').forEach(p => {
+  VIEW.querySelectorAll('.pane').forEach(p => {
     p.classList.toggle('hidden', p.dataset.pane !== name);
   });
 }
 
 /* 三段高亮: 代码预览仍算「文件」 */
 function markSeg(view) {
-  const seg = document.getElementById('mSeg');
+  const seg = $('mSeg');
   if (!seg) return;
   const cur = (view === 'preview') ? 'files' : view;
   seg.querySelectorAll('button[data-ws]').forEach(b => {
@@ -3261,7 +3270,7 @@ function enterWorkspace(agentId, dir, fresh) {
   u.searchParams.delete('dir');
   u.searchParams.delete('task');    // 新会话: 别让 URL 里的旧任务把对话拉回来
   history.pushState({ ws: 1 }, '', u);
-  const box = document.getElementById('hostsScreen');
+  const box = $('hostsScreen');
   if (box) box.classList.add('hidden');
   loadInfo()
     .then(() => loadTasks(!!fresh))
@@ -3276,7 +3285,7 @@ function leaveWorkspace() {
   MOBILE.screen = 'hosts';
   MOBILE.view = 'chat';
   document.body.classList.remove('in-preview');
-  const box = document.getElementById('hostsScreen');
+  const box = $('hostsScreen');
   if (box) box.classList.remove('hidden');
   const u = new URL(location.href);
   u.searchParams.delete('view');
@@ -3286,8 +3295,8 @@ function leaveWorkspace() {
 }
 
 function initMobile() {
-  const hosts = document.getElementById('hostsScreen');
-  const seg = document.getElementById('mSeg');
+  const hosts = $('hostsScreen');
+  const seg = $('mSeg');
   if (!hosts || !seg) return;
 
   // L1: 刷新 / 设置 / 选工作区
@@ -3305,7 +3314,7 @@ function initMobile() {
   if (window.innerWidth <= 480) document.body.classList.add('no-ln');
 
   // 历史里点某条任务 → 自动切回会话(renderSide 的 onclick 先选中, 这里冒泡补切视图)
-  const hist = document.getElementById('taskList');
+  const hist = $('taskList');
   if (hist) hist.addEventListener('click', (e) => {
     if (e.target.closest && e.target.closest('[data-task]')) setWorkspaceView('chat');
   });
@@ -3317,7 +3326,7 @@ function initMobile() {
   }, 15000);
 
   // 长按 500ms = 右键(位移 >10px 或滚动取消); 复用同一个 showCtxMenu
-  const tree = document.getElementById('fsTree');
+  const tree = $('fsTree');
   if (tree) {
     let lpTimer = 0, lpStart = null, lpFired = false;
     const cancelLp = () => { clearTimeout(lpTimer); lpTimer = 0; lpStart = null; };
@@ -3351,7 +3360,7 @@ function initMobile() {
   }
 
   // 任务列表: 下拉 60px 刷新(只做这一处, 会话页靠 SSE 自动更新)
-  const list = document.getElementById('taskList');
+  const list = $('taskList');
   if (list) {
     let y0 = 0, pulling = false;
     list.addEventListener('touchstart', (e) => {
@@ -3398,9 +3407,9 @@ if (PAGE === 'agent') {
 } else if (PAGE === 'tasks') {
   loadTasksPage();
   ['fAgent', 'fState', 'fLimit', 'fAllOrigin'].forEach(key => {
-    const el = document.getElementById(key);
+    const el = $(key);
     if (el) el.onchange = loadTasksPage;
   });
-  document.getElementById('btnReload').onclick = loadTasksPage;
-  document.getElementById('btnClose').onclick = closeDetail;
+  $('btnReload').onclick = loadTasksPage;
+  $('btnClose').onclick = closeDetail;
 }

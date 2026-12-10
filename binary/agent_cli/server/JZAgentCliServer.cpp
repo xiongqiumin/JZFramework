@@ -1021,6 +1021,13 @@ Json::Value JZAgentCliServer::loadContextFile(const string &contextId) const
             // 不进 ctx 主体 —— 不缓存、不参与拼历史, 也就不可能被下发。
             continue;
         }
+        if (t == "hash")
+        {
+            // 上下文指纹(cli 每轮回传): 只用于"下次派活时校验", 不进 history。
+            // 取最后一行: ctx 是追加写的, 后写的才是"最后一条消息之后"的指纹。
+            ensureCtx()["contextHash"] = j["h"];
+            continue;
+        }
         ++badLines;
     }
 
@@ -1067,6 +1074,9 @@ void JZAgentCliServer::applyContextMessage(const string &taskId, const Json::Val
     }
 
     Json::Value stamped = msg;
+    // 上下文指纹是给"下次派活校验"用的元信息: 不进历史(不发给模型, fromJson 也不认)。
+    const string ctxHash = msg.get("contextHash", "").asString();
+    stamped.removeMember("contextHash");
     stamped["taskId"] = taskId;
     // 群聊派活: 这条 user 消息对应群里的 seq(创建/续聊时记的游标)。盖上以后才能拿它
     // 和 channel_meta.last_msg_seq 对账, 判断上下文有没有缺条。cli 侧 fromJson 不认这个
@@ -1086,6 +1096,15 @@ void JZAgentCliServer::applyContextMessage(const string &taskId, const Json::Val
     rec["t"] = "msg";
     rec["m"] = stamped;
     appendContextRecord(id, rec);
+    if (!ctxHash.empty())
+    {
+        // 另落一行指纹: 与消息分开存, 加载时只更新"本 ctx 的最新指纹", 不进历史。
+        ctx["contextHash"] = ctxHash;
+        Json::Value href(Json::objectValue);
+        href["t"] = "hash";
+        href["h"] = ctxHash;
+        appendContextRecord(id, href);
+    }
     m_contextCache[id] = ctx;
 }
 

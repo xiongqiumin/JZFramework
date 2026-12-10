@@ -112,6 +112,7 @@ public:
     // 生效的程序映射(即配置里传进来的那份), 供宿主打印/自检
     const std::map<std::string, std::string> &programPaths() const { return m_config.programPaths; }
 
+
 protected:
     void onTaskReply(JZAgentCliTask* task, const std::string& text);
     void onTaskThinking(JZAgentCliTask* task, const std::string& text);
@@ -165,7 +166,7 @@ protected:
     std::string nodesJsonString() const;
 
     JZCliConfig m_config;
-    
+
     std::vector<JZNodeLink *> m_nodeLinks;    // 按 nodes[] 顺序(启动时建; 本对象所有)
     std::vector<JZCliMcpState> m_mcpStates;   // 每个 MCP server 的连接/挂载状态(见 startMcp)
     std::vector<JZMcpClient *> m_mcpClients;  // 已连上的 MCP: 任务对象动态创建时挂进它的 agent

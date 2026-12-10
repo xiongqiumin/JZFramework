@@ -1317,3 +1317,5 @@ void JZAgentCli::resetHistory()
     for (JZAgentCliTask *t : m_tasks)
         t->resetHistory();
 }
+
+

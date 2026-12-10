@@ -1542,12 +1542,11 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
                           req["groupContext"].isString())
                              ? req["groupContext"].asString()
                              : std::string();
-        if (!m_botPersona.empty() || !m_groupContext.empty())
-        {
-            const string sysPrompt = buildSystemPrompt();
-            m_agent->setSystemPrompt(sysPrompt);
-            m_systemPromptBytes = (int)sysPrompt.size();
-        }
+        // 系统提示词每轮按当前输入重建(不冻结): 一致性由"上下文指纹"校验兜底 ——
+        // 上一轮模型看到的上下文 hash 会随 ctx 快照发回来, 加载后重算不一致就判失败(见下)。
+        const string sysPrompt = buildSystemPrompt();
+        m_agent->setSystemPrompt(sysPrompt);
+        m_systemPromptBytes = (int)sysPrompt.size();
     }
     // MCP 还没初始化完(有 server 没连出结果): 先拒绝 —— 任务一旦开跑, 稍后连上的远端工具
     // 就挂不进 agent 了(JZAgent 只允许在 Inactive 改工具表), 那还不如让提交方等几秒再来。
@@ -1619,6 +1618,51 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
         return;
     }
 
+    // 续会话: 上游(server)把这条会话的对话快照带在 req.context 里 —— 没有就是新会话。
+    // 任务对象是一次性的(每任务新建), 所以历史必须显式灌进来, 不能指望对象里残留上一轮。
+    // 紧接着做**上下文校验**(放在这里而不是后面: 还没置 m_busy / 还没发任何事件, 失败可以
+    // 像"空任务"一样干净地回包):
+    //   server 把"上一轮模型实际看到的上下文"的指纹随快照发回来(req.contextHash),
+    //   加载完再算一遍; 不一致 = 中间被改过(丢消息 / 换提示词 / 拼接出错), 直接拒绝执行 ——
+    //   上下文错了比失败更贵(模型会基于错的历史做出"合理"的错决定)。
+    {
+        if (req.isMember("context") && req["context"].isObject())
+        {
+            LLMContext ctx;
+            if (ctx.fromJson(req["context"]))
+            {
+                m_agent->loadContext(ctx);
+                agentLog("续会话: 载入历史 " + std::to_string(ctx.history.size()) + " 条");
+            }
+        }
+        const string expect = req.isMember("contextHash") && req["contextHash"].isString()
+                                  ? req["contextHash"].asString()
+                                  : string();
+        if (!expect.empty())
+        {
+            const string got = m_agent->contextHash();
+            if (got != expect)
+            {
+                const string msg = "上下文校验失败: 快照指纹与本地重算不一致(server=" +
+                                   expect.substr(0, 16) + "…, cli=" + got.substr(0, 16) +
+                                   "…), 已拒绝执行";
+                jzWarning().noquote() << msg.c_str() << " task=" << m_taskId.c_str();
+                agentLog(msg);
+                // 按"失败"收尾(不是"空任务"式的同步拒绝): 群里会看到失败原因, bot 进失败态
+                // 等管理员处理 —— 上下文已经被改坏的话, 让它继续接活只会一直基于错的历史瞎答。
+                Json::Value e(Json::objectValue);
+                e["status"] = "failed";
+                e["error"] = msg;
+                e["agent_reply"] = msg;
+                e["contextHash"] = got;
+                e["expectedContextHash"] = expect;
+                if (respond) respond(e);
+                return;
+            }
+            agentLog("上下文校验通过: " + got.substr(0, 16) + "…");
+        }
+    }
+
     // 长期记忆: 开工时把记忆注入任务消息(不是 system prompt —— 那个是进程级的, 改一次
     // 就把 KV 前缀缓存整段作废)。use_memory=false 可单次关掉(评测/一次性任务用)。
     std::string memoryBlock;
@@ -1670,18 +1714,6 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
     m_sameFailCount = 0;
     m_loopEpoch++;          // 新任务: 作废上一个任务残留的延时重试
     m_dropHistorySeq = 0;   // 上一个任务被删过, 不能连累这一条的回填
-
-    // 续会话: 上游(server)把这条会话的对话快照带在 req.context 里 —— 没有就是新会话。
-    // 任务对象是一次性的(每任务新建), 所以历史必须显式灌进来, 不能指望对象里残留上一轮。
-    if (req.isMember("context") && req["context"].isObject())
-    {
-        LLMContext ctx;
-        if (ctx.fromJson(req["context"]))
-        {
-            m_agent->loadContext(ctx);
-            agentLog("续会话: 载入历史 " + std::to_string(ctx.history.size()) + " 条");
-        }
-    }
 
     Json::Value start;
     start["verify_cmd"] = m_verifyCmd;
@@ -1848,6 +1880,8 @@ void JZAgentCliTask::respondTask(const std::string &status, int rounds, const st
     // 本任务累计 token 用量随包带出: 任务对象是一次性的, 结束后 agent 就没了 ——
     // 统计方(评测/网页)读这个字段即可。agent 走本类已有的 agent() 访问器。
     JZAgent *a = agent();
+    if (a)
+        r["contextHash"] = a->lastContextHash();   // 最近一轮真实请求的上下文指纹(排查用)
     if (a && a->context())
     {
         // 最后一次压缩之后的快照；压缩前用量已在 context_compress 事件里落盘。
@@ -2087,7 +2121,12 @@ void JZAgentCliTask::onLLMHistory(std::shared_ptr<LLMHistory> h)
     if (!h)
         return;
     // 只推给 server 维护 ctx 文件, 不进网页过程流(由 onHubPackTaskEvent 分流)。
-    pushEvent("context_history", h->toJson());
+    Json::Value d = h->toJson();
+    // 随增量把"这条之后模型会看到的上下文"的指纹一起给 server: server 存进 ctx 快照,
+    // 下次派活原样发回来, 由 runTask 加载后重算比对(不一致直接失败)。
+    // 每条历史都带一次, 保证 server 手上始终是"最后一条消息之后"的那个 hash。
+    d["contextHash"] = m_agent->contextHash();
+    pushEvent("context_history", d);
 }
 
 void JZAgentCliTask::onFinished()

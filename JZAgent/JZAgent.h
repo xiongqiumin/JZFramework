@@ -309,6 +309,15 @@ public:
     std::string dumpSystemPrompt(); // system prompt + skills
     std::string dumpToolsPrompt();
 
+    // ---- 上下文指纹 ----
+    // contextHash(): 这一轮要发给大模型的**完整上下文**(system + 本代历史, 见 buildContext)
+    // 的 sha256(紧凑 JSON)。cli 每轮回传后把它交给 server 存进 ctx 快照; 下次派活 server 把
+    // 快照 + 这个 hash 一起发回来, cli 加载后重算一遍 —— 不一致就判"上下文被改过", 直接失败。
+    // 不含 token usage 之类易变字段(见 buildContext 的裁剪), 所以同一份上下文算出来必然相同。
+    std::string contextHash() const;
+    // 最近一次真实对话请求(不含压缩请求)算出来的值; 空 = 还没发过请求。
+    std::string lastContextHash() const { return m_lastContextHash; }
+
     void addTool(JZAgentTool *tool);
     // 摘掉一个工具(与 addTool 对称, 运行期同样拒绝)。工具对象归 agent 所有,
     // 这里只从工具表摘掉并 deleteLater; 调用方若另有外部指针表, 自己维护。
@@ -478,7 +487,7 @@ protected:
     void onToolCallResult(const ToolCallResult &response);
 
     std::string buildSkillSummary() const;
-    Json::Value buildContext();
+    Json::Value buildContext() const;
     Json::Value buildTools() const;
     
     JZAgentTool* getTool(const std::string &name);
@@ -516,6 +525,8 @@ protected:
     void pushErrorHistory(AgentError code, const std::string &reason);
 
     std::string m_systemPrompt;
+    // 最近一次真实请求的上下文指纹(见 contextHash), 仅诊断/事件回传用
+    std::string m_lastContextHash;
     std::vector<JZAgentTool*> m_tools;
     std::vector<McpEntry> m_mcpEntries;
     std::vector<SkillDefine> m_skills;

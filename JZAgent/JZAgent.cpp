@@ -16,11 +16,31 @@
 #include "JZFile.h"
 #include "JZStd.h"
 #include "JZPlatform.h"
+#include "crypto/JZSha256.h"      // contextHash
 
 // 展示用时间戳: 写进 LLMHistory::at, 落进 ctx 存档后供 server 重建聊天记录(不发给模型)。
 static int64_t jzAgentNowMs()
 {
     return (int64_t)JZDateTime::currentMSecsSinceEpoch();
+}
+
+// 紧凑 JSON 的 sha256(hex, 64 字符)。用 FastWriter: 同一份 Value 序列化结果稳定(键按字典序),
+// 所以"内容相同 ⇒ hash 相同", 不含缩进/空白差异。
+static std::string hashJsonCompact(const Json::Value &v)
+{
+    Json::FastWriter writer;
+    const std::string json = writer.write(v);
+    const JZByteArray digest = JZCrypto::sha256(json.data(), json.size());
+    static const char *kHex = "0123456789abcdef";
+    std::string out;
+    out.reserve((size_t)digest.size() * 2);
+    for (int i = 0; i < digest.size(); ++i)
+    {
+        const unsigned char c = (unsigned char)digest.constData()[i];
+        out += kHex[c >> 4];
+        out += kHex[c & 0x0F];
+    }
+    return out;
 }
 
 
@@ -715,7 +735,7 @@ std::string JZAgent::buildSkillSummary() const
     return summary;
 }
 
-Json::Value JZAgent::buildContext()
+Json::Value JZAgent::buildContext() const
 {
     Json::Value messages(Json::arrayValue);
 
@@ -761,6 +781,12 @@ Json::Value JZAgent::buildContext()
     }
 
     return messages;
+}
+
+// 完整 payload 的指纹: 历史一变它就变, 用来精确对账"这一轮到底发了什么"。
+std::string JZAgent::contextHash() const
+{
+    return hashJsonCompact(buildContext());
 }
 
 // 构建大模型所需的工具JSON结构（逻辑不变，序列化函数已更新）
@@ -837,6 +863,12 @@ void JZAgent::llmRequest()
     // 构建消息上下文
     Json::Value messages = buildContext();
     request_body["messages"] = messages;
+    // 上下文指纹: 精确到本轮 payload(system + 本代历史), 随 context_history 回传给 server。
+    // 两者都写日志: 排查"缓存没命中/提示词被改"时直接比对相邻两轮即可。
+    m_lastContextHash = hashJsonCompact(messages);
+    jzInfo().noquote() << "LLM[round " << m_currentRound << "] contextHash=" << m_lastContextHash.c_str()
+                       << " messages=" << (int)messages.size()
+                       << " systemBytes=" << (int)(m_systemPrompt.size() + buildSkillSummary().size());
 
     // 如果有注册工具，添加 tools 参数
     if (!m_tools.empty())

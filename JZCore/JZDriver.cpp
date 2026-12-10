@@ -25,6 +25,14 @@
 #include "JZAudio/JZAudioDriver.h"
 #endif
 
+#ifdef HAS_JZCamera
+#if defined(_WIN32)
+#include "JZCamera/JZCameraDriverDShow.h"
+#elif defined(ESP_PLATFORM)
+#include "JZCamera/JZCameraDriverEsp32.h"
+#endif
+#endif
+
 #ifdef HAS_JZSerialPort
 #include "JZSerialPortDriver.h"
 #endif
@@ -261,6 +269,24 @@ static void jzDriverDeinitAudio()
 #endif
 }
 
+static void jzDriverInitCamera()
+{
+#ifdef HAS_JZCamera
+#if defined(_WIN32)
+    JZCameraDriver::setInstance(new JZCameraDriverDShow());
+#elif defined(ESP_PLATFORM)
+    JZCameraDriver::setInstance(new JZCameraDriverEsp32());
+#endif
+#endif
+}
+
+static void jzDriverDeinitCamera()
+{
+#ifdef HAS_JZCamera
+    JZCameraDriver::setInstance(nullptr);
+#endif
+}
+
 static void jzDriverInitWidget()
 {
 #ifdef HAS_JZWidget
@@ -305,6 +331,7 @@ void JZDriver::init()
 
     jzDriverInitNet();
     jzDriverInitAudio();
+    jzDriverInitCamera();
     jzDriverInitWidget();
 }
 
@@ -318,6 +345,7 @@ void JZDriver::deinit()
     jzDriverDeinitOta();
 
     jzDriverDeinitAudio();
+    jzDriverDeinitCamera();
     jzDriverDeinitWidget();
 
     jzDriverDeinitPlatform();

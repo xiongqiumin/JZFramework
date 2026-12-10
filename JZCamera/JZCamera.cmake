@@ -15,6 +15,16 @@ if(DEFINED ESP_PLATFORM OR DEFINED CONFIG_IDF_TARGET)
     )
 endif()
 
+# Windows DirectShow 驱动: Sample Grabber + Null Renderer 轮询取帧。
+if(WIN32)
+    list(APPEND JZCamera_SOURCES
+        JZCameraDriverDShow.h
+        JZCameraDriverDShow.cpp
+    )
+    # dshow.h 里 extern 声明的 CLSID/IID(FilterGraph / SystemDeviceEnum 等)由它导出
+    target_link_libraries(${JZ_MODULE_TARGET} PRIVATE strmiids)
+endif()
+
 convert_to_abs_paths(JZCamera_SOURCES)
 
 # 添加到目标

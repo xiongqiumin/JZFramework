@@ -269,6 +269,16 @@ public:
                      JZChatMessage &out) const;
     bool deleteMessage(const std::string &channelId, const std::string &id);
     int messageCount(const std::string &channelId) const;
+    // ---- 未读(一个 (channelId, userId) 一条读游标) ----
+    // 单独一张 channel_reads, 不塞进 channel_meta: 后者的行是"群 × bot 的任务链状态",
+    // 混进人的读游标会让 chatTaskIdFor / listChannelStates 多出一批无主行。
+    long long channelReadSeq(const std::string &channelId, const std::string &userId) const;
+    bool setChannelReadSeq(const std::string &channelId, const std::string &userId, long long seq);
+    // 最后一条(未删)消息的 seq / 时间; 没有消息返回 false(seq/at 保持 0)
+    bool lastMessageOf(const std::string &channelId, long long &seq, long long &createdAt) const;
+    // sinceSeq 之后的未读数 + 其中 "@我" 的条数(自己发的不算)
+    bool unreadOf(const std::string &channelId, long long sinceSeq, const std::string &meId,
+                  int &unread, int &mentions) const;
     // 回填这条消息触发的任务(派活成功后调)
     bool setMessageTask(const std::string &channelId, const std::string &id,
                         const std::string &taskId, const std::string &ctxId);

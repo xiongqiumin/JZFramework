@@ -261,15 +261,6 @@ struct JZCliServerAgentInstance
 // ---------------------------------------------------------------------------
 // 路由处理器(把 HTTP 请求转交给 JZAgentHttpServer 的对应方法)
 // ---------------------------------------------------------------------------
-class DashboardHandler : public JZHttpHandler
-{
-public:
-    explicit DashboardHandler(JZAgentHttpServer *s) : m_s(s) {}
-    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override { m_s->onDashboard(c, r); }
-private:
-    JZAgentHttpServer *m_s;
-};
-
 class ApiStatusHandler : public JZHttpHandler
 {
 public:
@@ -364,6 +355,16 @@ private:
     JZAgentHttpServer *m_s;
 };
 
+// 未知路径: /api/* 回 JSON 404, 其它回 404 页面 —— 单页只接管已知路由, 不把未知 URL 当 200 壳
+class NotFoundHandler : public JZHttpHandler
+{
+public:
+    explicit NotFoundHandler(JZAgentHttpServer *s) : m_s(s) {}
+    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override { m_s->onNotFound(c, r); }
+private:
+    JZAgentHttpServer *m_s;
+};
+
 // 静态页: 一个页面一个文件(server_web/<name>), 不再是一个页面塞所有东西
 class PageHandler : public JZHttpHandler
 {
@@ -406,6 +407,7 @@ JZ_CHAT_HANDLER(ApiAdminChatContextHandler, onApiAdminChatContext)
 JZ_CHAT_HANDLER(ApiAdminChatHealthHandler, onApiAdminChatHealth)
 JZ_CHAT_HANDLER(ApiAdminSchedulesHandler, onApiAdminSchedules)
 JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
+JZ_CHAT_HANDLER(ApiChannelsReadHandler, onApiChannelsRead)
 JZ_CHAT_HANDLER(ApiChannelUpdateHandler, onApiChannelUpdate)
 JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
 JZ_CHAT_HANDLER(ApiMessageDeleteHandler, onApiMessageDelete)
@@ -625,26 +627,6 @@ static string urlEncodeComponent(const string &s)
         }
     }
     return out;
-}
-
-// 手机浏览器 → 手机页; ?ui=mobile|desktop 可强制覆盖(便于真机/自动化验证与书签)。
-// UA 只用来选「哪份 HTML 外壳」: 数据层和 /api 接口完全是同一套。
-static bool isMobileBrowser(const JZHttpRequest &req)
-{
-    const string force = req.queryParam("ui");
-    if (force == "mobile") return true;
-    if (force == "desktop") return false;
-
-    string ua = req.userAgent();
-    for (char &c : ua)
-        if (c >= 'A' && c <= 'Z') c = char(c + 32);
-    static const char *keys[] = {
-        "mobile", "android", "iphone", "ipad", "ipod",
-        "windows phone", "blackberry", "opera mini", "iemobile", "webos"
-    };
-    for (const char *k : keys)
-        if (ua.find(k) != string::npos) return true;
-    return false;
 }
 
 static void respondText(JZHttpServerClient *client, const JZHttpRequest &req, int code,
@@ -1168,6 +1150,7 @@ bool JZAgentHttpServer::start(std::string &error)
         runDueSchedules();    // 定时任务到点触发(群聊 × bot, origin='schedule')
         reapStuckFs();        // 远端文件操作卡住(agent 掉线/正在跑任务)不能把 HTTP 挂死
         pruneAuthFails();     // 鉴权失败记录(过期就丢, 别被扫描器撑大)
+        flushUserOfflineStates();  // 常连断开宽限期到点: 确认离线并推送
         // 顺便当 SSE 心跳: 网页靠"20s 收不到任何帧"判断下行断了(前端 EVT_LAST)
         broadcastAgentEvent();
     });
@@ -2135,6 +2118,13 @@ void JZAgentHttpServer::openPageStream(JZHttpServerClient *client, const JZHttpR
     m_pageStreams.push_back(ps);
     connect(static_cast<JZSignal<JZObject*>*>(&client->sigDestroyed), this,
             [this, client](JZObject *) { removePageStream(client); });
+    // 这个人上线了: 推一份成员在线表(聊天页/控制台开着 = 在群聊里在线)。
+    // 记下的"刚失去常连"立刻撤销 —— 同一标签页跳转时新连会在宽限期内补上。
+    if (!s.userId.empty())
+    {
+        m_userGoneMs.erase(s.userId);
+        chatPushUserStateToSpaces(s.userId);
+    }
 
     // 握手帧: 连上先给一份当前快照(重连后不必等下一次变化)
     // ⚠ agent 清单(含 rootDir/model)只给管理员: 普通用户只有群聊, 不该看到机器信息。
@@ -2153,12 +2143,33 @@ void JZAgentHttpServer::onApiEvents(JZHttpServerClient *client, const JZHttpRequ
 
 void JZAgentHttpServer::removePageStream(JZHttpServerClient *client)
 {
+    // 这个人的所有常连可能不止一条(多标签页/控制台+群聊页), 只有最后一条关了才算离线,
+    // 所以先摘干净再按 userId 重算一遍推给各空间。
+    std::set<std::string> gone;
     for (auto it = m_pageStreams.begin(); it != m_pageStreams.end();)
     {
         if (it->client == client)
+        {
+            if (!it->userId.empty())
+                gone.insert(it->userId);
             it = m_pageStreams.erase(it);
+        }
         else
             ++it;
+    }
+    // 不在这里立刻推"离线": 关页面/跳转控制台是"旧连先断、新连后建", 立刻推会让群里
+    // 看到一次无意义的闪断。先记账, 宽限期过后由 flushUserOfflineStates() 确认。
+    for (const std::string &uid : gone)
+    {
+        bool stillOnline = false;
+        for (const PageStream &ps : m_pageStreams)
+            if (ps.userId == uid)
+            {
+                stillOnline = true;
+                break;
+            }
+        if (!stillOnline)
+            m_userGoneMs[uid] = (int64_t)JZPlatform::getTickCountMs();
     }
 }
 
@@ -3281,7 +3292,7 @@ void JZAgentHttpServer::onApiAgentDetail(JZHttpServerClient *client, const JZHtt
     out["tasks"] = m_cliLink->tasksJson(id, "", 20, "", kOriginUser);   // 台账只列人下发的任务
     out["card"] = agentCardJson(id);      // A2A: 能力自述, 详情页直接渲染
 
-    // 记住"最后打开的是哪台 agent": 下次访问 / 时由 onDashboard 直接 302 回来,
+    // 记住"最后打开的是哪台 agent": 单页壳启动时用它决定 /agent 默认看哪台,
     // 不用等 JS 先拉一遍 projects 再猜(首屏也不会闪一下别的 agent)。
     // 只影响"打开哪页", 不是身份凭据 —— 真正的鉴权在 /api/* 的会话 token。
     JZHttpCookie last("jz_agent", id);
@@ -3361,9 +3372,8 @@ void JZAgentHttpServer::onApiAgentForget(JZHttpServerClient *client, const JZHtt
 void JZAgentHttpServer::servePage(JZHttpServerClient *client, const JZHttpRequest &req,
                                  const std::string &name)
 {
-    // 桌面入口 index.html 在手机浏览器上改投 mobile.html; 其它页面(如 tasks)照旧。
-    const string file = (name == "index.html" && isMobileBrowser(req)) ? "mobile.html" : name;
-    const string path = dashboardDir() + "/" + file;
+    // 单页壳: 页面路由统一回 app.html, 具体视图/移动端分支由前端路由决定(spa.js)。
+    const string path = dashboardDir() + "/" + name;
     ifstream ifs(path, ios::binary);
     if (!ifs)
     {
@@ -3375,7 +3385,50 @@ void JZAgentHttpServer::servePage(JZHttpServerClient *client, const JZHttpReques
     ss << ifs.rdbuf();
     // 登录态页面一律 no-store: 既避免旧 HTML 里的 ?v= 缓存导致前端改完看不到,
     // 也避免退出后浏览器后退直接从缓存/bfcache 恢复出带数据的页面。
-    respondText(client, req, 200, ss.str(), "text/html; charset=utf-8", "no-store", "User-Agent");
+    // 不再按 UA 返回不同页面, 所以不需要 Vary: User-Agent。
+    respondText(client, req, 200, ss.str(), "text/html; charset=utf-8", "no-store");
+}
+
+// 未知路径: 单页只接管自己认识的路由, 其余必须是 404。
+//   · /api/*      → JSON 404(回 HTML 的话调用方 parse 失败更难查)
+//   · 已知页面路由(容忍尾斜杠) → 200 壳(浏览器/书签写 /chat/ 这种也算对)
+//   · 其它        → 404 页面(404.html), 状态码就是 404
+void JZAgentHttpServer::onNotFound(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    string p = req.path();
+    while (p.size() > 1 && p.back() == '/')
+        p.pop_back();
+
+    if (p.compare(0, 5, "/api/") == 0)
+    {
+        Json::Value j(Json::objectValue);
+        j["error"] = "接口不存在: " + p;
+        respondJson(client, req, 404, j);
+        return;
+    }
+
+    static const char *kPages[] = {"/", "/chat", "/agent", "/manage", "/login", "/register"};
+    for (size_t i = 0; i < sizeof(kPages) / sizeof(kPages[0]); ++i)
+    {
+        if (p == kPages[i])
+        {
+            servePage(client, req, "app.html");
+            return;
+        }
+    }
+
+    const string file = dashboardDir() + "/404.html";
+    ifstream ifs(file.c_str(), ios::binary);
+    if (!ifs)
+    {
+        respondText(client, req, 404, "页面不存在: " + p, "text/plain; charset=utf-8", "no-store");
+        return;
+    }
+    stringstream ss;
+    ss << ifs.rdbuf();
+    respondText(client, req, 404, ss.str(), "text/html; charset=utf-8", "no-store");
+    // 扫描器/书签会频繁打 404, 用 debug 级别, 别把 Server.log 刷满
+    jzDebug().noquote() << "404: " << p;
 }
 
 // ---------------------------------------------------------------------------
@@ -3443,6 +3496,10 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     // 群聊位置: publish 工具要往当前群的空间发布, 需要 channelId 原样透传。
     if (body.isMember("channelId") && body["channelId"].isString())
         cliBody["channelId"] = body["channelId"];
+    // 群背景(群名/简介/文件空间约定): 进 cli 的 system prompt —— 不占对话历史, 每轮都在。
+    // 与 channelId 同一条边界: 这里只透传, 没有就不发(控制台/脚本任务没有群)。
+    if (body.isMember("groupContext") && body["groupContext"].isString())
+        cliBody["groupContext"] = body["groupContext"];
 
     // 「接着说」: 请求里带 taskId 就复用那条任务 —— 同一个任务号接着写, 前端聊天区天然连续。
     // 不带(或查不到)就照旧新建一条。
@@ -3789,6 +3846,7 @@ static bool isMemberApi(const string &path)
     if (path.compare(0, 10, "/api/auth/") == 0)
         return true;
     if (path == "/api/channels") return true;
+    if (path == "/api/channels/read") return true;   // 只改自己的读游标, handler 复核群可见性
     if (path == "/api/messages" || path == "/api/messages/delete") return true;
     if (path == "/api/space/members") return true;
     // 停止群里某个 bot 的执行: 群成员都能按(群里 bot 是公共资源), 群范围由 handler 复核
@@ -4030,6 +4088,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/admin/chat/health", new ApiAdminChatHealthHandler(this));
     m_http->addRoute("/api/admin/schedules", new ApiAdminSchedulesHandler(this));
     m_http->addRoute("/api/channels", new ApiChannelsHandler(this));
+    m_http->addRoute("/api/channels/read", new ApiChannelsReadHandler(this));
     m_http->addRoute("/api/channels/update", new ApiChannelUpdateHandler(this));
     m_http->addRoute("/api/messages", new ApiMessagesHandler(this));
     m_http->addRoute("/api/messages/delete", new ApiMessageDeleteHandler(this));
@@ -4057,9 +4116,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     webFiles->setCacheMaxAge(0);
     m_http->addRoute("/app.css", webFiles);
     m_http->addRoute("/app.js", webFiles);
-    // boot.js: 唯一**不鉴权**的脚本 —— 它先探一下会话, 通过了再动态加载 app.js
-    // (app.js 被保护, 而"输入用户名/密码"的界面不能写在 app.js 里)。
-    m_http->addRoute("/boot.js", webFiles);
+    // 单页化后不再有 boot.js: 鉴权门禁挪到 spa.js(先问 /api/auth/me 再决定渲染哪个视图)。
     m_http->addRoute("/mobile.css", webFiles);   // 手机页专属样式
     // 群聊 / 登录 / 后台: 每个页面一份独立脚本(不改 app.js 那 3000 行)
     m_http->addRoute("/chat.js", webFiles);
@@ -4068,25 +4125,28 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/register.js", webFiles);
     m_http->addRoute("/manage.js", webFiles);
     m_http->addRoute("/common.js", webFiles);
+    // 单页壳: 外壳样式/路由脚本 + 运行时拉取的视图片段(views/*.frag.html)
+    m_http->addRoute("/spa.css", webFiles);
+    m_http->addRoute("/spa.js", webFiles);
+    m_http->addRoute("/views/<path:path>", webFiles);
     m_http->addRoute("/ui/<path:path>", webFiles);
     // /vendor/*  第三方前端库(highlight.js 等), 全是本地文件 —— 不走 CDN
     m_http->addRoute("/vendor/<path:path>", webFiles);
     // /test/*  本地自检页(如手机壳里的 mobile_test.html); 不加这条会被首页兜底吃掉
     m_http->addRoute("/test/<path:path>", webFiles);
 
-    // 页面: 桌面 index.html 是对话页, 手机 UA 由 servePage 改投 mobile.html。
-    // /agent 是老 ?id= 书签的别名; /mobile.html 允许显式访问(真机调试/书签)。
-    m_http->addRoute("/agent", new PageHandler(this, "index.html"));
-    m_http->addRoute("/mobile.html", new PageHandler(this, "mobile.html"));
-    // 三个新入口: 登录(全员) / 群聊(全员) / 后台(仅 admin; 页面本身不拦, 数据接口全拦)
-    m_http->addRoute("/login", new PageHandler(this, "login.html"));
-    m_http->addRoute("/register", new PageHandler(this, "register.html"));
-    m_http->addRoute("/chat", new PageHandler(this, "chat.html"));
-    m_http->addRoute("/manage", new PageHandler(this, "manage.html"));
-
-    // 首页 + 兜底(未知路径也回首页, 方便深链); 同样按 UA 分流
-    m_http->addRoute("/", new DashboardHandler(this));
-    m_http->addRoute("/<path:path>", new DashboardHandler(this));
+    // 页面: 全部回同一个单页壳 app.html(2026-12-10 SPA 化)。
+    //   · 具体走哪个视图由客户端路由(spa.js)按 pathname 决定, 服务端不再按 UA 分流;
+    //   · 旧入口(/chat /agent /manage /login /register /mobile.html)照旧可用, 只是都落到壳;
+    //   · 首页 / 与未知路径兜底也回壳(深链由前端解析, 鉴权仍只认 /api/* 的会话 token)。
+    m_http->addRoute("/agent", new PageHandler(this, "app.html"));
+    m_http->addRoute("/login", new PageHandler(this, "app.html"));
+    m_http->addRoute("/register", new PageHandler(this, "app.html"));
+    m_http->addRoute("/chat", new PageHandler(this, "app.html"));
+    m_http->addRoute("/manage", new PageHandler(this, "app.html"));
+    m_http->addRoute("/", new PageHandler(this, "app.html"));
+    // 未知路径不回壳: 真 404(/api/* 回 JSON)。否则写错地址/静态资源丢失都变成静默 200。
+    m_http->addRoute("/<path:path>", new NotFoundHandler(this));
 
     if (!m_http->listen(m_config.http.bind, m_config.http.port))
     {
@@ -4366,32 +4426,8 @@ void JZAgentHttpServer::onApiAgentAction(JZHttpServerClient *client, const JZHtt
     respondJson(client, req, ok ? 200 : 400, j);
 }
 
-void JZAgentHttpServer::onDashboard(JZHttpServerClient *client, const JZHttpRequest &req)
-{
-    // 首页(/) = 群聊: 登录后所有人(管理员 + 普通用户)都落在这里。
-    // 管理员在群聊页顶栏另有 控制台(/agent) / 管理后台(/manage) / 任务记录(/tasks) 入口。
-    // 手机 UA 下管理员给 mobile.html(控制台壳), 普通用户给群聊页(mobile.html 是管理功能, 会员无权)。
-    if (req.path() == "/")
-    {
-        const JZChatSession s = sessionOf(req);
-        if (!s.valid)
-        {
-            JZHttpRespone resp;
-            resp.setStatusCode(302);
-            resp.setHeader("Location", "/login");
-            resp.setHeader("Cache-Control", "no-store");
-            client->response(resp, req);
-            return;
-        }
-        const bool adminMobile = s.isAdmin() && isMobileBrowser(req);
-        servePage(client, req, adminMobile ? "mobile.html" : "chat.html");
-        return;
-    }
-
-    // 未知路径兜底(历史书签/深链): 桌面给 index.html(控制台), 手机给 mobile.html;
-    // 非管理员会被 boot.js 302 回 /chat。鉴权在 /api/* 的会话 token; 读盘 / no-cache / Vary 由 servePage 统一处理。
-    servePage(client, req, isMobileBrowser(req) ? "mobile.html" : "index.html");
-}
+// 页面不再由服务端按角色/UA 分流: 所有入口都回单页壳(app.html), 由前端路由决定视图。
+// 这里保留 servePage 的读盘/no-cache/Vary 语义; 鉴权仍只认 /api/* 的会话 token。
 
 // ---------------------------------------------------------------------------
 // 管理台网页: 从磁盘读, 不再内嵌 HTML/CSS/JS 字符串

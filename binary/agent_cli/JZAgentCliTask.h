@@ -477,6 +477,10 @@ protected:
     // bot 人格(server bots 行的 description, 随 req.botConfig 下发); runTask 里填,
     // buildSystemPrompt 把它放在**最前面** —— 它是"你是谁", 应该压过后面那一大段通用规则。
     std::string m_botPersona;
+    // 群背景(群名/简介 + 群文件空间/公共空间的链接约定), 随 req.groupContext 下发。
+    // 这是**环境说明**而不是用户的请求: 以前 server 把它拼在用户消息开头, 每轮都进对话
+    // 历史(还只在首轮给); 现在进 system prompt, 每轮都在、又不占对话历史。
+    std::string m_groupContext;
 
     // ---- server 文件空间(file_sync 工具) ----
     // FileTrans taskId -> done(taskId, ok, ListDir 结果); 由 file_sync 工具注册、onPublishFinished 触发

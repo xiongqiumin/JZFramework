@@ -1866,12 +1866,31 @@ void JZAgentHttpServer::onApiChannels(JZHttpServerClient *client, const JZHttpRe
             Json::Value o = spaceJson(sp);
             Json::Value chs(Json::arrayValue);
             vector<JZChatChannel> cs = m_chat->listChannels(sp.id);
+            // 侧栏顺序 = 最后一条消息倒序(活跃的群浮上来); 没有消息的群按建群时间往后排。
+            // 未读数按"我的读游标"算(自己发的不算), @ 我 的单独给一个数: 前端据此出红点/红字。
+            vector<pair<long long, Json::Value> > items;
             for (auto &c : cs)
             {
                 Json::Value cj = channelJson(c);
+                long long lastSeq = 0, lastAt = 0;
+                m_chat->lastMessageOf(c.id, lastSeq, lastAt);
+                const long long readSeq = m_chat->channelReadSeq(c.id, s.userId);
+                int unread = 0, mentions = 0;
+                m_chat->unreadOf(c.id, readSeq, s.userId, unread, mentions);
+                const long long sortAt = lastAt > 0 ? lastAt : c.createdAt;
                 cj["messageCount"] = m_chat->messageCount(c.id);
-                chs.append(cj);
+                cj["lastSeq"] = (Json::Int64)lastSeq;
+                cj["lastAt"] = (Json::Int64)sortAt;
+                cj["readSeq"] = (Json::Int64)readSeq;
+                cj["unread"] = unread;
+                cj["unreadMentions"] = mentions;
+                items.push_back(make_pair(sortAt, cj));
             }
+            std::stable_sort(items.begin(), items.end(),
+                             [](const pair<long long, Json::Value> &a,
+                                const pair<long long, Json::Value> &b) { return a.first > b.first; });
+            for (auto &it : items)
+                chs.append(it.second);
             o["channels"] = chs;
             out.append(o);
         }
@@ -1936,6 +1955,40 @@ void JZAgentHttpServer::onApiChannels(JZHttpServerClient *client, const JZHttpRe
     j["id"] = cid;
     chatBroadcast(sid, "channel", Json::Value(Json::objectValue));
     respondJson(client, req, cid.empty() ? 500 : 200, j);
+}
+
+// POST /api/channels/read —— 把"我的未读游标"推到 seq(打开群 / 滚到底 / 窗口重新聚焦时调)。
+// 只往前走(store 里用 CASE 保证), 这里再把 seq 夹到该群当前最大 seq: 前端传大/传错都越不过真消息。
+void JZAgentHttpServer::onApiChannelsRead(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    const JZChatSession s = sessionOf(req);
+    if (!s.valid || !requirePost(client, req))
+        return;
+    Json::Value body;
+    if (!parseJson(bodyText(req), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
+        return;
+    }
+    const string cid = body.get("channelId", "").asString();
+    string sid;
+    if (!chatCanSeeChannel(s, cid, sid))
+    {
+        respondJson(client, req, 403, Json::Value("无权查看该群聊"));
+        return;
+    }
+    long long seq = body.get("seq", 0).asInt64();
+    long long lastSeq = 0, lastAt = 0;
+    m_chat->lastMessageOf(cid, lastSeq, lastAt);
+    if (seq > lastSeq)
+        seq = lastSeq;
+    if (seq < 0)
+        seq = 0;
+    m_chat->setChannelReadSeq(cid, s.userId, seq);
+    Json::Value j(Json::objectValue);
+    j["ok"] = true;
+    j["readSeq"] = (Json::Int64)seq;
+    respondJson(client, req, 200, j);
 }
 
 // POST /api/channels/update —— 后台「群设置」: 改群名 / 群简介
@@ -2269,6 +2322,98 @@ void JZAgentHttpServer::chatPushBotStates(const string &spaceId)
                                  << " busy=[" << busyList.c_str() << "]";
 }
 
+// ---------------------------------------------------------------------------
+// 人的在线状态(成员列表里那个绿点)
+//   在场信号只有一个, 但足够可靠: 有没有 /api/events 常连。聊天页、控制台、手机页都会开;
+//   管理台(/manage)不开常连 —— 只开后台的人不算"在群聊里在线"。
+//   ⚠ 不能拿 sessions 表当在线: 单会话 token 不过期, 关掉浏览器后 token 仍在。
+//   同一个人可能开多条流(多标签页/群聊+控制台), 全部关掉才算离线。
+// ---------------------------------------------------------------------------
+// 关连后的宽限期: 同一标签页"群聊 → 控制台"/刷新页面是旧连先断、新连后建,
+// 中间有几百毫秒空档; 这段时间内仍算在线, 避免群里看到一次假离线。
+static const int64_t kPresenceGraceMs = 3000;
+
+std::set<std::string> JZAgentHttpServer::onlineUserIds() const
+{
+    std::set<std::string> ids;
+    for (size_t i = 0; i < m_pageStreams.size(); ++i)
+        if (!m_pageStreams[i].userId.empty())
+            ids.insert(m_pageStreams[i].userId);
+    // 宽限期内的"刚断连"也算在线(等新连补上); 超时后由 flushUserOfflineStates() 确认离线
+    const int64_t now = (int64_t)JZPlatform::getTickCountMs();
+    for (std::map<std::string, int64_t>::const_iterator it = m_userGoneMs.begin();
+         it != m_userGoneMs.end(); ++it)
+        if (now - it->second < kPresenceGraceMs)
+            ids.insert(it->first);
+    return ids;
+}
+
+void JZAgentHttpServer::chatPushUserStates(const std::string &spaceId)
+{
+    if (!m_chat || spaceId.empty())
+        return;
+    if (m_pageStreams.empty())
+        return;          // 没人开着网页, 推了也没人收
+
+    const std::set<std::string> online = onlineUserIds();
+    Json::Value users(Json::arrayValue);
+    vector<pair<string, string> > ms = m_chat->spaceMembers(spaceId);
+    for (auto &kv : ms)
+    {
+        if (kv.first != "user")
+            continue;
+        Json::Value o(Json::objectValue);
+        o["userId"] = kv.second;
+        o["online"] = online.count(kv.second) > 0;
+        users.append(o);
+    }
+    Json::Value v(Json::objectValue);
+    v["spaceId"] = spaceId;
+    v["users"] = users;
+    chatBroadcast(spaceId, "chat_user_state", v);
+}
+
+void JZAgentHttpServer::chatPushUserStateToSpaces(const std::string &userId)
+{
+    if (!m_chat || userId.empty())
+        return;
+    // 一个人可能在多个群(多个空间)里, 每个群都要刷 (chatBroadcast 按空间成员路由)。
+    vector<JZChatSpace> sps = m_chat->spacesOfUser(userId);
+    for (size_t i = 0; i < sps.size(); ++i)
+        chatPushUserStates(sps[i].id);
+}
+
+// 5s 巡检调用: 宽限期到了还没重新连上的, 才真正判离线并推给各空间。
+void JZAgentHttpServer::flushUserOfflineStates()
+{
+    if (m_userGoneMs.empty())
+        return;
+    const int64_t now = (int64_t)JZPlatform::getTickCountMs();
+    vector<string> offline;
+    for (std::map<std::string, int64_t>::iterator it = m_userGoneMs.begin();
+         it != m_userGoneMs.end();)
+    {
+        if (now - it->second < kPresenceGraceMs)
+        {
+            ++it;
+            continue;
+        }
+        const string uid = it->first;
+        it = m_userGoneMs.erase(it);
+        bool still = false;
+        for (size_t i = 0; i < m_pageStreams.size(); ++i)
+            if (m_pageStreams[i].userId == uid)
+            {
+                still = true;
+                break;
+            }
+        if (!still)
+            offline.push_back(uid);
+    }
+    for (size_t i = 0; i < offline.size(); ++i)
+        chatPushUserStateToSpaces(offline[i]);
+}
+
 void JZAgentHttpServer::onApiSpaceMembersView(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     const JZChatSession s = sessionOf(req);
@@ -2304,7 +2449,8 @@ void JZAgentHttpServer::onApiSpaceMembersView(JZHttpServerClient *client, const 
             {
                 o["name"] = u.name;
                 o["role"] = u.role;
-                o["online"] = true;     // 人在线与否没有可靠的在场信号, 先不装
+                // 在线 = 这个人有开着的页面常连(/api/events); 与 chat_user_state 推送同一份算法
+                o["online"] = onlineUserIds().count(kv.second) > 0;
             }
         }
         else
@@ -2595,8 +2741,11 @@ void JZAgentHttpServer::onApiChatBotInterrupt(JZHttpServerClient *client, const 
 
 // ---------------------------------------------------------------------------
 // @bot: 派活
-// 群聊开场白: 群名/群 id + 群简介 + 文件空间约定。只在一条 bot 链的首轮注入(之后都在 ctx 里),
-// 派活与 bot 互派共用 —— 两处口径必须一致, 否则同一个 bot 换个入口就不知道文件放哪。
+// 群聊开场白: 群名/群 id + 群简介 + 文件空间约定。这是**环境说明**, 走 body.groupContext
+// 进 cli 的 system prompt(每轮都在, 又不占对话历史); 不要拼进用户消息 —— 那会进对话历史,
+// 首轮之后要么丢掉、要么每轮重复堆。
+// @bot 派活 / bot 互派 / 定时任务 / 子任务回执唤醒四处共用 —— 口径必须一致, 否则同一个 bot
+// 换个入口就不知道文件放哪。
 string JZAgentHttpServer::chatGroupPreamble(const string &channelId, const string &publicBase) const
 {
     string prompt;
@@ -2723,15 +2872,12 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
                     prior.push_back(m);
             history = formatChatHistory(prior, key);
         }
-        // 同一 taskId 接着说时别再注入群信息: 每轮都带会在 A2A history 里堆满重复的
-        // 群名/简介/文件约定。首轮带一次就够, 之后的轮次 ctx 里还在。
         const string chainTaskId = chatTaskIdFor(channelId, key);
         string prompt;
-        // 群名/群 id + 文件空间约定只在首轮给: 前者是环境认知, 后者是"文件放哪、链接怎么写"
-        // (file_sync 只透传 remote, 链接得模型自己拼)。成员明细、更早的聊天、已有文件清单
-        // 仍交给 group_info。
-        if (chainTaskId.empty())
-            prompt = chatGroupPreamble(channelId, publicBase);
+        // 群名/群 id + 文件空间约定**不进用户消息**了: 它是环境说明, 走 body.groupContext
+        // 进 cli 的 system prompt —— 每轮都在(不会像以前"只在首轮给"那样后几轮丢掉),
+        // 又不占对话历史(以前每轮重发会在 history 里堆重复)。成员明细、更早的聊天、
+        // 已有文件清单仍交给 group_info。
         if (!history.empty())
             prompt += "以下是群聊里最近的对话:\n" + history + "\n";
         prompt += "现在 " + who.name + " 在群里 @ 了你, 请直接回答(回复会原样显示在群聊里):\n";
@@ -2742,6 +2888,8 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
         body["bot"] = botId;             // = bot 的 users.id
         body["botConfig"] = bot;         // 定义以 server 的 bots 表为准, 随任务一起下发
         body["channelId"] = channelId;
+        // 群背景(群名/简介/文件空间约定) → cli 的 system prompt(不占对话历史, 每轮都在)
+        body["groupContext"] = chatGroupPreamble(channelId, publicBase);
         body["submitter"] = who.userId;   // 任务表记提交者, 计费/配额都靠它
         body["contextId"] = ctxId;
         body["origin"] = "chat";
@@ -3322,7 +3470,8 @@ void JZAgentHttpServer::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq
     const string ctxId = chatContextIdFor(channelId, targetBotKey);
     const string chainTaskId = chatTaskIdFor(channelId, targetBotKey);
 
-    string prompt = chatGroupPreamble(channelId, m_config.http.publicBase);
+    // 群背景走 groupContext(system prompt), 用户消息只留这一轮的协作说明
+    string prompt;
     prompt += "群里的另一个 bot「" + fromName + "」把一件事交给你（这是 bot 之间的协作，不是用户消息）。\n";
     prompt += "做完把结果直接写进回复（回复会显示在群聊里）；需要群内背景可以用 group_info：\n";
     prompt += text;
@@ -3332,6 +3481,7 @@ void JZAgentHttpServer::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq
     body["bot"] = targetBotKey;
     body["botConfig"] = targetBot;
     body["channelId"] = channelId;
+    body["groupContext"] = chatGroupPreamble(channelId, m_config.http.publicBase);
     // 归属派活的 bot: 群聊日配额按"人"算, 子任务不该算到被 @ 的那个人头上
     body["submitter"] = fromBotKey;
     body["contextId"] = ctxId;
@@ -3532,6 +3682,8 @@ void JZAgentHttpServer::chatWakeParent(const string &childTaskId)
     body["bot"] = bid;
     body["botConfig"] = bot;
     body["channelId"] = channelId;
+    // 父任务若是新建(而不是接着说), system prompt 也要带群背景; 接着说的轮次这个字段会被忽略
+    body["groupContext"] = chatGroupPreamble(channelId, m_config.http.publicBase);
     body["submitter"] = parent->submitterId;
     body["contextId"] = parent->contextId;
     body["origin"] = "chat";
@@ -4196,11 +4348,9 @@ void JZAgentHttpServer::fireSchedule(JZChatSchedule &sch, long long nowMs)
             chatBroadcast(spaceId, "chat", messageJson(note));
     }
 
+    // 群背景走 groupContext(system prompt), 与 @bot 派活/bot 互派同一口径;
+    // 用户消息只放这一次触发要它做的事。
     string prompt;
-    // 首轮(这条任务链还没派过活)才带群名/文件空间约定, 与 @bot 派活同口径;
-    // 之后的轮次这些已在 ctx 里, 重复注入只会在 history 里堆噪声。
-    if (chainTaskId.empty())
-        prompt += chatGroupPreamble(sch.channelId, m_config.http.publicBase);
     prompt += "【定时任务「" + title + "」自动触发】这一轮不是用户在说话，是定时计划到点自动执行的。\n";
     prompt += "请完成下面这件事，结果直接作为回复发在本群（群成员会看到）：\n";
     prompt += sch.prompt;
@@ -4210,6 +4360,7 @@ void JZAgentHttpServer::fireSchedule(JZChatSchedule &sch, long long nowMs)
     body["bot"] = b.userId;                 // cli 按 users.id 认人
     body["botConfig"] = botJsonOf(b);       // 定义以 server 的 bots 表为准
     body["channelId"] = sch.channelId;
+    body["groupContext"] = chatGroupPreamble(sch.channelId, m_config.http.publicBase);
     body["submitter"] = sch.createdBy;      // 计费/追溯记在计划创建人头上
     body["contextId"] = ctxId;
     body["origin"] = "schedule";

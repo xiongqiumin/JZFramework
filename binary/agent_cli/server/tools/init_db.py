@@ -90,6 +90,15 @@ CREATE TABLE IF NOT EXISTS channel_meta (
  updated_at INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(channel_id, user_id)
 );
+-- 未读游标: 每人每群一行(与 channel_meta 的 bot 任务链状态分开)
+CREATE TABLE IF NOT EXISTS channel_reads (
+ channel_id TEXT NOT NULL,
+ user_id TEXT NOT NULL,
+ read_seq INTEGER NOT NULL DEFAULT 0,
+ updated_at INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(channel_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_channel_reads_user ON channel_reads(user_id);
 -- 历代上下文: 每代一行, channel_meta 的 current_* 是最新代的投影。
 CREATE TABLE IF NOT EXISTS channel_epochs (
  channel_id TEXT NOT NULL,

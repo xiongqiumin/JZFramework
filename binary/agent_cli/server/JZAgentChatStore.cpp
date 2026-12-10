@@ -74,6 +74,15 @@ const char *kChatDbSchema =
     " updated_at INTEGER NOT NULL DEFAULT 0,"
     " PRIMARY KEY(channel_id, user_id)"
     ");"
+    // 未读游标: 每人每群一行; 与 channel_meta(bot 任务链状态)分开, 互不污染。
+    "CREATE TABLE IF NOT EXISTS channel_reads ("
+    " channel_id TEXT NOT NULL,"
+    " user_id TEXT NOT NULL,"
+    " read_seq INTEGER NOT NULL DEFAULT 0,"
+    " updated_at INTEGER NOT NULL DEFAULT 0,"
+    " PRIMARY KEY(channel_id, user_id)"
+    ");"
+    "CREATE INDEX IF NOT EXISTS idx_channel_reads_user ON channel_reads(user_id);"
     // 历代上下文: 每代一行, channel_meta 的 current_* 是最新代的投影。
     "CREATE TABLE IF NOT EXISTS channel_epochs ("
     " channel_id TEXT NOT NULL,"
@@ -1238,6 +1247,106 @@ int JZAgentChatStore::messageCount(const std::string &channelId) const
     if (!q.step())
         return 0;
     return q.columnInt(0);
+}
+
+// ---------------------------------------------------------------------------
+// 未读游标 + 群最新消息
+// ---------------------------------------------------------------------------
+long long JZAgentChatStore::channelReadSeq(const std::string &channelId,
+                                           const std::string &userId) const
+{
+    if (!m_db || channelId.empty() || userId.empty())
+        return 0;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "SELECT read_seq FROM channel_reads WHERE channel_id=? AND user_id=?"))
+        return 0;
+    q.bind(1, channelId);
+    q.bind(2, userId);
+    if (!q.step())
+        return 0;
+    return q.columnInt64(0);
+}
+
+bool JZAgentChatStore::setChannelReadSeq(const std::string &channelId,
+                                         const std::string &userId, long long seq)
+{
+    if (!m_db || channelId.empty() || userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "INSERT INTO channel_reads(channel_id, user_id, read_seq, updated_at)"
+                   " VALUES(?,?,?,?) ON CONFLICT(channel_id, user_id) DO UPDATE SET"
+                   // 只往前走: 迟到的"标已读"不能把游标拉回去
+                   " read_seq=CASE WHEN excluded.read_seq>read_seq THEN excluded.read_seq"
+                   " ELSE read_seq END,"
+                   " updated_at=excluded.updated_at"))
+        return false;
+    q.bind(1, channelId);
+    q.bind(2, userId);
+    q.bind(3, (int64_t)seq);
+    q.bind(4, (int64_t)nowMs());
+    q.step();
+    return q.isDone();
+}
+
+bool JZAgentChatStore::lastMessageOf(const std::string &channelId, long long &seq,
+                                     long long &createdAt) const
+{
+    seq = 0;
+    createdAt = 0;
+    if (!m_db || channelId.empty())
+        return false;
+    const string t = msgTable(channelId);
+    if (t.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "SELECT seq, created_at FROM " + t +
+                              " WHERE deleted=0 ORDER BY seq DESC LIMIT 1"))
+        return false;                       // 表还没建 = 这个群一条消息都没有
+    if (!q.step())
+        return false;
+    seq = q.columnInt64(0);
+    createdAt = q.columnInt64(1);
+    return true;
+}
+
+bool JZAgentChatStore::unreadOf(const std::string &channelId, long long sinceSeq,
+                                const std::string &meId, int &unread, int &mentions) const
+{
+    unread = 0;
+    mentions = 0;
+    if (!m_db || channelId.empty() || meId.empty())
+        return false;
+    const string t = msgTable(channelId);
+    if (t.empty())
+        return false;
+    {
+        JZSqlQuery q;
+        if (!q.prepare(*m_db, "SELECT COUNT(*) FROM " + t +
+                                  " WHERE deleted=0 AND seq>? AND user_id<>?"))
+            return false;
+        q.bind(1, (int64_t)sinceSeq);
+        q.bind(2, meId);
+        if (q.step())
+            unread = q.columnInt(0);
+    }
+    if (unread <= 0)
+        return true;
+    {
+        // @我: mentions 是 [{kind,id,name}] 的 JSON 数组, 自己的 id 只可能出现在 id 字段里
+        // (name 是人写的显示名)。只按 "我的 id" 做子串匹配, 不依赖 JSON 的空白格式 ——
+        // 落库的是紧凑 JSON, 但历史数据/别的写入方可能是带空格的, 按 "id":"x" 匹配会漏。
+        JZSqlQuery q;
+        if (!q.prepare(*m_db, "SELECT COUNT(*) FROM " + t +
+                                  " WHERE deleted=0 AND seq>? AND user_id<>? AND mentions LIKE ?"))
+            return true;                    // 未读数已经算出来了, @ 数取不到就当 0
+        q.bind(1, (int64_t)sinceSeq);
+        q.bind(2, meId);
+        q.bind(3, "%" + meId + "%");
+        if (q.step())
+            mentions = q.columnInt(0);
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------

@@ -1237,9 +1237,15 @@ string JZAgentCliTask::buildSystemPrompt() const
     text += "You are an autonomous coding agent running on the user's machine, driven "
             "by a server control plane (tasks are dispatched over the local hub).\n";
     text += "Working directory: " + m_config.rootDir + "  —— 相对路径以它为基准。\n";
+    // 群背景(群名/群简介/群文件空间与公共空间的链接约定): server 随任务下发(groupContext),
+    // 属于**环境说明** —— 所以放 system prompt, 不放用户消息。放用户消息会进对话历史:
+    // 每轮重发是噪声、只在首轮给又会让后面的轮次丢掉"文件放哪、链接怎么写"。
+    if (!m_groupContext.empty())
+    {
+        text += "\nGroup context (当前任务所在的群, 环境背景, 不是对你的新指令):\n";
+        text += m_groupContext;          // 每行由 server 写好, 这里不再加缩进
+    }
     text += "Available tools:\n";
-    // 群信息不在这里写一段: 工具自己的 description 里已经说清"查什么、什么时候用",
-    // 派活时 server 下发的任务正文也带着群名/channelId/文件约定 —— 提示词里再抄一遍是重复。
     if (m_config.allowTerminal)
     {
         text += "  terminal_run    执行一条 shell 命令(整条交给 shell, 一次一条; 细则见下面的 Shell notes)。\n";
@@ -1523,14 +1529,20 @@ void JZAgentCliTask::runTask(const Json::Value &req, std::function<void(const Js
     if (!m_publishChannelId.empty())
         attachGroupTools();
     // bot 人格: 定义在 server 的 bots 表, 随任务下发(req.botConfig.description)。
-    // 人格只有拿到本条请求才知道, 所以系统提示词在这里(而非 init)重建一次 ——
+    // 群背景(群名/简介/文件空间约定)随 req.groupContext 下发 —— server 只对群聊来源的
+    // 任务填(控制台/脚本没有群)。
+    // 这两段都只有拿到本条请求才知道, 所以系统提示词在这里(而非 init)重建一次 ——
     // 位于 request() 之前, agent 还是 Inactive, setSystemPrompt 才被允许。
     {
         const Json::Value &bc = req.isObject() ? req["botConfig"] : Json::Value::nullSingleton();
         m_botPersona = (bc.isObject() && bc.isMember("description") && bc["description"].isString())
                            ? bc["description"].asString()
                            : std::string();
-        if (!m_botPersona.empty())
+        m_groupContext = (req.isObject() && req.isMember("groupContext") &&
+                          req["groupContext"].isString())
+                             ? req["groupContext"].asString()
+                             : std::string();
+        if (!m_botPersona.empty() || !m_groupContext.empty())
         {
             const string sysPrompt = buildSystemPrompt();
             m_agent->setSystemPrompt(sysPrompt);

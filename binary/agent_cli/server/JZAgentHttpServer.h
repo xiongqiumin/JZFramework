@@ -215,7 +215,9 @@ public:
     void onApiAgentForget(JZHttpServerClient *client, const JZHttpRequest &req);
     // 页面: server_web/<name>, 找不到回 404; 桌面/手机按 UA 由 servePage 选文件
     void servePage(JZHttpServerClient *client, const JZHttpRequest &req, const std::string &name);
-    void onDashboard(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 未知路径: /api/* 回 JSON 404, 其它回 404 页面(404.html)。单页只接管**已知路由**,
+    // 不能把一切未知 URL 都当 200 的壳 —— 那会让"地址写错/静态资源丢了"变成静默 200。
+    void onNotFound(JZHttpServerClient *client, const JZHttpRequest &req);
 
     // -----------------------------------------------------------------------
     // 账号 / 群聊 / 协作空间(2026-12-06)
@@ -261,6 +263,7 @@ public:
     // ---- 群聊(登录用户) ----
     void onApiChannels(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 列表 / POST 新建
     void onApiChannelUpdate(JZHttpServerClient *client, const JZHttpRequest &req);   // POST 后台群设置(改名/群简介)
+    void onApiChannelsRead(JZHttpServerClient *client, const JZHttpRequest &req);    // POST 我的未读游标
     void onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 拉取 / POST 发送
     void onApiMessageDelete(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiSpaceMembersView(JZHttpServerClient *client, const JZHttpRequest &req); // 右侧成员列表
@@ -306,7 +309,8 @@ private:
     void chatDispatchMentions(const JZChatMessage &msg, const Json::Value &mentions,
                               const JZChatSession &who, const std::string &channelId,
                               const std::string &spaceId, const std::string &publicBase);
-    // 群聊开场白(群名/简介/文件空间约定): 只在首轮注入; 派活与 bot 互派共用。
+    // 群聊开场白(群名/简介/文件空间约定): 作为 body.groupContext 下发, 由 cli 拼进 system prompt
+    // (每轮都在, 不占对话历史); @bot 派活 / bot 互派 / 定时任务 / 子任务唤醒共用。
     std::string chatGroupPreamble(const std::string &channelId,
                                   const std::string &publicBase) const;
     // bot 派活(同群另一个 bot, 异步): 校验 + 建子任务 + 群里留痕, 受理即回子任务 id。
@@ -344,6 +348,18 @@ private:
     // 整份推给该 space 的 SSE 订阅者(事件 chat_bot_state): 派活/收尾/上下线/恢复时调,
     // 前端整体替换成员列表里各 bot 的状态 —— 不靠前端猜、不靠 typing 心跳兜。
     void chatPushBotStates(const std::string &spaceId);
+    // ---- 人的在线状态 ----
+    // 在场信号只有一个, 但足够可靠: 页面开着 /api/events 常连(聊天页/控制台/手机页都会开)。
+    // 只开管理台(/manage 不开常连)不算"在群聊里在线"; 会话 token 存在也不等于人还在。
+    std::set<std::string> onlineUserIds() const;
+    // 整份推该 space 的成员在线表(事件 chat_user_state): 有人的常连开/关时调。
+    void chatPushUserStates(const std::string &spaceId);
+    // 某个人变了 -> 推他所在的每个空间(一个用户可能在多个群里, 离线也要把这几个群都刷一遍)。
+    void chatPushUserStateToSpaces(const std::string &userId);
+    // 关连不立即判离线: 同一标签页"群聊 → 控制台"是旧连先断、新连后建, 中间有几百毫秒空档。
+    // 先记一笔(m_userGoneMs), 宽限期内重新连上就撤销; 由 5s 巡检调用确认并补推离线。
+    void flushUserOfflineStates();
+    std::map<std::string, int64_t> m_userGoneMs;   // userId -> 失去最后一条常连的 tick(ms)
     std::string chatSpaceOfChannel(const std::string &channelId) const;
     bool chatCanSeeChannel(const JZChatSession &s, const std::string &channelId,
                            std::string &spaceId) const;

@@ -19,6 +19,7 @@
 #include "JZFile.h"
 #include "JZHttpServer.h"
 #include "JZPlatform.h"
+#include "JZProcess.h"
 
 using namespace std;
 
@@ -98,26 +99,58 @@ bool writeAll(const string &path, const string &text)
     return (bool)ofs;
 }
 
-int runCommandCapture(const string &cmd, string &out)
-{
 #ifdef _WIN32
-    FILE *p = _popen(cmd.c_str(), "r");
-#else
-    FILE *p = popen(cmd.c_str(), "r");
+#include <windows.h>
+// 子进程(cmd/tsc)在中文 Windows 上可能吐 GBK/OEM 字节; 先按 UTF-8 验一遍, 不合法再转。
+static string siteToUtf8(const string &raw)
+{
+    if (raw.empty())
+        return raw;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), (int)raw.size(),
+                            nullptr, 0) > 0)
+        return raw;   // 已经是 UTF-8
+    const int wlen = MultiByteToWideChar(CP_ACP, 0, raw.data(), (int)raw.size(), nullptr, 0);
+    if (wlen <= 0)
+        return raw;
+    std::wstring w((size_t)wlen, L'\0');
+    MultiByteToWideChar(CP_ACP, 0, raw.data(), (int)raw.size(), &w[0], wlen);
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, nullptr, 0, nullptr, nullptr);
+    string out((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, &out[0], n, nullptr, nullptr);
+    return out;
+}
 #endif
-    if (!p)
+
+// 跑一个外部工具并抓 stdout+stderr(用框架的 JZProcess, 不用 _popen/CreateProcess)。
+// ⚠ 这条调用会**阻塞当前线程**到编译结束(publish 是低频操作; 小工程 tsc 约 1s);
+//   以后要异步化就把它挪到线程池, 接口不用改。
+int runToolCapture(const string &program, const std::vector<string> &args, string &out)
+{
+    JZProcess proc;
+    if (!proc.start(program, args))
     {
-        out = "无法启动命令: " + cmd;
+        out = "启动失败: " + program + "\n" + proc.lastStartError();
         return -1;
     }
-    char buf[4096];
-    while (fgets(buf, sizeof(buf), p))
-        out += buf;
+    if (!proc.waitForFinished(60000))
+    {
+        proc.killProcess();
+        out = "编译超时(60s): " + program;
+        return -1;
+    }
+    const JZByteArray so = proc.readAllStandardOutput();
+    const JZByteArray se = proc.readAllStandardError();
+    string log;
+    if (so.data() && so.size() > 0)
+        log.append(so.data(), so.size());
+    if (se.data() && se.size() > 0)
+        log.append(se.data(), se.size());
 #ifdef _WIN32
-    return _pclose(p);
+    out = siteToUtf8(log);
 #else
-    return pclose(p);
+    out = log;
 #endif
+    return proc.exitCode();
 }
 
 // 发布时给页面目录铺的 TS 契约: LLM 只要写 server.ts, 类型检查就靠这份 d.ts。
@@ -145,10 +178,13 @@ type JzSiteResult =
   | { status?: number; html?: string; json?: any; contentType?: string };
 )ts";
 
+// ⚠ "module": "None" 在随包 tsgo(TS7) 上不合法(TS6046, 只认 commonjs/esnext/nodenext...)。
+// 这里用 esnext: 脚本里没有 import/export 时 tsc 仍按**脚本**输出(顶层函数留在全局),
+// 正好对上宿主 eval 的语义。
 const char *kTsConfig = R"json({
   "compilerOptions": {
     "target": "ES2020",
-    "module": "None",
+    "module": "esnext",
     "lib": ["ES2020"],
     "strict": false,
     "skipLibCheck": true,
@@ -380,9 +416,17 @@ void JZAgentHttpServer::onApiSitePublish(JZHttpServerClient *client, const JZHtt
     if (!JZFile::exists(dir + "/tsconfig.json"))
         writeAll(dir + "/tsconfig.json", kTsConfig);
 
+    // 随包编译器固定放在 <exeDir>/ts_compiler/tsc/(windows: tsc.exe, linux: tsc),
+    // 与 code_runtime/code_agent 同一布局; config 的 site.tscPath 可覆盖。
     string tsc = m_config.site.tscPath;
     if (tsc.empty())
+    {
+#ifdef _WIN32
         tsc = exeDirOf() + "/ts_compiler/tsc/tsc.exe";
+#else
+        tsc = exeDirOf() + "/ts_compiler/tsc/tsc";
+#endif
+    }
     if (!JZFile::exists(tsc))
     {
         Json::Value out(Json::objectValue);
@@ -392,9 +436,9 @@ void JZAgentHttpServer::onApiSitePublish(JZHttpServerClient *client, const JZHtt
         return;
     }
 
-    const string cmd = "\"" + tsc + "\" -p \"" + dir + "\" 2>&1";
+    jzInfo().noquote() << "[site] 发布编译: " << tsc << " -p " << dir;
     string log;
-    const int code = runCommandCapture(cmd, log);
+    const int code = runToolCapture(tsc, {"-p", dir}, log);
     const bool built = (code == 0) && JZFile::exists(dir + "/dist/server.js");
 
     Json::Value out(Json::objectValue);

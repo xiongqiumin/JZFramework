@@ -132,8 +132,6 @@ bool JZAgentTaskStore::open(std::string *error)
         m_db = nullptr;
         return false;
     }
-    // 老库补列: 失败(列已存在)直接忽略 —— 任务历史不该为了加一列被删掉。
-    m_db->exec("ALTER TABLE tasks ADD COLUMN model_name TEXT;");
     return true;
 }
 

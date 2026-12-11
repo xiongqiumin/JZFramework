@@ -271,6 +271,8 @@ public:
     void onApiAuthPassword(JZHttpServerClient *client, const JZHttpRequest &req);
     // 用邀请码注册: 管理员生成链接, 用户自己填名字 + 密码建号并直接登录
     void onApiAuthRegister(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 当前登录用户的通用设置: GET 读(可按 key 细粒度), POST 写(key/value 或整份 settings)
+    void onApiUserSettings(JZHttpServerClient *client, const JZHttpRequest &req);
 
     // ---- 后台(仅 admin) ----
     void onApiAdminUsers(JZHttpServerClient *client, const JZHttpRequest &req);      // GET 列表

@@ -1,36 +1,48 @@
 <div id="mid">
-<nav id="tabs">
-  <div class="tab is-active" data-tab="users">用户</div>
-  <div class="tab" data-tab="channels">群聊</div>
-  <div class="tab" data-tab="tasks">任务记录</div>
-  <div class="tab" data-tab="billing">计费</div>
-  <div class="tab" data-tab="bots">Bot</div>
-  <div class="tab" data-tab="clis">CLI</div>
-  <div class="tab" data-tab="schedules">定时任务</div>
+<nav id="tabs" class="jz-tabs jz-tabs--side">
+  <div class="jz-tab is-active" data-tab="users">用户</div>
+  <div class="jz-tab" data-tab="channels">群聊</div>
+  <div class="jz-tab" data-tab="tasks">任务记录</div>
+  <div class="jz-tab" data-tab="billing">计费</div>
+  <div class="jz-tab" data-tab="bots">Bot</div>
+  <div class="jz-tab" data-tab="clis">CLI</div>
+  <div class="jz-tab" data-tab="schedules">定时任务</div>
 </nav>
+<div class="jz-splitter" id="spAdminTabs" title="拖动调整宽度"></div>
 
 <div id="body">
 
   <!-- 用户 -->
   <div class="panel is-active" data-panel="users">
-    <div class="bar">
-      <span class="jz-label" style="margin:0">用户自己用邀请链接注册；已注册的可改角色、禁用/启用、重置密码（超级管理员密码只能本人改）。注册后到群聊页「成员」把他加进群。</span>
-      <span class="sp"></span>
-      <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewInvite">+ 生成邀请链接</button>
-    </div>
-    <div class="jz-table-wrap">
-      <table class="jz-table" id="userTable">
-        <thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建</th><th>最近登录</th><th class="jz-table__num">操作</th></tr></thead>
-        <tbody></tbody>
-      </table>
+    <nav class="jz-tabs jz-tabs--line subtabs">
+      <div class="jz-tab is-active" data-subtab="users">用户</div>
+      <div class="jz-tab" data-subtab="invites">注册邀请</div>
+    </nav>
+
+    <div class="subpanel is-active" data-subpanel="users">
+      <div class="bar">
+        <span class="jz-label" style="margin:0">已注册用户可改角色、禁用/启用、重置密码（超级管理员密码只能本人改）；注册后到群聊页「成员」把他加进群。</span>
+      </div>
+      <div class="jz-table-wrap">
+        <table class="jz-table" id="userTable">
+          <thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建</th><th>最近登录</th><th class="jz-table__num">操作</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </div>
 
-    <h3 style="font-size:13px;margin:22px 0 8px">注册邀请</h3>
-    <div class="jz-table-wrap">
-      <table class="jz-table" id="inviteTable">
-        <thead><tr><th>邀请链接</th><th>状态</th><th>有效期</th><th class="jz-table__num">操作</th></tr></thead>
-        <tbody></tbody>
-      </table>
+    <div class="subpanel" data-subpanel="invites">
+      <div class="bar">
+        <span class="jz-label" style="margin:0">一条链接只能注册一个账号，用掉即作废。</span>
+        <span class="sp"></span>
+        <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewInvite">+ 生成邀请链接</button>
+      </div>
+      <div class="jz-table-wrap">
+        <table class="jz-table" id="inviteTable">
+          <thead><tr><th>邀请链接</th><th>状态</th><th>有效期</th><th class="jz-table__num">操作</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -151,18 +163,25 @@
       <span class="sp"></span>
       <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshBilling">刷新</button>
     </div>
-    <div class="jz-table-wrap">
-      <table class="jz-table" id="billingTable">
-        <thead><tr><th>用户</th><th>角色</th><th class="jz-table__num">今日派活</th><th class="jz-table__num">累计派活</th><th class="jz-table__num">用户请求数</th><th class="jz-table__num">Token 输入/缓存/输出</th><th class="jz-table__num">估算成本(元)</th></tr></thead>
-        <tbody></tbody>
-      </table>
+    <nav class="jz-tabs jz-tabs--line subtabs">
+      <div class="jz-tab is-active" data-subtab="summary">汇总</div>
+      <div class="jz-tab" data-subtab="rows">派活明细</div>
+    </nav>
+    <div class="subpanel is-active" data-subpanel="summary">
+      <div class="jz-table-wrap">
+        <table class="jz-table" id="billingTable">
+          <thead><tr><th>用户</th><th>角色</th><th class="jz-table__num">今日派活</th><th class="jz-table__num">累计派活</th><th class="jz-table__num">用户请求数</th><th class="jz-table__num">Token 输入/缓存/输出</th><th class="jz-table__num">估算成本(元)</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </div>
-    <h3 style="font-size:13px;margin:22px 0 8px">最近派活明细（100 条）</h3>
-    <div class="jz-table-wrap">
-      <table class="jz-table" id="billingRows">
-        <thead><tr><th>时间</th><th>用户</th><th>Agent</th><th>Bot</th><th>状态</th><th class="jz-table__num">请求数</th><th class="jz-table__num">输入</th><th class="jz-table__num">缓存</th><th class="jz-table__num">输出</th><th class="jz-table__num">成本(元)</th><th>Task</th></tr></thead>
-        <tbody></tbody>
-      </table>
+    <div class="subpanel" data-subpanel="rows">
+      <div class="jz-table-wrap">
+        <table class="jz-table" id="billingRows">
+          <thead><tr><th>时间</th><th>用户</th><th>Agent</th><th>Bot</th><th>状态</th><th class="jz-table__num">请求数</th><th class="jz-table__num">输入</th><th class="jz-table__num">缓存</th><th class="jz-table__num">输出</th><th class="jz-table__num">成本(元)</th><th>Task</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </div>
   </div>
 

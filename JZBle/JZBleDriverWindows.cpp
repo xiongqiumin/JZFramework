@@ -14,6 +14,9 @@
 //   · 结果回到上层的入口与 ESP32 后端完全一致: JZBLEController / JZBLEService /
 //     JZBLEDeviceDiscoveryAgent 的静态分发方法。
 
+// SDK / 编译器不够新时切到文件末尾的空实现（见 JZBle.cmake 的 JZ_BLE_WINDOWS_HAS_CXXWINRT）。
+#if defined(JZ_BLE_WINDOWS_HAS_CXXWINRT) && JZ_BLE_WINDOWS_HAS_CXXWINRT
+
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -1790,3 +1793,118 @@ void JZBleDriverWindows::peripheralDisconnect(JZBLEPeripheral *d, JZBLEPeriphera
     (void)d;
     (void)connect;
 }
+
+#else  // !JZ_BLE_WINDOWS_HAS_CXXWINRT
+
+#include "JZBleDriverWindows.h"
+
+JZBleDriverWindows::JZBleDriverWindows() {}
+JZBleDriverWindows::~JZBleDriverWindows() {}
+
+void JZBleDriverWindows::startScan(JZBLEDeviceDiscoveryAgent *agent) { (void)agent; }
+void JZBleDriverWindows::stopScan(JZBLEDeviceDiscoveryAgent *agent) { (void)agent; }
+bool JZBleDriverWindows::isScanning(JZBLEDeviceDiscoveryAgent *agent) { (void)agent; return false; }
+
+void JZBleDriverWindows::connectToDevice(JZBLEController *ctl, const std::vector<JZBleBondKey> &keys)
+{
+    (void)ctl;
+    (void)keys;
+}
+void JZBleDriverWindows::disconnectFromDevice(JZBLEController *ctl) { (void)ctl; }
+bool JZBleDriverWindows::isConnected(JZBLEController *ctl) { (void)ctl; return false; }
+
+void JZBleDriverWindows::discoverServices(const std::string &address, JZBLEController *ctl)
+{
+    (void)address;
+    (void)ctl;
+}
+std::vector<JZBluetoothUuid> JZBleDriverWindows::services(const std::string &address)
+{
+    (void)address;
+    return std::vector<JZBluetoothUuid>();
+}
+
+void JZBleDriverWindows::discoverCharacteristics(const std::string &address, const std::string &serviceUuid,
+                                                  JZBLEService *svc)
+{
+    (void)address;
+    (void)serviceUuid;
+    (void)svc;
+}
+std::vector<JZLowEnergyCharacteristic> JZBleDriverWindows::characteristics(
+    const std::string &address, const std::string &serviceUuid)
+{
+    (void)address;
+    (void)serviceUuid;
+    return std::vector<JZLowEnergyCharacteristic>();
+}
+
+void JZBleDriverWindows::readCharacteristic(const std::string &address, const std::string &serviceUuid,
+                                             const std::string &charUuid, JZBLEService *svc)
+{
+    (void)address;
+    (void)serviceUuid;
+    (void)charUuid;
+    (void)svc;
+}
+void JZBleDriverWindows::writeCharacteristic(const std::string &address, const std::string &serviceUuid,
+                                              const std::string &charUuid, const JZByteArray &value,
+                                              bool writeNoResponse, JZBLEService *svc)
+{
+    (void)address;
+    (void)serviceUuid;
+    (void)charUuid;
+    (void)value;
+    (void)writeNoResponse;
+    (void)svc;
+}
+void JZBleDriverWindows::enableNotification(const std::string &address, const std::string &serviceUuid,
+                                             const std::string &charUuid, bool enable, JZBLEService *svc)
+{
+    (void)address;
+    (void)serviceUuid;
+    (void)charUuid;
+    (void)enable;
+    (void)svc;
+}
+void JZBleDriverWindows::readDescriptor(const std::string &address, const std::string &serviceUuid,
+                                         const std::string &charUuid, const std::string &descUuid,
+                                         JZBLEService *svc)
+{
+    (void)address;
+    (void)serviceUuid;
+    (void)charUuid;
+    (void)descUuid;
+    (void)svc;
+}
+void JZBleDriverWindows::writeDescriptor(const std::string &address, const std::string &serviceUuid,
+                                          const std::string &charUuid, const std::string &descUuid,
+                                          const JZByteArray &value, JZBLEService *svc)
+{
+    (void)address;
+    (void)serviceUuid;
+    (void)charUuid;
+    (void)descUuid;
+    (void)value;
+    (void)svc;
+}
+
+void JZBleDriverWindows::startAdvertising(JZBLEPeripheral *peripheral) { (void)peripheral; }
+void JZBleDriverWindows::stopAdvertising(JZBLEPeripheral *peripheral) { (void)peripheral; }
+void JZBleDriverWindows::peripheralSendNotify(JZBLEPeripheral *peripheral, JZBLEPeripheralConnect *connect,
+                                               const JZBluetoothUuid &charUuid, const JZByteArray &value)
+{
+    (void)peripheral;
+    (void)connect;
+    (void)charUuid;
+    (void)value;
+}
+void JZBleDriverWindows::peripheralDisconnect(JZBLEPeripheral *peripheral, JZBLEPeripheralConnect *connect)
+{
+    (void)peripheral;
+    (void)connect;
+}
+
+void JZBleDriverWindows::requestPairing(const std::string &addr) { (void)addr; }
+
+#endif  // JZ_BLE_WINDOWS_HAS_CXXWINRT

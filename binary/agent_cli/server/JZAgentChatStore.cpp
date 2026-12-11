@@ -22,7 +22,8 @@ const char *kChatDbSchema =
     " status TEXT NOT NULL DEFAULT 'active',"
     " created_at INTEGER NOT NULL DEFAULT 0,"
     " last_login_at INTEGER NOT NULL DEFAULT 0,"
-    " created_by TEXT"
+    " created_by TEXT,"
+    " settings_json TEXT NOT NULL DEFAULT ''"
     ");"
     "CREATE TABLE IF NOT EXISTS spaces ("
     " id TEXT PRIMARY KEY,"
@@ -137,19 +138,6 @@ const char *kChatDbSchema =
     ");"
     "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);";
 
-bool tableHasColumn(JZSqlDatabase *db, const char *table, const char *column)
-{
-    JZSqlQuery q;
-    if (!q.prepare(*db, string("PRAGMA table_info(") + table + ")"))
-        return false;
-    while (q.step())
-    {
-        if (q.columnText(1) == column)
-            return true;
-    }
-    return false;
-}
-
 long long nowMs()
 {
     return (long long)JZDateTime::currentMSecsSinceEpoch();
@@ -230,44 +218,6 @@ bool JZAgentChatStore::open(std::string &error)
         return false;
     }
 
-    // 旧结构(全局 messages 表 / space_members.ref_id)不迁移: 直接删掉相关表, 由下面的
-    // schema 重建。账号 users/spaces/channels 保留, bot 定义与群状态需要重新配置。
-    if (tableHasColumn(m_db, "space_members", "ref_id") ||
-        tableHasColumn(m_db, "messages", "id"))
-    {
-        jzWarning() << "群聊库是旧结构, 按约定不迁移: 删除 messages/space_members/bots/channel_*";
-        vector<string> stale;
-        {
-            JZSqlQuery q;
-            if (q.prepare(*m_db, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'msg\\_%' ESCAPE '\\'"))
-            {
-                while (q.step())
-                    stale.push_back(q.columnText(0));
-            }
-        }
-        string sql = "DROP TABLE IF EXISTS messages;"
-                     "DROP TABLE IF EXISTS space_members;"
-                     "DROP TABLE IF EXISTS bots;"
-                     "DROP TABLE IF EXISTS channel_meta;"
-                     "DROP TABLE IF EXISTS channel_epochs;";
-        for (size_t i = 0; i < stale.size(); ++i)
-        {
-            string t = stale[i];
-            if (t.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos)
-                continue;
-            sql += "DROP TABLE IF EXISTS \"" + t + "\";";
-        }
-        if (!m_db->exec(sql))
-        {
-            error = m_db->lastError();
-            jzWarning() << "群聊库清理旧表失败:" << m_db->lastError();
-            m_db->close();
-            delete m_db;
-            m_db = nullptr;
-            return false;
-        }
-    }
-
     if (!m_db->exec(kChatDbSchema))
     {
         error = m_db->lastError();
@@ -276,79 +226,6 @@ bool JZAgentChatStore::open(std::string &error)
         delete m_db;
         m_db = nullptr;
         return false;
-    }
-
-    // 旧库升级: CREATE TABLE IF NOT EXISTS 不会补列, 这里幂等加密码列。
-    // 老账号 password_hash 为空 → 无法登录, 必须由 init_db.py / 后台重置一次密码。
-    if ((!tableHasColumn(m_db, "users", "password_salt") &&
-         !m_db->exec("ALTER TABLE users ADD COLUMN password_salt TEXT NOT NULL DEFAULT ''")) ||
-        (!tableHasColumn(m_db, "users", "password_hash") &&
-         !m_db->exec("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")))
-    {
-        error = m_db->lastError();
-        jzWarning() << "群聊库升级失败:" << m_db->lastError();
-        m_db->close();
-        delete m_db;
-        m_db = nullptr;
-        return false;
-    }
-    // bots.phase(旧库补列): edit = 只存在 server / deployed = 已下发到 cli
-    if (!tableHasColumn(m_db, "bots", "phase") &&
-        !m_db->exec("ALTER TABLE bots ADD COLUMN phase TEXT NOT NULL DEFAULT 'edit'"))
-    {
-        error = m_db->lastError();
-        jzWarning() << "群聊库升级失败:" << m_db->lastError();
-        m_db->close();
-        delete m_db;
-        m_db = nullptr;
-        return false;
-    }
-    // 群简介(旧库补列; 新库建表已带)
-    if (!tableHasColumn(m_db, "channels", "description") &&
-        !m_db->exec("ALTER TABLE channels ADD COLUMN description TEXT NOT NULL DEFAULT ''"))
-    {
-        error = m_db->lastError();
-        jzWarning() << "群聊库升级失败:" << m_db->lastError();
-        m_db->close();
-        delete m_db;
-        m_db = nullptr;
-        return false;
-    }
-    // users.token_hash 是早期"token 直接存用户表"的遗留列, 现在凭据全在 sessions 里, 删掉。
-    // 老库该列是 NOT NULL UNIQUE, SQLite 删不了带唯一约束的列, 只能重建表(users 无人外键引用)。
-    if (tableHasColumn(m_db, "users", "token_hash"))
-    {
-        if (!m_db->exec(
-                "BEGIN;"
-                "DROP TABLE IF EXISTS users_new;"
-                "CREATE TABLE users_new ("
-                " id TEXT PRIMARY KEY,"
-                " name TEXT NOT NULL UNIQUE,"
-                " password_salt TEXT NOT NULL DEFAULT '',"
-                " password_hash TEXT NOT NULL DEFAULT '',"
-                " role TEXT NOT NULL DEFAULT 'member',"
-                " status TEXT NOT NULL DEFAULT 'active',"
-                " created_at INTEGER NOT NULL DEFAULT 0,"
-                " last_login_at INTEGER NOT NULL DEFAULT 0,"
-                " created_by TEXT"
-                ");"
-                "INSERT INTO users_new(id, name, password_salt, password_hash, role, status,"
-                " created_at, last_login_at, created_by)"
-                " SELECT id, name, password_salt, password_hash, role, status,"
-                " created_at, last_login_at, created_by FROM users;"
-                "DROP TABLE users;"
-                "ALTER TABLE users_new RENAME TO users;"
-                "COMMIT;"))
-        {
-            m_db->exec("ROLLBACK;");
-            error = m_db->lastError();
-            jzWarning() << "群聊库升级失败(删 users.token_hash):" << m_db->lastError();
-            m_db->close();
-            delete m_db;
-            m_db = nullptr;
-            return false;
-        }
-        jzInfo() << "群聊库升级: 已删除 users.token_hash 遗留列";
     }
     return true;
 }
@@ -440,7 +317,7 @@ bool JZAgentChatStore::findUser(const std::string &id, JZChatUser &out) const
         return false;
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "SELECT id, name, role, status, created_at, last_login_at, created_by"
+                   "SELECT id, name, role, status, created_at, last_login_at, created_by, settings_json"
                    " FROM users WHERE id=?"))
         return false;
     q.bind(1, id);
@@ -453,6 +330,7 @@ bool JZAgentChatStore::findUser(const std::string &id, JZChatUser &out) const
     out.createdAt = q.columnInt64(4);
     out.lastLoginAt = q.columnInt64(5);
     out.createdBy = q.columnText(6);
+    out.settingsJson = q.columnText(7);
     return true;
 }
 
@@ -462,7 +340,7 @@ bool JZAgentChatStore::findUserByName(const std::string &name, JZChatUser &out) 
         return false;
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "SELECT id, name, role, status, created_at, last_login_at, created_by"
+                   "SELECT id, name, role, status, created_at, last_login_at, created_by, settings_json"
                    " FROM users WHERE name=?"))
         return false;
     q.bind(1, name);
@@ -475,6 +353,7 @@ bool JZAgentChatStore::findUserByName(const std::string &name, JZChatUser &out) 
     out.createdAt = q.columnInt64(4);
     out.lastLoginAt = q.columnInt64(5);
     out.createdBy = q.columnText(6);
+    out.settingsJson = q.columnText(7);
     return true;
 }
 
@@ -498,7 +377,7 @@ vector<JZChatUser> JZAgentChatStore::listUsers() const
         return out;
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "SELECT id, name, role, status, created_at, last_login_at, created_by"
+                   "SELECT id, name, role, status, created_at, last_login_at, created_by, settings_json"
                    " FROM users ORDER BY created_at ASC"))
         return out;
     while (q.step())
@@ -511,6 +390,7 @@ vector<JZChatUser> JZAgentChatStore::listUsers() const
         u.createdAt = q.columnInt64(4);
         u.lastLoginAt = q.columnInt64(5);
         u.createdBy = q.columnText(6);
+        u.settingsJson = q.columnText(7);
         out.push_back(u);
     }
     return out;
@@ -553,6 +433,33 @@ bool JZAgentChatStore::setUserPassword(const std::string &id, const std::string 
     q.bind(1, salt);
     q.bind(2, hash);
     q.bind(3, id);
+    q.step();
+    return q.isDone();
+}
+
+bool JZAgentChatStore::getUserSettings(const std::string &id, std::string &out) const
+{
+    if (!m_db || id.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "SELECT settings_json FROM users WHERE id=?"))
+        return false;
+    q.bind(1, id);
+    if (!q.step())
+        return false;
+    out = q.columnText(0);
+    return true;
+}
+
+bool JZAgentChatStore::setUserSettings(const std::string &id, const std::string &settings)
+{
+    if (!m_db || id.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "UPDATE users SET settings_json=? WHERE id=?"))
+        return false;
+    q.bind(1, settings);
+    q.bind(2, id);
     q.step();
     return q.isDone();
 }

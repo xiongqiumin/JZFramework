@@ -93,21 +93,6 @@
   gap: var(--jz-sp-2);
   overflow: hidden;
 }
-.tabs {
-  display: flex; gap: 2px;
-  border-bottom: 1px solid var(--jz-border);
-  flex: 0 0 auto;
-}
-.tab {
-  padding: 8px 14px;
-  font-size: var(--jz-fs-2);
-  color: var(--jz-muted);
-  text-decoration: none;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-}
-.tab.is-on { color: var(--jz-accent); border-bottom-color: var(--jz-accent); font-weight: 600; }
-
 .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--jz-sp-2); overflow: auto; }
 .pane.hidden { display: none; }
 
@@ -239,17 +224,6 @@ a.kpi { text-decoration: none; color: inherit; }
   overflow: hidden;
   background: var(--jz-bg);
 }
-
-/* 侧栏和主区之间的拖拽条 */
-.ag-splitter {
-  cursor: col-resize;
-  background: var(--jz-border);
-  opacity: .7;
-  transition: opacity .12s ease, background .12s ease;
-  touch-action: none;
-}
-.ag-splitter:hover, .ag-splitter.is-drag { opacity: 1; background: var(--jz-accent); }
-body.is-col-resize { cursor: col-resize; user-select: none; }
 
 /* ---- 最左 Activity Bar(仿 VSCode) ---- */
 .ag-rail {
@@ -569,14 +543,12 @@ body.is-col-resize { cursor: col-resize; user-select: none; }
   flex: none; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: thin;
   padding: 0 var(--jz-sp-4); background: var(--jz-panel);
 }
-.ag-tabs .tab {
+.ag-tabs .jz-tab {
   display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 240px;
-  background: none; border: 0; border-bottom: 2px solid transparent;
-  font: inherit; font-size: var(--jz-fs-2); color: var(--jz-muted);
-  padding: 7px 6px 7px 12px; margin-bottom: -1px; cursor: pointer; text-decoration: none;
+  padding: 7px 6px 7px 12px;
 }
-.ag-tabs .tab:hover { color: var(--jz-fg); }
-.ag-tabs .tab.is-on { color: var(--jz-accent); border-bottom-color: var(--jz-accent); font-weight: 600; }
+.ag-tabs .jz-tab:hover { color: var(--jz-fg); }
+.ag-tabs .jz-tab.is-active { color: var(--jz-accent); border-bottom-color: var(--jz-accent); font-weight: 600; }
 .ag-tabs .tab__t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ag-tabs .tab__x {
   display: inline-flex; align-items: center; justify-content: center;
@@ -847,7 +819,7 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 @media (max-width: 820px) {
   /* 左栏改抽屉: 主区占满(rail 保留), 任务列表从左边滑出; 抽屉宽度固定, 不能拖 */
   .ag-app { grid-template-columns: 48px minmax(0, 1fr); }
-  .ag-splitter { display: none; }
+  .ag-app .jz-splitter { display: none; }
   .ag-side {
     position: fixed; inset: 0 auto 0 48px; z-index: 30;
     width: min(86vw, 300px);

@@ -1,13 +1,7 @@
 /* 顶栏样式统一由 /ui/site-header.css 提供 */
   #mid { display: flex; flex: 1; min-height: 0; }
-  #tabs { width: 176px; flex: 0 0 176px; padding: 12px 10px;
-    border-right: 1px solid var(--jz-border, #2a2f3a); }
-  .tab {
-    display: block; padding: 8px 12px; border-radius: 6px; cursor: pointer;
-    font-size: 13px; color: var(--jz-text-dim, #8b93a3); margin-bottom: 2px;
-  }
-  .tab:hover { background: rgba(0,0,0,.05); }
-  .tab.is-active { background: var(--jz-accent-weak); color: var(--jz-text); }
+  #tabs { width: var(--admin-tabs-w, 176px); flex: 0 0 var(--admin-tabs-w, 176px);
+    padding: 12px 10px; }
   #body { flex: 1; min-width: 0; min-height: 0; overflow: hidden;
     padding: 16px 20px 24px; display: flex; flex-direction: column; }
   .ch-group { margin-bottom: 18px; }
@@ -43,8 +37,12 @@
   .panel { display: none; flex: 1; min-height: 0; flex-direction: column; }
   .panel.is-active { display: flex; }
   .bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex: none; }
+  .subpanel { display: none; flex: 1; min-height: 0; flex-direction: column; }
+  .subpanel.is-active { display: flex; }
+  .subtabs { flex: 0 0 auto; margin-bottom: 12px; }
   /* 组件层只给样式, 占满剩余高度由页面布局负责 */
-  .panel > .jz-table-wrap { flex: 1 1 auto; min-height: 80px; overflow: auto; }
+  .panel > .jz-table-wrap,
+  .subpanel > .jz-table-wrap { flex: 1 1 auto; min-height: 80px; overflow: auto; }
   #channelListWrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   #channelAdmin { flex: 1; min-height: 0; overflow: auto; }
   #memberDetail, #ctxDetail { flex: 1; min-height: 0; overflow: auto; }
@@ -70,7 +68,4 @@
     background: var(--jz-panel-2); padding: 10px; border-radius: 6px;
     word-break: break-all; user-select: all; margin: 8px 0;
   }
-  .jz-dialog { position: fixed; inset: 0; margin: auto; width: 460px; height: fit-content;
-    background: var(--jz-panel); border: 1px solid var(--jz-border); border-radius: 10px;
-    z-index: 50; box-shadow: var(--jz-shadow-2); }
   .empty { color: var(--jz-text-dim, #8b93a3); font-size: 12.5px; padding: 20px 0; }

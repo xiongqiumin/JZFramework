@@ -22,7 +22,7 @@ body.is-mobile .ag-app {
   height: 100dvh; box-sizing: border-box;
 }
 body.is-mobile .ag-rail,
-body.is-mobile .ag-splitter,
+body.is-mobile .ag-app .jz-splitter,
 body.is-mobile .ag-tabs,
 body.is-mobile .ag-side,
 body.is-mobile .ag-scrim { display: none !important; }

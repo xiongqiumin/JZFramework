@@ -38,9 +38,9 @@
       <div class="jz-composer__box">
         <div class="cs-imgs hidden" id="imgList"></div>
         <textarea id="input" class="jz-textarea cs-ta" rows="3"
-          placeholder="输入消息，@ 可提及成员或 bot…（Enter 发送 / Shift+Enter 换行）"></textarea>
+          placeholder="输入消息，@ 可提及成员或 bot…（Enter 发送 / Ctrl+Enter 换行）"></textarea>
         <div class="jz-composer__actions">
-          <span class="cs-kbd">Enter 发送</span>
+          <span class="cs-kbd">Enter 发送 · Ctrl+Enter 换行</span>
           <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnSend" type="button">发送</button>
         </div>
       </div>
@@ -50,13 +50,9 @@
     </div>
   </main>
 
-  <!-- 右: 成员 / 群文件 两个 tab(QQ 群聊同款) -->
+  <!-- 右: 成员 / 群文件，由顶栏按钮切换 -->
   <div class="jz-splitter" id="spMembers" title="拖动调整宽度，双击复位"></div>
   <aside id="members">
-    <div class="side-tabs">
-      <button class="side-tab is-active" type="button" data-tab="members">成员</button>
-      <button class="side-tab" type="button" data-tab="files">群文件</button>
-    </div>
     <div class="side-pane" id="paneMembers">
       <div id="memberList" class="members-list"></div>
     </div>

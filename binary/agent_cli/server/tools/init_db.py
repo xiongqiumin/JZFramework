@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS users (
  status TEXT NOT NULL DEFAULT 'active',
  created_at INTEGER NOT NULL DEFAULT 0,
  last_login_at INTEGER NOT NULL DEFAULT 0,
- created_by TEXT
+ created_by TEXT,
+ settings_json TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS spaces (
  id TEXT PRIMARY KEY,
@@ -140,42 +141,6 @@ def hash_password(password: str):
     return salt.hex(), digest.hex()
 
 
-def ensure_password_columns(conn):
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
-    for col in ("password_salt", "password_hash"):
-        if col not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN %s TEXT NOT NULL DEFAULT ''" % col)
-
-
-def drop_legacy_token_hash(conn):
-    """users.token_hash 是早期"token 直接存用户表"的遗留列, 现在凭据全在 sessions 里。
-    老库该列是 NOT NULL UNIQUE, SQLite 删不掉带唯一约束的列, 只能重建表。"""
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
-    if "token_hash" not in cols:
-        return
-    conn.executescript("""
-BEGIN;
-DROP TABLE IF EXISTS users_new;
-CREATE TABLE users_new (
- id TEXT PRIMARY KEY,
- name TEXT NOT NULL UNIQUE,
- password_salt TEXT NOT NULL DEFAULT '',
- password_hash TEXT NOT NULL DEFAULT '',
- role TEXT NOT NULL DEFAULT 'member',
- status TEXT NOT NULL DEFAULT 'active',
- created_at INTEGER NOT NULL DEFAULT 0,
- last_login_at INTEGER NOT NULL DEFAULT 0,
- created_by TEXT
-);
-INSERT INTO users_new(id, name, password_salt, password_hash, role, status,
-                      created_at, last_login_at, created_by)
- SELECT id, name, password_salt, password_hash, role, status,
-        created_at, last_login_at, created_by FROM users;
-DROP TABLE users;
-ALTER TABLE users_new RENAME TO users;
-COMMIT;
-""")
-
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -197,21 +162,6 @@ def main() -> int:
     os.makedirs(data_dir, exist_ok=True)
     db_path = os.path.join(data_dir, "chat.db")
 
-    # 旧结构(全局 messages 表 / space_members.ref_id)按约定不迁移: 直接删库重建。
-    if os.path.exists(db_path) and not args.reset:
-        try:
-            c0 = sqlite3.connect(db_path)
-            cols = {r[1] for r in c0.execute("PRAGMA table_info(space_members)")}
-            has_msgs = c0.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'"
-            ).fetchone()
-            c0.close()
-            if "ref_id" in cols or has_msgs:
-                print("[schema] 检测到旧结构, 按约定不迁移: 自动删除旧库并重建")
-                args.reset = True
-        except sqlite3.DatabaseError:
-            pass
-
     if args.reset and os.path.exists(db_path):
         for suffix in ("", "-wal", "-shm"):
             p = db_path + suffix
@@ -222,8 +172,6 @@ def main() -> int:
     conn = sqlite3.connect(db_path)
     try:
         conn.executescript(SCHEMA)
-        ensure_password_columns(conn)
-        drop_legacy_token_hash(conn)
         conn.commit()
 
         row = conn.execute("SELECT id FROM users WHERE name=?", (args.name,)).fetchone()

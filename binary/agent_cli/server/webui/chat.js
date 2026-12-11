@@ -148,7 +148,8 @@
       const badge = men
         ? '<span class="badge" title="' + men + ' 条 @ 你">@' + (men > 99 ? '99+' : men) + '</span>'
         : (unread ? '<span class="dot-badge" title="' + unread + ' 条未读"></span>' : '');
-      el.innerHTML = '<span class="hash">#</span><span>' + JZ.esc(ch.name) + '</span>' + badge;
+      el.innerHTML = '<span class="hash">#</span>' +
+        '<span class="channel__name">' + JZ.esc(ch.name) + '</span>' + badge;
       el.addEventListener('click', function () {
         selectChannel(ch.id, item.sp.id, ch.name);
       });
@@ -584,9 +585,6 @@
     }
     setMembersFolded(false);          // 顶栏「成员」「群文件」= 展开
     S.tab = name;
-    Array.prototype.forEach.call(VIEW.querySelectorAll('.side-tab'), function (b) {
-      b.classList.toggle('is-active', b.dataset.tab === name);
-    });
     $('paneMembers').hidden = (name !== 'members');
     $('paneFiles').hidden = (name !== 'files');
     el.classList.add('is-open');
@@ -1280,6 +1278,15 @@
   // ---------------------------------------------------------------- 事件绑定
   // @ / 命令弹窗的按键先过这一层; 返回 true = 已消费, 其余(回车发送)交给公共输入框控件。
   function inputKeys(e) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      input.value = input.value.slice(0, start) + '\n' + input.value.slice(end);
+      input.setSelectionRange(start + 1, start + 1);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    }
     if (S.slash.open) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1335,11 +1342,11 @@
     return false;
   }
 
-  // 与控制台同一个控件: Enter 发送 / Shift+Enter 换行 / 输入法组字不误发。
+  // 与控制台同一个控件: Enter 发送 / Ctrl+Enter 换行 / 输入法组字不误发。
   COMPOSER = JZ.composer({
     root: $('composer'), input: input, send: $('btnSend'),
     imgBtn: $('btnImg'), file: $('fImg'), imgList: $('imgList'),
-    placeholder: '输入消息，@ 可提及成员或 bot…（Enter 发送 / Shift+Enter 换行）',
+    placeholder: '输入消息，@ 可提及成员或 bot…（Enter 发送 / Ctrl+Enter 换行）',
     onSend: send,
     onKey: inputKeys,
     onInput: function () {
@@ -1381,10 +1388,7 @@
       .catch(function (err) { JZ.toast('删除失败: ' + err.message, 'fail'); });
   });
 
-  // 右栏 tab: 顶栏两个按钮 + tab 头, 都走 setPane
-  Array.prototype.forEach.call(VIEW.querySelectorAll('.side-tab'), function (b) {
-    b.addEventListener('click', function () { setPane(b.dataset.tab); });
-  });
+  // 右栏切换走顶栏两个按钮
   $('btnMembers').addEventListener('click', function () { setPane('members'); });
   $('btnFiles').addEventListener('click', function () { setPane('files'); });
 

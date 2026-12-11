@@ -40,7 +40,7 @@
     </nav>
 
     <!-- 桌面的 tab 栏: 手机隐藏, 但 ED/renderTabs 仍用这个节点 -->
-    <nav class="tabs ag-tabs" id="tabs"></nav>
+    <nav class="jz-tabs jz-tabs--line ag-tabs" id="tabs"></nav>
 
     <section class="pane" data-pane="chat">
       <div class="m-pane__bar">
@@ -144,7 +144,7 @@
     <div class="side-view hidden" data-view="hosts" id="viewHosts"></div>
     <div class="side-view hidden" data-view="chats" id="viewChats"></div>
   </aside>
-  <div class="ag-splitter" id="agSplitter"></div>
+  <div class="jz-splitter" id="agSplitter"></div>
 </div>
 <div class="ag-scrim" id="scrim"></div>
 
@@ -188,6 +188,10 @@
   <button type="button" data-act="copy" role="menuitem">复制路径</button>
   <button type="button" data-act="copy-rel" role="menuitem">复制相对路径</button>
   <button type="button" data-act="copy-name" role="menuitem">复制名称</button>
+</div>
+
+<div class="ctx-menu hidden" id="recentCtxMenu" role="menu">
+  <button type="button" data-act="remove-recent" class="ctx-menu__danger" role="menuitem">从最近列表删除</button>
 </div>
 
 <dialog class="jz-dialog" id="dlgNew">

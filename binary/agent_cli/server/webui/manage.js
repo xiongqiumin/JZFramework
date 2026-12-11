@@ -99,8 +99,8 @@
 
   // ---------------------------------------------------------------- 注册邀请
   // 账号只有一条创建路径: 管理员生成一次性链接, 用户打开 /register?invite=code 自己填名字+密码。
-  // 交互沿用旧管理台: 顶部「+ 生成邀请链接」→ 选有效期 → 第二个弹窗只显示这一次的链接 + 复制;
-  // 用户表下方「注册邀请」表格列出全部链接（状态/有效期/复制链接）。
+  // 用户页「注册邀请」子 tab: 「+ 生成邀请链接」→ 选有效期 → 弹窗显示本次链接 + 复制;
+  // 子 tab 内表格列出全部链接（状态/有效期/复制链接）。
   function inviteStateLabel(s) {
     if (s === 'used') return '<span class="jz-badge jz-badge--info">已使用</span>';
     if (s === 'expired') return '<span class="jz-badge jz-badge--warn">已过期</span>';
@@ -808,9 +808,9 @@
   $('btnNewSchedule').addEventListener('click', function () { scheduleDialog(null); });
 
   // ---------------------------------------------------------------- 骨架
-  Array.prototype.forEach.call(VIEW.querySelectorAll('.tab'), function (tab) {
+  Array.prototype.forEach.call(VIEW.querySelectorAll('#tabs .jz-tab'), function (tab) {
     tab.addEventListener('click', function () {
-      Array.prototype.forEach.call(VIEW.querySelectorAll('.tab'), function (t) {
+      Array.prototype.forEach.call(VIEW.querySelectorAll('#tabs .jz-tab'), function (t) {
         t.classList.remove('is-active');
       });
       Array.prototype.forEach.call(VIEW.querySelectorAll('.panel'), function (p) {
@@ -826,6 +826,31 @@
       if (tab.dataset.tab === 'billing') loadBilling();
       if (tab.dataset.tab === 'schedules') { bindScheduleTable(); loadSchedules(); }
     });
+  });
+
+  // 子 tab: 用户页 / 计费页共用
+  Array.prototype.forEach.call(VIEW.querySelectorAll('.panel .subtabs'), function (nav) {
+    const panel = nav.parentNode;
+    Array.prototype.forEach.call(nav.querySelectorAll('[data-subtab]'), function (tab) {
+      tab.addEventListener('click', function () {
+        Array.prototype.forEach.call(nav.querySelectorAll('[data-subtab]'), function (t) {
+          t.classList.remove('is-active');
+        });
+        Array.prototype.forEach.call(panel.querySelectorAll('.subpanel'), function (p) {
+          p.classList.remove('is-active');
+        });
+        tab.classList.add('is-active');
+        const sub = panel.querySelector('.subpanel[data-subpanel="' + tab.dataset.subtab + '"]');
+        if (sub) sub.classList.add('is-active');
+        if (tab.dataset.subtab === 'invites') loadInvites();
+        if (tab.dataset.subtab === 'rows') loadBilling();
+      });
+    });
+  });
+
+  JZ.splitter({                 // 与控制台 / 群聊同一个分隔条组件
+    bar: $('spAdminTabs'), host: $('mid'), cssVar: '--admin-tabs-w', target: $('tabs'),
+    min: 140, max: 280, key: 'jz.admin.tabsw'
   });
 
   // ---------------------------------------------------------------- 群聊管理

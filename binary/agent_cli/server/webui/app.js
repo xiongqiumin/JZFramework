@@ -69,6 +69,26 @@ const MODEL_KEY = 'jz.http.modelName';    // 本次任务选的模型; 空 = 跟
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
 
+/* 用户设置: server 只存通用 JSON, 具体字段由前端解释(如 recentDirs) */
+const USER_SETTINGS = { loaded: false, data: {} };
+async function loadUserSettings(force) {
+  if (USER_SETTINGS.loaded && !force) return USER_SETTINGS.data;
+  try {
+    const j = await JZ.api('/api/user/settings');
+    USER_SETTINGS.data = (j && j.settings && typeof j.settings === 'object') ? j.settings : {};
+    USER_SETTINGS.loaded = true;
+  } catch (e) {
+    if (!USER_SETTINGS.loaded) USER_SETTINGS.data = {};
+  }
+  return USER_SETTINGS.data;
+}
+async function saveUserSetting(key, value, remove) {
+  const body = remove ? { key: key, delete: true } : { key: key, value: value };
+  const j = await JZ.api('/api/user/settings', { method: 'POST', body: body });
+  if (j && j.settings && typeof j.settings === 'object') USER_SETTINGS.data = j.settings;
+  return j;
+}
+
 /* 鉴权被拒统一入口: 返回 true 表示"已经处理过了", 调用方别再报网络错。
    身份就是登录接口下发的 HttpOnly cookie(浏览器每请求自动带), 前端不碰 token。 */
 function authDenied(status) {
@@ -1226,7 +1246,7 @@ function adoptContext(id) {
   AG.ctx = (t && t.contextId) || '';
   // 历史任务自带工作目录: 接着它就落回它原来那个目录
   const p = (t && (meta(t) || {}).project) || '';
-  if (isAbsPath(p)) lsSet(WD_KEY + AG.id, p);
+  if (isAbsPath(p)) { lsSet(WD_KEY + AG.id, p); noteRecentDir(AG.id, p); }
 }
 
 /* ---- 工作目录: 每条任务都带着它(不改进程配置), 每个 agent 各记一份 ---- */
@@ -1241,9 +1261,32 @@ function setWorkdir(p) {
   lsSet(WD_KEY + AG.id, p || '');
   syncComposer();
   renderHead();
+  noteRecentDir(AG.id, p);                          // 当前用户的最近目录同步到 server
   if (SIDE.view === 'files') fsEnter(true);         // 文件树跟着工作区走
   else if (SIDE.view === 'hosts') loadHosts(true);  // 主机列表要更新"当前"
   loadTasks();                                      // 会话列表也跟着工作区走
+}
+
+async function noteRecentDir(agentId, p) {
+  if (!agentId || !p || !isAbsPath(p)) return;
+  await loadUserSettings();
+  const all = USER_SETTINGS.data.recentDirs || [];
+  const old = all.filter(d => d && d.agentId === agentId && d.path === p)[0];
+  const list = all.filter(d => !(d && d.agentId === agentId && d.path === p));
+  list.unshift({ agentId: agentId, path: p, lastMs: Date.now(), count: (old && old.count || 0) + 1 });
+  try { await saveUserSetting('recentDirs', list.slice(0, 100)); } catch (e) { return; }
+  HOSTS.loaded = false;
+  if (typeof SIDE !== 'undefined' && SIDE.view === 'hosts') loadHosts(true);
+}
+
+async function removeRecentDir(agentId, p) {
+  if (!agentId || !p) return;
+  await loadUserSettings();
+  const list = (USER_SETTINGS.data.recentDirs || [])
+    .filter(d => !(d && d.agentId === agentId && d.path === p));
+  try { await saveUserSetting('recentDirs', list); } catch (e) { return; }
+  HOSTS.loaded = false;
+  loadHosts(true);
 }
 
 /* ---- 目录选择器(仿 VSCode Quick Open): 一行输入 + 候选, 不搞路径栏/快捷区 ---- */
@@ -1536,6 +1579,7 @@ async function loadInfo() {
   const dq = u0.searchParams.get('dir');
   if (dq && isAbsPath(dq)) {
     lsSet(WD_KEY + AG.id, dq);
+    noteRecentDir(AG.id, dq);
     u0.searchParams.delete('dir');
     history.replaceState(null, '', u0);
     // 打开链接就落在会话页(任务页); 目录只记下来, 不把桌面切到文件 tab
@@ -2023,6 +2067,7 @@ async function doSend() {
   msg.dataset.blocked = ''; msg.textContent = '已排队，等待 agent 接单…';
 
   const ctxKey = 'jz.ctx.' + AG.id;
+  const wd = workdir();
   // ⚠ 一定要 try/finally: 以前网络一抖(fetch 抛错), SUBMIT_LOCK 和"发送"按钮就永远回不来
   let r = null, fail = '';
   try {
@@ -2039,9 +2084,10 @@ async function doSend() {
       // 接着说时 contextId 由后端按原任务取, 不用前端传; 新建才用本机记着的上次会话
       contextId: AG.sel ? '' : lsGet(ctxKey),
       // 工作目录: 这条任务在哪个目录跑(网页上切换过就带它)
-      rootDir: workdir()
+      rootDir: wd
     });
     if (!r.ok) fail = r.error || '下发失败';
+    else noteRecentDir(AG.id, wd);
   } catch (e) {
     if (window.console) console.warn('提交失败', e);
     if (e && e.name === 'AbortError')
@@ -2179,7 +2225,7 @@ const edFileId = (p) => 'f:' + p;
 function renderTabs() {
   const box = $('tabs');
   if (!box) return;
-  box.innerHTML = ED.list.map(t => `<button class="tab${t.id === ED.act ? ' is-on' : ''}"
+  box.innerHTML = ED.list.map(t => `<button class="jz-tab${t.id === ED.act ? ' is-active' : ''}"
       type="button" data-tab-id="${esc(t.id)}" title="${esc(t.path || t.title)}"
       ><span class="tab__t">${esc(t.title)}</span>${t.kind === 'chat' ? ''
         : `<span class="tab__x" data-close="${esc(t.id)}" title="关闭">×</span>`}</button>`).join('');
@@ -2515,7 +2561,10 @@ function initChatPage() {
   VIEW.querySelectorAll('#rail .rail-btn[data-view]').forEach(b => {
     b.onclick = () => setSideView(b.dataset.view);
   });
-  initSplitter();      // 侧栏宽度可拖
+  JZ.splitter({        // 侧栏宽度可拖(与群聊/管理台同一个组件)
+    bar: $('agSplitter'), host: $('app'), cssVar: '--ag-side-w', target: $('agSide'),
+    min: 200, max: 560, key: 'jz.sidew'
+  });
   // rail 底部的 ⚙ 先只占位: 功能待定(设置目前仍从输入区上方的「⚙ 设置」进)
   on('railSettings', null);
   on('btnFsRefresh', () => fsEnter(true));
@@ -2584,6 +2633,22 @@ function initChatPage() {
     window.addEventListener('resize', hideCtxMenu);
     // 菜单是 fixed 的, 不跟内容滚: 任何容器一滚就关掉
     document.addEventListener('scroll', hideCtxMenu, true);
+  }
+
+  const recentMenu = $('recentCtxMenu');
+  if (recentMenu) {
+    const removeBtn = recentMenu.querySelector('[data-act="remove-recent"]');
+    if (removeBtn) removeBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      removeRecentDir(RECENT_CTX.agentId, RECENT_CTX.path);
+      hideRecentMenu();
+    };
+    document.addEventListener('click', (ev) => {
+      if (!recentMenu.contains(ev.target)) hideRecentMenu();
+    });
+    document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideRecentMenu(); });
+    window.addEventListener('resize', hideRecentMenu);
+    document.addEventListener('scroll', hideRecentMenu, true);
   }
 
   // F2 = 重命名当前选中的那一项(文件管理器里的通行手势)
@@ -2685,58 +2750,6 @@ function setSideView(name) {
   if (IS_MOBILE) markMobileTabs(name);
 }
 
-/* ---- 侧栏宽度可拖(rail | 侧栏 | 拖拽条 | 主区) ---- */
-const SIDEW_KEY = 'jz.sidew';
-
-function applySideWidth(px) {
-  const app = $('app');
-  if (app && px > 0) app.style.setProperty('--ag-side-w', Math.round(px) + 'px');
-}
-
-function initSplitter() {
-  const app = $('app');
-  const sp = $('agSplitter');
-  const side = $('agSide');
-  if (!app || !sp || !side) return;
-
-  applySideWidth(parseInt(lsGet(SIDEW_KEY), 10) || 0);   // 上次拖到的宽度
-
-  let dragging = false, startX = 0, startW = 0, pid = null;
-  const clamp = (w) => Math.max(200, Math.min(560, Math.min(w, Math.floor(window.innerWidth * 0.6))));
-
-  sp.addEventListener('pointerdown', (e) => {
-    if (e.button != null && e.button !== 0) return;
-    dragging = true; pid = e.pointerId;
-    startX = e.clientX;
-    startW = side.getBoundingClientRect().width;
-    sp.classList.add('is-drag');
-    document.body.classList.add('is-col-resize');
-    try { sp.setPointerCapture(e.pointerId); } catch (err) {}
-    e.preventDefault();
-  });
-  sp.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    applySideWidth(clamp(startW + (e.clientX - startX)));
-  });
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    sp.classList.remove('is-drag');
-    document.body.classList.remove('is-col-resize');
-    lsSet(SIDEW_KEY, String(Math.round(side.getBoundingClientRect().width)));
-    if (pid != null) {
-      try { sp.releasePointerCapture(pid); } catch (err) {}
-      pid = null;
-    }
-  };
-  sp.addEventListener('pointerup', endDrag);
-  sp.addEventListener('pointercancel', endDrag);
-  sp.addEventListener('dblclick', () => {          // 双击 = 恢复默认宽度
-    lsSet(SIDEW_KEY, '');
-    app.style.removeProperty('--ag-side-w');
-  });
-}
-
 /* ---- 文件: 当前工作区的只读文件树(懒加载子目录) ---- */
 const FS = { root: '', open: {}, nodes: {}, collapsed: false, sel: '' };
 
@@ -2829,6 +2842,28 @@ function showCtxMenu(ev, path, isDir) {
 
 function hideCtxMenu() {
   const m = $('ctxMenu');
+  if (m) m.classList.add('hidden');
+}
+
+/* 主机列表「最近目录」右键菜单 */
+const RECENT_CTX = { agentId: '', path: '' };
+function showRecentMenu(ev, agentId, path) {
+  ev.preventDefault();
+  const m = $('recentCtxMenu');
+  if (!m) return;
+  RECENT_CTX.agentId = agentId || '';
+  RECENT_CTX.path = path || '';
+  m.classList.remove('hidden');
+  m.style.left = '0px'; m.style.top = '0px';
+  const r = m.getBoundingClientRect();
+  const x = Math.min(ev.clientX, window.innerWidth - r.width - 8);
+  const cy = ev.above ? ev.clientY - r.height - 8 : ev.clientY;
+  const y = Math.min(cy, window.innerHeight - r.height - 8);
+  m.style.left = Math.max(8, x) + 'px';
+  m.style.top = Math.max(8, y) + 'px';
+}
+function hideRecentMenu() {
+  const m = $('recentCtxMenu');
   if (m) m.classList.add('hidden');
 }
 
@@ -2934,9 +2969,8 @@ function decodeBytes(bytes) {
   catch (e) { return { binary: true }; }
 }
 
-/* ---- 主机: 所有 agent + 各自用过的目录(不显示 node) ---- */
-/* 一次请求 /api/projects 就够(后端从任务记录聚合, 不再拉 tasks 全量);
-   切视图时先用缓存画, 再后台静默刷新 —— 不会每次都闪"读取中"。 */
+/* ---- 主机: 所有 agent + 当前用户最近打开的目录(不显示 node) ---- */
+/* /api/projects 给在线状态和 rootDir; 最近目录读用户设置 recentDirs。 */
 const HOSTS = { list: [], loaded: false, busy: false, collapsed: {}, sel: '' };
 
 async function loadHosts(force) {
@@ -2949,26 +2983,49 @@ async function loadHosts(force) {
 
   let arr = null;
   try { arr = await getJson(api('projects')); } catch (e) { arr = null; }
+  await loadUserSettings();
   HOSTS.busy = false;
   if (!arr) {
     if (!HOSTS.loaded) box.innerHTML = '<div class="jz-empty">读不到主机列表</div>';
     return;
   }
 
-  HOSTS.list = (arr || []).map(a => {
+  const recent = (USER_SETTINGS.data.recentDirs || [])
+    .filter(d => d && isAbsPath(d.path));
+  const byId = {};
+  (arr || []).forEach(a => {
+    if (!a || !a.agentId) return;
+    byId[a.agentId] = { agentId: a.agentId, online: a.online !== false, rootDir: a.rootDir || '' };
+  });
+  recent.forEach(d => {
+    if (!byId[d.agentId])
+      byId[d.agentId] = { agentId: d.agentId, online: false, rootDir: '' };
+  });
+
+  HOSTS.list = Object.keys(byId).map(id => {
+    const a = byId[id];
     const cur = AG.id && a.agentId === AG.id ? workdir() : '';
-    const list = (a.projects || [])
-      .map(p => ({ path: p.path, lastMs: p.lastMs || 0, count: p.count || 0 }))
-      .filter(p => isAbsPath(p.path));
-    // 当前工作区如果还没出现在任务记录里(刚打开的新文件夹), 也列进来排最前
-    if (cur && !list.some(p => p.path === cur))
+    const seen = Object.create(null);
+    const list = [];
+    recent.filter(d => d.agentId === a.agentId)
+      .sort((x, y) => (y.lastMs || 0) - (x.lastMs || 0))
+      .forEach(d => {
+        if (seen[d.path]) return;
+        seen[d.path] = 1;
+        list.push({ path: d.path, lastMs: d.lastMs || 0, count: d.count || 0 });
+      });
+    // 当前工作区也列进来排最前
+    if (cur && !seen[cur]) {
+      seen[cur] = 1;
       list.unshift({ path: cur, lastMs: Date.now(), count: 0 });
+    }
     else if (cur) list.sort((x, y) => (x.path === cur ? -1 : y.path === cur ? 1 : y.lastMs - x.lastMs));
-    else list.sort((x, y) => y.lastMs - x.lastMs);
     const root = a.rootDir || '';
-    if (root && isAbsPath(root) && !list.some(p => p.path === root))
+    if (root && isAbsPath(root) && !seen[root]) {
+      seen[root] = 1;
       list.push({ path: root, lastMs: 0, count: 0 });
-    return { agentId: a.agentId, online: a.online !== false, rootDir: root, dirs: list };
+    }
+    return { agentId: a.agentId, online: a.online, rootDir: root, dirs: list };
   }).sort((x, y) => (x.agentId === AG.id ? -1 : y.agentId === AG.id ? 1 : x.agentId.localeCompare(y.agentId)));
 
   HOSTS.loaded = true;
@@ -3028,6 +3085,7 @@ function renderHosts() {
       if (a === AG.id) { if (d !== workdir()) setWorkdir(d); setSideView('chats'); }
       else location.href = '?id=' + encodeURIComponent(a) + '&dir=' + encodeURIComponent(d);
     };
+    b.oncontextmenu = (ev) => showRecentMenu(ev, b.dataset.agent, b.dataset.dir);
   });
   // 主机行右侧的 ＋：不展开也能直接打开文件夹（别的 agent 选完会跳过去）
   box.querySelectorAll('.host-add').forEach(b => {

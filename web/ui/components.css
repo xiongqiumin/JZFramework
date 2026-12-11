@@ -455,6 +455,13 @@
   box-shadow: var(--jz-shadow-2);
 }
 .jz-dialog[open] { display: flex; flex-direction: column; }
+/* 手写 <div class="jz-dialog"> 的页面(群聊 / 管理台)共用同一套居中定位 */
+.jz-dialog:not(dialog) {
+  position: fixed; inset: 0; margin: auto;
+  width: min(92vw, 460px); height: fit-content;
+  max-height: min(84dvh, 720px); overflow: auto;
+  z-index: 50; border: 1px solid var(--jz-border);
+}
 .jz-dialog--lg { width: min(94vw, 840px); }
 .jz-dialog::backdrop { background: rgba(31, 35, 40, .45); }
 
@@ -578,20 +585,42 @@
 .side-icon[disabled]:hover { background: none; color: var(--jz-muted); }
 
 /* ===========================================================================
-   可拖的分隔条(调列宽)
-   ---------------------------------------------------------------------------
-   用法见 common.js::JZ.splitter(); 看到的是 1px 线, ::after 把命中区左右各放宽 3px。
+   Tabs(控制台 / 管理台共用一套)
    =========================================================================== */
-.jz-splitter { position: relative; background: none; }
-.jz-splitter::before {
-  content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px;
-  background: var(--jz-border);
+.jz-tabs { display: flex; gap: 2px; flex: 0 0 auto; }
+.jz-tab {
+  border: 0; background: none; cursor: pointer; text-decoration: none;
+  font: inherit; font-size: var(--jz-fs-2); color: var(--jz-muted);
 }
-.jz-splitter::after {
-  content: ''; position: absolute; top: 0; bottom: 0; left: -3px; right: -3px;
+.jz-tab:hover { color: var(--jz-text); }
+.jz-tab.is-active { color: var(--jz-accent); font-weight: 600; }
+
+.jz-tabs--line { border-bottom: 1px solid var(--jz-border); }
+.jz-tabs--line .jz-tab {
+  padding: 8px 14px; border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
-.jz-splitter:hover::before,
-.jz-splitter.is-drag::before { left: 1.5px; width: 2px; background: var(--jz-accent); }
+.jz-tabs--line .jz-tab.is-active { border-bottom-color: var(--jz-accent); }
+
+.jz-tabs--side { flex-direction: column; }
+.jz-tabs--side .jz-tab { display: block; padding: 8px 12px; border-radius: 6px; }
+.jz-tabs--side .jz-tab:hover { background: rgba(0, 0, 0, .05); }
+.jz-tabs--side .jz-tab.is-active {
+  background: var(--jz-accent-weak); color: var(--jz-text);
+}
+
+/* ===========================================================================
+   可拖的分隔条(调列宽) —— 控制台 / 群聊 / 管理台共用
+   ---------------------------------------------------------------------------
+   用法见 common.js::JZ.splitter(); 可见宽度 5px, ::after 把命中区左右各放宽 3px。
+   =========================================================================== */
+.jz-splitter {
+  position: relative; flex: 0 0 5px; width: 5px;
+  cursor: col-resize; background: var(--jz-border); opacity: .7;
+  transition: opacity .12s ease, background .12s ease;
+  touch-action: none;
+}
+.jz-splitter::after { content: ''; position: absolute; top: 0; bottom: 0; left: -3px; right: -3px; }
+.jz-splitter:hover, .jz-splitter.is-drag { opacity: 1; background: var(--jz-accent); }
 body.is-col-resize { cursor: col-resize; user-select: none; }
 
 /* ===========================================================================

@@ -68,7 +68,7 @@
     </div>
   </aside>
 
-  <div class="ag-splitter" id="agSplitter" title="拖动调整宽度"></div>
+  <div class="jz-splitter" id="agSplitter" title="拖动调整宽度"></div>
 
   <main class="ag-main">
     <header class="cs-head">
@@ -87,7 +87,7 @@
     </div>
 
     <!-- 主区 tab 栏: 「对话」常驻不可关, 点左侧文件树里的文件在这里多开一个 -->
-    <nav class="tabs ag-tabs" id="tabs"></nav>
+    <nav class="jz-tabs jz-tabs--line ag-tabs" id="tabs"></nav>
 
     <section class="pane" data-pane="chat">
       <div class="thread-wrap">
@@ -190,6 +190,11 @@
   <button type="button" data-act="copy" role="menuitem">复制路径</button>
   <button type="button" data-act="copy-rel" role="menuitem">复制相对路径</button>
   <button type="button" data-act="copy-name" role="menuitem">复制名称</button>
+</div>
+
+<!-- 主机列表最近目录右键菜单 -->
+<div class="ctx-menu hidden" id="recentCtxMenu" role="menu">
+  <button type="button" data-act="remove-recent" class="ctx-menu__danger" role="menuitem">从最近列表删除</button>
 </div>
 
 <!-- 新建文件夹 / 新建文件: 一个输入框, 两种 kind -->

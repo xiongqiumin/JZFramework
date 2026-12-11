@@ -301,7 +301,7 @@ window.JZ = (function () {
       p + '</svg>';
   }
 
-  // 可拖的分隔条(调列宽)。和控制台侧栏那根(app.js::initSplitter)同一套手感:
+  // 可拖的分隔条(调列宽)，控制台 / 群聊 / 管理台共用:
   // 拖的时候写 CSS 变量, 松手存 localStorage, 双击清掉回默认。
   //   o.bar    分隔条元素
   //   o.host   写变量的元素(通常是 #layout)

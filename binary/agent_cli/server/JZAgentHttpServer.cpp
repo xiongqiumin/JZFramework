@@ -640,6 +640,16 @@ private:
     JZAgentHttpServer *m_s;
 };
 
+// 当前用户的通用设置(GET 读 / POST 写)
+class ApiUserSettingsHandler : public JZHttpHandler
+{
+public:
+    explicit ApiUserSettingsHandler(JZAgentHttpServer *s) : m_s(s) {}
+    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override { m_s->onApiUserSettings(c, r); }
+private:
+    JZAgentHttpServer *m_s;
+};
+
 // ---------------------------------------------------------------------------
 // 小工具
 // ---------------------------------------------------------------------------
@@ -3589,6 +3599,97 @@ void JZAgentHttpServer::onApiProjects(JZHttpServerClient *client, const JZHttpRe
     respondJson(client, req, 200, arr);
 }
 
+void JZAgentHttpServer::onApiUserSettings(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    const JZChatSession s = sessionOf(req);
+    if (!s.valid)
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "未登录";
+        v["reason"] = "none";
+        respondJson(client, req, 401, v);
+        return;
+    }
+
+    Json::Value settings(Json::objectValue);
+    string text;
+    if (m_chat && m_chat->getUserSettings(s.userId, text) && !text.empty())
+    {
+        Json::Reader reader;
+        Json::Value parsed;
+        if (reader.parse(text, parsed) && parsed.isObject())
+            settings = parsed;
+    }
+
+    if (req.methodString() == "GET")
+    {
+        Json::Value out(Json::objectValue);
+        out["ok"] = true;
+        out["settings"] = settings;
+        const string key = req.queryParam("key");
+        if (!key.empty())
+        {
+            out["key"] = key;
+            out["value"] = settings.isMember(key)
+                ? settings[key] : Json::Value(Json::nullValue);
+        }
+        respondJson(client, req, 200, out);
+        return;
+    }
+
+    if (req.methodString() != "POST")
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "只支持 GET / POST";
+        respondJson(client, req, 405, v);
+        return;
+    }
+
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "请求体必须是 JSON 对象";
+        respondJson(client, req, 400, v);
+        return;
+    }
+
+    const string key = body.get("key", "").asString();
+    Json::Value out(Json::objectValue);
+    if (!key.empty())
+    {
+        if (body.get("delete", false).asBool())
+            settings.removeMember(key.c_str());
+        else
+            settings[key] = body.get("value", Json::Value(Json::nullValue));
+        out["key"] = key;
+        out["value"] = settings.isMember(key)
+            ? settings[key] : Json::Value(Json::nullValue);
+    }
+    else if (body.isMember("settings") && body["settings"].isObject())
+    {
+        settings = body["settings"];
+    }
+    else
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "需要 key/value 或 settings";
+        respondJson(client, req, 400, v);
+        return;
+    }
+
+    if (!m_chat || !m_chat->setUserSettings(s.userId, Json::FastWriter().write(settings)))
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "保存设置失败";
+        respondJson(client, req, 500, v);
+        return;
+    }
+    out["ok"] = true;
+    out["settings"] = settings;
+    respondJson(client, req, 200, out);
+}
+
 Json::Value JZAgentHttpServer::snapshotTask(const string &taskId) const
 {
     auto it = m_cliLink->tasks().find(taskId);
@@ -4298,6 +4399,7 @@ static bool isMemberApi(const string &path)
 {
     if (path.compare(0, 10, "/api/auth/") == 0)
         return true;
+    if (path == "/api/user/settings") return true;   // 每个登录用户自己的设置
     if (path == "/api/channels") return true;
     if (path == "/api/channels/read") return true;   // 只改自己的读游标, handler 复核群可见性
     if (path == "/api/messages" || path == "/api/messages/delete") return true;
@@ -4572,6 +4674,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/auth/login", new ApiAuthLoginHandler(this));
     m_http->addRoute("/api/auth/logout", new ApiAuthLogoutHandler(this));
     m_http->addRoute("/api/auth/me", new ApiAuthMeHandler(this));
+    m_http->addRoute("/api/user/settings", new ApiUserSettingsHandler(this));
     m_http->addRoute("/api/auth/password", new ApiAuthPasswordHandler(this));
     m_http->addRoute("/api/auth/register", new ApiAuthRegisterHandler(this));
     m_http->addRoute("/api/admin/users", new ApiAdminUsersHandler(this));

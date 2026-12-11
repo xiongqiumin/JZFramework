@@ -30,6 +30,7 @@ struct JZChatUser
     long long createdAt = 0;
     long long lastLoginAt = 0;
     std::string createdBy;
+    std::string settingsJson;   // 用户设置(JSON 对象文本, 如 recentDirs)
 };
 
 // 注册邀请: 管理员生成一条带 code 的链接, 谁拿着它就能自己注册一个普通用户。
@@ -184,6 +185,9 @@ public:
     bool setUserStatus(const std::string &id, const std::string &status);
     bool setUserPassword(const std::string &id, const std::string &salt,
                          const std::string &hash);
+    // 用户设置: 存一个 JSON 对象文本; 空串 = 还没设置过
+    bool getUserSettings(const std::string &id, std::string &out) const;
+    bool setUserSettings(const std::string &id, const std::string &settings);
     bool touchUserLogin(const std::string &id);
     int countUsers() const;
 

@@ -43,19 +43,23 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 }
 .channel:hover { background: rgba(0,0,0,.04); }
 .channel.is-active { background: var(--jz-accent-weak); color: var(--jz-text); }
-.channel .hash { opacity: .45; }
+.channel .hash { opacity: .45; flex: 0 0 auto; }
+.channel__name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .channel .cnt { margin-left: auto; font-size: 10px; color: var(--jz-muted); }
 
-/* 侧栏未读: 只有未读 = 小红点; 有 @ 我 = 红色药丸("@N"), 群名加粗 */
+/* 侧栏未读: 群名占满剩余宽度, 红点 / @N 固定贴在行尾垂直居中 */
 .channel .dot-badge {
-  margin-left: auto; width: 8px; height: 8px; border-radius: 50%;
-  background: var(--jz-fail); flex: none;
+  margin-left: 6px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--jz-fail); flex: 0 0 auto; align-self: center;
 }
 .channel .badge {
-  margin-left: auto; min-width: 18px; height: 16px; padding: 0 5px;
+  margin-left: 6px; min-width: 18px; height: 16px; padding: 0 5px;
   border-radius: 8px; background: var(--jz-fail); color: #fff;
   font-size: 10px; font-weight: 700; line-height: 1;
-  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  align-self: center;
 }
 .channel.has-mention { font-weight: 600; }
 
@@ -139,15 +143,6 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 .msg--system .msg-text {
   font-size: 11.5px; color: var(--jz-muted);
   background: var(--jz-panel-2); padding: 4px 10px; border-radius: 10px;
-}
-
-/* 通用弹窗: 页面里用的是 <div class="jz-dialog">(不是 <dialog>), 这里补回居中定位 */
-.jz-dialog {
-  position: fixed; inset: 0; margin: auto;
-  width: min(92vw, 460px); height: fit-content;
-  background: var(--jz-panel);
-  border: 1px solid var(--jz-border); border-radius: 10px;
-  z-index: 50; box-shadow: var(--jz-shadow-2);
 }
 
 /* 页面预览卡片: 沙箱 iframe + 整页等比缩放(不出现内滚动条), 压在链接那一行上方 */
@@ -241,23 +236,10 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 .slash-item .cmd { display: block; font-size: 12.5px; font-weight: 600; }
 .slash-item .desc { display: block; margin-top: 2px; font-size: 11.5px; color: var(--jz-muted); }
 
-/* ---------- 右栏: 成员 / 群文件 两个 tab ---------- */
+/* ---------- 右栏: 成员 / 群文件 ---------- */
 #members {
   background: var(--jz-panel);
   display: flex; flex-direction: column; min-height: 0;
-}
-.side-tabs {
-  display: flex; gap: 2px; padding: 10px 10px 6px;
-  border-bottom: 1px solid var(--jz-border);
-}
-.side-tab {
-  flex: 1; border: none; background: none; cursor: pointer;
-  font: inherit; font-size: 12px; padding: 6px 0; border-radius: 6px;
-  color: var(--jz-muted);
-}
-.side-tab:hover { background: rgba(0, 0, 0, .04); }
-.side-tab.is-active {
-  color: var(--jz-text); background: var(--jz-accent-weak); font-weight: 600;
 }
 .side-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .members-list { flex: 1; overflow-y: auto; padding: 6px 10px 12px; }
@@ -355,7 +337,7 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 @media (max-width: 1080px) {
   #layout,
   #layout.is-folded { grid-template-columns: 210px minmax(0, 1fr); }
-  .jz-splitter { display: none; }
+  #layout .jz-splitter { display: none; }
   #side { border-right: 1px solid var(--jz-border); }
   #members {
     position: fixed; right: 0; top: 46px; bottom: 0;

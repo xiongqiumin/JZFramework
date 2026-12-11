@@ -288,65 +288,65 @@ vv.addEventListener('resize', () => {
 
 ---
 
-## 11. 本地安卓验证环境（下载来源与打包）
+## 11. 手机壳（APK）与本地安卓工具链
 
-手机页本身不依赖任何安卓工具链（纯 HTML/CSS/JS，由 `agent_cli` 或 `agent_cli_server` 托管）。
-下面这套环境**只是为了把 WebView 壳打成 APK、并在真机上验收**，与网页运行无关。
+手机页本身不依赖任何安卓工具链（纯 HTML/CSS/JS，由 `agent_cli` / `agent_cli_server` 托管）。
+工具链**只是把 WebView 壳打成 APK、装到真机上验收**，与网页运行无关。
 
-### 11.1 下载清单（已落地 `c:/a/b/c/android-min`）
+### 11.1 工具链位置与下载来源（`E:/libs/android-min`）
 
 | 组件 | 版本 | 来源 | 用途 |
 |---|---|---|---|
 | `platform-tools`（含 adb） | 29.0.6 | `https://repo.huaweicloud.com/android/repository/platform-tools_r29.0.6-windows.zip` | 安装 APK、`adb reverse` 端口转发、真机调试 |
 | `build-tools`（aapt2/d8/apksigner/zipalign） | 29.0.3 | `https://repo.huaweicloud.com/android/repository/build-tools_r29.0.3-windows.zip` | 手动打包签名 APK（不用 Gradle / Android Studio） |
 | `platforms/android-29`（android.jar） | r04 | `https://repo.huaweicloud.com/android/repository/platform-29_r04.zip` | 编译壳时作为 bootclasspath，提供 Android API 29 类 |
-| JDK（含 javac） | Temurin 11.0.33 | `https://mirrors.tuna.tsinghua.edu.cn/Adoptium/11/jdk/x64/windows/OpenJDK11U-jdk_x64_windows_hotspot_11.0.33_10.zip` | 编译 Java 壳源码 |
+| JDK（含 javac/keytool） | Temurin 11.0.33 | `https://mirrors.tuna.tsinghua.edu.cn/Adoptium/11/jdk/x64/windows/OpenJDK11U-jdk_x64_windows_hotspot_11.0.33_10.zip` | 编译 Java 壳源码、造 debug keystore |
 
-> 下载方式与速度：华为云镜像实测 ~6.4 MB/s、清华 Adoptium ~5.7 MB/s，直连即可。
-> 压缩包保留在 `c:/a/b/c/_downloads`。
+**不是完整 SDK**：没有 `sdkmanager`（装不了别的 API 级别），`emulator/` 只有一个 `.installer` 桩、
+`sysimg-x86_64-29.zip` 是下坏的分片 ⇒ **没有可用模拟器，只能真机验收**。
+打包 + 签名（aapt2 → d8 → apksigner）链路齐全。
 
-### 11.2 是不是「完整 SDK」
+### 11.2 壳在哪、怎么打
 
-**不是。** 上面是 Android SDK 的**平台 / 构建工具组件**，缺这些：
-
-- 没有 `sdkmanager` / SDK 仓库管理（无法在线装其它 API 级别或系统镜像）；
-- 没有 `emulator` 及系统镜像（**不能跑模拟器**，只能真机验收）；
-- 没有 Android Studio。
-
-但足够**手动打包并签名 APK**（aapt2 → d8 → apksigner 链路齐全），也足够 `adb` 真机安装与端口转发。
-真机验收流程见 §11.4。
-
-### 11.3 WebView 壳（Java 侧）现状
-
-壳在 `c:/a/b/c/android-min\shell\`，`build.ps1` 走 `javac → jar → d8 → aapt2 link → 注入 dex → zipalign → apksigner`，
-产物 `shell/jzwebview.apk`（v1/v2/v3 签名通过）。
-
-当前 `MainActivity.java` 是**最小可用壳**，已实现：
-
-- 全屏 WebView；`setJavaScriptEnabled` + `setDomStorageEnabled`（app.js 用 localStorage）；
-- 返回键 `goBack`；URL 经 intent extra `-e url` 传入并持久化到 `SharedPreferences`；
-- `usesCleartextTraffic`（本机是 http）、`adjustResize`（软键盘顶起输入框）、沉浸状态栏；
-- 页面走 HTTP 指回主机，**不放进 assets**（避免 `file://` 的 `origin=null` 撞 `/api/*` 的 CORS）。
-
-**不是全功能**，待补（按收益排序）：
-
-1. `WebChromeClient.onShowFileChooser` —— 设计 §1 的「图片附件」场景在真机 WebView 里目前点不了选择；
-2. `onCreateWindow` / 新窗口处理（页面 `window.open` 时不丢失）；
-3. 加载进度 / 网络错误兜底页。
-
-需要「全功能」时再补上述项；当前最小壳已能验证手机页的全部布局与交互。
-
-### 11.4 真机验收步骤
+壳在本仓 `binary/agent_cli/mobile/`（与 `desktop/` 的 Windows 壳同一系列），包名 `com.jz.agentcli.mobile`：
 
 ```bat
-:: 装壳（已签名，可覆盖）
-c:/a/b/c/android-min\platform-tools\adb.exe install -r c:/a/b/c/android-min\shell\jzwebview.apk
-
-:: 调试用 mock（本机 8081 有假数据）：把手机 8081 转回 PC
-c:/a/b/c/android-min\platform-tools\adb.exe reverse tcp:8081 tcp:8081
-c:/a/b/c/android-min\platform-tools\adb.exe shell am start -n com.jz.webview/.MainActivity -e url http://127.0.0.1:8081/mobile.html
-
-:: 真数据：需先重编 agent_cli 让 /api/* 生效，把手机 8080 转回 PC
-c:/a/b/c/android-min\platform-tools\adb.exe reverse tcp:8080 tcp:8080
-c:/a/b/c/android-min\platform-tools\adb.exe shell am start -n com.jz.webview/.MainActivity -e url http://127.0.0.1:8080/mobile.html
+python binary\agent_cli\mobile\build_apk.py
+:: 产出 build\mobile\jzagent-mobile.apk（v1/v2/v3 签名通过）
 ```
+
+脚本走 `javac → jar → d8 → aapt2 compile/link → 注入 classes.dex → zipalign → apksigner`；
+工具链路径可用 `--android-root` 或环境变量 `JZ_ANDROID_SDK_DIR` 覆盖，没有 debug keystore 就现造一个放产物目录。
+
+`MainActivity` 只做一件事：**打开 server 的网页**（网页不打进 assets —— `file://` 的 `origin=null` 会撞
+`/api/*` 的鉴权）。已实现：
+
+- 全屏 WebView + 顶部细进度条；`JavaScriptEnabled` / `DomStorageEnabled`（app.js 用 localStorage）；
+- **内置默认地址是资源**：`res/values/strings.xml` 的 `default_server_url`（现为
+  `https://chat.juzisoftware.cn/`，打开直接进群聊）。代码里不写死域名，换地址不用改 Java：
+  改这个文件重打包，或 `build_apk.py --server-url http://192.168.x.x:8088/` 打包时覆盖（源文件不动）；
+- 地址三档：上面那个资源 → `SharedPreferences` 上次的 → 启动参数 `-e url ...`（并写回）；
+  早期版本存下的内置默认值(127.0.0.1:8080)视作"没设过"，启动时自动换成资源里的地址，用户自己填过的地址不动；
+  资源被清空时打开落到地址输入层，不会 load 空 URL；
+- 连不上时弹**地址输入层**（不接电脑也能改地址），页面导航到 `jz://settings` 同样唤起；
+- `onShowFileChooser`（设计 §1 的「图片附件」）、`window.open` 一律留在本 WebView；
+- 返回键 `goBack`；`usesCleartextTraffic`（server 默认明文 http）、`adjustResize`（软键盘顶起输入框）；
+- 旋转/分屏不重建 Activity（`configChanges`），免得 `/api/events` 常连断掉。
+
+**群聊在手机上**：`/chat` 不再套桌面三栏 —— ≤720px 时左栏变抽屉（标题栏 ☰ 打开、点遮罩或选完群收起），
+成员/群文件仍是浮层，输入区 16px 字号 + 44px 触控区，统一页头单行横向滑动（见 `chat.css` 窄屏段与
+`chat.js::initSideDrawer`）。默认路由本来就是 `/chat`，所以装上登录后直接进群聊。
+
+### 11.3 真机验收步骤
+
+```bat
+:: 装壳并启动（不给 --url 就用应用里记住的地址；主机在同一局域网就直接写它的 IP）
+python binary\agent_cli\mobile\build_apk.py --install --url http://192.168.1.10:8080/
+
+:: 或者走 adb reverse，用默认的 127.0.0.1:8080 直连本机 server
+E:\libs\android-min\platform-tools\adb.exe reverse tcp:8080 tcp:8080
+E:\libs\android-min\platform-tools\adb.exe install -r build\mobile\jzagent-mobile.apk
+E:\libs\android-min\platform-tools\adb.exe shell am start -n com.jz.agentcli.mobile/.MainActivity
+```
+
+`-e url <addr>` 会把地址写进 `SharedPreferences`，验收完这台手机下次启动还是它。

@@ -2,6 +2,8 @@
 *.user
 .vs
 build*
+# 例外: 手机壳的打包脚本叫 build_apk.py, 是源码不是构建产物(被上面的 build* 误伤)
+!binary/agent_cli/mobile/build_apk.py
 *.iml
 .gradle
 .codebuddy

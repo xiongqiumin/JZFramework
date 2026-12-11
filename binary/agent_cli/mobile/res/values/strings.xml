@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 手机壳的内置默认 server 地址就在这里。想让它连自己的 server:
+     1) 改下面这一行, 然后跑 python binary/agent_cli/mobile/build_apk.py 重打包; 或者
+     2) 不改文件, 打包时加 server-url 参数覆盖(见 build_apk.py 的帮助)。
+     用户装好之后仍可在应用里改地址: 连不上会弹地址框, 页面访问 jz://settings 也能唤起。
+     注意 XML 注释里不能出现连续两个减号, 修改本文件时别写坏了。 -->
+<resources>
+    <string name="default_server_url">https://chat.juzisoftware.cn/</string>
+</resources>

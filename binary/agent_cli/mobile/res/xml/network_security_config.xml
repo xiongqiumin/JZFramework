@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- server 默认跑明文 http(局域网/ adb reverse), 所以这里显式允许 cleartext;
+     信任锚仍只用系统证书 —— 不为了自签证书放松校验(失败会落到地址输入层, 可改成 http)。 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

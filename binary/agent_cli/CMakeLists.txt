@@ -81,3 +81,6 @@ add_subdirectory(server)
 
 # node/: 远端被控端(原 binary/agent_node) —— 与 cli 配对的另一半, 放在同一棵树里
 add_subdirectory(node)
+
+# mobile/: 手机壳(Android WebView, 只打开 server 网页; 纯 Java 不链 JZFramework)
+# 不参与 CMake/VS 构建 —— 用 binary/agent_cli/mobile/build_apk.py 打 APK(见 docs/mobile-ui-design.md §11)。

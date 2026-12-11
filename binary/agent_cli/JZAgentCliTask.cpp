@@ -1084,6 +1084,22 @@ void JZAgentCliTask::attachGroupTools()
     add("call_bot", new JZBotCallTool(this));
 }
 
+// 工具用法说明: 一律写进**工具描述**, 不写进 system prompt。
+//   system prompt 参与上下文指纹(JZAgent::contextHash = sha256(system + history)):
+//   里面只要出现会随配置变的内容(权限档 / 程序表 / 节点清单 / 工作目录 / 工具白名单…),
+//   改一个设置就会让正在进行的群聊下一轮被判"快照指纹与本地重算不一致"而失败。
+//   工具的 description 随函数表下发, 但**不进指纹** —— "用法/能力/本机配置"都放这里。
+static void appendToolNote(JZAgentTool *tool, const string &note)
+{
+    if (!tool || note.empty())
+        return;
+    ToolDefine def = tool->toolDefine();
+    if (!def.description.empty())
+        def.description += "\n";
+    def.description += note;
+    tool->setToolDefine(def);
+}
+
 void JZAgentCliTask::setupAgent()
 {
     // 终端池: 一条任务一个池, 池里每台终端一次跑一条命令 —— 并发就多发几台
@@ -1098,13 +1114,89 @@ void JZAgentCliTask::setupAgent()
     // 判定收在 toolAllowed() 里, runTask 进群挂群工具时用的是同一份规则。
     auto allowedTool = [this](const std::string &name) { return toolAllowed(name); };
 
-    auto addTool = [this, &allowedTool](const std::string &name, JZAgentTool *tool)
+    // 本机执行面的**配置**(工作目录 / 权限档 / 授信目录 / 程序表 / TS 运行时边界)全写进
+    // terminal_run 的工具描述 —— 它们都是"设置", 不该出现在 system prompt 里(见上面的注释)。
+    const string cwdNote = "工作目录(相对路径基准): " + m_config.rootDir + "\n";
+    string termNote = cwdNote;
+    {
+        JZVirtualTerminalConfig termCfg;
+        termCfg.applyProfile(m_config.profile);
+        if (m_config.hasAllowPackageManager)
+            termCfg.allowPackageManager = m_config.allowPackageManager;
+        if (m_config.hasAllowNetwork)
+            termCfg.allowNetwork = m_config.allowNetwork;
+        if (m_config.hasAllowUnknownPrograms)
+            termCfg.allowUnknownPrograms = m_config.allowUnknownPrograms;
+
+        auto accessText = [](int bits) -> string
+        {
+            string s;
+            if (bits & FileAccess::Read)  s += "读";
+            if (bits & FileAccess::Write) s += s.empty() ? "写" : "+写";
+            if (bits & FileAccess::Exec)  s += s.empty() ? "执行" : "+执行";
+            return s.empty() ? string("无权限") : s;
+        };
+        termNote += "\n权限(来自本机配置, 执行层按它拒绝, 不要靠猜): profile=" +
+                    string(permissionProfileText(termCfg.profile)) + "\n";
+        termNote += "  - 工作区 " + m_config.rootDir + ": " + accessText(termCfg.workspaceAccess) + "\n";
+        termNote += "  - 授信目录(编译器/SDK): " + accessText(termCfg.trustedAccess);
+        if (!m_config.trustedDirs.empty())
+        {
+            termNote += " —— ";
+            for (size_t i = 0; i < m_config.trustedDirs.size(); ++i)
+            {
+                if (i)
+                    termNote += ", ";
+                termNote += m_config.trustedDirs[i].path;
+                if (m_config.trustedDirs[i].writable)
+                    termNote += "(可写)";
+            }
+        }
+        termNote += "\n";
+        termNote += "  - 系统临时目录: 读+写(不受区外只读限制)\n";
+        termNote += "  - 工作区与授信目录之外: " + accessText(termCfg.outsideAccess) +
+                    "(/dev/null、NUL 等空设备除外)\n";
+        termNote += string("  - 未登记的程序: ") +
+                    (termCfg.allowUnknownPrograms ? "允许运行(黑名单口径)" : "拒绝运行(白名单口径)") + "\n";
+        termNote += string("  - 联网命令: ") + (termCfg.allowNetwork ? "允许" : "禁止") +
+                    "; 装/卸依赖: " + (termCfg.allowPackageManager ? "允许" : "拒绝") + "\n";
+        if (termCfg.denyUnresolvedProgram || termCfg.denyOutsideProgram)
+            termNote += "  - 程序名带变量/通配符、或按工作区外路径执行程序，会被拒绝。\n";
+        if (!m_config.programPaths.empty())
+        {
+            termNote += "\n本机程序(命令名 -> 全路径): 执行时会把命令里的命令名换成全路径, "
+                        "**只写命令名**(写全路径会被路径审核拒):\n";
+            for (const auto &kv : m_config.programPaths)
+                termNote += "  " + kv.first + "    " + kv.second + "\n";
+        }
+        // 配了 code_runtime = 本机就是 JZ 的 TS 运行时: 模块/生命周期边界跟着工具描述走。
+        if (m_config.programPaths.count("code_runtime"))
+            termNote += "\n" + jzTsRuntimeNotes();
+    }
+
+    // 记忆说明(原来的 prompt 段): 这里**不写当天日期** —— 日期每天变, 写进 prompt 就会
+    // 让启用记忆的会话每天零点必然"指纹不一致"; 具体日期由 memory 工具默认 scope=daily 决定。
+    const string memoryNote =
+        "记忆用法(纯文本, 全局 + 每日):\n"
+        "  - 每次任务开头消息里可能带 <memory>: <global> 是跨任务长期结论, "
+        "<daily date=...> 是最近一天的工作记录; 先看再用。\n"
+        "  - 每轮收尾前自检一次: 有下次还用得上的结论就 append 一条 —— 当天进展/一次性结论用 "
+        "scope=daily(默认, 自动落到 daily 下今天的文件, 不用自己拼日期); 跨任务长期有效的"
+        "(环境事实: 构建/运行命令、程序路径、依赖版本; 接口/目录约定; 踩过的坑; 最终做法)用 scope=global。\n"
+        "  - 没有就不写(流水账在对话历史里, 记进来只会每轮白烧 token); 一条一句, 写清"
+        "\"是什么\"和\"为什么\", 不要重复已记过的结论; 记忆可能过期, 与代码/文件冲突时以文件为准, "
+        "并用 replace 更正(别只往上堆)。\n"
+        "  - 根目录: " + memoryDir() + "\n";
+
+    auto addTool = [this, &allowedTool](const std::string &name, JZAgentTool *tool,
+                                        const string &note = string())
     {
         if (!allowedTool(name))
         {
             delete tool;
             return;
         }
+        appendToolNote(tool, note);       // 用法/配置写进工具描述(不进 system prompt)
         // 文件类工具要拿宿主做路径审核; remote_ssh 这类不吃 host, 跳过一个 dynamic_cast 即可。
         if (JZCodeTool *codeTool = dynamic_cast<JZCodeTool *>(tool))
             codeTool->setHost(&m_host);
@@ -1126,22 +1218,29 @@ void JZAgentCliTask::setupAgent()
         //   没有会话要开/查/关, 那两个工具只是让模型多绕一步。
         //   ⚠ terminal_cancel 也删了：命令跑起来时模型没机会再发一条调用(一轮 tool_calls
         //   同时发出), 停命令靠中断链路(llmEnd -> cancel -> pool->cancelAll)。
-        addTool("terminal_run", new JZTerminalRunTool(m_termPool));
+        addTool("terminal_run", new JZTerminalRunTool(m_termPool), termNote);
     }
 
     if (m_config.allowFileTools)
     {
         // 文件工具: 读带行号/分段、写整文件、局部精确替换(校验唯一匹配)、按名找文件、搜内容、时间。
         // 这些 shell 给不了(sed 不校验唯一匹配), 所以不走终端。
-        addTool("read_file", new JZReadFileTool());
-        addTool("write_file", new JZWriteFileTool());
-        addTool("append_file", new JZAppendFileTool());
-        addTool("modify_file", new JZModifyFileTool());
+        addTool("read_file", new JZReadFileTool(), cwdNote +
+                "优先用它而不是 cat/type; 局部精确替换用 modify_file(不要 sed)。\n");
+        addTool("write_file", new JZWriteFileTool(), cwdNote +
+                "大文件分块写: 先 write_file 写第一段, 再用 append_file 追加后续段;"
+                " 不要一次 write_file 整个大文件(单次 JSON 参数可能被截断)。\n");
+        addTool("append_file", new JZAppendFileTool(), cwdNote);
+        addTool("modify_file", new JZModifyFileTool(), cwdNote);
         // 群文件空间同步: 本地产物同步到 server 群空间, 群里可下载(任意后缀)。
         // 工具在 cli 侧(不走 ICodeToolHost), 借任务的 hub 通道发 FileTrans。
-        addTool("file_sync", new JZFileSyncTool(this));
-        addTool("search_file", new JZSearchFileTool());      // 按文件名/路径找文件(如 "*.d.ts")
-        addTool("search_context", new JZSearchContextTool()); // 搜文本/正则(原 search_file, 已改名)
+        addTool("file_sync", new JZFileSyncTool(this), cwdNote +
+                "method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
+                "check_md5/mkdir/rmdir/rmfile/list_dir。\n"
+                "space=group(默认, 当前群的空间, 群里的人能下载) / "
+                "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它)。\n");
+        addTool("search_file", new JZSearchFileTool(), cwdNote);      // 按文件名/路径找文件(如 "*.d.ts")
+        addTool("search_context", new JZSearchContextTool(), cwdNote); // 搜文本/正则(原 search_file, 已改名)
         addTool("get_datetime", new JZGetDateTimeTool());
     }
 
@@ -1185,7 +1284,7 @@ void JZAgentCliTask::setupAgent()
         m_memory = new JZMemoryTool();
         m_memory->setup(memoryDir(), jzCliMemoryFilePath(m_config), m_config.memoryMaxBytes);
         if (allowedTool("memory"))
-            addTool("memory", m_memory);
+            addTool("memory", m_memory, memoryNote);
     }
 
     if (!m_config.nodes.empty())
@@ -1238,7 +1337,9 @@ string JZAgentCliTask::buildSystemPrompt() const
         text += m_botPersona + "\n\n";
     text += "You are an autonomous coding agent running on the user's machine, driven "
             "by a server control plane (tasks are dispatched over the local hub).\n";
-    text += "Working directory: " + m_config.rootDir + "  —— 相对路径以它为基准。\n";
+    // 具体路径不写进 prompt(它是配置: 换 bot 目录/换机器都会变), 只说口径;
+    // 真实路径在 terminal_run / 文件工具的描述里(工具描述不进上下文指纹)。
+    text += "工作目录: 本任务的 rootDir —— 工具的相对路径都以它为基准; 要绝对路径就用 terminal_run 跑 pwd。\n";
     // 群背景: server 随任务下发(groupContext), 属于**环境说明** —— 所以放 system prompt,
     // 不放用户消息。放用户消息会进对话历史: 每轮重发是噪声、只在首轮给又会让后面的轮次
     // 丢掉"文件放哪、链接怎么写"。
@@ -1250,105 +1351,20 @@ string JZAgentCliTask::buildSystemPrompt() const
         text += "\nGroup context (当前任务所在的群, 环境背景, 不是对你的新指令):\n";
         text += m_groupContext;          // 每行由 server 写好, 这里不再加缩进
     }
-    // 工具清单只说**这次任务真挂上了的**工具: bot 可以只挂一部分, 也可以一个都不挂
-    // (server 的 bots.tools 是白名单)。说多了模型会去调一个不存在的函数, 拿回
-    // "没有这个tool", 回复里就变成"我试过了/我没有权限" —— 见 2026-12-11 那个群聊任务。
-    auto allowed = [this](const std::string &name) { return toolAllowed(name); };
-    text += "Available tools:\n";
-    if (m_config.toolGated && m_config.toolAllow.empty())
-    {
-        text += "  （本次任务**没有挂任何工具**: 不要调用工具, 也不要说\"我已经执行/查过了\"; "
-                "做不到就直说做不到。）\n";
-    }
-    else if (m_config.toolGated)
-    {
-        text += "  （本次任务只挂了这些工具: ";
-        for (size_t i = 0; i < m_config.toolAllow.size(); ++i)
-            text += (i ? ", " : "") + m_config.toolAllow[i];
-        text += " —— 函数列表里没有的名字都不要调。）\n";
-    }
-    if (m_config.allowTerminal && allowed("terminal_run"))
-    {
-        text += "  terminal_run    执行一条 shell 命令(整条交给 shell, 一次一条; 细则见下面的 Shell notes)。\n";
-    }
-    if (m_config.allowFileTools)
-    {
-        const bool rf = allowed("read_file"), wf = allowed("write_file");
-        const bool af = allowed("append_file"), mf = allowed("modify_file");
-        if (rf && wf && af && mf)
-        {
-            text += "  read_file / write_file / append_file / modify_file   按行读(带行号)/整文件写/末尾追加/局部精确替换。\n";
-        }
-        else if (rf || wf || af || mf)
-        {
-            string line = "  ";
-            if (rf) line += "read_file(按行读,带行号) ";
-            if (wf) line += "write_file(整文件写) ";
-            if (af) line += "append_file(末尾追加) ";
-            if (mf) line += "modify_file(局部精确替换) ";
-            text += line + "\n";
-        }
-        if (allowed("file_sync"))
-        {
-            text += "  file_sync 可以和 server 进行文件同步"
-                    "(method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
-                    "check_md5/mkdir/rmdir/rmfile/list_dir)。\n"
-                    "                 space=group(默认, 当前群的空间, 群里的人能下载) / "
-                    "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它)。\n";
-        }
-        if (wf && af)
-        {
-            text += "  ⭐ 大文件分块写: 先 write_file 写第一段，再用 append_file 追加后续段；"
-                    "不要一次 write_file 整个大文件(单次 JSON 参数可能被截断)。\n";
-        }
-        if (allowed("search_file"))
-            text += "  search_file    按文件名/路径找文件(通配符 * ?，如 \"*.d.ts\"、\"js_wrapper/*/types/*.d.ts\")，只回路径。\n";
-        if (allowed("search_context"))
-            text += "  search_context 在工作区内搜索文本/正则(找某个串在哪些文件哪些行出现过)。\n";
-        if (allowed("get_datetime"))
-            text += "  get_datetime   获取当前日期时间(需要\"今天\"这类信息时优先用)。\n";
-    }
-    if (m_config.allowNetworkTools)
-    {
-        if (allowed("web_search"))
-            text += "  web_search     联网搜索(给查询词, 回标题/链接/摘要): 查官方文档、API 用法、报错原因、"
-                    "第三方库这类需要实时信息的问题。\n";
-        if (allowed("web_fetch"))
-            text += "  web_fetch      抓取某个 URL 的正文(转纯文本), 与 web_search 配合看某条结果的详情。\n";
-    }
+    // 工具用法**不在这里展开**: 每个工具的 description 里写了自己的用法与限制(见 setupAgent
+    // 的 appendToolNote), 而 tools 表是不进上下文指纹的 —— prompt 里写一遍反而会让
+    // "改 bot 工具白名单 / 改权限档 / 改节点清单"变成"改 system prompt", 把在聊会话打死。
+    // 这里只留一句口径: 只调函数列表里真实存在的名字。
+    text += "可用工具见函数列表: 每个工具的 description 写了用法、参数与限制; "
+            "**只调函数列表里真实存在的工具名**(本任务可能只挂了其中一部分, 也可能一个都没挂), "
+            "没有的能力就直接说做不到, 不要假装执行过。\n";
     // 群内任务: group_info 是"群名/简介/成员/文件链接"的唯一入口(system prompt 里只有
-    // 不变的约定), 必须出现在工具清单里 —— 否则模型不知道该查, 会去 grep 本机文件/翻
-    // sqlite 找群名(2026-12-11 实测)。它不进 bot 白名单(见 attachGroupTools)。
+    // 不变的约定), 必须点明 —— 否则模型不知道该查, 会去 grep 本机文件/翻 sqlite 找群名
+    // (2026-12-11 实测)。它不进 bot 白名单(见 attachGroupTools)。
     if (!m_groupContext.empty())
     {
-        text += "  group_info     当前群的信息(无参数): 群名/群简介/成员/最近聊天/群文件与下载链接口径。"
-                "群内任务**先查它**, 不要凭记忆、更不要翻本机文件或数据库猜群名。\n";
-        if (allowed("call_bot"))
-            text += "  call_bot       把子任务派给同群另一个 bot(异步; 它到终态后 server 会叫醒你收尾)。\n";
-    }
-    if (m_config.memoryEnabled && allowed("memory"))
-        text += "  memory         纯文本记忆: read / append / replace; scope=global(跨任务长期) / "
-                "daily(当天, 默认); 根目录 " + memoryDir() + "。\n";
-    if (!m_config.nodes.empty())
-    {
-        if (allowed("remote_ssh"))
-        {
-            text += "  remote_ssh     远端节点上的 terminal(host = 节点名, 必填):"
-                    " action=run 跑一条命令并同步回包; action=open/close/list 管理远端会话(session)。\n"
-                    "                 语义与本地 terminal **完全一致**(同一套 bash 语法 / 无状态 / 单前台 / 后台 `&`),"
-                    " 只是走网络; 远端改文件、拷贝文件也都靠它。\n"
-                    "                 细则同下面 Shell notes; 每台 node 的会话各自独立, 要并行就在同一节点上开多个 session。\n";
-        }
-        if (allowed("node_file"))
-        {
-            text += "  node_file      本机与远端节点的文件传输(host = 节点名, 必填):"
-                    " method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
-                    "check_md5/mkdir/rmdir/rmfile/list_dir。\n"
-                    "                 local 是本机任务工作区内的路径, remote 是节点工作区内的相对路径;"
-                    " 二进制/大文件/整目录搬运用它, 不要靠命令里拼文本输出。\n";
-        }
-        for (const JZCliNodeConfig &nc : m_config.nodes)
-            text += "    - node \"" + nc.name + "\"  " + nc.host + ":" + std::to_string(nc.port) + "\n";
+        text += "群内任务: 群名/群简介/成员/最近聊天/群文件与下载链接口径一律用 group_info 现查"
+                "(每轮都查, 历史里上一次的结果已过期, 不要凭记忆、更不要翻本机文件或数据库猜)。\n";
     }
     // 安全红线: 执行层(JZShellPolicy::criticalDangerReason)对这类指令三档全拒、没有开关。
     // 但只靠执行层挡不住"模型反复换写法重试 / 绕道用别的工具达到同样效果" —— 尤其
@@ -1390,87 +1406,17 @@ string JZAgentCliTask::buildSystemPrompt() const
     text += jzTerminalRunNotes();
     text += "  - 优先用 read_file 而不是 cat, 用 modify_file 而不是 sed。\n";
 
-    // 权限不是写死在提示词里, 而是从这份任务实际用的配置展开 —— 避免模型按 standard 的口径
-    // 去尝试 strict 档已经禁掉的东西(或反过来)。applyProfile 三档一致的区域权限 + 单项覆盖,
-    // 与 JZVirtualTerminal::setTerminalConfig / --check 打印的是同一张表。
-    JZVirtualTerminalConfig termCfg;
-    termCfg.applyProfile(m_config.profile);
-    if (m_config.hasAllowPackageManager)
-        termCfg.allowPackageManager = m_config.allowPackageManager;
-    if (m_config.hasAllowNetwork)
-        termCfg.allowNetwork = m_config.allowNetwork;
-    if (m_config.hasAllowUnknownPrograms)
-        termCfg.allowUnknownPrograms = m_config.allowUnknownPrograms;
-
-    auto accessText = [](int bits) -> string
-    {
-        string s;
-        if (bits & FileAccess::Read)  s += "读";
-        if (bits & FileAccess::Write) s += s.empty() ? "写" : "+写";
-        if (bits & FileAccess::Exec)  s += s.empty() ? "执行" : "+执行";
-        return s.empty() ? string("无权限") : s;
-    };
-    text += "\nPermission profile (from config): " + string(permissionProfileText(termCfg.profile)) + "\n";
-    text += "  - 工作区 " + m_config.rootDir + ": " + accessText(termCfg.workspaceAccess) + "\n";
-    text += "  - 授信目录(编译器/SDK): " + accessText(termCfg.trustedAccess);
-    if (!m_config.trustedDirs.empty())
-    {
-        text += " —— ";
-        for (size_t i = 0; i < m_config.trustedDirs.size(); ++i)
-        {
-            if (i)
-                text += ", ";
-            text += m_config.trustedDirs[i].path;
-            if (m_config.trustedDirs[i].writable)
-                text += "(可写)";
-        }
-    }
-    text += "\n";
-    text += "  - 系统临时目录: 读+写(不受区外只读限制)\n";
-    text += "  - 工作区与授信目录之外: " + accessText(termCfg.outsideAccess) +
-            "(/dev/null、NUL 等空设备除外)\n";
-    text += string("  - 未登记的程序: ") +
-            (termCfg.allowUnknownPrograms ? "允许运行(黑名单口径)" : "拒绝运行(白名单口径)") + "\n";
-    text += string("  - 联网命令: ") + (termCfg.allowNetwork ? "允许" : "禁止") +
-            "; 装/卸依赖: " + (termCfg.allowPackageManager ? "允许" : "拒绝") + "\n";
-    if (termCfg.denyUnresolvedProgram || termCfg.denyOutsideProgram)
-        text += "  - 程序名带变量/通配符、或按工作区外路径执行程序，会被拒绝。\n";
-    text += "  - 特别危险的指令见上面的 Safety；执行层按上面的实际配置拒绝，不要靠猜。\n";
-    if (!m_config.programPaths.empty())
-    {
-        text += "\n本机程序(命令名 -> 全路径): 执行时会把命令里的命令名换成全路径, **只写命令名**(写全路径会被路径审核拒):\n";
-        for (const auto &kv : m_config.programPaths)
-            text += "  " + kv.first + "    " + kv.second + "\n";
-    }
-    // 配了 code_runtime = 本机就是 JZ 的 TS 运行时: 把它的模块/生命周期边界一并告诉模型。
-    // 模型只会按 Node 的习惯写, 这些边界它猜不出来(猜错就是"编译过了但跑不起来")。
-    if (m_config.programPaths.count("code_runtime"))
-        text += "\n" + jzTsRuntimeNotes();
-    if (m_config.memoryEnabled)
-    {
-        text += "\nMemory (纯文本记忆: 全局 + 每日):\n";
-        text += "  - 每次任务的开头, 消息里可能带一段 <memory>: <global> 是跨任务的长期结论, "
-                "<daily date=\"...\"> 是最近一天的工作记录; 先看再用。\n";
-        text += "  - **每轮任务收尾前自检一次**: 这次有没有下次还用得上的结论?\n";
-        text += "      有 -> 用 memory append 记一条: 当天的进展/一次性结论记 scope=daily(默认, "
-                "落到 daily/" + JZMemoryTool::dateText(0) + ".md); 跨任务长期有效的(环境事实: "
-                "构建/运行命令、程序路径、依赖版本; 接口/目录约定; 踩过的坑; 最终做法)记 scope=global。\n";
-        text += "      没有 -> 不写。流水账在对话历史里, 记进来只会每轮白烧 token。\n";
-        text += "  - 一条一句, 写清\"是什么\"和\"为什么\"; 不要重复已经记过的结论。\n";
-        text += "  - 记忆可能过期: 与当前代码/文件冲突时以实际文件为准, 并把更正后的结论写回记忆"
-                "(用 replace 精简, 别只往上堆)。\n";
-    }
-    // MCP 远端工具: 工具本身由 JZAgent 的 tools 参数带给模型, 这里只说清"名字带前缀的那些
-    // 是什么、在哪执行"—— 配置里声明了但没连上时函数列表里就没有, 故措辞不写成"一定存在"。
-    if (m_config.mcpEnabled && !m_config.mcpServers.empty())
-    {
-        text += "\nMCP remote tools:\n";
-        text += "  本端还配置了若干个外部 MCP 服务器; 若函数列表里出现名字形如 <server>__<tool> 的工具,\n";
-        text += "  那些就是它们提供的远端工具 —— 用法与本地工具完全一样, 但**在对方那台机器上执行**\n";
-        text += "  (不经过本机的区域/路径审核), 出错时先看是不是那边的问题。配置的服务器:\n";
-        for (const JZCliMcpServer &s : m_config.mcpServers)
-            text += "    - " + (s.name.empty() ? s.transport : s.name) + "  (" + s.transport + ")\n";
-    }
+    // 权限档/授信目录/程序表/TS 运行时边界/记忆说明**都不写在这里**:
+    // 它们全是从配置展开的, 写进 system prompt 就等于"改个设置 = 改提示词 = 打断在聊会话
+    // (上下文指纹失效)"。这些说明跟着各自的工具描述走(terminal_run / memory), 见 setupAgent。
+    // prompt 里只留一句与配置无关的提醒。
+    text += "  - 具体权限(可读写/可执行的范围、能不能联网、能不能装卸依赖、程序别名)见 terminal_run "
+            "的工具描述 —— 执行层按那份配置拒绝, 不要靠猜。\n";
+    // MCP 远端工具: 只说口径(**不列服务器清单** —— 清单是配置, 一变就换指纹)。
+    // 有没有、有哪几个, 看函数列表里 `<server>__<tool>` 这些名字就知道。
+    text += "  若函数列表里出现名字形如 <server>__<tool> 的工具, 那是外部 MCP 服务器提供的远端工具:"
+            " 用法与本地工具一样, 但**在对方那台机器上执行**(不经过本机的区域/路径审核), "
+            "出错先看是不是那边的问题。\n";
     // 宿主**常驻说明**(如"玩法任务书"): 只进 system prompt 一次 —— 之后每轮 /task 只叠加新消息,
     // 不用把同一段介绍重复贴一遍。extraFile(相对 rootDir)在前, 内联 extra 在后(可补充/覆盖)。
     string extra = m_config.systemExtra;

@@ -491,6 +491,7 @@ JZ_CHAT_HANDLER(ApiAdminSchedulesHandler, onApiAdminSchedules)
 JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
 JZ_CHAT_HANDLER(ApiChannelsReadHandler, onApiChannelsRead)
 JZ_CHAT_HANDLER(ApiChannelUpdateHandler, onApiChannelUpdate)
+JZ_CHAT_HANDLER(ApiChannelDeleteHandler, onApiChannelDelete)
 JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
 JZ_CHAT_HANDLER(ApiMessageDeleteHandler, onApiMessageDelete)
 JZ_CHAT_HANDLER(ApiSpaceMembersViewHandler, onApiSpaceMembersView)
@@ -4334,6 +4335,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/channels", new ApiChannelsHandler(this));
     m_http->addRoute("/api/channels/read", new ApiChannelsReadHandler(this));
     m_http->addRoute("/api/channels/update", new ApiChannelUpdateHandler(this));
+    m_http->addRoute("/api/channels/delete", new ApiChannelDeleteHandler(this));
     m_http->addRoute("/api/messages", new ApiMessagesHandler(this));
     m_http->addRoute("/api/messages/delete", new ApiMessageDeleteHandler(this));
     m_http->addRoute("/api/space/members", new ApiSpaceMembersViewHandler(this));

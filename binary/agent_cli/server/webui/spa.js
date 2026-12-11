@@ -28,12 +28,12 @@
     '/chat': {
       key: 'chat', frag: 'chat', title: '群聊',
       css: ['/chat.css?v=4'],
-      scripts: ['/chat.js?v=10']
+      scripts: ['/chat.js?v=11']
     },
     '/manage': {
       key: 'manage', frag: 'manage', admin: true, title: '管理后台',
       css: ['/views/manage.css?v=1'],
-      scripts: ['/manage.js?v=9']
+      scripts: ['/manage.js?v=10']
     },
     '/agent': {
       key: 'agent', frag: 'agent', admin: true, title: '控制台',

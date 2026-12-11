@@ -2214,6 +2214,91 @@ void JZAgentHttpServer::onApiChannelUpdate(JZHttpServerClient *client, const JZH
     respondJson(client, req, 200, j);
 }
 
+// POST /api/channels/delete —— 后台「解散群聊」: 删群 + 消息表 + 未读/上下文/定时任务。
+//   只管理员; 群里有 bot 正在跑就拒绝(让它先停下), 免得回复发到一个已经不存在的群。
+void JZAgentHttpServer::onApiChannelDelete(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!adminGuard(client, req))
+        return;
+    if (!requirePost(client, req))
+        return;
+
+    Json::Value body;
+    if (!parseJson(bodyText(req), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
+        return;
+    }
+    const string cid = str_trimmed(body.get("channelId", "").asString());
+    if (cid.empty())
+    {
+        respondJson(client, req, 400, Json::Value("缺少 channelId"));
+        return;
+    }
+    JZChatChannel chan;
+    if (!m_chat->findChannel(cid, chan))
+    {
+        respondJson(client, req, 404, Json::Value("群聊不存在"));
+        return;
+    }
+    // 有在跑的轮次: 拒绝(前端提示先停止执行), 不偷偷把回复丢掉
+    string busyBot;
+    for (const auto &kv : m_chatRuns)
+    {
+        if (kv.second.channelId == cid)
+        {
+            busyBot = kv.second.botName;
+            break;
+        }
+    }
+    if (!busyBot.empty())
+    {
+        respondJson(client, req, 409,
+                    Json::Value("群里还有正在执行的任务（" + busyBot + "），先停止执行再解散"));
+        return;
+    }
+    if (!m_chat->deleteChannel(cid))
+    {
+        respondJson(client, req, 500, Json::Value("解散失败"));
+        return;
+    }
+    chatForgetChannel(cid, chan.spaceId);
+
+    // 通知该群在线页面: 侧栏里把这个群去掉; 正在看这个群的人由前端自己退回空态
+    Json::Value ev(Json::objectValue);
+    ev["channelId"] = cid;
+    chatBroadcast(chan.spaceId, "chat_deleted", ev);
+
+    jzInfo().noquote().nospace() << "群聊已解散: " << cid << " (" << chan.name << ")";
+    Json::Value j(Json::objectValue);
+    j["ok"] = true;
+    j["channelId"] = cid;
+    respondJson(client, req, 200, j);
+}
+
+// 群没了以后, 进程内那些"按 channelId 分键"的缓存要一起清: 上下文代 / 派活游标 /
+// 任务链 / bot 健康态。不清的话之后重建同名群或巡检会拿着已删群的旧值乱跑。
+void JZAgentHttpServer::chatForgetChannel(const string &channelId, const string &spaceId)
+{
+    const string prefix = channelId + "\x1f";
+    auto drop = [&prefix](auto &m)
+    {
+        for (auto it = m.begin(); it != m.end();)
+        {
+            if (it->first.compare(0, prefix.size(), prefix) == 0)
+                it = m.erase(it);
+            else
+                ++it;
+        }
+    };
+    drop(m_chatCtxCurrent);
+    drop(m_chatLastDispatchSeq);
+    drop(m_chatTaskIdCurrent);
+    drop(m_chatBotHealth);
+    // 成员缓存按 space 失效(下次读接口重算); 群的成员关系随群一起消失, 不用逐条摘
+    chatInvalidateMembers(spaceId);
+}
+
 void JZAgentHttpServer::onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     const JZChatSession s = sessionOf(req);

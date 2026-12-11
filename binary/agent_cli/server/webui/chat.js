@@ -1240,6 +1240,26 @@
 
     es.addEventListener('channel', function () { loadChannels(); });
 
+    // 群被管理员解散: 侧栏重拉(会自动切到别的群); 如果本来就停在这个群、且没有别的群可切,
+    // 主区退回空态(否则继续发消息只会 403/404)。
+    es.addEventListener('chat_deleted', function (e) {
+      let v = {};
+      try { v = JSON.parse(e.data || '{}'); } catch (_) { /* 忽略 */ }
+      const wasCur = !!(S.channel && S.channel.id === v.channelId);
+      loadChannels().then(function () {
+        if (!wasCur || !S.channel || S.channel.id !== v.channelId) return;
+        S.channel = null;
+        S.msgs = [];
+        S.botState = {};
+        S.userState = {};
+        thread.innerHTML = '<div class="jz-empty">这个群已被解散</div>';
+        $('channelName').textContent = '群聊';
+        $('channelSub').textContent = '';
+        renderMembers();
+        renderSide();
+      });
+    });
+
     // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
     // 交给公共遮罩(说明原因 + 用户点「重新登录」再去登录页), 不要静默跳走。
     es.addEventListener('session_revoked', function (e) {

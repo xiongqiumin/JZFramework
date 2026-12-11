@@ -282,6 +282,9 @@ public:
     // ---- 群聊(登录用户) ----
     void onApiChannels(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 列表 / POST 新建
     void onApiChannelUpdate(JZHttpServerClient *client, const JZHttpRequest &req);   // POST 后台群设置(改名/群简介)
+    // POST 后台「解散群聊」: 删群 + 消息表 + 未读/上下文代/派活状态 + 该群定时任务(admin)。
+    // 群里还有 bot 在跑时返回 409。任务历史与计费明细保留。
+    void onApiChannelDelete(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiChannelsRead(JZHttpServerClient *client, const JZHttpRequest &req);    // POST 我的未读游标
     void onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 拉取 / POST 发送
     void onApiMessageDelete(JZHttpServerClient *client, const JZHttpRequest &req);
@@ -419,6 +422,8 @@ private:
     std::string chatContextIdFor(const std::string &channelId, const std::string &userId);
     std::string chatResetContextEpoch(const std::string &channelId, const std::string &userId);
     void chatInvalidateMembers(const std::string &spaceId);
+    // 群被解散后清掉"按 channelId 分键"的进程内缓存(上下文代/派活游标/任务链/bot 健康态)
+    void chatForgetChannel(const std::string &channelId, const std::string &spaceId);
     void chatLoadMembers(const std::string &spaceId);
     bool findBot(const std::string &botKey, Json::Value &bot, std::string &agentId,
                  std::string &botId) const;

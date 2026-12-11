@@ -436,6 +436,23 @@ window.JZ = (function () {
     return out;
   }
 
+  // Esc 关闭最上层的弹窗:
+  //   · 原生 <dialog> 用 showModal() 打开时浏览器自己会关(还会发 cancel), 这里不冲突;
+  //   · show() / 非模态, 以及 chat.js / manage.js 用 <div class="jz-dialog" hidden> 手写的
+  //     弹窗, 浏览器不会管 —— 统一在这里兜住(看得见的最上面那个关掉)。
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    const nodes = document.querySelectorAll('dialog.jz-dialog[open], .jz-dialog:not([hidden])');
+    let top = null;
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      if (nodes[i].getClientRects().length) { top = nodes[i]; break; }
+    }
+    if (!top) return;
+    e.preventDefault();
+    if (top.tagName === 'DIALOG' && typeof top.close === 'function') top.close();
+    else top.hidden = true;
+  });
+
   return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks,
     fileRow: fileRow, composer: composer, icon: icon, splitter: splitter,
     sessionKicked: sessionKicked, authFail: authFail, loginUrl: loginUrl };

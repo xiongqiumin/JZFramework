@@ -867,6 +867,7 @@
               ' data-space="' + JZ.esc(it.sp.id) + '" data-channel="' + JZ.esc(it.c.id) +
               '" data-name="' + JZ.esc(it.c.name) + '">上下文</button>' +
               '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-set="' + idx + '">设置</button>' +
+              '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-delch="' + idx + '">解散</button>' +
               '<a class="jz-btn jz-btn--ghost jz-btn--sm" href="/chat?channel=' +
               encodeURIComponent(it.c.id) + '" target="_blank" rel="noopener">进入聊天</a>' +
               '</span></div>';
@@ -884,6 +885,12 @@
           el.addEventListener('click', function () {
             const it = channelAdminItems[Number(el.dataset.set)];
             if (it) openChannelSettings(it.c);
+          });
+        });
+        Array.prototype.forEach.call($('channelAdmin').querySelectorAll('[data-delch]'), function (el) {
+          el.addEventListener('click', function () {
+            const it = channelAdminItems[Number(el.dataset.delch)];
+            if (it) disbandChannel(it.c);
           });
         });
       });
@@ -919,6 +926,35 @@
         loadChannelsAdmin();
         JZ.toast('已保存', 'ok');
       }).catch(function (e) { JZ.toast(e.message, 'fail'); });
+    });
+  }
+
+  // 解散群聊: 弹窗二次确认(要打群名), 成功后消息表/未读/上下文/定时任务一起删;
+  // 群里还有 bot 在跑时后端会回 409, 这里把原因原样提示。
+  function disbandChannel(ch) {
+    dialog('解散群聊：' + ch.name,
+      '<div class="jz-field"><label class="jz-label">' +
+      '解散后这个群的<b>全部消息</b>、未读记录、上下文和定时任务都会删掉，不能恢复；' +
+      '任务历史与计费明细仍保留。</label></div>' +
+      '<div class="jz-field"><label class="jz-label" for="disbandConfirm">' +
+      '确认请输入群名 <code>' + JZ.esc(ch.name) + '</code></label>' +
+      '<input class="jz-input" id="disbandConfirm" autocomplete="off" spellcheck="false"></div>',
+      '<button class="jz-btn jz-btn--primary" id="disbandOk">解散</button>' +
+      '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+    $('disbandConfirm').focus();
+    $('disbandOk').addEventListener('click', function () {
+      if (($('disbandConfirm').value || '').trim() !== (ch.name || '')) {
+        JZ.toast('群名不一致，没有解散', 'warn');
+        $('disbandConfirm').focus();
+        return;
+      }
+      JZ.api('/api/channels/delete', { method: 'POST', body: { channelId: ch.id } })
+        .then(function () {
+          $('dlg').hidden = true;
+          loadChannelsAdmin();
+          JZ.toast('已解散「' + ch.name + '」', 'ok');
+        })
+        .catch(function (e) { JZ.toast(e.message, 'fail'); });
     });
   }
 

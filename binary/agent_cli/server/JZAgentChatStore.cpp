@@ -1014,8 +1014,26 @@ bool JZAgentChatStore::deleteChannel(const std::string &id)
 {
     if (!m_db)
         return false;
+    // 解散: 消息表 + 上下文代/派活游标 + 未读游标 + 该群的定时任务, 一起清掉;
+    // 任务历史(tasks.db)/计费明细不动(那是审计数据, 留着才能说清"这个群跑过什么")。
     dropMessageTable(id);
     deleteChannelStates(id);
+    {
+        JZSqlQuery q;
+        if (q.prepare(*m_db, "DELETE FROM channel_reads WHERE channel_id=?"))
+        {
+            q.bind(1, id);
+            q.step();
+        }
+    }
+    {
+        JZSqlQuery q;
+        if (q.prepare(*m_db, "DELETE FROM schedules WHERE channel_id=?"))
+        {
+            q.bind(1, id);
+            q.step();
+        }
+    }
 
     JZSqlQuery c;
     if (!c.prepare(*m_db, "DELETE FROM channels WHERE id=?"))

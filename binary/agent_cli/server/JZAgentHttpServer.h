@@ -147,6 +147,11 @@ struct JZCliServerConfig
     // 管理的一系列 agent_cli(各作为一个子进程拉起并监管)
     std::vector<JZCliServerAgentConfig> agents;
 
+    // 模型清单: **唯一真源**(cli 配置文件里不再有 llm), hello 之后经 llmConfig 包下发。
+    //   models[] = 端点 + token + 上下文窗口; selected = 默认模型名(空 = 第一项);
+    //   thinking / body 是请求参数(auto / JSON 对象文本)。
+    jz_hub::LlmConfig llm;
+
     // 页面级 server-side JS
     JZCliServerSiteConfig site;
 };
@@ -609,6 +614,7 @@ private:
     void reapStuckFs();
 
     JZAgentCliServer *m_cliLink = nullptr;   // 与远端 cli 通信(cli 域业务, 见 JZAgentCliServer)
+    jz_hub::LlmConfig m_llm;                 // init 时从 config.llm 取; 下发给 cli(唯一模型真源)
     std::map<std::string, TaskWaiter> m_taskWaiters;     // taskId -> 同步提交方(终态/超时/掉线回包)
     int m_taskSeq = 0;
 

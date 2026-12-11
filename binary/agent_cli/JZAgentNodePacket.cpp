@@ -186,45 +186,6 @@ void JZNodePackPong::loadFromStream(JZDataStream &s)
     s >> atMs;
 }
 
-// ---- sess (会话管理) ----
-JZNodePackSess::JZNodePackSess()
-{
-}
-
-int JZNodePackSess::packetType() const
-{
-    return NodePack_sess;
-}
-
-void JZNodePackSess::saveToStream(JZDataStream &s) const
-{
-    s << reqId << op << session << cwd;
-}
-
-void JZNodePackSess::loadFromStream(JZDataStream &s)
-{
-    s >> reqId >> op >> session >> cwd;
-}
-
-JZNodePackSessResult::JZNodePackSessResult()
-{
-}
-
-int JZNodePackSessResult::packetType() const
-{
-    return NodePack_sessResult;
-}
-
-void JZNodePackSessResult::saveToStream(JZDataStream &s) const
-{
-    s << reqId << ok << error << session << text;
-}
-
-void JZNodePackSessResult::loadFromStream(JZDataStream &s)
-{
-    s >> reqId >> ok >> error >> session >> text;
-}
-
 void JZAgentNodePacketInit()
 {
     // 幂等 + 线程安全: 与 JZFrpPacketInit 同一个理由 —— 调用方可能重复初始化,
@@ -241,7 +202,5 @@ void JZAgentNodePacketInit()
         m->registPack<JZNodePackTermQueryResult>(NodePack_termQueryResult);
         m->registPack<JZNodePackPing>(NodePack_ping);
         m->registPack<JZNodePackPong>(NodePack_pong);
-        m->registPack<JZNodePackSess>(NodePack_sess);
-        m->registPack<JZNodePackSessResult>(NodePack_sessResult);
     });
 }

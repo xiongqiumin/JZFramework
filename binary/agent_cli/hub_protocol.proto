@@ -28,6 +28,26 @@ message CliNode
     string token;     // 与 node 侧 JZNetServer::setToken 一致
 }
 
+// 一个可选模型 = 名字 + 完整端点 + token + 上下文窗口。
+// 定义真源在 **server**(config.json 的 llm.models); cli 配置文件里不再有 llm 段,
+// 只在 hello 之后经 llmConfig 包收下(与 nodes[] / bots 同一套"server 下发"思路)。
+message LlmModel
+{
+    string name;
+    string url;            // 完整的 chat/completions 端点
+    string token;          // bearer token(= apiKey), 可空
+    int32 contextWindow;   // 必填正整数
+}
+
+message LlmConfig
+{
+    repeated LlmModel models;
+    string selected;       // 默认模型名; 空 = models[0]
+    int32 netTimeoutMs;    // 0 = 沿用 cli 默认
+    string thinking;       // auto / on / off; 空 = auto
+    string body;           // 请求体附加字段(JSON 对象文本), 可空
+}
+
 // ---- 会话上下文快照(server -> cli, 随 TaskSubmit 下发) ----
 message ToolCall
 {

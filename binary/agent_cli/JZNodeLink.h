@@ -96,19 +96,12 @@ public:
 
     // 跑一条命令。owner 标识发起它的任务队列, 取消时只停该队列的命令。
     // background=true: 节点立刻回 started(结果待查), 之后用 query()/cancelRun()。
-    // session 空 = 用这个队列自己的终端(每个队列一台, cwd/export 互不干扰);
-    // 非空 = 用指定会话(模型通过 remote_ssh action=open 建的那种)。
+    // cwd 空 = 节点工作区根(每条命令都从它开始, 节点侧无状态执行); 工具面不再传 cwd。
+    // session 省略 = 按 owner 自动分配(工具面不再暴露 session, 这里留出协议层/内部调用能力)。
     // 返回 false = 没发起(离线 / 正忙), error 有原因。
     bool exec(const std::string &command, const std::string &cwd, int timeoutMs, bool background,
               const void *owner, const ExecCallback &cb, std::string &error,
               const std::string &session = std::string());
-
-    // 会话管理: op = "open"(建/复用) / "close"(销毁, 会 kill 在跑的命令) / "list"。
-    // 回包是异步的(节点一侧要过网络), 10s 没回按超时收口。
-    using SessionCallback = std::function<void(bool ok, const std::string &text,
-                                              const std::string &error)>;
-    bool sessionOp(const std::string &op, const std::string &session, const std::string &cwd,
-                   const SessionCallback &cb, std::string &error);
 
     // 按 runId 查一次状态与日志(等价本地 terminal_query; runId 是 exec 返回的那个)。
     // 同一时刻只允许一条查询在飞(查询是毫秒级的 RPC, 没必要排一队)。
@@ -187,24 +180,14 @@ protected:
     };
     std::unique_ptr<QueryPending> m_query;
 
-    // 会话管理的在飞请求(open/close/list 都是一来一回, 同一时刻只允许一条)
-    struct SessPending
-    {
-        std::string reqId;
-        SessionCallback cb;
-        JZTimer *timer = nullptr;
-    };
-    std::unique_ptr<SessPending> m_sess;
-    void finishSession(bool ok, const std::string &text, const std::string &error);
-
     int m_runIdGen = 0;
-    int m_sessReqGen = 0;
 };
 
 // ---------------------------------------------------------------------------
 // JZRemoteSshTool —— 模型侧唯一的远端执行入口
 //
-//   remote_ssh(host, action?, session?, command?, cwd?, timeout_ms?) -> "exit=..时..\n<输出>"
+//   remote_ssh(host, command, timeout_ms?) -> "exit=..时..\n<输出>"
+//   （没有 action/session/cwd: 工作目录固定是节点工作区根, 执行无状态, cd/export 不跨命令保留）
 //
 // 多台 node 靠 host(= 节点名, 必填)路由, 所以模型工具表里永远只有一条。
 // ---------------------------------------------------------------------------

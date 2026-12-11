@@ -96,9 +96,6 @@ void JZNodeLink::onDisconnected()
     // 在途文件任务全部判失败(FileTrans 逐个发 sigTaskFinished), 否则 node_file 会一直挂着等回包
     m_fileTrans.closeConn(0);
 
-    if (m_sess)
-        finishSession(false, std::string(), "与节点的连接已断开");
-
     if (m_pending)
     {
         ExecResult r;
@@ -144,15 +141,6 @@ void JZNodeLink::onPacket(JZNetPackPtr pack)
 
     if (type == NodePack_pong)
         return;   // 保活回应: 说明 node 还活着(断开仍由 socket 报, 这里不做额外判定)
-
-    if (type == NodePack_sessResult)
-    {
-        JZNodePackSessResult *in = (JZNodePackSessResult *)pack.get();
-        if (!m_sess || m_sess->reqId != in->reqId)
-            return;   // 迟到的回包(已被超时收口)
-        finishSession(in->ok, in->text, in->error);
-        return;
-    }
 
     if (type == NodePack_helloAck)
     {
@@ -291,59 +279,6 @@ std::string JZNodeLink::sessionFor(const void *owner)
     return sid;
 }
 
-bool JZNodeLink::sessionOp(const std::string &op, const std::string &session, const std::string &cwd,
-                           const SessionCallback &cb, std::string &error)
-{
-    if (!m_online || !m_client)
-    {
-        error = "节点 " + m_config.name + " 离线" + (m_lastError.empty() ? string("(还没连上)") : "(" + m_lastError + ")");
-        return false;
-    }
-    if (m_sess)
-    {
-        error = "上一次会话操作还没回, 等一下再来";
-        return false;
-    }
-
-    m_sess.reset(new SessPending());
-    m_sess->reqId = m_config.name + ":s" + std::to_string(++m_sessReqGen);
-    m_sess->cb = cb;
-
-    const string reqId = m_sess->reqId;
-    JZTimer *timer = new JZTimer(this);
-    timer->setSingleShot(true);
-    connect(&timer->sigTimeout, this, [this, reqId]()
-    {
-        if (!m_sess || m_sess->reqId != reqId)
-            return;
-        finishSession(false, std::string(), "节点 10s 没回会话操作(网络/版本不一致?)");
-    });
-    m_sess->timer = timer;
-    timer->start(10000);
-
-    JZNodePackSess req;
-    req.reqId = reqId;
-    req.op = op;
-    req.session = session;
-    req.cwd = cwd;
-    m_client->sendPacket(&req);
-    return true;
-}
-
-void JZNodeLink::finishSession(bool ok, const std::string &text, const std::string &error)
-{
-    if (!m_sess)
-        return;
-    SessPending done = *m_sess;   // 回调里可能又发一条, 先搬出来
-    m_sess.reset();
-    if (done.timer)
-    {
-        done.timer->stop();
-        done.timer->deleteLater();
-    }
-    if (done.cb)
-        done.cb(ok, text, error);
-}
 
 bool JZNodeLink::exec(const std::string &command, const std::string &cwd, int timeoutMs, bool background,
                       const void *owner, const ExecCallback &cb, std::string &error,
@@ -613,22 +548,16 @@ JZRemoteSshTool::JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)
     // ⚠ 语法/前台/后台/不支持清单**不要在引用一份**: 与本地 terminal_run 共用 jzTerminalRunNotes(),
     //   否则两边迟早各说一套(以前这里写的"没有 background 参数"就和实际不符)。
     def.description =
-        "在远端节点上执行命令 / 管理远端终端会话(语义与本地 terminal **完全一致**, 只是走网络)。\n"
+        "在远端节点上执行命令(语法/限制与本地 terminal_run 一致, 只是走网络)。\n"
         + jzTerminalRunNotes() +
-        "  - session 省略 = 用当前任务自己的终端; open 时可自己起名(便于之后按名字复用);"
-        " 每台节点的会话各自独立, 要并行就在同一节点上开多个 session。\n"
+        "  - 执行也是无状态的: 每条命令都从该节点的工作区根开始, `cd` 只对**这一条**有效"
+        "(下一条又回根), `export` 同理; 要进子目录就在同一条命令里写 `cd 子目录 && ...`。\n"
+        "  - 节点忙时会直接报忙(不排队), 等它跑完再来。\n"
         "  - 这里的超时默认 120s(上限 15min), 超时会请求节点停止该命令。\n"
-        "可用节点(host 必填, 就是节点名):\n" + m_nodeList +
-        "\naction: run(默认) / open / close / list。";
+        "可用节点(host 必填, 就是节点名):\n" + m_nodeList;
 
     def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 见上方列表)"));
-    def.parameters.push_back(makeSshParam("action", ParamType::String,
-                                          "run(默认)=跑命令; open=开/复用会话; close=关会话(在跑的命令会被终止); list=列会话"));
-    def.parameters.push_back(makeSshParam("command", ParamType::String, "action=run 时要执行的完整 shell 命令"));
-    def.parameters.push_back(makeSshParam("session", ParamType::String,
-                                          "会话名: run 时指定用哪台终端(省略 = 当前任务自己的); open 时可省略(节点自动起名); close 时必填"));
-    def.parameters.push_back(makeSshParam("cwd", ParamType::String,
-                                          "工作目录(相对路径按该节点工作区解析); 省略 = 节点工作区根 / 会话当前目录"));
+    def.parameters.push_back(makeSshParam("command", ParamType::String, "要执行的完整 shell 命令"));
     def.parameters.push_back(makeSshParam("timeout_ms", ParamType::Number, "超时毫秒数, 默认 120000, 上限 900000"));
     setToolDefine(def);
 }
@@ -655,13 +584,8 @@ static string formatRun(const string &node, const JZNodeLink::ExecResult &r)
 
 void JZRemoteSshTool::call(const ToolCall &call)
 {
-    string action = call.params.get("action", "run").asString();
-    if (action.empty())
-        action = "run";
     const string host = call.params.get("host", "").asString();
     const string command = call.params.get("command", "").asString();
-    const string cwd = call.params.get("cwd", "").asString();
-    const string session = call.params.get("session", "").asString();
     int timeoutMs = call.params.get("timeout_ms", 120000).asInt();
 
     // ⚠ 回调是异步的(要等远端回包), 所以 call.id 必须按值拷走,
@@ -696,43 +620,10 @@ void JZRemoteSshTool::call(const ToolCall &call)
         return;
     }
 
-    // ---- 会话管理(open / close / list) ----
-    if (action == "open" || action == "close" || action == "list")
-    {
-        if (action == "close" && session.empty())
-        {
-            fail("action=close 需要 session(先 list 看看有哪些)");
-            return;
-        }
-        const string nodeName = link->config().name;
-        string opError;
-        const bool started = link->sessionOp(action, session, cwd,
-            [done, nodeName, action](bool ok, const string &text, const string &err)
-            {
-                string head = "[node " + nodeName + "] " + action;
-                if (!ok)
-                {
-                    done(head + " 失败: " + err, false);
-                    return;
-                }
-                done(head + "\n" + text, true);
-            },
-            opError);
-        if (!started)
-            fail(opError);
-        return;
-    }
-
-    if (action != "run")
-    {
-        fail("未知的 action: " + action + "(支持 run / open / close / list)");
-        return;
-    }
-
-    // ---- run ----
+    // 只有"跑一条命令": 没有 action / session / cwd —— 终端由 cli 按任务自动分配
     if (command.empty())
     {
-        fail("action=run 需要 command");
+        fail("需要 command(要执行的完整 shell 命令)");
         return;
     }
 
@@ -740,12 +631,13 @@ void JZRemoteSshTool::call(const ToolCall &call)
     const bool background = false;
     const string nodeName = link->config().name;
     string error;
-    bool started = link->exec(command, cwd, timeoutMs, background, m_owner,
+    // cwd 不给模型: 空 = 节点工作区根(节点侧每条命令都回到根, 见 runLinkExec)
+    bool started = link->exec(command, "", timeoutMs, background, m_owner,
         [this, done, nodeName](const JZNodeLink::ExecResult &r)
         {
             done(formatRun(nodeName, r), r.ok);
         },
-        error, session);
+        error);
     if (!started)
         fail(error);
 }

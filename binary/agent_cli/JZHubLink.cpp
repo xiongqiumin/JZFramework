@@ -215,6 +215,15 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         return;
     }
 
+    // 模型清单: server 是定义真源, 这里转给宿主替换当前模型候选(改完下一条任务生效)。
+    if (type == HubPack_llmConfig)
+    {
+        JZHubPackLlmConfig *in = (JZHubPackLlmConfig *)pack.get();
+        if (m_onLlm)
+            m_onLlm(in->llm);
+        return;
+    }
+
     // bot 包: 同上, server 是真源 —— 宿主按包里的文件往 bots/<userId>/ 落盘。
     if (type == HubPack_botConfig)
     {

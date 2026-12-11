@@ -1122,6 +1122,8 @@ static bool readTextFile(const string &path, string &out)
 bool JZAgentHttpServer::init(const JZCliServerConfig &config, std::string &error)
 {
     m_config = config;
+    // 模型清单是 server 的: cli 配置文件里不再有 llm, 连上来之后由我们下发(唯一模型真源)
+    m_llm = config.llm;
 
     // 数据目录: 空 = <exeDir>/data。任务库/群聊库/ctx/agents.json 全在它下面。
     // 任务库的数据目录由 JZAgentCliServer::loadTaskStore(dataDir()) 在 start() 时设。
@@ -1192,6 +1194,8 @@ bool JZAgentHttpServer::start(std::string &error)
             nodes = it->second.nodes;
         return nodes;
     });
+    // 模型清单: 真源在 server 的 config.json(llm 段), cli 配置文件里不再有 llm —— hello 后推一次。
+    m_cliLink->setLlmConfigProvider([this]() { return m_llm; });
     // bot 包同一条口径: 真源在 chat.db(bots 表), cli 只是镜像。取数在 http 域(那边能看 botJsonOf)。
     m_cliLink->setBotConfigProvider([this](const std::string &agentId)
     {

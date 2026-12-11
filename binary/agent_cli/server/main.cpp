@@ -317,6 +317,49 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
         return false;
     }
 
+    // llm: 模型清单(端点 / token / 上下文窗口) + 请求参数。**唯一真源**:
+    //   cli 配置文件里不再有 llm 段, 连上 hub 后由 server 经 llmConfig 包下发。
+    {
+        const Json::Value *llm = findMember(root, "", "llm", "llm");
+        if (llm && llm->isObject())
+        {
+            const Json::Value &models = (*llm)["models"];
+            if (models.isArray())
+            {
+                for (Json::ArrayIndex i = 0; i < models.size(); ++i)
+                {
+                    const Json::Value &it = models[i];
+                    if (!it.isObject())
+                        continue;
+                    JZJsonStream ms(&it);
+                    jz_hub::LlmModel m;
+                    ms.readMemberDefault("name", m.name, string());
+                    ms.readMemberDefault("url", m.url, string());
+                    ms.readMemberDefault("token", m.token, string());
+                    ms.readMemberDefault("contextWindow", m.contextWindow, 0);
+                    if (m.name.empty() || m.url.empty() || m.contextWindow <= 0)
+                    {
+                        error = "llm.models[" + to_string((int)i) + "] 必须含 name、url、contextWindow";
+                        return false;
+                    }
+                    config.llm.models.push_back(m);
+                }
+            }
+            readString(root, "llm", "selected", "llmSelected", config.llm.selected);
+            readInt(root, "llm", "netTimeoutMs", "llmNetTimeoutMs", config.llm.netTimeoutMs);
+            readString(root, "llm", "thinking", "llmThinking", config.llm.thinking);
+            const Json::Value &body = (*llm)["body"];
+            if (body.isObject())
+            {
+                Json::FastWriter fw;
+                string text = fw.write(body);
+                while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+                    text.pop_back();
+                config.llm.body = text;
+            }
+        }
+    }
+
     // agents[]: 被管理的一系列 agent_cli
     const Json::Value *agents = findMember(root, "", "agents", "agents");
     if (agents && agents->isArray())

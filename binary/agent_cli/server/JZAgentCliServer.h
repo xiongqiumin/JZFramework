@@ -95,6 +95,12 @@ public:
     // 后台改了某台 cli 的节点配置: 在线就立刻推一份(离线则等它下次 hello)。
     void pushNodeConfig(const std::string &agentId);
 
+    // ---- 模型清单(真源在 server 的 config.json llm 段, cli 配置文件里没有 llm) ----
+    typedef std::function<jz_hub::LlmConfig()> LlmConfigProvider;
+    void setLlmConfigProvider(LlmConfigProvider p) { m_llmConfigProvider = std::move(p); }
+    // hello 之后立刻推一份(此时还没任何任务); 后台改模型配置可再推(下一条任务生效)。
+    void pushLlmConfig(const std::string &agentId);
+
     // ---- bot 定义(同样: 真源在 server 的 chat.db bots 表, cli 只是镜像) ----
     // 取数/打包(含 bot.json 文本)在 http 域, 本类只负责"什么时候发"。
     typedef std::function<std::vector<jz_hub::BotPackage>(const std::string &agentId)> BotConfigProvider;
@@ -228,6 +234,8 @@ private:
     NodeConfigProvider m_nodeConfigProvider;
     // bot 包取自 http 域(chat.db bots 表): 本类只在 hello/后台改动时问它要一份。
     BotConfigProvider m_botConfigProvider;
+    // 模型清单取自 server 配置(config.json llm 段): 同上, 只在 hello 时问一次。
+    LlmConfigProvider m_llmConfigProvider;
     // 文件同步复用同一条 TCP: setServer 在 startHub 里(m_hub 创建后)。
     JZNetFileTrans m_fileTrans;
     std::map<uint64_t, JZCliServerOnlineAgent> m_onlineByConn;

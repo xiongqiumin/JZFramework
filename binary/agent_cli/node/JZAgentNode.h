@@ -217,7 +217,6 @@ protected:
     // 远端(cli)pull 的文件落在 rootDir 内, push 的源也必须先经 fullPath 校验不越界。
     JZNetFileTrans m_fileTrans;
     JZTimer *m_linkWatchdog = nullptr;
-    int m_linkSessionGen = 0;                    // open 没给名字时自动编号(s1/s2...)
 
     JZNodeConfig m_config;
     JZAgentNodeHost m_host;

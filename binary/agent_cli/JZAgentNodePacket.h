@@ -31,8 +31,9 @@ enum
     NodePack_termQueryResult,            // node -> cli: 上面那条的回应
     NodePack_ping,                       // cli -> node: 保活(长命令期间也照发)
     NodePack_pong,                       // node -> cli: ping 的回应
-    NodePack_sess,                       // cli -> node: 会话管理(open / close / list)
-    NodePack_sessResult,                 // node -> cli: 上面那条的回应
+    // (废弃 2026-12-11: 会话管理 open/close/list 已删。槽位继续占着, 免得后面的 id 位移)
+    NodePack_sess_removed,
+    NodePack_sessResult_removed,
 };
 
 // cli -> node: 上线
@@ -193,42 +194,6 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     int64_t atMs = 0;
-};
-
-// cli -> node: 会话(终端)管理。session 在节点上是"连接 + 名字"下的独立终端。
-//   op="open"  : 建一台终端(可选 cwd), 名字已存在则原样返回(幂等, 不重建)
-//   op="close" : 销毁该终端(在跑的命令会被终止)
-//   op="list"  : 列出这条连接名下的终端(名字 / cwd / 是否在跑)
-class JZNodePackSess : public JZNetPack
-{
-public:
-    JZNodePackSess();
-
-    virtual int packetType() const;
-    virtual void saveToStream(JZDataStream &s) const;
-    virtual void loadFromStream(JZDataStream &s);
-
-    std::string reqId;      // 回包配对(一次只发一条, 留着便于排障)
-    std::string op;         // open / close / list
-    std::string session;    // open/close 用; open 且为空 = 节点自己起个名字
-    std::string cwd;        // open 用(空 = 节点工作区根)
-};
-
-// node -> cli: 上面那条的回应。text 直接给模型看(open/close 一句说明, list 是清单)。
-class JZNodePackSessResult : public JZNetPack
-{
-public:
-    JZNodePackSessResult();
-
-    virtual int packetType() const;
-    virtual void saveToStream(JZDataStream &s) const;
-    virtual void loadFromStream(JZDataStream &s);
-
-    std::string reqId;
-    bool ok = false;
-    std::string error;
-    std::string session;    // open: 实际名字; close: 关掉的名字
-    std::string text;
 };
 
 // 注册全部 node 包(幂等; 必须在 JZNetPackInit 之后调用, 两边进程各调一次)

@@ -5,6 +5,7 @@
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFileInfo.h"
+#include "JZJson.h"              // Json::Reader(server 下发的 llm.body 文本 -> 请求体附加字段)
 #include "JZCliConfigIO.h"            // jzCliGlobalSkillsDir
 #include "JZNetworkAccessManager.h"   // 联网工具共享的访问管理器(+ JZProxyConfig)
 #include "JZPlatform.h"
@@ -274,7 +275,15 @@ std::string JZAgentCli::resolveModelName(const jz_hub::TaskSubmitBody &req, std:
     // modelName 与网页 /api/agent 的字段同名(脚本侧的 model 短别名在 HTTP 边界已归一)
     std::string want = str_trimmed(req.modelName);
     if (want.empty())
+    {
+        // 模型清单由 server 下发; 一条都还没收到 = 连上 hub 之前就来任务了(或 server 没配)
+        if (m_config.selectedModel.empty())
+        {
+            error = "还没有可用模型: server 没有下发模型清单(config.json 的 llm.models)";
+            return std::string();
+        }
         return m_config.selectedModel;
+    }
     // 配了候选名单就只认名单内的模型; 没配则允许任务临时指定(例如网页设置里的自定义名字)。
     if (!m_config.model.models.empty())
     {
@@ -285,7 +294,7 @@ std::string JZAgentCli::resolveModelName(const jz_hub::TaskSubmitBody &req, std:
         }
         if (!inList)
         {
-            error = "模型不在 llm.models 配置中: " + want;
+            error = "模型不在 server 下发的模型清单里: " + want;
             return std::string();
         }
     }
@@ -742,6 +751,65 @@ void JZAgentCli::applyBotConfig(const std::vector<jz_hub::BotPackage> &bots)
     }
 }
 
+void JZAgentCli::applyLlmConfig(const jz_hub::LlmConfig &llm)
+{
+    // 定义真源在 server(config.json 的 llm): cli 配置文件里没有 llm 段, 这里整体替换。
+    // 只影响之后拿到的任务; 正在跑的任务各自持有自己的 JZAgent, 不会被改到一半。
+    std::vector<JZCliModelEntry> entries;
+    for (const auto &m : llm.models)
+    {
+        JZCliModelEntry e;
+        e.name = str_trimmed(m.name);
+        e.url = str_trimmed(m.url);
+        e.token = str_trimmed(m.token);
+        e.contextWindow = m.contextWindow;
+        if (e.name.empty() || e.url.empty() || e.contextWindow <= 0)
+        {
+            jzWarning().noquote().nospace() << "模型配置被忽略(缺 name/url/contextWindow): " << e.name;
+            continue;
+        }
+        entries.push_back(e);
+    }
+    if (entries.empty())
+    {
+        jzWarning() << "server 下发的模型清单为空, 保留 cli 当前模型配置";
+        return;
+    }
+
+    m_config.model.models = entries;
+    m_config.selectedModel = str_trimmed(llm.selected);
+    if (m_config.selectedModel.empty() || !m_config.model.find(m_config.selectedModel))
+        m_config.selectedModel = m_config.model.models.front().name;
+
+    if (llm.netTimeoutMs > 0)
+        m_config.model.netTimeout = llm.netTimeoutMs;
+
+    const std::string think = str_toLower(str_trimmed(llm.thinking));
+    if (think == "on" || think == "true" || think == "1")
+        m_config.model.thinkMode = ThinkMode::On;
+    else if (think == "off" || think == "false" || think == "0")
+        m_config.model.thinkMode = ThinkMode::Off;
+    else
+        m_config.model.thinkMode = ThinkMode::Auto;
+
+    if (!llm.body.empty())
+    {
+        Json::Value body;
+        Json::Reader reader;
+        if (reader.parse(llm.body, body) && body.isObject())
+            m_config.model.extraBody = body;
+        else
+            jzWarning() << "server 下发的 llm.body 不是合法 JSON 对象, 已忽略";
+    }
+    else
+        m_config.model.extraBody = Json::Value(Json::objectValue);
+
+    std::string names;
+    for (const auto &m : m_config.model.models)
+        names += (names.empty() ? "" : ", ") + m.name;
+    agentLog("模型清单(server 下发): 默认=" + m_config.selectedModel + "  候选=" + names);
+}
+
 void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
 {
     // 包类型要两端一致: 不注册的话收到的 execResult 会被当成 unknown packet 丢掉
@@ -878,6 +946,11 @@ void JZAgentCli::startServerLink()
     m_hub->setNodeConfigHandler([this](const std::vector<jz_hub::CliNode> &nodes)
     {
         applyNodeConfig(nodes);
+    });
+    // 模型清单同理: 真源在 server(config.json 的 llm), cli 配置文件里不再有 llm 段
+    m_hub->setLlmConfigHandler([this](const jz_hub::LlmConfig &llm)
+    {
+        applyLlmConfig(llm);
     });
     // bot 定义同理: 真源在 server, cli 只按包落盘(bots/<userId>/bot.json + 专属 skills)
     m_hub->setBotConfigHandler([this](const std::vector<jz_hub::BotPackage> &bots)

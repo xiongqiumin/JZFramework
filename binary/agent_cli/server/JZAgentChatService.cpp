@@ -1386,7 +1386,7 @@ void JZAgentHttpServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpR
     b.dir = botDirOf(b);
     if (b.model.empty())
     {
-        respondJson(client, req, 400, Json::Value("固定模型不能为空(填 cli llm.models 里的模型名)"));
+        respondJson(client, req, 400, Json::Value("固定模型不能为空(填 server config.json 的 llm.models 里的模型名)"));
         return;
     }
 

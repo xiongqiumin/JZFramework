@@ -43,6 +43,7 @@ enum
     HubPack_botCallAck,                   // server -> cli: 上述结果(受理则回子任务 taskId)
     // 追加在末尾: 已有包的编号不要动(两端版本不同会错位)
     HubPack_nodeConfig,                   // server -> cli: 下发远端节点清单(后台「CLI」页配置)
+    HubPack_llmConfig,                    // server -> cli: 下发模型清单(端点/token/窗口), 唯一模型来源
     HubPack_botConfig,                    // server -> cli: 下发这台 cli 上所有 bot 的定义+文件(以这份为准)
 };
 
@@ -110,6 +111,20 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::vector<jz_hub::CliNode> nodes;
+};
+
+// server -> cli: 模型清单(端点 / token / 上下文窗口 / 请求参数)。
+//   定义真源在 server(config.json 的 llm), cli 配置文件里不再有 llm 段;
+//   时机: helloAck 之后立刻发一次(否则 cli 一个模型都没有), 后台改模型配置再推一次。
+//   收包语义 = "以这份为准": 覆盖当前模型候选与默认模型, 已在跑的任务不受影响。
+class JZHubPackLlmConfig : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    jz_hub::LlmConfig llm;
 };
 
 // server -> cli: 这台 cli 上的 bot 清单(定义 + 要落盘的文件)。

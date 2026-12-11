@@ -326,16 +326,18 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         }
     }
 
-    // llm.models 是唯一模型来源: 每项必须给 name + url + contextWindow, token 可空。
-    // 没有全局 contextWindow 兜底; 默认模型 = 第一项; 网页只拿名字与窗口, 不输出 token。
+    // llm.models: managed 模式(cli 连 server)由 server 经 llmConfig 包下发, 配置文件里
+    // 可以整段不写(写了也会被下发值整体替换); 独立运行/测试仍靠它。
+    // 每项必须给 name + url + contextWindow, token 可空; 没有全局 contextWindow 兜底;
+    // 默认模型 = 第一项; 网页只拿名字与窗口, 不输出 token。
     {
         const Json::Value *models = cfg.value("llm.models");
-        if (!models || !models->isArray() || models->empty())
+        if (models && !models->isArray())
         {
-            error = "llm.models 必须是非空数组, 每项至少含 name、url 和 contextWindow";
+            error = "llm.models 必须是数组, 每项至少含 name、url 和 contextWindow";
             return false;
         }
-        for (Json::ArrayIndex i = 0; i < models->size(); ++i)
+        for (Json::ArrayIndex i = 0; models && i < models->size(); ++i)
         {
             JZCliModelEntry entry;
             if (!cfgParseItem((*models)[i], "llm.models[" + std::to_string((int)i) + "]", entry, error))
@@ -367,13 +369,17 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
             if (!exists)
                 config.model.models.push_back(entry);
         }
-        config.selectedModel = config.model.models.front().name;
+        if (!config.model.models.empty())
+            config.selectedModel = config.model.models.front().name;
     }
     cfg.i32("llm.netTimeoutMs", config.model.netTimeout);
     cfg.i32("llm.maxRounds", config.maxRounds);
     cfg.i32("llm.maxRetries", config.maxRetries);
     cfg.i32("llm.maxFixRetries", config.maxFixRetries);
     cfg.i32("llm.retryDelayMs", config.retryDelayMs);
+    // 新配置形态: llm 段整体归 server(模型下发), 循环/重试这些 agent 参数留在 cli 顶层
+    cfg.i32("maxRounds", config.maxRounds);
+    cfg.i32("maxRetries", config.maxRetries);
 
     // 思考开关(llm.thinking): "auto"(默认, 不发字段) / "on" / "off"; 也接受 true/false。
     // ⚠ Auto 才是默认, 因为 OpenAI / Azure 这类端点不认 chat_template_kwargs, 发了会 400。

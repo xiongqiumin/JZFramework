@@ -87,6 +87,22 @@ void JZHubPackNodeConfig::loadFromStream(JZDataStream &s)
     s >> nodes;
 }
 
+// ---- llmConfig(server -> cli: 模型清单, 定义真源在 server) ----
+int JZHubPackLlmConfig::packetType() const
+{
+    return HubPack_llmConfig;
+}
+
+void JZHubPackLlmConfig::saveToStream(JZDataStream &s) const
+{
+    s << llm;
+}
+
+void JZHubPackLlmConfig::loadFromStream(JZDataStream &s)
+{
+    s >> llm;
+}
+
 // ---- botConfig(server -> cli: bot 定义 + 落盘文件, 定义真源在 server) ----
 int JZHubPackBotConfig::packetType() const
 {
@@ -384,6 +400,7 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackGroupInfoReq>(HubPack_groupInfoReq);
         m->registPack<JZHubPackGroupInfoAck>(HubPack_groupInfoAck);
         m->registPack<JZHubPackNodeConfig>(HubPack_nodeConfig);
+        m->registPack<JZHubPackLlmConfig>(HubPack_llmConfig);
         m->registPack<JZHubPackBotCallReq>(HubPack_botCallReq);
         m->registPack<JZHubPackBotCallAck>(HubPack_botCallAck);
         m->registPack<JZHubPackBotConfig>(HubPack_botConfig);

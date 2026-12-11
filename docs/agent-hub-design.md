@@ -208,6 +208,7 @@ void JZAgentHubPacketInit();   // 两边启动时各调一次（在 JZNetPackIni
 | server→cli | `helloAck` | `ok, error, acceptTasks, serverTimeMs` | `ok=false` 断开重连；`acceptTasks=false` 时只上报不接任务（维护模式） |
 | cli→server | `heartbeat` | `busy, round, taskId, nodes` | 5s 一次；**节点上下线/忙闲靠它刷新**，不额外发包 |
 | server→cli | `nodeConfig` | `nodes[]`（name/host/port/token） | 这台 cli 该连哪些 link node。**定义真源在 server**（管理台「CLI」页，落 `data/agents.json`）；`helloAck` 之后立刻发一次，后台改动再推一次，语义是"以这份为准"（一致的连接复用，变了/没了的断开，新的建连） |
+| server→cli | `llmConfig` | `models[]`（name/url/token/contextWindow）+ `selected / netTimeoutMs / thinking / body` | **模型清单的唯一真源在 server**（`config.json` 的 `llm` 段）；`helloAck` 之后立刻发一次（否则 cli 一个模型都没有）。cli 收下后整体替换模型候选，配置文件里不再有 `llm` 段（独立运行/测试仍可写，会被下发值覆盖） |
 | server→cli | `taskSubmit` | `taskId` + `/task` 的全部字段（JSON 字符串） | 语义与 `POST /task` **完全一致**，cli 直接复用 `submitTask()` |
 | server→cli | `taskCancel` | `taskId` | 只取消**指定**任务（排队或在跑）；取消全部用 `reset{scope:"task"}` |
 | server→cli | `reset` | `scope`（`task` / `history`） | `task` = 取消全部任务；`history` = 只清对话历史 |
@@ -396,7 +397,7 @@ node 用 `JZNetClient` 主动连 cli（或 server）的 `JZNetServer`，cli 把�
 模型侧只看到一个工具（多节点靠 `host` 参数路由）：
 
 ```
-remote_ssh(host?, command, cwd?, timeout_ms?)
+remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/cwd 参数
 
 > ⚠ 2026-11-11：`action=query/cancel`、`background`、`run_id`、`tail/grep/incremental` 均已删除。
 > 现在只有"跑一条命令、同步回输出"；后台写 `&` + 重定向，之后 `cat` 日志。
@@ -463,13 +464,12 @@ remote_ssh(host?, command, cwd?, timeout_ms?)
 | node→cli | `NodePack_helloAck` | `ok, error, nodeName, version, rootDir, shell`（完整自述设计见 §6.6，未实现） |
 | cli→node | `NodePack_ping` | `clientId`（保活，5s 一次，握手成功后立刻发第一发） |
 | node→cli | `NodePack_pong` | `atMs`（ping 的回应；cli 目前不据此判定） |
-| cli→node | `NodePack_sess` | `reqId, op(open/close/list), session, cwd`（会话管理；open 幂等，同名复用） |
-| node→cli | `NodePack_sessResult` | `reqId, ok, error, session, text`（text 直接给模型看） |
 
 实现要点：
 
-- **模型侧的会话**：`remote_ssh` 有 `action=run/open/close/list` + `session`；`run` 省略 session 时用
-  该任务队列自己的终端（cli 侧 `sessionFor(owner)` → `q0/q1…`），`open` 可命名复用，`close` 会 kill 在跑的命令；
+- **模型侧的会话**：`remote_ssh` 只有 `host/command/timeout_ms`，**没有 `action` / `session` / `cwd`**；
+  每次调用由 cli 按任务队列自动分配终端（`sessionFor(owner)` → `q0/q1…`）。`open`/`close`/`list`
+  与 `NodePack_sess` 协议包已在 2026-12-11 **全部删除**（终端由 cli 按任务分配，模型无从管理也不需要）；
 - **多终端 / 并发**：一台 node 上按「连接 + session」持有多台终端（`map<conn, map<session, terminal>>`），
   每条终端同一时刻只跑 1 条命令，**同 session 再发就直接回「忙」，不排队**；
   `maxSessions` = 每条连接最多几台终端，`maxConcurrent` = 每条连接最多几条命令同时跑；
@@ -485,8 +485,8 @@ remote_ssh(host?, command, cwd?, timeout_ms?)
   node 侧只停 `activeRunId` 与 runId 映射一致的那条（旧 runId 一律忽略），避免误杀后来者；
 - **多 cli**：`(连接, runId)` 才是节点的映射键 —— cli 的 runId 是它自己按"节点别名+序号"生成的，
   两台 cli 会重名（都是 `line1:r1`）。连接断开时清掉该连接的全部映射并停掉它在跑的命令；
-- **会话状态**：link 模式用的是 `JZVirtualTerminal` 的有状态解释器（`cd` / `export` 跨命令保留），
-  `cwd` 参数等价于先 `cd` 过去，之后一直生效；
+- **会话状态**：link 模式也是**无状态执行**（`JZVirtualTerminal` 每条命令 `resetState`）——
+  `cd` / `export` 只对这一条生效；起点固定是节点工作区根，工具面不再有 `cwd` 参数；
 - **大输出**：`execResult.output` 超过 **120KB** 时按"头 60KB + 显式提示 + 尾 60KB"裁剪（按 UTF-8 边界），
   确需全文就先 `tail`/重定向到文件再分段读，不在协议层做分片；
 - **token**：node 的 `JZNetServer::setToken` 与 cli 的 `JZNetClient::setToken` 一致；token 错的表现是

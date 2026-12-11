@@ -48,6 +48,10 @@ public:
     // managed 模式由 JZHubLink 在 helloAck 之后/后台改动时回调; 空清单 = 纯本地执行。
     void applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes);
 
+    // 模型清单(server 下发; 定义真源在 server 的 config.json, cli 配置文件里没有 llm 段)。
+    // 整体替换语义: 对之后拿到的任务生效, 正在跑的不动。
+    void applyLlmConfig(const jz_hub::LlmConfig &llm);
+
     // bot 包(定义 + 落盘文件): 定义真源在 server(chat.db bots 表), cli 只是镜像。
     // 收到就写 <rootDir>/<bot.dir>/{bot.json, .jzagent/skills/**}, 目录不存在就建;
     // **不删**清单外的旧目录(那是 bot 的工作区, 删不删是人的决定)。

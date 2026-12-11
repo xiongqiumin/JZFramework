@@ -552,82 +552,6 @@ void JZAgentNode::onLinkPacket(uint64_t conn, JZNetPackPtr pack)
         return;
     }
 
-    if (type == NodePack_sess)
-    {
-        JZNodePackSess *req = (JZNodePackSess *)pack.get();
-        JZNodePackSessResult res;
-        res.reqId = req->reqId;
-        auto cit = m_linkClients.find(conn);
-        const bool haveClient = (cit != m_linkClients.end());
-
-        if (!m_config.allowTerminal)
-            res.error = "节点没开终端(allowTerminal=false)";
-        else if (req->op == "open")
-        {
-            // 名字省略 = 节点起一个; 同名已存在则复用(幂等, 不重建 —— 重建会把在跑的命令杀掉)
-            const std::string name = req->session.empty() ? ("s" + std::to_string(++m_linkSessionGen))
-                                                         : req->session;
-            const bool existed = haveClient &&
-                cit->second.sessions.find(name) != cit->second.sessions.end();
-            std::string err;
-            JZVirtualTerminal *t = linkTerm(conn, name, err);
-            if (!t)
-                res.error = err;
-            else if (!req->cwd.empty() && !t->changeDir(req->cwd, err))
-                res.error = "cwd 不可用: " + err;
-            else
-            {
-                res.ok = true;
-                res.session = name;
-                res.text = (existed ? "会话已存在(复用)" : "已开终端") + std::string(" session=") + name +
-                           " cwd=" + t->info().cwd +
-                           "\n之后用 session=\"" + name + "\" 在这台终端上跑命令(它的 cwd/export 独立保留)";
-            }
-        }
-        else if (req->op == "close")
-        {
-            auto sit = haveClient ? cit->second.sessions.find(req->session) : cit->second.sessions.end();
-            if (sit == cit->second.sessions.end())
-                res.error = "没有这个会话: " + req->session;
-            else
-            {
-                JZVirtualTerminal *t = sit->second.term;
-                const std::string running = sit->second.runId;
-                cit->second.sessions.erase(sit);
-                delete t;   // 析构会 kill 在跑的命令
-                res.ok = true;
-                res.session = req->session;
-                res.text = "已关闭 session=" + req->session +
-                           (running.empty() ? std::string() : ("(在跑的命令已终止: " + running + ")"));
-            }
-        }
-        else if (req->op == "list")
-        {
-            res.ok = true;
-            std::string text = "会话数: ";
-            const int n = haveClient ? (int)cit->second.sessions.size() : 0;
-            text += std::to_string(n);
-            if (n == 0)
-                text += "\n(这条连接还没有终端: run 时会自动建一个, 或先 open 命名)";
-            else
-            {
-                for (const auto &kv : cit->second.sessions)
-                {
-                    text += "\n  - ";
-                    text += kv.first.empty() ? std::string("(默认)") : kv.first;
-                    text += "  cwd=" + kv.second.term->info().cwd;
-                    text += kv.second.runId.empty() ? std::string("  空闲") : ("  在跑 " + kv.second.runId);
-                }
-            }
-            res.text = text;
-        }
-        else
-            res.error = "未知的会话操作: " + req->op;
-
-        m_linkServer->sendPacket(conn, &res);
-        return;
-    }
-
     if (type == NodePack_execCancel)
     {
         JZNodePackExecCancel *cancel = (JZNodePackExecCancel *)pack.get();
@@ -698,13 +622,15 @@ void JZAgentNode::runLinkExec(uint64_t conn, const std::string &session, const s
         return;
     }
 
-    // cwd: 空 = 会话当前目录(工作区根); 非空直接换目录 ——
+    // 无状态执行: 省略 cwd = **每次都回到节点工作区根**(与本地 terminal_run 一致),
+    // 上一条命令里的 cd 不带过来; 显式 cwd(协议层/内部调用)才用那个目录 ——
     // 以前是拼 `cd "<cwd>" && <命令>`, 只拒双引号, `$()`/反引号照样会被 shell 展开,
     // 等于给 cwd 留了个绕过命令审核的口子。changeDir 自己会审权限, 也不经过 shell 解析。
-    if (!cwd.empty())
+    const std::string runDir = cwd.empty() ? m_config.rootDir : cwd;
+    if (!runDir.empty())
     {
         std::string dirError;
-        if (!term->changeDir(cwd, dirError))
+        if (!term->changeDir(runDir, dirError))
         {
             fail("cwd 不可用: " + dirError);
             return;

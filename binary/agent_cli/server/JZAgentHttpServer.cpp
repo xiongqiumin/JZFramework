@@ -3819,6 +3819,12 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
                 cliBody["channelId"] = chId;
             if (!cliBody.isMember("groupContext"))
                 cliBody["groupContext"] = chatGroupPreamble(chId, bKey);
+            // 工作目录: 群聊链的产物目录 = botConfig.dir(chatDispatchMentions 从不发 rootDir)。
+            // 控制台续聊会把页面上"工作目录"框里的值带过来 —— 那可能是别的任务留下的、早就
+            // 不存在的路径(2026-12-11 实测 rootDir=C:/.../build/tmp/skroot), cli 会因为
+            // "工作目录不存在"整条拒跑, 与群聊链的目录口径也不一致。这里直接丢掉, 让 cli
+            // 按 botConfig.dir 取。
+            cliBody.removeMember("rootDir");
         }
     }
 

@@ -506,6 +506,9 @@ void JZAgentCli::submitTask(const jz_hub::TaskSubmitBody &req,
     if (root.empty())
     {
         jz_hub::TaskEndResult e;
+        // 早期拒绝(工作目录不存在 / 模型不认识 / 排队满)也必须给终态: status 空着, 任务表会停在
+        // TASK_STATE_UNSPECIFIED, 网页上就显示"结果未知"(2026-12-11 实测)。
+        e.status = "failed";
         e.error = rootError;
         if (respond) respond(e);
         return;
@@ -515,6 +518,7 @@ void JZAgentCli::submitTask(const jz_hub::TaskSubmitBody &req,
     if (model.empty())
     {
         jz_hub::TaskEndResult e;
+        e.status = "failed";        // 同上: 早期拒绝也要终态
         e.error = modelError;
         if (respond) respond(e);
         return;
@@ -536,6 +540,7 @@ void JZAgentCli::submitTask(const jz_hub::TaskSubmitBody &req,
         if (!error.empty())
         {
             jz_hub::TaskEndResult e;
+            e.status = "failed";    // bot 目录/模型没配之类: 也要终态
             e.error = error;
             if (respond) respond(e);
             return;
@@ -546,6 +551,7 @@ void JZAgentCli::submitTask(const jz_hub::TaskSubmitBody &req,
     if (cap <= 0 || (int)m_pending.size() >= cap)
     {
         jz_hub::TaskEndResult e;
+        e.status = "failed";        // 排队满 = 这条没被接收, 同样是终态
         e.error = "所有任务都在跑, 且排队已满(" + std::to_string(m_pending.size()) + "/" +
                   std::to_string(cap) + "), 稍后重试";
         e.queue_full = true;

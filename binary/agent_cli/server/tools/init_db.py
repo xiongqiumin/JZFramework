@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS bots (
  tools_json TEXT NOT NULL DEFAULT '[]',
  memory_override INTEGER NOT NULL DEFAULT -1,
  enabled INTEGER NOT NULL DEFAULT 1,
+ -- edit = 只在 server 上; deployed = 定义已下发到它那台 cli(与 JZAgentChatStore 的 readBot 同一个列)
+ phase TEXT NOT NULL DEFAULT 'edit',
  created_at INTEGER NOT NULL DEFAULT 0,
  updated_at INTEGER NOT NULL DEFAULT 0,
  created_by TEXT
@@ -142,6 +144,18 @@ def hash_password(password: str):
 
 
 
+def ensure_columns(conn) -> None:
+    """老库补列: CREATE TABLE IF NOT EXISTS 只建表, 不会给已存在的表加列。
+
+    bots.phase 是后加的(edit/deployed), 旧库没有它时 server 建 bot 会直接
+    "table bots has no column named phase" —— 所以这里必须现场补上。
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(bots)")}
+    if "phase" not in cols:
+        conn.execute("ALTER TABLE bots ADD COLUMN phase TEXT NOT NULL DEFAULT 'edit'")
+        print("[migrate] bots.phase 已补上(默认 edit)")
+
+
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -172,6 +186,7 @@ def main() -> int:
     conn = sqlite3.connect(db_path)
     try:
         conn.executescript(SCHEMA)
+        ensure_columns(conn)
         conn.commit()
 
         row = conn.execute("SELECT id FROM users WHERE name=?", (args.name,)).fetchone()

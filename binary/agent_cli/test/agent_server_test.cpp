@@ -1038,9 +1038,10 @@ private:
                 std::string has = "no";
                 const Json::Value &members = j["members"];
                 if (members.isArray())
+                    // 字段名是 userId(/api/space/members 的输出); 早先误写成 refId, 一直打印 no
                     for (Json::ArrayIndex i = 0; i < members.size(); ++i)
                         if (members[i].get("kind", "").asString() == "user" &&
-                            members[i].get("refId", "").asString() == m_customerId)
+                            members[i].get("userId", "").asString() == m_customerId)
                             has = "yes";
                 jzDebug().nospace() << clr(CLR_GRAY) << "[server_test] 右侧群成员列表已包含客户: "
                                     << has.c_str() << clr(CLR_RESET);
@@ -1225,8 +1226,18 @@ private:
         }
         m_verifyOk = true;
         m_verifyOutput = out;
+        // 通过也把脚本输出打出来: 冒烟脚本的判据(条数/延迟分布/广播计数)就写在这几行里,
+        // 只在失败时打印等于"通过就看不见数据" —— 并发用例尤其需要这组数字。
         jzDebug().nospace() << clr(CLR_GRAY) << "[server_test] 页面产物验证通过: " << cmd
                             << clr(CLR_RESET);
+        {
+            std::string line;
+            std::istringstream ss(out);
+            while (std::getline(ss, line))
+                if (!line.empty())
+                    jzDebug().nospace() << clr(CLR_GRAY) << "    " << line.c_str()
+                                        << clr(CLR_RESET);
+        }
         stepJudge();
     }
 

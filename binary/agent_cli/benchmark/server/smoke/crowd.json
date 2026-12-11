@@ -1,0 +1,10 @@
+{
+  "name": "smoke_crowd",
+  "purpose": "并发冒烟: setup 用管理员邀请再注册到 20~50 人(默认 30, 环境变量 JZ_CROWD_USERS), 全部拉进同一个群, 然后所有人用 Barrier 同时发言(每人 JZ_CROWD_ROUNDS 轮, 默认 2), 期间开几条 /api/events 长连接。verify 核对: 每条发言恰好落库一条且作者正确、seq 唯一严格递增、群列表计数同源、每条 SSE 都收齐、零失败、p95 延迟在阈值内。不吃模型(发言不 @bot), C++ 的 case.prompt 才是那条真实 @ 链路, 所以可以挂在假 LLM 上跑。",
+  "prompt": "并发冒烟收尾：回一句 ok 就行。CROWD-SMOKE-TAIL",
+  "maxAttempts": 1,
+  "timeout": 180,
+  "setup": "crowd_setup.py",
+  "verify": "python ${data}/smoke/crowd_verify.py --server ${server} --token ${token} --channel ${channel} --space ${space} --customer-token ${customerToken} --customer-id ${customerId} --customer-name ${customerName} --root ${root} --data ${data}",
+  "retryHint": ""
+}

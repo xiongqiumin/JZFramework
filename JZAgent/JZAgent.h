@@ -310,9 +310,12 @@ public:
     std::string dumpToolsPrompt();
 
     // ---- 上下文指纹 ----
-    // contextHash(): 这一轮要发给大模型的**完整上下文**(system + 本代历史, 见 buildContext)
-    // 的 sha256(紧凑 JSON)。cli 每轮回传后把它交给 server 存进 ctx 快照; 下次派活 server 把
-    // 快照 + 这个 hash 一起发回来, cli 加载后重算一遍 —— 不一致就判"上下文被改过", 直接失败。
+    // contextHash(): 这一轮要发给大模型的**完整 payload**(messages: system + 本代历史,
+    // 见 buildContext; **tools: 函数表**, 见 buildTools)的 sha256(紧凑 JSON)。
+    // ⚠ tools 必须算进来: 模型看到的就是 messages + tools 两段, 只算 messages 的话"换了工具"
+    //   这种改动会漏检(2026-12-11 用户指出)。
+    // cli 每轮回传后把它交给 server 存进 ctx 快照; 下次派活 server 把快照 + 这个 hash 一起
+    // 发回来, cli 加载后重算一遍 —— 不一致就判"上下文被改过", 直接失败。
     // 不含 token usage 之类易变字段(见 buildContext 的裁剪), 所以同一份上下文算出来必然相同。
     std::string contextHash() const;
     // 最近一次真实对话请求(不含压缩请求)算出来的值; 空 = 还没发过请求。

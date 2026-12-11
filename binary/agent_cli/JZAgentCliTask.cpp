@@ -1085,10 +1085,10 @@ void JZAgentCliTask::attachGroupTools()
 }
 
 // 工具用法说明: 一律写进**工具描述**, 不写进 system prompt。
-//   system prompt 参与上下文指纹(JZAgent::contextHash = sha256(system + history)):
-//   里面只要出现会随配置变的内容(权限档 / 程序表 / 节点清单 / 工作目录 / 工具白名单…),
-//   改一个设置就会让正在进行的群聊下一轮被判"快照指纹与本地重算不一致"而失败。
-//   工具的 description 随函数表下发, 但**不进指纹** —— "用法/能力/本机配置"都放这里。
+//   system prompt 与工具表**都**参与上下文指纹(contextHash = sha256(messages + tools)),
+//   但分工不同: prompt 只放"JZAgent 本身"的固定内容(persona / 通用规则 / 群背景约定),
+//   工具的能力、用法、本机配置(工作目录/权限档/程序表/节点)跟着各自的工具描述走 ——
+//   同一类信息只有一个出处, 改设置时不会出现"prompt 改了、工具描述没改"的半截状态。
 static void appendToolNote(JZAgentTool *tool, const string &note)
 {
     if (!tool || note.empty())

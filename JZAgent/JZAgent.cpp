@@ -783,10 +783,17 @@ Json::Value JZAgent::buildContext() const
     return messages;
 }
 
-// 完整 payload 的指纹: 历史一变它就变, 用来精确对账"这一轮到底发了什么"。
+// 完整 payload 的指纹: 历史或工具表一变它就变, 用来精确对账"这一轮到底发了什么"。
+// ⚠ **工具必须一起算**: 模型看到的是 messages + tools 两段, 只有 messages 进指纹的话,
+//   换了工具(白名单/权限档/节点/工具描述/技能)这一轮和上一轮在模型眼里已经不是同一份
+//   payload 了, 却会被判成"一致" —— 那是漏检(2026-12-11 用户指出)。工具表按注册顺序
+//   拼装, 同一条任务链上每轮完全一致, 所以不会引入假的不一致。
 std::string JZAgent::contextHash() const
 {
-    return hashJsonCompact(buildContext());
+    Json::Value payload(Json::objectValue);
+    payload["messages"] = buildContext();
+    payload["tools"] = buildTools();
+    return hashJsonCompact(payload);
 }
 
 // 构建大模型所需的工具JSON结构（逻辑不变，序列化函数已更新）
@@ -863,9 +870,9 @@ void JZAgent::llmRequest()
     // 构建消息上下文
     Json::Value messages = buildContext();
     request_body["messages"] = messages;
-    // 上下文指纹: 精确到本轮 payload(system + 本代历史), 随 context_history 回传给 server。
+    // 上下文指纹: 精确到本轮 payload(system + 本代历史 + 工具表), 随 context_history 回传给 server。
     // 两者都写日志: 排查"缓存没命中/提示词被改"时直接比对相邻两轮即可。
-    m_lastContextHash = hashJsonCompact(messages);
+    m_lastContextHash = contextHash();
     jzInfo().noquote() << "LLM[round " << m_currentRound << "] contextHash=" << m_lastContextHash.c_str()
                        << " messages=" << (int)messages.size()
                        << " systemBytes=" << (int)(m_systemPrompt.size() + buildSkillSummary().size());

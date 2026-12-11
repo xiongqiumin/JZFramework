@@ -1058,9 +1058,10 @@ void JZAgentCliTask::attachGroupTools()
     // 拿回一句"当前任务不在群聊里"。判定时机只能在 runTask —— channelId 是随请求来的。
     // 只需要"挂"这一个方向: 任务对象是一次性的(acquireTask 新建, dispatchTo 回包即 releaseTask),
     // 一台 task 只跑一次 runTask, channelId 定了就不会变, 不存在"上一轮在群、这一轮不在群"。
-    auto add = [this](const std::string &name, JZAgentTool *tool)
+    auto add = [this](const std::string &name, JZAgentTool *tool,
+                      bool ignoreWhitelist = false)
     {
-        if (!toolAllowed(name) || m_agent->tool(name))
+        if ((!ignoreWhitelist && !toolAllowed(name)) || m_agent->tool(name))
         {
             delete tool;
             return;
@@ -1068,10 +1069,18 @@ void JZAgentCliTask::attachGroupTools()
         m_agent->addTool(tool);
         m_tools.push_back(tool);
     };
-    //   group_info 群信息(群名/成员/最近聊天/文件空间), 数据在 server 聊天库, 借 hub 问一次;
+    //   group_info 群信息(群名/简介/成员/最近聊天/文件空间+链接口径), 数据在 server 聊天库,
+    //              借 hub 问一次;
     //   call_bot   群里的 bot 把任务交给同群另一个 bot, 异步回收(server 叫醒)。
     // 群由任务上下文(m_publishChannelId)决定, 模型改不了、也没有越界面。
-    add("group_info", new JZGroupInfoTool(this));
+    //
+    // ⚠ group_info **不受 bot 工具白名单约束**: system prompt 的群背景已经不给群名/简介/
+    //   文件下载前缀了(那些会变, 进了 system prompt 就会让在聊会话的上下文指纹失效),
+    //   而是让它"一律用 group_info 现查"。提示词这么写, 就必须真给它 —— 否则又变成
+    //   "让你去调一个不存在的 tool"(2026-12-11 实测: bot 拿不到它, 就去 grep 文件系统、
+    //   翻 sqlite 找群名, 既浪费又答旧)。它只读、且只能查当前任务的群, 不扩大权限。
+    // call_bot 是"能不能派活"的能力, 仍然按白名单。
+    add("group_info", new JZGroupInfoTool(this), /*ignoreWhitelist=*/true);
     add("call_bot", new JZBotCallTool(this));
 }
 
@@ -1306,6 +1315,16 @@ string JZAgentCliTask::buildSystemPrompt() const
                     "第三方库这类需要实时信息的问题。\n";
         if (allowed("web_fetch"))
             text += "  web_fetch      抓取某个 URL 的正文(转纯文本), 与 web_search 配合看某条结果的详情。\n";
+    }
+    // 群内任务: group_info 是"群名/简介/成员/文件链接"的唯一入口(system prompt 里只有
+    // 不变的约定), 必须出现在工具清单里 —— 否则模型不知道该查, 会去 grep 本机文件/翻
+    // sqlite 找群名(2026-12-11 实测)。它不进 bot 白名单(见 attachGroupTools)。
+    if (!m_groupContext.empty())
+    {
+        text += "  group_info     当前群的信息(无参数): 群名/群简介/成员/最近聊天/群文件与下载链接口径。"
+                "群内任务**先查它**, 不要凭记忆、更不要翻本机文件或数据库猜群名。\n";
+        if (allowed("call_bot"))
+            text += "  call_bot       把子任务派给同群另一个 bot(异步; 它到终态后 server 会叫醒你收尾)。\n";
     }
     if (m_config.memoryEnabled && allowed("memory"))
         text += "  memory         纯文本记忆: read / append / replace; scope=global(跨任务长期) / "

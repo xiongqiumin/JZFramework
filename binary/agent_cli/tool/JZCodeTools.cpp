@@ -995,11 +995,18 @@ JZReadFileTool::JZReadFileTool()
     def.description = "读取工作区中某个文本文件的内容，带行号返回。" \
                       "展示统一按文本语义处理：UTF-8 BOM 不展示，CRLF 显示为 LF；" \
                       "可以用 start_line / line_count 只读取感兴趣的行范围（行号从 1 开始），" \
-                      "避免把大文件整篇灌进上下文；单次最多返回 2000 行，超出请分段读取。" \
+                      "避免把大文件整篇灌进上下文。" \
+                      "⭐ 有字符预算：单次最多返回 2000 行且不超过 max_chars（默认 20000 字符），" \
+                      "超出会被截断并提示下一段从哪读。" \
+                      "⚠ 压缩过的 HTML/JS 常常是**单行几 MB**，这种文件本工具只能看到开头一小段，" \
+                      "先 `wc -c` 看大小，再用 terminal_run 的 `head -c` / `grep -o` / `sed -n` 取需要的片段。" \
                       "二进制文件会被拒绝。读文件优先用本工具而不是 `cat` —— 行号 / 分段 / 编码判定 shell 都给不了。";
     def.parameters.push_back(makeParam("path", ParamType::String, "相对工作区或绝对路径"));
     def.parameters.push_back(makeParam("start_line", ParamType::Number, "起始行号（从 1 开始），默认 1"));
     def.parameters.push_back(makeParam("line_count", ParamType::Number, "读取多少行，0 或省略表示读到文件末尾"));
+    def.parameters.push_back(makeParam("max_chars", ParamType::Number,
+                                       "本次返回的最大字符数（默认 20000，范围 500~200000）；"
+                                       "大文件超过就分段，别一次全读"));
     def.required_parameters.push_back("path");
     setToolDefine(def);
 }
@@ -1014,8 +1021,15 @@ void JZReadFileTool::call(const ToolCall &params)
     }
     int startLine = params.params.get("start_line", 1).asInt();
     int lineCount = params.params.get("line_count", 0).asInt();
+    int maxChars = params.params.get("max_chars", 20000).asInt();
     if (startLine < 1)
         startLine = 1;
+    // 字符预算: 单行几 MB 的压缩 HTML/JS 靠"行数上限"完全挡不住 —— 3.2MB 只有 5 行时
+    // 整篇会被塞进上下文, 下一轮请求体超端点网关上限就是 413(2026-12-11 实测)。
+    if (maxChars < 500)
+        maxChars = 500;
+    if (maxChars > 200000)
+        maxChars = 200000;
 
     string abs = fullPath(rel);
     DenyReason ret = checkPathPermission(ToolOperator::Read, abs);
@@ -1073,10 +1087,34 @@ void JZReadFileTool::call(const ToolCall &params)
     }
 
     string text = "文件 " + rel + "（共 " + to_string(lines.size()) + " 行）:\n";
+    int nextLine = end;
+    bool charCut = false;
     for (int i = begin; i < end; i++)
-        text += to_string(i + 1) + ": " + lines[i] + "\n";
+    {
+        const string head = to_string(i + 1) + ": ";
+        const string one = head + lines[i] + "\n";
+        const int room = maxChars - (int)text.size();
+        if ((int)one.size() <= room)
+        {
+            text += one;
+            continue;
+        }
+        // 这一行放不下: 能放多少放多少(压缩过的单行 HTML/JS 就靠这里截)
+        const int take = room - (int)head.size() - 1;   // 留一个换行
+        if (take > 0)
+            text += head + lines[i].substr(0, (size_t)take) + "\n";
+        nextLine = i + 1;
+        charCut = true;
+        break;
+    }
     if (truncated)
         text += "... 单次最多返回 " + to_string(kMaxLines) + " 行，请用 start_line / line_count 分段读取\n";
+    if (charCut)
+    {
+        text += "... 本次已达字符上限 " + to_string(maxChars) + "，从第 " + to_string(nextLine) + " 行起被截断；"
+                "继续读用 start_line=" + to_string(nextLine) + "（必要时调大 max_chars）；"
+                "单行超大的压缩文件请改用 terminal_run：`wc -c 文件` 看大小，`head -c 4000 文件` / `grep -o` 取片段\n";
+    }
 
     finish(params, true, text);
 }

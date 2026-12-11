@@ -51,6 +51,13 @@ target_link_libraries(test_frp JZFramework)
 add_executable(test_mcpserver test_mcpserver.cpp)
 target_link_libraries(test_mcpserver JZFramework)
 
+# Windows 真机 BLE 验证工具(本机需有蓝牙硬件, 故不注册 ctest, 手工运行):
+#   test_ble_win [--scan ms] [--addr xx:xx:xx:xx:xx:xx] [--svc uuid] [--chr uuid] [--write hex]
+if(HAS_JZBle)
+    add_executable(test_ble_win test_ble_win.cpp)
+    target_link_libraries(test_ble_win JZFramework)
+endif()
+
 # 注: co.test_co 的 ctest 注册在 test/co/CMakeLists.txt 里(那里才是 test_co 的 target 所在)。
 # 这里原来又写了一份同名 add_test, 同一个测试被注册两遍 —— ctest 会跑两次(两次都要花时间,
 # 失败时也在报告里出现两条)。同名测试不要重复注册。

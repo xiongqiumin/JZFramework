@@ -124,6 +124,8 @@ set(JZ_MODULE_LIST JZCore JZNet JZAgent JZAudio JZCamera JZCoroutine JZCrashRepo
 # WASM/浏览器: 走 cmake/wasm.cmake 独立分支; Android: 走 cmake/android.cmake 独立分支, 都不在这里。
 if(WIN32)
     list(APPEND JZ_MODULE_LIST JZWidget)
+    # JZBle: Windows 走 WinRT(Windows.Devices.Bluetooth) 后端, 见 JZBle/JZBleDriverWindows.cpp
+    list(APPEND JZ_MODULE_LIST JZBle)
 endif()
 
 # 共享模块(各自一个 DLL, 见 jzframework_use_modules 的 SHARED_MODULES)。

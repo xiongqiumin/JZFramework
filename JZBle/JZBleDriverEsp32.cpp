@@ -304,7 +304,7 @@ int JZBleDriverEsp32::onCentralGapEvent(struct ble_gap_event *event, void *arg)
         // 本机作为 Central 收到对端通知，按 conn_handle + attr_handle 路由到具体服务。
         uint16_t h   = event->notify_rx.conn_handle;
         uint16_t attr = event->notify_rx.attr_handle;
-        std::string addr, svc;
+        std::string addr, svc, chr;
         JZBLEService *svcPtr = nullptr;
         JZByteArray v;
         {
@@ -317,6 +317,7 @@ int JZBleDriverEsp32::onCentralGapEvent(struct ble_gap_event *event, void *arg)
                 if (hit != git->second.handleMap.end())
                 {
                     svc = hit->second.first;
+                    chr = hit->second.second;
                     auto pit = self->m_svcPtrCache.find(addr + "|" + svc);
                     if (pit != self->m_svcPtrCache.end() && event->notify_rx.om)
                         svcPtr = pit->second;
@@ -326,7 +327,7 @@ int JZBleDriverEsp32::onCentralGapEvent(struct ble_gap_event *event, void *arg)
                 v.append((const char *)event->notify_rx.om->om_data, (int)event->notify_rx.om->om_len);
         }
         if (svcPtr)
-            JZBLEService::onCharacteristicChanged(svcPtr, addr.c_str(), svc.c_str(), v);
+            JZBLEService::onCharacteristicChanged(svcPtr, addr.c_str(), svc.c_str(), chr.c_str(), v);
         break;
     }
     case BLE_GAP_EVENT_MTU:
@@ -391,12 +392,26 @@ int JZBleDriverEsp32::onGattcReadEvent(uint16_t conn_handle, const struct ble_ga
 {
     auto *d = (JZBLEService *)arg;
     if (!d) return 0;
+    auto *self = g_driver;
     std::string addr = d->deviceAddress;
     std::string svc = d->m_serviceUuid.toString();
+    std::string chr;
     JZByteArray val;
     if (error->status == 0 && attr && attr->om)
         val.append((const char *)attr->om->om_data, (int)attr->om->om_len);
-    JZBLEService::onCharacteristicRead(d, addr.c_str(), svc.c_str(), val);
+    if (attr)
+    {
+        // 按值句柄找回特征 UUID: 信号里必须带上"是哪个特征", 上层才能区分
+        JZMutexLocker lk(&self->m_mutex);
+        auto git = self->m_gatt.find(addr);
+        if (git != self->m_gatt.end())
+        {
+            auto hit = git->second.handleMap.find(attr->handle);
+            if (hit != git->second.handleMap.end())
+                chr = hit->second.second;
+        }
+    }
+    JZBLEService::onCharacteristicRead(d, addr.c_str(), svc.c_str(), chr.c_str(), val);
     return 0;
 }
 
@@ -405,12 +420,25 @@ int JZBleDriverEsp32::onGattcWriteEvent(uint16_t conn_handle, const struct ble_g
 {
     auto *d = (JZBLEService *)arg;
     if (!d) return 0;
+    auto *self = g_driver;
     std::string addr = d->deviceAddress;
     std::string svc = d->m_serviceUuid.toString();
+    std::string chr;
     bool ok = (error->status == 0 || error->status == BLE_HS_EDONE);
     JZByteArray val;
     if (attr && attr->om) val.append((const char *)attr->om->om_data, (int)attr->om->om_len);
-    JZBLEService::onCharacteristicWritten(d, addr.c_str(), svc.c_str(), val, ok);
+    if (attr)
+    {
+        JZMutexLocker lk(&self->m_mutex);
+        auto git = self->m_gatt.find(addr);
+        if (git != self->m_gatt.end())
+        {
+            auto hit = git->second.handleMap.find(attr->handle);
+            if (hit != git->second.handleMap.end())
+                chr = hit->second.second;
+        }
+    }
+    JZBLEService::onCharacteristicWritten(d, addr.c_str(), svc.c_str(), chr.c_str(), val, ok);
     return 0;
 }
 

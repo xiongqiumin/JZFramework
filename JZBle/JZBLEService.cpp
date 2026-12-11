@@ -29,28 +29,28 @@ void JZBLEService::onCharacteristicsDiscovered(JZBLEService *d, const char *addr
         }
     });
 }
-void JZBLEService::onCharacteristicRead(JZBLEService *d, const char *addr, const char *svc, const JZByteArray &val)
+void JZBLEService::onCharacteristicRead(JZBLEService *d, const char *addr, const char *svc, const char *chr, const JZByteArray &val)
 {
-    std::string a(addr), s(svc);
-    runOnObject(d, [d, a, s, val]() {
+    std::string a(addr), s(svc), c(chr ? chr : "");
+    runOnObject(d, [d, a, s, c, val]() {
         if (a == d->deviceAddress && s == d->m_serviceUuid.toString())
-            d->sigCharacteristicRead.emit(d->findChar(JZBluetoothUuid(s)), val);
+            d->sigCharacteristicRead.emit(d->findChar(JZBluetoothUuid(c)), val);
     });
 }
-void JZBLEService::onCharacteristicWritten(JZBLEService *d, const char *addr, const char *svc, const JZByteArray &val, bool)
+void JZBLEService::onCharacteristicWritten(JZBLEService *d, const char *addr, const char *svc, const char *chr, const JZByteArray &val, bool)
 {
-    std::string a(addr), s(svc);
-    runOnObject(d, [d, a, s, val]() {
+    std::string a(addr), s(svc), c(chr ? chr : "");
+    runOnObject(d, [d, a, s, c, val]() {
         if (a == d->deviceAddress && s == d->m_serviceUuid.toString())
-            d->sigCharacteristicWritten.emit(d->findChar(JZBluetoothUuid(s)), val);
+            d->sigCharacteristicWritten.emit(d->findChar(JZBluetoothUuid(c)), val);
     });
 }
-void JZBLEService::onCharacteristicChanged(JZBLEService *d, const char *addr, const char *svc, const JZByteArray &val)
+void JZBLEService::onCharacteristicChanged(JZBLEService *d, const char *addr, const char *svc, const char *chr, const JZByteArray &val)
 {
-    std::string a(addr), s(svc);
-    runOnObject(d, [d, a, s, val]() {
+    std::string a(addr), s(svc), c(chr ? chr : "");
+    runOnObject(d, [d, a, s, c, val]() {
         if (a == d->deviceAddress && s == d->m_serviceUuid.toString())
-            d->sigCharacteristicChanged.emit(d->findChar(JZBluetoothUuid(s)), val);
+            d->sigCharacteristicChanged.emit(d->findChar(JZBluetoothUuid(c)), val);
     });
 }
 void JZBLEService::onDescriptorRead(JZBLEService *d, const char *, const char *, const char *, const JZByteArray &val)

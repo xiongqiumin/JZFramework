@@ -42,10 +42,11 @@ public:
     std::string     deviceAddress;
 
     // 静态分发方法（供驱动回调路由，参数为本服务对象指针）
+    // ⚠ 读/写/通知必须带 charUuid: 信号里要发出"是哪个特征", 只靠 svcUuid 找不到特征
     static void onCharacteristicsDiscovered(JZBLEService *d, const char *addr, const char *svcUuid);
-    static void onCharacteristicRead(JZBLEService *d, const char *addr, const char *svcUuid, const JZByteArray &value);
-    static void onCharacteristicWritten(JZBLEService *d, const char *addr, const char *svcUuid, const JZByteArray &value, bool ok);
-    static void onCharacteristicChanged(JZBLEService *d, const char *addr, const char *svcUuid, const JZByteArray &value);
+    static void onCharacteristicRead(JZBLEService *d, const char *addr, const char *svcUuid, const char *charUuid, const JZByteArray &value);
+    static void onCharacteristicWritten(JZBLEService *d, const char *addr, const char *svcUuid, const char *charUuid, const JZByteArray &value, bool ok);
+    static void onCharacteristicChanged(JZBLEService *d, const char *addr, const char *svcUuid, const char *charUuid, const JZByteArray &value);
     static void onDescriptorRead(JZBLEService *d, const char *addr, const char *svcUuid, const char *charUuid, const JZByteArray &value);
     static void onDescriptorWritten(JZBLEService *d, const char *addr, const char *svcUuid, const char *charUuid, const JZByteArray &value, bool ok);
 

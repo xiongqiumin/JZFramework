@@ -430,7 +430,7 @@ void JZBleDriverSimulator::onRecv(const JZSimPack &pack)
                 m_readCtx.erase(cit);
             }
         }
-        if (d) JZBLEService::onCharacteristicRead(d, addr.c_str(), svc.c_str(), val);
+        if (d) JZBLEService::onCharacteristicRead(d, addr.c_str(), svc.c_str(), chr.c_str(), val);
         break;
     }
     case SIM_EVT_WRITE_RESULT: {
@@ -454,7 +454,7 @@ void JZBleDriverSimulator::onRecv(const JZSimPack &pack)
                 m_writeCtx.erase(cit);
             }
         }
-        if (d) JZBLEService::onCharacteristicWritten(d, addr.c_str(), svc.c_str(), val, true);
+        if (d) JZBLEService::onCharacteristicWritten(d, addr.c_str(), svc.c_str(), chr.c_str(), val, true);
         break;
     }
     case SIM_EVT_NOTIFY_RX: {
@@ -476,7 +476,7 @@ void JZBleDriverSimulator::onRecv(const JZSimPack &pack)
             if (cit != m_ntfCtx.end())
                 d = cit->second.d;
         }
-        if (d) JZBLEService::onCharacteristicChanged(d, addr.c_str(), svc.c_str(), val);
+        if (d) JZBLEService::onCharacteristicChanged(d, addr.c_str(), svc.c_str(), chr.c_str(), val);
         break;
     }
     case SIM_EVT_CHAR_WRITTEN: {

@@ -3,6 +3,9 @@
 
 #ifdef HAS_JZBle
 #include "JZBleDriver.h"
+#if defined(_WIN32) && !defined(ESP_PLATFORM)
+#include "JZBleDriverWindows.h"
+#endif
 #endif
 #ifdef HAS_JZWifi
 #include "JZWifiDriver.h"
@@ -138,6 +141,9 @@ static void jzDriverInitBle()
     JZBleDriver::setInstance(new JZBleDriverEsp32());
 #elif defined(HAS_JZSimulator)
     JZBleDriver::setInstance(new JZBleDriverSimulator());
+#elif defined(_WIN32)
+    // 桌面 Windows: 真蓝牙(WinRT)。本机蓝牙关掉/无适配器时不报错, 只在扫描时通过 sigError 告知。
+    JZBleDriver::setInstance(new JZBleDriverWindows());
 #endif
 #endif
 }

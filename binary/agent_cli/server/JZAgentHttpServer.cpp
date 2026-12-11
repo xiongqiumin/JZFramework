@@ -3794,6 +3794,34 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     else
         m_cliLink->recordCreate(taskId, agentId, body, origin, parentTaskId);
 
+    // 群聊来源任务链的"接着说"(控制台 / 接口直连): 请求体里没有 bot / botConfig /
+    // channelId / groupContext —— 前端并不知道这些。但它们全都进 cli 的 system prompt
+    // (bot 人格、工作目录 botConfig.dir、群背景块、group_info 工具行), 少一项这一轮的
+    // 提示词就与上一轮不同, cli 重算上下文指纹必然对不上, 直接被判"上下文校验失败"
+    // (2026-12-11 实测: 控制台对群聊任务续一句 → 校验失败)。
+    // 所以按任务记录把这几项补齐, 保证同一条链每一轮的 system prompt 字节一致。
+    if (contRec && contRec->origin == "chat" && contRec->billing.isObject())
+    {
+        const string chId = contRec->billing.get("channelId", "").asString();
+        const string bKey = contRec->billing.get("botKey", "").asString();
+        if (!chId.empty() && !bKey.empty())
+        {
+            Json::Value bot;
+            string botAgentId, botId;
+            if (findBot(bKey, bot, botAgentId, botId))
+            {
+                if (!cliBody.isMember("bot"))
+                    cliBody["bot"] = bKey;
+                if (!cliBody.isMember("botConfig"))
+                    cliBody["botConfig"] = bot;      // 与 chatDispatchMentions 同一份 bots 行
+            }
+            if (!cliBody.isMember("channelId"))
+                cliBody["channelId"] = chId;
+            if (!cliBody.isMember("groupContext"))
+                cliBody["groupContext"] = chatGroupPreamble(chId, bKey);
+        }
+    }
+
     // 续会话: 这条会话的对话快照(没有 = 新会话)。cli 端一次性任务对象, 必须显式带过去。
     // 读出来先过单包预算: 超限就在应用层裁历史, 不让 formatPacket 撞 FATAL。
     JZAgentCliServer::TaskRecord *recCtx = m_cliLink->findTask(taskId);

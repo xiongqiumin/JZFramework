@@ -3689,6 +3689,10 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
         cliBody["bot"] = wantBot;
         if (body.isMember("botConfig") && body["botConfig"].isObject())
             cliBody["botConfig"] = body["botConfig"];
+        // bot 任务的工作目录**只**由 botConfig.dir 决定(相对 cli rootDir), 请求里带来的
+        // rootDir 一律丢掉: 它可能是前端记着的旧目录(工作区选择器的 localStorage),
+        // 早被删了就会让整条任务"工作目录不存在"; 而且会把 bot 目录拼到一个别的根下面。
+        cliBody.removeMember("rootDir");
     }
 
     // 群聊位置: 把 channelId 原样透传给 cli —— 工具按它把产物落到对应群的空间。

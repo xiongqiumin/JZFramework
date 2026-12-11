@@ -342,6 +342,17 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
             return nullptr;
         }
         root = isAbsPath(bot->dir) ? bot->dir : (root + "/" + bot->dir);
+        // bot 的 dir 就是它**唯一的工作目录**(产物、.jzagent/memory 都跟着它走)。部署会预建,
+        // 但新建 bot / 换机器 / 手工删掉时可能没有 —— 不存在就建出来: 否则 terminal_run
+        // 第一条命令就因为"工作目录不存在"整条失败, 模型只能先用 write_file 造目录(实测烧
+        // 十几轮工具调用)。
+        if (!JZFileInfo(root).isDir())
+        {
+            JZDir mk;
+            mk.mkpath(root);
+            if (!JZFileInfo(root).isDir())
+                jzWarning() << "bot 工作目录建不出来: " << root.c_str();
+        }
         root = codeNormalizePath(root);
     }
     // **不复用任务对象**: 一个任务 = 一个全新的 JZAgent + 终端 + 工具表 + 系统提示。

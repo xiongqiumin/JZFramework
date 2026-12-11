@@ -75,7 +75,8 @@ const char *kTaskDbSchema =
     " start_ms INTEGER DEFAULT 0, end_ms INTEGER DEFAULT 0, status_ms INTEGER DEFAULT 0,"
     " event_seq INTEGER DEFAULT 0,"
     " submitter_id TEXT, billing_json TEXT,"
-    " usage_json TEXT, usage_turn_json TEXT, payload_json TEXT NOT NULL"
+    " usage_json TEXT, usage_turn_json TEXT, payload_json TEXT NOT NULL,"
+    " model_name TEXT"
     ");"
     "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status_ms DESC);"
     "CREATE INDEX IF NOT EXISTS idx_tasks_agent_state ON tasks(agent_id, state);"
@@ -131,7 +132,8 @@ bool JZAgentTaskStore::open(std::string *error)
         m_db = nullptr;
         return false;
     }
-    // 不做老库兼容迁移: 结构变了直接删掉 data/tasks.db 让它重建。
+    // 老库补列: 失败(列已存在)直接忽略 —— 任务历史不该为了加一列被删掉。
+    m_db->exec("ALTER TABLE tasks ADD COLUMN model_name TEXT;");
     return true;
 }
 
@@ -155,7 +157,7 @@ bool JZAgentTaskStore::load(std::vector<JZAgentTaskRecord> &records, std::string
                    "SELECT task_id, agent_id, state, context_id, project, origin, parent_task_id,"
                    " prompt, verify_cmd, error, last_event_type, rounds, round,"
                    " start_ms, end_ms, status_ms, event_seq, submitter_id, billing_json,"
-                   " usage_json, usage_turn_json, payload_json"
+                   " usage_json, usage_turn_json, payload_json, model_name"
                    " FROM tasks ORDER BY ord ASC")) {
         if (error)
             *error = q.lastError();
@@ -188,6 +190,7 @@ bool JZAgentTaskStore::load(std::vector<JZAgentTaskRecord> &records, std::string
         r.usage = jsonFromStoredText(q.columnText(19));
         r.usageTurn = jsonFromStoredText(q.columnText(20));
         r.payloadJson = q.columnText(21);
+        r.modelName = q.columnText(22);
         r.detailLoaded = false;
 
         // 上次进程没等到回包就退出了: 非终态一律按未完成取消处理。
@@ -223,6 +226,10 @@ void JZAgentTaskStore::ensureDetail(JZAgentTaskRecord &r) const
     if (!r.usageTurn.isObject())
         r.usageTurn = meta.get("usage_turn", Json::Value());
     r.eventSeq = meta.get("eventSeq", 0).asInt();
+    if (r.modelName.empty())
+        r.modelName = meta.get("modelName", "").asString();
+    if (r.accountName.empty())
+        r.accountName = meta.get("account", "").asString();
     r.payloadJson.clear();
 }
 
@@ -267,6 +274,7 @@ void JZAgentTaskStore::upsert(JZAgentTaskRecord &r)
         q.bind(base++, usage);
         q.bind(base++, usageTurn);
         q.bind(base++, payload);
+        q.bind(base++, r.modelName);
     };
 
     JZSqlQuery update;
@@ -275,9 +283,9 @@ void JZAgentTaskStore::upsert(JZAgentTaskRecord &r)
                        "parent_task_id=?,prompt=?,verify_cmd=?,error=?,last_event_type=?,"
                        "rounds=?,round=?,start_ms=?,end_ms=?,status_ms=?,event_seq=?,"
                        "submitter_id=?,billing_json=?,"
-                       "usage_json=?,usage_turn_json=?,payload_json=? WHERE task_id=?")) {
+                       "usage_json=?,usage_turn_json=?,payload_json=?,model_name=? WHERE task_id=?")) {
         bindColumns(update, 1);
-        update.bind(22, r.taskId);
+        update.bind(23, r.taskId);
         update.step();
         if (m_db->changes() > 0)
             return;
@@ -289,8 +297,8 @@ void JZAgentTaskStore::upsert(JZAgentTaskRecord &r)
                         "parent_task_id,prompt,verify_cmd,error,last_event_type,"
                         "rounds,round,start_ms,end_ms,status_ms,event_seq,"
                         "submitter_id,billing_json,"
-                        "usage_json,usage_turn_json,payload_json)"
-                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                        "usage_json,usage_turn_json,payload_json,model_name)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
         jzWarning() << "任务库写入准备失败:" << insert.lastError();
         return;
     }

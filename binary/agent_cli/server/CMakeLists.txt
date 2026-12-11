@@ -9,6 +9,8 @@ add_executable(agent_cli_server
     JZAgentHttpServer.cpp
     JZAgentCliServer.h
     JZAgentCliServer.cpp
+    JZAccountPool.h
+    JZAccountPool.cpp
     JZAgentTaskStore.h
     JZAgentTaskStore.cpp
     JZAgentChatStore.h

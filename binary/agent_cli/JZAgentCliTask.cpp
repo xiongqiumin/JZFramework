@@ -1590,6 +1590,21 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
         if (respond) respond(e);
         return;
     }
+    // 图片能力由模型定义声明(server 号池); 不支持就别收图 —— 静默丢图最难查。
+    if (!images.empty())
+    {
+        const JZCliModelEntry *entry = m_config.model.find(m_config.selectedModel);
+        if (entry && !entry->vision)
+        {
+            jz_hub::TaskEndResult e;
+            // 配置性质的拒绝: rejected(不是这条任务失败, 也不该让号池号码被冷却)
+            e.status = "rejected";
+            e.error = "模型 " + m_config.selectedModel +
+                      " 不支持图片输入(号池里的模型定义未开 vision)";
+            if (respond) respond(e);
+            return;
+        }
+    }
     std::string prompt = extractUserText(req);
     // 主动压缩任务: 只压缩上下文, 不需要用户文字(compress_only 免于空任务检查)。
     m_compressOnly = req.compress_only;

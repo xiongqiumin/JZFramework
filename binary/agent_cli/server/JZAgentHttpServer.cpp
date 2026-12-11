@@ -234,6 +234,24 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
             cs >> tc;
             submit.body.context = JZOptional<jz_hub::TaskContext>::Some(tc);
         }
+        // 号池借到的模型端点(server 自己填的, 不是提交方给的): 端点/token/上下文/能力一次带走
+        if (body.isMember("llm") && body["llm"].isObject())
+        {
+            const Json::Value &lj = body["llm"];
+            JZJsonStream ls(&lj);
+            jz_hub::LlmModel lm;
+            ls.readMemberDefault("name", lm.name, string());
+            ls.readMemberDefault("url", lm.url, string());
+            ls.readMemberDefault("token", lm.token, string());
+            ls.readMemberDefault("contextWindow", lm.contextWindow, (int32_t)0);
+            ls.readMemberDefault("thinking", lm.thinking, string());
+            {
+                bool v = false;
+                ls.readMemberDefault("vision", v, false);
+                lm.vision = v;
+            }
+            submit.body.llm = JZOptional<jz_hub::LlmModel>::Some(lm);
+        }
     }
     return hubPackSendable(&submit);
 }
@@ -1125,6 +1143,48 @@ bool JZAgentHttpServer::init(const JZCliServerConfig &config, std::string &error
     // 模型清单是 server 的: cli 配置文件里不再有 llm, 连上来之后由我们下发(唯一模型真源)
     m_llm = config.llm;
 
+    // 号池(可选): 配了就在启动时建起来。配错直接启动失败 —— 带病上线只会让每条任务都莫名失败。
+    if (!config.poolAccounts.empty())
+    {
+        std::string poolError;
+        if (!m_pool.setAccounts(config.poolAccounts, poolError))
+        {
+            error = "号池配置有误: " + poolError;
+            return false;
+        }
+        if (!config.poolDefaultModel.empty())
+            m_pool.setDefaultModel(config.poolDefaultModel);
+
+        // 下发给 cli 的清单改成"号池里出现过的模型名"(端点取该模型的第一个号):
+        // cli 靠它校验模型名/上下文窗口, 真正每次任务用的端点与 token 由借号随任务下发。
+        m_llm.models.clear();
+        const std::vector<JZPoolAccount> accs = m_pool.snapshot();
+        for (size_t i = 0; i < accs.size(); ++i)
+            for (size_t k = 0; k < accs[i].models.size(); ++k)
+            {
+                const JZPoolModel &pm = accs[i].models[k];
+                bool dup = false;
+                for (size_t x = 0; x < m_llm.models.size(); ++x)
+                    if (m_llm.models[x].name == pm.name)
+                    {
+                        dup = true;
+                        break;
+                    }
+                if (dup)
+                    continue;
+                jz_hub::LlmModel lm;
+                lm.name = pm.name;
+                lm.url = accs[i].url;
+                lm.token = accs[i].token;
+                lm.contextWindow = pm.contextWindow;
+                lm.thinking = pm.thinking;
+                lm.vision = pm.vision;
+                m_llm.models.push_back(lm);
+            }
+        if (m_llm.selected.empty() || !m_pool.hasModel(m_llm.selected))
+            m_llm.selected = m_pool.defaultModel();
+    }
+
     // 数据目录: 空 = <exeDir>/data。任务库/群聊库/ctx/agents.json 全在它下面。
     // 任务库的数据目录由 JZAgentCliServer::loadTaskStore(dataDir()) 在 start() 时设。
 
@@ -1326,9 +1386,113 @@ void JZAgentHttpServer::onCliTaskEvent(const std::string &taskId, const std::str
     chatOnTaskEvent(taskId, type, evData);
 }
 
+// ---------------------------------------------------------------------------
+// 号池接线: 借号(下发端点) / 结算(回填成本与成败) / 退租(没发出去)
+// ---------------------------------------------------------------------------
+
+bool JZAgentHttpServer::injectTaskLlm(const std::string &taskId, Json::Value &cliBody,
+                                      std::string &error)
+{
+    if (m_pool.empty())
+        return true;   // 没配号池: 沿用 llm 清单(老路径)
+
+    // 模型名: 任务指定 > bot 固定模型 > 号池默认(bot 只要声明模型名, 端点在这里选)
+    std::string model = cliBody.get("modelName", "").asString();
+    if (model.empty() && cliBody.isMember("botConfig") && cliBody["botConfig"].isObject())
+        model = cliBody["botConfig"].get("model", "").asString();
+    if (model.empty())
+        model = m_pool.defaultModel();
+    if (model.empty())
+    {
+        error = "号池里没有可用模型(给 pool.accounts[].models 配一条)";
+        return false;
+    }
+
+    // 粘性键 = 会话(contextId): 多轮对话落在同一个号上才吃得到 prompt cache。
+    std::string sessionKey;
+    if (JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId))
+        sessionKey = rec->contextId;
+    if (sessionKey.empty())
+        sessionKey = taskId;
+
+    const std::string botId = cliBody.get("bot", "").asString();
+    std::string borrowError;
+    const JZAccountLease lease = m_pool.borrow(botId, sessionKey, model,
+                                               m_config.poolMaxInflight, borrowError);
+    if (!lease.valid)
+    {
+        error = borrowError;
+        return false;
+    }
+    if (lease.modelInfo.contextWindow <= 0)
+    {
+        m_pool.release(lease.accountName);
+        error = "模型 " + model + " 在号 " + lease.accountName + " 上没有配 contextWindow";
+        return false;
+    }
+
+    Json::Value llm(Json::objectValue);
+    llm["name"] = model;
+    llm["url"] = lease.url;
+    llm["token"] = lease.token;
+    llm["contextWindow"] = lease.modelInfo.contextWindow;
+    llm["thinking"] = lease.modelInfo.thinking;
+    llm["vision"] = lease.modelInfo.vision;
+    cliBody["llm"] = llm;
+    cliBody["modelName"] = model;          // 让 cli 的 selectedModel 与借到的号一致
+    m_taskAccount[taskId] = lease.accountName;
+    if (JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId))
+        rec->accountName = lease.accountName;   // 任务记录里能看到"这条跑在哪个号"
+    return true;
+}
+
+void JZAgentHttpServer::settleTaskAccount(const std::string &taskId)
+{
+    std::map<std::string, std::string>::iterator it = m_taskAccount.find(taskId);
+    if (it == m_taskAccount.end())
+        return;   // 这条任务没借号(号池没启用 / 早期就拒了)
+    const std::string accName = it->second;
+    m_taskAccount.erase(it);
+
+    JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId);
+    // 取消 / 被拒 / 结果未知: 任务根本没拿模型跑起来(用户点了停、参数不对、cli 早期拒绝),
+    // 都不是号的错 —— 只退租, 不冷却。只有真的跑过并失败才计入号的健康度。
+    const std::string state = rec ? rec->state : std::string();
+    if (state == "TASK_STATE_CANCELED" || state == "TASK_STATE_REJECTED" ||
+        state == "TASK_STATE_UNSPECIFIED")
+    {
+        m_pool.release(accName);
+        return;
+    }
+
+    JZAccountUsage usage;
+    usage.success = (rec && rec->state == "TASK_STATE_COMPLETED");
+    if (rec && rec->billing.isObject())
+    {
+        usage.cost = rec->billing.get("cost", 0).asDouble();
+        usage.requests = rec->billing.get("requests", 0).asInt();
+    }
+    if (!usage.success)
+        usage.error = rec ? rec->error : std::string("任务未完成");
+    // "要不要换号"由下一次 borrow 决定, 这里只负责把状态喂回去
+    const JZResult<bool> r = m_pool.settle(accName, usage);
+    if (r.isError())
+        jzWarning() << "号池结算失败:" << r.errorMessage().c_str() << " task=" << taskId.c_str();
+}
+
+void JZAgentHttpServer::releaseTaskAccount(const std::string &taskId)
+{
+    std::map<std::string, std::string>::iterator it = m_taskAccount.find(taskId);
+    if (it == m_taskAccount.end())
+        return;
+    m_pool.release(it->second);
+    m_taskAccount.erase(it);
+}
+
 void JZAgentHttpServer::onCliTaskEnd(const std::string &taskId, const Json::Value &result)
 {
     // 记录/计费/终态已由 cli 通信类落好; 这里做 SSE 终态 + 群聊回帖 + 挂起请求回包。
+    settleTaskAccount(taskId);   // 号池: 成本/成败回填(要在 billing 算完之后)
     JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId);
     if (rec)
     {
@@ -1381,6 +1545,7 @@ void JZAgentHttpServer::onCliTaskFailed(const std::string &taskId, const std::st
                                         const std::string &error)
 {
     // 失败记录已由 cli 通信类落好; 这里只推 SSE 终态 + 补竞态窗口漏掉的插队消息。
+    settleTaskAccount(taskId);   // 号池: 失败/超时也要结算(该冷却的冷却)
     JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId);
     if (rec)
     {
@@ -3882,6 +4047,17 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     // 取上下文时从最后一条 summary 开始截 —— 摘要在内, 它前面的都是被压缩掉的旧消息。
     trimHistoryToLastSummary(submitCtx);
 
+    // 号池借号: 把这次任务要用的端点/token/能力塞进 cliBody["llm"]。
+    // 池没配 = 空操作(沿用 llm 清单的老路径, 兼容测试/独立运行)。
+    if (!injectTaskLlm(taskId, cliBody, error))
+    {
+        error = "任务 " + taskId + ": " + error;
+        ack["error"] = error;
+        ack["taskId"] = taskId;
+        m_cliLink->recordFail(taskId, kStateFailed, error);
+        return 503;
+    }
+
     JZHubPackTaskSubmit submit;
     if (!fitTaskSubmitContext(submitCtx, cliBody, taskId, submit, error))
     {
@@ -3889,6 +4065,7 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
         ack["error"] = error;
         ack["taskId"] = taskId;
         m_cliLink->recordFail(taskId, kStateFailed, error);
+        releaseTaskAccount(taskId);   // 没发出去: 只退还租约, 不动号的状态
         return 413;
     }
     if (submitCtx.isObject())

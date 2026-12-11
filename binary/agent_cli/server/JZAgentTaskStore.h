@@ -19,6 +19,11 @@ struct JZAgentTaskRecord
     std::string error;
     std::string contextId;
     std::string project;
+    // 实际使用的模型名: 提交时解析一次(任务 modelName > bot 固定模型 > server 默认),
+    // 落进 payload JSON 的 metadata, 控制台/任务记录据此显示"这条跑的是哪个模型"。
+    std::string modelName;
+    // 这条任务实际借到的号(号池账号代号); 空 = 没走号池。只进 payload meta, 不单开库列。
+    std::string accountName;
     std::string origin;
     std::string parentTaskId;
     std::string lastEventType;

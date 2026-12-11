@@ -77,6 +77,8 @@ struct JZCliModelEntry
     std::string url;
     std::string token;
     int contextWindow = 0;   // 必填正整数, 不提供全局默认值
+    std::string thinking;    // auto / on / off; 空 = 用配置里的 llm.thinking
+    bool vision = false;     // 支持图片输入(不支持时带图任务直接报错, 不静默丢图)
 };
 
 // llm.* 里只留模型候选与共用请求参数; 默认模型 = models 第一项。

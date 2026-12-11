@@ -360,6 +360,55 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
         }
     }
 
+    // pool: 号池(可选)。配了 accounts 就按任务借号 —— bot / cli 只写模型名,
+    //   端点、token、上下文窗口、"是否思考"、"是否支持图片"全部挂在号的模型声明上。
+    //   额度单位 = 元(与任务 billing.cost 同口径), <=0 不限。
+    {
+        const Json::Value *pool = findMember(root, "", "pool", "pool");
+        if (pool && pool->isObject())
+        {
+            readInt(root, "pool", "maxInflight", "poolMaxInflight", config.poolMaxInflight);
+            readString(root, "pool", "defaultModel", "poolDefaultModel", config.poolDefaultModel);
+            const Json::Value &accs = (*pool)["accounts"];
+            if (accs.isArray())
+            {
+                for (Json::ArrayIndex i = 0; i < accs.size(); ++i)
+                {
+                    const Json::Value &a = accs[i];
+                    if (!a.isObject())
+                        continue;
+                    JZPoolAccount p;
+                    p.name = a.get("name", "").asString();
+                    p.provider = a.get("provider", "").asString();
+                    p.url = a.get("url", "").asString();
+                    p.token = a.get("token", "").asString();
+                    p.status = a.get("status", "").asString();
+                    p.priority = a.get("priority", 100).asInt();
+                    p.quotaDaily = a.get("quotaDaily", 0).asDouble();
+                    p.quotaMonthly = a.get("quotaMonthly", 0).asDouble();
+                    const Json::Value &ms = a["models"];
+                    if (ms.isArray())
+                    {
+                        for (Json::ArrayIndex k = 0; k < ms.size(); ++k)
+                        {
+                            const Json::Value &m = ms[k];
+                            if (!m.isObject())
+                                continue;
+                            JZPoolModel pm;
+                            pm.name = m.get("name", "").asString();
+                            pm.contextWindow = m.get("contextWindow", 0).asInt();
+                            pm.thinking = m.get("thinking", "auto").asString();
+                            pm.vision = m.get("vision", false).asBool();
+                            p.models.push_back(pm);
+                        }
+                    }
+                    if (!p.name.empty())
+                        config.poolAccounts.push_back(p);
+                }
+            }
+        }
+    }
+
     // agents[]: 被管理的一系列 agent_cli
     const Json::Value *agents = findMember(root, "", "agents", "agents");
     if (agents && agents->isArray())

@@ -333,7 +333,8 @@ static bool isAbsPath(const std::string &p)
 }
 
 JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::string &wantModel,
-                                        const JZCliBotConfig *bot, std::string &error)
+                                        const JZCliBotConfig *bot, const jz_hub::LlmModel *llm,
+                                        std::string &error)
 {
     std::string root = wantRoot.empty() ? m_config.rootDir : wantRoot;
     // bot 必须自带独立目录与固定模型(管理台已强制必填): 缺一项直接报错,
@@ -397,6 +398,39 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
         cfg.toolAllow = bot->tools;
         cfg.selectedModel = bot->model;   // 上面已保证非空
         cfg.memoryEnabled = (bot->memoryOverride == 1);   // 记忆默认关
+    }
+    // 任务级模型端点(server 号池借号后下发): 端点/token/上下文/能力全部以它为准,
+    // cli 与 bot 都不再持有这些。同名条目直接替换 —— 模型名就是表里的 key。
+    if (llm)
+    {
+        if (llm->name.empty() || llm->url.empty() || llm->contextWindow <= 0)
+        {
+            error = "server 下发的模型定义不完整(需要 name/url/contextWindow): " + llm->name;
+            t->deleteLater();
+            return nullptr;
+        }
+        JZCliModelEntry e;
+        e.name = llm->name;
+        e.url = llm->url;
+        e.token = llm->token;
+        e.contextWindow = llm->contextWindow;
+        e.thinking = llm->thinking;
+        e.vision = llm->vision;
+        bool replaced = false;
+        for (auto &m : cfg.model.models)
+            if (m.name == e.name)
+            {
+                m = e;
+                replaced = true;
+                break;
+            }
+        if (!replaced)
+            cfg.model.models.insert(cfg.model.models.begin(), e);   // find() 取首个匹配
+        cfg.selectedModel = e.name;
+        // 思考开关: 模型声明优先, 空 = auto(与配置口径一致)
+        if (e.thinking == "on")        cfg.model.thinkMode = ThinkMode::On;
+        else if (e.thinking == "off")  cfg.model.thinkMode = ThinkMode::Off;
+        else                           cfg.model.thinkMode = ThinkMode::Auto;
     }
     if (!t->init(cfg, error))
     {
@@ -502,8 +536,10 @@ void JZAgentCli::pumpQueue()
         std::string error;
         // bot 定义入队时就已从请求(botConfig)解析好, 这里直接带过去(不用再查配置)
         const JZCliBotConfig *bot = m_pending.front().hasBot ? &m_pending.front().bot : nullptr;
+        const jz_hub::LlmModel *llm = m_pending.front().req.llm.isSome()
+                                          ? &m_pending.front().req.llm.value() : nullptr;
         JZAgentCliTask *t = acquireTask(m_pending.front().rootDir, m_pending.front().modelName,
-                                        bot, error);
+                                        bot, llm, error);
         if (!t)
             break;
         QueuedTask q = m_pending.front();
@@ -549,7 +585,8 @@ void JZAgentCli::submitTask(const jz_hub::TaskSubmitBody &req,
     if (m_pending.empty())
     {
         std::string error;
-        JZAgentCliTask *t = acquireTask(root, model, bot, error);
+        JZAgentCliTask *t = acquireTask(root, model, bot,
+                                        req.llm.isSome() ? &req.llm.value() : nullptr, error);
         if (t)
         {
             if (onReady)
@@ -763,6 +800,8 @@ void JZAgentCli::applyLlmConfig(const jz_hub::LlmConfig &llm)
         e.url = str_trimmed(m.url);
         e.token = str_trimmed(m.token);
         e.contextWindow = m.contextWindow;
+        e.thinking = str_trimmed(m.thinking);
+        e.vision = m.vision;
         if (e.name.empty() || e.url.empty() || e.contextWindow <= 0)
         {
             jzWarning().noquote().nospace() << "模型配置被忽略(缺 name/url/contextWindow): " << e.name;

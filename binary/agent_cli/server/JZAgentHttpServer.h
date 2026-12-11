@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "JZAccountPool.h"       // 号池: 按模型借号(端点/token/能力随任务下发)
 #include "JZAgentChatStore.h"    // 账号/协作空间/群聊: SQLite(chat.db)
 #include "JZAgentCliTask.h"      // JZCliConfig: 内置 agent 与 cli 共用配置
 #include "JZAgentTaskStore.h"    // 任务历史: SQLite 摘要库
@@ -150,7 +151,16 @@ struct JZCliServerConfig
     // 模型清单: **唯一真源**(cli 配置文件里不再有 llm), hello 之后经 llmConfig 包下发。
     //   models[] = 端点 + token + 上下文窗口; selected = 默认模型名(空 = 第一项);
     //   thinking / body 是请求参数(auto / JSON 对象文本)。
+    //   ⚠ 配了 poolAccounts 时, 这份清单只用于"告诉 cli 有哪些模型名",
+    //     真正每次任务用的端点/token 由号池借号后随任务下发。
     jz_hub::LlmConfig llm;
+
+    // 号池(config.json 的 pool 段): accounts 非空 = 启用。
+    //   每条 = 一个 API 账号(端点/token) + 它支持的模型及能力(上下文/思考/图片) + 额度。
+    //   bot 与 cli 都只写模型名, 端点/token/能力全从这里来。
+    std::vector<JZPoolAccount> poolAccounts;
+    std::string poolDefaultModel;    // 空 = 第一个号的第一个模型
+    int poolMaxInflight = 4;         // 单号允许的并行任务数(超出算"并发溢出", 不改会话粘性)
 
     // 页面级 server-side JS
     JZCliServerSiteConfig site;
@@ -463,11 +473,22 @@ private:
     // agent 掉线收尾(连接表已由 cli 通信类清理, 这里只做业务): sigAgentGone 监听共用
     void handleAgentGone(const std::string &agentId, const std::string &reason);
     std::string resolveProgram(const JZCliServerAgentConfig &cfg) const;
+    // ---- 号池 ----
+    // 任务下发前借号: 按任务要跑的模型挑一个可用号, 把端点/token/能力写进 cliBody["llm"]。
+    // 返回 false = 池里没有可用号(带 error), 调用方直接拒这条任务(503)。
+    bool injectTaskLlm(const std::string &taskId, Json::Value &cliBody, std::string &error);
+    // 任务收尾结算: 用任务记录里的 state / billing 回填号池(成本、成功与否、换号信号)。
+    void settleTaskAccount(const std::string &taskId);
+    // 任务没真正发出去(413/下发失败): 只退还租约, 不动号的状态。
+    void releaseTaskAccount(const std::string &taskId);
     void appendLog(JZCliServerAgentInstance *inst, const std::string &chunk);
     // 管理台网页的落盘目录(<exeDir>/server_web); 页面 CSS/JS 也从这里读
     std::string dashboardDir() const;
 
     JZCliServerConfig m_config;
+    // 号池(纯内存); poolAccounts 为空时保持空池 = 不启用, 任务走 llm 清单的老路径。
+    JZAccountPool m_pool;
+    std::map<std::string, std::string> m_taskAccount;   // taskId -> 借到的账号代号(结算用)
     JZHttpServer *m_http = nullptr;
     // 页面级 server-side JS: 懒创建(见 JZSiteRuntime), 仅 site.enabled 时存在
     JZSiteRuntime *m_siteRuntime = nullptr;

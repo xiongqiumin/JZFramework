@@ -28,15 +28,17 @@ message CliNode
     string token;     // 与 node 侧 JZNetServer::setToken 一致
 }
 
-// 一个可选模型 = 名字 + 完整端点 + token + 上下文窗口。
-// 定义真源在 **server**(config.json 的 llm.models); cli 配置文件里不再有 llm 段,
-// 只在 hello 之后经 llmConfig 包收下(与 nodes[] / bots 同一套"server 下发"思路)。
+// 一个可选模型 = 名字 + 完整端点 + token + 上下文窗口 + 能力(思考/图片)。
+// 定义真源在 **server**(号池 accounts[].models[]); cli 与 bot 都只写模型名,
+// 端点/token/能力全部随任务下发(号池借到哪个号就用哪个号的端点)。
 message LlmModel
 {
     string name;
     string url;            // 完整的 chat/completions 端点
     string token;          // bearer token(= apiKey), 可空
     int32 contextWindow;   // 必填正整数
+    string thinking;       // auto / on / off; 空 = auto
+    bool vision;           // 支持图片输入
 }
 
 message LlmConfig
@@ -169,6 +171,9 @@ message TaskSubmitBody
     optional BotConfig botConfig;
     optional TaskContext context;
     string contextHash;
+    // 本次任务实际用的模型端点(server 从号池借号后填): 端点 + token + 上下文窗口 + 能力。
+    // 有它就以它为准; 没有 = 回落到 cli 自己的模型清单(只有测试 / 独立运行才会这样)。
+    optional LlmModel llm;
 }
 
 // ---- TaskEvent.data (按 type 分字段, 全部可选) ----

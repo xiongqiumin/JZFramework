@@ -208,8 +208,8 @@ void JZAgentHubPacketInit();   // 两边启动时各调一次（在 JZNetPackIni
 | server→cli | `helloAck` | `ok, error, acceptTasks, serverTimeMs` | `ok=false` 断开重连；`acceptTasks=false` 时只上报不接任务（维护模式） |
 | cli→server | `heartbeat` | `busy, round, taskId, nodes` | 5s 一次；**节点上下线/忙闲靠它刷新**，不额外发包 |
 | server→cli | `nodeConfig` | `nodes[]`（name/host/port/token） | 这台 cli 该连哪些 link node。**定义真源在 server**（管理台「CLI」页，落 `data/agents.json`）；`helloAck` 之后立刻发一次，后台改动再推一次，语义是"以这份为准"（一致的连接复用，变了/没了的断开，新的建连） |
-| server→cli | `llmConfig` | `models[]`（name/url/token/contextWindow）+ `selected / netTimeoutMs / thinking / body` | **模型清单的唯一真源在 server**（`config.json` 的 `llm` 段）；`helloAck` 之后立刻发一次（否则 cli 一个模型都没有）。cli 收下后整体替换模型候选，配置文件里不再有 `llm` 段（独立运行/测试仍可写，会被下发值覆盖） |
-| server→cli | `taskSubmit` | `taskId` + `/task` 的全部字段（JSON 字符串） | 语义与 `POST /task` **完全一致**，cli 直接复用 `submitTask()` |
+| server→cli | `llmConfig` | `models[]`（name/url/token/contextWindow/thinking/vision）+ `selected / netTimeoutMs / thinking / body` | **模型清单的唯一真源在 server**（`config.json` 的 `llm` 段；配了 `pool` 时由号池的模型声明生成）；`helloAck` 之后立刻发一次（否则 cli 一个模型都没有）。cli 收下后整体替换模型候选，配置文件里不再有 `llm` 段（独立运行/测试仍可写，会被下发值覆盖） |
+| server→cli | `taskSubmit` | `taskId` + `/task` 的全部字段（JSON 字符串），含 `llm`（本次任务的模型端点） | 语义与 `POST /task` **完全一致**，cli 直接复用 `submitTask()` |
 | server→cli | `taskCancel` | `taskId` | 只取消**指定**任务（排队或在跑）；取消全部用 `reset{scope:"task"}` |
 | server→cli | `reset` | `scope`（`task` / `history`） | `task` = 取消全部任务；`history` = 只清对话历史 |
 | cli→server | `taskEvent` | `taskId, type, data` | **`type` 直接复用现有 SSE 的取值**：`thinking/reply/tool_call/tool_result/verify/error/context_compress/context_history/task_start/task_end` |
@@ -217,6 +217,21 @@ void JZAgentHubPacketInit();   // 两边启动时各调一次（在 JZNetPackIni
 
 **不做第二套事件语义**：模型在干什么（think / tool_call / verify）这套词已经在 SSE 里定死了，
 packet 里换名字只会让两套 UI 对不上。
+
+**号池（`config.json` 的 `pool` 段，可选）**：配了 `pool.accounts[]` 就启用，否则走上面的
+`llm` 清单（兼容旧配置 / 测试）。启用后：
+
+- 一个"号" = 端点 + token + 额度（日/月，单位元）+ 支持的模型清单；每个模型声明
+  `name / contextWindow / thinking / vision`。**bot 与 cli 都只写模型名**，其余全部在这里；
+- server 在 `taskSubmit` 前按模型名借号，把 `llm` 塞进任务（`LlmModel`：name/url/token/
+  contextWindow/thinking/vision）。cli 收到就用，同名条目替换（`find()` 取首个匹配）；
+- **会话粘性**：键 = `contextId`。同一会话多轮优先同一个号（prompt cache、行为一致）；
+  号冷却/超额/被删/在途超上限才换，并重写归属；并发溢出只影响当次选择，不改归属；
+- **结算**：任务终态后用记录的 `state`/`billing.cost` 回填：成功累计用量，超额转
+  `exhausted`（跨天/跨月自动复活）；401/403 转 `disabled`；429/其它失败按
+  `retryAfter`/30s 冷却；**取消/被拒/结果未知只退租，不算号的错**；
+- 池是**纯内存**的：重启后用量与粘性清零（丢粘性只多一次 cache miss）。账号 `id` 是进程内
+  自增，外部要持久化请存 `name`。
 
 ### 4.4 大小与截断
 

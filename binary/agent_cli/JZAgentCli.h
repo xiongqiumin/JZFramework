@@ -93,8 +93,11 @@ public:
     // wantModel 是这条任务选的模型(空 = m_config.model.name)。
     // 到 task.queues 上限时先丢掉已结束的对象; 还满就返回 nullptr 让调用方排队。
     // bot: 非空时按它的 dir/tools/model/persona 覆盖这条任务的配置(群聊派活用)
+    // llm: 本次任务的模型端点(server 从号池借号后随任务下发, 可空)。
+    //      有它 = 端点/token/上下文/思考/图片能力都以它为准, cli 自己不用配任何凭据。
     JZAgentCliTask *acquireTask(const std::string &wantRoot, const std::string &wantModel,
-                                const JZCliBotConfig *bot, std::string &error);
+                                const JZCliBotConfig *bot, const jz_hub::LlmModel *llm,
+                                std::string &error);
     // 任务请求里的 bot: 先按 id 找本地配置; 本地没有则用 server 随任务下发的
     // req.botConfig(定义权威在 server 的 bots 表)。都没有 = 不覆盖, 按普通任务跑。
     bool resolveBot(const jz_hub::TaskSubmitBody &req, JZCliBotConfig &out) const;

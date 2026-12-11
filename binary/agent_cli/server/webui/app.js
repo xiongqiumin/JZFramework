@@ -577,8 +577,10 @@ const AG = {
   tasks: [], es: null, watchId: '', poll: 0, sig: null, openMap: {},
   detailLoaded: {},   // taskId -> true/'loading'/false: 聊天区是否已拿到详情事件页
   renderedSeq: {},    // taskId -> 已渲染到的最大 eventSeq
-  // 正在生成的那一段(thinking/reply)的实时文本: 事件要等整段结束才落盘,
+  // 正在生成的那一段(thinking/reply)的实时文本: 服务端把逐 token 的分片攒成一整段才落事件,
   // 期间靠 SSE 帧里的 chunk 拼出来显示(见 task 帧处理 + groupEvents 末尾)。
+  // ⚠ 它只表示"当前这一段尾巴": 后面来了工具调用/另一类文本, 这一段必须封存进事件表
+  //   (见 sealLiveText), 否则会被一直吊在对话末尾 —— 就是"工具在前、文本在后"。
   liveText: {},       // taskId -> { kind: 'thinking'|'reply', text }
   busy: false, termTimer: 0, liveTimer: 0,
   ctx: '',           // 当前要接续的会话 id(选中历史任务时从它身上取; '' = 新会话)
@@ -629,6 +631,7 @@ function stepText(e) {
 function evKey(e) {
   if (!e) return '';
   const t = e.type || '';
+  if (e.localKey) return 'l' + e.localKey;   // 网页本地封存的流式文本段(不在服务端事件里)
   if (typeof e.id === 'string' && e.id) return 't' + e.id + ':' + t;   // tool: 就是 ToolCall.id
   const h = Number(e.id);
   if (h > 0) return 'h' + h + ':' + t;                                // 消息: 上下文历史 id
@@ -640,6 +643,28 @@ function dropLiveIfArchived(tid, evs) {
   const live = AG.liveText[tid];
   if (!live) return;
   if ((evs || []).some(e => e && e.type === live.kind)) delete AG.liveText[tid];
+}
+/* 把正在流式输出的这一段"封存"成一条本地事件, 插在刚到的完整事件之前。
+   服务端把分片攒成一整段才落事件, 而落的那一条**不会再走 SSE 推给网页**
+   (只推原始分片), 所以网页这边必须自己收口: 不封存的话这一段会永远留在
+   liveText 里、被拼到对话末尾, 有工具调用时就成了"工具在前、文本在后"。
+   anchorSeq = 紧随其后的那条事件的 seq(只用来说明落位, 不参与去重:
+   本地事件有独立的 localKey)。 */
+let LOCAL_EV_N = 0;
+function sealLiveText(tid, anchorSeq) {
+  const live = AG.liveText[tid];
+  if (!live || !live.text) { delete AG.liveText[tid]; return true; }
+  const t = taskById(tid);
+  if (!t) return false;                       // 任务不在本地列表: 留着实时缓冲继续显示
+  const u = t.metadata || (t.metadata = {});
+  const arr = u.events || (u.events = []);
+  arr.push({
+    local: true, localKey: 'e' + (++LOCAL_EV_N),
+    seq: Number(anchorSeq) || 0, at: Date.now(),
+    type: live.kind, data: { text: live.text }
+  });
+  delete AG.liveText[tid];
+  return true;
 }
 function groupEvents(t) {
   // start/task_start/task_end 不是对话内容; 老记录里还有叫 start 的事件
@@ -659,8 +684,9 @@ function groupEvents(t) {
         last.text += txt;
         last.truncated = last.truncated || trunc;
       } else {
-        out.push({ kind: type, text: txt, key: hid ? ('h' + hid) : ('s' + e.seq), seq: e.seq,
-                   hid: hid, truncated: trunc, bytes: eventFullBytes(d) });
+        out.push({ kind: type, text: txt, hid: hid, seq: e.seq,
+                   key: e.localKey ? ('l' + e.localKey) : (hid ? ('h' + hid) : ('s' + e.seq)),
+                   truncated: trunc, bytes: eventFullBytes(d) });
       }
       continue;
     }
@@ -1083,7 +1109,11 @@ function renderHead() {
   if (IS_MOBILE && MOBILE.dir) title.textContent = AG.id + ' / ' + projName(MOBILE.dir);
   // 工作区 = 这条任务要跑的目录(侧栏可切换); 完整路径放 title
   const proj = workdir() || info.rootDir || info.project || '';
-  sub.innerHTML = `${esc(info.name || '')}${proj ? ' · 工作区 <code title="' + esc(proj) + '">' + esc(projName(proj)) + '</code>' : ''}${info.modelName ? ' · ' + esc(info.modelName) : ''}`
+  // 模型: 选中了任务就显示**这条任务实际用的模型**(服务端提交时记下的 modelName),
+  // 没选(准备新任务)才显示 agent 当前默认。
+  const curTask = AG.sel ? AG.tasks.filter(x => taskId(x) === AG.sel)[0] : null;
+  const curModel = (curTask && (meta(curTask) || {}).modelName) || info.modelName || '';
+  sub.innerHTML = `${esc(info.name || '')}${proj ? ' · 工作区 <code title="' + esc(proj) + '">' + esc(projName(proj)) + '</code>' : ''}${curModel ? ' · ' + esc(curModel) : ''}`
     + ' · ' + (online ? (AG.busy ? '<span class="jz-badge jz-badge--info">执行中</span>'
                                 : '<span class="jz-badge jz-badge--ok">空闲</span>')
                       : '<span class="jz-badge">离线</span>');
@@ -1695,7 +1725,8 @@ function mergeNewerEvents(snap, old) {
   if (!oe.length) return;
   const se = meta(snap).events || (meta(snap).events = []);
   const seen = new Set(se.map(evKey));
-  const extra = oe.filter(e => e && !seen.has(evKey(e)));
+  // 本地封存的文本段不进合并: 快照里已经有归档后的那一段, 补回去会在末尾重复一遍
+  const extra = oe.filter(e => e && !e.local && !seen.has(evKey(e)));
   if (extra.length) se.push(...extra);
 }
 function maxEventSeq(t) {
@@ -1715,6 +1746,7 @@ async function loadChatDetail(id, force) {
     const op = meta(t).open;    // 正在流式输出、还没落盘的那一段: 接着显示
     if (op && op.kind && op.text)
       AG.liveText[id] = { kind: op.kind, text: op.text };
+    else if (!isRunning(t)) delete AG.liveText[id];   // 已收尾: 残片是旧的, 留着会在末尾重复一遍
     AG.detailLoaded[id] = true;
     AG.renderedSeq[id] = Math.max(Number(AG.renderedSeq[id]) || 0, maxEventSeq(t));
     AG.busy = AG.tasks.some(isRunning);
@@ -1824,17 +1856,24 @@ function openEvents() {
     if (!m || !m.taskId) return;
     const t = taskById(m.taskId);
     // 流式分片(thinking/reply): 先拼进实时缓冲, 让文字边生成边出现;
-    // 事件流里的同一条要等整段结束才落盘(见服务端 appendTaskEvent)。
+    // 服务端把分片攒成一整段才落事件(见服务端 appendTaskEvent)。
     if (m.chunk && m.type) {
       const cur = AG.liveText[m.taskId];
       if (cur && cur.kind === m.type) cur.text += m.chunk;
-      else AG.liveText[m.taskId] = { kind: m.type, text: m.chunk };
+      else {
+        // 文本段换了(思考→输出): 上一段先封存落位, 不能直接覆盖丢掉
+        sealLiveText(m.taskId, m.seq);
+        AG.liveText[m.taskId] = { kind: m.type, text: m.chunk };
+      }
       scheduleLiveRender();
       applyTaskSignal(m);
       return;                       // 分片不是完整事件, 不需要回拉
     }
     // 服务端把事件整条推过来的: 直接落到本地(不 chunk 的帧才是完整事件)
     if (!m.chunk && m.type && m.data !== undefined && t) {
+      // 完整事件到了 = 前面那段文本已经结束(工具调用/工具返回/验证…) ——
+      // 先把它封存进事件表, 这条事件才会排在它后面。
+      sealLiveText(m.taskId, m.seq);
       applyPushedEvent(t, m);
       applyTaskSignal(m);
       scheduleLiveRender();

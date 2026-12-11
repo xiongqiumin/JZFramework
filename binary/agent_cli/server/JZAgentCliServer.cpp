@@ -1326,6 +1326,14 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
         if (o)
             r.project = o->project;
     }
+    // 实际使用的模型(与 cli 侧解析顺序一致): 任务指定的 > bot 固定模型 > server 默认。
+    // 记下来是为了控制台/任务记录能显示"这条跑的是哪个模型", 不用再靠 agent 当前默认去猜。
+    r.modelName = body.get("modelName", "").asString();
+    if (r.modelName.empty() && body.isMember("botConfig") && body["botConfig"].isObject())
+        r.modelName = body["botConfig"].get("model", "").asString();
+    if (r.modelName.empty() && m_llmConfigProvider)
+        r.modelName = m_llmConfigProvider().selected;
+
     r.startMs = r.statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
 
     // 请求里的 A2A Message 原样进 Task.history(补上 id / role / contextId)
@@ -1706,6 +1714,10 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit) const
     meta["verifyCmd"] = r.verifyCmd;
     meta["origin"] = r.origin.empty() ? string(kOriginUser) : r.origin;
     meta["parentTaskId"] = r.parentTaskId;
+    if (!r.modelName.empty())
+        meta["modelName"] = r.modelName;   // 实际使用的模型(提交时解析)
+    if (!r.accountName.empty())
+        meta["account"] = r.accountName;   // 号池借到的号(审计/对账)
     meta["rounds"] = r.rounds;
     meta["round"] = r.round;
     if (r.usage.isObject())

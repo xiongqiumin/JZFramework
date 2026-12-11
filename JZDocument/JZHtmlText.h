@@ -2,12 +2,17 @@
 #define JZ_HTML_TEXT_H_
 
 #include <string>
+#include <vector>
+
+#include "JZCore/JZGlobal.h"
 
 // ---------------------------------------------------------------------------
 // JZHtmlText —— HTML 正文清洗: 把网页转成"可读纯文本"
 //
 // 用途: web_fetch 回包前把页面转成正文(给模型看); 也适合日志/摘要复用。
 // 只依赖 JZXml(解析) 与标准库 —— 不碰网络、不碰文件, 所以可以直接单测。
+// 归属: JZDocument(文档/内容提取层)。agent_cli 的 web_fetch 只是它的调用方,
+//       这里不依赖任何 agent 类型(2026-12-11 从 binary/agent_cli/tool 迁入)。
 //
 // 两段式:
 //   ① normalize(): HTML 洗成**良构 XML**。HTML 不是 XML(隐式闭合 / void 元素 /
@@ -31,7 +36,7 @@
 //   真正的边界是权限/沙箱(见 JZShellPolicy、AppContainer)。
 // ---------------------------------------------------------------------------
 
-class JZHtmlText
+class JZFRAMEWORK_API JZHtmlText
 {
 public:
     struct Options
@@ -42,6 +47,18 @@ public:
         // 嵌套上限: 超过就不再开新标签 —— JZXml 的解析是递归的, 恶意深嵌套会爆栈
         int maxDepth = 256;
     };
+
+    // 结构化版本: 标题(h1..h6)与段落分开, 供 read_document 的大纲/按节读用。
+    //   level = 1..6: 标题层级; level = 0: 普通段落
+    //   段落来源 = p/li/pre/blockquote/td/th/figcaption/dd/dt + 容器里的裸文本
+    //   容器(section/article/div/...)递归向下; 跳过 script/style/nav/广告位等噪声块
+    struct Block
+    {
+        int level = 0;
+        std::string text;
+    };
+    static std::vector<Block> toBlocks(const std::string &html, const Options &opt);
+    static std::vector<Block> toBlocks(const std::string &html);
 
     // 主入口。解析失败会自动退化成 fallback(粗剥标签)。
     static std::string toText(const std::string &html, const Options &opt);

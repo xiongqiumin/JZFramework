@@ -4,11 +4,12 @@
 #include "JZApplication.h"
 #include "JZDebug.h"
 
-#include "JZDocument.h"
+#include "JZDocApi.h"
 #include "JZCompress.h"
 #include "JZFile.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #include <string>
 #include <utility>
@@ -16,6 +17,15 @@
 
 static const std::string kDocxPath = "jzdoc_test.docx";
 static const std::string kXlsxPath = "jzdoc_test.xlsx";
+
+// 老的断言按"结构快照"写, 这里把新 API 打开的文档还原成快照(同时覆盖 Factory::open)
+static JZResult<JZDocSnapshot> openDocSnapshot(const std::string &path)
+{
+    JZResult<std::shared_ptr<jzdoc::Document>> ret = jzdoc::Factory::open(path);
+    if (ret.isError())
+        return JZResult<JZDocSnapshot>::Error(ret.errorMessage());
+    return JZResult<JZDocSnapshot>::Ok(ret.value()->snapshot());
+}
 
 // ---------------------------------------------------------------- 素材
 
@@ -138,11 +148,11 @@ bool jzdoc_docx_extract()
 {
     JZ_TEST_TRUE(makeDocx(kDocxPath));
 
-    JZResult<JZDocResult> ret = JZDocument::open(kDocxPath);
+    JZResult<JZDocSnapshot> ret = openDocSnapshot(kDocxPath);
     JZ_TEST_TRUE(ret.isOk());
     if (ret.isError())
         return false;
-    JZDocResult doc = ret.value();
+    JZDocSnapshot doc = ret.value();
 
     JZ_TEST_EQ(std::string("docx"), doc.format);
     JZ_TEST_EQ(std::string("测试标题"), doc.title);
@@ -195,9 +205,9 @@ bool jzdoc_docx_extract()
 bool jzdoc_docx_output()
 {
     JZ_TEST_TRUE(makeDocx(kDocxPath));
-    JZResult<JZDocResult> ret = JZDocument::open(kDocxPath);
+    JZResult<JZDocSnapshot> ret = openDocSnapshot(kDocxPath);
     JZ_TEST_TRUE(ret.isOk());
-    JZDocResult doc = ret.value();
+    JZDocSnapshot doc = ret.value();
 
     std::string text = doc.text();
     JZ_TEST_TRUE(text.find("# 测试标题") != std::string::npos);
@@ -232,11 +242,11 @@ bool jzdoc_xlsx_extract()
 {
     JZ_TEST_TRUE(makeXlsx(kXlsxPath));
 
-    JZResult<JZDocResult> ret = JZDocument::open(kXlsxPath);
+    JZResult<JZDocSnapshot> ret = openDocSnapshot(kXlsxPath);
     JZ_TEST_TRUE(ret.isOk());
     if (ret.isError())
         return false;
-    JZDocResult doc = ret.value();
+    JZDocSnapshot doc = ret.value();
 
     JZ_TEST_EQ(std::string("xlsx"), doc.format);
     JZ_TEST_EQ(1, (int)doc.sections.size());
@@ -272,26 +282,22 @@ bool jzdoc_xlsx_extract()
 // 门面: 按后缀分派 + 错误路径
 bool jzdoc_facade()
 {
-    JZ_TEST_TRUE(JZDocument::formatOfFile("a.docx") == JZDocument::FormatDocx);
-    JZ_TEST_TRUE(JZDocument::formatOfFile("a.xlsx") == JZDocument::FormatXlsx);
-    JZ_TEST_TRUE(JZDocument::formatOfFile("a.pdf") == JZDocument::FormatPdf);
-    JZ_TEST_TRUE(JZDocument::formatOfFile("a.txt") == JZDocument::FormatUnknown);
-
-    std::vector<std::string> formats = JZDocument::supportedFormats();
-    JZ_TEST_EQ(2, (int)formats.size());
+    std::vector<std::string> formats = jzdoc::Factory::supportedFormats();
+    JZ_TEST_EQ(6, (int)formats.size());
     JZ_TEST_EQ(std::string("docx"), formats[0]);
     JZ_TEST_EQ(std::string("xlsx"), formats[1]);
+    JZ_TEST_EQ(std::string("pdf"), formats[2]);
+    JZ_TEST_EQ(std::string("txt"), formats[3]);
+    JZ_TEST_EQ(std::string("md"), formats[4]);
+    JZ_TEST_EQ(std::string("html"), formats[5]);
 
-    // 文件不存在
-    JZ_TEST_TRUE(JZDocument::open("no_such_file.docx").isError());
-    // 格式不支持
-    JZ_TEST_TRUE(JZDocument::open("no_such_file.txt").isError());
-    // pdf 后端还没接
-    JZ_TEST_TRUE(JZDocument::open("x.pdf", JZDocument::FormatPdf).isError());
+    // 文件不存在 / 扩展名不认识: 都必须是 error, 不能拿到空文档
+    JZ_TEST_TRUE(jzdoc::Factory::open("no_such_file.docx").isError());
+    JZ_TEST_TRUE(jzdoc::Factory::open("a.unknown").isError());
 
     // zip 里没有 word/document.xml → 明确报错, 而不是返回空结果
     JZ_TEST_TRUE(makeXlsx(kDocxPath));
-    JZ_TEST_TRUE(JZDocument::open(kDocxPath, JZDocument::FormatDocx).isError());
+    JZ_TEST_TRUE(jzdoc::Factory::open(kDocxPath).isError());
     JZFile::remove(kDocxPath);
     return true;
 }
@@ -307,7 +313,7 @@ bool jzdoc_smoke_real_file()
         return true;
     }
 
-    JZResult<JZDocResult> ret = JZDocument::open(path);
+    JZResult<JZDocSnapshot> ret = openDocSnapshot(path);
     if (ret.isError())
     {
         jzInfo() << "open failed:" << ret.errorMessage();
@@ -315,7 +321,7 @@ bool jzdoc_smoke_real_file()
     }
     JZ_TEST_TRUE(ret.isOk());
 
-    const JZDocResult &doc = ret.value();
+    const JZDocSnapshot &doc = ret.value();
     int textBlocks = 0, imageBlocks = 0, tableBlocks = 0, tableRows = 0;
     for (size_t s = 0; s < doc.sections.size(); s++)
     {
@@ -357,7 +363,7 @@ bool jzdoc_pdf_extract()
         return true;
     }
 
-    JZResult<JZDocResult> ret = JZDocument::open(path);
+    JZResult<JZDocSnapshot> ret = openDocSnapshot(path);
     if (ret.isError())
     {
         jzInfo() << "open failed:" << ret.errorMessage();
@@ -365,7 +371,7 @@ bool jzdoc_pdf_extract()
     }
     JZ_TEST_TRUE(ret.isOk());
 
-    const JZDocResult &doc = ret.value();
+    const JZDocSnapshot &doc = ret.value();
     JZ_TEST_EQ(std::string("pdf"), doc.format);
     JZ_TEST_GT((int)doc.sections.size(), 0);
 
@@ -411,6 +417,180 @@ bool jzdoc_pdf_extract()
     return true;
 }
 
+// txt / md: 与 docx 同一套 JZDocResult(空行分段 / 标题层级 / 代码块 / 表格)
+bool jzdoc_text_markdown()
+{
+    const std::string mdPath = "jzdoc_test.md";
+    const std::string txtPath = "jzdoc_test.txt";
+
+    const char *mdText =
+        "# 标题一\n"
+        "\n"
+        "第一段\n"
+        "继续一行\n"
+        "\n"
+        "## 小节\n"
+        "\n"
+        "| A | B |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n"
+        "\n"
+        "```cpp\n"
+        "int a = 1;\n"
+        "```\n";
+    {
+        FILE *f = fopen(mdPath.c_str(), "wb");
+        JZ_TEST_TRUE(f != nullptr);
+        if (!f)
+            return false;
+        fwrite(mdText, 1, strlen(mdText), f);
+        fclose(f);
+    }
+
+    JZResult<JZDocSnapshot> mdRet = openDocSnapshot(mdPath);
+    JZ_TEST_TRUE(mdRet.isOk());
+    JZDocSnapshot md = mdRet.value();
+    JZ_TEST_EQ(std::string("md"), md.format);
+    JZ_TEST_EQ(std::string("标题一"), md.title);
+    JZ_TEST_EQ(1, (int)md.sections.size());
+    const std::vector<JZDocBlock> &blocks = md.sections[0].blocks;
+    JZ_TEST_EQ(5, (int)blocks.size());
+    JZ_TEST_EQ(1, blocks[0].level);
+    JZ_TEST_EQ(std::string("标题一"), blocks[0].text);
+    JZ_TEST_EQ(std::string("第一段\n继续一行"), blocks[1].text);
+    JZ_TEST_EQ(2, blocks[2].level);
+    JZ_TEST_TRUE(blocks[3].type == JZDocBlockType::Table);
+    JZ_TEST_EQ(2, (int)blocks[3].table.rows.size());
+    JZ_TEST_EQ(std::string("A"), blocks[3].table.rows[0][0]);
+    JZ_TEST_EQ(std::string("2"), blocks[3].table.rows[1][1]);
+    JZ_TEST_EQ(std::string("code:cpp"), blocks[4].style);
+    JZ_TEST_EQ(std::string("int a = 1;"), blocks[4].text);
+    JZ_TEST_TRUE(md.text().find("# 标题一") != std::string::npos);
+
+    const char *txtText =
+        "第一段第一行\n"
+        "第一段第二行\n"
+        "\n"
+        "第二段\n";
+    {
+        FILE *f = fopen(txtPath.c_str(), "wb");
+        JZ_TEST_TRUE(f != nullptr);
+        if (!f)
+            return false;
+        fwrite(txtText, 1, strlen(txtText), f);
+        fclose(f);
+    }
+
+    JZResult<JZDocSnapshot> txtRet = openDocSnapshot(txtPath);
+    JZ_TEST_TRUE(txtRet.isOk());
+    JZDocSnapshot txt = txtRet.value();
+    JZ_TEST_EQ(std::string("txt"), txt.format);
+    JZ_TEST_EQ(1, (int)txt.sections.size());
+    JZ_TEST_EQ(2, (int)txt.sections[0].blocks.size());
+    JZ_TEST_EQ(std::string("第一段第一行\n第一段第二行"), txt.sections[0].blocks[0].text);
+    JZ_TEST_EQ(std::string("第二段"), txt.sections[0].blocks[1].text);
+
+    remove(mdPath.c_str());
+    remove(txtPath.c_str());
+    return true;
+}
+
+// 新 API: outline / section / search(docx + md)
+bool jzdoc_api_outline_search()
+{
+    JZ_TEST_TRUE(makeDocx(kDocxPath));
+
+    JZResult<std::shared_ptr<jzdoc::Document>> ret = jzdoc::Factory::open(kDocxPath);
+    JZ_TEST_TRUE(ret.isOk());
+    std::shared_ptr<jzdoc::Document> doc = ret.value();
+    JZ_TEST_EQ(std::string("docx"), doc->format());
+
+    // outline: h1 + 嵌套 h2(1 / 1.1)
+    JZResult<jzdoc::Outline> outRet = doc->outline(jzdoc::OutlineOptions());
+    JZ_TEST_TRUE(outRet.isOk());
+    jzdoc::Outline out = outRet.value();
+    JZ_TEST_TRUE(!out.flat.empty());
+    bool hasH1 = false, hasH2 = false;
+    for (size_t i = 0; i < out.flat.size(); ++i)
+    {
+        if (out.flat[i].id == "1" && out.flat[i].title == "测试标题")
+        {
+            hasH1 = true;
+            JZ_TEST_EQ(1, out.flat[i].level);
+        }
+        if (out.flat[i].id == "1.1" && out.flat[i].title == "二级标题")
+        {
+            hasH2 = true;
+            JZ_TEST_EQ(2, out.flat[i].level);
+        }
+    }
+    JZ_TEST_TRUE(hasH1);
+    JZ_TEST_TRUE(hasH2);
+
+    // section("1") 覆盖整章(含子标题与表格)
+    JZResult<jzdoc::Section> sec = doc->section("1", jzdoc::SectionOptions());
+    JZ_TEST_TRUE(sec.isOk());
+    JZ_TEST_TRUE(sec.value().text.find("测试标题") != std::string::npos);
+    JZ_TEST_TRUE(sec.value().text.find("第一段") != std::string::npos);
+    JZ_TEST_TRUE(sec.value().text.find("二级标题") != std::string::npos);
+    JZ_TEST_TRUE(!sec.value().truncated);
+
+    // 预算截断 + nextIds
+    jzdoc::SectionOptions small;
+    small.maxChars = 16;
+    JZResult<jzdoc::Section> cut = doc->section("1", small);
+    JZ_TEST_TRUE(cut.isOk());
+    JZ_TEST_TRUE(cut.value().truncated);
+    JZ_TEST_TRUE(!cut.value().nextIds.empty());
+
+    // search: 命中可直接喂回 section
+    JZResult<std::vector<jzdoc::Hit>> hits = doc->search("二级标题", jzdoc::SearchOptions());
+    JZ_TEST_TRUE(hits.isOk());
+    JZ_TEST_EQ(1, (int)hits.value().size());
+    JZ_TEST_EQ(std::string("1.1"), hits.value()[0].id);
+    JZ_TEST_TRUE(doc->section(hits.value()[0].id).isOk());
+
+    // 不存在 / 空查询
+    JZ_TEST_TRUE(doc->section("9.9").isError());
+    JZ_TEST_TRUE(doc->search("").isError());
+
+    // DTO 出口仍在
+    JZ_TEST_TRUE(!doc->snapshot().sections.empty());
+
+    JZFile::remove(kDocxPath);
+
+    // md: 标题层级 + 代码块 + 表格; search 命中代码
+    const std::string mdPath = "jzdoc_api.md";
+    const char *mdText =
+        "# 标题一\n\n第一段\n\n## 小节\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```cpp\nint a = 1;\n```\n";
+    {
+        FILE *f = fopen(mdPath.c_str(), "wb");
+        JZ_TEST_TRUE(f != nullptr);
+        if (!f)
+            return false;
+        fwrite(mdText, 1, strlen(mdText), f);
+        fclose(f);
+    }
+    JZResult<std::shared_ptr<jzdoc::Document>> mret = jzdoc::Factory::open(mdPath);
+    JZ_TEST_TRUE(mret.isOk());
+    std::shared_ptr<jzdoc::Document> mdoc = mret.value();
+    JZ_TEST_EQ(std::string("md"), mdoc->format());
+    JZResult<jzdoc::Outline> mo = mdoc->outline(jzdoc::OutlineOptions());
+    JZ_TEST_TRUE(mo.isOk());
+    JZ_TEST_TRUE(mo.value().flat.size() >= 2);
+    bool mdH2 = false;
+    for (size_t i = 0; i < mo.value().flat.size(); ++i)
+        if (mo.value().flat[i].id == "1.1" && mo.value().flat[i].title == "小节")
+            mdH2 = true;
+    JZ_TEST_TRUE(mdH2);
+    JZResult<std::vector<jzdoc::Hit>> mh = mdoc->search("int a = 1", jzdoc::SearchOptions());
+    JZ_TEST_TRUE(mh.isOk());
+    JZ_TEST_EQ(1, (int)mh.value().size());
+    JZ_TEST_EQ(std::string("code1"), mh.value()[0].id);
+    JZFile::remove(mdPath);
+    return true;
+}
+
 int main(int argc, char *argv[])
 {
     JZApplication app;
@@ -423,6 +603,8 @@ int main(int argc, char *argv[])
     suite->addTestCase("facade", jzdoc_facade);
     suite->addTestCase("smoke_real_file", jzdoc_smoke_real_file);
     suite->addTestCase("pdf_extract", jzdoc_pdf_extract);
+    suite->addTestCase("text_markdown", jzdoc_text_markdown);
+    suite->addTestCase("api_outline_search", jzdoc_api_outline_search);
     test.addSuite(suite);
 
     return test.run(argc, argv);

@@ -747,3 +747,128 @@ string JZHtmlText::toText(const string &html, const Options &opt)
     }
     return fallback(html);
 }
+
+// ===========================================================================
+// JZHtmlText::toBlocks —— 结构化(标题 + 段落), 给 read_document 用
+// ===========================================================================
+namespace
+{
+
+int htmlHeadingLevel(const string &tag)
+{
+    if (tag.size() != 2 || tag[0] != 'h' || tag[1] < '1' || tag[1] > '6')
+        return 0;
+    return tag[1] - '0';
+}
+
+// 本身就该单独成段的元素(叶子块); 容器(section/div/article/...)不在此列
+bool isHtmlParaTag(const string &t)
+{
+    return t == "p" || t == "li" || t == "pre" || t == "blockquote" || t == "td" || t == "th" ||
+           t == "figcaption" || t == "dd" || t == "dt" || t == "caption" || t == "summary";
+}
+
+void htmlPushBlock(vector<JZHtmlText::Block> &out, int level, const string &raw)
+{
+    string text = htmlSqueeze(raw);
+    if (text.empty())
+        return;
+    JZHtmlText::Block b;
+    b.level = level;
+    b.text = text;
+    out.push_back(b);
+}
+
+void htmlWalkBlocks(const JZDomNode &node, vector<JZHtmlText::Block> &out, int depth, int maxDepth)
+{
+    if (depth > maxDepth)
+        return;
+
+    string pending;   // 容器里的裸文本(直接写在 <div> 里那种)
+    for (JZDomNode c = node.firstChild(); !c.isNull(); c = c.nextSibling())
+    {
+        if (c.isText() || c.isCDATASection())
+        {
+            pending += c.nodeValue();
+            continue;
+        }
+        if (!c.isElement())
+            continue;
+
+        JZDomElement el = c.toElement();
+        const string tag = htmlLowerStr(el.tagName());
+        if (isHtmlSkipTag(tag))
+            continue;
+        if (isHtmlNoiseElement(el))
+            continue;
+
+        if (!pending.empty())
+        {
+            htmlPushBlock(out, 0, pending);
+            pending.clear();
+        }
+
+        const int level = htmlHeadingLevel(tag);
+        if (level > 0 || isHtmlParaTag(tag))
+        {
+            string text;
+            htmlCollectText(c, text, depth + 1, maxDepth);
+            htmlPushBlock(out, level, text);
+            continue;
+        }
+
+        // 容器: 继续向下(section / article / div / main / header / table / ul ...)
+        htmlWalkBlocks(c, out, depth + 1, maxDepth);
+    }
+
+    if (!pending.empty())
+        htmlPushBlock(out, 0, pending);
+}
+
+}  // namespace
+
+vector<JZHtmlText::Block> JZHtmlText::toBlocks(const string &html, const Options &opt)
+{
+    vector<Block> blocks;
+    const int maxDepth = opt.maxDepth > 0 ? opt.maxDepth : 256;
+
+    if (!html.empty() && (opt.maxDomBytes <= 0 || (int)html.size() <= opt.maxDomBytes))
+    {
+        const string xml = normalize(html, maxDepth);
+        JZDomDocument doc;
+        string err;
+        if (doc.setContent(xml, &err) && !doc.isEmpty())
+        {
+            htmlWalkBlocks(doc.documentElement(), blocks, 0, maxDepth);
+            if (!blocks.empty())
+            {
+                for (size_t i = 0; i < blocks.size(); ++i)
+                    htmlReplaceAll(blocks[i].text, "&nbsp;", " ");
+                return blocks;
+            }
+        }
+    }
+
+    // 退化路径: 洗不成 DOM / 没有块 -> 纯文本按空行分段(level 全 0)
+    const string text = toText(html, opt);
+    string cur;
+    for (size_t i = 0; i <= text.size(); ++i)
+    {
+        const bool end = (i == text.size());
+        if (!end && text[i] != '\n')
+        {
+            cur += text[i];
+            continue;
+        }
+        const string t = htmlSqueeze(cur);
+        if (!t.empty())
+            htmlPushBlock(blocks, 0, t);
+        cur.clear();
+    }
+    return blocks;
+}
+
+vector<JZHtmlText::Block> JZHtmlText::toBlocks(const string &html)
+{
+    return toBlocks(html, Options());
+}

@@ -3,7 +3,7 @@
 #pragma once
 
 #include "JZCore/JZResult.h"
-#include "JZDocument.h"
+#include "JZDocSnapshot.h"
 
 #include <string>
 #include <vector>

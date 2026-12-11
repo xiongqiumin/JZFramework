@@ -1,4 +1,4 @@
-#include "JZDocument.h"
+#include "JZDocSnapshot.h"
 
 #include "JZDocumentInternal.h"
 
@@ -7,7 +7,7 @@
 #include "JZCore/JZStd.h"
 
 // ============================================================================
-// JZDocResult 的三种输出形态 + JZDocument 门面
+// JZDocSnapshot 的三种输出形态(text / markdown / JSON) + fromJson
 // ============================================================================
 
 namespace
@@ -82,8 +82,8 @@ std::string JZDocTable::toMarkdown() const
     return out;
 }
 
-// ---------------- JZDocResult ----------------
-bool JZDocResult::isEmpty() const
+// ---------------- JZDocSnapshot ----------------
+bool JZDocSnapshot::isEmpty() const
 {
     for (size_t i = 0; i < sections.size(); i++)
     {
@@ -93,7 +93,7 @@ bool JZDocResult::isEmpty() const
     return true;
 }
 
-int JZDocResult::blockCount() const
+int JZDocSnapshot::blockCount() const
 {
     int count = 0;
     for (size_t i = 0; i < sections.size(); i++)
@@ -101,7 +101,7 @@ int JZDocResult::blockCount() const
     return count;
 }
 
-std::string JZDocResult::text() const
+std::string JZDocSnapshot::text() const
 {
     std::string out;
     for (size_t s = 0; s < sections.size(); s++)
@@ -134,7 +134,7 @@ std::string JZDocResult::text() const
     return out;
 }
 
-std::string JZDocResult::markdown() const
+std::string JZDocSnapshot::markdown() const
 {
     std::string out;
     if (!title.empty())
@@ -170,7 +170,7 @@ std::string JZDocResult::markdown() const
     return out;
 }
 
-Json::Value JZDocResult::toJson(bool withImageData) const
+Json::Value JZDocSnapshot::toJson(bool withImageData) const
 {
     Json::Value root;
     root["format"] = format;
@@ -250,9 +250,9 @@ Json::Value JZDocResult::toJson(bool withImageData) const
     return root;
 }
 
-JZResult<JZDocResult> JZDocResult::fromJson(const Json::Value &root)
+JZResult<JZDocSnapshot> JZDocSnapshot::fromJson(const Json::Value &root)
 {
-    JZDocResult doc;
+    JZDocSnapshot doc;
     doc.format = root.isMember("format") ? root["format"].asString() : std::string();
     doc.title = root.isMember("title") ? root["title"].asString() : std::string();
 
@@ -338,51 +338,5 @@ JZResult<JZDocResult> JZDocResult::fromJson(const Json::Value &root)
         }
         doc.images.push_back(image);
     }
-    return JZResult<JZDocResult>::Ok(doc);
-}
-
-// ---------------- JZDocument ----------------
-JZDocument::Format JZDocument::formatOfFile(const std::string &path)
-{
-    JZFileInfo info(path);
-    std::string ext = str_toLower(info.suffix());
-    if (ext == "docx")
-        return FormatDocx;
-    if (ext == "xlsx")
-        return FormatXlsx;
-    if (ext == "pdf")
-        return FormatPdf;
-    return FormatUnknown;
-}
-
-std::vector<std::string> JZDocument::supportedFormats()
-{
-    std::vector<std::string> formats;
-    formats.push_back("docx");
-    formats.push_back("xlsx");
-    return formats;
-}
-
-JZResult<JZDocResult> JZDocument::open(const std::string &path)
-{
-    return open(path, formatOfFile(path));
-}
-
-JZResult<JZDocResult> JZDocument::open(const std::string &path, Format format)
-{
-    if (!JZFileInfo::exists(path))
-        return JZResult<JZDocResult>::Error("document not found: " + path);
-
-    switch (format)
-    {
-    case FormatDocx:
-        return jzReadDocx(path);
-    case FormatXlsx:
-        return jzReadXlsx(path);
-    case FormatPdf:
-        // PDF 不把解析库链接进框架: 走 jzpdf(PDFium 内核) 独立进程 + stdout JSON。
-        return jzReadPdf(path);
-    default:
-        return JZResult<JZDocResult>::Error("unsupported document format: " + path);
-    }
+    return JZResult<JZDocSnapshot>::Ok(doc);
 }

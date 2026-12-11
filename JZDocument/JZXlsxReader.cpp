@@ -1,4 +1,4 @@
-#include "JZDocument.h"
+#include "JZDocSnapshot.h"
 #include "JZDocumentInternal.h"
 
 #include "JZCore/JZStd.h"
@@ -147,7 +147,7 @@ bool rowIsEmpty(const std::vector<std::string> &cells)
 
 void parseSheet(JZUnZip &zip, const SheetInfo &sheet, const std::vector<std::string> &sharedStrings,
                 const std::vector<int> &cellXfs, const std::map<int, std::string> &numFmts,
-                JZDocResult &result)
+                JZDocSnapshot &result)
 {
     JZDomDocument doc;
     std::string err;
@@ -207,14 +207,14 @@ void parseSheet(JZUnZip &zip, const SheetInfo &sheet, const std::vector<std::str
 
 }  // namespace
 
-JZResult<JZDocResult> jzReadXlsx(const std::string &path)
+JZResult<JZDocSnapshot> jzReadXlsx(const std::string &path)
 {
     JZUnZip zip;
     JZResult<void> opened = zip.open(path);
     if (opened.isError())
-        return JZResult<JZDocResult>::Error(opened.errorCode(), opened.errorMessage());
+        return JZResult<JZDocSnapshot>::Error(opened.errorCode(), opened.errorMessage());
 
-    JZDocResult result;
+    JZDocSnapshot result;
     result.format = "xlsx";
 
     std::map<std::string, std::string> rels;
@@ -239,12 +239,12 @@ JZResult<JZDocResult> jzReadXlsx(const std::string &path)
     JZDomDocument workbook;
     std::string err;
     if (!JZDocInternal::readXml(zip, "xl/workbook.xml", workbook, err))
-        return JZResult<JZDocResult>::Error("not a xlsx file: " + err);
+        return JZResult<JZDocSnapshot>::Error("not a xlsx file: " + err);
 
     JZDomElement sheets = JZDocInternal::childElement(workbook.documentElement(), "sheets");
     std::vector<JZDomElement> sheetList = JZDocInternal::childElements(sheets, "sheet");
     if (sheetList.empty())
-        return JZResult<JZDocResult>::Error("not a xlsx file: xl/workbook.xml has no <sheet>");
+        return JZResult<JZDocSnapshot>::Error("not a xlsx file: xl/workbook.xml has no <sheet>");
 
     std::vector<SheetInfo> infos;
     for (size_t i = 0; i < sheetList.size(); i++)
@@ -274,5 +274,5 @@ JZResult<JZDocResult> jzReadXlsx(const std::string &path)
 
     if (result.title.empty() && !result.sections.empty())
         result.title = result.sections[0].name;   // 工作簿名拿不到时, 用首个 sheet 名
-    return JZResult<JZDocResult>::Ok(result);
+    return JZResult<JZDocSnapshot>::Ok(result);
 }

@@ -1,4 +1,4 @@
-#include "JZDocument.h"
+#include "JZDocSnapshot.h"
 #include "JZDocumentInternal.h"
 
 #include "JZCore/JZStd.h"
@@ -203,14 +203,14 @@ void parseTable(const JZDomElement &tbl, JZDocSection &section)
 
 }  // namespace
 
-JZResult<JZDocResult> jzReadDocx(const std::string &path)
+JZResult<JZDocSnapshot> jzReadDocx(const std::string &path)
 {
     JZUnZip zip;
     JZResult<void> opened = zip.open(path);
     if (opened.isError())
-        return JZResult<JZDocResult>::Error(opened.errorCode(), opened.errorMessage());
+        return JZResult<JZDocSnapshot>::Error(opened.errorCode(), opened.errorMessage());
 
-    JZDocResult result;
+    JZDocSnapshot result;
     result.format = "docx";
 
     JZDocSection section;
@@ -225,11 +225,11 @@ JZResult<JZDocResult> jzReadDocx(const std::string &path)
     JZDomDocument doc;
     std::string err;
     if (!JZDocInternal::readXml(zip, "word/document.xml", doc, err))
-        return JZResult<JZDocResult>::Error("not a docx file: " + err);
+        return JZResult<JZDocSnapshot>::Error("not a docx file: " + err);
 
     JZDomElement body = JZDocInternal::childElement(doc.documentElement(), "w:body");
     if (body.isNull())
-        return JZResult<JZDocResult>::Error("not a docx file: word/document.xml has no <w:body>");
+        return JZResult<JZDocSnapshot>::Error("not a docx file: word/document.xml has no <w:body>");
 
     std::map<std::string, int> imageCache;   // rId → images 下标
     std::vector<JZDomElement> children = JZDocInternal::childElements(body, "");
@@ -301,5 +301,5 @@ JZResult<JZDocResult> jzReadDocx(const std::string &path)
     if (result.title.empty() && !section.blocks.empty() && section.blocks[0].type == JZDocBlockType::Text)
         result.title = JZDocInternal::trimmed(section.blocks[0].text);
 
-    return JZResult<JZDocResult>::Ok(result);
+    return JZResult<JZDocSnapshot>::Ok(result);
 }

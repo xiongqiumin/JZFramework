@@ -5,7 +5,7 @@
 #endif
 #endif
 
-#include "JZDocument.h"
+#include "JZDocSnapshot.h"
 
 #include <stdlib.h>
 #include <time.h>
@@ -20,7 +20,7 @@
 // ============================================================================
 // PDF 后端: 外部单二进制 CLI(jzpdf, PDFium 内核) + stdout JSON
 //
-// 主程序不链接 PDFium: 只通过 JZProcess 起进程、读 stdout、反序列化成 JZDocResult。
+// 主程序不链接 PDFium: 只通过 JZProcess 起进程、读 stdout、反序列化成 JZDocSnapshot。
 // 好处见 binary/jzpdf/main.cpp 头部注释(体积 / 崩溃隔离 / 后端可替换)。
 // ============================================================================
 
@@ -59,26 +59,26 @@ std::string makeTempImageDir()
     return dir;
 }
 
-JZResult<JZDocResult> fail(const std::string &msg, const std::string &dir)
+JZResult<JZDocSnapshot> fail(const std::string &msg, const std::string &dir)
 {
     if (!dir.empty())
     {
         JZDir d(dir);
         d.removeRecursively();
     }
-    return JZResult<JZDocResult>::Error(msg);
+    return JZResult<JZDocSnapshot>::Error(msg);
 }
 }  // namespace
 
-JZResult<JZDocResult> jzReadPdf(const std::string &path)
+JZResult<JZDocSnapshot> jzReadPdf(const std::string &path)
 {
     if (!JZFileInfo::exists(path))
-        return JZResult<JZDocResult>::Error("document not found: " + path);
+        return JZResult<JZDocSnapshot>::Error("document not found: " + path);
 
     std::string cli = findPdfCli();
     std::string imageDir = makeTempImageDir();
     if (imageDir.empty())
-        return JZResult<JZDocResult>::Error("cannot create temp dir for pdf images");
+        return JZResult<JZDocSnapshot>::Error("cannot create temp dir for pdf images");
 
     // 结果写文件而不是走 stdout: JZProcess 的 stdout 靠定时器(事件循环)抽,
     // 调用方没在跑事件循环时, 大输出会把子进程堵在管道写 —— 直接落盘绕开这个坑。
@@ -121,7 +121,7 @@ JZResult<JZDocResult> jzReadPdf(const std::string &path)
     if (!reader.parse(out, root))
         return fail("cannot parse pdf backend json: " + reader.getFormattedErrorMessages(), imageDir);
 
-    JZResult<JZDocResult> ret = JZDocResult::fromJson(root);
+    JZResult<JZDocSnapshot> ret = JZDocSnapshot::fromJson(root);
     if (!imageDir.empty())
     {
         JZDir d(imageDir);

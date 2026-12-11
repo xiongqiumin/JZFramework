@@ -5,6 +5,7 @@
 #include "JZCliConfigIO.h"   // jzCliMemoryDir / jzCliMemoryFilePath(与启动打印同一套规则)
 #include "JZCliExtraTool.h"  // 配置驱动的额外工具
 #include "JZCodeTools.h"     // codeResolvePath(file_sync 的 local 解析)
+#include "JZDocumentTools.h" // read_document(结构化读 docx/xlsx/pdf/txt/md/html)
 #include "memory/JZMemoryTool.h"   // 全局 + 每日记忆
 #include "JZDebug.h"
 #include "JZDir.h"
@@ -1227,6 +1228,10 @@ void JZAgentCliTask::setupAgent()
         // 这些 shell 给不了(sed 不校验唯一匹配), 所以不走终端。
         addTool("read_file", new JZReadFileTool(), cwdNote +
                 "优先用它而不是 cat/type; 局部精确替换用 modify_file(不要 sed)。\n");
+        // 结构化文档: 大纲 -> 按节读 -> 关键词定位。读 .docx/.pdf/.xlsx/.md 优先用它,
+        // 别把整篇塞进 read_file(压缩过的 pdf/html 会直接撑爆上下文)。
+        addTool("read_document", new JZReadDocumentTool(), cwdNote +
+                "docx/xlsx/pdf/txt/md/html 先 outline 看目录, 再 section 读某一节; search 定位关键词。\n");
         addTool("write_file", new JZWriteFileTool(), cwdNote +
                 "大文件分块写: 先 write_file 写第一段, 再用 append_file 追加后续段;"
                 " 不要一次 write_file 整个大文件(单次 JSON 参数可能被截断)。\n");

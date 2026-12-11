@@ -349,6 +349,10 @@ private:
     // /site-app/<botUserId>/<页面目录>/，bot 不知道自己的 id 就拼不出可交付的链接。
     std::string chatGroupPreamble(const std::string &channelId,
                                   const std::string &botUserId = std::string()) const;
+    // bot 任务的工作区(绝对路径) = <agent rootDir>/<bot.dir>。
+    // 空 = 这台 agent 的目录还不知道(离线且没档案): 调用方就不写 project, 退回 cli 自己的。
+    std::string botWorkspaceOf(const std::string &agentId, const std::string &botDir) const;
+
     // bot 派活(同群另一个 bot, 异步): 校验 + 建子任务 + 群里留痕, 受理即回子任务 id。
     // 子任务结束后由 chatWakeParent 唤醒父 bot 再走一轮, 不走等待式回包。
     void onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req);

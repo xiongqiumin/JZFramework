@@ -448,6 +448,29 @@ static string botDirOf(const JZChatBot &b)
 }
 
 // bot 定义在 chat.db(bots + users), 不依赖 cli 上报(hello 里也早就不带了)。
+// bot 任务归到**它自己的工作区**: <cli rootDir>/<bots/<userId>>。
+// 任务记录/控制台按 project 归类, 不给的话所有 bot 任务都会挂在 cli 的 rootDir 下,
+// 控制台里就"看不到 bot 的工作区"(2026-12-11 反馈)。
+string JZAgentHttpServer::botWorkspaceOf(const string &agentId, const string &botDir) const
+{
+    if (agentId.empty() || botDir.empty())
+        return string();
+    string root;
+    const uint64_t conn = m_cliLink ? m_cliLink->connOf(agentId) : 0;
+    const JZCliServerOnlineAgent *a = conn ? m_cliLink->agentOf(conn) : nullptr;
+    if (a)
+        root = a->rootDir;
+    if (root.empty())
+    {
+        auto it = m_known.find(agentId);
+        if (it != m_known.end())
+            root = it->second.rootDir;
+    }
+    if (root.empty())
+        return string();
+    return root + "/" + botDir;
+}
+
 // 这里把一行转成下发给 cli / 给网页用的 json:
 //   id/key = users.id, agentId 表示"指派到哪个 cli", tools 用数组, dir 由 userId 派生。
 static Json::Value botJsonOf(const JZChatBot &b)
@@ -3235,6 +3258,12 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
         body["agentId"] = agentId;
         body["bot"] = botId;             // = bot 的 users.id
         body["botConfig"] = bot;         // 定义以 server 的 bots 表为准, 随任务一起下发
+        {
+            // 任务记录按 bot 自己的工作区归类(否则全挂在 cli 的 rootDir 下)
+            const string ws = botWorkspaceOf(agentId, bot.get("dir", "").asString());
+            if (!ws.empty())
+                body["project"] = ws;
+        }
         body["channelId"] = channelId;
         // 群背景(群名/简介/文件空间约定) → cli 的 system prompt(不占对话历史, 每轮都在)
         body["groupContext"] = chatGroupPreamble(channelId, botId);
@@ -3828,6 +3857,11 @@ void JZAgentHttpServer::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq
     body["agentId"] = targetAgentId;
     body["bot"] = targetBotKey;
     body["botConfig"] = targetBot;
+    {
+        const string ws = botWorkspaceOf(targetAgentId, targetBot.get("dir", "").asString());
+        if (!ws.empty())
+            body["project"] = ws;
+    }
     body["channelId"] = channelId;
     body["groupContext"] = chatGroupPreamble(channelId, targetBotKey);
     // 归属派活的 bot: 群聊日配额按"人"算, 子任务不该算到被 @ 的那个人头上
@@ -4029,6 +4063,11 @@ void JZAgentHttpServer::chatWakeParent(const string &childTaskId)
     body["agentId"] = aid;
     body["bot"] = bid;
     body["botConfig"] = bot;
+    {
+        const string ws = botWorkspaceOf(aid, bot.get("dir", "").asString());
+        if (!ws.empty())
+            body["project"] = ws;
+    }
     body["channelId"] = channelId;
     // 父任务若是新建(而不是接着说), system prompt 也要带群背景; 接着说的轮次这个字段会被忽略
     body["groupContext"] = chatGroupPreamble(channelId, bid);
@@ -4721,6 +4760,11 @@ void JZAgentHttpServer::fireSchedule(JZChatSchedule &sch, long long nowMs)
     body["agentId"] = b.agentId;
     body["bot"] = b.userId;                 // cli 按 users.id 认人
     body["botConfig"] = botJsonOf(b);       // 定义以 server 的 bots 表为准
+    {
+        const string ws = botWorkspaceOf(b.agentId, botDirOf(b));
+        if (!ws.empty())
+            body["project"] = ws;
+    }
     body["channelId"] = sch.channelId;
     body["groupContext"] = chatGroupPreamble(sch.channelId, b.userId);
     body["submitter"] = sch.createdBy;      // 计费/追溯记在计划创建人头上

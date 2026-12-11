@@ -1114,19 +1114,31 @@ function renderHead() {
     try {
       const j = await getJson(api('agent/system-prompt?taskId=' + encodeURIComponent(id)));
       if (!window.JzUI || !JzUI.dialog) { alert(j.systemPrompt || '（空）'); return; }
-      // 技能与工具表由 cli 随系统提示词一起上报(它们只在 cli 进程里), 老任务没有 -> 空
+      // 技能与工具表由 cli 随系统提示词一起上报(它们只在 cli 进程里), 老任务没有 -> 空。
+      // cli 上报的是**文本列表**("名字 —— 说明", 见 SystemPromptData.skills/tools),
+      // 之前这里按 {name,tips}/{name,description} 对象取字段, 结果每一项都渲染成空 <li>(只剩一个小圆点)。
       const skills = Array.isArray(j.skills) ? j.skills : [];
       const tools = Array.isArray(j.tools) ? j.tools : [];
+      const spList = (arr, objKeys) => '<ul class="cs-sp__list">' + arr.map(it => {
+        let name = '', rest = '';
+        if (typeof it === 'string') {
+          const p = it.split(' —— ');
+          name = p.shift() || '';
+          rest = p.join(' —— ');
+        } else if (it && typeof it === 'object') {
+          name = it.name || '';
+          rest = objKeys.map(k => it[k]).filter(Boolean).join(' — ');
+        }
+        return '<li><b>' + esc(name) + '</b>' + (rest ? ' — ' + esc(rest) : '') + '</li>';
+      }).join('') + '</ul>';
       let body = '<pre class="jz-log" style="max-height:50vh;overflow:auto">' + esc(j.systemPrompt || '') + '</pre>';
       body += '<h4 class="cs-sp__h">技能 (' + skills.length + ')</h4>';
       body += skills.length
-        ? '<ul class="cs-sp__list">' + skills.map(s => '<li><b>' + esc(s.name || '') + '</b>'
-            + (s.tips ? ' — ' + esc(s.tips) : '') + '</li>').join('') + '</ul>'
+        ? spList(skills, ['tips'])
         : '<p class="muted cs-sp__none">没有记录到技能(改动前的老任务没有上报; 新任务没加载 skill 时为空)</p>';
       body += '<h4 class="cs-sp__h">工具 (' + tools.length + ')</h4>';
       body += tools.length
-        ? '<ul class="cs-sp__list">' + tools.map(t => '<li><b>' + esc(t.name || '') + '</b>'
-            + (t.description ? ' — ' + esc(t.description) : '') + '</li>').join('') + '</ul>'
+        ? spList(tools, ['description'])
         : '<p class="muted cs-sp__none">没有记录到工具表(改动前的老任务没有上报)</p>';
       await JzUI.dialog({
         title: '当前会话系统提示词',
@@ -1201,6 +1213,7 @@ function setWorkdir(p) {
   renderHead();
   if (SIDE.view === 'files') fsEnter(true);         // 文件树跟着工作区走
   else if (SIDE.view === 'hosts') loadHosts(true);  // 主机列表要更新"当前"
+  loadTasks();                                      // 会话列表也跟着工作区走
 }
 
 /* ---- 目录选择器(仿 VSCode Quick Open): 一行输入 + 候选, 不搞路径栏/快捷区 ---- */
@@ -1507,7 +1520,10 @@ async function loadTasks(fresh) {
   try {
     const data = await getJson(api('tasks?' + q.join('&')));
     const keep = AG.sel && AG.detailLoaded[AG.sel] === true ? taskById(AG.sel) : null;
-    AG.tasks = data.tasks || [];
+    // 会话页按**工作区**看: 只列当前工作区(侧栏可切)下的任务。
+    // 想跨工作区看全部, 去管理后台「任务记录」页(那儿有项目筛选, 也能看到 bot 的工作区)。
+    const wd = workdir();
+    AG.tasks = (data.tasks || []).filter(t => !wd || (meta(t) || {}).project === wd);
     // 列表接口每任务只回最近 30 条; 已加载详情的选中任务不能被它冲掉。
     if (keep) {
       const i = AG.tasks.findIndex(x => taskId(x) === taskId(keep));

@@ -799,6 +799,7 @@
     $('channelSub').textContent = '';
     $('composerTip').textContent = '';
     renderSide();
+    if (isNarrow()) setSideOpen(false);      // 手机: 选完群就收起抽屉回到消息区
 
     Promise.all([
       JZ.api('/api/messages?channelId=' + encodeURIComponent(id) + '&limit=80'),
@@ -1511,6 +1512,36 @@
     });
   }
   $('dlgX').addEventListener('click', function () { $('dlg').hidden = true; });
+
+  // ---------------------------------------------------------------- 手机: 群聊列表抽屉
+  // ≤720px 时 #side 是抽屉(见 chat.css 的窄屏段); 桌面是常驻左栏, 下面这套不生效。
+  // loadChannels 会自动选中第一个群, 所以默认收起: 打开就是消息区, 点 ☰ 才看群列表。
+  function isNarrow() { return window.matchMedia('(max-width: 720px)').matches; }
+
+  function setSideOpen(on) {
+    const lay = $('layout');
+    if (!lay) return;
+    lay.classList.toggle('is-side', !!on);
+    if (on) {
+      const m = $('members');
+      if (m) m.classList.remove('is-open');    // 两侧抽屉不同时开
+    }
+  }
+
+  (function initSideDrawer() {
+    const btn = $('btnSpaces'), scrim = $('spScrim'), lay = $('layout');
+    if (!btn || !scrim || !lay) return;
+    btn.addEventListener('click', function () {
+      setSideOpen(!lay.classList.contains('is-side'));
+    });
+    scrim.addEventListener('click', function () { setSideOpen(false); });
+    // 拖宽到桌面宽度时清掉抽屉态(桌面用不着遮罩, 免得残留挡住点击)。
+    // 老 WebView 的 MediaQueryList 只有 addListener, 没有 addEventListener。
+    const mq = window.matchMedia('(max-width: 720px)');
+    const onWide = function (e) { if (!e.matches) setSideOpen(false); };
+    if (mq.addEventListener) mq.addEventListener('change', onWide);
+    else if (mq.addListener) mq.addListener(onWide);
+  })();
 
   // ---------------------------------------------------------------- 启动
   JZ.api('/api/auth/me').then(function (me) {

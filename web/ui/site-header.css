@@ -71,8 +71,21 @@
 .jz-site-header + .ag-app { height: calc(100dvh - var(--jz-site-header-h)); }
 
 @media (max-width: 720px) {
-  .jz-site-header { padding: 0 var(--jz-sp-3); gap: var(--jz-sp-2); }
-  .jz-site-nav a { padding: 0 var(--jz-sp-2); font-size: var(--jz-fs-1); }
+  /* 手机: 页头单行横向滑动 —— 管理员项 + 改密码/退出 全都留着(不做二级菜单),
+     挤不下就左右滑, 不要换行或截断 */
+  .jz-site-header {
+    padding: 0 var(--jz-sp-3);
+    gap: var(--jz-sp-2);
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .jz-site-header::-webkit-scrollbar { display: none; }
+  .jz-site-brand { font-size: var(--jz-fs-4); }
+  .jz-site-nav { flex: none; }
+  .jz-site-nav a { padding: 0 var(--jz-sp-2); font-size: var(--jz-fs-2); }
   .jz-site-nav a.is-active::after { left: var(--jz-sp-2); right: var(--jz-sp-2); }
+  .jz-site-header .jz-btn { min-height: var(--jz-tap, 44px); }
   .jz-site-user { display: none; }
+  .jz-site-spacer { flex: 1 0 var(--jz-sp-2); }
 }

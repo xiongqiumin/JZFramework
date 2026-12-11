@@ -12,6 +12,9 @@
   <!-- 中: 消息流 -->
   <main id="main">
     <header id="head">
+      <!-- 手机(≤720px)才有: 打开左侧群聊抽屉; 桌面隐藏(chat.css) -->
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnSpaces" type="button"
+        title="群聊列表" aria-label="群聊列表">☰</button>
       <div class="head-title">
         <span id="channelName">选择一个群聊</span>
         <span class="head-sub" id="channelSub"></span>
@@ -74,6 +77,9 @@
       <div class="files-list" id="fileList"></div>
     </div>
   </aside>
+
+  <!-- 手机抽屉的遮罩(点一下收起群聊列表); 宽屏不显示 -->
+  <div id="spScrim"></div>
 
 </div>
 

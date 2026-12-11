@@ -70,6 +70,8 @@ body { overflow: hidden; display: flex; flex-direction: column; }
   padding: 10px 16px; border-bottom: 1px solid var(--jz-border);
   min-height: 46px;
 }
+/* 手机专用控件: 桌面隐藏(只在 ≤720px 的媒体查询里露出来) */
+#btnSpaces, #spScrim { display: none; }
 .head-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 #channelName { font-size: 14px; font-weight: 600; }
 .head-sub {
@@ -347,8 +349,63 @@ body { overflow: hidden; display: flex; flex-direction: column; }
   }
   #members.is-open { transform: translateX(0); }
 }
+/* ---------- 手机(≤720px): 单列 ---------- */
+/* 左栏变抽屉(☰ 打开 / 点遮罩 / 选完群 收起), 成员栏沿用上一条的浮层。
+   桌面三栏 + 两根 splitter 完全不受影响。 */
 @media (max-width: 720px) {
   #layout,
-  #layout.is-folded { grid-template-columns: 168px minmax(0, 1fr); }
+  #layout.is-folded { grid-template-columns: minmax(0, 1fr); }
+  #layout .jz-splitter { display: none; }
+
+  /* 群聊列表: 从左侧滑出, 顶到统一页头下沿(不盖导航) */
+  #side {
+    position: fixed; left: 0; right: 0;
+    top: var(--jz-site-header-h, 48px); bottom: 0; z-index: 35;
+    transform: translateX(-102%);
+    transition: transform .18s ease;
+    box-shadow: var(--jz-shadow-2);
+    border-right: 0;
+  }
+  #layout.is-side #side { transform: none; }
+  #spScrim {
+    display: none; position: fixed; left: 0; right: 0;
+    top: var(--jz-site-header-h, 48px); bottom: 0; z-index: 30;
+    background: rgba(31, 35, 40, .38);
+  }
+  #layout.is-side #spScrim { display: block; }
+  #btnSpaces { display: inline-flex; }
+  /* 触屏: 群名整行 44px 可点, 不再用桌面那套 7px 紧凑行 */
+  .channel {
+    min-height: var(--jz-tap, 44px);
+    padding: 0 var(--jz-sp-3);
+    font-size: 15px;
+  }
+  .space-name { padding: 10px var(--jz-sp-3) 4px; font-size: 12px; }
   .side-foot { flex-direction: column; }
+
+  /* 标题栏 + 消息流 */
+  #head {
+    justify-content: flex-start; gap: var(--jz-sp-2);
+    padding: 6px var(--jz-sp-3); min-height: var(--jz-tap, 44px);
+  }
+  #head .head-title { flex: 1; }
+  #head .jz-btn { min-height: var(--jz-tap, 44px); }
+  #channelName { font-size: 15px; }
+  .head-sub { max-width: 30vw; }
+  #thread { padding: var(--jz-sp-2) var(--jz-sp-3) 4px; gap: var(--jz-sp-2); }
+  .msg-text { font-size: 15px; }
+  .msg-avatar { width: 26px; height: 26px; flex: 0 0 26px; font-size: 11px; }
+
+  /* 输入区: 16px 防 iOS 自动放大; 底部让出安全区(壳是 adjustResize, 键盘不会盖住) */
+  .cs-composer { padding: var(--jz-sp-2) var(--jz-sp-3) calc(var(--jz-sp-2) + env(safe-area-inset-bottom, 0px)); }
+  .cs-ta { font-size: 16px; min-height: 44px; max-height: 30vh; }
+  .cs-kbd { display: none; }
+  .cs-bar .jz-btn,
+  .jz-composer__actions .jz-btn { min-height: var(--jz-tap, 44px); min-width: var(--jz-tap, 44px); }
+
+  /* 成员 / 群文件浮层: 从统一页头 + 标题栏下面开始, 别盖住能关它的「成员」按钮 */
+  #members {
+    top: calc(var(--jz-site-header-h, 48px) + var(--jz-tap, 44px));
+    width: min(88vw, 360px); max-width: none;
+  }
 }

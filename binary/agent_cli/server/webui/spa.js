@@ -27,8 +27,8 @@
     },
     '/chat': {
       key: 'chat', frag: 'chat', title: '群聊',
-      css: ['/chat.css?v=4'],
-      scripts: ['/chat.js?v=11']
+      css: ['/chat.css?v=5'],
+      scripts: ['/chat.js?v=12']
     },
     '/manage': {
       key: 'manage', frag: 'manage', admin: true, title: '管理后台',

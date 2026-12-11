@@ -1287,6 +1287,7 @@ void JZAgentHttpServer::onCliHello(uint64_t conn, const JZHubPackHello &hello)
     known.rootDir = agent->rootDir;
     known.project = agent->project;
     known.modelName = agent->modelName;
+    known.modelWindows = agent->modelWindows;   // 离线时控制台的模型下拉靠这份
     known.lastSeen = JZDateTime::currentMSecsSinceEpoch();
     upsertKnown(known);
     broadcastAgentEvent();      // 网页常连: 立刻推一份 agent 列表
@@ -1964,6 +1965,12 @@ void JZAgentHttpServer::loadAgentStore()
         a.rootDir = j.get("rootDir", "").asString();
         a.project = j.get("project", "").asString();
         a.modelName = j.get("modelName", "").asString();
+        if (j["modelWindows"].isObject())
+        {
+            const Json::Value &mw = j["modelWindows"];
+            for (auto it = mw.begin(); it != mw.end(); ++it)
+                a.modelWindows[it.key().asString()] = (*it).asInt();
+        }
         a.firstSeen = (long long)j.get("firstSeen", 0).asInt64();
         a.lastSeen = (long long)j.get("lastSeen", 0).asInt64();
         a.connects = j.get("connects", 0).asInt();
@@ -2017,6 +2024,14 @@ void JZAgentHttpServer::saveAgentStore()
             nodes.append(jn);
         }
         j["nodes"] = nodes;
+        // 模型集合: 离线时控制台的模型下拉也要完整(否则只剩默认一个)
+        if (!a.modelWindows.empty())
+        {
+            Json::Value mw(Json::objectValue);
+            for (const auto &m : a.modelWindows)
+                mw[m.first] = m.second;
+            j["modelWindows"] = mw;
+        }
         arr.append(j);
     }
     ofstream ofs(m_agentFile, ios::binary | ios::trunc);
@@ -2054,6 +2069,8 @@ void JZAgentHttpServer::upsertKnown(const KnownAgent &info)
             a.project = info.project;
         if (!info.modelName.empty())
             a.modelName = info.modelName;
+        if (!info.modelWindows.empty())
+            a.modelWindows = info.modelWindows;
         a.lastSeen = info.lastSeen;
         a.connects = a.connects + 1;
     }
@@ -3455,6 +3472,20 @@ void JZAgentHttpServer::onApiAgentDetail(JZHttpServerClient *client, const JZHtt
             j["connects"] = a.connects;
             j["lastEventType"] = "";
             j["nodes"] = Json::Value(Json::arrayValue);
+            // 模型集合: 控制台的"切换模型"下拉靠 modelList(没有就退回 modelWindows 的键);
+            // 离线时也必须给全, 否则只剩默认那一个。
+            if (!a.modelWindows.empty())
+            {
+                Json::Value mw(Json::objectValue);
+                Json::Value list(Json::arrayValue);
+                for (const auto &m : a.modelWindows)
+                {
+                    mw[m.first] = m.second;
+                    list.append(m.first);
+                }
+                j["modelWindows"] = mw;
+                j["modelList"] = list;
+            }
             out["kind"] = "offline";
             out["info"] = j;
         }

@@ -647,6 +647,9 @@ private:
     struct KnownAgent
     {
         std::string agentId, name, version, rootDir, project, modelName;
+        // 这台 cli 配的模型集合(名字 -> 上下文窗口), hello 时抄一份: 离线时控制台的
+        // "切换模型"下拉也要能看到全部模型, 否则只剩默认那一个。
+        std::map<std::string, int32_t> modelWindows;
         long long firstSeen = 0, lastSeen = 0;
         int connects = 0;
         // 远端节点清单(link 模式 agent_node): 定义真源就在这里(后台「CLI」页维护),

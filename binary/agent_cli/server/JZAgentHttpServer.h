@@ -336,12 +336,13 @@ private:
     void chatDispatchMentions(const JZChatMessage &msg, const Json::Value &mentions,
                               const JZChatSession &who, const std::string &channelId,
                               const std::string &spaceId, const std::string &publicBase);
-    // 群聊开场白(群名/简介/文件空间约定): 作为 body.groupContext 下发, 由 cli 拼进 system prompt
+    // 群聊开场白: 作为 body.groupContext 下发, 由 cli 拼进 system prompt
     // (每轮都在, 不占对话历史); @bot 派活 / bot 互派 / 定时任务 / 子任务唤醒共用。
-    // botUserId: 本轮干活的 bot(users.id)；给了就写进群背景 —— 动态页面的链接前缀
-    // 是 /site-app/<botUserId>/<页面目录>/，bot 不知道自己的 id 就拼不出可交付的链接。
+    // **只放不变的东西**(bot 的 users.id、群 id、固定的文件空间约定): 这段参与 cli 的
+    // 上下文指纹, 会变的内容(群名/简介/成员/文件/下载前缀)一律走 group_info 现查。
+    // botUserId: 本轮干活的 bot(users.id) —— 动态页面链接前缀是
+    // /site-app/<botUserId>/<页面目录>/，bot 不知道自己的 id 就拼不出可交付的链接。
     std::string chatGroupPreamble(const std::string &channelId,
-                                  const std::string &publicBase,
                                   const std::string &botUserId = std::string()) const;
     // bot 派活(同群另一个 bot, 异步): 校验 + 建子任务 + 群里留痕, 受理即回子任务 id。
     // 子任务结束后由 chatWakeParent 唤醒父 bot 再走一轮, 不走等待式回包。

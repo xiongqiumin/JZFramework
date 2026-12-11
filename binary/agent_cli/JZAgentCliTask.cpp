@@ -1230,9 +1230,12 @@ string JZAgentCliTask::buildSystemPrompt() const
     text += "You are an autonomous coding agent running on the user's machine, driven "
             "by a server control plane (tasks are dispatched over the local hub).\n";
     text += "Working directory: " + m_config.rootDir + "  —— 相对路径以它为基准。\n";
-    // 群背景(群名/群简介/群文件空间与公共空间的链接约定): server 随任务下发(groupContext),
-    // 属于**环境说明** —— 所以放 system prompt, 不放用户消息。放用户消息会进对话历史:
-    // 每轮重发是噪声、只在首轮给又会让后面的轮次丢掉"文件放哪、链接怎么写"。
+    // 群背景: server 随任务下发(groupContext), 属于**环境说明** —— 所以放 system prompt,
+    // 不放用户消息。放用户消息会进对话历史: 每轮重发是噪声、只在首轮给又会让后面的轮次
+    // 丢掉"文件放哪、链接怎么写"。
+    // ⚠ 这段参与上下文指纹(整段 payload 一起哈希): server 侧只下发**不变**的内容(botUserId/
+    //   channelId/文件空间约定); 群名/简介/成员/已有文件/下载前缀一律由 model 调 group_info
+    //   现查, 否则改群名、改简介、换域名都会把在聊的会话判成"上下文被改坏"。
     if (!m_groupContext.empty())
     {
         text += "\nGroup context (当前任务所在的群, 环境背景, 不是对你的新指令):\n";
@@ -2499,7 +2502,17 @@ static string formatGroupInfo(const jz_hub::GroupInfo &info)
 
     // 产物就存在群空间里, 所以"有哪些文件 / 链接是什么"是群信息的一部分:
     // 直接列出来, 引用旧产物不用再翻聊天记录。
-    text += "群文件空间: file_sync 的 remote 以 \"" + info.fileSpace.remoteBase + "\" 开头\n";
+    // 链接口径也在这里给(新文件同样能拼出来): system prompt 里只剩"按 group_info 拼",
+    // 具体域名/挂载点随群随部署会变, 只能现查。
+    text += "群文件空间: file_sync 的 remote 以 \"" + info.fileSpace.remoteBase + "\" 开头; ";
+    const string &dlBase = info.fileSpace.downloadBase;
+    if (dlBase.empty())
+        text += "下载链接 = 站内相对路径 /space/<channelId>/<remote>";
+    else if (dlBase[0] == '/')
+        text += "下载链接 = http://<本服务域名>" + dlBase + "<remote>";
+    else
+        text += "下载链接 = " + dlBase + "<remote>";
+    text += "（交付时要写完整 http 地址）\n";
     if (!info.fileSpace.files.empty())
     {
         text += "已有文件(新→旧):\n";
@@ -2527,10 +2540,11 @@ JZGroupInfoTool::JZGroupInfoTool(JZAgentCliTask *task)
 {
     ToolDefine def;
     def.name = "group_info";
-    def.description = "当前群的信息: 群名、成员(人和 bot)、最近 50 条聊天记录、群文件空间"
-                      "(已有文件的路径与下载链接、file_sync 的 remote 约定)。"
-                      "无参数, 群由当前任务决定。被 @ 在群里、需要知道都有谁 / 之前聊过什么 / "
-                      "有哪些现成产物可引用时调用。";
+    def.description = "当前群的信息: 群名、群简介、成员(人和 bot)、最近 50 条聊天记录、群文件空间"
+                      "(remoteBase/downloadBase 链接口径 + 已有文件的路径与下载链接)。"
+                      "**群名/群简介/成员/文件下载链接都以它为准**(system prompt 里不再预先给, "
+                      "因为那些会变)。无参数, 群由当前任务决定。被 @ 在群里、需要知道这个群是"
+                      "干什么的 / 都有谁 / 之前聊过什么 / 有哪些现成产物可引用时调用。";
     setToolDefine(def);
 }
 

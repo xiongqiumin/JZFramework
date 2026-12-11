@@ -58,6 +58,8 @@ const char *kChatDbSchema =
     " tools_json TEXT NOT NULL DEFAULT '[]',"
     " memory_override INTEGER NOT NULL DEFAULT -1,"
     " enabled INTEGER NOT NULL DEFAULT 1,"
+    // edit = 只在 server 上; deployed = 定义已下发到它那台 cli(只有 cli 在线才能部署)
+    " phase TEXT NOT NULL DEFAULT 'edit',"
     " created_at INTEGER NOT NULL DEFAULT 0,"
     " updated_at INTEGER NOT NULL DEFAULT 0,"
     " created_by TEXT"
@@ -282,6 +284,17 @@ bool JZAgentChatStore::open(std::string &error)
          !m_db->exec("ALTER TABLE users ADD COLUMN password_salt TEXT NOT NULL DEFAULT ''")) ||
         (!tableHasColumn(m_db, "users", "password_hash") &&
          !m_db->exec("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")))
+    {
+        error = m_db->lastError();
+        jzWarning() << "群聊库升级失败:" << m_db->lastError();
+        m_db->close();
+        delete m_db;
+        m_db = nullptr;
+        return false;
+    }
+    // bots.phase(旧库补列): edit = 只存在 server / deployed = 已下发到 cli
+    if (!tableHasColumn(m_db, "bots", "phase") &&
+        !m_db->exec("ALTER TABLE bots ADD COLUMN phase TEXT NOT NULL DEFAULT 'edit'"))
     {
         error = m_db->lastError();
         jzWarning() << "群聊库升级失败:" << m_db->lastError();
@@ -1415,8 +1428,8 @@ bool JZAgentChatStore::createBot(const JZChatBot &b, string &error)
         JZSqlQuery q;
         if (!q.prepare(*m_db,
                        "INSERT INTO bots(user_id, agent_id, name, description, dir, model,"
-                       " tools_json, memory_override, enabled, created_at, updated_at, created_by)"
-                       " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"))
+                       " tools_json, memory_override, enabled, created_at, updated_at, created_by, phase)"
+                       " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"))
         {
             m_db->exec("ROLLBACK;");
             error = q.lastError();
@@ -1434,6 +1447,7 @@ bool JZAgentChatStore::createBot(const JZChatBot &b, string &error)
         q.bind(10, (int64_t)(b.createdAt > 0 ? b.createdAt : now));
         q.bind(11, (int64_t)now);
         q.bind(12, b.createdBy);
+        q.bind(13, b.phase.empty() ? string("edit") : b.phase);
         q.step();
         if (!q.isDone())
         {
@@ -1457,7 +1471,7 @@ bool JZAgentChatStore::updateBot(const JZChatBot &b)
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "UPDATE bots SET agent_id=?, name=?, description=?, dir=?, model=?,"
-                   " tools_json=?, memory_override=?, enabled=?, updated_at=? WHERE user_id=?"))
+                   " tools_json=?, memory_override=?, enabled=?, updated_at=?, phase=? WHERE user_id=?"))
         return false;
     q.bind(1, b.agentId);
     q.bind(2, b.name);
@@ -1468,7 +1482,8 @@ bool JZAgentChatStore::updateBot(const JZChatBot &b)
     q.bind(7, b.memoryOverride);
     q.bind(8, b.enabled ? 1 : 0);
     q.bind(9, (int64_t)nowMs());
-    q.bind(10, b.userId);
+    q.bind(10, b.phase.empty() ? string("edit") : b.phase);
+    q.bind(11, b.userId);
     q.step();
     if (!q.isDone())
         return false;
@@ -1498,6 +1513,7 @@ static JZChatBot readBot(const JZSqlQuery &q)
     b.createdAt = q.columnInt64(9);
     b.updatedAt = q.columnInt64(10);
     b.createdBy = q.columnText(11);
+    b.phase = q.columnText(12);     // edit / deployed
     return b;
 }
 
@@ -1508,7 +1524,7 @@ bool JZAgentChatStore::findBot(const std::string &userId, JZChatBot &out) const
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "SELECT user_id, agent_id, name, description, dir, model, tools_json,"
-                   " memory_override, enabled, created_at, updated_at, created_by"
+                   " memory_override, enabled, created_at, updated_at, created_by, phase"
                    " FROM bots WHERE user_id=?"))
         return false;
     q.bind(1, userId);
@@ -1526,7 +1542,7 @@ vector<JZChatBot> JZAgentChatStore::listBots() const
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "SELECT user_id, agent_id, name, description, dir, model, tools_json,"
-                   " memory_override, enabled, created_at, updated_at, created_by"
+                   " memory_override, enabled, created_at, updated_at, created_by, phase"
                    " FROM bots ORDER BY created_at ASC"))
         return out;
     while (q.step())

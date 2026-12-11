@@ -686,6 +686,62 @@ JZAgentCli::~JZAgentCli()
 {
 }
 
+void JZAgentCli::applyBotConfig(const std::vector<jz_hub::BotPackage> &bots)
+{
+    // 定义真源在 server(chat.db bots 表): 收到就按这份落盘, 分别是
+    //   <rootDir>/<bot.dir>/bot.json   定义快照(给人看/排查用)
+    //   <rootDir>/<bot.dir>/.jzagent/skills/**    bot 专属 skills(项目 skills, 自动生效)
+    // 只写不删: 清单外的旧目录可能是它的工作区(产物 / .jzagent/memory), 删除是人的决定。
+    for (size_t i = 0; i < bots.size(); ++i)
+    {
+        const jz_hub::BotPackage &pkg = bots[i];
+        const std::string userId = pkg.bot.userId;
+        if (userId.empty())
+            continue;
+        std::string dir = pkg.bot.dir;
+        if (dir.empty())
+            dir = "bots/" + userId;
+        if (isAbsPath(dir))
+        {
+            jzWarning() << "bot 目录必须是相对 rootDir 的路径, 已跳过:" << dir.c_str();
+            continue;
+        }
+        const std::string root = codeNormalizePath(m_config.rootDir + "/" + dir);
+        if (!JZFileInfo(root).isDir())
+        {
+            JZDir mk;
+            mk.mkpath(root);
+        }
+        int wrote = 0;
+        for (size_t j = 0; j < pkg.files.size(); ++j)
+        {
+            const std::string rel = pkg.files[j].path;
+            if (rel.empty() || isAbsPath(rel) || rel.find("..") != std::string::npos)
+            {
+                jzWarning() << "bot 文件路径非法, 已跳过:" << rel.c_str();
+                continue;
+            }
+            const std::string path = root + "/" + rel;
+            const size_t cut = path.find_last_of('/');
+            if (cut != std::string::npos)
+            {
+                JZDir mk;
+                mk.mkpath(path.substr(0, cut));
+            }
+            std::ofstream ofs(path.c_str(), std::ios::binary | std::ios::trunc);
+            if (!ofs)
+            {
+                jzWarning() << "bot 文件写不进去:" << path.c_str();
+                continue;
+            }
+            ofs.write(pkg.files[j].content.data(), (std::streamsize)pkg.files[j].content.size());
+            ++wrote;
+        }
+        jzInfo().noquote().nospace() << "bot 已同步: " << pkg.bot.name << " (" << userId
+                                     << ") dir=" << dir << " files=" << wrote;
+    }
+}
+
 void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
 {
     // 包类型要两端一致: 不注册的话收到的 execResult 会被当成 unknown packet 丢掉
@@ -822,6 +878,11 @@ void JZAgentCli::startServerLink()
     m_hub->setNodeConfigHandler([this](const std::vector<jz_hub::CliNode> &nodes)
     {
         applyNodeConfig(nodes);
+    });
+    // bot 定义同理: 真源在 server, cli 只按包落盘(bots/<userId>/bot.json + 专属 skills)
+    m_hub->setBotConfigHandler([this](const std::vector<jz_hub::BotPackage> &bots)
+    {
+        applyBotConfig(bots);
     });
     m_hub->setTaskSubmitHandler([this](const std::string &taskId,
                                        const jz_hub::TaskSubmitBody &body)

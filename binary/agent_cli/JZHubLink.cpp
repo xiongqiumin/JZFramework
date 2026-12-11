@@ -215,6 +215,15 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         return;
     }
 
+    // bot 包: 同上, server 是真源 —— 宿主按包里的文件往 bots/<userId>/ 落盘。
+    if (type == HubPack_botConfig)
+    {
+        JZHubPackBotConfig *in = (JZHubPackBotConfig *)pack.get();
+        if (m_onBots)
+            m_onBots(in->bots);
+        return;
+    }
+
     if (type == HubPack_taskSubmit)
     {
         JZHubPackTaskSubmit *in = (JZHubPackTaskSubmit *)pack.get();

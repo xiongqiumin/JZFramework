@@ -43,6 +43,7 @@ enum
     HubPack_botCallAck,                   // server -> cli: 上述结果(受理则回子任务 taskId)
     // 追加在末尾: 已有包的编号不要动(两端版本不同会错位)
     HubPack_nodeConfig,                   // server -> cli: 下发远端节点清单(后台「CLI」页配置)
+    HubPack_botConfig,                    // server -> cli: 下发这台 cli 上所有 bot 的定义+文件(以这份为准)
 };
 
 // cli -> server: 上线
@@ -109,6 +110,20 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::vector<jz_hub::CliNode> nodes;
+};
+
+// server -> cli: 这台 cli 上的 bot 清单(定义 + 要落盘的文件)。
+//   定义真源在 server(chat.db bots 表); cli 只是镜像: 收到就写 `bots/<userId>/bot.json`
+//   并把包里的文件落到 bot 目录下(目录不存在就建), **不删**清单外的旧目录(工作区是数据)。
+//   时机: helloAck 之后发一次; 后台新建/改动/部署 bot 再推一次。
+class JZHubPackBotConfig : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::vector<jz_hub::BotPackage> bots;
 };
 
 // server -> cli: 提交任务；body 就是 POST /task 的请求体

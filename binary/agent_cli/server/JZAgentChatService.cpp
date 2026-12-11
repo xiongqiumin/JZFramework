@@ -432,16 +432,31 @@ static Json::Value messageJson(const JZChatMessage &m, const string &agentId = s
     return j;
 }
 
+// bot 的工作目录 = `bots/<userId>`, 由 userId 派生(server 是唯一真源; 管理台不再让人填)。
+// userId 会做字符过滤: 只留 [A-Za-z0-9_-] —— 它是路径的一段, 不能让 `:`/`/`/`..` 漏进来。
+static string botDirOf(const JZChatBot &b)
+{
+    string id;
+    for (size_t i = 0; i < b.userId.size(); ++i)
+    {
+        const char c = b.userId[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '-';
+        id += ok ? c : '_';
+    }
+    return "bots/" + id;
+}
+
 // bot 定义在 chat.db(bots + users), 不依赖 cli 上报(hello 里也早就不带了)。
 // 这里把一行转成下发给 cli / 给网页用的 json:
-//   id/key = users.id, agentId 表示"指派到哪个 cli", tools 用数组。
+//   id/key = users.id, agentId 表示"指派到哪个 cli", tools 用数组, dir 由 userId 派生。
 static Json::Value botJsonOf(const JZChatBot &b)
 {
     Json::Value o(Json::objectValue);
     o["userId"] = b.userId;      // = users.id: 唯一的 bot 标识, 没有 id/key 别名
     o["name"] = b.name.empty() ? b.userId : b.name;
     o["description"] = b.description;
-    o["dir"] = b.dir;
+    o["dir"] = botDirOf(b);
     o["model"] = b.model;
     o["agentId"] = b.agentId;
     Json::Value tools(Json::arrayValue);
@@ -457,6 +472,7 @@ static Json::Value botJsonOf(const JZChatBot &b)
     o["memory"] = (b.memoryOverride == 1);
     o["memoryOverride"] = (b.memoryOverride == 1) ? 1 : 0;
     o["enabled"] = b.enabled;
+    o["phase"] = b.phase.empty() ? string("edit") : b.phase;
     o["createdAt"] = (Json::Int64)b.createdAt;
     o["updatedAt"] = (Json::Int64)b.updatedAt;
     o["createdBy"] = b.createdBy;
@@ -478,6 +494,47 @@ bool JZAgentHttpServer::findBot(const string &userId, Json::Value &bot, string &
     botId = b.userId;
     bot = botJsonOf(b);
     return true;
+}
+
+std::vector<jz_hub::BotPackage> JZAgentHttpServer::botPackagesFor(const std::string &agentId) const
+{
+    std::vector<jz_hub::BotPackage> out;
+    if (!m_chat || agentId.empty())
+        return out;
+    vector<JZChatBot> bots = m_chat->listBots();
+    for (size_t i = 0; i < bots.size(); ++i)
+    {
+        const JZChatBot &b = bots[i];
+        if (b.agentId != agentId || b.userId.empty() || !b.enabled)
+            continue;
+        jz_hub::BotPackage pkg;
+        jz_hub::BotConfig &c = pkg.bot;
+        c.id = b.userId;
+        c.userId = b.userId;
+        c.name = b.name.empty() ? b.userId : b.name;
+        c.description = b.description;
+        c.dir = botDirOf(b);          // 派生, 不信库里的旧值
+        c.model = b.model;
+        Json::Value arr;
+        if (parseJson(b.toolsJson, arr) && arr.isArray())
+        {
+            for (Json::ArrayIndex t = 0; t < arr.size(); ++t)
+                if (arr[t].isString())
+                    c.tools.push_back(arr[t].asString());
+        }
+        c.memory = (b.memoryOverride == 1);
+        c.memoryOverride = b.memoryOverride;
+        c.enabled = b.enabled;
+        c.createdBy = b.createdBy;
+
+        // bot.json = 下发给 cli 的定义快照(人/排查都能看; 内容跟网页看到的同一份 json)
+        jz_hub::BotFile f;
+        f.path = "bot.json";
+        f.content = Json::FastWriter().write(botJsonOf(b));
+        pkg.files.push_back(f);
+        out.push_back(pkg);
+    }
+    return out;
 }
 
 Json::Value JZAgentHttpServer::allBotsJson() const
@@ -1250,6 +1307,38 @@ void JZAgentHttpServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpR
         return;
     }
 
+    // 部署: 把定义推给它那台 cli(建目录 + 写 bot.json)。**只有 cli 在线才能部署**;
+    // 离线时保存只更新 server(phase 仍是 edit), 等它上线 hello 时自动同步。
+    if (action == "deploy")
+    {
+        JZChatBot base;
+        if (userId.empty() || !m_chat->findBot(userId, base))
+        {
+            respondJson(client, req, 404, Json::Value("bot 不存在"));
+            return;
+        }
+        if (base.agentId.empty() || m_cliLink->connOf(base.agentId) == 0)
+        {
+            respondJson(client, req, 400,
+                        Json::Value("cli 不在线, 无法部署(上线后会自动同步)"));
+            return;
+        }
+        base.dir = botDirOf(base);
+        base.phase = "deployed";
+        if (!m_chat->updateBot(base))
+        {
+            respondJson(client, req, 500, Json::Value("部署状态写库失败"));
+            return;
+        }
+        m_cliLink->pushBotConfig(base.agentId);
+
+        Json::Value j(Json::objectValue);
+        j["ok"] = true;
+        j["bot"] = botJsonOf(base);
+        respondJson(client, req, 200, j);
+        return;
+    }
+
     JZChatBot b;
     if (action == "update")
     {
@@ -1292,12 +1381,9 @@ void JZAgentHttpServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpR
         respondJson(client, req, 400, Json::Value("bot 名字不能为空"));
         return;
     }
-    // bot 独立配置: 目录 / 固定模型都必填 —— 空着会退回 cli 的共享工作区与默认模型
-    if (b.dir.empty())
-    {
-        respondJson(client, req, 400, Json::Value("产物目录不能为空(相对 cli rootDir, 例: bots/mybot)"));
-        return;
-    }
+    // 工作目录**不再由管理台填写**: 一律 `bots/<userId>`(server 派生, cli 只是镜像)。
+    // 这样改名字/工具不会换工作区, 也不会有人填出一个不存在的路径。
+    b.dir = botDirOf(b);
     if (b.model.empty())
     {
         respondJson(client, req, 400, Json::Value("固定模型不能为空(填 cli llm.models 里的模型名)"));
@@ -1326,6 +1412,10 @@ void JZAgentHttpServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpR
 
     JZChatBot saved;
     m_chat->findBot(b.userId, saved);
+    // 已部署过的 bot: 改完立刻把新定义同步给它那台 cli(离线就等 hello 自动同步)
+    if (saved.phase == "deployed")
+        m_cliLink->pushBotConfig(saved.agentId);
+
     Json::Value j(Json::objectValue);
     j["ok"] = true;
     j["bot"] = botJsonOf(saved);

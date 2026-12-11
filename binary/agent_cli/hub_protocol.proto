@@ -112,6 +112,19 @@ message BotConfig
     string updatedAt;
     string createdBy;
 }
+// cli 侧的 bot 包: 定义 + 要落盘的文件(相对 <rootDir>/<bot.dir>)。
+// 定义真源在 server(chat.db bots 表), cli 只是镜像: server 在 hello 之后/改动时下发,
+// cli 按这份写 bots/<userId>/bot.json(+ 以后的 bot 专属 skills), 目录不存在就建。
+message BotFile
+{
+    string path;        // 相对 bot 目录, 如 "bot.json" / ".jzagent/skills/xx/SKILL.md"
+    string content;     // 文本内容(二进制不走这里)
+}
+message BotPackage
+{
+    BotConfig bot;
+    repeated BotFile files;
+}
 message TaskSubmitBody
 {
     string prompt;

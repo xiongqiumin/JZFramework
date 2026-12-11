@@ -95,6 +95,13 @@ public:
     // 后台改了某台 cli 的节点配置: 在线就立刻推一份(离线则等它下次 hello)。
     void pushNodeConfig(const std::string &agentId);
 
+    // ---- bot 定义(同样: 真源在 server 的 chat.db bots 表, cli 只是镜像) ----
+    // 取数/打包(含 bot.json 文本)在 http 域, 本类只负责"什么时候发"。
+    typedef std::function<std::vector<jz_hub::BotPackage>(const std::string &agentId)> BotConfigProvider;
+    void setBotConfigProvider(BotConfigProvider p) { m_botConfigProvider = std::move(p); }
+    // 后台新建/改动/部署 bot 后: 在线就立刻推一份(离线则等它下次 hello)。
+    void pushBotConfig(const std::string &agentId);
+
     // ---- 在线表(连接是 cli 通信的状态, 归本类所有) ----
     void registerHello(uint64_t conn, const JZHubPackHello &hello, int64_t lastSeen);
     void updateHeartbeat(uint64_t conn, bool busy, int round, const std::string &taskId,
@@ -219,6 +226,8 @@ private:
     JZNetServer *m_hub = nullptr;
     // 节点清单取自 http 域(agents.json): 本类只在 hello/后台改动时问它要一份。
     NodeConfigProvider m_nodeConfigProvider;
+    // bot 包取自 http 域(chat.db bots 表): 本类只在 hello/后台改动时问它要一份。
+    BotConfigProvider m_botConfigProvider;
     // 文件同步复用同一条 TCP: setServer 在 startHub 里(m_hub 创建后)。
     JZNetFileTrans m_fileTrans;
     std::map<uint64_t, JZCliServerOnlineAgent> m_onlineByConn;

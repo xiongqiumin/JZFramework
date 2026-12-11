@@ -88,6 +88,11 @@ public:
     typedef std::function<void(const std::vector<jz_hub::CliNode> &)> NodeConfigHandler;
     void setNodeConfigHandler(NodeConfigHandler h) { m_onNodes = std::move(h); }
 
+    // bot 包(定义 + 落盘文件): 定义真源在 server 的 chat.db, cli 只是镜像。
+    // 首次在 helloAck 之后, 之后后台新建/改动/部署 bot 会再推一次。
+    typedef std::function<void(const std::vector<jz_hub::BotPackage> &)> BotConfigHandler;
+    void setBotConfigHandler(BotConfigHandler h) { m_onBots = std::move(h); }
+
     void setTaskSubmitHandler(SubmitHandler h) { m_onSubmit = std::move(h); }
     void setTaskCancelHandler(TaskIdHandler h) { m_onCancel = std::move(h); }
     void setTaskInputHandler(TaskInputHandler h) { m_onInput = std::move(h); }
@@ -164,6 +169,7 @@ protected:
 
     std::function<std::vector<jz_hub::NodeInfo>()> m_nodesProvider;
     NodeConfigHandler m_onNodes;
+    BotConfigHandler m_onBots;
     SubmitHandler m_onSubmit;
     TaskIdHandler m_onCancel;
     TaskInputHandler m_onInput;

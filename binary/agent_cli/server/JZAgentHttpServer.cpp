@@ -1192,6 +1192,11 @@ bool JZAgentHttpServer::start(std::string &error)
             nodes = it->second.nodes;
         return nodes;
     });
+    // bot 包同一条口径: 真源在 chat.db(bots 表), cli 只是镜像。取数在 http 域(那边能看 botJsonOf)。
+    m_cliLink->setBotConfigProvider([this](const std::string &agentId)
+    {
+        return botPackagesFor(agentId);
+    });
     connect(&m_cliLink->sigHello, this, [this](uint64_t conn, const JZHubPackHello &hello)
     {
         onCliHello(conn, hello);

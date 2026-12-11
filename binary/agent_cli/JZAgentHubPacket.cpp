@@ -87,6 +87,22 @@ void JZHubPackNodeConfig::loadFromStream(JZDataStream &s)
     s >> nodes;
 }
 
+// ---- botConfig(server -> cli: bot 定义 + 落盘文件, 定义真源在 server) ----
+int JZHubPackBotConfig::packetType() const
+{
+    return HubPack_botConfig;
+}
+
+void JZHubPackBotConfig::saveToStream(JZDataStream &s) const
+{
+    s << bots;
+}
+
+void JZHubPackBotConfig::loadFromStream(JZDataStream &s)
+{
+    s >> bots;
+}
+
 // ---- taskSubmit ----
 int JZHubPackTaskSubmit::packetType() const
 {
@@ -370,5 +386,6 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackNodeConfig>(HubPack_nodeConfig);
         m->registPack<JZHubPackBotCallReq>(HubPack_botCallReq);
         m->registPack<JZHubPackBotCallAck>(HubPack_botCallAck);
+        m->registPack<JZHubPackBotConfig>(HubPack_botConfig);
     });
 }

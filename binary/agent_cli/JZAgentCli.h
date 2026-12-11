@@ -48,6 +48,11 @@ public:
     // managed 模式由 JZHubLink 在 helloAck 之后/后台改动时回调; 空清单 = 纯本地执行。
     void applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes);
 
+    // bot 包(定义 + 落盘文件): 定义真源在 server(chat.db bots 表), cli 只是镜像。
+    // 收到就写 <rootDir>/<bot.dir>/{bot.json, .jzagent/skills/**}, 目录不存在就建;
+    // **不删**清单外的旧目录(那是 bot 的工作区, 删不删是人的决定)。
+    void applyBotConfig(const std::vector<jz_hub::BotPackage> &bots);
+
     // 起控制面(managed 模式): JZNetClient 连 server, 上报 hello/心跳, 收 taskSubmit/taskCancel/reset。
     // 必须在事件循环起来前调用; 未配置 server.host 时什么都不做(standalone)。
     // ⚠ 独立 HTTP 入口已删除: 任务只从控制面来, 对外不开 HTTP。

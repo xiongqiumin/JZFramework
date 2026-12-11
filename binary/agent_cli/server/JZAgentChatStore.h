@@ -101,6 +101,9 @@ struct JZChatBot
     std::string toolsJson;       // 工具名白名单, '[]' = 一个工具都不给(不继承)
     int memoryOverride = 0;      // 0 关(默认) / 1 开; 不继承顶层 memory.enabled
     bool enabled = true;
+    // edit = 只在 server 上(还没下发); deployed = 定义已下发到它那台 cli。
+    // 只有 cli 在线才能部署 —— 离线时保存只会更新 server, 等它上线自动同步。
+    std::string phase = "edit";
     long long createdAt = 0;
     long long updatedAt = 0;
     std::string createdBy;

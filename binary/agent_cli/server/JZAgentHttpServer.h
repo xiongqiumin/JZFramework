@@ -433,6 +433,8 @@ private:
     bool siteDirOf(const std::string &botUserId, const std::string &pageRel,
                    std::string &dir, std::string &error);
     Json::Value allBotsJson() const;
+    // 某台 cli 该有的 bot 包(定义 + bot.json 文本): 定义真源在 chat.db, hello/改动时下发。
+    std::vector<jz_hub::BotPackage> botPackagesFor(const std::string &agentId) const;
 
 
     bool startHttp(std::string &error);

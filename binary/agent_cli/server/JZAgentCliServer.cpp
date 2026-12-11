@@ -396,6 +396,20 @@ void JZAgentCliServer::pushNodeConfig(const std::string &agentId)
     sendPack(conn, &pack);
 }
 
+void JZAgentCliServer::pushBotConfig(const std::string &agentId)
+{
+    if (!m_hub || !m_botConfigProvider || agentId.empty())
+        return;
+    const uint64_t conn = connOf(agentId);
+    if (conn == 0)
+        return;   // 离线: 等它下次 hello 时再发(hello 分支里会调一次)
+
+    // 空清单也发: 语义是"以这份为准"(后台可能把所有 bot 都删了, cli 那边只写不删目录)
+    JZHubPackBotConfig pack;
+    pack.bots = m_botConfigProvider(agentId);
+    sendPack(conn, &pack);
+}
+
 // ---- 在线表 ----
 
 void JZAgentCliServer::registerHello(uint64_t conn, const JZHubPackHello &hello, int64_t lastSeen)
@@ -574,8 +588,10 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         ack.serverTimeMs = now;
         sendPack(conn, &ack);
 
-        // 节点清单先于任何任务下发: cli 建好连接后, 任务里才会有 remote_ssh/node_file
+        // 节点清单 / bot 包先于任何任务下发: cli 建好连接后, 任务里才会有
+        // remote_ssh/node_file, bot 目录也才会是"已部署"的那份
         pushNodeConfig(agent->agentId);
+        pushBotConfig(agent->agentId);
 
         jzInfo().noquote().nospace() << "cli 上线: " << agent->agentId << " (" << agent->name
                                      << " v" << agent->version << ")  conn=" << conn;

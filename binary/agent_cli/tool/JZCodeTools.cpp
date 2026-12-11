@@ -400,29 +400,13 @@ string jzTerminalRunNotes()
 {
     string s;
 #ifdef _WIN32
-    s += "命令语法: **bash(Git Bash 风格)子集** —— 不是 cmd / PowerShell, 别写 dir / type / copy / Get-ChildItem。\n";
+    s += "语法：Git Bash 子集，非 cmd/PowerShell，勿用 dir/copy 等命令。\n";
+    s += "路径：shell 可用 /c/tmp、~/x；程序内路径写 C:/...，/c/... 不会自动转盘符。\n";
 #else
-    s += "命令语法: **bash 子集**(POSIX shell) —— 管道 / 重定向 / 通配符 / 变量 / `$( )` / heredoc 都是标准 bash 写法。\n";
+    s += "语法：POSIX bash 子集，支持管道、重定向、通配、变量、$()、heredoc、if/for 等。\n";
 #endif
-    s += "  - 能用: 管道 `|`、重定向 `> >> 2>&1`、串联 `&& || ;`、通配符 `* ?`、变量 `$VAR` / `${VAR}`、"
-         "`$( )` / `$(( ))`、`~`、引号(`'...'` / `\"...\"` / `$'...'`)、heredoc `<<`、`if/for/while` 等复合语句。\n";
-#ifdef _WIN32
-    // 路径"两层"是 Windows + Git Bash 挂载特有的坑; POSIX 上 shell 与程序看到的是同一份路径, 不用说。
-    s += "  - 路径: shell 层可以用 Git Bash 写法(`/c/tmp/x`、`/tmp/x`、`~/x`), shell 会翻成 `C:/...` 再交给程序;"
-         "**程序自己的参数、脚本/代码里的路径要写 `C:/...`**(写成 `/c/...` 会被当成 `C:\\c\\...`)。\n";
-#endif
-    s += "  - 不支持: nohup/setsid/screen/tmux(脱离管理)、交互式程序(vim/top/REPL: stdin 是管道不是 tty)、"
-         "以及再套一层 shell(cmd / powershell / `bash -c \"...\"`: 里面那串命令审核看不到, 会被直接拒)。\n";
-    s += "命令默认**前台**: 要等它自己退出才回包, 到 timeout_ms 强杀(被杀前已经打印的内容照样回给你)。\n";
-    s += "  - ⭐ 会自己退出的程序(编译/测试/脚本, 如 `cd build && code_runtime`)**一次前台调用就够**: "
-         "stdout/stderr 就在这次回包里, 不要重跑同一条命令。\n";
-    s += "  - 常驻服务: 末尾写 `&` 并把输出重定向(`./srv > srv.log 2>&1 &`), 之后 `cat srv.log` / `tail -50 srv.log`;"
-         "**没写重定向的输出是丢掉的**(父 shell 已经回包, 没人接)。`$!` 就是它的 pid, 后台任务不占 timeout。\n";
-    s += "  - **单前台任务**: 上一条没结束, 下一条直接报忙(不排队), 等它跑完再发。\n";
-    s += "  - ⭐ **执行是无状态的**: 每条命令都从**工作区根**开始 —— 命令里的 `cd` 只对那一条有效"
-         "(下一条又回根), `export` / 变量 / 函数 / alias 同样过不到下一条。"
-         "要进子目录就在同一条命令里写 `cd 子目录 && ...`; 要带环境变量就写 `VAR=x cmd`。\n";
-    s += "  - ⭐ 冒烟就把 timeout_ms 调小(如 3000~5000), 别设个很大的值干等, 更别为同一件事反复重跑。\n";
+    s += "禁止：nohup/screen/tmux、vim/top 等交互程序、嵌套 shell（bash -c 等）。\n";
+    s += "冒烟测试调小 timeout（3000~5000），避免长时间等待和重复执行。\n";
     return s;
 }
 

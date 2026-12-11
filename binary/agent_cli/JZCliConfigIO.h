@@ -11,7 +11,6 @@
 // 所有"配置对象"的读取都走这些 operator>>, 别在各处再手写 isMember/asString。
 void operator>>(JZJsonStream &s, JZCliModelEntry &v);
 void operator>>(JZJsonStream &s, JZCliMcpServer &v);
-void operator>>(JZJsonStream &s, JZCliNodeConfig &v);
 void operator>>(JZJsonStream &s, JZCliBotConfig &v);
 
 // 读 agent_cli 的配置文件(config.json / agent1.json ...)。

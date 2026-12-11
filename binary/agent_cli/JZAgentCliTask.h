@@ -41,6 +41,8 @@ struct JZCliMcpServer
     int callTimeoutMs = 120000;
 };
 
+// 远端节点(link 模式 agent_node)。**只在运行期存在**: 定义真源在 server(管理台「CLI」页),
+// 随控制面 nodeConfig 包下发, cli 配置文件里没有这一项(见 JZAgentCli::applyNodeConfig)。
 struct JZCliNodeConfig
 {
     std::string name;      // 节点名(= remote_ssh 的 host 参数, 必填)

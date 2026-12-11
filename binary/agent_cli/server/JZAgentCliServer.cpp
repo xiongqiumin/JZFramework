@@ -382,6 +382,20 @@ void JZAgentCliServer::closeConnection(uint64_t conn)
         m_hub->closeClient(conn);
 }
 
+void JZAgentCliServer::pushNodeConfig(const std::string &agentId)
+{
+    if (!m_hub || !m_nodeConfigProvider || agentId.empty())
+        return;
+    const uint64_t conn = connOf(agentId);
+    if (conn == 0)
+        return;   // 离线: 等它下次 hello 时再发(hello 分支里会调一次)
+
+    // 空清单也要发: 语义是"以这份为准"(后台可能刚把节点全删了)
+    JZHubPackNodeConfig pack;
+    pack.nodes = m_nodeConfigProvider(agentId);
+    sendPack(conn, &pack);
+}
+
 // ---- 在线表 ----
 
 void JZAgentCliServer::registerHello(uint64_t conn, const JZHubPackHello &hello, int64_t lastSeen)
@@ -559,6 +573,9 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         ack.acceptTasks = true;
         ack.serverTimeMs = now;
         sendPack(conn, &ack);
+
+        // 节点清单先于任何任务下发: cli 建好连接后, 任务里才会有 remote_ssh/node_file
+        pushNodeConfig(agent->agentId);
 
         jzInfo().noquote().nospace() << "cli 上线: " << agent->agentId << " (" << agent->name
                                      << " v" << agent->version << ")  conn=" << conn;

@@ -5,6 +5,7 @@
   <div class="tab" data-tab="tasks">任务记录</div>
   <div class="tab" data-tab="billing">计费</div>
   <div class="tab" data-tab="bots">Bot</div>
+  <div class="tab" data-tab="clis">CLI</div>
   <div class="tab" data-tab="schedules">定时任务</div>
 </nav>
 
@@ -44,6 +45,21 @@
     <div class="jz-table-wrap">
       <table class="jz-table" id="botTable">
         <thead><tr><th>名称</th><th>id (users.id)</th><th>所属 cli</th><th>目录</th><th>模型</th><th>工具</th><th>状态</th><th class="jz-table__num">操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- CLI: 一台 cli 挂哪些远端节点(link 模式 agent_node) —— 定义真源在 server -->
+  <div class="panel" data-panel="clis">
+    <div class="bar">
+      <span class="jz-label" style="margin:0">远端节点（link 模式 agent_node）在这里配置：cli 不再读自己的配置文件，连上控制面后按这份清单建连接</span>
+      <span class="sp"></span>
+      <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshClis">刷新</button>
+    </div>
+    <div class="jz-table-wrap">
+      <table class="jz-table" id="cliTable">
+        <thead><tr><th>CLI (agentId)</th><th>状态</th><th>模型</th><th>工作区</th><th>配置的节点</th><th>运行状态</th><th class="jz-table__num">操作</th></tr></thead>
         <tbody></tbody>
       </table>
     </div>

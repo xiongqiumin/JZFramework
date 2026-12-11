@@ -43,9 +43,10 @@ public:
     // 建 JZAgent、注册工具、设 system prompt。必须在事件循环起来前调用。
     bool init(const JZCliConfig &config, std::string &error);
 
-    // 按配置(nodes[])连接各 link 模式 agent_node(异步; 断线自动重连)。
-    // 必须在事件循环起来前调用; 没配 node 时什么都不做(纯本地执行)。
-    void startNodes();
+    // 远端节点清单(server 下发; 定义真源在 server, cli 配置文件里没有 nodes[])。
+    // 整体替换语义: 参数全同的连接复用, 变了/没了的断开, 新的异步连上(断线自动重连)。
+    // managed 模式由 JZHubLink 在 helloAck 之后/后台改动时回调; 空清单 = 纯本地执行。
+    void applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes);
 
     // 起控制面(managed 模式): JZNetClient 连 server, 上报 hello/心跳, 收 taskSubmit/taskCancel/reset。
     // 必须在事件循环起来前调用; 未配置 server.host 时什么都不做(standalone)。

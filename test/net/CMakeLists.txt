@@ -37,8 +37,8 @@ target_include_directories(test_mg_event PRIVATE ${CMAKE_SOURCE_DIR}/JZNet)
 # 与 test_mg / test_mg_event 同套路: 直接用 mongoose 的 C API(mg_mgr_* / mg_listen / mg_log_level 等),
 # 这些符号属于 JZNet 内部实现, 不该(也不必)出现在 JZFramework.dll 的导出面上 ⇒
 # **自带一份 mongoose.c**(JZFramework.dll 里那份仍然存在, 两者全局状态互不影响, 见上面 test_mg 的说明)。
-# ⚠ mg_log_level 是**数据符号**: 即使开了 WINDOWS_EXPORT_ALL_SYMBOLS 也需要使用方声明 dllimport,
-#   自带实现是这类"第三方数据全局量"最省事的解法。
+# ⚠ mg_log_level 是**数据符号**: 跨 DLL 用数据全局量必须在使用方看到 dllimport, 而 mongoose
+#   整体不导出(它是 JZNet 内部实现), 自带实现是这类"第三方数据全局量"最省事的解法。
 add_executable(test_mg_postevent test_mg_postevent.cpp ${CMAKE_SOURCE_DIR}/JZNet/mongoose.c)
 target_include_directories(test_mg_postevent PRIVATE ${CMAKE_SOURCE_DIR}/JZNet)
 target_link_libraries(test_mg_postevent JZFramework)

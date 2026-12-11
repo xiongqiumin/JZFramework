@@ -102,7 +102,6 @@ static const char *kDefaultConfigJson = R"json({
         "extraFile":        ""
     },
 
-    "nodes": [],
     "extraTools": [],
 
     "terminal": {
@@ -322,17 +321,9 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
                 policy.allowNetwork ? "开" : "关",
                 policy.allowUnknownPrograms ? "放行" : "拒绝");
     }
-    // 远端节点(link 模式的 agent_node): 只有配了才会出现 remote_ssh 工具
-    if (config.nodes.empty())
-        fprintf(stderr, "  远端节点  (无; 纯本地执行)\n");
-    else
-    {
-        for (const JZCliNodeConfig &nc : config.nodes)
-        {
-            fprintf(stderr, "  远端节点  %s -> %s:%d%s\n", nc.name.c_str(), nc.host.c_str(), nc.port,
-                    nc.token.empty() ? "  (无 token)" : "");
-        }
-    }
+    // 远端节点(link 模式的 agent_node): 定义真源在 server(管理台「CLI」页), 连上控制面后下发。
+    // 配置里不再有 nodes[], 所以 --check 时只能说明"从哪来"。
+    fprintf(stderr, "  远端节点  由 server 下发(管理台「CLI」页配置; 连上控制面后生效)\n");
     string programs;
     for (const auto &kv : config.programPaths)
     {
@@ -459,8 +450,8 @@ int main(int argc, char *argv[])
     // 放在传输层之前, 让连接流程(起子进程 / HTTP 往返)早一点跑完。
     cli.startMcp();
 
-    // 远端节点(link 模式 agent_node): 异步连接, 断线自动重连; 没配就是纯本地执行
-    cli.startNodes();
+    // 远端节点(link 模式 agent_node)不在启动时建: 连上控制面后由 server 的 nodeConfig 包下发
+    // (定义真源在 server, 见 JZAgentCli::applyNodeConfig)。
 
     // 两种模式**互斥**(docs/agent-hub-design.md §3.3):
     //   managed    = 受 server 调度, 任务从控制面来, **不起 HTTP**;

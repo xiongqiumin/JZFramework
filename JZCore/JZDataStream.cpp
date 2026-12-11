@@ -40,6 +40,16 @@ JZDataStream::~JZDataStream()
 {
 }
 
+bool JZDataStream::isError() const
+{
+    return m_error;
+}
+
+std::string JZDataStream::errorString() const
+{
+    return m_errorString;
+}
+
 void JZDataStream::setError(const std::string& msg)
 {
     m_error = true;

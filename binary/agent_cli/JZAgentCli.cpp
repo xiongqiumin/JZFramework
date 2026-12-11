@@ -669,15 +669,67 @@ JZAgentCli::~JZAgentCli()
 {
 }
 
-void JZAgentCli::startNodes()
+void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
 {
-    if (m_config.nodes.empty())
-        return;
-
     // 包类型要两端一致: 不注册的话收到的 execResult 会被当成 unknown packet 丢掉
     JZAgentNodePacketInit();
 
-    for (const JZCliNodeConfig &nc : m_config.nodes)
+    // 目标清单: name/host 必填(server 侧已校验, 这里只兜底), port 缺省 7500
+    std::vector<JZCliNodeConfig> want;
+    want.reserve(nodes.size());
+    for (const jz_hub::CliNode &n : nodes)
+    {
+        if (n.name.empty() || n.host.empty())
+        {
+            jzWarning() << "节点配置缺 name/host, 已跳过:" << n.name.c_str();
+            continue;
+        }
+        JZCliNodeConfig c;
+        c.name = n.name;
+        c.host = n.host;
+        c.port = n.port > 0 ? n.port : 7500;
+        c.token = n.token;
+        want.push_back(c);
+    }
+
+    // 与现有连接做差集: 名字/地址/端口/token 全同才算"没变"(改了 token 必须重连才生效)
+    std::vector<JZNodeLink *> keep;
+    std::vector<JZCliNodeConfig> create;
+    std::vector<JZNodeLink *> stale;
+    for (JZNodeLink *link : m_nodeLinks)
+        if (link)
+            stale.push_back(link);
+
+    for (const JZCliNodeConfig &w : want)
+    {
+        JZNodeLink *reuse = nullptr;
+        for (std::vector<JZNodeLink *>::iterator it = stale.begin(); it != stale.end(); ++it)
+        {
+            const JZNodeLink::Config &old = (*it)->config();
+            if (old.name == w.name && old.host == w.host && old.port == w.port &&
+                old.token == w.token)
+            {
+                reuse = *it;
+                stale.erase(it);
+                break;
+            }
+        }
+        if (reuse)
+            keep.push_back(reuse);
+        else
+            create.push_back(w);
+    }
+
+    // 没了/变了的: 先停掉在跑的命令再销毁 —— 不能悄悄改走本地, 模型要看到"这个节点没了"
+    for (JZNodeLink *link : stale)
+    {
+        jzInfo() << "节点已从后台移除或改动, 断开连接:" << link->config().name.c_str();
+        link->cancelRunning(nullptr);
+        link->deleteLater();
+    }
+
+    m_nodeLinks = keep;
+    for (const JZCliNodeConfig &nc : create)
     {
         JZNodeLink::Config cfg;
         cfg.name = nc.name;
@@ -689,6 +741,24 @@ void JZAgentCli::startNodes()
         m_nodeLinks.push_back(link);
         link->connectToNode();
     }
+
+    // 任务层按 m_config.nodes 决定挂不挂 remote_ssh / node_file: 下一个任务就生效
+    // (改配置时正在跑的会话不受影响, 它手里的工具已按旧清单建好)
+    m_config.nodes = want;
+
+    if (m_nodeLinks.empty())
+        jzInfo() << "远端节点: 无(纯本地执行)";
+    else
+    {
+        std::string names;
+        for (JZNodeLink *link : m_nodeLinks)
+            names += (names.empty() ? "" : ", ") + link->config().name + "(" +
+                     link->config().host + ":" + std::to_string(link->config().port) + ")";
+        jzInfo() << "远端节点:" << names.c_str();
+    }
+
+    // 立刻让下一次心跳带上新清单(后台页/管理端不用等 5s)
+    syncHubState();
 }
 
 void JZAgentCli::cancelNodeExec(const void *owner)
@@ -731,6 +801,11 @@ void JZAgentCli::startServerLink()
 
     m_hub = new JZHubLink(cfg, this);
     m_hub->setNodesProvider([this]() { return nodesStruct(); });
+    // 远端节点的定义真源在 server(后台「CLI」页): cli 不再读自己的配置, 只认这里下发的清单
+    m_hub->setNodeConfigHandler([this](const std::vector<jz_hub::CliNode> &nodes)
+    {
+        applyNodeConfig(nodes);
+    });
     m_hub->setTaskSubmitHandler([this](const std::string &taskId,
                                        const jz_hub::TaskSubmitBody &body)
     {

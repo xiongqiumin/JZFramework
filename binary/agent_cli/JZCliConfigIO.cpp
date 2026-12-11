@@ -254,14 +254,6 @@ void operator>>(JZJsonStream &s, JZCliMcpServer &v)
     v.args = args;
 }
 
-void operator>>(JZJsonStream &s, JZCliNodeConfig &v)
-{
-    s.readMemberDefault("name", v.name, std::string());
-    s.readMemberDefault("host", v.host, std::string());
-    s.readMemberDefault("port", v.port, v.port);
-    s.readMemberDefault("token", v.token, std::string());
-}
-
 void operator>>(JZJsonStream &s, JZCliBotConfig &v)
 {
     s.readMemberDefault("id", v.id, std::string());
@@ -570,37 +562,9 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         }
     }
 
-    // nodes(远端执行节点: link 模式的 agent_node)
-    //   ⚠ 静态列表: 启动时按它连好, 运行期不增删(连不上就标离线)。
-    //   多台 node 在模型侧只体现为**一个** remote_ssh 工具(按 host = 节点名 路由), 见 JZAgentCli::startNodes。
-    const Json::Value *nodes = cfg.value("nodes");
-    if (nodes && !nodes->isNull())
-    {
-        if (!nodes->isArray())
-        {
-            error = "nodes 必须是数组";
-            return false;
-        }
-        for (Json::ArrayIndex i = 0; i < nodes->size(); ++i)
-        {
-            JZCliNodeConfig nc;
-            if (!cfgParseItem((*nodes)[i], "nodes[" + to_string(i) + "]", nc, error))
-                return false;
-            if (nc.host.empty())
-            {
-                error = "nodes[" + to_string(i) + "].host 不能为空";
-                return false;
-            }
-            if (nc.name.empty())
-                nc.name = nc.host + ":" + to_string(nc.port);
-            if (nc.port <= 0 || nc.port > 65535)
-            {
-                error = "nodes[" + to_string(i) + "].port 不合法: " + to_string(nc.port);
-                return false;
-            }
-            config.nodes.push_back(nc);
-        }
-    }
+    // nodes 不在 cli 配置里: 远端节点(link 模式 agent_node)的定义真源是 server
+    // (管理台「CLI」页 → agents.json), cli 只认控制面 nodeConfig 包下发的清单
+    // (见 JZHubLink::setNodeConfigHandler / JZAgentCli::applyNodeConfig)。
 
     // bots[] 不在 cli 配置里: bot 定义唯一真源是 server 的 bots 表(管理台维护),
     // 每条任务把 req.botConfig 一起下发(解析见 resolveBot → operator>> JZCliBotConfig)。

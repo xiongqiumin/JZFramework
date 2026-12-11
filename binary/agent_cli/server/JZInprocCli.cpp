@@ -105,7 +105,7 @@ void JZInprocCli::run()
 
     // 与 main.cpp 里独立 exe 的启动顺序保持一致
     cli->startMcp();
-    cli->startNodes();
+    // 远端节点不在这里建: 连上控制面后由 server 的 nodeConfig 包下发(定义真源在 server)
     cli->startServerLink();    // managed: 连本机 hub(地址已在上面覆盖)
 
     JZThread::run();           // 进本线程的事件循环, 直到 stop() -> quit()

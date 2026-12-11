@@ -83,6 +83,11 @@ public:
     // 每次 hello/心跳都重新取一次, 所以节点上下线不用额外包。
     void setNodesProvider(std::function<std::vector<jz_hub::NodeInfo>()> provider) { m_nodesProvider = std::move(provider); }
 
+    // 远端节点清单(server 下发, 含 host/port/token): 定义真源在 server, cli 配置文件里没有 nodes[]。
+    // 首次在 helloAck 之后, 之后后台改动会再推一次(整体替换语义)。
+    typedef std::function<void(const std::vector<jz_hub::CliNode> &)> NodeConfigHandler;
+    void setNodeConfigHandler(NodeConfigHandler h) { m_onNodes = std::move(h); }
+
     void setTaskSubmitHandler(SubmitHandler h) { m_onSubmit = std::move(h); }
     void setTaskCancelHandler(TaskIdHandler h) { m_onCancel = std::move(h); }
     void setTaskInputHandler(TaskInputHandler h) { m_onInput = std::move(h); }
@@ -158,6 +163,7 @@ protected:
     int m_botCallSeq = 0;
 
     std::function<std::vector<jz_hub::NodeInfo>()> m_nodesProvider;
+    NodeConfigHandler m_onNodes;
     SubmitHandler m_onSubmit;
     TaskIdHandler m_onCancel;
     TaskInputHandler m_onInput;

@@ -25,13 +25,14 @@ def main():
 
     cases = [
         ("icon_find", ["test_icon_find.py"]),
+        # 远端节点由 server 下发: 这两个用例都要真 server(不再有 standalone 的 nodes[])
         ("remote_ssh_nodes", ["test_remote_ssh_nodes.py", "--agent-cli", a.agent_cli,
-                              "--agent-node", a.agent_node]),
+                              "--agent-node", a.agent_node, "--agent-server", a.agent_server]),
         ("hub_nodes", ["test_hub_nodes.py", "--agent-cli", a.agent_cli,
                        "--agent-node", a.agent_node, "--agent-server", a.agent_server]),
         ("task_queues", ["test_task_queues.py", "--agent-cli", a.agent_cli]),
         ("task_cancel", ["test_task_cancel.py", "--agent-cli", a.agent_cli,
-                         "--agent-node", a.agent_node]),
+                         "--agent-node", a.agent_node, "--agent-server", a.agent_server]),
         ("task_event_refresh", ["test_task_event_refresh.py", "--agent-cli", a.agent_cli,
                                 "--agent-server", a.agent_server]),
     ]

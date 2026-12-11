@@ -206,6 +206,15 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         return;
     }
 
+    // 远端节点清单: server 是定义真源, 这里只负责转给宿主(建连/断连由 JZAgentCli 做)。
+    if (type == HubPack_nodeConfig)
+    {
+        JZHubPackNodeConfig *in = (JZHubPackNodeConfig *)pack.get();
+        if (m_onNodes)
+            m_onNodes(in->nodes);
+        return;
+    }
+
     if (type == HubPack_taskSubmit)
     {
         JZHubPackTaskSubmit *in = (JZHubPackTaskSubmit *)pack.get();

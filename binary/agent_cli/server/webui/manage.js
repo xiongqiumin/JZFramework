@@ -47,7 +47,7 @@
     if (st && taskState(t) === 'TASK_STATE_WORKING') return Math.max(0, (Date.now() - st) / 1000).toFixed(0) + 's';
     return '—';
   }
-  const S = { me: null, users: [], invites: [], bots: [], schedules: [],
+  const S = { me: null, users: [], invites: [], bots: [], clis: [], schedules: [],
     spaceId: '', channelId: '', channelName: '' };
 
   // ---------------------------------------------------------------- 弹窗
@@ -61,6 +61,12 @@
     });
   }
   $('dlgX').addEventListener('click', function () { $('dlg').hidden = true; });
+  // 弹窗内"删一行"(远端节点列表等动态行): 统一在 dlgBody 上代理一次, 不随弹窗重复绑定
+  $('dlgBody').addEventListener('click', function (e) {
+    if (!e.target || !e.target.getAttribute || !e.target.getAttribute('data-row-del')) return;
+    const row = e.target.closest ? e.target.closest('.jz-dyn-row') : null;
+    if (row && row.parentNode) row.parentNode.removeChild(row);
+  });
 
   // 复制到剪贴板: https 走 clipboard(), 内网 http 里 navigator.clipboard 可能不存在, 退回临时 textarea
   function copyText(text) {
@@ -452,6 +458,136 @@
   });
   $('btnNewBot').addEventListener('click', function () { botDialog(null); });
 
+  // ---------------------------------------------------------------- CLI / 远端节点
+  // 节点(link 模式 agent_node)的定义真源在 server: agents.json + 这个页面。
+  // cli 配置文件里没有 nodes[], 连上控制面后按这份清单建连接; 保存即对在线 cli 下发。
+  function cliNodeCell(c) {
+    const rt = {};
+    (c.runtime || []).forEach(function (n) { rt[n.name] = n; });
+    const nodes = c.nodes || [];
+    if (!nodes.length) return '<span style="opacity:.6">（无，纯本地执行）</span>';
+    return nodes.map(function (n) {
+      const r = rt[n.name];
+      let badge = '';
+      if (r) {
+        badge = r.online
+          ? '<span class="jz-badge jz-badge--ok">在线</span>'
+          : '<span class="jz-badge jz-badge--warn">离线</span>';
+      } else if (c.online) {
+        badge = '<span class="jz-badge jz-badge--warn">未生效</span>';
+      }
+      return '<div class="jz-table__mono">' + JZ.esc(n.name) + ' → ' +
+        JZ.esc(n.host + ':' + n.port) + ' ' + badge + '</div>';
+    }).join('');
+  }
+
+  function cliRuntimeCell(c) {
+    const rt = c.runtime || [];
+    if (!c.online) return '<span style="opacity:.6">—</span>';
+    if (!rt.length) return '<span style="opacity:.6">（没有节点）</span>';
+    return rt.map(function (n) {
+      const state = n.error
+        ? JZ.esc(n.error)
+        : JZ.esc((n.shell || '') + (n.busy ? ' · 忙' : ''));
+      return '<div class="jz-table__mono">' + JZ.esc(n.name) + '：' +
+        (n.online ? state : ('离线 ' + (n.error ? JZ.esc(n.error) : ''))) + '</div>';
+    }).join('');
+  }
+
+  function renderClis() {
+    const tb = $('cliTable').querySelector('tbody');
+    tb.innerHTML = S.clis.map(function (c, i) {
+      return '<tr>' +
+        '<td class="jz-table__mono">' + JZ.esc(c.agentId) +
+          (c.name && c.name !== c.agentId ? ' / ' + JZ.esc(c.name) : '') + '</td>' +
+        '<td>' + (c.online
+          ? '<span class="jz-badge jz-badge--ok">' + (c.busy ? '在线（忙）' : '在线') + '</span>'
+          : '<span class="jz-badge jz-badge--warn">离线</span>') + '</td>' +
+        '<td class="jz-table__mono">' + JZ.esc(c.modelName || '—') + '</td>' +
+        '<td class="jz-table__mono" style="max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
+          JZ.esc(c.rootDir || '') + '">' + JZ.esc(c.rootDir || '—') + '</td>' +
+        '<td>' + cliNodeCell(c) + '</td>' +
+        '<td>' + cliRuntimeCell(c) + '</td>' +
+        '<td class="jz-table__num">' +
+          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-cli-nodes="' + i + '">节点</button>' +
+        '</td></tr>';
+    }).join('') || '<tr><td colspan="7" class="empty">还没有 cli 连上来（先在「Bot」页把 bot 指到某个 agentId，或让 cli 先 hello 一次）</td></tr>';
+  }
+
+  function loadClis() {
+    return JZ.api('/api/admin/clis').then(function (j) {
+      S.clis = j.clis || [];
+      renderClis();
+      if (!$('cliTable').dataset.bound) {
+        $('cliTable').dataset.bound = '1';
+        $('cliTable').addEventListener('click', function (e) {
+          const idx = e.target.getAttribute && e.target.getAttribute('data-cli-nodes');
+          if (idx === null || idx === undefined) return;
+          const c = S.clis[Number(idx)];
+          if (c) cliNodesDialog(c);
+        });
+      }
+    });
+  }
+
+  function cliNodeRowHtml(n) {
+    n = n || {};
+    return '<div class="jz-dyn-row" style="display:flex;gap:6px;margin-bottom:6px;align-items:center">' +
+      '<input class="jz-input" data-f="name" value="' + JZ.esc(n.name || '') +
+        '" placeholder="节点名(host 参数)" style="width:120px">' +
+      '<input class="jz-input" data-f="host" value="' + JZ.esc(n.host || '') +
+        '" placeholder="127.0.0.1" style="width:130px">' +
+      '<input class="jz-input" data-f="port" value="' + (n.port || 7500) +
+        '" placeholder="7500" style="width:74px">' +
+      '<input class="jz-input" data-f="token" value="" placeholder="' +
+        (n.hasToken ? '已设置（留空不改）' : 'token') + '" style="flex:1">' +
+      '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-row-del="1">删</button></div>';
+  }
+
+  function cliNodesDialog(c) {
+    const body =
+      '<p class="jz-label" style="margin-top:0">' + JZ.esc(c.agentId) +
+      ' 要连的远端节点（link 模式 agent_node）。空 = 纯本地执行。' +
+      'token 必须与 node 侧配置一致；保存后对在线 cli 立即下发，下一个任务生效。</p>' +
+      '<div id="cliNodeRows">' + (c.nodes || []).map(cliNodeRowHtml).join('') + '</div>' +
+      '<button class="jz-btn jz-btn--ghost jz-btn--sm" id="cliNodeAdd">+ 加一个节点</button>';
+    dialog('远端节点：' + (c.name || c.agentId), body,
+      '<button class="jz-btn jz-btn--primary" id="cliNodeOk">保存</button>' +
+      '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+
+    $('cliNodeAdd').addEventListener('click', function () {
+      const host = $('cliNodeRows');
+      const div = document.createElement('div');
+      div.innerHTML = cliNodeRowHtml({});
+      host.appendChild(div.firstChild);
+    });
+
+    $('cliNodeOk').addEventListener('click', function () {
+      const rows = Array.prototype.slice.call($('cliNodeRows').querySelectorAll('.jz-dyn-row'));
+      const out = rows.map(function (r) {
+        const val = function (f) {
+          const el = r.querySelector('[data-f="' + f + '"]');
+          return el ? el.value.trim() : '';
+        };
+        return {
+          name: val('name'), host: val('host'),
+          port: parseInt(val('port'), 10) || 0, token: val('token')
+        };
+      }).filter(function (n) { return n.name || n.host; });
+      JZ.api('/api/admin/clis', { method: 'POST', body: { agentId: c.agentId, nodes: out } })
+        .then(function (r) {
+          $('dlg').hidden = true;
+          loadClis();
+          JZ.toast(r.pushed ? '已保存并下发' : '已保存（cli 离线，上线后生效）', 'ok');
+        })
+        .catch(function (err) { JZ.toast(err.message, 'fail'); });
+    });
+  }
+
+  $('btnRefreshClis').addEventListener('click', function () {
+    loadClis().then(function () { JZ.toast('已刷新', 'ok'); });
+  });
+
   // ---------------------------------------------------------------- 定时任务
   // server 侧机制: chat.db.schedules + 5s 巡检; 到点以 origin='schedule' 向群里的 bot 派活,
   // 回复由 ChatRun 落回同一个群。网页只做增删改查 + 立即执行。
@@ -684,6 +820,7 @@
       const panel = VIEW.querySelector('.panel[data-panel="' + tab.dataset.tab + '"]');
       if (panel) panel.classList.add('is-active');
       if (tab.dataset.tab === 'bots') loadBots();
+      if (tab.dataset.tab === 'clis') loadClis();
       if (tab.dataset.tab === 'channels') loadChannelsAdmin();
       if (tab.dataset.tab === 'tasks') loadTasksAdmin();
       if (tab.dataset.tab === 'billing') loadBilling();

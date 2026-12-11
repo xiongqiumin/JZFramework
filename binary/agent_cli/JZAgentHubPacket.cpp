@@ -71,6 +71,22 @@ void JZHubPackHeartbeat::loadFromStream(JZDataStream &s)
     s >> busy >> round >> taskId >> nodes;
 }
 
+// ---- nodeConfig(server -> cli: 远端节点清单, 后台「CLI」页配置) ----
+int JZHubPackNodeConfig::packetType() const
+{
+    return HubPack_nodeConfig;
+}
+
+void JZHubPackNodeConfig::saveToStream(JZDataStream &s) const
+{
+    s << nodes;
+}
+
+void JZHubPackNodeConfig::loadFromStream(JZDataStream &s)
+{
+    s >> nodes;
+}
+
 // ---- taskSubmit ----
 int JZHubPackTaskSubmit::packetType() const
 {
@@ -351,6 +367,7 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackFsRes>(HubPack_fsRes);
         m->registPack<JZHubPackGroupInfoReq>(HubPack_groupInfoReq);
         m->registPack<JZHubPackGroupInfoAck>(HubPack_groupInfoAck);
+        m->registPack<JZHubPackNodeConfig>(HubPack_nodeConfig);
         m->registPack<JZHubPackBotCallReq>(HubPack_botCallReq);
         m->registPack<JZHubPackBotCallAck>(HubPack_botCallAck);
     });

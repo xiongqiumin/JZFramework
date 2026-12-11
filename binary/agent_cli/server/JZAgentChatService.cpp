@@ -1332,6 +1332,176 @@ void JZAgentHttpServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpR
     respondJson(client, req, 200, j);
 }
 
+// ---------------------------------------------------------------------------
+// CLI 管理: 一台 cli 的远端节点清单(link 模式 agent_node)。
+// 定义真源在 server(落 data/agents.json, 后台「CLI」页维护); cli 配置文件里不再有 nodes[],
+// 只在 hello 之后 / 后台保存时经控制面 nodeConfig 包收下(见 JZAgentCli::applyNodeConfig)。
+//   GET  /api/admin/clis                 → {clis:[...]}
+//   POST /api/admin/clis {agentId,nodes} → 覆盖保存 + 在线即刻下发
+// ---------------------------------------------------------------------------
+void JZAgentHttpServer::onApiAdminClis(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!adminGuard(client, req))
+        return;
+
+    if (req.methodString() == "GET")
+    {
+        Json::Value arr(Json::arrayValue);
+        for (const auto &kv : m_known)
+        {
+            const KnownAgent &a = kv.second;
+            const uint64_t conn = m_cliLink->connOf(a.agentId);
+            const JZCliServerOnlineAgent *o = (conn != 0) ? m_cliLink->agentOf(conn) : nullptr;
+
+            Json::Value j(Json::objectValue);
+            j["agentId"] = a.agentId;
+            j["name"] = a.name;
+            j["version"] = a.version;
+            j["rootDir"] = a.rootDir;
+            j["modelName"] = a.modelName;
+            j["online"] = (conn != 0);
+            j["busy"] = o ? o->busy : false;
+            j["lastSeen"] = (Json::Int64)(o ? o->lastSeen : a.lastSeen);
+
+            // 配置的节点(唯一真源); token 只回"有没有", 明文不出 server
+            Json::Value nodes(Json::arrayValue);
+            for (const jz_hub::CliNode &n : a.nodes)
+            {
+                Json::Value jn(Json::objectValue);
+                jn["name"] = n.name;
+                jn["host"] = n.host;
+                jn["port"] = n.port;
+                jn["hasToken"] = !n.token.empty();
+                nodes.append(jn);
+            }
+            j["nodes"] = nodes;
+
+            // 运行时状态(cli 上报的 NodeInfo): 在线/忙/错误, 前端按名字对着看
+            Json::Value rt(Json::arrayValue);
+            if (o)
+            {
+                for (const jz_hub::NodeInfo &n : o->nodes)
+                {
+                    Json::Value jn(Json::objectValue);
+                    jn["name"] = n.name;
+                    jn["target"] = n.target;
+                    jn["online"] = n.online;
+                    jn["busy"] = n.busy;
+                    jn["nodeName"] = n.nodeName;
+                    jn["shell"] = n.shell;
+                    jn["error"] = n.error;
+                    rt.append(jn);
+                }
+            }
+            j["runtime"] = rt;
+            arr.append(j);
+        }
+        Json::Value out(Json::objectValue);
+        out["clis"] = arr;
+        respondJson(client, req, 200, out);
+        return;
+    }
+
+    if (!requirePost(client, req))
+        return;
+
+    Json::Value body;
+    if (!parseJson(bodyText(req), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
+        return;
+    }
+    const string agentId = body.get("agentId", "").asString();
+    if (agentId.empty())
+    {
+        respondJson(client, req, 400, Json::Value("agentId 不能为空(要配置哪台 cli)"));
+        return;
+    }
+    const Json::Value &in = body["nodes"];
+    if (!in.isArray())
+    {
+        respondJson(client, req, 400,
+                    Json::Value("nodes 必须是数组(空数组 = 这台 cli 不挂任何远端节点)"));
+        return;
+    }
+
+    KnownAgent *old = nullptr;
+    auto oi = m_known.find(agentId);
+    if (oi != m_known.end())
+        old = &oi->second;
+
+    std::vector<jz_hub::CliNode> nodes;
+    std::set<std::string> names;
+    for (Json::ArrayIndex i = 0; i < in.size(); ++i)
+    {
+        const Json::Value &item = in[i];
+        if (!item.isObject())
+        {
+            respondJson(client, req, 400, Json::Value("nodes 的每一项必须是对象"));
+            return;
+        }
+        jz_hub::CliNode n;
+        n.name = str_trimmed(item.get("name", "").asString());
+        n.host = str_trimmed(item.get("host", "").asString());
+        n.port = item.get("port", 7500).asInt();
+        if (n.name.empty() || n.host.empty())
+        {
+            respondJson(client, req, 400, Json::Value("节点的 name / host 都不能为空"));
+            return;
+        }
+        if (n.port <= 0 || n.port > 65535)
+        {
+            respondJson(client, req, 400,
+                        Json::Value("节点端口不合法: " + std::to_string(n.port)));
+            return;
+        }
+        if (!names.insert(n.name).second)
+        {
+            respondJson(client, req, 400, Json::Value("节点名重复: " + n.name));
+            return;
+        }
+        // token 留空 = 沿用同名节点已存的(前端不回明文); 仍然空 = 拒绝
+        // (node 侧 JZNetServer 也带 token, 不一致的表现只是"连不上、包解不开")
+        n.token = str_trimmed(item.get("token", "").asString());
+        if (n.token.empty() && old)
+        {
+            for (const jz_hub::CliNode &pv : old->nodes)
+            {
+                if (pv.name == n.name)
+                {
+                    n.token = pv.token;
+                    break;
+                }
+            }
+        }
+        if (n.token.empty())
+        {
+            respondJson(client, req, 400,
+                        Json::Value("节点 " + n.name +
+                                    " 的 token 不能为空(必须与 node 侧一致)"));
+            return;
+        }
+        nodes.push_back(n);
+    }
+
+    KnownAgent &a = m_known[agentId];
+    a.agentId = agentId;
+    a.nodes = nodes;
+    if (a.lastSeen == 0)
+        a.lastSeen = JZDateTime::currentMSecsSinceEpoch();
+    saveAgentStore();
+
+    // 在线就立刻推; 离线等它下次 hello(hello 分支里会发)。空清单也推 = "以这份为准"。
+    const bool pushed = (m_cliLink->connOf(agentId) != 0);
+    m_cliLink->pushNodeConfig(agentId);
+
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    out["agentId"] = agentId;
+    out["pushed"] = pushed;
+    respondJson(client, req, 200, out);
+}
+
 void JZAgentHttpServer::onApiAdminBilling(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     if (!adminGuard(client, req))

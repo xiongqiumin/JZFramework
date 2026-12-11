@@ -41,6 +41,8 @@ enum
     HubPack_groupInfoAck,                 // server -> cli: 上述结果
     HubPack_botCallReq,                   // cli -> server: bot 派活(当前群内把任务交给另一个 bot)
     HubPack_botCallAck,                   // server -> cli: 上述结果(受理则回子任务 taskId)
+    // 追加在末尾: 已有包的编号不要动(两端版本不同会错位)
+    HubPack_nodeConfig,                   // server -> cli: 下发远端节点清单(后台「CLI」页配置)
 };
 
 // cli -> server: 上线
@@ -93,6 +95,20 @@ public:
     int round = 0;
     std::string taskId;
     std::vector<jz_hub::NodeInfo> nodes;   // 同 hello.nodes(节点上下线/忙闲变化靠它刷新)
+};
+
+// server -> cli: 远端节点清单(含 host/port/token)。
+//   定义真源在 server(管理台「CLI」页), cli 配置文件里不再有 nodes[]。
+//   时机: helloAck 之后立刻发一次(建立连接), 后台改了节点配置再推一次(热更新)。
+//   收包语义 = "以这份为准": 已经一致的连接复用, 变了/没了的断开, 新的建连。
+class JZHubPackNodeConfig : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::vector<jz_hub::CliNode> nodes;
 };
 
 // server -> cli: 提交任务；body 就是 POST /task 的请求体

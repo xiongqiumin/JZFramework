@@ -444,9 +444,10 @@ void* fn = tcc_get_symbol(tcc, "js_toGray");
 | `jzJitGetPixels(ctx, v, n)` | 先 `JS_GetTypedArrayType`（不抛）判 kind，再 `JS_GetUint8Array`；返回 `abuf->data + ta->offset`（`quickjs.c:58572`，**已含 byteOffset**）；失败返回 NULL | 与 `jzUint8ArrayOrNull`（`JZJSEngine.h:783`）同纪律：**不留待决异常**（探测型 API 铁律，jsbind 踩过）；万一 `JS_GetUint8Array` 抛了（OOB/detach），吞掉异常返 NULL |
 | `jzJitToI32(ctx, v)` | `JS_ToInt32`（number 已由分发层校验，不会抛） | |
 
-Windows DLL 构建（`JZFRAMEWORK_DYNAMIC=ON`）下 `JS_GetUint8Array` 等 quickjs 符号由
-`WINDOWS_EXPORT_ALL_SYMBOLS` 自动导出 ⇒ shim 里调它们没问题；生成码侧反而是**显式传函数地址**给
-`tcc_add_symbol`，不依赖动态查找，静态/DLL 构建都成立。
+Windows DLL 构建（`JZFRAMEWORK_DYNAMIC=ON`）下 shim 与 quickjs 编在**同一个 DLL**（`JZJSEngine` 模块），
+shim 里调 `JS_GetUint8Array` / `JS_ToInt32` 不依赖导出表；quickjs 符号本身走它自己的
+`BUILDING_QJS_SHARED` / `USING_QJS_SHARED`（显式 dllexport/dllimport，给直接调 C API 的测试用）。
+生成码侧是**显式传函数地址**给 `tcc_add_symbol`，不依赖动态查找，静态/DLL 构建都成立。
 
 ### 6.3 线程安全
 

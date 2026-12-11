@@ -6,7 +6,8 @@
     agent_cli_server(hub :8090, JZNetServer)
         ▲ JZNetClient 出站连接(token)          ← 控制面
       agent_cli(managed: **不起 HTTP、不起 frp**)
-        └─ nodes[]: 两台 link 模式 agent_node(JZNetServer + token)   ← 执行面
+        └─ 远端节点由 server 下发(后台 /api/admin/clis, cli 配置里没有 nodes[])
+             └─ 两台 link 模式 agent_node   ← 执行面
              └─ 模型只看到一个 remote_ssh, 按 host 路由到 nodeA / nodeB
 
 任务从 **server** 提交:`POST /api/tasks {agentId, message, returnImmediately?, verifyCmd, ...}`(A2A SendMessage),
@@ -37,8 +38,9 @@ import uuid
 # 复用 remote_ssh 用例里的 mock 模型与工具函数(同一目录, 一起维护)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    PROMPT, free_port, fwd, http_json, kill_all, log,
-    start_mock_llm, start_proc, wait_tcp, write_json,
+    PROMPT, free_port, fwd, http_json, init_admin, kill_all, log, login_admin,
+    set_cli_nodes, start_mock_llm, start_proc, wait_server_agent, wait_server_nodes_online,
+    wait_tcp, write_json,
 )
 
 
@@ -138,7 +140,8 @@ def main(argv=None) -> int:
                                           fwd(os.path.join(ws_a, "secret.txt")),
                                           fwd(os.path.join(ws_b, "answer.txt")))
 
-    # cli: managed(server.host 非空) —— 刻意保留 http 段, 用来断言"它没有被监听"
+    # cli: managed(server.host 非空) —— 刻意保留 http 段, 用来断言"它没有被监听";
+    #      也刻意不写 nodes[]: 远端节点现在由 server 下发(后台「CLI」页 / agents.json)
     cfg_cli = os.path.join(tmp, "cli.json")
     write_json(cfg_cli, {
         "agentName": "agent_cli",
@@ -146,7 +149,6 @@ def main(argv=None) -> int:
         "llm": {"models": [{"name": "mock", "url": model_url, "token": "",
                             "contextWindow": 160000}],
                 "maxRounds": 40, "netTimeoutMs": 300000},
-        "verify": {"maxRounds": 3, "timeoutMs": 120000},
         "terminal": {
             "rootDir": fwd(ws_cli), "allowTerminal": True, "allowFileTools": True,
             "allowPackageManager": False, "allowNetwork": False, "unrestricted": False,
@@ -154,19 +156,18 @@ def main(argv=None) -> int:
         "network": {"enabled": False},
         "server": {"host": "127.0.0.1", "port": port_hub, "token": hub_token, "agentId": agent_id},
         "http": {"bind": "127.0.0.1", "port": port_cli_http, "token": ""},
-        "nodes": [
-            {"name": "nodeA", "host": "127.0.0.1", "port": port_a, "token": token_a},
-            {"name": "nodeB", "host": "127.0.0.1", "port": port_b, "token": token_b},
-        ],
     })
 
+    data_dir = os.path.join(tmp, "data")
     cfg_server = os.path.join(tmp, "server.json")
     write_json(cfg_server, {
+        "dataDir": fwd(data_dir),
         # 本机回归不备证书: 这里显式关掉 TLS(仅测试; mTLS 客户端证书已移除)
         "http": {"bind": "127.0.0.1", "port": port_http, "ssl": {"enabled": False}},
         "hub": {"bind": "127.0.0.1", "port": port_hub, "token": hub_token},
         "agents": [],
     })
+    init_admin(data_dir)      # /api/* 要登录会话
 
     log("=" * 78)
     log("server -> cli -> node 全链路(managed): 任务从 server 提交, 数据 nodeA -> nodeB")
@@ -196,14 +197,23 @@ def main(argv=None) -> int:
         cli = start_proc(agent_cli, cfg_cli, os.path.join(logs, "cli.out.txt"), os.path.dirname(agent_cli))
         procs.append(cli)
 
-        online = wait_server_online(port_http, agent_id, 25)
-        if not isinstance(online, dict) or online.get("agentId") != agent_id:
+        base = "http://127.0.0.1:%d" % port_http
+        login_admin(base)
+        online = wait_server_agent(base, agent_id, 25)
+        if not online or online.get("agentId") != agent_id:
             log("FAIL: cli 没在 server 上线(token / hub 端口 / hello 失败): "
                 + json.dumps(online, ensure_ascii=False))
             return 1
+
+        # 节点清单由后台下发(hello 之后/改动时 nodeConfig 包), 空配置时 cli 不挂 remote_ssh
+        set_cli_nodes(base, agent_id, [
+            {"name": "nodeA", "host": "127.0.0.1", "port": port_a, "token": token_a},
+            {"name": "nodeB", "host": "127.0.0.1", "port": port_b, "token": token_b},
+        ])
+        online = wait_server_nodes_online(base, agent_id, 20)
         nodes = online.get("nodes") or []
         if not nodes or not all(n.get("online") for n in nodes):
-            log("FAIL: cli 上报的 node 没全部在线: " + json.dumps(nodes, ensure_ascii=False))
+            log("FAIL: 后台下发的 node 没全部在线: " + json.dumps(nodes, ensure_ascii=False))
             return 1
         log("cli 已上线, 节点: " + ", ".join("%s(%s)" % (n.get("name"), n.get("shell", "")) for n in nodes))
 

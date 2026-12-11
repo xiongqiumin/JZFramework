@@ -3,7 +3,7 @@
 > **本文是这套架构唯一的文档**：目标与职责划分、协议、配置 schema、取舍、已知缺口与路线图。
 > 部署/排障细节以各程序的 `--init` 生成物和 `--check` 输出为准（它们永远与代码同步），这里只保留设计与现状。
 >
-> 状态：P0（node `link` + cli `nodes[]` + `remote_ssh`）、P1（模式互斥）、P2（控制通道）、多队列、任务历史
+> 状态：P0（node `link` + `remote_ssh`；节点清单由 server 下发）、P1（模式互斥）、P2（控制通道）、多队列、任务历史
 > 均已实现；**P3（日志回传等）与 node 自述（§6.6）未实现**。大包策略未定，见 §4.4。
 >
 > 2026-11-25 变更：`selfAgent` / `JZServerAgent` 已移除；server 的唯一内置执行体是 `agents[]` 里的
@@ -127,8 +127,8 @@ server.host 为空  → standalone
 JZAgentCli cli;
 if (!cli.init(config, err)) return 1;
 
-cli.startNodes();        // 两种模式都要：按 nodes[] 建 JZNetClient 连 link node，挂 remote_ssh 工具
-                         //   nodes[] 为空 ⇒ 什么都不做，工具表里没有 remote_ssh
+// 远端节点不在启动时建：连上 server 后由 nodeConfig 包下发（定义真源在 server），
+// 见 JZAgentCli::applyNodeConfig；清单为空 ⇒ 工具表里没有 remote_ssh。
 
 if (config.managed())
     cli.startServerLink();   // JZNetClient 连 server；不建 JZHttpServer
@@ -207,6 +207,7 @@ void JZAgentHubPacketInit();   // 两边启动时各调一次（在 JZNetPackIni
 | cli→server | `hello` | `agentId, name, version, rootDir, modelName, nodes`（JSON 数组字符串） | 上线自报 + 节点清单 |
 | server→cli | `helloAck` | `ok, error, acceptTasks, serverTimeMs` | `ok=false` 断开重连；`acceptTasks=false` 时只上报不接任务（维护模式） |
 | cli→server | `heartbeat` | `busy, round, taskId, nodes` | 5s 一次；**节点上下线/忙闲靠它刷新**，不额外发包 |
+| server→cli | `nodeConfig` | `nodes[]`（name/host/port/token） | 这台 cli 该连哪些 link node。**定义真源在 server**（管理台「CLI」页，落 `data/agents.json`）；`helloAck` 之后立刻发一次，后台改动再推一次，语义是"以这份为准"（一致的连接复用，变了/没了的断开，新的建连） |
 | server→cli | `taskSubmit` | `taskId` + `/task` 的全部字段（JSON 字符串） | 语义与 `POST /task` **完全一致**，cli 直接复用 `submitTask()` |
 | server→cli | `taskCancel` | `taskId` | 只取消**指定**任务（排队或在跑）；取消全部用 `reset{scope:"task"}` |
 | server→cli | `reset` | `scope`（`task` / `history`） | `task` = 取消全部任务；`history` = 只清对话历史 |
@@ -321,7 +322,10 @@ packet 里换名字只会让两套 UI 对不上。
 
 node 是**可选的远端执行代理**（§1.1）：装在目标机器上，不做决策、不连 LLM。
 `link` 模式下它只做"执行一条命令 + 权限审核"；`mcp` 模式下它就是现成的被控端 MCP server。
-**不做运行期增删**：node 列表在 cli 启动时从配置读入并连好，运行期只允许"连不上 → 标 offline"。
+**节点清单的定义真源在 server**（2026-12-11 起）：管理台「CLI」页维护每台 cli 的 `nodes[]`
+（落 `data/agents.json`），cli 配置文件里**没有**这一项 —— `helloAck` 之后与后台改动时经
+`nodeConfig` 包下发，cli 做差集（一致的连接复用、变了/没了的断开、新的建连）。运行期只允许
+"连不上 → 标 offline"，节点的增删改在后台做，不在任务里做。
 
 两条与"必要性"直接相关的规则：
 
@@ -682,9 +686,6 @@ openssl x509 -req -in certs/server.csr -CA certs/ca.crt -CAkey certs/ca.key -CAc
 ```json
 {
   "server": { "host": "10.0.0.5", "port": 8090, "token": "t-a1", "agentId": "a1" },
-  "nodes": [
-    { "name": "line1", "host": "127.0.0.1", "port": 7500, "token": "t-line1" }
-  ],
   "llm": { "...": "不变" },
   "terminal": { "...": "不变（本地工作区/权限）" }
 }
@@ -692,13 +693,15 @@ openssl x509 -req -in certs/server.csr -CA certs/ca.crt -CAkey certs/ca.key -CAc
 
 `server.host` 非空即 managed：**忽略** `http.*`（受控模式不再对外开 HTTP）。
 
-`nodes[]` 每项对应一个 `link` 模式的 node（node 侧 `mode:"link"`、`host/port/token` 与这里一致）；
-连接方式是 `host:port` + JZNet，不是 `/mcp`。只有一台时它就是默认；多台都没标 `default` 则按第一台。
+`nodes[]` **不在 cli 配置里**（2026-12-11 起）：远端节点的定义真源是 server —— 管理台
+**「CLI」页**（`GET/POST /api/admin/clis`，落 `data/agents.json`，token 只回 `hasToken`、不回明文），
+cli 连上控制面后经 `nodeConfig` 包收下。每项对应一个 `link` 模式的 node（node 侧 `mode:"link"`、
+`host/port/token` 与本处一致）；连接方式是 `host:port` + JZNet，不是 `/mcp`。
 
 ### 7.3 cli `config.json`（managed）
 
-独立 HTTP 入口已删除，这里只列仍生效的分组；`http.*` 不再使用。`nodes[]` 可挂 node（本地执行 +
-远端执行并存），任务经 `server.*` 控制面进来。
+独立 HTTP 入口已删除，这里只列仍生效的分组；`http.*` 不再使用。远端节点（本地执行 + 远端
+执行并存）由 server 下发，任务经 `server.*` 控制面进来。
 
 cli 配置分组（两种模式共用，managed 下忽略 `http.*`）：
 
@@ -711,7 +714,7 @@ cli 配置分组（两种模式共用，managed 下忽略 `http.*`）：
 | `system` | `extra / extraFile`（拼进 system prompt 一次） |
 | `network` | `enabled / searchUrl / proxyHost / proxyPort / proxyUser / proxyPassword` |
 | `mcp` | `enabled / servers[]`（仅第三方 MCP server，不用于 node） |
-| `nodes` | `[{name, host, port, token, default}]`（link 模式 node，静态） |
+| `nodes` | **已移出 cli 配置**：定义真源在 server（管理台「CLI」页 / `data/agents.json`），经 `nodeConfig` 下发 |
 | `extraTools` | 按运行时注册表挂载的额外工具名（如 `server_agents` / `server_task_query`）；不存在的名字跳过 |
 | `task` | `queues / maxPending`（见 §9） |
 | `http` | `bind / port / token / dir` |
@@ -1274,8 +1277,8 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 | `binary/agent_cli/node/main.cpp` | 按 `config.mode` 分支：`link` → `initLink/startLinkServer`；否则原 MCP 路径 |
 | `binary/agent_cli/JZNodeLink.{h,cpp}` | `JZNodeLink`（`JZNetClient` 连接 + 重连 + 单条在飞 + 超时收口 + `JZNetFileTrans` 文件通道）+ `JZRemoteSshTool` + `JZNodeFileTool`（`node_file`） |
 | `binary/agent_cli/JZHubLink.{h,cpp}` | `JZHubLink`（`JZNetClient` 连接 + hello/心跳 + 重连退避 + 事件/回包上行 + 任务下行回调 + 包大小裁剪） |
-| `binary/agent_cli/JZAgentCli.{h,cpp}` | 配置结构 / `managed()` / `startNodes()` / `startServerLink()` / 多队列调度 / `nodesJson()` / `makeInfo` |
-| `binary/agent_cli/main.cpp` | 解析 `server.*` 与 `nodes[]`；`--check` 打印运行模式；standalone/managed 启动分支 |
+| `binary/agent_cli/JZAgentCli.{h,cpp}` | 配置结构 / `managed()` / `applyNodeConfig()`（nodeConfig 下发后建连/断连） / `startServerLink()` / 多队列调度 / `nodesStruct()` / `makeInfo` |
+| `binary/agent_cli/main.cpp` | 解析 `server.*`；`--check` 打印运行模式；只走 managed 启动分支（独立 HTTP 已禁用） |
 | `binary/agent_cli/server/JZAgentHttpServer.{h,cpp}` | `startHub()`（`JZNetServer`）+ 在线注册表 + 任务记录/store + `/api/*` + 网页 |
 | `binary/agent_cli/server/JZInprocCli.{h,cpp}` | 本机 inproc worker：同进程线程跑完整 cli，仍走本机 hub |
 | `binary/agent_cli/server/JZServerExtraTools.{h,cpp}` | `server_agents` / `server_task_query` 的 async 工具代理 |

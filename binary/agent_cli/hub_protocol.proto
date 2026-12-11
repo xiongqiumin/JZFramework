@@ -17,6 +17,17 @@ message NodeInfo
     string error;
 }
 
+// cli 要连的远端节点(link 模式 agent_node)的连接参数。
+// 定义真源在 **server**(管理台「CLI」页配置, 落 agents.json), cli 不再从自己的
+// 配置文件读 nodes[] —— 只在 hello 之后/后台改动时经 nodeConfig 包收下。
+message CliNode
+{
+    string name;      // 节点名(= remote_ssh/node_file 的 host 参数)
+    string host;
+    int32 port;
+    string token;     // 与 node 侧 JZNetServer::setToken 一致
+}
+
 // ---- 会话上下文快照(server -> cli, 随 TaskSubmit 下发) ----
 message ToolCall
 {

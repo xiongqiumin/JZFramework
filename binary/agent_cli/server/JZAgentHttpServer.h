@@ -266,6 +266,10 @@ public:
     void onApiAdminSpaceDetail(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAdminSpaceMembers(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAdminBots(JZHttpServerClient *client, const JZHttpRequest &req);       // 在线 cli 上报的 bot 清单
+    // CLI 管理: 一台 cli 的远端节点清单(link 模式 agent_node, 定义真源在 server)。
+    //   GET  /api/admin/clis                 → {clis:[{agentId,online,modelName,nodes,runtime}]}
+    //   POST /api/admin/clis {agentId,nodes} → 覆盖保存(落 agents.json) + 在线即刻 nodeConfig 下发
+    void onApiAdminClis(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAdminBilling(JZHttpServerClient *client, const JZHttpRequest &req);    // 群聊计费统计
     void onApiAdminChatContext(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊上下文(查看/重置/压缩)
     void onApiAdminChatHealth(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊 bot 健康状态(列表/恢复失败态)
@@ -637,6 +641,9 @@ private:
         std::string agentId, name, version, rootDir, project, modelName;
         long long firstSeen = 0, lastSeen = 0;
         int connects = 0;
+        // 远端节点清单(link 模式 agent_node): 定义真源就在这里(后台「CLI」页维护),
+        // cli 配置文件里没有 nodes[] —— hello 之后/改动时经 nodeConfig 包下发。
+        std::vector<jz_hub::CliNode> nodes;
     };
     std::map<std::string, KnownAgent> m_known;
     std::string m_agentFile;                 // <exeDir>/data/agents.json

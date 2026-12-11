@@ -482,6 +482,7 @@ JZ_CHAT_HANDLER(ApiAdminSpacesHandler, onApiAdminSpaces)
 JZ_CHAT_HANDLER(ApiAdminSpaceDetailHandler, onApiAdminSpaceDetail)
 JZ_CHAT_HANDLER(ApiAdminSpaceMembersHandler, onApiAdminSpaceMembers)
 JZ_CHAT_HANDLER(ApiAdminBotsHandler, onApiAdminBots)
+JZ_CHAT_HANDLER(ApiAdminClisHandler, onApiAdminClis)
 JZ_CHAT_HANDLER(ApiAdminBillingHandler, onApiAdminBilling)
 JZ_CHAT_HANDLER(ApiAdminChatContextHandler, onApiAdminChatContext)
 JZ_CHAT_HANDLER(ApiAdminChatHealthHandler, onApiAdminChatHealth)
@@ -1180,6 +1181,16 @@ bool JZAgentHttpServer::start(std::string &error)
     // 控制面(JZNet)独立成 JZAgentCliServer: 传输 + cli 域业务(收包分发)都在那边;
     // 本类只监听它的信号做 HTTP 域收尾, 不直接碰 hub 包、不反向调 cli 类的业务。
     m_cliLink = new JZAgentCliServer();
+    // 远端节点清单的唯一真源在本类(agents.json / 后台「CLI」页): 控制面只问不存。
+    // hello 之后与后台改动时, JZAgentCliServer 拿这份清单发包给对应 cli。
+    m_cliLink->setNodeConfigProvider([this](const std::string &agentId)
+    {
+        std::vector<jz_hub::CliNode> nodes;
+        auto it = m_known.find(agentId);
+        if (it != m_known.end())
+            nodes = it->second.nodes;
+        return nodes;
+    });
     connect(&m_cliLink->sigHello, this, [this](uint64_t conn, const JZHubPackHello &hello)
     {
         onCliHello(conn, hello);
@@ -1950,6 +1961,21 @@ void JZAgentHttpServer::loadAgentStore()
         a.firstSeen = (long long)j.get("firstSeen", 0).asInt64();
         a.lastSeen = (long long)j.get("lastSeen", 0).asInt64();
         a.connects = j.get("connects", 0).asInt();
+        // 远端节点清单(后台「CLI」页维护): 与任务/在线状态无关, 离线也要留着
+        if (j["nodes"].isArray())
+        {
+            for (Json::ArrayIndex n = 0; n < j["nodes"].size(); ++n)
+            {
+                const Json::Value &jn = j["nodes"][n];
+                jz_hub::CliNode node;
+                node.name = jn.get("name", "").asString();
+                node.host = jn.get("host", "").asString();
+                node.port = jn.get("port", 7500).asInt();
+                node.token = jn.get("token", "").asString();
+                if (!node.name.empty() && !node.host.empty())
+                    a.nodes.push_back(node);
+            }
+        }
         m_known[a.agentId] = a;
     }
     jzInfo().noquote().nospace() << "agent 记录: 载入 " << m_known.size() << " 台(含离线)";
@@ -1973,6 +1999,18 @@ void JZAgentHttpServer::saveAgentStore()
         j["firstSeen"] = (Json::Int64)a.firstSeen;
         j["lastSeen"] = (Json::Int64)a.lastSeen;
         j["connects"] = a.connects;
+        // 远端节点清单: 这里是唯一真源(cli 配置里没有), 必须随档案一起落盘
+        Json::Value nodes(Json::arrayValue);
+        for (const jz_hub::CliNode &n : a.nodes)
+        {
+            Json::Value jn(Json::objectValue);
+            jn["name"] = n.name;
+            jn["host"] = n.host;
+            jn["port"] = n.port;
+            jn["token"] = n.token;
+            nodes.append(jn);
+        }
+        j["nodes"] = nodes;
         arr.append(j);
     }
     ofstream ofs(m_agentFile, ios::binary | ios::trunc);
@@ -4287,6 +4325,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/admin/space/detail", new ApiAdminSpaceDetailHandler(this));
     m_http->addRoute("/api/admin/space/members", new ApiAdminSpaceMembersHandler(this));
     m_http->addRoute("/api/admin/bots", new ApiAdminBotsHandler(this));
+    m_http->addRoute("/api/admin/clis", new ApiAdminClisHandler(this));
     m_http->addRoute("/api/admin/billing", new ApiAdminBillingHandler(this));
     m_http->addRoute("/api/admin/chat/context", new ApiAdminChatContextHandler(this));
     m_http->addRoute("/api/admin/chat/health", new ApiAdminChatHealthHandler(this));

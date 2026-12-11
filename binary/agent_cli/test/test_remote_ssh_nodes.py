@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""端到端测试: 2 个 link 模式 agent_node + 1 个 agent_cli, 把 nodeA 的数据拷到 nodeB。
+"""端到端测试: server -> cli -> 2 个 link 模式 agent_node, 把 nodeA 的数据拷到 nodeB。
 
 被测链路(docs/agent-hub-design.md §6):
-    agent_cli(standalone HTTP)
-      └─ nodes[]: 两台 link 模式 agent_node(JZNetServer + token)
-           └─ 模型只看到**一个** remote_ssh 工具, 按 host 路由到 nodeA / nodeB
+    agent_cli_server(后台「CLI」页: 这台 cli 连哪些 node)
+        ▲ nodeConfig 下发 / 任务下发
+      agent_cli(managed: 不起 HTTP)
+        └─ 远端节点清单由 server 下发(自己的配置文件里**没有** nodes[])
+             └─ 模型只看到**一个** remote_ssh 工具, 按 host 路由到 nodeA / nodeB
+
+⚠ 2026-12-11 起: 远端节点的定义真源在 server(agents.json / 管理台), cli 不再读配置里的
+  nodes[]; 所以这个用例必须带 --agent-server, 节点经 /api/admin/clis 配置、任务经
+  /api/tasks 提交(server 的 /api/* 要登录会话, 脚本自己 init_db + 登录)。
 
 两种跑法:
   1. 默认 **mock 模型**(不联网、秒级、可进快速回归):
@@ -20,13 +26,15 @@
   2. --real-llm: 用 <agent_cli 同目录>/test_llm.json 的真模型跑同一个任务(慢, 挂 llm 标签)。
 
 断言(全部是"硬"的):
-  1. 两台 node 都能被 cli 连上(/info 里 online=true), 否则 remote_ssh 会直接报离线;
-  2. 任务回包 status == "success";
+  1. 后台下发节点后, server 的 /api/status 里这台 cli 上报的 node 全部 online;
+  2. 任务回包 state == TASK_STATE_COMPLETED;
   3. nodeB 的 answer.txt 与 nodeA 的 secret.txt **逐字符相等**(去首尾空白);
-  4. 验证命令只读 nodeB 的文件, 且 cli 本地工作区没有它 ⇒ 必须真的经 remote_ssh 搬运。
+  4. nodeB 的 bg.txt 两行都写全(`&` 后台命令真的跑完);
+  5. managed 下 cli 的 http.port 没有被监听(与 standalone 互斥)。
 
 用法:
-    python test_remote_ssh_nodes.py --agent-cli <agent_cli.exe> --agent-node <agent_node.exe>
+    python test_remote_ssh_nodes.py --agent-cli <a.exe> --agent-node <n.exe> \
+                                    --agent-server <agent_cli_server.exe>
     python test_remote_ssh_nodes.py ... --real-llm
 """
 from __future__ import annotations
@@ -307,6 +315,89 @@ def wait_nodes_online(cli_port: int, timeout: float) -> dict:
     return info
 
 
+# ---------------------------------------------------------------------------
+# managed 链路(server -> cli -> node)公共步骤
+#   远端节点的定义真源在 **server**(后台「CLI」页 / data/agents.json): cli 配置文件里
+#   不再有 nodes[], 所以"配节点"必须经 server 管理 API; managed cli 不起 HTTP,
+#   任务也只能从 server 的 /api/tasks 提交。
+# ---------------------------------------------------------------------------
+INIT_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server", "tools", "init_db.py")
+ADMIN_NAME = "admin"
+ADMIN_PASSWORD = "jz-test-pass-123"
+
+
+def init_admin(data_dir: str) -> None:
+    """建一个管理员账号(server 的 /api/* 要登录会话; 客户端拿不到免鉴权入口)。"""
+    os.makedirs(data_dir, exist_ok=True)
+    subprocess.check_call([sys.executable, os.path.abspath(INIT_DB), "--data", data_dir,
+                           "--name", ADMIN_NAME, "--password", ADMIN_PASSWORD],
+                          stdout=subprocess.DEVNULL)
+
+
+def login_admin(base: str) -> str:
+    global TOKEN
+    j = http_json(base + "/api/auth/login", {"name": ADMIN_NAME, "password": ADMIN_PASSWORD}, 10.0)
+    TOKEN = j.get("token") or ""
+    return TOKEN
+
+
+def set_cli_nodes(base: str, agent_id: str, nodes: list) -> dict:
+    """后台配置一台 cli 要连的远端节点(在线即时下发; 空数组 = 纯本地执行)。"""
+    return http_json(base + "/api/admin/clis", {"agentId": agent_id, "nodes": nodes}, 10.0)
+
+
+def wait_server_agent(base: str, agent_id: str, timeout: float) -> dict:
+    deadline = time.time() + timeout
+    last = {}
+    while time.time() < deadline:
+        try:
+            st = http_json(base + "/api/status", None, 2.0)
+            for a in st.get("online") or []:
+                if a.get("agentId") == agent_id:
+                    last = a
+                    if a.get("nodes"):
+                        return a
+        except Exception:                                 # noqa: BLE001
+            pass
+        time.sleep(0.3)
+    return last
+
+
+def wait_server_nodes_online(base: str, agent_id: str, timeout: float) -> dict:
+    """等 server 看到这台 cli 上线, 且它上报的 node 全部 online。"""
+    deadline = time.time() + timeout
+    last = {}
+    while time.time() < deadline:
+        a = wait_server_agent(base, agent_id, 2.0)
+        if a:
+            last = a
+            nodes = a.get("nodes") or []
+            if nodes and all(n.get("online") for n in nodes):
+                return a
+        time.sleep(0.3)
+    return last
+
+
+def task_state(resp: dict) -> str:
+    return ((resp or {}).get("status") or {}).get("state") or ""
+
+
+def task_artifact_text(resp: dict, artifact_id: str) -> str:
+    parts = []
+    for a in (resp or {}).get("artifacts") or []:
+        if a.get("artifactId") == artifact_id:
+            parts.append("".join(p.get("text", "") for p in (a.get("parts") or [])))
+    return "\n".join(parts)
+
+
+def submit_server_task(base: str, agent_id: str, prompt: str, timeout: float) -> dict:
+    """与 POST /task 等价: A2A SendMessage(默认阻塞到终态)。"""
+    return http_json(base + "/api/tasks", {
+        "agentId": agent_id,
+        "message": {"role": "ROLE_USER", "parts": [{"text": prompt}]},
+    }, timeout)
+
+
 def kill_all(procs) -> None:
     for p in procs:
         if p is None or p.poll() is not None:
@@ -325,6 +416,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent-cli", default="")
     ap.add_argument("--agent-node", default="")
+    ap.add_argument("--agent-server", default="",
+                    help="agent_cli_server（必须：远端节点现在由 server 下发，任务也从 server 提交）")
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--task-timeout", type=float, default=300.0)
     ap.add_argument("--tmp", default="")
@@ -338,10 +431,13 @@ def main(argv=None) -> int:
 
     agent_cli = os.path.abspath(args.agent_cli)
     agent_node = os.path.abspath(args.agent_node)
-    if not os.path.isfile(agent_cli):
-        raise SystemExit("没有 agent_cli: %s" % agent_cli)
-    if not os.path.isfile(agent_node):
-        raise SystemExit("没有 agent_node: %s" % agent_node)
+    if not args.agent_server:
+        raise SystemExit("缺少 --agent-server: 远端节点由 server 下发, 任务也要经 server 提交")
+    agent_server = os.path.abspath(args.agent_server)
+    for path, name in ((agent_cli, "agent_cli"), (agent_node, "agent_node"),
+                       (agent_server, "agent_cli_server")):
+        if not os.path.isfile(path):
+            raise SystemExit("没有 %s: %s" % (name, path))
 
     llm = read_llm_config(os.path.dirname(agent_cli))
     mock_server = None
@@ -370,8 +466,13 @@ def main(argv=None) -> int:
     if not args.real_llm:
         mock_server, model_url = start_mock_llm(secret)
 
-    port_a, port_b, port_cli = free_port(), free_port(), free_port()
+    port_a, port_b = free_port(), free_port()
+    port_http, port_hub = free_port(), free_port()
+    port_cli_http = free_port()      # managed 下这个端口**不该**被监听
     token_a, token_b = "tok-" + uuid.uuid4().hex[:8], "tok-" + uuid.uuid4().hex[:8]
+    hub_token = "hub-" + uuid.uuid4().hex[:8]
+    agent_id = "a1"
+    data_dir = os.path.join(tmp, "data")
 
     cfg_a = os.path.join(tmp, "nodeA.json")
     cfg_b = os.path.join(tmp, "nodeB.json")
@@ -412,6 +513,8 @@ def main(argv=None) -> int:
                                               fwd(os.path.join(ws_b, "answer.txt")),
                                               fwd(os.path.join(ws_b, "bg.txt")))
 
+    # cli: managed —— **刻意不写 nodes[]**(定义真源在 server, 后面经 /api/admin/clis 配);
+    # 也刻意保留 http 段, 用来断言 managed 下它不会被监听。
     cfg_cli = os.path.join(tmp, "cli.json")
     write_json(cfg_cli, {
         "agentName": "agent_cli",
@@ -421,31 +524,41 @@ def main(argv=None) -> int:
                         "contextWindow": 160000}],
             "maxRounds": 40, "netTimeoutMs": 300000,
         },
-        "verify": {"maxRounds": 3, "timeoutMs": 120000},
         "terminal": {
             "rootDir": fwd(ws_cli),
             "allowTerminal": True, "allowFileTools": True,
             "allowPackageManager": False, "allowNetwork": False, "unrestricted": False,
         },
         "network": {"enabled": False},
-        "http": {"bind": "127.0.0.1", "port": port_cli, "token": ""},
-        "nodes": [
-            {"name": "nodeA", "host": "127.0.0.1", "port": port_a, "token": token_a},
-            {"name": "nodeB", "host": "127.0.0.1", "port": port_b, "token": token_b},
-        ],
+        "server": {"host": "127.0.0.1", "port": port_hub, "token": hub_token, "agentId": agent_id},
+        "http": {"bind": "127.0.0.1", "port": port_cli_http, "token": ""},
     })
 
+    cfg_server = os.path.join(tmp, "server.json")
+    write_json(cfg_server, {
+        "dataDir": fwd(data_dir),
+        "logFile": fwd(os.path.join(logs, "server.log")),
+        # 本机回归不备证书: 显式关掉 TLS(仅测试)
+        "http": {"bind": "127.0.0.1", "port": port_http, "ssl": {"enabled": False}},
+        "hub": {"bind": "127.0.0.1", "port": port_hub, "token": hub_token},
+        "agents": [],
+    })
+    # server 的 /api/* 要登录会话: 先初始化管理员(客户端拿不到免鉴权入口)
+    init_admin(data_dir)
+
     log("=" * 78)
-    log("node A/B + cli 端到端(remote_ssh 跨节点搬数据)  模型=%s" %
+    log("server -> cli -> node 端到端(remote_ssh 跨节点搬数据)  模型=%s" %
         ("mock" if not args.real_llm else model_name))
     log("  agent_cli  : " + fwd(agent_cli))
     log("  agent_node : " + fwd(agent_node))
+    log("  server     : http=127.0.0.1:%d  hub=127.0.0.1:%d" % (port_http, port_hub))
     log("  nodeA      : 127.0.0.1:%d  ws=%s" % (port_a, fwd(ws_a)))
     log("  nodeB      : 127.0.0.1:%d  ws=%s" % (port_b, fwd(ws_b)))
-    log("  cli        : http://127.0.0.1:%d  ws=%s" % (port_cli, fwd(ws_cli)))
+    log("  cli(ws)    : http.port=%d(不该被监听)  ws=%s" % (port_cli_http, fwd(ws_cli)))
     log("  临时目录   : " + fwd(tmp))
     log("=" * 78)
 
+    base = "http://127.0.0.1:%d" % port_http
     procs = []
     try:
         node_a = start_proc(agent_node, cfg_a, os.path.join(logs, "nodeA.out.txt"), os.path.dirname(agent_node))
@@ -458,41 +571,54 @@ def main(argv=None) -> int:
             return 1
         log("两台 node 已监听")
 
+        server = start_proc(agent_server, cfg_server, os.path.join(logs, "server.out.txt"),
+                            os.path.dirname(agent_server))
+        procs.append(server)
+        if not wait_tcp(port_http, 20) or not wait_tcp(port_hub, 20):
+            log("FAIL: server 没起来(看 logs/server.out.txt)")
+            return 1
+        login_admin(base)
+        if not TOKEN:
+            log("FAIL: 管理员登录失败(init_db / 账号密码)")
+            return 1
+        log("server 已起来并登录: " + base)
+
         cli = start_proc(agent_cli, cfg_cli, os.path.join(logs, "cli.out.txt"), os.path.dirname(agent_cli))
         procs.append(cli)
-        if not wait_http_info(port_cli, 30):
-            log("FAIL: agent_cli 的 HTTP 没起来(看 logs/cli.out.txt)")
-            return 1
 
-        info = wait_nodes_online(port_cli, 15)
+        # 先等 cli 上线(此时它还没节点), 再从后台下发节点清单 —— 这就是被测链路本身
+        if not wait_server_agent(base, agent_id, 25):
+            log("FAIL: cli 没在 server 上线(token / hub 端口 / hello 失败)")
+            return 1
+        set_cli_nodes(base, agent_id, [
+            {"name": "nodeA", "host": "127.0.0.1", "port": port_a, "token": token_a},
+            {"name": "nodeB", "host": "127.0.0.1", "port": port_b, "token": token_b},
+        ])
+
+        info = wait_server_nodes_online(base, agent_id, 20)
         nodes = info.get("nodes") or []
         if not nodes or not all(n.get("online") for n in nodes):
-            log("FAIL: 节点没上线(hello/helloAck 失败, 多半是 token/端口): "
+            log("FAIL: 节点没上线(后台下发 / token / 端口): "
                 + json.dumps(nodes, ensure_ascii=False))
             return 1
         log("两台 node 已上线: " + ", ".join("%s(%s)" % (n["name"], n.get("shell", "")) for n in nodes))
 
         started = time.time()
         try:
-            resp = http_json("http://127.0.0.1:%d/task" % port_cli, {
-                "prompt": PROMPT,
-                "verify_cmd": verify_cmd,
-                "verify_timeout": 120000,
-                "max_verify_rounds": 3,
-                "max_retries": 2,
-                "use_memory": False,
-            }, args.task_timeout)
+            resp = submit_server_task(base, agent_id, PROMPT, args.task_timeout)
         except Exception as e:                            # noqa: BLE001
-            log("FAIL: /task 请求失败: %r" % (e,))
+            log("FAIL: /api/tasks 请求失败: %r" % (e,))
             return 1
 
         cost = time.time() - started
-        log("任务回包(%.1fs): status=%s rounds=%s" %
-            (cost, resp.get("status"), resp.get("verify_rounds")))
-        log("  agent_reply: " + (resp.get("agent_reply") or "")[:300])
-        log("  verify_out : " + (resp.get("last_verify_output") or "")[:300])
-        if resp.get("error"):
-            log("  error      : " + str(resp.get("error"))[:300])
+        st = (resp or {}).get("status") or {}
+        log("任务回包(%.1fs): state=%s rounds=%s" %
+            (cost, task_state(resp), ((resp or {}).get("metadata") or {}).get("rounds")))
+        log("  reply      : " + task_artifact_text(resp, "reply")[:300])
+        log("  verify_out : " + task_artifact_text(resp, "verify")[:300])
+        status_msg = "".join(p.get("text", "") for p in ((st.get("message") or {}).get("parts") or []))
+        if status_msg:
+            log("  status msg : " + status_msg[:300])
 
         answer_path = os.path.join(ws_b, "answer.txt")
         if not os.path.isfile(answer_path):
@@ -502,8 +628,8 @@ def main(argv=None) -> int:
         if got != secret:
             log("FAIL: 内容不一致 nodeB=%r 期望=%r" % (got, secret))
             return 1
-        if resp.get("status") != "success":
-            log("FAIL: 内容搬对了, 但任务判定不是 success(验证命令可能没跑通)")
+        if task_state(resp) != "TASK_STATE_COMPLETED":
+            log("FAIL: 内容搬对了, 但 Task 不是 COMPLETED")
             return 1
 
         # ---- background / query / cancel: 两条硬证据 ----
@@ -521,6 +647,14 @@ def main(argv=None) -> int:
         if bg != "one\ntwo\n":
             log("FAIL: 后台命令没写完两行(期望 'one\\ntwo\\n', 实际 %r)" % bg)
             return 1
+
+        # managed 与 standalone 互斥: cli 的 http.port 不该被监听
+        try:
+            with socket.create_connection(("127.0.0.1", port_cli_http), timeout=0.5):
+                log("FAIL: managed 模式下 cli 仍然监听了 http.port=%d(应互斥)" % port_cli_http)
+                return 1
+        except OSError:
+            pass
 
         log("PASS: nodeA 的 secret 已原样出现在 nodeB(answer.txt); `&` 后台写入两行已确认")
         return 0

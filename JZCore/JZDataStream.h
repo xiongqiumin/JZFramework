@@ -116,8 +116,13 @@ public:
 
 public:
     // 错误状态: 一旦发生错误, 后续 read/write 操作都将直接跳过 (no-op)。
-    bool isError() const { return m_error; }
-    std::string errorString() const { return m_errorString; }
+    // ⚠ 这两个**不能类内内联**(2026-12-11): 本类带 JZFRAMEWORK_API(类级 dllexport)会把
+    //   类内内联成员也一起导出; 而下面的 operator<< / operator>>(vector/map/JZOptional)
+    //   模板会调用它们, 任何**没带 JZFRAMEWORK_DYNAMIC** 的静态库(如 jz_add_proto_json 生成的
+    //   pb 库, 它不能链 JZFramework 以免环)都会自己再生成一份内联副本 ⇒ 链接期 LNK2005。
+    //   改成"头里声明 + cpp 里定义"后, 那些库只是引用外部符号, 由 DLL 的导入库提供。
+    bool isError() const;
+    std::string errorString() const;
     void setError(const std::string& msg);
     void clearError();
 

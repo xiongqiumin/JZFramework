@@ -20,6 +20,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <functional>
 
 #include "JZObject.h"
 #include "JZNet/JZNetFileTrans.h"   // 文件同步通道(与任务控制面共用同一条 TCP)
@@ -86,6 +87,13 @@ public:
     bool sendPack(uint64_t conn, const JZNetPack *pack);
     // 主动断开一条 cli 连接(心跳回收 / 顶掉同 agentId 旧连接)
     void closeConnection(uint64_t conn);
+
+    // ---- 远端节点清单(定义真源在 server, 见「CLI」后台页/agents.json) ----
+    // 本类不认识节点配置存储: 只问 provider 要"这个 agent 该连哪些 node"(措辞与取数在 http 域)。
+    typedef std::function<std::vector<jz_hub::CliNode>(const std::string &agentId)> NodeConfigProvider;
+    void setNodeConfigProvider(NodeConfigProvider p) { m_nodeConfigProvider = std::move(p); }
+    // 后台改了某台 cli 的节点配置: 在线就立刻推一份(离线则等它下次 hello)。
+    void pushNodeConfig(const std::string &agentId);
 
     // ---- 在线表(连接是 cli 通信的状态, 归本类所有) ----
     void registerHello(uint64_t conn, const JZHubPackHello &hello, int64_t lastSeen);
@@ -209,6 +217,8 @@ private:
     void upsertTaskRecord(TaskRecord &r);
 
     JZNetServer *m_hub = nullptr;
+    // 节点清单取自 http 域(agents.json): 本类只在 hello/后台改动时问它要一份。
+    NodeConfigProvider m_nodeConfigProvider;
     // 文件同步复用同一条 TCP: setServer 在 startHub 里(m_hub 创建后)。
     JZNetFileTrans m_fileTrans;
     std::map<uint64_t, JZCliServerOnlineAgent> m_onlineByConn;

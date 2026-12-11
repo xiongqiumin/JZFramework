@@ -22,7 +22,7 @@ endif()
 #
 # ⚠ 非 Windows 上切动态库的注意点:
 #   1) JZFRAMEWORK_API 在非 Windows 侧通常展开为空(见 JZGlobal.h), 所以切 .so 后
-#      符号默认全部可见 —— 不依赖 WINDOWS_EXPORT_ALL_SYMBOLS 那套。
+#      符号默认全部可见。
 #   2) 运行期需要能让 exe 找到 .so: 下面用 RPATH(BUILD_RPATH/INSTALL_RPATH)解决, exe
 #      在 build 树里直接跑即可, 无需再设 LD_LIBRARY_PATH。
 option(JZFRAMEWORK_DYNAMIC
@@ -33,19 +33,18 @@ if(JZFRAMEWORK_DYNAMIC)
     add_library(JZFramework SHARED "")
     target_compile_definitions(JZFramework PUBLIC JZFRAMEWORK_DYNAMIC)
 
-    # 导出面 = **只认显式导出标记**(2026-11-10 定案: 不再用 WINDOWS_EXPORT_ALL_SYMBOLS)。
-    #   曾开 WINDOWS_EXPORT_ALL_SYMBOLS(CMake 扫 .obj 生成 .def, 自动导出全部函数符号),
-    #   好处是第三方 C 符号(JS_* / mg_*)和模板显式特化不用逐个标注; 代价:
-    #     * vftable(??_7*)这类**数据符号**与类上的 dllexport 重复 ⇒ 每个多态类一条 LNK4197;
-    #     * 导出面不可控 —— 内部实现符号全进 DLL 导出表。
-    #   关掉之后的约定:
-    #     * 框架自己的类 / 自由函数 / 模板显式特化: 一律带 JZFRAMEWORK_API(漏了使用方 LNK2019);
-    #       ⚠ 数据符号(全局变量, 如 jzApp)在**使用方**也必须能看到 dllimport, 所以只能靠头文件里
-    #       的 JZFRAMEWORK_API, 不能靠 .def。
-    #     * jsoncpp(vendored): 下面两条 JSON_DLL / JSON_DLL_BUILD 负责;
-    #     * quickjs(JS_*): 用 quickjs 自己的 BUILDING_QJS_SHARED / USING_QJS_SHARED(见下);
-    #     * mongoose(mg_*): **不导出**(它是 JZNet 的内部实现)—— 需要直连 C API 的测试自带
-    #       一份 mongoose.c, 见 test/net/CMakeLists.txt 的 test_mg* 与那里的说明。
+    # 导出面 = **只认显式导出标记**:
+    #   * 框架自己的类 / 自由函数 / 模板显式特化: 一律带 JZFRAMEWORK_API(漏了使用方 LNK2019);
+    #     ⚠ 数据符号(全局变量, 如 jzApp)在**使用方**也必须能看到 dllimport, 所以只能靠头文件里
+    #     的 JZFRAMEWORK_API。
+    #     ⚠ 类级 dllexport 会把**类内内联成员**一起导出: 消费方若没拿到 dllimport(= 没定义
+    #     JZFRAMEWORK_DYNAMIC), 而 header 里的模板又调了它, 就会在那边再生成一份内联副本,
+    #     链接期 LNK2005。所以这类"给模板用的小内联"要写成"头里声明 + cpp 里定义"
+    #     (例: JZDataStream::isError / errorString)。
+    #   * jsoncpp(vendored): 下面两条 JSON_DLL / JSON_DLL_BUILD 负责;
+    #   * quickjs(JS_*): 用 quickjs 自己的 BUILDING_QJS_SHARED / USING_QJS_SHARED(见下);
+    #   * mongoose(mg_*): **不导出**(它是 JZNet 的内部实现)—— 需要直连 C API 的测试自带
+    #     一份 mongoose.c, 见 test/net/CMakeLists.txt 的 test_mg* 与那里的说明。
 
     # 注: 导出类带 std::string/std::vector 成员会刷 C4251/C4275(编 DLL 与使用方都刷)。
     #     本工程已**全局**忽略这两条 —— 见根 CMakeLists.txt 的 MSVC 段(/wd4251 /wd4275),

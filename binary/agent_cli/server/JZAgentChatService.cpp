@@ -3020,8 +3020,9 @@ string JZAgentHttpServer::chatGroupPreamble(const string &channelId,
                   "(动态网页的链接前缀 = /site-app/" + botUserId + "/<页面目录>/)\n";
     }
     prompt += "你在群 channelId=" + channelId + " 里干活。\n";
-    prompt += "群名/群简介/成员/最近聊天/群空间已有文件(路径与下载链接) 一律用 group_info 现查(无参数, "
-              "群由当前任务决定), 不要凭记忆猜。\n";
+    prompt += "群名/群简介/成员/最近聊天/群空间已有文件(路径与下载链接) 一律用 group_info 现查"
+              "(无参数, 群由当前任务决定)。**每轮都重新查**: 群名/简介/文件随时可能被改, "
+              "历史里上一次 group_info 的结果已经过期, 不要拿它当现值, 也不要去翻本机文件/数据库猜。\n";
     // 群文件: 只有 remote 前缀和"链接怎么拼"是固定的; 具体域名/挂载点从 group_info 拿。
     prompt += "群文件: file_sync 的 remote 是群空间内相对路径（如 "
               + chatSpaceRemoteBase() + "report.html）; 交付文件时下载链接 = group_info 返回的 "

@@ -591,8 +591,8 @@ private:
 
         m_caseDir = JZPlatform::applicationTmpPath() + "/agent_server_test_" +
                     JZUuid::createUuid().toString();
-        // 页面用例: bot 工作目录 = cli rootDir + bot.dir(writeConfigs 里 bots[0].dir)
-        m_botDir = m_caseDir + "/ws/bot-1";
+        // 页面用例: bot 工作目录等建完 bot 才知道(server 按 users.id 派生 bots/<id>)
+        m_botDir.clear();
         JZDir().mkpath(m_caseDir + "/data");
         JZDir().mkpath(m_caseDir + "/sites");
         JZDir().mkpath(m_caseDir + "/logs");
@@ -943,6 +943,11 @@ private:
                 m_botKey = bot.get("userId", bot.get("id", "")).asString();
                 m_botName = bot.get("name", "").asString();
                 if (m_botKey.empty()) { failCase("建 bot 响应缺 id"); return; }
+                // bot 的工作目录由 server 按 users.id 派生(`bots/<userId>`, 见 botDirOf),
+                // 请求里的 dir 只是网页展示用 —— 所以 ${root}/评分/verify 一律以响应里的 dir 为准。
+                // (以前这里假定 ws/bot-1, 页面产物实际落在 ws/bots/<id>/ 下, verify 永远找不到。)
+                const std::string bdir = bot.get("dir", "").asString();
+                m_botDir = m_caseDir + "/ws/" + (bdir.empty() ? ("bots/" + m_botKey) : bdir);
                 stepAddBot();
             });
     }
@@ -1566,7 +1571,7 @@ private:
     std::string m_replyText;
 
     // 页面用例现场
-    std::string m_botDir;         // bot 工作目录(cli rootDir + bot.dir), 产物 preview.html 落点
+    std::string m_botDir;         // bot 工作目录(cli rootDir + server 派生的 bots/<userId>), preview.html 落点
     std::string m_verifyOutput;
     bool m_verifyOk = false;
     double m_judgeScore = -1.0;

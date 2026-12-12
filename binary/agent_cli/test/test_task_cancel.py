@@ -24,7 +24,8 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
     MockLlm, free_port, fwd, http_json, init_admin, kill_all, log, login_admin,
-    set_cli_nodes, start_proc, wait_server_agent, wait_server_nodes_online, wait_tcp, write_json,
+    register_cli, set_cli_nodes, set_cli_token, start_proc, wait_server_agent,
+    wait_server_nodes_online, wait_tcp, write_json,
 )
 from test_task_queues import SlowLlm  # noqa: E402
 from http.server import ThreadingHTTPServer  # noqa: E402
@@ -225,7 +226,6 @@ def run_remote_case(agent_cli: str, agent_node: str, agent_server: str, root: st
     port_node, port_http, port_hub = free_port(), free_port(), free_port()
     port_cli_http = free_port()
     token = "node-cancel"
-    hub_token = "hub-cancel"
     agent_id = "a1"
     cfg_node = os.path.join(root, "node.json")
     cfg_cli = os.path.join(root, "cli.json")
@@ -242,13 +242,14 @@ def run_remote_case(agent_cli: str, agent_node: str, agent_server: str, root: st
         "task": {"queues": 1, "maxPending": 2},
         "terminal": {"rootDir": fwd(ws_cli), "allowTerminal": True, "allowFileTools": True},
         "network": {"enabled": False},
-        "server": {"host": "127.0.0.1", "port": port_hub, "token": hub_token, "agentId": agent_id},
+        # token 留空: 起 cli 之前用注册回来的那台独立 token 补上(见 set_cli_token)
+        "server": {"host": "127.0.0.1", "port": port_hub, "token": "", "agentId": agent_id},
         "http": {"bind": "127.0.0.1", "port": port_cli_http, "token": ""},
     })
     write_json(cfg_server, {
         "dataDir": fwd(data_dir),
         "http": {"bind": "127.0.0.1", "port": port_http, "ssl": {"enabled": False}},
-        "hub": {"bind": "127.0.0.1", "port": port_hub, "token": hub_token},
+        "hub": {"bind": "127.0.0.1", "port": port_hub},
         "agents": [],
     })
     init_admin(data_dir)
@@ -263,6 +264,8 @@ def run_remote_case(agent_cli: str, agent_node: str, agent_server: str, root: st
                                 os.path.dirname(agent_server)))
         assert wait_tcp(port_http, 20) and wait_tcp(port_hub, 20)
         login_admin(base)
+        # 新模型: server 不再自动记录 cli —— 先注册这台, 把独立 token 写进配置再起进程
+        set_cli_token(cfg_cli, register_cli(base, agent_id, "cli-cancel"))
         procs.append(start_proc(agent_cli, cfg_cli, os.path.join(logs, "cli.out.txt"),
                                 os.path.dirname(agent_cli)))
         assert wait_server_agent(base, agent_id, 25), "cli 没在 server 上线"

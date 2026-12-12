@@ -73,8 +73,7 @@ static const char *kDefaultConfigJson = R"json({
     },
     "hub": {
         "bind":  "0.0.0.0",
-        "port":  8090,
-        "token": ""
+        "port":  8090
     },
     "agents": [
         {
@@ -310,7 +309,12 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     //      http.* 只是给人看的网页/API, 两者是两个端口。
     readString(root, "hub", "bind", "hubBind", config.hub.bind);
     readInt(root, "hub", "port", "hubPort", config.hub.port);
-    readString(root, "hub", "token", "hubToken", config.hub.token);
+    if (root.isMember("hub") && root["hub"].isMember("token"))
+    {
+        // 老配置里的全局 token 已经不认了(每台 cli 各一份): 说出来, 免得以为它还在生效
+        fprintf(stderr, "[WARN] hub.token 已废弃(不再使用): 执行机接入凭据在管理台「CLI」页注册，"
+                        "每台 cli 一个独立 token\n");
+    }
     if (config.hub.port <= 0 || config.hub.port > 65535 || config.hub.port == config.http.port)
     {
         error = "hub.port 不合法(不能等于 http.port): " + to_string(config.hub.port);
@@ -469,8 +473,8 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
             : config.http.publicBase.c_str());
 
     // 控制面(agent_cli 出站连这里)
-    fprintf(stderr, "  控制面    hub(JZNet) %s:%d  token=%s\n", config.hub.bind.c_str(),
-            config.hub.port, config.hub.token.empty() ? "(无)" : "(已启用)");
+    fprintf(stderr, "  控制面    hub(JZNet) %s:%d  凭据=每台 cli 独立 token(管理台注册)\n",
+            config.hub.bind.c_str(), config.hub.port);
 
     // 日志: 目录 + 固定文件名(Server.log); 按天轮转时是 Server-yyyyMMdd.log
     fprintf(stderr, "  日志      %s/Server%s.log%s\n",

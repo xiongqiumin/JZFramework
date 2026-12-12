@@ -309,14 +309,22 @@ JZAgentCliServer::~JZAgentCliServer()
     stopHub();
 }
 
-bool JZAgentCliServer::startHub(const std::string &bind, int port, const std::string &token,
-                                std::string &error)
+bool JZAgentCliServer::startHub(const std::string &bind, int port, std::string &error)
 {
     JZAgentHubPacketInit();
 
     m_hub = new JZNetServer(this);
-    if (!token.empty())
-        m_hub->setToken(token);
+    // 每台 cli 各用自己的 token: 握手明文里报 id, 这里按 id 现查(注册表在 http 域)。
+    // 没有 provider 就是"谁都能连"—— 这个模式不再提供, 一律按注册表校验。
+    m_hub->setClientTokenResolver([this](const std::string &cliId) -> std::string
+    {
+        if (!m_cliTokenProvider)
+        {
+            jzWarning() << "控制面: 没有接入凭据来源(cliTokenProvider 未接线), 拒绝 " << cliId.c_str();
+            return std::string();
+        }
+        return m_cliTokenProvider(cliId);
+    });
 
     // 文件同步与任务控制面共用同一条 TCP: 把 server 交给 FileTrans 收/发文件包。
     m_fileTrans.setServer(m_hub);
@@ -342,7 +350,7 @@ bool JZAgentCliServer::startHub(const std::string &bind, int port, const std::st
         return false;
     }
     jzInfo() << "控制面已启动(JZNet):" << bind << ":" << port
-             << (token.empty() ? "  token=(无)" : "  token=(已启用)");
+             << "  凭据=每台 cli 独立 token(管理台注册)";
     return true;
 }
 
@@ -596,6 +604,22 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
             ack.error = "hello 缺 agentId";
             ack.serverTimeMs = now;
             sendPack(conn, &ack);
+            closeConnection(conn);
+            return;
+        }
+
+        // 身份必须与握手明文里报的一致: token 决定"谁能连", hello 决定"他是谁"。
+        // 不一致 = 拿 A 的 token 冒充 B, 直接拒(否则在线表/任务路由会被顶掉)。
+        const std::string claimed = m_hub->clientIdOf(conn);
+        if (claimed != hello->agentId)
+        {
+            JZHubPackHelloAck ack;
+            ack.ok = false;
+            ack.error = "hello.agentId 与握手身份不一致(" + claimed + " != " + hello->agentId + ")";
+            ack.serverTimeMs = now;
+            sendPack(conn, &ack);
+            jzWarning().noquote().nospace() << "控制面: 拒绝身份不一致的连接 conn=" << conn
+                                            << "  握手=" << claimed << "  hello=" << hello->agentId;
             closeConnection(conn);
             return;
         }

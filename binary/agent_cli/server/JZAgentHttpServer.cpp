@@ -29,6 +29,9 @@
 #include <fstream>       // 管理台页面从磁盘读(server_web/index.html)
 #include <functional>    // std::hash: contextId 被改写成安全文件名时补个防撞后缀
 #include <sstream>
+#ifndef _WIN32
+#include <sys/stat.h>    // chmod: agents.json 里是各台 cli 的接入 token, 只给本用户读
+#endif
 
 using namespace std;
 
@@ -1254,6 +1257,12 @@ bool JZAgentHttpServer::start(std::string &error)
     // 控制面(JZNet)独立成 JZAgentCliServer: 传输 + cli 域业务(收包分发)都在那边;
     // 本类只监听它的信号做 HTTP 域收尾, 不直接碰 hub 包、不反向调 cli 类的业务。
     m_cliLink = new JZAgentCliServer();
+    // 接入凭据: 注册表就是本类的 m_known(agents.json), 控制面在**握手阶段**按明文 id 问这里要 token。
+    // 返回空 = 未注册/已停用 → 握手直接拒, 连 hello 都走不到。
+    m_cliLink->setCliTokenProvider([this](const std::string &cliId)
+    {
+        return cliTokenFor(cliId);
+    });
     // 远端节点清单的唯一真源在本类(agents.json / 后台「CLI」页): 控制面只问不存。
     // hello 之后与后台改动时, JZAgentCliServer 拿这份清单发包给对应 cli。
     m_cliLink->setNodeConfigProvider([this](const std::string &agentId)
@@ -1317,7 +1326,9 @@ bool JZAgentHttpServer::start(std::string &error)
         req.text = text;
         onCliBotCallReq(conn, req);
     });
-    if (!m_cliLink->startHub(m_config.hub.bind, m_config.hub.port, m_config.hub.token, error))
+    // 注册表先载盘再开监听: 控制面握手要问它要 token, 空表 = 谁都被拒。
+    loadAgentStore();
+    if (!m_cliLink->startHub(m_config.hub.bind, m_config.hub.port, error))
         return false;
     // 5s 巡检(心跳回收/卡死任务/卡死 fs/鉴权过期/SSE 心跳): 与控制面一起起来
     m_reapTimer = new JZTimer(this);
@@ -1353,7 +1364,8 @@ void JZAgentHttpServer::onCliHello(uint64_t conn, const JZHubPackHello &hello)
     if (!agent)
         return;
 
-    // 记进"曾经连过"的档案(离线后列表仍然认得出这台)
+    // 更新注册表里的那一条(离线后列表仍然认得出这台)。
+    // ⚠ 只更新、不新建: 表里没有的 cli 在握手阶段就被拒了, 不存在"见过就记一条"。
     KnownAgent known;
     known.agentId = agent->agentId;
     known.name = agent->name;
@@ -1363,7 +1375,7 @@ void JZAgentHttpServer::onCliHello(uint64_t conn, const JZHubPackHello &hello)
     known.modelName = agent->modelName;
     known.modelWindows = agent->modelWindows;   // 离线时控制台的模型下拉靠这份
     known.lastSeen = JZDateTime::currentMSecsSinceEpoch();
-    upsertKnown(known);
+    touchKnown(known);
     broadcastAgentEvent();      // 网页常连: 立刻推一份 agent 列表
     // bot 上线: 群成员列表里的"离线"要跟着变(所有空间都受影响, 逐个推)
     if (m_chat)
@@ -2113,7 +2125,10 @@ void JZAgentHttpServer::failPendingTasksOf(const string &agentId, const string &
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// 曾经连过的 agent: agents.json(整文件重写, 数量很小)
+// cli 注册表: agents.json(整文件重写, 数量很小)
+//   一条记录 = 一台**已注册**的 cli: 展示信息(hello 抄回来的) + 节点清单 + 接入凭据(token/enabled)。
+//   没有"未注册档案"这种状态: 表里没有这台 = 它连不上, 也不会因为连过一次就多出一条。
+//   ⚠ token 必须可逆存(控制面要拿它派生密钥), 所以是明文 + 文件 600; API 从不回 token。
 // ---------------------------------------------------------------------------
 void JZAgentHttpServer::loadAgentStore()
 {
@@ -2139,6 +2154,11 @@ void JZAgentHttpServer::loadAgentStore()
         a.agentId = j.get("agentId", "").asString();
         if (a.agentId.empty())
             continue;
+        // 注册凭据: 没有 token 的记录没有任何意义(连不上、也不该存在), 直接丢掉不载入
+        a.token = j.get("token", "").asString();
+        if (a.token.empty())
+            continue;
+        a.enabled = j.get("enabled", false).asBool();
         a.name = j.get("name", "").asString();
         a.version = j.get("version", "").asString();
         a.rootDir = j.get("rootDir", "").asString();
@@ -2170,7 +2190,12 @@ void JZAgentHttpServer::loadAgentStore()
         }
         m_known[a.agentId] = a;
     }
-    jzInfo().noquote().nospace() << "agent 记录: 载入 " << m_known.size() << " 台(含离线)";
+    size_t off = 0;
+    for (const auto &kv : m_known)
+        if (!kv.second.enabled)
+            ++off;
+    jzInfo().noquote().nospace() << "cli 注册表: " << m_known.size() << " 台已注册"
+                                 << (off ? (" (" + to_string(off) + " 台停用)").c_str() : "");
 }
 
 void JZAgentHttpServer::saveAgentStore()
@@ -2211,6 +2236,9 @@ void JZAgentHttpServer::saveAgentStore()
                 mw[m.first] = m.second;
             j["modelWindows"] = mw;
         }
+        // 接入凭据(明文 token, 见 loadAgentStore 的说明)
+        j["token"] = a.token;
+        j["enabled"] = a.enabled;
         arr.append(j);
     }
     ofstream ofs(m_agentFile, ios::binary | ios::trunc);
@@ -2220,40 +2248,181 @@ void JZAgentHttpServer::saveAgentStore()
         return;
     }
     ofs << arr.toStyledString();
+    ofs.close();
+#ifndef _WIN32
+    // 里面是各台 cli 的接入 token(可逆, 控制面要拿它派生密钥): 只给本用户读
+    ::chmod(m_agentFile.c_str(), 0600);
+#endif
 }
 
-void JZAgentHttpServer::upsertKnown(const KnownAgent &info)
+// hello 之后的档案更新: **只更新已注册的那一条**, 永不新建。
+// (能走到这里的一定是握手阶段就查到 token 的 id; 这里再挡一次是防边角路径把表写脏。)
+void JZAgentHttpServer::touchKnown(const KnownAgent &info)
 {
     auto it = m_known.find(info.agentId);
     if (it == m_known.end())
     {
-        KnownAgent a = info;
-        if (a.firstSeen == 0)
-            a.firstSeen = a.lastSeen;
-        a.connects = 1;
-        m_known[a.agentId] = a;
+        jzWarning().noquote().nospace() << "hello 的 cli 不在注册表里, 不建档案: " << info.agentId;
+        return;
     }
-    else
-    {
-        KnownAgent &a = it->second;
-        if (a.firstSeen == 0)
-            a.firstSeen = info.firstSeen ? info.firstSeen : a.lastSeen;
-        if (!info.name.empty())
-            a.name = info.name;
-        if (!info.version.empty())
-            a.version = info.version;
-        if (!info.rootDir.empty())
-            a.rootDir = info.rootDir;
-        if (!info.project.empty())
-            a.project = info.project;
-        if (!info.modelName.empty())
-            a.modelName = info.modelName;
-        if (!info.modelWindows.empty())
-            a.modelWindows = info.modelWindows;
-        a.lastSeen = info.lastSeen;
-        a.connects = a.connects + 1;
-    }
+    KnownAgent &a = it->second;
+    if (a.firstSeen == 0)
+        a.firstSeen = info.firstSeen ? info.firstSeen : a.lastSeen;
+    if (!info.name.empty())
+        a.name = info.name;
+    if (!info.version.empty())
+        a.version = info.version;
+    if (!info.rootDir.empty())
+        a.rootDir = info.rootDir;
+    if (!info.project.empty())
+        a.project = info.project;
+    if (!info.modelName.empty())
+        a.modelName = info.modelName;
+    if (!info.modelWindows.empty())
+        a.modelWindows = info.modelWindows;
+    a.lastSeen = info.lastSeen;
+    a.connects = a.connects + 1;
     saveAgentStore();
+}
+
+// ---------------------------------------------------------------------------
+// cli 接入注册表: 只有这里登记过的 cli 才能连上控制面(表里没有 = 连不上)。
+//   控制面在**握手阶段**就要 token(cliTokenFor), 管理台在**网页上**增删改(registerCli 等)。
+// ---------------------------------------------------------------------------
+std::string JZAgentHttpServer::newCliToken()
+{
+    return jzAuthRandomToken(32);     // 32 字节随机 -> 64 位 hex
+}
+
+// cli id 会进 json / 日志 / API / 页面: 限死安全字符, 免得一个怪名字把别处搞脏
+static bool cliIdOk(const std::string &id)
+{
+    if (id.empty() || id.size() > 64)
+        return false;
+    for (size_t i = 0; i < id.size(); ++i)
+    {
+        const char c = id[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+std::string JZAgentHttpServer::cliTokenFor(const std::string &agentId) const
+{
+    if (agentId.empty())
+        return std::string();
+    auto it = m_known.find(agentId);
+    if (it == m_known.end())
+        return std::string();     // 没注册: 没有密钥可派生, 握手直接拒
+    const KnownAgent &a = it->second;
+    if (!a.enabled)
+        return std::string();     // 已停用: 同上
+    return a.token;
+}
+
+std::string JZAgentHttpServer::registerCli(const std::string &agentId, const std::string &name,
+                                           std::string &error)
+{
+    error.clear();
+    if (agentId.empty())
+    {
+        error = "cli id 不能为空(就是 cli 配置里的 server.agentId)";
+        return std::string();
+    }
+    if (!cliIdOk(agentId))
+    {
+        error = "cli id 只能用字母/数字/.-_ 且不超过 64 字符: " + agentId;
+        return std::string();
+    }
+
+    auto it = m_known.find(agentId);
+    if (it != m_known.end())
+    {
+        error = it->second.enabled
+            ? "这台 cli 已经注册过(要换 token 用「重置」)"
+            : "这台 cli 已注册但被停用(先在「CLI」页启用, 或用「重置」)";
+        return std::string();
+    }
+
+    KnownAgent &a = m_known[agentId];
+    a.agentId = agentId;
+    if (!name.empty())
+        a.name = name;
+    a.token = newCliToken();
+    a.enabled = true;
+    if (a.lastSeen == 0)
+        a.lastSeen = JZDateTime::currentMSecsSinceEpoch();
+    saveAgentStore();
+    jzInfo().noquote().nospace() << "cli 注册: " << agentId
+                                 << (a.name.empty() ? "" : (" (" + a.name + ")").c_str());
+    return a.token;
+}
+
+std::string JZAgentHttpServer::resetCliToken(const std::string &agentId, std::string &error)
+{
+    error.clear();
+    auto it = m_known.find(agentId);
+    if (it == m_known.end())
+    {
+        error = "这台 cli 还没注册: " + agentId;
+        return std::string();
+    }
+    it->second.token = newCliToken();
+    it->second.enabled = true;
+    saveAgentStore();
+    // 旧 token 立刻失效: 在线的那条连接拿到的是旧密钥, 直接断掉让它带新 token 重连
+    const uint64_t conn = m_cliLink->connOf(agentId);
+    if (conn != 0)
+    {
+        jzInfo().noquote().nospace() << "cli 重置 token: " << agentId << " 断开旧连接 conn=" << conn;
+        m_cliLink->closeConnection(conn);
+    }
+    return it->second.token;
+}
+
+bool JZAgentHttpServer::setCliEnabled(const std::string &agentId, bool enabled, std::string &error)
+{
+    error.clear();
+    auto it = m_known.find(agentId);
+    if (it == m_known.end())
+    {
+        error = "这台 cli 还没注册: " + agentId;
+        return false;
+    }
+    it->second.enabled = enabled;
+    saveAgentStore();
+    if (!enabled)
+    {
+        const uint64_t conn = m_cliLink->connOf(agentId);
+        if (conn != 0)
+        {
+            jzInfo().noquote().nospace() << "cli 停用: " << agentId << " 断开在线连接 conn=" << conn;
+            m_cliLink->closeConnection(conn);
+        }
+    }
+    return true;
+}
+
+bool JZAgentHttpServer::removeCli(const std::string &agentId, std::string &error)
+{
+    error.clear();
+    auto it = m_known.find(agentId);
+    if (it == m_known.end())
+    {
+        error = "没有这条记录: " + agentId;
+        return false;
+    }
+    // 在线就先断开: 断掉后 token 也没了, 它重连会被握手拒(不会带档案回来)
+    const uint64_t conn = m_cliLink->connOf(agentId);
+    if (conn != 0)
+        m_cliLink->closeConnection(conn);
+    m_known.erase(it);
+    saveAgentStore();
+    jzInfo().noquote().nospace() << "cli 注销: " << agentId;
+    return true;
 }
 
 // 列表页要的: 全部见过的 agent, 在线/离线都在里面(在线优先, 其次按最近一次在线排序)
@@ -2276,6 +2445,7 @@ Json::Value JZAgentHttpServer::knownAgentsJson() const
         j["firstSeen"] = (Json::Int64)a.firstSeen;
         j["connects"] = a.connects;
         j["builtin"] = false;
+        j["enabled"] = a.enabled;      // 已注册 = 恒真(表里没有它连不上), 只有停用与否
 
         const uint64_t conn = m_cliLink->connOf(a.agentId);
         const bool online = (conn != 0);
@@ -4622,10 +4792,10 @@ bool JZAgentHttpServer::startHttp(std::string &error)
         return httpAuthGuard(client, req);
     });
 
-    // 任务记录 + agent 档案: 先载盘, 否则重启后历史全丢
+    // 任务记录: 先载盘, 否则重启后历史全丢
     // 任务库归 cli 通信类所有, 由它打开并只载入摘要; 本类只经接口查询。
+    // (cli 注册表 agents.json 在 startServerLink 里、开控制面之前已经载过)
     m_cliLink->loadTaskStore(dataDir());
-    loadAgentStore();
 
     // SSE 订阅保活: 长任务没有事件时, 代理/浏览器可能把空闲连接掐掉
     m_streamTimer = new JZTimer(this);
@@ -4825,8 +4995,24 @@ bool JZAgentHttpServer::spawnAgent(const string &name)
 
     inst->state = JZCliAgent_Starting;
     string err;
+    // 进程内的 cli 由**本机配置** agents[] 声明 = 视为已注册: 注册表里没有就现补一条
+    // (远端 cli 必须人工在管理台注册, 这条只管 server 自己拉起来的)。
+    auto tokenFor = [this](const std::string &agentId) -> std::string
+    {
+        std::string token = cliTokenFor(agentId);
+        if (!token.empty())
+            return token;
+        std::string regErr;
+        token = registerCli(agentId, agentId, regErr);
+        if (token.empty())
+            jzWarning() << "inproc cli 上线失败(注册表里没有可用 token):" << regErr.c_str();
+        else
+            jzInfo().noquote().nospace() << "inproc cli 自动注册: " << agentId
+                                         << " (配置里 agents[] 声明的本机 cli)";
+        return token;
+    };
     if (!inst->inproc->startCli(cfgPath, inst->cfg.name,
-                                "127.0.0.1", m_config.hub.port, m_config.hub.token,
+                                "127.0.0.1", m_config.hub.port, tokenFor,
                                 inst->cfg.tools, err))
     {
         inst->state = JZCliAgent_Stopped;

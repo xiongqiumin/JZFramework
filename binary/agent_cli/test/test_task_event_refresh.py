@@ -20,7 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    free_port, fwd, http_json, kill_all, log, start_proc, wait_tcp, write_json,
+    free_port, fwd, http_json, init_admin, kill_all, log, login_admin, register_cli,
+    set_cli_token, start_proc, wait_tcp, write_json,
 )
 from test_server_tasks import (  # noqa: E402
     artifact_text, cancel, state, submit_async, wait_online, wait_status,
@@ -149,7 +150,7 @@ def main(argv=None) -> int:
     threading.Thread(target=llm.serve_forever, daemon=True).start()
     model_url = "http://127.0.0.1:%d/v1/chat/completions" % llm.server_address[1]
     port_http, port_hub = free_port(), free_port()
-    token = "event-refresh-test"
+    data_dir = os.path.join(tmp, "data")
 
     cfg_cli = os.path.join(tmp, "cli.json")
     cfg_server = os.path.join(tmp, "server.json")
@@ -161,13 +162,16 @@ def main(argv=None) -> int:
         "task": {"queues": 1, "maxPending": 4},
         "terminal": {"rootDir": fwd(ws), "allowTerminal": True, "allowFileTools": True},
         "network": {"enabled": False},
-        "server": {"host": "127.0.0.1", "port": port_hub, "token": token, "agentId": "a1"},
+        # token 留空: 起 cli 之前用注册回来的那台独立 token 补上(见 set_cli_token)
+        "server": {"host": "127.0.0.1", "port": port_hub, "token": "", "agentId": "a1"},
     })
     write_json(cfg_server, {
+        "dataDir": fwd(data_dir),
         "http": {"bind": "127.0.0.1", "port": port_http, "ssl": {"enabled": False}},
-        "hub": {"bind": "127.0.0.1", "port": port_hub, "token": token},
+        "hub": {"bind": "127.0.0.1", "port": port_hub},
         "agents": [],
     })
+    init_admin(data_dir)
 
     procs = []
     task_id = ""
@@ -175,6 +179,10 @@ def main(argv=None) -> int:
         procs.append(start_proc(agent_server, cfg_server, os.path.join(logs, "server.out.txt"),
                                 os.path.dirname(agent_server)))
         assert wait_tcp(port_http, 20) and wait_tcp(port_hub, 20)
+        # 新模型: server 只认管理台注册过的 cli, 先注册再把 token 写进配置
+        base = "http://127.0.0.1:%d" % port_http
+        login_admin(base)
+        set_cli_token(cfg_cli, register_cli(base, "a1", "event-refresh"))
         procs.append(start_proc(agent_cli, cfg_cli, os.path.join(logs, "cli.out.txt"),
                                 os.path.dirname(agent_cli)))
         wait_online(port_http, "a1")
@@ -228,8 +236,7 @@ def main(argv=None) -> int:
 
         # context_history 增量必须已落到 ctx 文件, 工具轮次配对存在 assistant 上:
         # tool_calls 与 tool_response 数量一致, 不再有独立 role=tool 历史。
-        ctx_path = os.path.join(os.path.dirname(agent_server), "data", "ctx",
-                                "ctx-" + task_id + ".json")
+        ctx_path = os.path.join(data_dir, "ctx", "ctx-" + task_id + ".json")
         deadline = time.time() + 3
         history = []
         while time.time() < deadline:

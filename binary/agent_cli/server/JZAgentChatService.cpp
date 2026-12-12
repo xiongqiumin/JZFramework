@@ -1446,11 +1446,18 @@ void JZAgentHttpServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpR
 }
 
 // ---------------------------------------------------------------------------
-// CLI 管理: 一台 cli 的远端节点清单(link 模式 agent_node)。
-// 定义真源在 server(落 data/agents.json, 后台「CLI」页维护); cli 配置文件里不再有 nodes[],
-// 只在 hello 之后 / 后台保存时经控制面 nodeConfig 包收下(见 JZAgentCli::applyNodeConfig)。
-//   GET  /api/admin/clis                 → {clis:[...]}
-//   POST /api/admin/clis {agentId,nodes} → 覆盖保存 + 在线即刻下发
+// CLI 管理: 接入注册表 + 一台 cli 的远端节点清单(link 模式 agent_node)。
+//   真源都在 server 的 data/agents.json:
+//     · 注册(token/enabled): **只有注册过且启用的 cli 才能连上控制面**(握手阶段按 id 查 token)
+//       —— 表里没有这台 = 连不上；没有"未注册档案"这种状态
+//     · 节点清单: hello 之后 / 后台保存时经控制面 nodeConfig 包下发
+//   GET  /api/admin/clis → {clis:[{agentId,enabled,online,...,nodes,runtime}]}
+//   POST /api/admin/clis {action,...}:
+//     register {agentId,name} → {ok,token}    ← token 只在这一刻返回(落进 cli 的 server.token)
+//     reset    {agentId}      → {ok,token}
+//     enable / disable {agentId}
+//     delete   {agentId}                       ← 注销(在线则立刻断开)
+//     nodes    {agentId,nodes}                 ← 覆盖保存 + 在线即刻下发
 // ---------------------------------------------------------------------------
 void JZAgentHttpServer::onApiAdminClis(JZHttpServerClient *client, const JZHttpRequest &req)
 {
@@ -1475,6 +1482,8 @@ void JZAgentHttpServer::onApiAdminClis(JZHttpServerClient *client, const JZHttpR
             j["online"] = (conn != 0);
             j["busy"] = o ? o->busy : false;
             j["lastSeen"] = (Json::Int64)(o ? o->lastSeen : a.lastSeen);
+            // 接入注册: token 明文不出 server(注册/重置那一次才返回); 在表里 = 已注册, 只有停用与否
+            j["enabled"] = a.enabled;
 
             // 配置的节点(唯一真源); token 只回"有没有", 明文不出 server
             Json::Value nodes(Json::arrayValue);
@@ -1524,12 +1533,73 @@ void JZAgentHttpServer::onApiAdminClis(JZHttpServerClient *client, const JZHttpR
         respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
         return;
     }
-    const string agentId = body.get("agentId", "").asString();
+    const string agentId = str_trimmed(body.get("agentId", "").asString());
     if (agentId.empty())
     {
         respondJson(client, req, 400, Json::Value("agentId 不能为空(要配置哪台 cli)"));
         return;
     }
+    const string action = body.get("action", "").asString();
+
+    // ---- 注册表操作 ----
+    if (action == "register" || action == "reset")
+    {
+        string err;
+        const string token = (action == "register")
+            ? registerCli(agentId, str_trimmed(body.get("name", "").asString()), err)
+            : resetCliToken(agentId, err);
+        if (token.empty())
+        {
+            respondJson(client, req, 400, Json::Value(err));
+            return;
+        }
+        broadcastAgentEvent();
+        Json::Value out(Json::objectValue);
+        out["ok"] = true;
+        out["agentId"] = agentId;
+        out["token"] = token;      // 明文只在这一个响应里出现: 抄进 cli 配置的 server.token
+        respondJson(client, req, 200, out);
+        return;
+    }
+    if (action == "enable" || action == "disable")
+    {
+        string err;
+        if (!setCliEnabled(agentId, action == "enable", err))
+        {
+            respondJson(client, req, 400, Json::Value(err));
+            return;
+        }
+        broadcastAgentEvent();
+        Json::Value out(Json::objectValue);
+        out["ok"] = true;
+        out["agentId"] = agentId;
+        out["enabled"] = (action == "enable");
+        respondJson(client, req, 200, out);
+        return;
+    }
+    if (action == "delete")
+    {
+        string err;
+        if (!removeCli(agentId, err))
+        {
+            respondJson(client, req, 400, Json::Value(err));
+            return;
+        }
+        broadcastAgentEvent();
+        Json::Value out(Json::objectValue);
+        out["ok"] = true;
+        out["agentId"] = agentId;
+        respondJson(client, req, 200, out);
+        return;
+    }
+    if (action != "nodes")
+    {
+        respondJson(client, req, 400,
+                    Json::Value("action 必须是 register / reset / enable / disable / delete / nodes"));
+        return;
+    }
+
+    // ---- 节点清单(nodes) ----
     const Json::Value &in = body["nodes"];
     if (!in.isArray())
     {
@@ -1597,8 +1667,14 @@ void JZAgentHttpServer::onApiAdminClis(JZHttpServerClient *client, const JZHttpR
         nodes.push_back(n);
     }
 
-    KnownAgent &a = m_known[agentId];
-    a.agentId = agentId;
+    auto ni = m_known.find(agentId);
+    if (ni == m_known.end() || ni->second.token.empty())
+    {
+        respondJson(client, req, 400,
+                    Json::Value("这台 cli 还没注册: 先在「CLI」页注册它, 再配远端节点"));
+        return;
+    }
+    KnownAgent &a = ni->second;
     a.nodes = nodes;
     if (a.lastSeen == 0)
         a.lastSeen = JZDateTime::currentMSecsSinceEpoch();

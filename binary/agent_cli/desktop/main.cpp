@@ -232,7 +232,7 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
 
     config.hub.bind = "127.0.0.1";
     config.hub.port = hubPort;
-    config.hub.token.clear();
+    // 接入凭据不在这里: desktop 拉起的 inproc cli 由 server 自动注册一份独立 token
 
     JZCliServerAgentConfig worker;
     worker.name = "server";

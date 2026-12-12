@@ -39,8 +39,8 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
     PROMPT, free_port, fwd, http_json, init_admin, kill_all, log, login_admin,
-    set_cli_nodes, start_mock_llm, start_proc, wait_server_agent, wait_server_nodes_online,
-    wait_tcp, write_json,
+    register_cli, set_cli_nodes, set_cli_token, start_mock_llm, start_proc,
+    wait_server_agent, wait_server_nodes_online, wait_tcp, write_json,
 )
 
 
@@ -110,7 +110,6 @@ def main(argv=None) -> int:
     port_cli_http = free_port()          # managed 下这个端口**不该**被监听
     token_a = "tok-" + uuid.uuid4().hex[:8]
     token_b = "tok-" + uuid.uuid4().hex[:8]
-    hub_token = "hub-" + uuid.uuid4().hex[:8]
     agent_id = "a1"
 
     cfg_a = os.path.join(tmp, "nodeA.json")
@@ -154,7 +153,8 @@ def main(argv=None) -> int:
             "allowPackageManager": False, "allowNetwork": False, "unrestricted": False,
         },
         "network": {"enabled": False},
-        "server": {"host": "127.0.0.1", "port": port_hub, "token": hub_token, "agentId": agent_id},
+        # token 留空: 起 cli 之前用注册回来的那台独立 token 补上(见 set_cli_token)
+        "server": {"host": "127.0.0.1", "port": port_hub, "token": "", "agentId": agent_id},
         "http": {"bind": "127.0.0.1", "port": port_cli_http, "token": ""},
     })
 
@@ -164,7 +164,7 @@ def main(argv=None) -> int:
         "dataDir": fwd(data_dir),
         # 本机回归不备证书: 这里显式关掉 TLS(仅测试; mTLS 客户端证书已移除)
         "http": {"bind": "127.0.0.1", "port": port_http, "ssl": {"enabled": False}},
-        "hub": {"bind": "127.0.0.1", "port": port_hub, "token": hub_token},
+        "hub": {"bind": "127.0.0.1", "port": port_hub},
         "agents": [],
     })
     init_admin(data_dir)      # /api/* 要登录会话
@@ -194,11 +194,14 @@ def main(argv=None) -> int:
             return 1
         log("server 已起来: http=:%d hub=:%d" % (port_http, port_hub))
 
+        base = "http://127.0.0.1:%d" % port_http
+        login_admin(base)
+        # 新模型: server 不再自动记录 cli —— 先注册这台, 把它的独立 token 写进配置再起进程
+        set_cli_token(cfg_cli, register_cli(base, agent_id, "cli-a"))
+
         cli = start_proc(agent_cli, cfg_cli, os.path.join(logs, "cli.out.txt"), os.path.dirname(agent_cli))
         procs.append(cli)
 
-        base = "http://127.0.0.1:%d" % port_http
-        login_admin(base)
         online = wait_server_agent(base, agent_id, 25)
         if not online or online.get("agentId") != agent_id:
             log("FAIL: cli 没在 server 上线(token / hub 端口 / hello 失败): "

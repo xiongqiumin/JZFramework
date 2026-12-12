@@ -30,6 +30,9 @@ def main():
                               "--agent-node", a.agent_node, "--agent-server", a.agent_server]),
         ("hub_nodes", ["test_hub_nodes.py", "--agent-cli", a.agent_cli,
                        "--agent-node", a.agent_node, "--agent-server", a.agent_server]),
+        # 接入闸门: server 只认管理台注册过的 cli(每台独立 token; 未注册/停用/注销都进不来)
+        ("cli_register", ["test_cli_register.py", "--agent-cli", a.agent_cli,
+                          "--agent-server", a.agent_server]),
         ("task_queues", ["test_task_queues.py", "--agent-cli", a.agent_cli]),
         ("task_cancel", ["test_task_cancel.py", "--agent-cli", a.agent_cli,
                          "--agent-node", a.agent_node, "--agent-server", a.agent_server]),

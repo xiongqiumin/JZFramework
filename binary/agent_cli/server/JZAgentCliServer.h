@@ -71,11 +71,17 @@ public:
     JZAgentCliServer(JZObject *parent = nullptr);
     ~JZAgentCliServer() override;
 
-    // 起控制面(JZNetServer), 等 agent_cli 出站连进来; 失败返回 false 并填 error
-    bool startHub(const std::string &bind, int port, const std::string &token,
-                  std::string &error);
+    // 起控制面(JZNetServer), 等 agent_cli 出站连进来; 失败返回 false 并填 error。
+    // 已没有"全局 hub token": 每台 cli 用自己的 token, 由注册表(cliTokenProvider)在握手时现查。
+    bool startHub(const std::string &bind, int port, std::string &error);
     void stopHub();
     bool isListening() const;
+
+    // ---- cli 接入凭据(注册表在 http 域的 data/agents.json) ----
+    // 握手明文里报 id, 本类问 provider 要这台 cli 的 token 派生密钥; 返回空 = 未注册/已停用 → 拒绝。
+    // 本类不认识注册表: 注册/停用/重置都在管理台(http 域)做。
+    typedef std::function<std::string(const std::string &cliId)> CliTokenProvider;
+    void setCliTokenProvider(CliTokenProvider p) { m_cliTokenProvider = std::move(p); }
     bool hasHub() const { return m_hub != nullptr; }
 
     // 群文件空间的根目录(<dataDir>/spaces): cli 推送的产物落在这里, 下载路由从这里读。
@@ -230,6 +236,8 @@ private:
     void upsertTaskRecord(TaskRecord &r);
 
     JZNetServer *m_hub = nullptr;
+    // 接入 token 取自 http 域(agents.json 注册表): 握手阶段就要用, 所以是同步回调。
+    CliTokenProvider m_cliTokenProvider;
     // 节点清单取自 http 域(agents.json): 本类只在 hello/后台改动时问它要一份。
     NodeConfigProvider m_nodeConfigProvider;
     // bot 包取自 http 域(chat.db bots 表): 本类只在 hello/后台改动时问它要一份。

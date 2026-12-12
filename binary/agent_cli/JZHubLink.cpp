@@ -79,8 +79,20 @@ void JZHubLink::connectToServer()
         return;
 
     m_client = new JZNetClient(this);
-    if (!m_config.token.empty())
+    // 每台 cli 一个独立 token(管理台注册时发的): 握手明文里自报 id, 服务端按 id 查这份 token,
+    // 未注册/已停用就没有密钥可派生, 连接会被服务端直接掐掉。
+    m_client->setClientId(m_agentId);
+    if (m_config.token.empty())
+    {
+        // 不给提示的话现场只会看到"连上了但什么也没发生"; 仍然照常连(服务端会拒), 让重连循环留着
+        m_lastError = "没有配置接入 token: 先在服务端管理台「CLI」页注册这台 cli("
+                      + m_agentId + "), 把发下来的 token 填进配置的 server.token";
+        jzWarning().noquote().nospace() << m_lastError;
+    }
+    else
+    {
         m_client->setToken(m_config.token);
+    }
 
     // 文件同步与任务控制面共用同一条 TCP: 把 client 交给 FileTrans 发/收文件包。
     m_fileTrans.setClient(m_client);
@@ -104,7 +116,8 @@ void JZHubLink::onConnected()
     {
         if (m_helloAcked)
             return;
-        m_lastError = "server 没有回应 hello(3s): 多半是 token 不匹配或端口不对";
+        m_lastError = "server 没有回应 hello(3s): 这台 cli 多半没在服务端管理台注册(token 不对), "
+                      "或者 hub 端口不对";
         jzWarning().noquote().nospace() << m_lastError;
         if (m_client)
             m_client->disconnectFromHost();

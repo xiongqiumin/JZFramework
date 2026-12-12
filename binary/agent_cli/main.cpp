@@ -209,8 +209,10 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
 
     // 运行模式: server.host 非空 = managed。两种模式**互斥**, 不是叠加
     if (config.managed())
-        fprintf(stderr, "  运行模式  managed(受 server 调度) -> %s:%d  agentId=%s  [不起 HTTP]\n",
-                config.server.host.c_str(), config.server.port, config.server.agentId.c_str());
+        fprintf(stderr, "  运行模式  managed(受 server 调度) -> %s:%d  agentId=%s"
+                        "  token=%s  [不起 HTTP]\n",
+                config.server.host.c_str(), config.server.port, config.server.agentId.c_str(),
+                config.server.token.empty() ? "(未配置! 先去管理台注册这台 cli)" : "(已配置)");
     else
         fprintf(stderr, "  运行模式  独立 HTTP 入口已禁用(需配 server.host 走 managed)\n");
 

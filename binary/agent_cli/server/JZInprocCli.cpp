@@ -16,7 +16,7 @@ JZInprocCli::~JZInprocCli()
 }
 
 bool JZInprocCli::startCli(const std::string &configPath, const std::string &agentName,
-                           const std::string &hubHost, int hubPort, const std::string &hubToken,
+                           const std::string &hubHost, int hubPort, CliTokenFn tokenFn,
                            const std::vector<std::string> &extraTools,
                            std::string &error)
 {
@@ -30,15 +30,27 @@ bool JZInprocCli::startCli(const std::string &configPath, const std::string &age
     // 否则会出现"进程内跑着, 却连到别的服务器"这种事故。
     config.server.host = hubHost;
     config.server.port = hubPort;
-    config.server.token = hubToken;
     if (config.server.agentId.empty())
         config.server.agentId = agentName;
+    // 每台 cli 各用自己的 token: 按最终 agentId 现取(注册表在 server 侧)
+    if (!tokenFn)
+    {
+        error = "inproc 没有接入凭据来源(无法取 " + config.server.agentId + " 的 token)";
+        return false;
+    }
+    config.server.token = tokenFn(config.server.agentId);
+    if (config.server.token.empty())
+    {
+        error = "cli " + config.server.agentId + " 没有可用的接入 token"
+                "(未注册或被停用: 去管理台「CLI」页注册/启用)";
+        return false;
+    }
 
     m_configPath = configPath;
     m_agentName = agentName;
     m_hubHost = hubHost;
     m_hubPort = hubPort;
-    m_hubToken = hubToken;
+    m_tokenFn = tokenFn;
     m_extraTools = extraTools;
 
     // 注意: JZAgentCli 不在这个线程建 —— 它归线程自己的事件循环(见 run())
@@ -80,9 +92,16 @@ void JZInprocCli::run()
     }
     config.server.host = m_hubHost;
     config.server.port = m_hubPort;
-    config.server.token = m_hubToken;
     if (config.server.agentId.empty())
         config.server.agentId = m_agentName;
+    // token 每次起线程现取: 管理员重置过 token / 停用过, 重启这台 cli 就按最新注册表走
+    config.server.token = m_tokenFn ? m_tokenFn(config.server.agentId) : std::string();
+    if (config.server.token.empty())
+    {
+        setLastError("cli " + config.server.agentId + " 没有可用的接入 token(未注册或已停用)");
+        jzError() << "inproc cli 没有接入 token:" << config.server.agentId.c_str();
+        return;
+    }
     // agents[].tools 与 cli 配置里的 extraTools 合并, 由任务创建时按注册表挂载。
     for (const auto &name : m_extraTools) {
         bool exists = false;

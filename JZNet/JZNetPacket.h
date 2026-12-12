@@ -55,6 +55,9 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::string nonce;
+    // 握手明文里带"我是谁"(身份标签, 不是密钥): 服务端据此**选**用这台客户端的 token 派生密钥
+    // (见 JZNetServer::setCliTokenResolver)。单 token 的旧用法这条留空 = 用服务端自己那一份。
+    std::string clientId;
 };
 
 // JZNetPackHandRes

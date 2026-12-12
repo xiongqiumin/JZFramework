@@ -40,6 +40,19 @@ std::string JZNetServer::token()
     return m_token;
 }
 
+void JZNetServer::setClientTokenResolver(ClientTokenResolver resolver)
+{
+    m_clientTokenResolver = std::move(resolver);
+}
+
+std::string JZNetServer::clientIdOf(uint64_t c) const
+{
+    auto it = m_clients.find(c);
+    if (it == m_clients.end() || it->second == nullptr)
+        return std::string();
+    return it->second->clientId();
+}
+
 bool JZNetServer::isListening() const
 {
     return m_conn != INVALID_NET_HANDLE;
@@ -152,8 +165,11 @@ JZNetObject *JZNetServer::onAccept(uint64_t conn, const JZNetAddr &addr)
     socket->moveToThread(this->thread());
     socket->setConnAddr(addr);      // 先写地址: 后续握手/接收回调里要能读到
     socket->m_server = this;
-    // 把服务端配置的 token 传给被 accept 的连接, 握手时才能用相同 token 派生 ChaCha20 密钥
+    // 把服务端配置的 token 传给被 accept 的连接, 握手时才能用相同 token 派生 ChaCha20 密钥;
+    // 配了解析器(每台客户端各自 token)就交给它按握手明文里的 id 现查。
     socket->setToken(m_token);
+    if (m_clientTokenResolver)
+        socket->setTokenResolver(m_clientTokenResolver);
 
     connect(&socket->sigDisconnected, this, &JZNetServer::onClientDisconnect);
     connect(&socket->sigPacketReceive, this, &JZNetServer::onClientPackReceive);

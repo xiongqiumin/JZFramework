@@ -62,12 +62,13 @@
     </div>
   </div>
 
-  <!-- CLI: 一台 cli 挂哪些远端节点(link 模式 agent_node) —— 定义真源在 server -->
+  <!-- CLI: 接入注册表(每台 cli 一个独立 token) + 远端节点清单 —— 定义真源都在 server -->
   <div class="panel" data-panel="clis">
     <div class="bar">
-      <span class="jz-label" style="margin:0">远端节点（link 模式 agent_node）在这里配置：cli 不再读自己的配置文件，连上控制面后按这份清单建连接</span>
+      <span class="jz-label" style="margin:0">执行机必须在这里注册才有 token（每台一份，不再是全局共享）：注册 → 把 token 填进那台 cli 的 <code>server.token</code>。远端节点（link 模式 agent_node）也在这配</span>
       <span class="sp"></span>
       <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnRefreshClis">刷新</button>
+      <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnNewCli">+ 注册 CLI</button>
     </div>
     <div class="jz-table-wrap">
       <table class="jz-table" id="cliTable">

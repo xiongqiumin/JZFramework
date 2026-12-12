@@ -341,9 +341,32 @@ def login_admin(base: str) -> str:
     return TOKEN
 
 
+def register_cli(base: str, agent_id: str, name: str = "") -> str:
+    """在管理台注册一台 cli, 返回它**自己**的接入 token。
+
+    以前所有 cli 共用一个 hub.token, 连上就自动登记; 现在 server 只认注册过的 cli,
+    token 每台一份, 在握手阶段(按 cli 明文自报的 id)校验。
+    """
+    j = http_json(base + "/api/admin/clis",
+                  {"action": "register", "agentId": agent_id, "name": name}, 10.0)
+    token = j.get("token") or ""
+    if not token:
+        raise RuntimeError("注册 cli 失败: " + json.dumps(j, ensure_ascii=False))
+    return token
+
+
+def set_cli_token(cfg_path: str, token: str) -> None:
+    """把注册时发的 token 写进 cli 配置(每台一份; 必须在起 cli 之前对上)。"""
+    with open(cfg_path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    cfg.setdefault("server", {})["token"] = token
+    write_json(cfg_path, cfg)
+
+
 def set_cli_nodes(base: str, agent_id: str, nodes: list) -> dict:
     """后台配置一台 cli 要连的远端节点(在线即时下发; 空数组 = 纯本地执行)。"""
-    return http_json(base + "/api/admin/clis", {"agentId": agent_id, "nodes": nodes}, 10.0)
+    return http_json(base + "/api/admin/clis",
+                     {"action": "nodes", "agentId": agent_id, "nodes": nodes}, 10.0)
 
 
 def wait_server_agent(base: str, agent_id: str, timeout: float) -> dict:
@@ -470,7 +493,6 @@ def main(argv=None) -> int:
     port_http, port_hub = free_port(), free_port()
     port_cli_http = free_port()      # managed 下这个端口**不该**被监听
     token_a, token_b = "tok-" + uuid.uuid4().hex[:8], "tok-" + uuid.uuid4().hex[:8]
-    hub_token = "hub-" + uuid.uuid4().hex[:8]
     agent_id = "a1"
     data_dir = os.path.join(tmp, "data")
 
@@ -530,7 +552,8 @@ def main(argv=None) -> int:
             "allowPackageManager": False, "allowNetwork": False, "unrestricted": False,
         },
         "network": {"enabled": False},
-        "server": {"host": "127.0.0.1", "port": port_hub, "token": hub_token, "agentId": agent_id},
+        # token 留空: 起 cli 之前用注册回来的那台独立 token 补上(见 set_cli_token)
+        "server": {"host": "127.0.0.1", "port": port_hub, "token": "", "agentId": agent_id},
         "http": {"bind": "127.0.0.1", "port": port_cli_http, "token": ""},
     })
 
@@ -540,7 +563,7 @@ def main(argv=None) -> int:
         "logFile": fwd(os.path.join(logs, "server.log")),
         # 本机回归不备证书: 显式关掉 TLS(仅测试)
         "http": {"bind": "127.0.0.1", "port": port_http, "ssl": {"enabled": False}},
-        "hub": {"bind": "127.0.0.1", "port": port_hub, "token": hub_token},
+        "hub": {"bind": "127.0.0.1", "port": port_hub},
         "agents": [],
     })
     # server 的 /api/* 要登录会话: 先初始化管理员(客户端拿不到免鉴权入口)
@@ -582,6 +605,10 @@ def main(argv=None) -> int:
             log("FAIL: 管理员登录失败(init_db / 账号密码)")
             return 1
         log("server 已起来并登录: " + base)
+
+        # 新模型: server 不再自动记录 cli —— 先注册这台 cli, 把它的独立 token 写进配置
+        set_cli_token(cfg_cli, register_cli(base, agent_id, "cli-a"))
+        log("已注册 cli: " + agent_id)
 
         cli = start_proc(agent_cli, cfg_cli, os.path.join(logs, "cli.out.txt"), os.path.dirname(agent_cli))
         procs.append(cli)

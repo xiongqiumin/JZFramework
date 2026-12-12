@@ -494,24 +494,42 @@
     }).join('');
   }
 
+  // 状态: 在线/离线 + 停用。表里没有的 cli 连不上, 所以这里列出来的都是已注册的。
+  function cliStatusCell(c) {
+    let s = c.online
+      ? '<span class="jz-badge jz-badge--ok">' + (c.busy ? '在线（忙）' : '在线') + '</span>'
+      : '<span class="jz-badge jz-badge--warn">离线</span>';
+    if (!c.enabled) s += ' <span class="jz-badge jz-badge--warn">已停用</span>';
+    return s;
+  }
+
+  function cliActionsHtml(c, i) {
+    return '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-cli-nodes="' + i + '">节点</button> ' +
+      '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-cli-reset="' + i + '">重置 token</button> ' +
+      '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-cli-toggle="' + i + '">' +
+        (c.enabled ? '停用' : '启用') + '</button> ' +
+      '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-cli-del="' + i + '">注销</button>';
+  }
+
   function renderClis() {
     const tb = $('cliTable').querySelector('tbody');
     tb.innerHTML = S.clis.map(function (c, i) {
       return '<tr>' +
         '<td class="jz-table__mono">' + JZ.esc(c.agentId) +
           (c.name && c.name !== c.agentId ? ' / ' + JZ.esc(c.name) : '') + '</td>' +
-        '<td>' + (c.online
-          ? '<span class="jz-badge jz-badge--ok">' + (c.busy ? '在线（忙）' : '在线') + '</span>'
-          : '<span class="jz-badge jz-badge--warn">离线</span>') + '</td>' +
+        '<td>' + cliStatusCell(c) + '</td>' +
         '<td class="jz-table__mono">' + JZ.esc(c.modelName || '—') + '</td>' +
         '<td class="jz-table__mono" style="max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
           JZ.esc(c.rootDir || '') + '">' + JZ.esc(c.rootDir || '—') + '</td>' +
         '<td>' + cliNodeCell(c) + '</td>' +
         '<td>' + cliRuntimeCell(c) + '</td>' +
-        '<td class="jz-table__num">' +
-          '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-cli-nodes="' + i + '">节点</button>' +
-        '</td></tr>';
-    }).join('') || '<tr><td colspan="7" class="empty">还没有 cli 连上来（先在「Bot」页把 bot 指到某个 agentId，或让 cli 先 hello 一次）</td></tr>';
+        '<td class="jz-table__num">' + cliActionsHtml(c, i) + '</td></tr>';
+    }).join('') || '<tr><td colspan="7" class="empty">还没有注册过 cli。点右上角「+ 注册 CLI」' +
+      '填一个 id（= cli 配置里的 server.agentId），把发下来的 token 写进那台 cli 的 server.token</td></tr>';
+  }
+
+  function cliPost(payload) {
+    return JZ.api('/api/admin/clis', { method: 'POST', body: payload });
   }
 
   function loadClis() {
@@ -521,12 +539,78 @@
       if (!$('cliTable').dataset.bound) {
         $('cliTable').dataset.bound = '1';
         $('cliTable').addEventListener('click', function (e) {
-          const idx = e.target.getAttribute && e.target.getAttribute('data-cli-nodes');
-          if (idx === null || idx === undefined) return;
-          const c = S.clis[Number(idx)];
-          if (c) cliNodesDialog(c);
+          const attr = e.target.getAttribute;
+          if (!attr) return;
+          const pick = function (name) {
+            const v = attr.call(e.target, name);
+            return (v === null || v === undefined) ? null : Number(v);
+          };
+          let i;
+          if ((i = pick('data-cli-nodes')) !== null) {
+            const c = S.clis[i];
+            if (c) cliNodesDialog(c);
+          } else if ((i = pick('data-cli-reset')) !== null) {
+            const c = S.clis[i];
+            if (c && confirm('重置 ' + c.agentId + ' 的 token？\n旧 token 立刻失效，那台 cli 要改成新 token 才能再上线。')) {
+              cliPost({ action: 'reset', agentId: c.agentId })
+                .then(function (r) { cliTokenDialog(c.agentId, r.token); loadClis(); })
+                .catch(function (err) { JZ.toast(err.message, 'fail'); });
+            }
+          } else if ((i = pick('data-cli-toggle')) !== null) {
+            const c = S.clis[i];
+            if (c) {
+              cliPost({ action: c.enabled ? 'disable' : 'enable', agentId: c.agentId })
+                .then(function () {
+                  JZ.toast(c.enabled ? '已停用（在线连接已断开）' : '已启用', 'ok');
+                  loadClis();
+                })
+                .catch(function (err) { JZ.toast(err.message, 'fail'); });
+            }
+          } else if ((i = pick('data-cli-del')) !== null) {
+            const c = S.clis[i];
+            if (c && confirm('注销 ' + c.agentId + '？\n它的 token 立即作废、在线连接被断开；重新接入要再注册一次。')) {
+              cliPost({ action: 'delete', agentId: c.agentId })
+                .then(function () { JZ.toast('已注销', 'ok'); loadClis(); })
+                .catch(function (err) { JZ.toast(err.message, 'fail'); });
+            }
+          }
         });
       }
+    });
+  }
+
+  // 注册一台 cli: 填 id(= cli 配置里的 server.agentId) → server 发一个独立 token, 只显示这一次
+  function cliRegisterDialog() {
+    dialog('注册 CLI', '<p class="jz-label" style="margin-top:0">注册后 server 生成这台 cli 专用的接入 token；' +
+      '把它写进那台机器配置的 <code>server.token</code>（<code>server.agentId</code> 与本页的 id 一致）才能上线。' +
+      'token 只显示这一次，丢了就重置。</p>' +
+      '<div style="display:flex;gap:8px;margin-bottom:8px">' +
+        '<input class="jz-input" id="cliId" style="flex:1" placeholder="cli id，如 tencent-1 / win-exec-1">' +
+        '<input class="jz-input" id="cliName" style="flex:1" placeholder="显示名（可空）">' +
+      '</div>',
+      '<button class="jz-btn jz-btn--primary" id="cliRegOk">注册</button>' +
+      '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+    $('cliRegOk').addEventListener('click', function () {
+      const id = ($('cliId').value || '').trim();
+      const nm = ($('cliName').value || '').trim();
+      if (!id) { JZ.toast('cli id 不能为空', 'fail'); return; }
+      cliPost({ action: 'register', agentId: id, name: nm })
+        .then(function (r) { cliTokenDialog(r.agentId, r.token); loadClis(); })
+        .catch(function (err) { JZ.toast(err.message, 'fail'); });
+    });
+  }
+
+  // 只显示一次的 token: 复制走剪贴板(和邀请链接同一个 copyText)
+  function cliTokenDialog(agentId, token) {
+    dialog('cli 接入 token', '<p class="jz-label" style="margin-top:0">把这段填进 <b>' + JZ.esc(agentId) +
+      '</b> 这台机器配置的 <code>server.token</code>，然后重启 agent_cli。' +
+      '<b>关掉就看不到了</b>（丢了就重置）。</p>' +
+      '<pre id="cliTokBox" style="white-space:pre-wrap;word-break:break-all">' + JZ.esc(token) + '</pre>',
+      '<button class="jz-btn jz-btn--primary" id="cliTokCopy">复制</button>' +
+      '<button class="jz-btn jz-btn--ghost" data-close="1">关闭</button>');
+    $('cliTokCopy').addEventListener('click', function () {
+      copyText($('cliTokBox').textContent);
+      JZ.toast('已复制', 'ok');
     });
   }
 
@@ -587,6 +671,7 @@
   $('btnRefreshClis').addEventListener('click', function () {
     loadClis().then(function () { JZ.toast('已刷新', 'ok'); });
   });
+  $('btnNewCli').addEventListener('click', function () { cliRegisterDialog('', ''); });
 
   // ---------------------------------------------------------------- 定时任务
   // server 侧机制: chat.db.schedules + 5s 巡检; 到点以 origin='schedule' 向群里的 bot 派活,

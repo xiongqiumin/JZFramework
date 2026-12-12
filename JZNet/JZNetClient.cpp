@@ -40,6 +40,21 @@ std::string JZNetClient::token()
     return m_token;
 }
 
+void JZNetClient::setClientId(std::string clientId)
+{
+    m_clientId = clientId;
+}
+
+std::string JZNetClient::clientId()
+{
+    return m_clientId;
+}
+
+void JZNetClient::setTokenResolver(TokenResolver resolver)
+{
+    m_tokenResolver = std::move(resolver);
+}
+
 void JZNetClient::setLastError(std::string error)
 {
     m_error = error;
@@ -195,6 +210,8 @@ void JZNetClient::onNetEvent(JZNetResEvent *event)
         if (m_server == nullptr && m_state == ConnectingState)
         {
             JZNetPackHand hand;
+            // 身份标签(明文): 服务端按它查这台客户端的 token。token 本身不进明文。
+            hand.clientId = m_clientId;
             if (!m_token.empty())
             {
                 // 必须先发送一个没加密的,在加密
@@ -260,7 +277,28 @@ void JZNetClient::onNetEvent(JZNetResEvent *event)
                 if (pkt->packetType() == NetPack_hand)
                 {
                     JZNetPackHand *hand = (JZNetPackHand *)pkt.get();
-                    if (hand->nonce.empty() != m_token.empty())
+                    // 身份: 对端自称的 id(控制面之后要拿它核对 hello.agentId)
+                    m_clientId = hand->clientId;
+
+                    // 有解析器 = 每台客户端各有自己的 token: 按明文 id 现查。
+                    // 查不到(未注册/已停用/没带 id)就不可能有正确密钥,直接掐断 ——
+                    // 不给对端任何提示,与"token 写错"的表现一致(不给枚举注册表的机会)。
+                    std::string token = m_token;
+                    if (m_tokenResolver)
+                    {
+                        token = m_tokenResolver(hand->clientId);
+                        if (token.empty())
+                        {
+                            jzWarning().noquote().nospace()
+                                << "拒绝未注册的客户端: id=\"" << hand->clientId
+                                << "\" 来自 " << peerIp() << ":" << peerPort()
+                                << " (在服务端管理台注册后才有 token)";
+                            closeInternal(true);
+                            return;
+                        }
+                    }
+
+                    if (hand->nonce.empty() != token.empty())
                     {
                         jzWarning() << "client server token not equal";
                         closeInternal(true);
@@ -269,8 +307,8 @@ void JZNetClient::onNetEvent(JZNetResEvent *event)
                     {
                         if (!hand->nonce.empty())
                         {
-                            std::string token = "JZ" + hand->nonce + m_token;
-                            m_packet.setPassword(token, false);  // 服务器侧角色(被 accept 的连接)
+                            std::string key = "JZ" + hand->nonce + token;
+                            m_packet.setPassword(key, false);  // 服务器侧角色(被 accept 的连接)
                         }
 
                         JZNetPackHandRes hand_res;

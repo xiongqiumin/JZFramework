@@ -1,6 +1,7 @@
 #ifndef JZ_INPROC_CLI_H_
 #define JZ_INPROC_CLI_H_
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -32,11 +33,15 @@ public:
     JZInprocCli();
     ~JZInprocCli() override;
 
+    // 按 agentId 取这台 cli 的接入 token(每台独立; 未注册/停用返回空)。
+    typedef std::function<std::string(const std::string &agentId)> CliTokenFn;
+
     // 准备并启动线程。configPath = agent_cli 的配置文件(与独立 exe 用的那份完全一样);
-    // hubHost/hubPort/hubToken = 本机控制面, 会**覆盖**配置里的 server.*(inproc 的 cli
-    // 只能连自己这台 server)。配置解析在调用线程上做, 出错直接返回 false。
+    // hubHost/hubPort = 本机控制面, 会**覆盖**配置里的 server.*(inproc 的 cli
+    // 只能连自己这台 server); token 由 tokenFn 按最终 agentId 现取(server 侧注册表)。
+    // 配置解析在调用线程上做, 出错直接返回 false。
     bool startCli(const std::string &configPath, const std::string &agentName,
-                  const std::string &hubHost, int hubPort, const std::string &hubToken,
+                  const std::string &hubHost, int hubPort, CliTokenFn tokenFn,
                   const std::vector<std::string> &extraTools,
                   std::string &error);
 
@@ -56,7 +61,7 @@ private:
     std::string m_agentName;
     std::string m_hubHost;
     int m_hubPort = 0;
-    std::string m_hubToken;
+    CliTokenFn m_tokenFn;
     std::vector<std::string> m_extraTools;
 
     JZAgentCli *m_cli = nullptr;    // 只在 cli 线程上创建 / 析构

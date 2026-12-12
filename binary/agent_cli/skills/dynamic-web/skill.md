@@ -87,6 +87,35 @@ POST <ctx.api>  {"key":"visits","value":null} -> 删除
 做好了一个计数页面：http://127.0.0.1:8089/site-app/b1796796236539-1/shop/
 ```
 
+## cli 本地版（单文件 HTML 用 node 数据接口）
+
+静态单文件 HTML（没有 server.ts）可以用随 skill 附带的 `site-data-server.cjs`
+在本机读写 key/value 数据。**只监听 127.0.0.1，只有 cli 本机的浏览器能用**——
+发到群文件里的页面处于 CSP 沙箱不透明源、`127.0.0.0.1` 指向访客自己的机器，都调不到它。
+
+与上面的 server 版相比：server 版靠 64hex token 隔离多页面（页面对群成员开放），
+本机版没有跨用户威胁，**直接用 `dir` 定位本地目录，不需要 token**。
+
+启动（cli 机器上，用工作区 node 包装）：
+```bash
+/home/ubuntu/work/AgentRoot/tools/node/node \
+  <skill目录>/site-data-server.cjs 8089 /home/ubuntu/work/AgentRoot/workspace
+```
+
+页面 JS 用法（BASE 写死即可，没有 token 自举这一步）：
+```js
+var BASE = 'http://127.0.0.1:8089/api/data';
+var DIR  = 'bots/product-design/shop';   // 相对 workspace 的页面目录
+fetch(BASE + '?dir=' + encodeURIComponent(DIR) + '&key=k')
+  .then(r => r.json());                                        // -> {ok:true,value:...}
+fetch(BASE, {method:'POST', headers:{'Content-Type':'application/json'},
+             body: JSON.stringify({dir:DIR, key:'k', value: 3})});   // -> {ok:true}
+// value: null 删除；OPTIONS 204 + CORS(*)
+```
+`dir` 是页面目录（相对 `workspace`），会在服务端校验不能越出 workspace；
+数据落 `<workspace>/<dir>/data/kv.json`。本接口 CORS `*`、value=null 删除等语义
+与 server 版一致，只是鉴权从 URL token 换成了"仅限本机 + dir 限定在 workspace 内"。
+
 ## 首次打开会发生什么
 
 | 情况 | 表现 |

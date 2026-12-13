@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_map>
 #include <deque>
+#include <queue>
 #include <mutex>
 
 class JZLocalSocketClient;

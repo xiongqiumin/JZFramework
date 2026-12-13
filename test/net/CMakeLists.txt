@@ -2,6 +2,7 @@
 
 add_executable(test_net net_test_common.cpp
 	test_http.cpp
+	test_localSocket.cpp
 	test_mqtt.cpp
 	test_net.cpp
 	test_net_addr.cpp

@@ -2,6 +2,7 @@
 #include "JZLocalSocketServer.h"
 #include "JZLocalSocketClient.h"
 #include "JZApplication.h"
+#include "JZStd.h"
 
 #include <cstring>
 
@@ -10,8 +11,9 @@
 #    include <winsock2.h>
 #    include <ws2tcpip.h>
 #    pragma comment(lib, "ws2_32.lib")
-#    define JZ_LOCAL_INVALID_SOCKET INVALID_SOCKET
-#    define JZ_LOCAL_SOCKET_ERROR SOCKET_ERROR
+     // 句柄统一用 int 承载(见 JZLocalSocketClient.cpp 里的同名说明)
+#    define JZ_LOCAL_INVALID_SOCKET (-1)
+#    define JZ_LOCAL_SOCKET_ERROR (-1)
 #    define jz_local_close closesocket
 #  else
 #    include <sys/select.h>
@@ -28,7 +30,9 @@ static JZLocalSocketThread* g_localSocketThread = nullptr;
 
 JZLocalSocketThread* JZLocalSocketThread::instance()
 {
-    if (!g_localSocketThread)
+    // jzApp 已析构(进程退出阶段)就不再创建: 晚于它创建的线程会落在 jzApp 之后,
+    // 既没人回收, 也会让 ~JZApplication 的 "线程表必须为空" 断言失败
+    if (!g_localSocketThread && jzApp)
         g_localSocketThread = new JZLocalSocketThread(jzApp);
     return g_localSocketThread;
 }
@@ -54,20 +58,37 @@ JZLocalSocketThread::~JZLocalSocketThread()
 
 void JZLocalSocketThread::addObject(JZLocalSocketServer* server)
 {
-    JZMutexLocker locker(&m_mutex);
-    if (!vec_contains(m_servers, server))
-        m_servers.push_back(server);
-    if (m_servers.size() + m_clients.size() == 1 && !isRunning())
+    bool needStart = false;
+    {
+        JZMutexLocker locker(&m_mutex);
+        if (!vec_contains(m_servers, server))
+            m_servers.push_back(server);
+        needStart = !m_ioActive.load();
+    }
+    // ⚠ wait() 必须在锁外: 线程收尾时 hasObjects()/poll 也要拿 m_mutex, 持锁 join 会死锁。
+    // 上一轮(无对象可服务时自己退出)的 std::thread 句柄要先回收, 否则 start() 里给一个
+    // joinable 的句柄赋值会直接 terminate。
+    if (needStart)
+    {
+        wait();
         start();
+    }
 }
 
 void JZLocalSocketThread::addObject(JZLocalSocketClient* client)
 {
-    JZMutexLocker locker(&m_mutex);
-    if (!vec_contains(m_clients, client))
-        m_clients.push_back(client);
-    if (m_servers.size() + m_clients.size() == 1 && !isRunning())
+    bool needStart = false;
+    {
+        JZMutexLocker locker(&m_mutex);
+        if (!vec_contains(m_clients, client))
+            m_clients.push_back(client);
+        needStart = !m_ioActive.load();
+    }
+    if (needStart)
+    {
+        wait();
         start();
+    }
 }
 
 void JZLocalSocketThread::removeObject(JZLocalSocketServer* server)
@@ -85,15 +106,28 @@ void JZLocalSocketThread::removeObject(JZLocalSocketServer* server)
 
 void JZLocalSocketThread::removeObject(JZLocalSocketClient* client)
 {
-    JZMutexLocker locker(&m_mutex);
-    for (auto it = m_fdMap.begin(); it != m_fdMap.end(); )
     {
-        if (it->second.client == client || it->second.owner.object() == client)
-            it = m_fdMap.erase(it);
-        else
-            ++it;
+        JZMutexLocker locker(&m_mutex);
+        for (auto it = m_fdMap.begin(); it != m_fdMap.end(); )
+        {
+            if (it->second.client == client || it->second.owner.object() == client)
+                it = m_fdMap.erase(it);
+            else
+                ++it;
+        }
+        vec_removeAll(m_clients, client);
     }
-    vec_removeAll(m_clients, client);
+    wakeUp();   // 让 run 循环尽快发现"没对象了", 好收尾退出
+}
+
+bool JZLocalSocketThread::hasObjects()
+{
+    JZMutexLocker locker(&m_mutex);
+    if (!m_servers.empty() || !m_clients.empty())
+        return true;
+    if (!m_fdMap.empty() || !m_writes.empty() || !m_outQueues.empty())
+        return true;
+    return false;
 }
 
 void JZLocalSocketThread::registerServerListenFd(JZLocalSocketServer* server)
@@ -103,7 +137,7 @@ void JZLocalSocketThread::registerServerListenFd(JZLocalSocketServer* server)
     if (fd < 0)
         return;
     Conn c;
-    c.owner = server;
+    c.owner = server->guardPointer();
     c.isListen = true;
     c.server = server;
     m_fdMap[fd] = c;
@@ -114,7 +148,7 @@ void JZLocalSocketThread::registerAcceptedFd(JZLocalSocketServer* server,
 {
     JZMutexLocker locker(&m_mutex);
     Conn c;
-    c.owner = client;          // 数据直接投递给 client 对象(对齐 JZTcpSocket)
+    c.owner = client->guardPointer();   // 数据直接投递给 client 对象(对齐 JZTcpSocket)
     c.isListen = false;
     c.server = server;
     c.client = client;
@@ -127,6 +161,7 @@ void JZLocalSocketThread::closeFd(int fd)
     auto it = m_fdMap.find(fd);
     if (it != m_fdMap.end())
         m_fdMap.erase(it);
+    m_outQueues.erase(fd);      // 挂在该 fd 上没发完的数据一并丢弃
 #if (JZ_OS == JZ_OS_WINDOWS || JZ_OS == JZ_OS_LINUX)
     if (fd >= 0)
         jz_local_close(fd);
@@ -140,7 +175,7 @@ void JZLocalSocketThread::postWrite(JZLocalSocketClient* client, const JZByteArr
     {
         JZMutexLocker locker(&m_mutex);
         PendingWrite w;
-        w.client = client;
+        w.client = client->guardPointer();
         w.data = data;
         m_writes.push_back(std::move(w));
     }
@@ -160,39 +195,40 @@ void JZLocalSocketThread::pollSockets()
         for (auto* s : m_servers)
         {
             int fd = s->listenSocketFd();
-            if (fd >= 0)
+            if (fd >= 0 && m_fdMap.find(fd) == m_fdMap.end())
             {
-                FD_SET(fd, &read_fds);
-                if (fd > maxfd)
-                    maxfd = fd;
                 // 确保已登记(防止 listen 后未显式 register)
-                if (m_fdMap.find(fd) == m_fdMap.end())
-                {
-                    Conn c; c.owner = s; c.isListen = true; c.server = s;
-                    m_fdMap[fd] = c;
-                }
+                Conn c; c.owner = s->guardPointer(); c.isListen = true; c.server = s;
+                m_fdMap[fd] = c;
             }
         }
         // 主动连接的客户端
         for (auto* c : m_clients)
         {
             int fd = c->socketFd();
-            if (fd >= 0)
+            if (fd >= 0 && m_fdMap.find(fd) == m_fdMap.end())
             {
-                FD_SET(fd, &read_fds);
-                if (fd > maxfd)
-                    maxfd = fd;
-                if (m_fdMap.find(fd) == m_fdMap.end())
-                {
-                    Conn cc; cc.owner = c;
-                    m_fdMap[fd] = cc;
-                }
+                Conn cc; cc.owner = c->guardPointer();
+                m_fdMap[fd] = cc;
             }
+        }
+        // ⚠ 读集合必须取 m_fdMap 的全部 fd —— 含 accept 出来的连接:
+        // 它们只登记在 m_fdMap 里, 不在 m_servers / m_clients 里。
+        for (auto& kv : m_fdMap)
+        {
+            int fd = kv.first;
+            FD_SET(fd, &read_fds);
+            if (fd > maxfd)
+                maxfd = fd;
         }
     }
 
     if (maxfd < 0)
+    {
+        // 没有任何 fd 可等: 空转会让本线程吃满一个核, 睡一个轮询周期再回来
+        JZThread::msleep(20);
         return;
+    }
 
     struct timeval tv;
     tv.tv_sec = 0;
@@ -224,6 +260,10 @@ void JZLocalSocketThread::pollSockets()
             conn = it->second;
         }
 
+        // 对象可能已被使用者在本线程之外销毁: 指针由 JZObjectPointer 兜底, 为空就跳过
+        if (!conn.owner.object())
+            continue;
+
         if (conn.isListen)
         {
             // 接受新连接
@@ -234,7 +274,7 @@ void JZLocalSocketThread::pollSockets()
                 registerAcceptedFd(conn.server, client, newfd);
                 client->markConnected();
                 JZApplication::instance()->postEvent(
-                    conn.server, new JZLocalSocketNotifyEvent(conn.server, true));
+                    conn.server, new JZLocalSocketNotifyEvent(true));
             }
             continue;
         }
@@ -247,7 +287,7 @@ void JZLocalSocketThread::pollSockets()
         {
             std::string data(buf, n);
             JZApplication::instance()->postEvent(
-                target, new JZLocalSocketDataEvent(target, data, false));
+                target, new JZLocalSocketDataEvent(data, false));
         }
         else if (n == 0)
         {
@@ -256,7 +296,7 @@ void JZLocalSocketThread::pollSockets()
             if (conn.client)
                 conn.server->removeAcceptedClient(conn.client);
             JZApplication::instance()->postEvent(
-                target, new JZLocalSocketNotifyEvent(target, false));
+                target, new JZLocalSocketNotifyEvent(false));
         }
         else
         {
@@ -271,7 +311,7 @@ void JZLocalSocketThread::pollSockets()
             if (conn.client)
                 conn.server->removeAcceptedClient(conn.client);
             JZApplication::instance()->postEvent(
-                target, new JZLocalSocketNotifyEvent(target, false));
+                target, new JZLocalSocketNotifyEvent(false));
         }
     }
 #else
@@ -304,17 +344,14 @@ void JZLocalSocketThread::doWrite(JZLocalSocketClient* client, const JZByteArray
 {
 #if (JZ_OS == JZ_OS_WINDOWS || JZ_OS == JZ_OS_LINUX)
     int sock = client->socketFd();
-    if (sock == JZ_LOCAL_INVALID_SOCKET)
+    if (sock == JZ_LOCAL_INVALID_SOCKET || data.isEmpty())
         return;
-    int len = data.size();
-    int sent = 0;
-    while (sent < len)
     {
-        int n = ::send(sock, data.constData() + sent, len - sent, 0);
-        if (n == JZ_LOCAL_SOCKET_ERROR)
-            break;
-        sent += n;
+        JZMutexLocker locker(&m_mutex);
+        OutQueue& q = m_outQueues[sock];
+        q.data.append(data);
     }
+    flushFd(sock);
 #else
     if (client->isConnected())
     {
@@ -325,12 +362,79 @@ void JZLocalSocketThread::doWrite(JZLocalSocketClient* client, const JZByteArray
 #endif
 }
 
+// 把一个 fd 上挂着的剩余数据尽量发完; 发不动(WOULDBLOCK)就留着下一轮
+void JZLocalSocketThread::flushFd(int fd)
+{
+#if (JZ_OS == JZ_OS_WINDOWS || JZ_OS == JZ_OS_LINUX)
+    JZMutexLocker locker(&m_mutex);
+    auto it = m_outQueues.find(fd);
+    if (it == m_outQueues.end())
+        return;
+
+    OutQueue& q = it->second;
+    int len = q.data.size();
+    while (q.offset < len)
+    {
+        int n = (int)::send(fd, q.data.constData() + q.offset, len - q.offset, 0);
+        if (n == 0)
+            break;
+        if (n == JZ_LOCAL_SOCKET_ERROR)
+        {
+#  if (JZ_OS == JZ_OS_LINUX)
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return;
+#  else
+            if (::WSAGetLastError() == WSAEWOULDBLOCK)
+                return;
+#  endif
+            // 真错误: 剩余数据丢弃, 断开由读侧(recv 返回 0/错误)统一收尾
+            m_outQueues.erase(it);
+            return;
+        }
+        q.offset += n;
+    }
+    m_outQueues.erase(it);
+#else
+    (void)fd;
+#endif
+}
+
+void JZLocalSocketThread::flushWrites()
+{
+#if (JZ_OS == JZ_OS_WINDOWS || JZ_OS == JZ_OS_LINUX)
+    std::vector<int> fds;
+    {
+        JZMutexLocker locker(&m_mutex);
+        for (auto& kv : m_outQueues)
+            fds.push_back(kv.first);
+    }
+    for (int fd : fds)
+        flushFd(fd);
+#endif
+}
+
 void JZLocalSocketThread::run()
 {
+    m_ioActive.store(true);
+
     while (m_running)
     {
+        // 没对象可服务就收尾: 常驻的 JZThread 会一直留在 jzApp 的线程表里,
+        // 而 ~JZApplication 断言"线程表必须为空"(失败即 FATAL→abort)
+        if (!hasObjects())
+            break;
+
         processWrites();
+        flushWrites();
         pollSockets();
         processEvents();
     }
+
+    // 结束前把本对象挪回主线程: 否则主线程 delete 它时,
+    // JZThread::cancelObjectTimers 的 JZ_ASSERT(currentThread()==this) 会失败。
+    // (重启后本对象就一直在主线程名下, 这里不会再挪)
+    if (jzApp && jzApp->thread() && thread() == jzApp->currentThread())
+        moveToThread(jzApp->thread());
+
+    m_ioActive.store(false);
 }

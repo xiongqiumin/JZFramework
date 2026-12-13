@@ -13,8 +13,10 @@
 #    include <winsock2.h>
 #    include <ws2tcpip.h>
 #    pragma comment(lib, "ws2_32.lib")
-#    define JZ_LOCAL_INVALID_SOCKET INVALID_SOCKET
-#    define JZ_LOCAL_SOCKET_ERROR SOCKET_ERROR
+     // 句柄统一用 int 承载(socketFd() 返回 int): Windows 的 SOCKET 是 UINT_PTR,
+     // 错误值 INVALID_SOCKET(~0) 截到 int 就是 -1, 与 Linux 口径一致
+#    define JZ_LOCAL_INVALID_SOCKET (-1)
+#    define JZ_LOCAL_SOCKET_ERROR (-1)
 #  else
 #    include <sys/socket.h>
 #    include <sys/un.h>
@@ -32,16 +34,15 @@
 // ---------------------------------------------------------------------------
 // 跨线程把接收到的数据/状态投递回对象所属线程
 // ---------------------------------------------------------------------------
-JZLocalSocketDataEvent::JZLocalSocketDataEvent(JZObject* receiver,
-                                               std::string data, bool binary)
-    : JZEvent(receiver, JZEvent::JZEvent_user + 1)
+JZLocalSocketDataEvent::JZLocalSocketDataEvent(std::string data, bool binary)
+    : JZEvent(JZEvent_user + 1)
     , m_data(std::move(data))
     , m_binary(binary)
 {
 }
 
-JZLocalSocketNotifyEvent::JZLocalSocketNotifyEvent(JZObject* receiver, bool connected)
-    : JZEvent(receiver, JZEvent::JZEvent_user + 2)
+JZLocalSocketNotifyEvent::JZLocalSocketNotifyEvent(bool connected)
+    : JZEvent(JZEvent_user + 2)
     , m_connected(connected)
 {
 }
@@ -49,6 +50,8 @@ JZLocalSocketNotifyEvent::JZLocalSocketNotifyEvent(JZObject* receiver, bool conn
 // ===========================================================================
 // JZLocalSocketClient
 // ===========================================================================
+JZ_OBJECT_IMPL(JZLocalSocketClient, JZObject)
+
 JZLocalSocketClient::JZLocalSocketClient(JZObject* parent)
     : JZObject(parent)
     , sigConnected(this)
@@ -61,7 +64,12 @@ JZLocalSocketClient::JZLocalSocketClient(JZObject* parent)
 JZLocalSocketClient::~JZLocalSocketClient()
 {
     disconnectFromHost();
-    JZLocalSocketThread::instance()->removeObject(this);
+    JZLocalSocketThread* ioThread = JZLocalSocketThread::instance();
+    if (ioThread)   // 进程退出阶段 jzApp 可能已经没了, 此时不再创建 IO 线程
+        ioThread->removeObject(this);
+    if (m_ownerServer)
+        m_ownerServer->removeAcceptedClient(this);   // 仅摘表, 不 delete
+    m_ownerServer = nullptr;
 }
 
 void JZLocalSocketClient::connectToHost(const JZNetworkRequest& req)
@@ -101,7 +109,7 @@ void JZLocalSocketClient::connectToHost(const JZNetworkRequest& req)
     {
         int port = url.port();
         std::string host = url.host();
-        m_sock = ::socket(AF_INET, SOCK_STREAM, 0);
+        m_sock = (int)::socket(AF_INET, SOCK_STREAM, 0);
         if (m_sock == JZ_LOCAL_INVALID_SOCKET)
         {
             sigError.emit("socket error");
@@ -249,19 +257,27 @@ void JZLocalSocketClient::write(const char* buffer, int len)
 
 void JZLocalSocketClient::customEvent(JZEvent* event)
 {
-    if (event->type() == JZEvent::JZEvent_user + 1)
+    if (event->type() == JZEvent_user + 1)
     {
         auto* e = static_cast<JZLocalSocketDataEvent*>(event);
         m_buffer.append(e->m_data.data(), (int)e->m_data.size());
         sigReadyRead.emit();
     }
-    else if (event->type() == JZEvent::JZEvent_user + 2)
+    else if (event->type() == JZEvent_user + 2)
     {
         auto* e = static_cast<JZLocalSocketNotifyEvent*>(event);
         if (e->m_connected)
+        {
             sigConnected.emit();
+        }
         else
+        {
+            // 对端关闭(fd 已由 JZLocalSocketThread 关掉): 连接态必须同步复位,
+            // 否则 isConnected() 还报 true, 析构时还会去 close 一个可能被复用的 fd 号
+            m_connected = false;
+            m_sock = -1;
             sigDisconnected.emit();
+        }
     }
     else
     {

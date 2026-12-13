@@ -76,12 +76,12 @@ set(JZNET_SOURCES
 	JZTxClient.h
     JZNetworkInterface.h
     JZNetworkInterface.cpp
-#    JZLocalSocketClient.cpp
-#    JZLocalSocketClient.h
-#    JZLocalSocketServer.cpp
-#    JZLocalSocketServer.h
-#    JZLocalSocketThread.cpp
-#    JZLocalSocketThread.h
+    JZLocalSocketClient.cpp
+    JZLocalSocketClient.h
+    JZLocalSocketServer.cpp
+    JZLocalSocketServer.h
+    JZLocalSocketThread.cpp
+    JZLocalSocketThread.h
     mongoose.h    
     mongoose.c
 )

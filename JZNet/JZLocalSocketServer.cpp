@@ -2,7 +2,6 @@
 #include "JZLocalSocketClient.h"
 #include "JZLocalSocketThread.h"
 #include "JZApplication.h"
-#include "JZLogger.h"
 #include "JZUrl.h"
 
 #include <cstring>
@@ -11,14 +10,16 @@
 #include <cstddef>
 #include <mutex>
 #include <queue>
+#include <vector>
 
 #if (JZ_OS == JZ_OS_WINDOWS || JZ_OS == JZ_OS_LINUX)
 #  if (JZ_OS == JZ_OS_WINDOWS)
 #    include <winsock2.h>
 #    include <ws2tcpip.h>
 #    pragma comment(lib, "ws2_32.lib")
-#    define JZ_LOCAL_INVALID_SOCKET INVALID_SOCKET
-#    define JZ_LOCAL_SOCKET_ERROR SOCKET_ERROR
+     // 句柄统一用 int 承载(见 JZLocalSocketClient.cpp 里的同名说明)
+#    define JZ_LOCAL_INVALID_SOCKET (-1)
+#    define JZ_LOCAL_SOCKET_ERROR (-1)
 #  else
 #    include <sys/socket.h>
 #    include <sys/un.h>
@@ -62,16 +63,24 @@ void JZLocalSocketServer::unregisterServer(const std::string& name)
 // ===========================================================================
 // JZLocalSocketServer
 // ===========================================================================
+JZ_OBJECT_IMPL(JZLocalSocketServer, JZObject)
+
 JZLocalSocketServer::JZLocalSocketServer(JZObject* parent)
     : JZObject(parent)
+    , sigAccept(this)
+    , sigError(this)
 {
-    JZLocalSocketThread::instance()->addObject(this);
+    JZLocalSocketThread* ioThread = JZLocalSocketThread::instance();
+    if (ioThread)
+        ioThread->addObject(this);
 }
 
 JZLocalSocketServer::~JZLocalSocketServer()
 {
     close();
-    JZLocalSocketThread::instance()->removeObject(this);
+    JZLocalSocketThread* ioThread = JZLocalSocketThread::instance();
+    if (ioThread)
+        ioThread->removeObject(this);
     unregisterServer(m_name);
 }
 
@@ -109,15 +118,20 @@ void JZLocalSocketServer::listen(const std::string& name)
 #  endif
     {
         // Linux 抽象套接字(以 '\0' 开头) 或 Windows 本地 TCP
-        std::string host = "127.0.0.1";
         int port = 0;
 #  if (JZ_OS == JZ_OS_WINDOWS)
-        // 形如 "127.0.0.1:12345"
+        // 形如 "127.0.0.1:12345": 必须是 "host:port" —— 端口不能省, 否则客户端无从得知
         auto pos = name.find(':');
-        if (pos != std::string::npos)
+        if (pos == std::string::npos || pos + 1 >= name.size())
         {
-            host = name.substr(0, pos);
-            port = std::stoi(name.substr(pos + 1));
+            sigError.emit();
+            return;
+        }
+        port = std::stoi(name.substr(pos + 1));
+        if (port <= 0 || port > 65535)
+        {
+            sigError.emit();
+            return;
         }
 #  else
         // 抽象套接字名(去掉前导 '/'), 使用本地回环端口
@@ -144,7 +158,7 @@ void JZLocalSocketServer::listen(const std::string& name)
             return;
         }
 #  else
-        m_listenSock = ::socket(AF_INET, SOCK_STREAM, 0);
+        m_listenSock = (int)::socket(AF_INET, SOCK_STREAM, 0);
         if (m_listenSock == JZ_LOCAL_INVALID_SOCKET)
         {
             sigError.emit();
@@ -180,30 +194,44 @@ void JZLocalSocketServer::listen(const std::string& name)
 #  endif
 
     // 把监听 fd 注册进 JZLocalSocketThread 的 select 集合
+    // (sigAccept 只在真有连接进来时发, 对齐 JZTcpServer)
     JZLocalSocketThread::instance()->registerServerListenFd(this);
-    sigAccept.emit();
 #else
     // 嵌入式: 注册到全局变量, 等待同进程客户端连接
     registerServer(m_name, this);
-    sigAccept.emit();
 #endif
 }
 
 void JZLocalSocketServer::close()
 {
 #if (JZ_OS == JZ_OS_WINDOWS || JZ_OS == JZ_OS_LINUX)
-    if (m_listenSock != JZ_LOCAL_INVALID_SOCKET)
+    int listenFd = m_listenSock;
+    m_listenSock = JZ_LOCAL_INVALID_SOCKET;
+
+    std::vector<int> fds;
     {
-        JZLocalSocketThread::instance()->closeFd(m_listenSock);
-        m_listenSock = JZ_LOCAL_INVALID_SOCKET;
+        std::lock_guard<std::mutex> lk(m_mtx);
+        for (auto& kv : m_conns)
+        {
+            // 连接对象可能由使用者延迟释放: 这里先把句柄与连接态清掉,
+            // 避免它析构时再去 close 一个可能已被复用的 fd 号;
+            // 同时摘掉回指(服务端析构后成员容器已不在, 不能再被回调)
+            kv.second->m_sock = JZ_LOCAL_INVALID_SOCKET;
+            kv.second->m_connected = false;
+            kv.second->m_ownerServer = nullptr;
+            fds.push_back(kv.first);
+        }
+        m_conns.clear();
+        m_pending.clear();
     }
-    for (auto& kv : m_conns)
-    {
-        int fd = kv.first;
-        JZLocalSocketThread::instance()->closeFd(fd);
-    }
-    m_conns.clear();
-    m_pending.clear();
+
+    JZLocalSocketThread* ioThread = JZLocalSocketThread::instance();
+    if (!ioThread)   // 进程退出阶段: 线程已回收, fd 随进程关闭, 不用再逐个关
+        return;
+    if (listenFd != JZ_LOCAL_INVALID_SOCKET)
+        ioThread->closeFd(listenFd);
+    for (int fd : fds)
+        ioThread->closeFd(fd);
 #else
     for (auto& kv : m_clients)
         detachClient(kv.second);
@@ -214,6 +242,8 @@ void JZLocalSocketServer::close()
 
 JZLocalSocketClient* JZLocalSocketServer::nextPendingConnection()
 {
+    // 本函数在服务端所属线程执行, 而 accept 侧在 JZLocalSocketThread 里 push ⇒ 加锁
+    std::lock_guard<std::mutex> lk(m_mtx);
     if (m_pending.empty())
         return nullptr;
     JZLocalSocketClient* client = m_pending.front();
@@ -223,8 +253,15 @@ JZLocalSocketClient* JZLocalSocketServer::nextPendingConnection()
 
 void JZLocalSocketServer::customEvent(JZEvent* event)
 {
-    // 服务端自身不再处理数据/连接状态事件(那些已按连接投递给各自的 client 对象)。
-    // user+2 仅在嵌入式 detach 等极少数场景可能被使用, 这里统一交回基类。
+    // 新连接到达(JZLocalSocketThread accept 后投递) → sigAccept, 对齐 JZTcpServer 语义
+    if (event->type() == JZEvent_user + 2)
+    {
+        auto* e = static_cast<JZLocalSocketNotifyEvent*>(event);
+        if (e->m_connected)
+            sigAccept.emit();
+        return;
+    }
+    // 其余事件(数据/断开)已按连接投递给各自的 client 对象, 交回基类
     JZObject::customEvent(event);
 }
 
@@ -234,7 +271,7 @@ void JZLocalSocketServer::customEvent(JZEvent* event)
 #if (JZ_OS == JZ_OS_WINDOWS || JZ_OS == JZ_OS_LINUX)
 int JZLocalSocketServer::acceptNewClient()
 {
-    int newfd = ::accept(m_listenSock, nullptr, nullptr);
+    int newfd = (int)::accept(m_listenSock, nullptr, nullptr);
     if (newfd == JZ_LOCAL_INVALID_SOCKET)
         return JZ_LOCAL_INVALID_SOCKET;
 #  if (JZ_OS == JZ_OS_LINUX)
@@ -250,8 +287,14 @@ int JZLocalSocketServer::acceptNewClient()
 JZLocalSocketClient* JZLocalSocketServer::createAcceptedClient(int fd)
 {
     auto* client = new JZLocalSocketClient(this);
+    // 本函数在线程上下文执行 ⇒ 新对象归属 JZLocalSocketThread。挪到服务端所属线程,
+    // 让 sigReadyRead/readAll 回到使用者线程(与 JZTcpServer 在 accept 后 moveToThread 一致)
+    client->moveToThread(thread());
+    client->m_ownerServer = this;
     client->setSocketFd(fd);
     client->m_connected = true;
+
+    std::lock_guard<std::mutex> lk(m_mtx);
     m_conns[fd] = client;
     m_pending.push_back(client);   // 等待 nextPendingConnection() 取回
     return client;
@@ -259,6 +302,7 @@ JZLocalSocketClient* JZLocalSocketServer::createAcceptedClient(int fd)
 
 void JZLocalSocketServer::removeAcceptedClient(JZLocalSocketClient* client)
 {
+    std::lock_guard<std::mutex> lk(m_mtx);
     for (auto it = m_conns.begin(); it != m_conns.end(); )
     {
         if (it->second == client)
@@ -273,6 +317,9 @@ void JZLocalSocketServer::removeAcceptedClient(JZLocalSocketClient* client)
         else
             ++it;
     }
+    // fd 已被线程关闭: 清掉句柄, 防止使用者随后 delete 时 close 一个可能被复用的 fd 号
+    client->m_sock = JZ_LOCAL_INVALID_SOCKET;
+    client->m_connected = false;
     // 连接断开后由持有方(取回者)负责释放, 这里不 delete
 }
 #endif
@@ -282,9 +329,13 @@ void JZLocalSocketServer::removeAcceptedClient(JZLocalSocketClient* client)
 // ---------------------------------------------------------------------------
 void JZLocalSocketServer::attachClient(JZLocalSocketClient* client)
 {
-    std::lock_guard<std::mutex> lk(m_mtx);
-    m_clients[client->m_name] = client;
-    m_incoming[client];  // 初始化空队列
+    {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        m_clients[client->m_name] = client;
+        m_incoming[client];  // 初始化空队列
+    }
+    // 与正常 OS 的 accept 一致: 新连接到达时投递 sigAccept
+    JZApplication::instance()->postEvent(this, new JZLocalSocketNotifyEvent(true));
 }
 
 void JZLocalSocketServer::detachClient(JZLocalSocketClient* client)
@@ -307,5 +358,5 @@ void JZLocalSocketServer::deliverToClient(JZLocalSocketClient* client,
     m_incoming[client].push(std::string(data, len));
     // 投递事件到客户端所属线程
     JZApplication::instance()->postEvent(
-        client, new JZLocalSocketDataEvent(client, std::string(data, len), binary));
+        client, new JZLocalSocketDataEvent(std::string(data, len), binary));
 }

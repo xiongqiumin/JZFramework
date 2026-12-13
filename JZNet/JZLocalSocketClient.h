@@ -13,7 +13,7 @@ class JZLocalSocketThread;
 class JZFRAMEWORK_API JZLocalSocketDataEvent : public JZEvent
 {
 public:
-    JZLocalSocketDataEvent(JZObject* receiver, std::string data, bool binary);
+    JZLocalSocketDataEvent(std::string data, bool binary);
     std::string m_data;
     bool m_binary;
 };
@@ -22,7 +22,7 @@ public:
 class JZFRAMEWORK_API JZLocalSocketNotifyEvent : public JZEvent
 {
 public:
-    JZLocalSocketNotifyEvent(JZObject* receiver, bool connected);
+    JZLocalSocketNotifyEvent(bool connected);
     bool m_connected;
 };
 
@@ -83,6 +83,8 @@ private:
     bool m_connected = false;
     int m_sock = -1;           // 正常OS: socket句柄(-1 未连接); 嵌入式: -1 未连接/0 已连接占位
     JZByteArray m_buffer;      // 接收缓冲区, 由 sigReadyRead 通知读取
+    // accept 出来的连接才有: 析构时通知服务端忘掉本连接(m_ownerServer 持有的是父对象, 不会悬空)
+    JZLocalSocketServer* m_ownerServer = nullptr;
 };
 
 #endif

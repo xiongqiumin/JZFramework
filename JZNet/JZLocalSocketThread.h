@@ -5,6 +5,7 @@
 #include "JZByteArray.h"
 #include <vector>
 #include <map>
+#include <atomic>
 
 class JZLocalSocketServer;
 class JZLocalSocketClient;
@@ -49,18 +50,31 @@ protected:
         JZByteArray data;
     };
 
+    // 每个 fd 的发送剩余量: 非阻塞 socket 的 send 可能只发出去一部分,
+    // 剩下的必须留着下轮继续发, 不能丢(否则大包会被截断)
+    struct OutQueue
+    {
+        JZByteArray data;
+        int offset = 0;                   // 已发出的字节数
+    };
+
     JZLocalSocketThread(JZObject* parent);
     ~JZLocalSocketThread();
 
     virtual void run() override;
+    bool hasObjects();                     // 还有 server/client/fd/待发数据要伺候吗
     void pollSockets();
     void processWrites();                  // 在 run 循环内真正执行发送
     void doWrite(JZLocalSocketClient* client, const JZByteArray& data);  // 在线程上下文执行真正的发送
+    void flushWrites();                    // 把各 fd 里没发完的数据继续往外送
+    void flushFd(int fd);                  // 单个 fd 的续发(持有 m_mutex)
 
     std::vector<JZLocalSocketServer*> m_servers;
     std::vector<JZLocalSocketClient*> m_clients;
     std::map<int, Conn> m_fdMap;         // fd -> 连接信息
     std::vector<PendingWrite> m_writes;  // 待发送的写请求队列
+    std::map<int, OutQueue> m_outQueues; // fd -> 未发完的数据
+    std::atomic<bool> m_ioActive{false}; // run 循环是否还活着(不能用 isRunning: 它看的是句柄是否 joinable)
     JZMutex m_mutex;
 };
 

@@ -21,7 +21,7 @@
 // 用法：
 //   fdb_v3_text.exe --modelUrl http://<模型主机>:8000/v1/chat/completions ^
 //                   --modelName <模型名> --modelToken <key> ^
-//                   --benchmark C:/Users/7052/Desktop/tmp/fdb_v3_upstream/benchmark_data_v2.json ^
+//                   --benchmark <fdb_v3_upstream>/benchmark_data_v2.json ^
 //                   --provider cpp_text --limit 5
 //   然后（在 fdb_v3_upstream 目录，注意 PYTHONIOENCODING=utf-8，上游脚本会 print emoji）：
 //     python evaluate_tool_calls.py --benchmark benchmark_data_v2.json --results-dir <out>/cpp_text --provider cpp_text
@@ -775,7 +775,7 @@ int main(int argc, char *argv[])
     cfg.maxToken = 200000;
 
     RunOptions opt;
-    opt.benchmark = "C:/Users/7052/Desktop/tmp/fdb_v3_upstream/benchmark_data_v2.json";
+    opt.benchmark = "benchmark_data_v2.json";   // 该文件不在本仓库: 用 --benchmark 指到上游目录
     opt.dataDir = "";   // 给了 --data-dir 就走"真实数据目录"模式（优先于 --benchmark）
 
     JZCommandLineParser parser;

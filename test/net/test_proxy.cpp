@@ -3,11 +3,11 @@
 //  - https 目标: CONNECT 隧道 + 隧道上 TLS 握手(本次验证的重点)
 //
 // 用法(在运行前导出环境变量, 与 libcurl 一致):
-//   export http_proxy=http://user:pass@host:port
-//   export https_proxy=http://user:pass@host:port
+//   export http_proxy=http://[user:pass@]host:port
+//   export https_proxy=http://[user:pass@]host:port
 //   ./test_proxy
 // 也可用命令行覆盖:
-//   ./test_proxy --proxy http://user:pass@host:port
+//   ./test_proxy --proxy http://[user:pass@]host:port
 //                --http-target  http://example.com
 //                --https-target https://example.com
 //                --timeout 30000

@@ -58,7 +58,7 @@ static const bool kThinkEnable = true;   // 与生产一致: 开着思考
 static const int kMaxErrorStreak = 5;    // 连续出错这么多轮才收手(免得空转刷屏)
 
 // ⭐ 固定要分析的源码文件(约 1000 行 / ≈37KB ≈ 12k token) —— 换文件改这里
-static const char *kCodeFilePath = "C:/Users/7052/Desktop/other/JZFramework/JZNet/JZNetObject.cpp";
+static const char *kCodeFilePath = "JZNet/JZNetObject.cpp";
 // kCodeFilePath 找不到时按顺序试的相对路径(从仓库根跑 / 从 build/test/agent/Release 跑都能命中)
 static const char *kCodePathFallbacks[] = {
     "JZNet/JZNetObject.cpp",

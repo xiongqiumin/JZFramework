@@ -6,7 +6,7 @@
 //
 // 用法（在构建目录下，或用 ctest -R gba）:
 //   test_emulator [dll目录] [rom路径] [--frames N] [--ms N]
-// 默认: dll 目录 = 构建时写入的 JZ_MGBA_DIR，rom = E:/work/simulator/rom.gba
+// 默认: dll 目录 = 构建时写入的 JZ_MGBA_DIR，rom = 空(必须用命令行给)
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,7 +20,7 @@
 #include "JZEmulatorView.h"
 
 #ifndef JZ_EMULATOR_DLL_DIR_DEFAULT
-#  define JZ_EMULATOR_DLL_DIR_DEFAULT "E:/work/simulator/host/build"
+#  define JZ_EMULATOR_DLL_DIR_DEFAULT ""   // 构建时由 JZ_MGBA_DIR 写入; 没有就用命令行参数给
 #endif
 
 static int g_fail = 0;
@@ -60,7 +60,7 @@ int app_main(int argc, char* argv[])
     setvbuf(stdout, nullptr, _IONBF, 0);
 
     std::string dllDir = JZ_EMULATOR_DLL_DIR_DEFAULT;
-    std::string rom = "E:/work/simulator/rom.gba";
+    std::string rom;   // 必须用命令行给: test_emulator [dll目录] [rom路径]
     int targetFrames = 120;
     int tickMs = 16;
 

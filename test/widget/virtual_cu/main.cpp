@@ -298,9 +298,9 @@ int main(int argc, char* argv[])
     // 合成一张大字号图贴进虚拟窗口 —— 不依赖框架字体(字号完全可控), OCR 面对的就是像素。
     // 场景: 目标**没有可访问布局**时, 只能靠像素里的文字定位(等价 Locator{kind:'ocr'})。
     {
+        // 模型目录不写死: JZ_CU_OCR_MODEL 指定; 没设就是空串 -> initOcr 失败 -> 打印 skip
         const char* envModel = std::getenv("JZ_CU_OCR_MODEL");
-        const std::string modelRoot = envModel ? envModel
-                                                : "C:/Users/7052/Desktop/work/lib/PaddleOCR/model";
+        const std::string modelRoot = envModel ? envModel : "";
         if (!JZComputerUse::initOcr(modelRoot)) {
             printf("  [skip] OCR 未就绪 (模型目录: %s) —— 这一节跳过\n", modelRoot.c_str());
         } else {

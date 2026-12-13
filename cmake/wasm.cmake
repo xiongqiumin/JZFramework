@@ -92,3 +92,70 @@ if(EXISTS "${_jz_ws_host_dir}/wasm_client_main.cpp")
     message(STATUS "[JZFramework-wasm] JZNet WS 联调宿主: jznet_ws_client(test/net/ws)")
 endif()
 unset(_jz_ws_host_dir)
+
+# ---------------------------------------------------------------------------
+# install (wasm): 静态库 + 公共头 + CMake package + jz_proto.py
+#   cmake --install build_wasm --prefix <prefix>
+#   消费方(外部工程)同样用 find_package(JZFramework CONFIG REQUIRED) 链接静态库,
+#   而不是 add_subdirectory 源码。
+# ---------------------------------------------------------------------------
+include(CMakePackageConfigHelpers)
+
+install(TARGETS JZFramework
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib)
+
+if(TARGET JZGame)
+    install(TARGETS JZGame
+        ARCHIVE DESTINATION lib
+        LIBRARY DESTINATION lib)
+    # JZGame 是 SHARED_MODULE, 不在 JZFRAMEWORK_ADDED_MODULES 里, 头要单独装。
+    install(DIRECTORY "${JZFRAMEWORK_ROOT_DIR}/JZGame/"
+        DESTINATION "include/JZFramework/JZGame"
+        FILES_MATCHING
+            PATTERN "*.h"
+            PATTERN "*.hpp"
+            PATTERN "*.inl")
+endif()
+
+foreach(_jz_mod ${JZFRAMEWORK_ADDED_MODULES})
+    if(EXISTS "${JZFRAMEWORK_ROOT_DIR}/${_jz_mod}")
+        install(DIRECTORY "${JZFRAMEWORK_ROOT_DIR}/${_jz_mod}/"
+            DESTINATION "include/JZFramework/${_jz_mod}"
+            FILES_MATCHING
+                PATTERN "*.h"
+                PATTERN "*.hpp"
+                PATTERN "*.inl"
+                PATTERN "*.inc")
+    endif()
+endforeach()
+unset(_jz_mod)
+
+install(FILES "${JZ_VERSION_HEADER}"
+    DESTINATION "include/JZFramework/generated" OPTIONAL)
+install(FILES "${CMAKE_BINARY_DIR}/generated/JZFrameworkConfig.h"
+    DESTINATION "include/JZFramework/generated" OPTIONAL)
+
+# jz_proto: 参数包生成器随 make install 一同发布 (与 Windows 主构建一致)。
+install(PROGRAMS "${JZFRAMEWORK_ROOT_DIR}/tools/jz_proto.py" DESTINATION bin)
+
+set(JZ_INSTALL_MODULE_DEFS "")
+foreach(_jz_mod ${JZFRAMEWORK_ADDED_MODULES})
+    string(APPEND JZ_INSTALL_MODULE_DEFS "HAS_${_jz_mod};")
+endforeach()
+unset(_jz_mod)
+
+set(JZ_INSTALL_JZGAME_STATIC FALSE)
+if(TARGET JZGame)
+    # wasm 下 JZGame 是静态库; 由 config 走 STATIC IMPORTED 分支。
+    set(JZ_INSTALL_JZGAME_STATIC TRUE)
+endif()
+
+configure_package_config_file(
+    "${JZFRAMEWORK_ROOT_DIR}/cmake/JZFrameworkConfig.cmake.in"
+    "${CMAKE_BINARY_DIR}/JZFrameworkConfig.cmake"
+    INSTALL_DESTINATION "lib/cmake/JZFramework")
+install(FILES "${CMAKE_BINARY_DIR}/JZFrameworkConfig.cmake"
+    DESTINATION "lib/cmake/JZFramework")
+
+message(STATUS "[JZFramework-wasm] install: 静态库 + 头 + package + jz_proto.py -> <prefix>")

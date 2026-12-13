@@ -56,3 +56,49 @@ set(MODULE_DEPENDS_JZCrashReport "JZCore")
 jzframework_use_modules(JZCore JZJson JZXml JZWidget JZCrashReport)
 
 message(STATUS "[JZFramework-android] 模块: ${JZFRAMEWORK_ADDED_MODULES} | JNI bridge + UI-thread Canvas2D backend | 未编译验证")
+
+# ---------------------------------------------------------------------------
+# install (android): 静态库 + 公共头 + CMake package + jz_proto.py
+#   cmake --install build_android --prefix <prefix>
+#   (Android 工程仍需在外部用 Gradle/JNI 把静态库链成名为 JZFrameworkAndroid 的 so)
+# ---------------------------------------------------------------------------
+include(CMakePackageConfigHelpers)
+
+install(TARGETS JZFramework
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib)
+
+foreach(_jz_mod ${JZFRAMEWORK_ADDED_MODULES})
+    if(EXISTS "${JZFRAMEWORK_ROOT_DIR}/${_jz_mod}")
+        install(DIRECTORY "${JZFRAMEWORK_ROOT_DIR}/${_jz_mod}/"
+            DESTINATION "include/JZFramework/${_jz_mod}"
+            FILES_MATCHING
+                PATTERN "*.h"
+                PATTERN "*.hpp"
+                PATTERN "*.inl"
+                PATTERN "*.inc")
+    endif()
+endforeach()
+unset(_jz_mod)
+
+install(FILES "${JZ_VERSION_HEADER}"
+    DESTINATION "include/JZFramework/generated" OPTIONAL)
+install(FILES "${CMAKE_BINARY_DIR}/generated/JZFrameworkConfig.h"
+    DESTINATION "include/JZFramework/generated" OPTIONAL)
+install(PROGRAMS "${JZFRAMEWORK_ROOT_DIR}/tools/jz_proto.py" DESTINATION bin)
+
+set(JZ_INSTALL_MODULE_DEFS "")
+foreach(_jz_mod ${JZFRAMEWORK_ADDED_MODULES})
+    string(APPEND JZ_INSTALL_MODULE_DEFS "HAS_${_jz_mod};")
+endforeach()
+unset(_jz_mod)
+
+set(JZ_INSTALL_JZGAME_STATIC FALSE)
+configure_package_config_file(
+    "${JZFRAMEWORK_ROOT_DIR}/cmake/JZFrameworkConfig.cmake.in"
+    "${CMAKE_BINARY_DIR}/JZFrameworkConfig.cmake"
+    INSTALL_DESTINATION "lib/cmake/JZFramework")
+install(FILES "${CMAKE_BINARY_DIR}/JZFrameworkConfig.cmake"
+    DESTINATION "lib/cmake/JZFramework")
+
+message(STATUS "[JZFramework-android] install: 静态库 + 头 + package + jz_proto.py -> <prefix>")

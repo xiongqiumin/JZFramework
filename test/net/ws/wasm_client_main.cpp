@@ -45,7 +45,7 @@ int main(int argc, char *argv[])
     JZApplication app;
 
     string url = (argc > 1 && argv[1][0]) ? argv[1] : "ws://127.0.0.1:18111";
-    string token = (argc > 2 && argv[2][0]) ? argv[2] : "ws-transport-test-token";
+    string token = (argc > 2 && argv[2][0]) ? argv[2] : "jz-test-token";
     int want = (argc > 3) ? atoi(argv[3]) : 3;
     if (want <= 0)
         want = 3;

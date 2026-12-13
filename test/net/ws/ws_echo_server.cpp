@@ -3,7 +3,7 @@
 //
 // 为什么要单独一个程序: 浏览器侧只有 WebSocket(见 JZNetTransport), 而现有 e2e 都是
 // "原生客户端 + 原生服务端" 同进程跑, 没法验证 wasm 真的能连上来。测试里的用法:
-//   net_ws_echo_server --port 18111 --token ws-transport-test-token --seconds 60
+//   net_ws_echo_server --port 18111 --token jz-test-token --seconds 60
 //   (浏览器打开 /ws/index.html, 由 test/net/ws/serve.py 提供 COOP/COEP 头)
 //
 // 判据: 至少 accept 到一条连接、收到并回声过至少一条 echo 包 —— 否则退出码 1。
@@ -27,7 +27,7 @@ int main(int argc, char *argv[])
 
     int port = 18111;
     int seconds = 60;
-    string token = "ws-transport-test-token";
+    string token = "jz-test-token";   // 固定夹具值, 扫描脚本白名单里也有它
     for (int i = 1; i < argc; ++i)
     {
         string a = argv[i];

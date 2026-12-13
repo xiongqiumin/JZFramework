@@ -24,7 +24,7 @@ using namespace std;
 
 namespace
 {
-    const char *kWsToken = "ws-transport-test-token";
+    const char *kWsToken = "jz-test-token";
 
     class NetWsEcho : public JZObject
     {

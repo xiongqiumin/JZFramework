@@ -33,7 +33,7 @@ cmake --build build --config Debug --target fdb_v3_text
 
 # ① 真实数据目录（推荐）：100 个样本，每样本一份 metadata.json
 build\test\bin\Debug\fdb_v3_text.exe `
-  --data-dir  C:\Users\7052\Desktop\tmp\fdb_v3_data_released `
+  --data-dir  <fdb_v3_data_released> `
   --modelUrl  http://<模型主机>:8000/v1/chat/completions `
   --modelName <模型名> --modelToken <key> `
   --provider  cpp_text --limit 5        # 或 --ids travel_01 / --ids travel_01_62a885d5...
@@ -70,7 +70,7 @@ build\test\bin\Debug\fdb_v3_text.exe --benchmark <...>/benchmark_data_v2.json --
 ## 跑上游评测
 
 ```powershell
-cd C:\Users\7052\Desktop\tmp\fdb_v3_upstream
+cd <fdb_v3_upstream>
 $env:PYTHONIOENCODING='utf-8'       # 上游脚本 print emoji，GBK 控制台会 UnicodeEncodeError
 
 python evaluate_tool_calls.py --benchmark benchmark_data_v2.json `
@@ -128,7 +128,7 @@ python evaluate_pass_rate.py  --benchmark benchmark_data_v2.json `
 
 ```powershell
 # 不开 judge：Resp Qual 空、Arg Acc 被 exact-match 压低
-python make_table.py --results-dir C:\Users\7052\Desktop\tmp\fdb_v3_data_released ^
+python make_table.py --results-dir <fdb_v3_data_released> ^
                      --min-count 50 --out out\table.md
 
 # 开 judge（Resp Qual / 语义 Arg Acc）：需 pip install openai + 一个能应答 gpt-4o 名字的端点

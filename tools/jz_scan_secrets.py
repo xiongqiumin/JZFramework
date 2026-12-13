@@ -47,9 +47,13 @@ DEFAULT_SKIP_DIRS = {
 #   sqlite3.h / sqlite3.c: SQLite 的 amalgamation(单文件几 MB), 里面有大量 /home/... 示例路径
 #   与内置文本; 其中 sqlite3.c 体积本身就超过 max-file-mb, 以前会以 "too_large" 出现在
 #   "跳过文件"里 —— 那是扫描器的账, 不是它的身份, 所以改成按名字静默过滤。
+#   test_https.cpp / test_https_mtls.cpp: 内嵌自签测试用的证书与 EC 私钥(握手夹具), 全仓只有
+#   test/http_server/ 下这两个文件叫这个名。注意是按名字跳过: 以后别处再出现同名文件也扫不到。
 SKIP_FILENAMES = {
     "sqlite3.h",
     "sqlite3.c",
+    "test_https.cpp",
+    "test_https_mtls.cpp",
 }
 
 SKIP_EXTENSIONS = {
@@ -72,10 +76,19 @@ SUSPICIOUS_FILENAMES = [
 LOCAL_ABSOLUTE_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/]|/(?:Users|home)/)[^\r\n\"'<>|]+",
     re.IGNORECASE)
-# 固定示例路径不算隐私: c:/temp 兜底目录、c:/a/b/c[/d] 这类纯占位路径。
+# 固定示例/夹具路径不算隐私, 按"形态"放行:
+#   * 盘符根(c:\ 、c:/ 、c:/(...) —— 不涉及用户名与目录结构)
+#   * c:/temp* 这类临时目录兜底路径(含测试里当临时目录用的 c:/TempForTest)
+#   * c:/a/b[/c] 这类纯占位路径
 ALLOWED_ABSOLUTE_PATH_RE = re.compile(
-    r"(?i)^[A-Za-z]:[\\/]+(?:(?:temp|tmp)(?:[\\/]+|(?=[\\/\"'\\s]|$))"
-    r"|a[\\/]+b(?:[\\/]+c)?(?=[\\/\"'\\s]|$))")
+    r"(?i)^[A-Za-z]:[\\/]+(?:(?:temp|tmp)[a-z0-9_]*"
+    r"|a[\\/]+b(?:[\\/]+c)?"
+    r")?(?=[\\/\"'\s(]|$)")
+# 形态规则盖不住的夹具字面量: 整段相等才算, 不做前缀放行。
+#   c:/x     —— 测试里"已经是 Windows 路径 / 相对路径"的单字母占位
+#   c:/...   —— 注释里的写法 `/c/... -> C:/...`
+#   d:/work  —— bash 路径翻译断言里的另一个盘符
+ALLOWED_ABSOLUTE_PATHS = {"c:/x", "c:/...", "d:/work"}
 
 # 高置信规则: 命中即说明是某种凭据/密钥材料, 不依赖熵判断。
 PATTERNS = [
@@ -121,8 +134,9 @@ TEST_HINTS = (
 PLACEHOLDER_RE = re.compile(
     r"(?i)(placeholder|example|sample|dummy|fake|mock|changeme|your[_-]?"
     r"|todo|wrong|test|user:pass|sk-[*]{2,}|<[^>]+>|^\*{2,}$|^[xX._-]+$)")
-# 固定测试值, 不是真实凭据。
-ALLOWED_SECRET_VALUES = {"123456"}
+# 固定测试值, 不是真实凭据。jz-test-token 是 test/ 下 token 类夹具的统一取值
+# (ws 联调 server/client/index.html、frp token 鉴权), 改夹具取值要同步改这里。
+ALLOWED_SECRET_VALUES = {"123456", "jz-test-token"}
 
 SEVERITY_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
 
@@ -162,6 +176,14 @@ def redact(value):
 
 def looks_placeholder(value):
     return bool(PLACEHOLDER_RE.search(value or ""))
+
+
+def is_allowed_absolute_path(value):
+    """夹具/占位路径: 先按形态(盘符根、临时目录、a/b/c), 再按显式字面量表。"""
+    v = (value or "").strip()
+    if ALLOWED_ABSOLUTE_PATH_RE.match(v):
+        return True
+    return v.lower().rstrip("/\\") in ALLOWED_ABSOLUTE_PATHS
 
 
 def is_testish(rel_path, line_text=""):
@@ -254,7 +276,7 @@ def scan_file(rel, text, tracked, ignored, all_ips):
 
     for kind, pattern, base_sev in PATTERNS:
         for m in pattern.finditer(text):
-            if kind == "LOCAL_ABSOLUTE_PATH" and ALLOWED_ABSOLUTE_PATH_RE.match(m.group(0)):
+            if kind == "LOCAL_ABSOLUTE_PATH" and is_allowed_absolute_path(m.group(0)):
                 continue
             line_no = line_number(text, m.start())
             line_text = line_at(text, line_no)

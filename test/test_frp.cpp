@@ -362,7 +362,7 @@ public:
     {
         m_frps = new JZFrpServer(this);
         JZFrpServerConfig sc;
-        sc.token = "secret";
+        sc.token = "jz-test-token";   // 固定夹具值, 扫描脚本白名单里也有它
         m_frps->setConfig(sc);
         m_frps->listen(8888);
 

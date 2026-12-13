@@ -453,7 +453,7 @@ private:
     // ---- bash 风格路径翻译(纯函数) ----
     // 模型在终端里用 pwd/ls 看到的是 MSYS 路径(`/c/...`、`/tmp/...`、`/usr/...`); 文件工具与
     // 权限判定**共用配置层这一份**实现(见 JZVirtualTerminalConfig.h 里的挂载表)。不翻的后果:
-    // Windows 下按绝对路径处理 ⇒ `/c/tmp/x` 变成 `C:\c\tmp\x` ⇒ 恒"文件不存在", 模型据此认定
+    // Windows 下把 `/c/tmp/x` 当绝对路径直接拼到盘符后面 ⇒ 拼出的路径恒"文件不存在", 模型据此认定
     // "我的构建没产出"(其实 build/main.js 就在), 反复重跑烧到轮次上限。
     void testBashPathTranslate()
     {

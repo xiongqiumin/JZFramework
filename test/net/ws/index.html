@@ -19,7 +19,7 @@
 (function () {
   var q = new URLSearchParams(location.search);
   var url = q.get('url') || 'ws://127.0.0.1:18111';
-  var token = q.get('token') || 'ws-transport-test-token';
+  var token = q.get('token') || 'jz-test-token';
   var want = q.get('want') || '3';
 
   function post(path, query) {

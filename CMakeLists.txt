@@ -259,6 +259,9 @@ foreach(_jz_mod ${JZFRAMEWORK_ADDED_MODULES})
 endforeach()
 unset(_jz_mod)
 
+# Windows 下 JZGame 是 DLL; 消费方走 SHARED IMPORTED 分支 (config 里 _jz_game_static)。
+set(JZ_INSTALL_JZGAME_STATIC FALSE)
+
 configure_package_config_file(
     "${JZFRAMEWORK_ROOT_DIR}/cmake/JZFrameworkConfig.cmake.in"
     "${CMAKE_BINARY_DIR}/JZFrameworkConfig.cmake"

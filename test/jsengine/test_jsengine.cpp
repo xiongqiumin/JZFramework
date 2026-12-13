@@ -29,7 +29,7 @@ struct MyMath
 
 // 构造/析构计数被测类(指针 & 引用调用测试)
 // 静态计数用于在 JS 对象以 值/const 值/引用/const 引用/指针/const 指针 六种方式
-// 传入 C++ 时, 验证拷贝构造 / 析构次数是否符合预期(参考 C:\Users\xiong\Desktop\jz_test\test_net)。
+// 传入 C++ 时, 验证拷贝构造 / 析构次数是否符合预期(参考 test/net)。
 struct AAA
 {
     static int s_defaultCtor;

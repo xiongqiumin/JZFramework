@@ -31,11 +31,10 @@ int main(int argc, char* argv[])
     // 关掉 OpenCV 的 INFO 噪音(它在找 TBB/OpenMP 并行插件, 找不到只是提示) —— ctest 输出才干净
     cv::utils::logging::setLogLevel(cv::utils::logging::LOG_LEVEL_SILENT);
 
+    // 模型目录不写死: 由 JZCV_OCR_MODEL 指定; 没设就是空串 -> 载入失败 -> 返回 77 (ctest 跳过)
     std::string modelRoot;
     if (const char* env = std::getenv("JZCV_OCR_MODEL"))
         modelRoot = env;
-    else
-        modelRoot = "C:/Users/7052/Desktop/work/lib/PaddleOCR/model";   // 本机 PP-OCRv6 small
 
     JZPaddleOCR ocr;
     if (!ocr.initFromDir(modelRoot)) {

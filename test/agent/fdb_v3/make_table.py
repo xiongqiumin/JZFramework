@@ -18,8 +18,11 @@
   3. 上游脚本 print emoji，GBK 控制台会 UnicodeEncodeError ⇒ 本脚本给子进程强制 UTF-8。
 
 用法：
-    python make_table.py --results-dir C:\\Users\\7052\\Desktop\\tmp\\fdb_v3_data_released
+    python make_table.py --results-dir <fdb_v3_data_released>
     python make_table.py --providers cpp_text,cascTxt --out table.md
+
+上游目录与结果目录都不写死: --upstream / --results-dir, 或环境变量
+FDB_V3_UPSTREAM / FDB_V3_DATA_DIR。
 """
 
 import argparse
@@ -29,7 +32,7 @@ import os
 import subprocess
 import sys
 
-DEFAULT_UPSTREAM = r"C:\Users\7052\Desktop\tmp\fdb_v3_upstream"
+DEFAULT_UPSTREAM = os.environ.get("FDB_V3_UPSTREAM", "")
 
 
 def discover_providers(results_dir: str):
@@ -93,7 +96,7 @@ def fmt(v, digits=3):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="FDB-v3 结果 → 汇总表")
-    ap.add_argument("--results-dir", default=r"C:\Users\7052\Desktop\tmp\fdb_v3_data_released")
+    ap.add_argument("--results-dir", default=os.environ.get("FDB_V3_DATA_DIR", ""))
     ap.add_argument("--upstream", default=DEFAULT_UPSTREAM)
     ap.add_argument("--benchmark", default=None,
                     help="缺省 <upstream>/benchmark_data_v2.json（评测脚本按它的 id 对回场景）")
@@ -103,6 +106,10 @@ def main() -> int:
     ap.add_argument("--work-dir", default=None, help="评测报告落盘目录（缺省 <results-dir>/_reports）")
     ap.add_argument("--out", default=None, help="把 markdown 表写到这个文件")
     args = ap.parse_args()
+
+    if not args.results_dir:
+        print("错误: 需要 --results-dir <结果目录> (或环境变量 FDB_V3_DATA_DIR)", file=sys.stderr)
+        return 2
 
     benchmark = args.benchmark or os.path.join(args.upstream, "benchmark_data_v2.json")
     # ⚠ 一律用绝对路径：上游脚本是 cwd=upstream 起的，相对 --output 会落到上游目录（甚至直接 FileNotFound）

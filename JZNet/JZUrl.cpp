@@ -284,6 +284,9 @@ void JZUrl::set_default_port()
         m_port = 80;
     } else if (m_scheme == "ftp") {
         m_port = 21;
+    } else if (m_scheme == "local") {
+        // 本地套接字(local:///path 或 local://name)没有端口概念: 保留 scheme/host/path,
+        // 否则会被下面 clear() 掉 —— 客户端就拿不到 socket 名了
     } else {
         clear();
     }

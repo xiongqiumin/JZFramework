@@ -1,6 +1,7 @@
 #include "JZLocalSocketServer.h"
 #include "JZLocalSocketClient.h"
 #include "JZLocalSocketThread.h"
+#include "JZLocalSocketUnix.h"
 #include "JZApplication.h"
 #include "JZUrl.h"
 
@@ -93,90 +94,64 @@ void JZLocalSocketServer::listen(const std::string& name)
     m_listenSock = JZ_LOCAL_INVALID_SOCKET;
 
 #  if (JZ_OS == JZ_OS_LINUX)
-    if (!name.empty() && name[0] == '/')
+    // 名字就是整套东西的身份: '/'开头 → 文件系统路径 socket, 否则 → 抽象 socket
+    // (与 client 侧 jzLocalUnixAddr 同一口径)
+    struct sockaddr_un unAddr;
+    socklen_t unAddrLen = 0;
+    if (!jzLocalUnixAddr(name, unAddr, unAddrLen))
     {
-        // 路径套接字: 先清理上次残留
-        ::unlink(name.c_str());
-        m_listenSock = ::socket(AF_UNIX, SOCK_STREAM, 0);
-        if (m_listenSock == JZ_LOCAL_INVALID_SOCKET)
-        {
-            sigError.emit();
-            return;
-        }
-        struct sockaddr_un addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sun_family = AF_UNIX;
-        strncpy(addr.sun_path, name.c_str(), sizeof(addr.sun_path) - 1);
-        if (::bind(m_listenSock, (struct sockaddr*)&addr, sizeof(addr)) == JZ_LOCAL_SOCKET_ERROR)
-        {
-            close();
-            sigError.emit();
-            return;
-        }
+        sigError.emit();
+        return;
     }
-    else
-#  endif
-    {
-        // Linux 抽象套接字(以 '\0' 开头) 或 Windows 本地 TCP
-        int port = 0;
-#  if (JZ_OS == JZ_OS_WINDOWS)
-        // 形如 "127.0.0.1:12345": 必须是 "host:port" —— 端口不能省, 否则客户端无从得知
-        auto pos = name.find(':');
-        if (pos == std::string::npos || pos + 1 >= name.size())
-        {
-            sigError.emit();
-            return;
-        }
-        port = std::stoi(name.substr(pos + 1));
-        if (port <= 0 || port > 65535)
-        {
-            sigError.emit();
-            return;
-        }
-#  else
-        // 抽象套接字名(去掉前导 '/'), 使用本地回环端口
-        port = 0;
-#  endif
+    if (name[0] == '/')
+        ::unlink(name.c_str());     // 清掉上次异常退出留下的路径文件
 
-#  if (JZ_OS == JZ_OS_LINUX)
-        m_listenSock = ::socket(AF_UNIX, SOCK_STREAM, 0);
-        if (m_listenSock == JZ_LOCAL_INVALID_SOCKET)
-        {
-            sigError.emit();
-            return;
-        }
-        struct sockaddr_un addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sun_family = AF_UNIX;
-        std::string abs = std::string("\0") + name;
-        memcpy(addr.sun_path, abs.c_str(), abs.size());
-        if (::bind(m_listenSock, (struct sockaddr*)&addr,
-                   offsetof(struct sockaddr_un, sun_path) + abs.size()) == JZ_LOCAL_SOCKET_ERROR)
-        {
-            close();
-            sigError.emit();
-            return;
-        }
-#  else
-        m_listenSock = (int)::socket(AF_INET, SOCK_STREAM, 0);
-        if (m_listenSock == JZ_LOCAL_INVALID_SOCKET)
-        {
-            sigError.emit();
-            return;
-        }
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = htons((uint16_t)port);
-        if (::bind(m_listenSock, (struct sockaddr*)&addr, sizeof(addr)) == JZ_LOCAL_SOCKET_ERROR)
-        {
-            close();
-            sigError.emit();
-            return;
-        }
-#  endif
+    m_listenSock = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (m_listenSock == JZ_LOCAL_INVALID_SOCKET)
+    {
+        sigError.emit();
+        return;
     }
+    if (::bind(m_listenSock, (struct sockaddr*)&unAddr, unAddrLen) == JZ_LOCAL_SOCKET_ERROR)
+    {
+        close();
+        sigError.emit();
+        return;
+    }
+#  else
+    // Windows: 形如 "127.0.0.1:12345" 的本地 TCP 回环 —— 端口必须写, 否则客户端无从得知
+    int port = 0;
+    auto pos = name.find(':');
+    if (pos == std::string::npos || pos + 1 >= name.size())
+    {
+        sigError.emit();
+        return;
+    }
+    port = std::stoi(name.substr(pos + 1));
+    if (port <= 0 || port > 65535)
+    {
+        sigError.emit();
+        return;
+    }
+
+    m_listenSock = (int)::socket(AF_INET, SOCK_STREAM, 0);
+    if (m_listenSock == JZ_LOCAL_INVALID_SOCKET)
+    {
+        sigError.emit();
+        return;
+    }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (::bind(m_listenSock, (struct sockaddr*)&addr, sizeof(addr)) == JZ_LOCAL_SOCKET_ERROR)
+    {
+        close();
+        sigError.emit();
+        return;
+    }
+#  endif
 
     if (::listen(m_listenSock, 8) == JZ_LOCAL_SOCKET_ERROR)
     {
@@ -229,7 +204,14 @@ void JZLocalSocketServer::close()
     if (!ioThread)   // 进程退出阶段: 线程已回收, fd 随进程关闭, 不用再逐个关
         return;
     if (listenFd != JZ_LOCAL_INVALID_SOCKET)
+    {
         ioThread->closeFd(listenFd);
+#  if (JZ_OS == JZ_OS_LINUX)
+        // 路径 socket 的文件系统条目不会随 fd 关闭消失, 这里清掉
+        if (!m_name.empty() && m_name[0] == '/')
+            ::unlink(m_name.c_str());
+#  endif
+    }
     for (int fd : fds)
         ioThread->closeFd(fd);
 #else

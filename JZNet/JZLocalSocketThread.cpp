@@ -16,13 +16,21 @@
 #    define JZ_LOCAL_SOCKET_ERROR (-1)
 #    define jz_local_close closesocket
 #  else
+#    include <sys/types.h>
+#    include <sys/socket.h>
 #    include <sys/select.h>
 #    include <unistd.h>
 #    include <errno.h>
 #    define JZ_LOCAL_INVALID_SOCKET (-1)
 #    define JZ_LOCAL_SOCKET_ERROR (-1)
 #    define jz_local_close ::close
+     // 对端已关闭时 write 会触发 SIGPIPE(默认动作=杀进程), 发的时候直接禁掉;
+     // Windows 没有这个信号, 也没有 MSG_NOSIGNAL
+#    define JZ_LOCAL_SEND_FLAGS MSG_NOSIGNAL
 #  endif
+#endif
+#ifndef JZ_LOCAL_SEND_FLAGS
+#  define JZ_LOCAL_SEND_FLAGS 0
 #endif
 
 // ---------------------------------------------------------------------------
@@ -375,7 +383,7 @@ void JZLocalSocketThread::flushFd(int fd)
     int len = q.data.size();
     while (q.offset < len)
     {
-        int n = (int)::send(fd, q.data.constData() + q.offset, len - q.offset, 0);
+        int n = (int)::send(fd, q.data.constData() + q.offset, len - q.offset, JZ_LOCAL_SEND_FLAGS);
         if (n == 0)
             break;
         if (n == JZ_LOCAL_SOCKET_ERROR)

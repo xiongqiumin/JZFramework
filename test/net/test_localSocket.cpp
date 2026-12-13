@@ -1,4 +1,4 @@
-#include <cstdio>
+﻿#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -20,13 +20,17 @@ using namespace std;
 // ===========================================================================
 // 本地套接字(JZLocalSocketServer / JZLocalSocketClient)端到端测试
 //
-// Windows / Linux 走真实本地套接字(此处为 127.0.0.1:18300), 验证:
+// Windows: 本地 TCP 回环(127.0.0.1:18300 / 18301)
+// Linux  : 路径 socket(/tmp/jz_local_socket_test.sock) + 抽象 socket(jz_local_socket_test2)
+//
+// 验证:
 //   1) listen / connectToHost / sigAccept / sigConnected
 //   2) 小包往返(对端 write -> 本端 waitForReadyRead + readAll -> 原样回传)
 //   3) 大包(1MB)分片: 非阻塞 send 只能发一部分, 剩余必须续发而不是丢
 //   4) 多连接隔离: 每条连接只收到自己那条流上的数据
 //   5) 对端关闭 -> 接收侧 sigDisconnected 且 isConnected() 复位
 //   6) 连不上 -> sigError, isConnected() 为假
+//   7) IO 线程空闲自退后再拉起
 //
 // 全部在单线程(主线程)里用阻塞式接口串起来, 不依赖事件循环。
 // 注: 进度日志用 printf + fflush —— jzDebug 走 std::cout, 进程被 kill 时缓冲会丢。
@@ -36,7 +40,21 @@ using namespace std;
 namespace
 {
 
-const char *LOCAL_ADDR = "127.0.0.1:18300";
+#if (JZ_OS == JZ_OS_LINUX)
+// 第一组用文件系统路径 socket(名字以 '/' 开头), 第二组用抽象 socket
+const char *LOCAL_NAME  = "/tmp/jz_local_socket_test.sock";
+const char *LOCAL_URL   = "local:///tmp/jz_local_socket_test.sock";
+const char *LOCAL_NAME2 = "jz_local_socket_test2";
+const char *LOCAL_URL2  = "local://jz_local_socket_test2";
+const char *EXPECT_CLIENT_NAME = "/tmp/jz_local_socket_test.sock";   // client::name() = socket 名
+#else
+// Windows 走本地 TCP 回环, 名字必须是 "host:port"
+const char *LOCAL_NAME  = "127.0.0.1:18300";
+const char *LOCAL_URL   = "tcp://127.0.0.1:18300";
+const char *LOCAL_NAME2 = "127.0.0.1:18301";
+const char *LOCAL_URL2  = "tcp://127.0.0.1:18301";
+const char *EXPECT_CLIENT_NAME = "127.0.0.1";                        // client::name() = URL 里的 host
+#endif
 
 // 信号计数器: 挂到被测对象的信号上, 检查"该响的响、不该响的不响"
 class LocalProbe : public JZObject
@@ -73,9 +91,9 @@ void expectTrue(bool v, const string &what)
         netReportError("LocalSocket", what);
 }
 
-JZNetworkRequest makeRequest(const string &addr)
+JZNetworkRequest makeRequest(const string &url)
 {
-    return JZNetworkRequest("tcp://" + addr);
+    return JZNetworkRequest(url);
 }
 
 bool byteArrayEquals(const JZByteArray &data, const char *expect, int len)
@@ -99,10 +117,10 @@ int test_localSocket()
     connect(&server->sigAccept, &srvProbe, [&srvProbe]() { srvProbe.accept++; });
     connect(&server->sigError, &srvProbe, [&srvProbe]() { srvProbe.error++; });
 
-    server->listen(LOCAL_ADDR);
-    expectTrue(server->isListening(), string("listen 失败: ") + LOCAL_ADDR);
-    expectTrue(server->serverName() == LOCAL_ADDR, "serverName 与 listen 名字不一致");
-    TLOG("[1] listen %s OK", LOCAL_ADDR);
+    server->listen(LOCAL_NAME);
+    expectTrue(server->isListening(), string("listen 失败: ") + LOCAL_NAME);
+    expectTrue(server->serverName() == LOCAL_NAME, "serverName 与 listen 名字不一致");
+    TLOG("[1] listen %s OK", LOCAL_NAME);
 
     JZLocalSocketClient *client = new JZLocalSocketClient(&cliProbe);
     connect(&client->sigConnected, &cliProbe, [&cliProbe]() { cliProbe.connected++; });
@@ -111,11 +129,11 @@ int test_localSocket()
     connect(&client->sigError, &cliProbe,
             [&cliProbe](const string &msg) { cliProbe.error++; cliProbe.lastError = msg; });
 
-    client->connectToHost(makeRequest(LOCAL_ADDR));
+    client->connectToHost(makeRequest(LOCAL_URL));
     expectTrue(client->isConnected(), "connectToHost 后 isConnected() 为假");
     expectTrue(cliProbe.connected == 1, "sigConnected 未触发(次数=" + to_string(cliProbe.connected) + ")");
     expectTrue(client->waitForConnected(1000), "waitForConnected 超时");
-    expectTrue(client->name() == "127.0.0.1", "client::name() 应为 URL 里的 host, 实际=" + client->name());
+    expectTrue(client->name() == EXPECT_CLIENT_NAME, "client::name() 与期望不符, 实际=" + client->name());
     TLOG("[2] connectToHost OK, sigConnected=%d", cliProbe.connected);
 
     expectTrue(pumpUntil([&srvProbe]() { return srvProbe.accept >= 1; }),
@@ -178,7 +196,7 @@ int test_localSocket()
     for (int i = 0; i < N; i++)
     {
         JZLocalSocketClient *c = new JZLocalSocketClient(&cliProbe);
-        c->connectToHost(makeRequest(LOCAL_ADDR));
+        c->connectToHost(makeRequest(LOCAL_URL));
         expectTrue(c->isConnected(), "第 " + to_string(i) + " 个客户端连接失败");
         clients.push_back(c);
     }
@@ -237,7 +255,7 @@ int test_localSocket()
     connect(&bad->sigError, &errProbe,
             [&errProbe](const string &msg) { errProbe.error++; errProbe.lastError = msg; });
     connect(&bad->sigDisconnected, &errProbe, [&badDisconnected]() { badDisconnected++; });
-    bad->connectToHost(makeRequest(LOCAL_ADDR));
+    bad->connectToHost(makeRequest(LOCAL_URL));
     expectTrue(!bad->isConnected(), "端口没人监听, isConnected() 竟为真");
     expectTrue(errProbe.error >= 1, "连接失败未触发 sigError");
     expectTrue(!bad->waitForConnected(200), "waitForConnected 在连接失败时不该返回真");
@@ -259,7 +277,7 @@ int test_localSocket()
     delete server;
     TLOG("[19] 析构完毕");
 
-    // ---------------- 7) IO 线程回收后能再拉起 ----------------
+    // ---------------- 7) IO 线程回收后能再拉起(第二章: Linux 上是抽象 socket) ----------------
     // 没有对象可服务时 JZLocalSocketThread 会自行退出(否则常驻线程会让 ~JZApplication 的
     // "线程表必须为空" 断言失败); 这里验证再次使用能把它重新拉起来。
     JZThread::msleep(100);
@@ -267,10 +285,10 @@ int test_localSocket()
     int accept2 = 0;
     JZLocalSocketServer *server2 = new JZLocalSocketServer(&srv2Probe);
     connect(&server2->sigAccept, &srv2Probe, [&accept2]() { accept2++; });
-    server2->listen("127.0.0.1:18301");
+    server2->listen(LOCAL_NAME2);
     expectTrue(server2->isListening(), "第二轮 listen 失败");
     JZLocalSocketClient *client2 = new JZLocalSocketClient(&srv2Probe);
-    client2->connectToHost(makeRequest("127.0.0.1:18301"));
+    client2->connectToHost(makeRequest(LOCAL_URL2));
     expectTrue(client2->isConnected(), "第二轮连接失败(IO 线程没被重新拉起)");
     expectTrue(pumpUntil([&accept2]() { return accept2 >= 1; }), "第二轮 sigAccept 未触发");
     JZLocalSocketClient *conn2 = server2->nextPendingConnection();
@@ -285,6 +303,6 @@ int test_localSocket()
     delete server2;
     JZThread::msleep(50);
 
-    TLOG("本地套接字: 建链 / 小包往返 / 1MB 分片 / 多连接隔离 / 断开 / 连接失败 全部通过");
+    TLOG("本地套接字: 建链 / 小包往返 / 1MB 分片 / 多连接隔离 / 断开 / 连接失败 / 线程复用 全部通过");
     return 0;
 }

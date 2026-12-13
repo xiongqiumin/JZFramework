@@ -1,6 +1,7 @@
 #include "JZLocalSocketClient.h"
 #include "JZLocalSocketServer.h"
 #include "JZLocalSocketThread.h"
+#include "JZLocalSocketUnix.h"
 #include "JZApplication.h"
 #include "JZUrl.h"
 
@@ -82,22 +83,28 @@ void JZLocalSocketClient::connectToHost(const JZNetworkRequest& req)
     m_sock = JZ_LOCAL_INVALID_SOCKET;
 
 #  if (JZ_OS == JZ_OS_LINUX)
-    if (url.scheme() == "local" && url.path().size())
+    if (url.scheme() == "local")
     {
+        // local:///tmp/x.sock → "/tmp/x.sock"(路径 socket)
+        // local://jzapp       → "jzapp"(抽象 socket); JZUrl 在无路径时 path 给的是 "/"
+        std::string sockName = (url.path().size() > 1) ? url.path() : url.host();
+        m_name = sockName;
+
+        struct sockaddr_un addr;
+        socklen_t addrLen = 0;
+        if (!jzLocalUnixAddr(sockName, addr, addrLen))
+        {
+            sigError.emit("invalid local socket name");
+            return;
+        }
+
         m_sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
         if (m_sock == JZ_LOCAL_INVALID_SOCKET)
         {
             sigError.emit("socket error");
             return;
         }
-        struct sockaddr_un addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sun_family = AF_UNIX;
-        std::string abs = std::string("\0") + url.path();
-        memcpy(addr.sun_path, abs.c_str(), abs.size());
-        if (::connect(m_sock, (struct sockaddr*)&addr,
-                      offsetof(struct sockaddr_un, sun_path) + abs.size())
-            == JZ_LOCAL_SOCKET_ERROR)
+        if (::connect(m_sock, (struct sockaddr*)&addr, addrLen) == JZ_LOCAL_SOCKET_ERROR)
         {
             m_sock = JZ_LOCAL_INVALID_SOCKET;
             sigError.emit("connect error");

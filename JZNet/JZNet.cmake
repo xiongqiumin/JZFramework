@@ -82,6 +82,7 @@ set(JZNET_SOURCES
     JZLocalSocketServer.h
     JZLocalSocketThread.cpp
     JZLocalSocketThread.h
+    JZLocalSocketUnix.h
     mongoose.h    
     mongoose.c
 )

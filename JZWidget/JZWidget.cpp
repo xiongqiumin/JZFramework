@@ -1126,6 +1126,16 @@ void JZWidget::update()
     invalidate(rect());
 }
 
+// 本地(平台原生)消息: 默认不接。只有拥有平台窗口的对象 (= JZWindow) 会被平台后端调用,
+// 需要时由业务窗口重写 (见 JZWidget.h 的说明)。
+bool JZWidget::nativeEvent(const char* eventType, void* message, intptr_t* result)
+{
+    (void)eventType;
+    (void)message;
+    (void)result;
+    return false;
+}
+
 bool JZWidget::event(JZEvent* e)
 {
     // 禁用态 (见 setEnabled): 鼠标/键盘/输入法事件在本控件**吞掉** —— 既不派发也不向父控件

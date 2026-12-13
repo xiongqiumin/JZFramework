@@ -447,6 +447,22 @@ public:
     // 按事件类型分派到 paintEvent/mouseXxxEvent/keyXxxEvent/imeEvent/focusXxxEvent。
     virtual bool event(JZEvent* event) override;
 
+    // ---- 本地(平台原生)消息 (等价 Qt 的 QWidget::nativeEvent) ----
+    // 平台把**未翻译**的原始消息先交给它, 之后才走框架自己的翻译分发; 只有**拥有
+    // 平台窗口**的对象会收到 (= JZWindow, 普通控件没有自己的平台窗口, 与 Qt 一致)。
+    //   eventType — 平台消息的格式标签, 由平台后端定 (Win32 = "windows_generic_MSG")。
+    //               取值为静态字面量, **只在本次调用期间有效**, 不要保存;
+    //   message   — 平台消息指针 (Win32 = MSG*)。平台类型转换留在调用方, 本头文件零
+    //               Win32 类型。⚠ 里面的 wParam/lParam **改动不生效** (窗口过程的参数
+    //               是值传递): 它只用来"看内容 + 表态", 不是用来改写消息的;
+    //   result    — 写回值 (Win32 = LRESULT), 仅返回 true 时有意义。
+    // 返回 true = 已处理: 框架不再处理这条消息, 也不转给 DefWindowProc。
+    // ⚠ 吞之前确认框架不需要它 —— WM_SIZE / WM_DPICHANGED / WM_PAINT / WM_IME_* 等
+    //   都在框架的处理链上, 吞掉就丢功能。
+    // ⚠ 没有平台消息的窗口 (虚拟桌面 / 浏览器) 永不触发。
+    // 典型用途: 系统托盘 (Shell_NotifyIcon 的回调消息)、任务栏最小化拦截、原生控件消息。
+    virtual bool nativeEvent(const char* eventType, void* message, intptr_t* result);
+
     // 预定义属性
     virtual void setProperty(const std::string& name, const JZVariant& value) override;
     virtual JZVariant property(const std::string& name) const override;

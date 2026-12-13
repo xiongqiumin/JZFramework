@@ -309,6 +309,27 @@ static LRESULT CALLBACK jzWindowWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     if (!self)
         return DefWindowProcW(hwnd, msg, wParam, lParam);
 
+    // ---- 本地(原生)消息: 先交给窗口自己 (Qt QWidget::nativeEvent 同款) ----
+    // 放在框架翻译之前: 业务要能拦到**未加工**的消息 (托盘图标回调 / 任务栏最小化 等),
+    // 那些消息框架并不翻译成 JZEvent, 以前只能 SetWindowLongPtrW(GWLP_WNDPROC) 子类化
+    // 窗口过程 —— 那会把下面整段框架处理 (模态泵 / 尺寸约束 / DPI / IME / 关闭语义)
+    // 全部绕过, 而 GWLP_WNDPROC 又是进程级单点, 多个窗口会互相抢。
+    // 返回 true = 业务已处理: 框架与 DefWindowProc 都不再碰这条消息。
+    {
+        MSG nativeMsg;
+        ZeroMemory(&nativeMsg, sizeof(nativeMsg));
+        nativeMsg.hwnd = hwnd;
+        nativeMsg.message = msg;
+        nativeMsg.wParam = wParam;
+        nativeMsg.lParam = lParam;
+        nativeMsg.time = GetMessageTime();
+        nativeMsg.pt.x = (LONG)(short)LOWORD(GetMessagePos());
+        nativeMsg.pt.y = (LONG)(short)HIWORD(GetMessagePos());
+        intptr_t nativeResult = 0;
+        if (self->nativeEvent("windows_generic_MSG", &nativeMsg, &nativeResult))
+            return (LRESULT)nativeResult;
+    }
+
     // ---- popup 型窗口的"外部按下关闭"不再在 WndProc 里做 ----
     // 以前依赖 SetCapture 抓到客户区外的按下再关窗; 但抓取是全局唯一的, 嵌套弹层
     // (菜单的子菜单)会互相抢走, 抓取窗口之外收不到任何鼠标消息 —— 父菜单的悬停/选择

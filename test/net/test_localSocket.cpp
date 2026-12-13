@@ -129,7 +129,11 @@ int test_localSocket()
     connect(&client->sigError, &cliProbe,
             [&cliProbe](const string &msg) { cliProbe.error++; cliProbe.lastError = msg; });
 
-    client->connectToHost(makeRequest(LOCAL_URL));
+    JZNetworkRequest req = makeRequest(LOCAL_URL);
+    TLOG("[1b] url=%s scheme=[%s] host=[%s] path=[%s]", LOCAL_URL,
+         req.url().scheme().c_str(), req.url().host().c_str(), req.url().path().c_str());
+
+    client->connectToHost(req);
     expectTrue(client->isConnected(),
                "connectToHost 后 isConnected() 为假 (sigError='" + cliProbe.lastError + "')");
     expectTrue(cliProbe.connected == 1, "sigConnected 未触发(次数=" + to_string(cliProbe.connected) + ")");

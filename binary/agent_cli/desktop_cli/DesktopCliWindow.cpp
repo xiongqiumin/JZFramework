@@ -1,14 +1,19 @@
 #include "DesktopCliWindow.h"
 
 #include <cstdio>
+#include <cstring>
 #include <fstream>
+#include <functional>
 #include <sstream>
 
+#include "CliThread.h"
 #include "JZApplication.h"
+#include "JZCliConfigIO.h"   // jzCliWriteDefaultConfig(默认配置真源)
 #include "JZJson.h"
 #include "JZLabel.h"
 #include "JZLayout.h"
 #include "JZLineEdit.h"
+#include "JZLog.h"          // 日志观察者: JZLogEvent / addObserver
 #include "JZPlatform.h"
 #include "JZPushButton.h"
 #include "JZTextEdit.h"
@@ -19,13 +24,12 @@ using namespace std;
 // ===========================================================================
 // 托盘
 //   JZWidget 没有托盘组件(QSystemTrayIcon 等价物), 这里直接用 Shell_NotifyIcon:
-//   · 回调消息发给主窗口 HWND, 由子类化后的过程处理;
-//   · 系统最小化(SC_MINIMIZE) 也在这个过程里拦掉, 改成 hide (JZWidget 层收不到
+//   · 回调消息发给主窗口 HWND, 由 nativeEvent() 接 —— 不再 SetWindowLongPtrW 子类化
+//     窗口过程 (那会绕过框架自己的消息处理: 模态泵/尺寸约束/DPI/IME/关闭语义);
+//   · 系统最小化(SC_MINIMIZE) 也在 nativeEvent() 里拦掉, 改成 hide (JZWidget 层收不到
 //     WM_SIZE(SIZE_MINIMIZED) —— 后端明确忽略它, 所以只能从平台消息这一层拦)。
 // ===========================================================================
 static const UINT WM_JZ_TRAY = WM_APP + 101;
-static const LPCWSTR kTrayProp = L"JZDesktopCliWindow";
-static WNDPROC g_oldWndProc = nullptr;   // 单实例: 桌面壳只会有一个窗口
 
 static wstring utf8ToWide(const string &s)
 {
@@ -134,6 +138,35 @@ static bool splitAddress(const string &text, string &host, int &port, string &er
 }
 
 // ===========================================================================
+// 日志观察者
+//   JZLogManager::log() 是把 JZLogEvent **postEvent** 给观察者的 —— 派发到观察者
+//   **所在线程**。这个对象建在 UI 线程上, 所以"cli 线程打日志 -> 日志框"天然安全
+//   (跨线程走框架队列, 不需要自己加锁)。
+// ===========================================================================
+class CliLogObserver : public JZObject
+{
+public:
+    explicit CliLogObserver(std::function<void(const std::string &)> sink)
+        : m_sink(std::move(sink))
+    {
+    }
+
+    bool event(JZEvent *e) override
+    {
+        if (e->type() == JZEvent_log)
+        {
+            JZLogEvent *logEvent = static_cast<JZLogEvent *>(e);
+            if (logEvent->log && m_sink)
+                m_sink(logEvent->log->message);
+        }
+        return JZObject::event(e);
+    }
+
+private:
+    std::function<void(const std::string &)> m_sink;
+};
+
+// ===========================================================================
 
 DesktopCliWindow::DesktopCliWindow(JZWidget *parent)
     : JZWindow(parent)
@@ -142,14 +175,14 @@ DesktopCliWindow::DesktopCliWindow(JZWidget *parent)
     m_cfgPath = joinPath(m_exeDir, "config.json");
     setupUi();
 
+    // 进程内的 cli(线程)。CliThread 构造时登记好 Agent 日志模块, 之后才能挂观察者。
+    m_cli = new CliThread();
+    m_logObserver = new CliLogObserver([this](const std::string &line) { log(line); });
+    JZLogManager::instance()->addObserver(LogModule_General, m_logObserver);
+    JZLogManager::instance()->addObserver(LogModule_Agent, m_logObserver);
+
     m_tick = new JZTimer(this);
-    connect(&m_tick->sigTimeout, this, [this]()
-    {
-        // 子进程自己退出(崩溃 / 用户在其他地方 kill)时状态要跟上
-        const bool running = cliRunning();
-        (void)running;
-        refreshState();
-    });
+    connect(&m_tick->sigTimeout, this, [this]() { refreshState(); });
     m_tick->start(1000);
 
     ensureConfig();
@@ -159,12 +192,22 @@ DesktopCliWindow::DesktopCliWindow(JZWidget *parent)
 
 DesktopCliWindow::~DesktopCliWindow()
 {
-    if (m_process)
+    // 先停 cli: 线程里持有 JZAgentCli, 它的定时器/网络连接都归那个线程,
+    // 必须在自己析构前收干净(否则线程还在跑而我们已经在拆日志观察者/窗口)。
+    if (m_cli)
     {
-        TerminateProcess((HANDLE)m_process, 0);
-        WaitForSingleObject((HANDLE)m_process, 3000);
-        CloseHandle((HANDLE)m_process);
-        m_process = nullptr;
+        m_cli->stop();
+        delete m_cli;
+        m_cli = nullptr;
+    }
+
+    if (m_logObserver)
+    {
+        JZLogManager *logs = JZLogManager::instance();
+        logs->removeObserver(LogModule_General, m_logObserver);
+        logs->removeObserver(LogModule_Agent, m_logObserver);
+        delete m_logObserver;
+        m_logObserver = nullptr;
     }
 }
 
@@ -292,33 +335,15 @@ void DesktopCliWindow::ensureConfig()
     if (fileExists(m_cfgPath))
         return;
 
-    const string cliExe = joinPath(m_exeDir, "agent_cli.exe");
-    if (!fileExists(cliExe))
+    // 默认配置的真源在 JZCliConfigIO(jzCliDefaultConfigText): 独立 exe 的 --init 与
+    // 这里共用同一份文本, 所以不再需要 agent_cli.exe 在旁边。
+    string error;
+    if (!jzCliWriteDefaultConfig(m_cfgPath, error))
     {
-        log("找不到 agent_cli.exe: " + cliExe);
-        log("桌面版必须和 agent_cli.exe 放在同一目录。");
+        log("生成默认配置失败: " + error);
         return;
     }
-
-    // 默认配置的真源在 agent_cli.exe --init, 这里不重复维护一份模板
-    wstring cmd = L"\"" + utf8ToWide(cliExe) + L"\" --init";
-    STARTUPINFOW si;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&pi, sizeof(pi));
-    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                        nullptr, utf8ToWide(m_exeDir).c_str(), &si, &pi))
-    {
-        log("生成默认配置失败: " + to_string((long long)GetLastError()));
-        return;
-    }
-    WaitForSingleObject(pi.hProcess, 10000);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    log(fileExists(m_cfgPath) ? "已生成默认配置: " + m_cfgPath : "默认配置没生成出来");
+    log("已生成默认配置: " + m_cfgPath);
 }
 
 void DesktopCliWindow::reloadSettings()
@@ -378,92 +403,69 @@ bool DesktopCliWindow::applySettings(string &error)
     return true;
 }
 
-// ==================== 进程 ====================
+// ==================== 进程内的 cli ====================
 
 bool DesktopCliWindow::cliRunning()
 {
-    if (!m_process)
-        return false;
-    DWORD code = 0;
-    if (!GetExitCodeProcess((HANDLE)m_process, &code))
-    {
-        CloseHandle((HANDLE)m_process);
-        m_process = nullptr;
-        m_pid = 0;
-        return false;
-    }
-    if (code != STILL_ACTIVE)
-    {
-        // 自己退出了(崩溃/被外部结束): 收掉句柄, 状态由 refreshState 更新
-        CloseHandle((HANDLE)m_process);
-        m_process = nullptr;
-        m_pid = 0;
-        return false;
-    }
-    return true;
+    return m_cli && m_cli->isRunning();
 }
 
 void DesktopCliWindow::startCli()
 {
     if (cliRunning())
     {
-        log("agent_cli 已经在运行 (PID " + to_string((long long)m_pid) + ")");
+        log("agent_cli 已经在运行");
         return;
     }
 
-    const string cliExe = joinPath(m_exeDir, "agent_cli.exe");
-    if (!fileExists(cliExe))
+    // 配置解析在 start() 里同步做, 所以"host 没填 / JSON 坏"这类问题这里就能报出来;
+    // 初始化(JZAgentCli::init)在 cli 线程上做, 失败由 1s 轮询从 lastError() 捡回来。
+    string error;
+    if (!m_cli->start(m_cfgPath, error))
     {
-        log("找不到 agent_cli.exe: " + cliExe);
+        log("启动失败: " + error);
         return;
     }
-
-    wstring cmd = L"\"" + utf8ToWide(cliExe) + L"\" -c \"" + utf8ToWide(m_cfgPath) + L"\"";
-
-    STARTUPINFOW si;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;          // agent_cli 是控制台程序: 不起黑框
-
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&pi, sizeof(pi));
-    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                        nullptr, utf8ToWide(m_exeDir).c_str(), &si, &pi))
-    {
-        log("启动失败: CreateProcess 错误 " + to_string((long long)GetLastError()));
-        return;
-    }
-    CloseHandle(pi.hThread);
-    m_process = pi.hProcess;
-    m_pid = pi.dwProcessId;
-
-    log("已启动 agent_cli (PID " + to_string((long long)m_pid) + ")");
+    log("已启动 agent_cli (进程内线程), 连接中...");
     refreshState();
 }
 
 void DesktopCliWindow::stopCli()
 {
-    if (!m_process)
+    if (!cliRunning())
     {
         log("agent_cli 没在运行");
         return;
     }
-    const unsigned long pid = m_pid;
-    TerminateProcess((HANDLE)m_process, 0);
-    WaitForSingleObject((HANDLE)m_process, 5000);
-    CloseHandle((HANDLE)m_process);
-    m_process = nullptr;
-    m_pid = 0;
-    log("已停止 agent_cli (PID " + to_string((long long)pid) + ")");
+    log("正在停止 agent_cli(等手上那轮事件处理完)...");
+    m_cli->stop();
+    log("已停止 agent_cli");
     refreshState();
 }
 
 void DesktopCliWindow::refreshState()
 {
     const bool running = cliRunning();
+
+    // 线程起来了但 init 失败(配置里有 server.host, 但模型/MCP 之类有问题):
+    // 线程会直接返回, 这里把原因捞出来报一次。
+    if (!running)
+    {
+        const string error = m_cli->lastError();
+        if (!error.empty() && error != m_reportedError)
+        {
+            m_reportedError = error;
+            log("agent_cli 启动失败: " + error);
+        }
+    }
+    else
+    {
+        m_reportedError.clear();
+    }
+
     m_statusLabel->setText(running
-                               ? ("● 运行中  PID " + to_string((long long)m_pid))
+                               ? (m_cli->online() ? string("● 运行中 已连接 server")
+                                                  : string("● 运行中 连接中..."))
                                : string("● 已停止"));
     m_startBtn->setEnabled(!running);
     m_stopBtn->setEnabled(running);
@@ -502,10 +504,6 @@ void DesktopCliWindow::installTray()
     HWND hwnd = (HWND)nativeHandle();
     if (!hwnd)
         return;
-
-    SetPropW(hwnd, kTrayProp, this);
-    g_oldWndProc = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
-                                              (LONG_PTR)&DesktopCliWindow::trayProc);
 
     NOTIFYICONDATAW nid = trayData();
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
@@ -606,13 +604,9 @@ void DesktopCliWindow::showTrayMenu()
 void DesktopCliWindow::quitApp()
 {
     m_quitting = true;
-    if (m_process)
-    {
-        TerminateProcess((HANDLE)m_process, 0);
-        WaitForSingleObject((HANDLE)m_process, 3000);
-        CloseHandle((HANDLE)m_process);
-        m_process = nullptr;
-    }
+    // 进程内: 退出前必须把手上的 cli 收干净(它在这个进程里跑, 不是 kill 一个子进程)
+    if (m_cli && m_cli->isRunning())
+        m_cli->stop();
     if (m_trayAdded)
     {
         NOTIFYICONDATAW nid = trayData();
@@ -635,26 +629,32 @@ void DesktopCliWindow::closeEvent(JZCloseEvent *event)
     JZWindow::closeEvent(event);
 }
 
-LRESULT CALLBACK DesktopCliWindow::trayProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+bool DesktopCliWindow::nativeEvent(const char *eventType, void *message, intptr_t *result)
 {
-    DesktopCliWindow *self = (DesktopCliWindow *)GetPropW(hwnd, kTrayProp);
+    // 这个壳只跑在 Windows 上, eventType 恒为 "windows_generic_MSG"; 其余交给基类。
+    if (!message || !result || strcmp(eventType, "windows_generic_MSG") != 0)
+        return JZWindow::nativeEvent(eventType, message, result);
 
-    if (self && msg == WM_JZ_TRAY)
+    const MSG *msg = (const MSG *)message;
+
+    // 托盘图标回调 (Shell_NotifyIcon 的 uCallbackMessage)
+    if (msg->message == WM_JZ_TRAY)
     {
-        if (lparam == WM_LBUTTONUP || lparam == WM_LBUTTONDBLCLK)
-            self->showFromTray();
-        else if (lparam == WM_RBUTTONUP)
-            self->showTrayMenu();
-        return 0;
+        if (msg->lParam == WM_LBUTTONUP || msg->lParam == WM_LBUTTONDBLCLK)
+            showFromTray();
+        else if (msg->lParam == WM_RBUTTONUP)
+            showTrayMenu();
+        *result = 0;
+        return true;
     }
+
     // 系统最小化 -> 收进托盘(后端会忽略 SIZE_MINIMIZED, 只能在平台消息这层拦)
-    if (self && msg == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_MINIMIZE)
+    if (msg->message == WM_SYSCOMMAND && (msg->wParam & 0xFFF0) == SC_MINIMIZE)
     {
-        self->hideToTray();
-        return 0;
+        hideToTray();
+        *result = 0;
+        return true;
     }
 
-    if (g_oldWndProc)
-        return CallWindowProcW(g_oldWndProc, hwnd, msg, wparam, lparam);
-    return DefWindowProcW(hwnd, msg, wparam, lparam);
+    return JZWindow::nativeEvent(eventType, message, result);
 }

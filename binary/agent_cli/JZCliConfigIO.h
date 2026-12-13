@@ -33,4 +33,11 @@ std::string jzCliGlobalSkillsDir(const JZCliConfig &config);
 // 模型上下文窗口: 只取 llm.models 同名项的 contextWindow(每个模型必填, 无全局默认值)。
 int jzCliContextWindow(const JZCliConfig &config, const std::string &modelName);
 
+// 默认配置(config.json 的出厂内容)。真源只有这一份: 独立 exe 的 --init 与桌面壳
+// 「没有配置就铺一份」都调它 —— 别在各自文件里再抄一份 JSON(两份必然漂)。
+const char *jzCliDefaultConfigText();
+
+// 把默认配置写到 path。已存在则返回 false(不覆盖), error 给出原因。
+bool jzCliWriteDefaultConfig(const std::string &path, std::string &error);
+
 #endif

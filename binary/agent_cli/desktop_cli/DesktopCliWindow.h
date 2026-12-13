@@ -16,17 +16,22 @@ class JZLineEdit;
 class JZPushButton;
 class JZTextEdit;
 class JZTimer;
+class CliThread;
+class CliLogObserver;
 
 // ---------------------------------------------------------------------------
 // agent_cli 的 Windows 桌面壳(托盘常驻)。
 //
-// 它**不**在本进程里跑 JZAgentCli: 启动 = 拉起同目录的 agent_cli.exe -c config.json
-// (独立进程, UI 卡住/崩溃都不影响 agent 继续干活), 停止 = 结束那个进程。
+// JZAgentCli **跑在本进程的另一个线程里**(见 CliThread): 不再 exec agent_cli.exe ——
+// 那个子进程方案要自己看护孤儿、跨进程收日志, 杀掉还等于丢现场。
 //
 // 职责只有三件:
 //   · 编辑 exe 同目录 config.json 的 server.host/port/token/agentId;
-//   · 启动 / 停止 agent_cli.exe, 状态栏显示 PID;
+//   · 启动 / 停止那个 cli 线程, 状态栏显示"运行中(在线/未连接)";
 //   · 关窗或系统最小化 -> 收进托盘, 托盘菜单: 显示 / 启动 / 停止 / 退出。
+//
+// 日志: 框架的 JZLog 会 postEvent 到观察者所在线程, 所以这里挂一个观察者把
+// General / Agent 两个模块的日志搬进窗口里的日志框(见 .cpp 的 CliLogObserver)。
 // ---------------------------------------------------------------------------
 class DesktopCliWindow : public JZWindow
 {
@@ -41,6 +46,11 @@ public:
 
 protected:
     void closeEvent(JZCloseEvent *event) override;
+
+    // 本地(平台)消息: 托盘图标回调 + 系统最小化拦截。走框架的 JZWidget::nativeEvent,
+    // 不再 SetWindowLongPtrW(GWLP_WNDPROC) 子类化窗口过程 (那会绕过框架自己的消息处理,
+    // 且 GWLP_WNDPROC 是进程级单点)。见 JZWidget.h 的接口说明。
+    bool nativeEvent(const char *eventType, void *message, intptr_t *result) override;
 
 private:
     void setupUi();
@@ -60,9 +70,6 @@ private:
     void updateTrayTip();
     NOTIFYICONDATAW trayData() const;
 
-    // 托盘/最小化拦截: SetWindowLongPtr 子类化主窗口(只有这一个桌面壳, 用文件级 static 保存旧过程)
-    static LRESULT CALLBACK trayProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
-
     JZLabel *m_statusLabel = nullptr;
     JZLineEdit *m_addrEdit = nullptr;
     JZLineEdit *m_agentEdit = nullptr;
@@ -77,8 +84,10 @@ private:
     std::string m_exeDir;
     std::string m_cfgPath;
 
-    void *m_process = nullptr;      // HANDLE(PROCESS_INFORMATION.hProcess)
-    unsigned long m_pid = 0;
+    CliThread *m_cli = nullptr;            // 进程内的 cli(线程); 本对象所有
+    CliLogObserver *m_logObserver = nullptr;   // JZLog -> 日志框(UI 线程上的观察者)
+    std::string m_reportedError;           // 已报过的启动失败原因(1s 轮询里避免刷屏)
+
     bool m_trayAdded = false;
     bool m_trayHinted = false;
     bool m_quitting = false;

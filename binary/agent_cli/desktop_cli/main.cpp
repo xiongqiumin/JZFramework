@@ -1,9 +1,9 @@
 // ---------------------------------------------------------------------------
 // agent_cli 桌面版(Win32 子系统)。
 //
-// 就是个托盘常驻的壳: 配 server.host/port/token/agentId, 拉起/结束同目录的
-// agent_cli.exe。真正的 agent 逻辑仍在那一个 exe 里(见 JZAgentCli), 这样
-// UI 崩溃/卡住都不会带走正在跑的任务。
+// 托盘常驻的壳, 并且 **agent 就跑在它的进程里**(见 CliThread): 配好
+// server.host/port/token/agentId 点「保存并启动」= 在本进程的一个 JZThread 上起
+// JZAgentCli, 不再 exec agent_cli.exe。窗口与 agent 各跑各的事件循环, 所以互相压不住。
 // ---------------------------------------------------------------------------
 #include "JZApplication.h"
 #include "DesktopCliWindow.h"

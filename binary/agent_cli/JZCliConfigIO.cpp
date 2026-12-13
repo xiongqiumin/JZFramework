@@ -694,3 +694,140 @@ bool jzCliLoadConfig(const std::string &path, JZCliConfig &config, std::string &
 {
     return loadConfig(path, config, error);
 }
+
+// ===========================================================================
+// 默认配置(--init 写出的文本)
+//   层次化: 顶层只放标识, 其余按 JZCliConfig 的主题归入子对象 —— llm / workspace /
+//   tools / runtime / http。子对象内省掉前缀(如 http.bind, 而不是 http.httpBind)。
+//   旧配置(全部平铺在顶层, 如 "httpBind")依然可读: 见上面的回落查找。
+//   mcp.servers[] 一条 = 一个外部 MCP 服务器(见 JZAgentCli.h 的 JZCliMcpServer):
+//     stdio: { "name":"fs", "transport":"stdio", "command":"npx",
+//              "args":["-y","@modelcontextprotocol/server-filesystem","E:/work"] }
+//     http : { "name":"node1", "transport":"http", "url":"http://127.0.0.1:39000/mcp" }
+//   可选字段: toolPrefix(工具名前缀; 空 = 对端 serverName + "__") / timeoutMs / callTimeoutMs。
+//   远端工具在启动时挂进 agent(任务开跑后再连上的挂不进去, 要重启进程)。
+//   system.extra / system.extraFile = 宿主给的**常驻说明**(拼进 system prompt **一次**; 典型是"玩法任务书"
+//   这类整个会话都在场的约束) —— 之后每轮 /task 只叠加新消息, 不用把同一段介绍重复贴; extraFile 相对
+//   terminal.rootDir 解析。
+// ===========================================================================
+static const char *kDefaultConfigJson = R"json({
+    "agentName":            "agent_cli",
+    "version":              "1.0.0",
+    "logFile":              "",
+    "logRotateDaily":       false,
+
+    "llm": {
+        "models":           [],
+        "netTimeoutMs":     120000,
+        "maxRounds":        100,
+        "maxTokens":        8192,
+        "maxRetries":       10,
+        "maxFixRetries":    2,
+        "retryDelayMs":     1000,
+        "thinking":         "auto",
+        "body":             {}
+    },
+
+    "loop": {
+        "enabled":          true,
+        "window":           24,
+        "repeat":           5,
+        "sameResult":       5,
+        "pollRepeat":       16,
+        "pollSameResult":   6,
+        "lineRepeat":       6,
+        "blockRepeat":      3,
+        "periodMax":        256,
+        "periodRepeat":     8
+    },
+
+    "verify": {
+        "maxRounds":        30,
+        "timeoutMs":        60000
+    },
+
+    "memory": {
+        "enabled":          true,
+        "file":             "",
+        "maxBytes":         8192
+    },
+
+    "system": {
+        "extra":            "",
+        "extraFile":        ""
+    },
+
+    "extraTools": [],
+
+    "terminal": {
+        "rootDir":          "",
+        "trustedDirs":      [],
+        "shellProgram":     "",
+        "programs":         {},
+        "recycleSec":       900,
+        "allowTerminal":    true,
+        "allowFileTools":   true,
+        "profile":          "standard"
+    },
+
+    "network": {
+        "enabled":          true,
+        "searchUrl":        "",
+        "proxyHost":        "",
+        "proxyPort":        0,
+        "proxyUser":        "",
+        "proxyPassword":    ""
+    },
+
+    "mcp": {
+        "enabled":          true,
+        "servers":          []
+    },
+
+    "server": {
+        "host":             "",
+        "port":             8090,
+        "token":            "",
+        "agentId":          ""
+    },
+
+    "task": {
+        "queues":           4,
+        "maxPending":       32
+    },
+
+    "http": {
+        "bind":             "127.0.0.1",
+        "port":             8080,
+        "token":            "",
+        "dir":              ""
+    }
+}
+)json";
+
+const char *jzCliDefaultConfigText()
+{
+    return kDefaultConfigJson;
+}
+
+bool jzCliWriteDefaultConfig(const std::string &path, std::string &error)
+{
+    if (JZFileInfo::exists(path))
+    {
+        error = "配置文件已存在: " + path;
+        return false;
+    }
+    ofstream ofs(path.c_str(), ios::binary);
+    if (!ofs)
+    {
+        error = "无法写入配置文件: " + path;
+        return false;
+    }
+    ofs << kDefaultConfigJson;
+    if (!ofs)
+    {
+        error = "写入配置文件失败: " + path;
+        return false;
+    }
+    return true;
+}

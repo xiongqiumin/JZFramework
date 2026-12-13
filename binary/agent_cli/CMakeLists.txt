@@ -74,17 +74,21 @@ add_custom_command(TARGET agent_cli POST_BUILD
 # ---------------------------------------------------------------------------
 # agent_cli_desktop —— Windows 桌面版(托盘常驻的壳)
 #
-# 它不链接 agent_cli_core: 不驱动 JZAgentCli, 只是"配置编辑器 + 进程看护 + 托盘"。
-# 启动/停止 = 拉起/结束同目录的 agent_cli.exe -c config.json, UI 与 agent 互不影响。
-# 只用 JZFramework 里的 JZWidget(窗口/控件) + JZJson + JZPlatform。
+# cli **跑在本进程的一个线程里**(见 desktop_cli/CliThread.xx), 不再 exec agent_cli.exe:
+#   · 配置编辑器 + 日志框 + 托盘都在这个 exe 里;
+#   · "启动/停止" = 起/停那个线程; agent 卡死压不住界面, 界面卡死也压不住 agent
+#     (各跑各的事件循环, 同一进程)。
+# 因此要链接 agent_cli_core —— 与独立 exe / agent_cli_server 的 inproc 模式同一份实现。
 # ---------------------------------------------------------------------------
 if(WIN32)
     add_executable(agent_cli_desktop WIN32
         desktop_cli/main.cpp
         desktop_cli/DesktopCliWindow.h
         desktop_cli/DesktopCliWindow.cpp
+        desktop_cli/CliThread.h
+        desktop_cli/CliThread.cpp
     )
-    target_link_libraries(agent_cli_desktop PRIVATE JZFramework shell32 user32)
+    target_link_libraries(agent_cli_desktop PRIVATE agent_cli_core JZFramework shell32 user32)
 endif()
 
 # test: --loop 端到端等测试(见 test/CMakeLists.txt; 测试脚本与它的验证程序都放在那里)

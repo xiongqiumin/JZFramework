@@ -293,7 +293,10 @@ vv.addEventListener('resize', () => {
 手机页本身不依赖任何安卓工具链（纯 HTML/CSS/JS，由 `agent_cli` / `agent_cli_server` 托管）。
 工具链**只是把 WebView 壳打成 APK、装到真机上验收**，与网页运行无关。
 
-### 11.1 工具链位置与下载来源（`E:/libs/android-min`）
+### 11.1 工具链位置与下载来源（`JZ_ANDROID_SDK_DIR`）
+
+下文用 `JZ_ANDROID_SDK_DIR` 指本机工具链根目录（**不写死盘符**）：`build_apk.py` 认 `--android-root`
+或这个环境变量，下面的 `adb` 命令也直接引用它。
 
 | 组件 | 版本 | 来源 | 用途 |
 |---|---|---|---|
@@ -301,10 +304,14 @@ vv.addEventListener('resize', () => {
 | `build-tools`（aapt2/d8/apksigner/zipalign） | 29.0.3 | `https://repo.huaweicloud.com/android/repository/build-tools_r29.0.3-windows.zip` | 手动打包签名 APK（不用 Gradle / Android Studio） |
 | `platforms/android-29`（android.jar） | r04 | `https://repo.huaweicloud.com/android/repository/platform-29_r04.zip` | 编译壳时作为 bootclasspath，提供 Android API 29 类 |
 | JDK（含 javac/keytool） | Temurin 11.0.33 | `https://mirrors.tuna.tsinghua.edu.cn/Adoptium/11/jdk/x64/windows/OpenJDK11U-jdk_x64_windows_hotspot_11.0.33_10.zip` | 编译 Java 壳源码、造 debug keystore |
+| NDK（clang/llvm/sysroot） | r27c | 官方 `android-ndk-r27c-windows.zip` | 编 `JZWidget/android` 的 C++ 侧，见 §11.4 |
 
 **不是完整 SDK**：没有 `sdkmanager`（装不了别的 API 级别），`emulator/` 只有一个 `.installer` 桩、
 `sysimg-x86_64-29.zip` 是下坏的分片 ⇒ **没有可用模拟器，只能真机验收**。
 打包 + 签名（aapt2 → d8 → apksigner）链路齐全。
+
+**有 NDK**：`JZWidget/android` 下的 C++ 侧（JNI 桥、窗口后端、Canvas2D 回放）不是"只能真机验"——
+见 §11.4 的离线编译办法。
 
 ### 11.2 壳在哪、怎么打
 
@@ -340,13 +347,42 @@ python binary\agent_cli\mobile\build_apk.py
 ### 11.3 真机验收步骤
 
 ```bat
+:: 先把工具链根目录告诉脚本与下面的 adb（本机只设一次, 别写进文档）
+set JZ_ANDROID_SDK_DIR=<工具链根目录>
+
 :: 装壳并启动（不给 --url 就用应用里记住的地址；主机在同一局域网就直接写它的 IP）
 python binary\agent_cli\mobile\build_apk.py --install --url http://192.168.1.10:8080/
 
 :: 或者走 adb reverse，用默认的 127.0.0.1:8080 直连本机 server
-E:\libs\android-min\platform-tools\adb.exe reverse tcp:8080 tcp:8080
-E:\libs\android-min\platform-tools\adb.exe install -r build\mobile\jzagent-mobile.apk
-E:\libs\android-min\platform-tools\adb.exe shell am start -n com.jz.agentcli.mobile/.MainActivity
+%JZ_ANDROID_SDK_DIR%\platform-tools\adb.exe reverse tcp:8080 tcp:8080
+%JZ_ANDROID_SDK_DIR%\platform-tools\adb.exe install -r build\mobile\jzagent-mobile.apk
+%JZ_ANDROID_SDK_DIR%\platform-tools\adb.exe shell am start -n com.jz.agentcli.mobile/.MainActivity
 ```
 
 `-e url <addr>` 会把地址写进 `SharedPreferences`，验收完这台手机下次启动还是它。
+
+### 11.4 改 `JZWidget/android` 时的离线编译
+
+`JZWidget/android` 下的 JNI 桥 / 窗口后端 / Canvas2D 回放**不必等真机就能验编译**（真机只用来验画面与手感）：
+
+```bat
+:: C++ 侧: 现成的 android 构建目录(NDK r27c, arm64-v8a, android-29, Ninja, Release)
+:: 产物 build_android/libJZFramework.a
+cmake --build build_android
+
+:: Java 侧(JZWidget/android/java/com/jz/framework/*.java): 用 android.jar 当 API 29 类库
+%JZ_ANDROID_SDK_DIR%\jdk11\bin\javac.exe -encoding UTF-8 -source 8 -target 8 -nowarn ^
+  -classpath %JZ_ANDROID_SDK_DIR%\platforms\android-29\android.jar -d build\_javac ^
+  JZWidget\android\java\com\jz\framework\*.java
+```
+
+`build_android` 首次配置（生成器 Ninja，`-DCMAKE_MAKE_PROGRAM` 指本机 ninja）：
+
+```bat
+cmake -G Ninja -S . -B build_android ^
+  -DCMAKE_TOOLCHAIN_FILE=%JZ_ANDROID_SDK_DIR%\android-ndk-r27c\build\cmake\android.toolchain.cmake ^
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DCMAKE_BUILD_TYPE=Release
+```
+
+⚠ `javac` 必须带 `-encoding UTF-8`：源码是 UTF-8 带中文注释，默认按系统 GBK 解会报一堆"非法字符"。
+⚠ 单文件快查（不想跑整个 cmake 时）用 NDK 的 `clang++.exe --target=aarch64-linux-android21 --sysroot=<ndk>/toolchains/llvm/prebuilt/windows-x86_64/sysroot -std=c++14 -fsyntax-only -I JZCore -I JZWidget -I JZWidget/android -I JZJson -I JZJson/json/include`。

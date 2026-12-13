@@ -42,8 +42,14 @@ DEFAULT_SKIP_DIRS = {
     "__pycache__", ".pytest_cache", ".mypy_cache", ".idea", ".vscode",
 }
 
+# 按文件名直接跳过(连读都不读), 也不进"跳过文件"摘要 —— 第三方单体源码/文档不属于本仓库
+# 自己的内容, 扫它只会刷一屏噪声。
+#   sqlite3.h / sqlite3.c: SQLite 的 amalgamation(单文件几 MB), 里面有大量 /home/... 示例路径
+#   与内置文本; 其中 sqlite3.c 体积本身就超过 max-file-mb, 以前会以 "too_large" 出现在
+#   "跳过文件"里 —— 那是扫描器的账, 不是它的身份, 所以改成按名字静默过滤。
 SKIP_FILENAMES = {
-    "sqlite3.h",  # 第三方 SQLite 文档里有大量 file:/home/... 示例
+    "sqlite3.h",
+    "sqlite3.c",
 }
 
 SKIP_EXTENSIONS = {

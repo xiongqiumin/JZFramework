@@ -13,6 +13,7 @@
 #include "JZPainterPath.h"
 #include "JZPen.h"
 #include "JZPixmap.h"
+#include "JZPixmapInternal.h"   // 像素布局/版本号: 平台实现边界(不对外)
 
 #include <algorithm>
 #include <cmath>
@@ -172,13 +173,23 @@ int JZAndroidRenderBackend::textureFor(JNIEnvPtr e, const JZImageData* data)
 
 int JZAndroidRenderBackend::textureFor(JNIEnvPtr e, const JZPixmapData* data)
 {
-    if (!data || !data->pixels())
+    if (!data || data->width() <= 0 || data->height() <= 0)
         return 0;
+
+    // ⚠ 平台的 JZPixmap 是"预乘 32bpp(B,G,R,A)", 不能直接当 RGBA 喂给 uploadRGBA:
+    //   那样红蓝会反、半透明还会被二次预乘。走 toRgba 转成非预乘 RGBA 再上传。
+    //   另外帧缓冲型 pixmap(虚拟桌面/滚屏缓冲)的内容每帧都在变, 必须看版本号, 只按
+    //   指针缓存会一直显示第一帧。
+    const uint64_t revision = JZPixmapAccess::revision(data);
     auto it = m_pixmapTextures.find(data);
-    if (it != m_pixmapTextures.end() && it->second != 0)
-        return it->second;
-    const int id = jzAndroidCanvasUploadRgba(e, data->pixels(), data->width(), data->height());
-    m_pixmapTextures[data] = id;
+    if (it != m_pixmapTextures.end() && it->second.id != 0 && it->second.revision == revision)
+        return it->second.id;
+
+    const std::vector<uint8_t> rgba = JZPixmapAccess::toRgba(data);
+    if (rgba.empty())
+        return 0;
+    const int id = jzAndroidCanvasUploadRgba(e, rgba.data(), data->width(), data->height());
+    m_pixmapTextures[data] = PixmapTexture{ id, revision };
     return id;
 }
 

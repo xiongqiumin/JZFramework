@@ -7,6 +7,7 @@
 class JZDisplayDevice;
 class JZLayer;
 class JZImage;
+class JZPixmap;
 class JZRenderBackend;
 
 // 自定义绘制回调: 拿到抽象后端 (可在其中构造 JZPainter(backend) 立即模式绘制),
@@ -57,14 +58,17 @@ public:
     // 把当前帧缓冲拷成 JZImage (RGBA8888)。后端不支持时返回 false。
     virtual bool snapshot(JZImage& out) { (void)out; return false; }
 
-    // 帧缓冲像素的**零拷贝**视图 (32bppPARGB, stride = w*4; 返回 nullptr = 不支持)。
+    // 当前帧缓冲的**显示位图**(零拷贝引用; 不支持返回 false)。
     // 用途: 后端已经把画布画在自己的原生缓冲上了, 再拷一份成 JZImage 纯属浪费 ——
     // 显示侧直接引用这块缓冲即可 (见 JZDisplayDevice::targetPixmap)。
-    // ⚠ 返回的指针在使用期间必须有效 (缓冲随 resize/析构重建)。
-    virtual const uint8_t* targetPixels(int& w, int& h, int& stride) const
+    // ⚠ 像素格式由**平台后端**自己解释(不在这层接口上), 框架侧只拿到只读的 JZPixmap;
+    //   于是"Windows 的 PARGB / Android 的 ARGB_8888"不会漏进 JZDisplayDevice。
+    // ⚠ 引用的是会变的缓冲(设备每帧重画同一块内存): 后端每次都要 bump 版本号,
+    //   让上层的纹理缓存知道要重传; 缓冲随 resize/析构重建, 调用方必须"每次贴之前重新取"。
+    virtual bool targetPixmap(JZPixmap& out) const
     {
-        (void)w; (void)h; (void)stride;
-        return nullptr;
+        (void)out;
+        return false;
     }
 
     // 把绘制任务**合成**到调用方给的 JZImage 上 (保留其已有内容, SourceOver)。

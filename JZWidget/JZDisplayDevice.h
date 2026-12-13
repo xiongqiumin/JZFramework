@@ -68,8 +68,9 @@ public:
     void renderLayer(JZLayer* layer);
 
     // 本设备帧缓冲的**零拷贝**显示位图 (内容只读; 后端不支持原生像素时返回 false)。
-    // 于是"在这个设备上画, 在别的设备上贴"不需要任何 RGBA 转换:
+    // 于是"在这个设备上画, 在别的设备上贴"不需要任何像素转换:
     // 例如虚拟桌面的合成图 (在桌面自己的离屏设备上画) 直接被显示控件贴出来。
+    // 实现只是转发给平台后端 (JZRenderBackend::targetPixmap) —— 本类不认识像素格式。
     bool targetPixmap(JZPixmap& out) const;
 
     // 原生窗口尺寸变化 (WM_SIZE): 同步后端交换链尺寸 (物理像素)
@@ -92,11 +93,6 @@ private:
     JZLayer m_layer;
     float m_scale = 1.0f;
     JZRect m_dirty;   // 本轮重绘脏区 (render 时更新)
-
-    // targetPixmap 的零拷贝位图: 同一块缓冲复用同一个 data 对象 (只 bump 版本号),
-    // 否则每帧新建对象会把后端的纹理缓存冲爆。
-    mutable std::shared_ptr<JZPixmapData> m_targetData;
-    mutable const uint8_t* m_targetBase = nullptr;
 };
 
 #endif

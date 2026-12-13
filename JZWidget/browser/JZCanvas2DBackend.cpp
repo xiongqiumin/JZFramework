@@ -5,6 +5,7 @@
 #include "JZImage.h"
 #include "JZLayer.h"           // JZLayer 的成员访问(层尺寸/裁剪) 同理
 #include "JZPixmap.h"
+#include "JZPixmapInternal.h"   // 像素布局/版本号: 平台实现边界(不对外)
 
 #include <algorithm>
 #include <cmath>
@@ -142,31 +143,6 @@ int uploadRGBA(const uint8_t* px, int w, int h)
     val view = emscripten::val(
         emscripten::typed_memory_view((size_t)w * h * 4, const_cast<uint8_t*>(px)));
     return bridge().call<int>("uploadRGBA", view, w, h);
-}
-
-// JZPixmap 是 32bppPARGB: B,G,R,A 且 R/G/B 已预乘。
-// Canvas ImageData 要 RGBA 直 alpha，这里反预乘一次并缓存为纹理。
-std::vector<uint8_t> pargbToRgba(const uint8_t* src, int w, int h)
-{
-    std::vector<uint8_t> out((size_t)w * h * 4, 0);
-    if (!src) return out;
-    for (size_t i = 0; i < (size_t)w * h; ++i) {
-        const uint8_t b = src[i * 4 + 0];
-        const uint8_t g = src[i * 4 + 1];
-        const uint8_t r = src[i * 4 + 2];
-        const uint8_t a = src[i * 4 + 3];
-        uint8_t rr = 0, gg = 0, bb = 0;
-        if (a != 0) {
-            rr = (uint8_t)std::min(255, (int)r * 255 / a);
-            gg = (uint8_t)std::min(255, (int)g * 255 / a);
-            bb = (uint8_t)std::min(255, (int)b * 255 / a);
-        }
-        out[i * 4 + 0] = rr;
-        out[i * 4 + 1] = gg;
-        out[i * 4 + 2] = bb;
-        out[i * 4 + 3] = a;
-    }
-    return out;
 }
 
 } // namespace
@@ -320,16 +296,20 @@ int JZCanvas2DBackend::textureFor(const JZImageData* data)
 
 int JZCanvas2DBackend::textureFor(const JZPixmapData* data)
 {
-    if (!data || data->width() <= 0 || data->height() <= 0 || !data->pixels())
+    if (!data || data->width() <= 0 || data->height() <= 0)
         return 0;
+    const uint64_t revision = JZPixmapAccess::revision(data);
     auto it = m_pixmapTextures.find(data);
     if (it != m_pixmapTextures.end() && it->second.id != 0 &&
-        it->second.revision == data->revision())
+        it->second.revision == revision)
         return it->second.id;
 
-    std::vector<uint8_t> rgba = pargbToRgba(data->pixels(), data->width(), data->height());
+    // 平台布局(预乘 32bpp) -> Canvas ImageData 要的非预乘 RGBA, 一次转换后缓存为纹理
+    const std::vector<uint8_t> rgba = JZPixmapAccess::toRgba(data);
+    if (rgba.empty())
+        return 0;
     const int id = uploadRGBA(rgba.data(), data->width(), data->height());
-    m_pixmapTextures[data] = TextureEntry{id, data->revision()};
+    m_pixmapTextures[data] = TextureEntry{id, revision};
     return id;
 }
 
@@ -610,14 +590,22 @@ bool JZCanvas2DBackend::snapshot(JZImage& out)
     return true;
 }
 
-const uint8_t* JZCanvas2DBackend::targetPixels(int& w, int& h, int& stride) const
+// 帧缓冲 -> 显示位图(零拷贝)。像素布局只在 JZPixmap*.cpp 里, 这里只当搬运工。
+bool JZCanvas2DBackend::targetPixmap(JZPixmap& out) const
 {
+    out = JZPixmap();
     if (!m_offscreen || m_framePixels.empty())
-        return nullptr;
-    w = (int)m_w;
-    h = (int)m_h;
-    stride = (int)m_w * 4;
-    return m_framePixels.data();
+        return false;
+    const uint8_t* px = m_framePixels.data();
+    if (!m_targetData || m_targetBase != px ||
+        m_targetData->width() != (int)m_w || m_targetData->height() != (int)m_h) {
+        m_targetData = JZPixmapAccess::wrapPacked((int)m_w, (int)m_h, px).data();
+        m_targetBase = px;
+    }
+    // 同一块缓冲每帧被重画: 对象地址稳定、内容在变 -> 版本号让纹理缓存重传
+    JZPixmapAccess::bumpRevision(m_targetData.get());
+    out = JZPixmap::fromData(m_targetData);
+    return true;
 }
 
 bool JZCanvas2DBackend::renderToImage(JZImage& image, JZLayer* layer, float scale)
@@ -657,11 +645,7 @@ bool JZCanvas2DBackend::addDrawFunc(JZShaderId, JZDrawFunc) { return false; }
 void JZCanvas2DBackend::removeDrawFunc(JZShaderId) {}
 void JZCanvas2DBackend::applyOpacity(uint8_t) {}
 bool JZCanvas2DBackend::snapshot(JZImage&) { return false; }
-const uint8_t* JZCanvas2DBackend::targetPixels(int& w, int& h, int& stride) const
-{
-    w = h = stride = 0;
-    return nullptr;
-}
+bool JZCanvas2DBackend::targetPixmap(JZPixmap&) const { return false; }
 bool JZCanvas2DBackend::renderToImage(JZImage&, JZLayer*, float) { return false; }
 
 #endif // __EMSCRIPTEN__

@@ -3,6 +3,7 @@
 #include "JZLayer.h"
 #include "JZDrawTask.h"
 #include "JZPixmap.h"
+#include "JZPixmapInternal.h"   // 像素布局/版本号: 平台实现边界(不对外)
 #include "JZImage.h"
 #include "JZScreen.h"
 #include "JZFontMetrics.h"
@@ -617,8 +618,11 @@ struct JZD2DBackend::Impl
 
     ID2D1Bitmap* bitmapFor(const std::shared_ptr<JZPixmapData>& pm, ID2D1RenderTarget* target)
     {
-        if (!pm || !pm->pixels() || pm->width() <= 0 || pm->height() <= 0)
+        // 像素布局(BGRA 预乘)与版本号都从平台实现拿 —— JZPixmap.h 对外不提这些
+        const uint8_t* pixels = pm ? JZPixmapAccess::pixels(pm.get()) : nullptr;
+        if (!pixels || pm->width() <= 0 || pm->height() <= 0)
             return nullptr;
+        const uint64_t revision = JZPixmapAccess::revision(pm.get());
 
         const UINT32 rowBytes = (UINT32)(pm->width() * 4);
         const D2D1_RECT_U full = D2D1::RectU(0, 0, (UINT32)pm->width(), (UINT32)pm->height());
@@ -626,12 +630,12 @@ struct JZD2DBackend::Impl
         // 线性查找: 同时在用的位图通常只有几张 (图标/纹理), 比哈希表更省
         for (auto& e : bitmaps) {
             if (e.key == pm.get() && e.hold.get() == pm.get()) {
-                if (e.revision == pm->revision())
+                if (e.revision == revision)
                     return e.bmp.Get();
                 // 内容变了: 引用的是设备帧缓冲, 对象没换但内存被重画 (桌面每一帧都是)
                 // -> 原地更新纹理, 不重建 (重建会让缓存随帧数膨胀)。
-                if (e.bmp && SUCCEEDED(e.bmp->CopyFromMemory(&full, pm->pixels(), rowBytes))) {
-                    e.revision = pm->revision();
+                if (e.bmp && SUCCEEDED(e.bmp->CopyFromMemory(&full, pixels, rowBytes))) {
+                    e.revision = revision;
                     return e.bmp.Get();
                 }
                 break;      // 更新失败: 走下面的重建
@@ -645,12 +649,12 @@ struct JZD2DBackend::Impl
 
         ComPtr<ID2D1Bitmap> bmp;
         if (!target ||
-            FAILED(target->CreateBitmap(size, pm->pixels(), rowBytes, &props, &bmp)))
+            FAILED(target->CreateBitmap(size, pixels, rowBytes, &props, &bmp)))
             return nullptr;
 
         BitmapEntry e;
         e.key = pm.get();
-        e.revision = pm->revision();
+        e.revision = revision;
         e.hold = pm;
         e.bmp = bmp;
         bitmaps.push_back(e);
@@ -1046,7 +1050,7 @@ bool JZD2DBackend::snapshot(JZImage& out)
     return !out.isNull();
 }
 
-const uint8_t* JZD2DBackend::targetPixels(int& w, int& h, int& stride) const
+const uint8_t* JZD2DBackend::targetMemory(int& w, int& h, int& stride) const
 {
     // m_d 是 unique_ptr: const 方法里解引用仍拿到非 const 的 Impl。
     Impl& d = *m_d;
@@ -1059,6 +1063,27 @@ const uint8_t* JZD2DBackend::targetPixels(int& w, int& h, int& stride) const
     h = (int)d.physH;
     stride = (int)d.physW * 4;
     return bits;
+}
+
+// 帧缓冲 -> 显示位图(零拷贝)。像素格式(BGRA 预乘)只在本文件与 JZPixmapWin32.cpp 里出现,
+// 框架侧拿到的只是一个只读 JZPixmap。
+bool JZD2DBackend::targetPixmap(JZPixmap& out) const
+{
+    out = JZPixmap();
+    int w = 0, h = 0, stride = 0;
+    const uint8_t* px = targetMemory(w, h, stride);
+    if (!px || w <= 0 || h <= 0 || stride != w * 4)
+        return false;                 // 无离屏帧缓冲: 调用方退回 snapshot + JZPixmap::fromImage
+
+    if (!m_targetData || m_targetBase != px ||
+        m_targetData->width() != w || m_targetData->height() != h) {
+        m_targetData = JZPixmapAccess::wrapPacked(w, h, px).data();
+        m_targetBase = px;
+    }
+    // 同一块缓冲每帧被重画: 对象地址稳定、内容在变 -> 靠版本号让纹理缓存重传
+    JZPixmapAccess::bumpRevision(m_targetData.get());
+    out = JZPixmap::fromData(m_targetData);
+    return true;
 }
 
 // 合成到已有 image (JZPainter(JZImage&) 的离屏路径)。用临时离屏后端, 不影响本实例窗口目标。

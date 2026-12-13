@@ -80,10 +80,17 @@ private:
     std::vector<StreamState> m_stateStack;
     int m_changeSaves = 0;
 
+    // 贴图缓存: JZPixmap 那一份带内容版本号 —— 帧缓冲型 pixmap 每帧被重画, 只按指针
+    // 缓存会一直贴第一帧(见 textureFor 的说明)。
+    struct PixmapTexture
+    {
+        int id = 0;
+        uint64_t revision = 0;
+    };
+
     std::map<const JZImageData*,  int> m_imageTextures;
-    std::map<const JZPixmapData*, int> m_pixmapTextures;
+    std::map<const JZPixmapData*, PixmapTexture> m_pixmapTextures;
     uint64_t m_imageRevision = 0;
-    uint64_t m_pixmapRevision = 0;
 
     bool m_inReplay = false;
     bool m_nestedReplay = false;

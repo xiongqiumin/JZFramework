@@ -65,7 +65,10 @@ if(EMSCRIPTEN OR ANDROID)
         JZBrush.h               JZBrush.cpp
         JZFont.h                JZFont.cpp
         JZStyleSet.h            JZStyleSet.cpp
+        # JZPixmap: 对外只读的显示位图; 像素载体与格式是平台私有的
+        #   (windows|android|browser/JZPixmap*.cpp 各一份, 三平台共用 JZPixmapInternal 的换算)
         JZPixmap.h              JZPixmap.cpp
+        JZPixmapInternal.h      JZPixmapInternal.cpp
         # 窗口宿主开关 + 表情切分
         JZWindowHost.h          JZWindowHost.cpp
         JZEmoji.h               JZEmoji.cpp
@@ -150,6 +153,8 @@ if(EMSCRIPTEN OR ANDROID)
             # 屏幕: 浏览器版(屏幕 = 页面指定区域/视口), 离屏合成与表情资源的 wasm 入口
             browser/JZScreenBrowser.cpp
             browser/JZRenderOpsBrowser.cpp
+            # JZPixmap 的浏览器实现(像素载体/格式只在这个文件里)
+            browser/JZPixmapBrowser.cpp
         )
         # ⚠ 不嵌 emoji 图集(Twemoji PNG): 浏览器 Canvas2D 的 fillText 直接画系统彩色 emoji,
         #   JZEmojiImageMap 在 __EMSCRIPTEN__ 下恒返回"没这张图", 绘制走字体降级(见该 .cpp)。
@@ -176,6 +181,8 @@ if(EMSCRIPTEN OR ANDROID)
             # 字体度量: Java Paint.measureText -> JZFontMetrics(对称 wasm 的 Canvas TextMetrics)
             android/JZAndroidFontEngine.h
             android/JZAndroidFontEngine.cpp
+            # JZPixmap 的 Android 实现(像素载体/格式只在这个文件里)
+            android/JZPixmapAndroid.cpp
         )
         # Android 仍需要内置 emoji 图集: Java 侧 Canvas 画彩色 emoji 尚未验证,
         # 先用与 Windows 同一份资源(JZEmojiImageMap 的"跳过图集"分支只对 __EMSCRIPTEN__)。
@@ -272,6 +279,8 @@ set(JZ_SOURCES
     # 平台实现放在 windows/ 子目录 (与 browser/ 同构: 一个子目录 = 一种后端实现)
     windows/JZD2DBackend.h
     windows/JZD2DBackend.cpp
+    # JZPixmap 的 Windows 实现: 像素是 32bppPARGB(D2D 直接吃), 细节只在这个文件里
+    windows/JZPixmapWin32.cpp
     JZLayout.h
     JZLayout.cpp
     JZAbstractAnimation.h
@@ -290,8 +299,11 @@ set(JZ_SOURCES
 	JZImageLabel.cpp
     JZImage.h
     JZImage.cpp
+    # JZPixmap: 对外只读的显示位图; 像素载体/格式由各平台子目录实现
     JZPixmap.h
     JZPixmap.cpp
+    JZPixmapInternal.h
+    JZPixmapInternal.cpp
     JZImageReader.h
     JZImageReader.cpp
     JZSvg.h

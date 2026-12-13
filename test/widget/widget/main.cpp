@@ -11,6 +11,7 @@
 extern int runWindowTimerBench(int argc, char** argv);
 extern int runSleepBench(int argc, char** argv);
 extern int runGestureCheck();     // gesture_check.cpp: 手势分发自检(不需要平台识别器)
+extern int runPixmapCheck();      // pixmap_check.cpp: JZPixmap 往返自检(只走公开 API)
 
 int app_main(int argc, char* argv[])
 {
@@ -44,6 +45,8 @@ int main(int argc, char* argv[])
             return runSleepBench(argc, argv);
         if (std::strcmp(argv[i], "--gesture-check") == 0)
             return runGestureCheck();
+        if (std::strcmp(argv[i], "--pixmap-check") == 0)
+            return runPixmapCheck();
     }
     return app_main(argc, argv);
 }

@@ -68,10 +68,10 @@ public:
     // 退化为 PrintWindow 抓客户区 (与 JZWidget::grab 同一条路; ms 级, 不进渲染循环)。
     bool snapshot(JZImage& out) override;
 
-    // 帧缓冲像素零拷贝视图: 仅离屏目标有 (BGRA 预乘, stride = w*4)。
+    // 帧缓冲 -> 显示位图 (零拷贝): 仅离屏目标有。
     // 像素缓冲由后端自己持有 (WIC FromMemory), 地址在 init 到 resize/destroy 之间**恒定**,
-    // 所以上层可以长期缓存这个指针 (虚拟桌面就是这么用的)。
-    const uint8_t* targetPixels(int& w, int& h, int& stride) const override;
+    // 所以这里复用同一个 JZPixmapData 对象、只 bump 版本号 (上层纹理缓存才不会每帧重建)。
+    bool targetPixmap(JZPixmap& out) const override;
 
     // 合成到已有 JZImage (JZPainter(JZImage&) 的离屏路径): 内部开一个临时离屏后端,
     // 按 image 尺寸建 DIB, 把 image 内容写进去 -> 回放 -> 反写回 image。
@@ -94,7 +94,14 @@ private:
     struct Impl;
     // 任务回放 (状态机 + 图元); rt 是窗口目标或离屏 DC 目标, 两者同属 ID2D1RenderTarget
     void replay(JZLayer* layer, ID2D1RenderTarget* rt);
+    // 帧缓冲的裸指针 (BGRA 预乘, stride = w*4); 仅本类内部用, 对外只给 JZPixmap
+    const uint8_t* targetMemory(int& w, int& h, int& stride) const;
     std::unique_ptr<Impl> m_d;
+
+    // targetPixmap 的零拷贝位图: 同一块缓冲复用同一个 data 对象(只 bump 版本号),
+    // 否则每帧新建对象会把位图缓存冲爆。
+    mutable std::shared_ptr<JZPixmapData> m_targetData;
+    mutable const uint8_t* m_targetBase = nullptr;
 };
 
 #endif // !JZ_D2D_BACKEND_H_

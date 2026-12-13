@@ -45,7 +45,8 @@ public:
     JZSize targetSize() const override;
 
     bool snapshot(JZImage& out) override;
-    const uint8_t* targetPixels(int& w, int& h, int& stride) const override;
+    // 离屏帧缓冲 -> 显示位图(零拷贝; 只有 m_offscreen 才有)
+    bool targetPixmap(JZPixmap& out) const override;
     bool renderToImage(JZImage& image, JZLayer* layer, float scale) override;
 
     bool addDrawFunc(JZShaderId id, JZDrawFunc func) override;
@@ -96,6 +97,9 @@ private:
     std::map<const JZImageData*,  TextureEntry> m_imageTextures;
     std::map<const JZPixmapData*, TextureEntry> m_pixmapTextures;
     mutable std::vector<uint8_t> m_framePixels;
+    // targetPixmap 的零拷贝位图: 同一块缓冲复用同一个 data 对象(只 bump 版本号)
+    mutable std::shared_ptr<JZPixmapData> m_targetData;
+    mutable const uint8_t* m_targetBase = nullptr;
     int m_nextCanvasId = 0;
 
     bool m_inReplay = false;

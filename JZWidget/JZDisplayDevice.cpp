@@ -112,27 +112,15 @@ void JZDisplayDevice::renderLayer(JZLayer* layer)
 }
 
 // 帧缓冲 -> 显示位图 (零拷贝引用): 后端在自己的原生缓冲上画完, 显示侧直接贴它,
-// 中间不做任何 RGBA<->PARGB 转换。缓冲随 resize/析构重建, 所以引用方必须是
-// "每次贴之前重新取"或用同一生命周期持有 (见 JZVirtualDevice::desktopPixmap)。
+// 中间不做任何像素转换。像素格式/版本号都由**平台后端**解释(见 JZRenderBackend::
+// targetPixmap), 这里只做转发 —— 于是本文件不认识 PARGB / ARGB_8888 任何一种布局。
+// 缓冲随 resize/析构重建, 所以引用方必须"每次贴之前重新取"(见 JZVirtualDevice::desktopPixmap)。
 bool JZDisplayDevice::targetPixmap(JZPixmap& out) const
 {
     out = JZPixmap();
     if (!m_backend)
         return false;
-    int w = 0, h = 0, stride = 0;
-    const uint8_t* px = m_backend->targetPixels(w, h, stride);
-    if (!px || w <= 0 || h <= 0 || stride != w * 4)
-        return false;                 // 不支持的布局: 调用方退回 snapshot + JZPixmap::fromImage
-    // 同一块缓冲复用同一个 data 对象: 对象地址稳定, 内容可变 -> 靠 revision 让后端重传纹理。
-    if (!m_targetData || m_targetBase != px ||
-        m_targetData->width() != w || m_targetData->height() != h) {
-        m_targetData = std::make_shared<JZPixmapData>();
-        m_targetData->setPixelsRef(w, h, px);
-        m_targetBase = px;
-    }
-    m_targetData->bumpRevision();
-    out = JZPixmap::fromData(m_targetData);
-    return true;
+    return m_backend->targetPixmap(out);
 }
 
 void JZDisplayDevice::setScale(float scale)

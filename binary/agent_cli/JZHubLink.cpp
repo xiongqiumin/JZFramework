@@ -104,6 +104,22 @@ void JZHubLink::connectToServer()
     jzInfo().noquote().nospace() << "连接 server(控制面) " << m_config.host << ":" << m_config.port
                                  << "  agentId=" << m_agentId;
     m_client->connectToHost(m_config.host, m_config.port);
+
+    // 连接看护: JZNetClient 只在"已连上之后断开"才 emit sigDisconnected —— 连不上
+    // (ConnectingState 阶段失败, 比如 server 正在重启、端口还没听) 是**静默**的,
+    // 不兜这一手 cli 就永久停在"没连接也不重连"(实测: server 发布重启后 cli 再也不回来,
+    // 只能手工 restart)。超时没连上就自己走重连。
+    const int gen = ++m_connectGen;
+    JZTimer::singleShot(5000, this, [this, gen]()
+    {
+        if (gen != m_connectGen || m_online)
+            return;
+        m_lastError = "连接 server 超时(5s), 重试";
+        jzWarning().noquote().nospace() << m_lastError;
+        if (m_client)
+            m_client->disconnectFromHost();
+        scheduleReconnect();
+    });
 }
 
 void JZHubLink::onConnected()

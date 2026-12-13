@@ -155,6 +155,8 @@ protected:
     JZNetClient *m_client = nullptr;
     JZTimer *m_heartbeat = nullptr;
     int m_retryMs = 1000;
+    // 每次 connectToServer 递增: 让"连接看护"定时器只对最近一次连接生效
+    int m_connectGen = 0;
 
     bool m_online = false;
     bool m_helloAcked = false;

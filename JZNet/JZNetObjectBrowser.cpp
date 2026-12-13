@@ -7,6 +7,15 @@
 //   * mongoose 仍然编进来, 但只当**协议解析库**用(MG_ENABLE_SOCKET=0): 解析上层拼好的
 //     HTTP 请求报文, 拿 method/uri/headers/body 去喂 fetch。
 //
+// ⚠ 线程模型(这里是最容易写错的地方): wasm 构建是 -pthread + -sPROXY_TO_PTHREAD,
+//   main() 与所有 JZThread 都跑在 **worker**, 而**浏览器主线程**才是唯一能碰 DOM/WebSocket、
+//   也是 JZNet 桥(jz_net_bridge.js)所在的上下文。业务线程在 wasm 里阻塞等事件
+//   (`JZThread::waitEvents` -> Atomics.wait), 在自己线程里 new WebSocket 的话:
+//   socket 的事件只会投给创建它的 worker, 而那个 worker 的 JS 任务队列已被 wasm 冻住,
+//   于是 onopen/onerror 永远不来(实测: 桥打得出 wsOpen 日志, 之后一片静默)。
+//   ⇒ C++ -> JS 一律经 MAIN_THREAD_EM_ASM 落到主线程执行(与 JZWidget 的 JZBrowser 桥同款);
+//     JS -> C++ 仍走 jz_net_on_event(主线程内 ccall 进共享内存), 再唤醒阻塞的网络线程。
+//
 // 为什么 HTTP 只需要一个 READ 事件: 上层 JZNetworkAccessManager 自己用 mg_http_parse 解析
 // 原始响应字节(见它的 onNetEvent 注释), 所以这里只要把 JS 桥拼好的响应头 + body 分块
 // 原样投成 JZ_NET_EV_READ 即可, 不需要构造 JZ_NET_EV_HTTP_MSG。
@@ -29,6 +38,10 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string.h>
+#include <stdlib.h>
+
+#include "json/json.h"       // HTTP 头的 name/value -> JSON(主线程那侧按 JSON.parse 取)
 
 #include <emscripten.h>
 #include <emscripten/val.h>
@@ -78,8 +91,9 @@ struct BrowserConnExtra
 static std::map<uint64_t, BrowserConnExtra> g_connExtra;
 static uint64_t g_nextConnId = 1;
 
-// JS 桥调这个函数把事件塞进队列; 主循环里的 pump() 再转成 JZNetResEvent 投给上层。
-// 单线程 wasm: 队列加锁只是为了将来 -pthread 时不用改代码。
+// JS 桥调这个函数把事件塞进队列(**主线程**上执行); 网络线程的 8ms pump 再转成
+// JZNetResEvent 投给上层。这里顺手唤醒那个线程: 它正阻塞在 waitEvents 里,
+// 不叫醒的话事件要等下一个定时器边界才被取走。
 extern "C" EMSCRIPTEN_KEEPALIVE void jz_net_on_event(int kind, int conn, const char *data, int len, int code)
 {
     BrowserNetEvent e;
@@ -89,13 +103,120 @@ extern "C" EMSCRIPTEN_KEEPALIVE void jz_net_on_event(int kind, int conn, const c
     if (data && len > 0)
         e.data.assign(data, (size_t)len);
 
-    std::lock_guard<std::mutex> lock(g_browserEventsMutex);
-    g_browserEvents.push_back(std::move(e));
+    {
+        std::lock_guard<std::mutex> lock(g_browserEventsMutex);
+        g_browserEvents.push_back(std::move(e));
+    }
+
+    if (g_netThread)
+        g_netThread->wakeUpNet();
 }
 
 static val jsNet()
 {
     return val::global("JZNet");
+}
+
+// =============================================================================
+// 主线程侧: 只有这里能碰 JS 桥。下面这批 extern "C" 只由 worker 经
+// MAIN_THREAD_EM_ASM 调用(与 JZWidget 的 jzBrowserMain* 同款)。
+// 字符串/字节缓冲的所有权**: 传进来的 char* 由主线程侧 free —— MAIN_THREAD_EM_ASM
+// 是异步投递, worker 那边一返回就释放堆块的话主线程会读到已释放内存。
+// =============================================================================
+extern "C"
+{
+EMSCRIPTEN_KEEPALIVE void jzNetMainWsOpen(int conn, char *url, char *proto)
+{
+    jsNet().call<void>("wsOpen", (unsigned)conn, std::string(url ? url : ""),
+                       std::string(proto ? proto : ""));
+    free(url);
+    free(proto);
+}
+
+EMSCRIPTEN_KEEPALIVE void jzNetMainHttpRequest(int conn, char *method, char *url,
+                                               char *headersJson, char *body, int bodyLen)
+{
+    val b = val::undefined();
+    if (body && bodyLen > 0)
+        b = val(emscripten::typed_memory_view((size_t)bodyLen, reinterpret_cast<unsigned char *>(body)));
+
+    jsNet().call<void>("httpRequest", (unsigned)conn, std::string(method ? method : ""),
+                       std::string(url ? url : ""), std::string(headersJson ? headersJson : "{}"), b);
+    free(method);
+    free(url);
+    free(headersJson);
+    free(body);
+}
+
+EMSCRIPTEN_KEEPALIVE int jzNetMainWsSend(int conn, char *data, int len, int isBin)
+{
+    val d = val(emscripten::typed_memory_view((size_t)len, reinterpret_cast<unsigned char *>(data)));
+    int ok = jsNet().call<bool>("wsSend", (unsigned)conn, d, isBin != 0) ? 1 : 0;
+    free(data);
+    return ok;
+}
+
+EMSCRIPTEN_KEEPALIVE void jzNetMainAbort(int conn)
+{
+    jsNet().call<void>("abort", (unsigned)conn);
+}
+}
+
+// =============================================================================
+// worker 侧: 把调用投到主线程。参数要自己拷进堆(见上面所有权说明)。
+// =============================================================================
+static char *jzDupCStr(const std::string &s)
+{
+    char *p = (char *)malloc(s.size() + 1);
+    if (!p)
+        return nullptr;
+    memcpy(p, s.c_str(), s.size() + 1);
+    return p;
+}
+
+static void jsOpenWs(uint32_t conn, const std::string &url, const std::string &proto)
+{
+    char *u = jzDupCStr(url);
+    char *p = jzDupCStr(proto);
+    if (!u)
+        return;
+    // wasm 导出在 JS 侧叫 _名字(与 JZWidget 的 _jzBrowserMainCall 同一套)
+    MAIN_THREAD_EM_ASM({ _jzNetMainWsOpen($0, $1, $2); }, (int)conn, u, p);
+}
+
+static void jsHttpRequest(uint32_t conn, const std::string &method, const std::string &url,
+                          const std::string &headersJson, const char *body, int bodyLen)
+{
+    char *m = jzDupCStr(method);
+    char *u = jzDupCStr(url);
+    char *h = jzDupCStr(headersJson);
+    char *b = nullptr;
+    if (body && bodyLen > 0)
+    {
+        b = (char *)malloc((size_t)bodyLen);
+        if (b)
+            memcpy(b, body, (size_t)bodyLen);
+    }
+    MAIN_THREAD_EM_ASM({ _jzNetMainHttpRequest($0, $1, $2, $3, $4, $5); },
+                       (int)conn, m, u, h, b, bodyLen);
+}
+
+static void jsSendWs(uint32_t conn, const char *data, int len, bool isBin)
+{
+    char *d = nullptr;
+    if (data && len > 0)
+    {
+        d = (char *)malloc((size_t)len);
+        if (!d)
+            return;
+        memcpy(d, data, (size_t)len);
+    }
+    MAIN_THREAD_EM_ASM({ _jzNetMainWsSend($0, $1, $2, $3); }, (int)conn, d, len, isBin ? 1 : 0);
+}
+
+static void jsAbort(uint32_t conn)
+{
+    MAIN_THREAD_EM_ASM({ _jzNetMainAbort($0); }, (int)conn);
 }
 
 static std::string originOf(const std::string &url)
@@ -312,7 +433,9 @@ void JZNetThread::shutdownWriteConn(mg_connection *)
 
 void JZNetThread::wakeUpNet()
 {
-    // 单线程: 下一帧定时器自然会 pump。
+    // 主线程(JS 桥)投完事件后叫一声: 网络线程此刻正阻塞在 waitEvents 的 cv 上,
+    // 不叫醒就得等 8ms 定时器边界才被取走。
+    wakeUp();
 }
 
 void JZNetThread::addObject(JZNetObject *object)
@@ -411,7 +534,7 @@ void JZNetThread::onNetEvent(JZNetReqEvent *event)
         if (isWs)
         {
             std::string proto = wsProtocolsOf(info);
-            jsNet().call<void>("wsOpen", (unsigned)conn, info.url, proto);
+            jsOpenWs((uint32_t)conn, info.url, proto);   // 投到主线程: 只有那里能 new WebSocket
             // 等 JS 的 WS_OPEN 回来, 上层此时还算 ConnectingState
         }
         else
@@ -453,32 +576,30 @@ void JZNetThread::onNetEvent(JZNetReqEvent *event)
             std::string uri(hm.uri.buf, hm.uri.len);
             std::string url = extIt->second.origin + uri;
 
-            val headers = val::array();
-            for (int i = 0; i < MG_MAX_HTTP_HEADERS; ++i)
+            // 头 -> JSON 对象(桥按 JSON.parse 取); fetch 自己算的两个头丢掉
+            std::string headersJson = "{}";
             {
-                if (hm.headers[i].name.len == 0)
-                    continue;
-                std::string name(hm.headers[i].name.buf, hm.headers[i].name.len);
-                std::string value(hm.headers[i].value.buf, hm.headers[i].value.len);
-                if (str_toLower(name) == "host" || str_toLower(name) == "content-length")
-                    continue;   // fetch 自己算
-                headers.call<void>("push", val(name), val(value));
+                Json::Value headers(Json::objectValue);
+                for (int i = 0; i < MG_MAX_HTTP_HEADERS; ++i)
+                {
+                    if (hm.headers[i].name.len == 0)
+                        continue;
+                    std::string name(hm.headers[i].name.buf, hm.headers[i].name.len);
+                    std::string value(hm.headers[i].value.buf, hm.headers[i].value.len);
+                    std::string lower = str_toLower(name);
+                    if (lower == "host" || lower == "content-length" || lower == "connection")
+                        continue;   // fetch 自己算
+                    headers[name] = value;
+                }
+                headersJson = Json::FastWriter().write(headers);
             }
 
-            val body = val::undefined();
-            if (hm.body.len > 0)
-                body = val(emscripten::typed_memory_view(
-                    (size_t)hm.body.len, reinterpret_cast<unsigned char *>(hm.body.buf)));
-
-            jsNet().call<void>("httpRequest", (unsigned)conn, method, url, headers, body);
+            jsHttpRequest((uint32_t)conn, method, url, headersJson, hm.body.buf, (int)hm.body.len);
         }
         else if (event->writeCmd == WriteWebSocketText || event->writeCmd == WriteWebSocketBin)
         {
             bool isBin = (event->writeCmd == WriteWebSocketBin);
-            val data = val(emscripten::typed_memory_view(
-                (size_t)event->buffer.size(),
-                reinterpret_cast<unsigned char *>(const_cast<char *>(event->buffer.data()))));
-            jsNet().call<bool>("wsSend", (unsigned)conn, data, isBin);
+            jsSendWs((uint32_t)conn, event->buffer.data(), event->buffer.size(), isBin);
         }
         else if (event->writeCmd == WriteWebSocketPing)
         {
@@ -492,7 +613,7 @@ void JZNetThread::onNetEvent(JZNetReqEvent *event)
         event->netCmd == JZNetReqEvent::Net_ShutdownWrite)
     {
         // 浏览器没有半关闭/排空语义: 统一按断开处理
-        jsNet().call<void>("abort", (unsigned)conn);
+        jsAbort((uint32_t)conn);
         deliverRes(object, conn, JZ_NET_EV_CLOSE, std::string(), -1);
         m_connMap.erase(conn);
         g_connExtra.erase(conn);

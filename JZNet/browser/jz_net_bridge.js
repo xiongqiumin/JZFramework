@@ -36,11 +36,21 @@
   // 排查桥接问题(事件没到 C++ / 到得不对)时打开
   var DEBUG = false;
 
+  // 无头浏览器/自动化里拿不到 console 时的旁路: 置成 '/log' 之类的地址, 桥的每一步都 POST 回去
+  // (test/net/ws/serve.py 有这个口子; 默认空 = 完全不发请求)
+  var DEBUG_URL = '';
+  function dbg(s) {
+    if (!DEBUG_URL || typeof fetch !== 'function') return;
+    var where = (typeof document !== 'undefined') ? 'main' : 'worker';
+    try { fetch(DEBUG_URL + '?line=' + encodeURIComponent('[bridge ' + where + '] ' + s)); } catch (e) { }
+  }
+
   function push(kind, conn, bytes, code) {
     var n = bytes ? bytes.length : 0;
     if (DEBUG && typeof console !== 'undefined')
       console.error('[jznet] push kind=' + kind + ' conn=' + conn + ' len=' + n);
     if (!n) {
+      dbg('push call kind=' + kind + ' conn=' + conn);
       Module.ccall('jz_net_on_event', null,
         ['number', 'number', 'number', 'number', 'number'],
         [kind, conn >>> 0, 0, 0, code || 0]);
@@ -144,36 +154,55 @@
         if (proto.length === 0) proto = undefined;
       }
       var ws;
+      dbg('wsOpen conn=' + conn + ' url=' + url + (proto ? ' proto=' + proto : ''));
       try {
         ws = proto ? new WebSocket(url, proto) : new WebSocket(url);
       } catch (e) {
+        dbg('wsOpen throw: ' + ((e && e.message) ? e.message : String(e)));
         pushText(K.WS_ERROR, conn, (e && e.message) ? e.message : String(e));
         return;
       }
       ws.binaryType = 'arraybuffer';
       wsConns.set(conn, ws);
 
-      ws.onopen = function () { push(K.WS_OPEN, conn, null, 0); };
+      ws.onopen = function () {
+        dbg('ws onopen conn=' + conn);
+        push(K.WS_OPEN, conn, null, 0);
+      };
       ws.onmessage = function (ev) {
+        var n = (typeof ev.data === 'string') ? ev.data.length : (ev.data.byteLength || 0);
+        dbg('ws onmessage conn=' + conn + ' len=' + n);
         if (typeof ev.data === 'string') push(K.WS_MSG, conn, enc.encode(ev.data), 1);
         else push(K.WS_MSG, conn, new Uint8Array(ev.data), 2);
       };
       ws.onclose = function (ev) {
+        dbg('ws onclose conn=' + conn + ' code=' + (ev.code || 0));
         wsConns.delete(conn);
         push(K.WS_CLOSE, conn, null, ev.code || 0);
       };
       ws.onerror = function () {
+        dbg('ws onerror conn=' + conn);
         pushText(K.WS_ERROR, conn, 'websocket error');
       };
     },
 
     wsSend: function (conn, bytes, isBinary) {
       var ws = wsConns.get(conn);
-      if (!ws || ws.readyState !== 1 /* OPEN */) return false;
+      if (!ws || ws.readyState !== 1 /* OPEN */) {
+        dbg('wsSend dropped conn=' + conn + ' state=' + (ws ? ws.readyState : 'none'));
+        return false;
+      }
       try {
-        ws.send(isBinary ? bytes : new TextDecoder().decode(bytes));
+        // ⚠ -pthread 构建里 wasm 线性内存是 SharedArrayBuffer, 传进来的 typed view 也是"shared",
+        //   而 WebSocket.send 明确拒绝 SharedArrayBuffer 视图("must not be shared")。
+        //   所以先拷一份普通 Uint8Array 再发。
+        var copy = new Uint8Array(bytes.length);
+        copy.set(bytes);
+        ws.send(isBinary ? copy : new TextDecoder().decode(copy));
+        dbg('wsSend conn=' + conn + ' len=' + copy.length + ' bin=' + isBinary);
         return true;
       } catch (e) {
+        dbg('wsSend throw: ' + e);
         return false;
       }
     },

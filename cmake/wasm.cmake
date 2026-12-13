@@ -59,3 +59,36 @@ include("${CMAKE_CURRENT_LIST_DIR}/../JZFramework.cmake")
 jzframework_use_modules(JZCore JZJson JZXml JZWidget JZNet SHARED_MODULES JZGame)
 
 message(STATUS "[JZFramework-wasm] 模块: ${JZFRAMEWORK_ADDED_MODULES} | JZGame(静态): ${JZ_SHARED_MODULES_BUILT}")
+
+# ---------------------------------------------------------------------------
+# wasm 宿主: JZNet 的 WebSocket 客户端(浏览器 ↔ 本机原生服务端联调, 见 test/net/ws)
+#   · -pthread / -sPROXY_TO_PTHREAD 由上面的全局链接选项给: main() 跑在 worker,
+#     主线程留给 DOM/WebSocket(jz_net_bridge.js 在那里跑);
+#   · INVOKE_RUN=0: 页面先把桥装好再 callMain, 否则第一次 wsOpen 时 JZNet 还没定义;
+#   · 产物 jznet_ws_client.{js,wasm,worker.js} 落在 <build>/bin, 由 test/net/ws/serve.py 提供页面。
+# ---------------------------------------------------------------------------
+set(_jz_ws_host_dir "${CMAKE_CURRENT_LIST_DIR}/../test/net/ws")
+if(EXISTS "${_jz_ws_host_dir}/wasm_client_main.cpp")
+    add_executable(jznet_ws_client "${_jz_ws_host_dir}/wasm_client_main.cpp")
+    target_link_libraries(jznet_ws_client PRIVATE JZFramework)
+    set_target_properties(jznet_ws_client PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    # -lembind: JZNetObjectBrowser 在主线程侧用 emscripten::val 调 JS 桥(val 依赖 embind 的
+    # _emval_*); JZWidget 的 Canvas2D 后端也会被静态库带进来, 同样要它。
+    # 桥本身由页面 <script> 引入(和 JZWidget 的 jz_browser_bridge.js 一样是"静态事实"):
+    # 所有 JS 调用都已经 MAIN_THREAD_EM_ASM 落到主线程, worker 里不需要桥副本。
+    target_link_options(jznet_ws_client PRIVATE
+        "-lembind"
+        "-sMODULARIZE=1" "-sEXPORT_NAME=JZNetWsClient"
+        "-sEXPORTED_FUNCTIONS=['_main','_jz_net_on_event','_malloc','_free']"
+        "-sEXPORTED_RUNTIME_METHODS=['ccall','callMain','HEAPU8']"
+        "-sINVOKE_RUN=0" "-sALLOW_MEMORY_GROWTH=1")
+    set_property(TARGET jznet_ws_client APPEND PROPERTY LINK_DEPENDS
+                 "${_jz_ws_host_dir}/index.html")
+    # 页面跟产物放同一目录: test/net/ws/serve.py 直接服务 <build>/bin 就有完整用例
+    add_custom_command(TARGET jznet_ws_client POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${_jz_ws_host_dir}/index.html" "${CMAKE_BINARY_DIR}/bin/index.html")
+    message(STATUS "[JZFramework-wasm] JZNet WS 联调宿主: jznet_ws_client(test/net/ws)")
+endif()
+unset(_jz_ws_host_dir)

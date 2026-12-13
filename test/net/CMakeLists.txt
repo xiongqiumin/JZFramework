@@ -1,5 +1,10 @@
 
 
+# wasm(浏览器)联调的本地服务端: JZNetServer 的 WebSocket 后端回声, 见 test/net/ws/。
+# 浏览器侧只有 WebSocket, 所以这条链路单独一个程序 + 页面(index.html/serve.py)来验证。
+add_executable(net_ws_echo_server ws/ws_echo_server.cpp)
+target_link_libraries(net_ws_echo_server JZFramework)
+
 add_executable(test_net net_test_common.cpp
 	test_http.cpp
 	test_localSocket.cpp

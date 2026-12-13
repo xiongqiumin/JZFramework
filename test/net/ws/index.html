@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>JZNet wasm 客户端(连本机 WebSocket 服务端)</title>
+<!--
+  wasm 侧跑同一套 JZNet 协议, 传输只有 WebSocket:
+    · jz_net_bridge.js 是真实 WebSocket 的那一侧, 必须写在产物**之前**(主线程上下文);
+      C++ 侧所有桥调用都经 MAIN_THREAD_EM_ASM 落到这个上下文执行;
+    · jznet_ws_client.js 是 test/net/ws/wasm_client_main.cpp 的 Emscripten 产物: main 被代理到
+      worker 线程, 主线程留给 DOM/WebSocket, 所以页面必须由带 COOP/COEP 头的服务器提供
+      (pthread 要 SharedArrayBuffer) —— 见 test/net/ws/serve.py。
+  参数走 query: ?url=ws://127.0.0.1:18111&token=...&want=3
+  结果: 每次 print / 结论都 POST 回 serve.py 的 /log /report, 便于无头浏览器之外取值。
+-->
+<script src="/bridge/jz_net_bridge.js"></script>
+<script src="jznet_ws_client.js"></script>
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var url = q.get('url') || 'ws://127.0.0.1:18111';
+  var token = q.get('token') || 'ws-transport-test-token';
+  var want = q.get('want') || '3';
+
+  function post(path, query) {
+    try { fetch(path + '?' + query); } catch (e) { /* 只用于测试页, 失败也不影响判定 */ }
+  }
+
+  globalThis.jzNetWsReport = function (ok, msg) {
+    post('/report', 'ok=' + (ok ? 1 : 0) + '&msg=' + encodeURIComponent(msg));
+  };
+
+  // 主线程里的任何异常都 POST 回去(无头浏览器拿不到 console)
+  globalThis.onerror = function (message, source, line) {
+    post('/log', 'line=' + encodeURIComponent('MAIN ERROR ' + message + ' @' + line));
+  };
+  globalThis.onunhandledrejection = function (e) {
+    post('/log', 'line=' + encodeURIComponent('MAIN REJECT ' + e.reason));
+  };
+
+
+
+  function logLine(t) {
+    post('/log', 'line=' + encodeURIComponent(t));
+  }
+
+  // 同一个对象既是工厂入参, 也是回灌时 jz_net_bridge.js 读的 Module(ccall/_malloc/HEAPU8)
+  var moduleArg = {
+    arguments: [url, token, want],
+    print: logLine,
+    printErr: logLine,
+    onAbort: function (what) { jzNetWsReport(0, 'abort: ' + what); },
+    onRuntimeInitialized: function () { logLine('runtime ready, heap=' + typeof Module.HEAPU8); }
+  };
+  globalThis.Module = moduleArg;
+
+  JZNetWsClient(moduleArg).then(function (M) {
+    globalThis.Module = M;
+    logLine('module loaded; heap=' + typeof M.HEAPU8 + ' isolated=' +
+            (typeof crossOriginIsolated !== 'undefined' ? crossOriginIsolated : '?'));
+    M.callMain(M.arguments);   // -sINVOKE_RUN=0: 桥就绪后再跑 main
+  }).catch(function (e) {
+    jzNetWsReport(0, 'load failed: ' + e);
+  });
+})();
+</script>
+</head>
+<body>
+<div id="hint">结果见服务端命令行(success/failure 都会 POST 回来)</div>
+</body>
+</html>

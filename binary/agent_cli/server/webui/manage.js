@@ -552,8 +552,9 @@
           } else if ((i = pick('data-cli-reset')) !== null) {
             const c = S.clis[i];
             if (c && confirm('重置 ' + c.agentId + ' 的 token？\n旧 token 立刻失效，那台 cli 要改成新 token 才能再上线。')) {
-              cliPost({ action: 'reset', agentId: c.agentId })
-                .then(function (r) { cliTokenDialog(c.agentId, r.token); loadClis(); })
+              const tok = randomCliToken();
+              cliPost({ action: 'reset', agentId: c.agentId, token: tok })
+                .then(function (r) { cliTokenDialog(c.agentId, c.name, r.token); loadClis(); })
                 .catch(function (err) { JZ.toast(err.message, 'fail'); });
             }
           } else if ((i = pick('data-cli-toggle')) !== null) {
@@ -579,33 +580,73 @@
     });
   }
 
-  // 注册一台 cli: 填 id(= cli 配置里的 server.agentId) → server 发一个独立 token, 只显示这一次
+  // token 是握手派生密钥的密码串, 不要求十六进制: 任意 8~256 位可见 ASCII(不含空格)即可
+  const TOKEN_RE = /^[\x21-\x7e]{8,256}$/;
+
+  // 随机 token: 32 字节 -> 64 位十六进制(只是"随手给一个够长的串", 不是格式要求)
+  function randomCliToken() {
+    const n = 32;
+    const buf = new Uint8Array(n);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(buf);
+    } else {
+      for (let i = 0; i < n; i++) buf[i] = Math.floor(Math.random() * 256);
+    }
+    let out = '';
+    for (let i = 0; i < n; i++) out += (buf[i] < 16 ? '0' : '') + buf[i].toString(16);
+    return out;
+  }
+
+  // 注册一台 cli: 填 id(= cli 配置里的 server.agentId) + 名称 + token(页面随机生成, 也可自己改)
   function cliRegisterDialog() {
-    dialog('注册 CLI', '<p class="jz-label" style="margin-top:0">注册后 server 生成这台 cli 专用的接入 token；' +
-      '把它写进那台机器配置的 <code>server.token</code>（<code>server.agentId</code> 与本页的 id 一致）才能上线。' +
+    dialog('注册 CLI',
+      '<p class="jz-label" style="margin-top:0">注册后这台 cli 才有接入 token；' +
+      '把 id 与 token 一起写进那台机器配置的 <code>server.agentId</code> / <code>server.token</code> 才能上线。' +
       'token 只显示这一次，丢了就重置。</p>' +
-      '<div style="display:flex;gap:8px;margin-bottom:8px">' +
-        '<input class="jz-input" id="cliId" style="flex:1" placeholder="cli id，如 tencent-1 / win-exec-1">' +
-        '<input class="jz-input" id="cliName" style="flex:1" placeholder="显示名（可空）">' +
-      '</div>',
+      '<div class="fld"><div class="jz-label">CLI ID（= server.agentId）</div>' +
+        '<input class="jz-input" id="cliId" placeholder="如 tencent-1 / win-exec-1（字母/数字/.-_）"></div>' +
+      '<div class="fld"><div class="jz-label">名称（显示名）</div>' +
+        '<input class="jz-input" id="cliName" placeholder="可空，默认与 id 相同"></div>' +
+      '<div class="fld"><div class="jz-label">Token</div>' +
+        '<div class="fld-row">' +
+          '<input class="jz-input" id="cliToken" style="flex:1;font-family:var(--jz-mono)" ' +
+            'placeholder="8~256 位字符，可点「随机」重摇">' +
+          '<button class="jz-btn jz-btn--ghost" id="cliTokenRand">随机</button>' +
+        '</div></div>',
       '<button class="jz-btn jz-btn--primary" id="cliRegOk">注册</button>' +
       '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+
+    $('cliToken').value = randomCliToken();
+    $('cliTokenRand').addEventListener('click', function () {
+      $('cliToken').value = randomCliToken();
+    });
     $('cliRegOk').addEventListener('click', function () {
       const id = ($('cliId').value || '').trim();
       const nm = ($('cliName').value || '').trim();
+      const tk = ($('cliToken').value || '').trim();
       if (!id) { JZ.toast('cli id 不能为空', 'fail'); return; }
-      cliPost({ action: 'register', agentId: id, name: nm })
-        .then(function (r) { cliTokenDialog(r.agentId, r.token); loadClis(); })
+      if (!tk) { JZ.toast('token 不能为空（点「随机」生成一个）', 'fail'); return; }
+      if (!TOKEN_RE.test(tk)) {
+        JZ.toast('token 只能 8~256 位可见 ASCII 字符（不含空格/中文）', 'fail');
+        return;
+      }
+      cliPost({ action: 'register', agentId: id, name: nm, token: tk })
+        .then(function (r) { cliTokenDialog(r.agentId, nm || r.agentId, r.token); loadClis(); })
         .catch(function (err) { JZ.toast(err.message, 'fail'); });
     });
   }
 
   // 只显示一次的 token: 复制走剪贴板(和邀请链接同一个 copyText)
-  function cliTokenDialog(agentId, token) {
-    dialog('cli 接入 token', '<p class="jz-label" style="margin-top:0">把这段填进 <b>' + JZ.esc(agentId) +
-      '</b> 这台机器配置的 <code>server.token</code>，然后重启 agent_cli。' +
-      '<b>关掉就看不到了</b>（丢了就重置）。</p>' +
-      '<pre id="cliTokBox" style="white-space:pre-wrap;word-break:break-all">' + JZ.esc(token) + '</pre>',
+  function cliTokenDialog(agentId, name, token) {
+    dialog('cli 接入 token',
+      '<div class="kv" style="margin-bottom:6px">' +
+        '<div><b>ID</b>' + JZ.esc(agentId) + '</div>' +
+        '<div><b>名称</b>' + JZ.esc(name || agentId) + '</div>' +
+      '</div>' +
+      '<div class="jz-label">Token</div>' +
+      '<div class="token-box" id="cliTokBox">' + JZ.esc(token) + '</div>' +
+      '<div class="kv" style="color:var(--jz-text-dim)">填进这台机器配置的 <code>server.token</code>，然后重启 agent_cli。' +
+      '<b>关掉就看不到了</b>（丢了就重置）。</div>',
       '<button class="jz-btn jz-btn--primary" id="cliTokCopy">复制</button>' +
       '<button class="jz-btn jz-btn--ghost" data-close="1">关闭</button>');
     $('cliTokCopy').addEventListener('click', function () {

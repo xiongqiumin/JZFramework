@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -346,11 +347,12 @@ def register_cli(base: str, agent_id: str, name: str = "") -> str:
 
     以前所有 cli 共用一个 hub.token, 连上就自动登记; 现在 server 只认注册过的 cli,
     token 每台一份, 在握手阶段(按 cli 明文自报的 id)校验。
+    token 由调用方给(管理台页面同样是页面随机生成), server 不再自己摇。
     """
+    token = secrets.token_hex(32)        # 与页面「随机」同形状: 32 字节 -> 64 位十六进制
     j = http_json(base + "/api/admin/clis",
-                  {"action": "register", "agentId": agent_id, "name": name}, 10.0)
-    token = j.get("token") or ""
-    if not token:
+                  {"action": "register", "agentId": agent_id, "name": name, "token": token}, 10.0)
+    if (j.get("token") or "") != token:
         raise RuntimeError("注册 cli 失败: " + json.dumps(j, ensure_ascii=False))
     return token
 

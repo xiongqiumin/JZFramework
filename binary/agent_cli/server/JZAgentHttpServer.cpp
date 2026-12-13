@@ -2289,6 +2289,8 @@ void JZAgentHttpServer::touchKnown(const KnownAgent &info)
 // cli 接入注册表: 只有这里登记过的 cli 才能连上控制面(表里没有 = 连不上)。
 //   控制面在**握手阶段**就要 token(cliTokenFor), 管理台在**网页上**增删改(registerCli 等)。
 // ---------------------------------------------------------------------------
+// 唯一的"server 自己摇 token"的地方: inproc cli(server 自己拉起、没有页面参与)。
+// 管理台注册/重置的 token 一律由页面给(见 cliTokenOk)。
 std::string JZAgentHttpServer::newCliToken()
 {
     return jzAuthRandomToken(32);     // 32 字节随机 -> 64 位 hex
@@ -2310,6 +2312,22 @@ static bool cliIdOk(const std::string &id)
     return true;
 }
 
+// token 由**调用方**给(管理台页面随机生成 / 手工填): server 自己不再摇随机数。
+// token 只是握手派生密钥的密码串(JZNet 侧 "JZ"+nonce+token 喂 ChaCha20), 不要求某种编码;
+// 只限"8~256 位可见 ASCII": 能塞进 JSON/配置/日志而不用操心转义与编码。
+static bool cliTokenOk(const std::string &token)
+{
+    if (token.size() < 8 || token.size() > 256)
+        return false;
+    for (size_t i = 0; i < token.size(); ++i)
+    {
+        const unsigned char c = (unsigned char)token[i];
+        if (c < 0x21 || c > 0x7E)          // 空格/控制字符/中文一律不收
+            return false;
+    }
+    return true;
+}
+
 std::string JZAgentHttpServer::cliTokenFor(const std::string &agentId) const
 {
     if (agentId.empty())
@@ -2324,7 +2342,7 @@ std::string JZAgentHttpServer::cliTokenFor(const std::string &agentId) const
 }
 
 std::string JZAgentHttpServer::registerCli(const std::string &agentId, const std::string &name,
-                                           std::string &error)
+                                           const std::string &token, std::string &error)
 {
     error.clear();
     if (agentId.empty())
@@ -2335,6 +2353,11 @@ std::string JZAgentHttpServer::registerCli(const std::string &agentId, const std
     if (!cliIdOk(agentId))
     {
         error = "cli id 只能用字母/数字/.-_ 且不超过 64 字符: " + agentId;
+        return std::string();
+    }
+    if (!cliTokenOk(token))
+    {
+        error = "token 必传, 8~256 位可见 ASCII 字符(不含空格/中文; 管理台页面会随机生成一个)";
         return std::string();
     }
 
@@ -2351,7 +2374,7 @@ std::string JZAgentHttpServer::registerCli(const std::string &agentId, const std
     a.agentId = agentId;
     if (!name.empty())
         a.name = name;
-    a.token = newCliToken();
+    a.token = token;
     a.enabled = true;
     if (a.lastSeen == 0)
         a.lastSeen = JZDateTime::currentMSecsSinceEpoch();
@@ -2361,7 +2384,8 @@ std::string JZAgentHttpServer::registerCli(const std::string &agentId, const std
     return a.token;
 }
 
-std::string JZAgentHttpServer::resetCliToken(const std::string &agentId, std::string &error)
+std::string JZAgentHttpServer::resetCliToken(const std::string &agentId, const std::string &token,
+                                             std::string &error)
 {
     error.clear();
     auto it = m_known.find(agentId);
@@ -2370,7 +2394,12 @@ std::string JZAgentHttpServer::resetCliToken(const std::string &agentId, std::st
         error = "这台 cli 还没注册: " + agentId;
         return std::string();
     }
-    it->second.token = newCliToken();
+    if (!cliTokenOk(token))
+    {
+        error = "token 必传, 8~256 位可见 ASCII 字符(不含空格/中文; 管理台页面会随机生成一个)";
+        return std::string();
+    }
+    it->second.token = token;
     it->second.enabled = true;
     saveAgentStore();
     // 旧 token 立刻失效: 在线的那条连接拿到的是旧密钥, 直接断掉让它带新 token 重连
@@ -5003,7 +5032,7 @@ bool JZAgentHttpServer::spawnAgent(const string &name)
         if (!token.empty())
             return token;
         std::string regErr;
-        token = registerCli(agentId, agentId, regErr);
+        token = registerCli(agentId, agentId, newCliToken(), regErr);
         if (token.empty())
             jzWarning() << "inproc cli 上线失败(注册表里没有可用 token):" << regErr.c_str();
         else

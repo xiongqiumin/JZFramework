@@ -68,4 +68,9 @@
     background: var(--jz-panel-2); padding: 10px; border-radius: 6px;
     word-break: break-all; user-select: all; margin: 8px 0;
   }
+  /* 弹窗里的表单行: 标签在上, 控件在下(fld-row = 输入框 + 按钮同行) */
+  .fld { margin-bottom: 10px; }
+  .fld > .jz-label { display: block; margin: 0 0 4px; }
+  .fld-row { display: flex; gap: 8px; align-items: center; }
+  .fld-row > .jz-btn { flex: none; }
   .empty { color: var(--jz-text-dim, #8b93a3); font-size: 12.5px; padding: 20px 0; }

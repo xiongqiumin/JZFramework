@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import shutil
 import sys
 import tempfile
@@ -162,10 +163,12 @@ def run_case(agent_cli: str, agent_server: str, root: str) -> None:
         log("[OK] 注册后上线, 注册表字段正常")
 
         # ---- 3) 重置 token: 踢掉在线连接, 旧 token 连不回来 ----
-        new_token = http_json(base + "/api/admin/clis",
-                              {"action": "reset", "agentId": AGENT_ID}, 10.0).get("token") or ""
-        if not new_token or new_token == token:
-            raise AssertionError("重置没有给新 token")
+        new_token = secrets.token_hex(32)          # 与页面「随机」同形状(token 由调用方给)
+        got = http_json(base + "/api/admin/clis",
+                        {"action": "reset", "agentId": AGENT_ID, "token": new_token},
+                        10.0).get("token") or ""
+        if got != new_token:
+            raise AssertionError("重置没有采用调用方给的 token: " + got)
         if not wait_offline(base, AGENT_ID, 15):
             raise AssertionError("重置 token 后在线连接没被断开")
         if wait_online(base, AGENT_ID, 8):

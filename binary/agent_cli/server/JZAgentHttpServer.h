@@ -287,6 +287,7 @@ public:
     // CLI 管理: 一台 cli 的远端节点清单(link 模式 agent_node, 定义真源在 server)。
     //   GET  /api/admin/clis                 → {clis:[{agentId,online,modelName,nodes,runtime}]}
     //   POST /api/admin/clis {agentId,nodes} → 覆盖保存(落 agents.json) + 在线即刻 nodeConfig 下发
+    //   POST /api/admin/clis {action:register|reset, agentId, name?, token} ← token 必传(页面随机生成)
     void onApiAdminClis(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiAdminBilling(JZHttpServerClient *client, const JZHttpRequest &req);    // 群聊计费统计
     void onApiAdminChatContext(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊上下文(查看/重置/压缩)
@@ -706,12 +707,14 @@ private:
 
     // ---- cli 接入注册表(只有登记过的 cli 才能连上控制面) ----
     std::string cliTokenFor(const std::string &agentId) const;   // 未注册/已停用 → 空
+    // token 一律由调用方给(管理台页面随机生成 / 手工填), server 不自己摇
     std::string registerCli(const std::string &agentId, const std::string &name,
-                            std::string &error);                 // 新建/补齐注册, 返回新 token
-    std::string resetCliToken(const std::string &agentId, std::string &error);
+                            const std::string &token, std::string &error);
+    std::string resetCliToken(const std::string &agentId, const std::string &token,
+                              std::string &error);
     bool setCliEnabled(const std::string &agentId, bool enabled, std::string &error);
     bool removeCli(const std::string &agentId, std::string &error);
-    static std::string newCliToken();        // 32 字节十六进制(与 openssl rand -hex 32 同量级)
+    static std::string newCliToken();        // 只给 inproc 自动注册用(页面注册由页面给 token)
 };
 
 #endif // !JZ_AGENT_CLI_SERVER_H_

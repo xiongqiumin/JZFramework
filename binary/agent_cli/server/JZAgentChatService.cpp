@@ -1453,8 +1453,8 @@ void JZAgentHttpServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpR
 //     · 节点清单: hello 之后 / 后台保存时经控制面 nodeConfig 包下发
 //   GET  /api/admin/clis → {clis:[{agentId,enabled,online,...,nodes,runtime}]}
 //   POST /api/admin/clis {action,...}:
-//     register {agentId,name} → {ok,token}    ← token 只在这一刻返回(落进 cli 的 server.token)
-//     reset    {agentId}      → {ok,token}
+//     register {agentId,name,token} → {ok,token}   ← token 必传(页面随机生成); 明文只在这一刻返回
+//     reset    {agentId,token}     → {ok,token}
 //     enable / disable {agentId}
 //     delete   {agentId}                       ← 注销(在线则立刻断开)
 //     nodes    {agentId,nodes}                 ← 覆盖保存 + 在线即刻下发
@@ -1545,9 +1545,11 @@ void JZAgentHttpServer::onApiAdminClis(JZHttpServerClient *client, const JZHttpR
     if (action == "register" || action == "reset")
     {
         string err;
+        // token 必传(页面随机生成 / 手工填), 空或不合规 -> 400
+        const string reqToken = str_trimmed(body.get("token", "").asString());
         const string token = (action == "register")
-            ? registerCli(agentId, str_trimmed(body.get("name", "").asString()), err)
-            : resetCliToken(agentId, err);
+            ? registerCli(agentId, str_trimmed(body.get("name", "").asString()), reqToken, err)
+            : resetCliToken(agentId, reqToken, err);
         if (token.empty())
         {
             respondJson(client, req, 400, Json::Value(err));

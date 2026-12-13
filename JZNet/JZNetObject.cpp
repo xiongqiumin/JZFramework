@@ -893,7 +893,17 @@ void JZNetThread::onNetEvent(JZNetReqEvent* event)
         }
         else if(event->netCmd == JZNetReqEvent::Net_Close)
         {
-            c->is_closing = 1;
+            // WebSocket: 先发一帧 CLOSE(对端看到 1000 正常关闭), 排空后再断 TCP;
+            // 裸 TCP: 立即关(与原来一致)。
+            if (c->is_websocket)
+            {
+                mg_ws_send(c, "", 0, WEBSOCKET_OP_CLOSE);
+                c->is_draining = 1;
+            }
+            else
+            {
+                c->is_closing = 1;
+            }
         }
         else if (event->netCmd == JZNetReqEvent::Net_ShutdownWrite)
         {

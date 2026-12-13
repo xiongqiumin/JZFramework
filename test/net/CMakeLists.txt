@@ -8,6 +8,8 @@ add_executable(test_net net_test_common.cpp
 	test_net_addr.cpp
 	test_netServer.cpp
 	test_net_crypto.cpp
+	test_net_ws.cpp
+	test_portable_crypto.cpp
 	test_tcp.cpp
 	test_udp.cpp
 	test_webSocket.cpp)

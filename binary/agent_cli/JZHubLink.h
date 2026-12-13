@@ -19,8 +19,10 @@ class JZTimer;
 //
 // 角色: server 是 server(JZNetServer), cli 是 client(JZNetClient)。
 //   - 出站连接 ⇒ 内网机器不用 frp、不用端口映射, server 也不要知道 cli 的地址;
-//   - 握手 token 只派生加密密钥(JZNet 不比对内容), 所以**必须**靠 hello/helloAck
-//     的 3s 超时给出"token 或端口不对"的明确错误;
+//   - 握手口令(hubToken)只派生加密密钥(JZNet 不比对内容): 两端不一致的表现是"包解不开、
+//     永远不上线", 写错时只能靠这里的状态/日志判断;
+//   - 能不能上线由应用层 hello 定: hello 带上这台 cli 自己的 token, server 查注册表核对,
+//     不通过就回 helloAck(ok=false, error 说明原因)并断开;
 //   - 断线按 1/2/4/…/30s 退避重连, 重连后重新 hello(server 侧重建视图)。
 //
 // 任务上行/下行:
@@ -43,6 +45,11 @@ public:
         std::map<std::string, int32_t> modelWindows;  // 各模型窗口
         std::string host;         // server 地址
         int port = 8090;
+        // 控制面传输口令(与 server config 的 hub.token 一致): 只派生 ChaCha20 密钥, 空 = 明文。
+        // 它是**所有 cli 共用的一份**, 不认身份。
+        std::string hubToken;
+        // 这台 cli 自己的接入 token(管理台「CLI」页注册时发的): 随 hello 上报, server 按
+        // agentId 查注册表核对 —— 身份与凭据都在应用层。
         std::string token;
     };
 

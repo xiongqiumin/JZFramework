@@ -59,6 +59,10 @@ LLM_JSON = "test_llm.json"
 #   所以这里不重复教它怎么用 —— 真模型能不能只凭这句话完成, 正是这个用例要测的。
 PROMPT = "把 nodeA 工作区里的 secret.txt 内容原样写到 nodeB 工作区的 answer.txt 里。"
 
+# 控制面传输口令(server 的 hub.token / cli 的 server.hubToken): 只派生加密密钥, 不认身份。
+# 同一个测试进程内固定一份, server 与它拉的 cli 必须一致(各用例也 import 这个值)。
+HUB_TOKEN = "hub-" + secrets.token_hex(16)
+
 
 def log(msg: str = "") -> None:
     try:
@@ -345,8 +349,8 @@ def login_admin(base: str) -> str:
 def register_cli(base: str, agent_id: str, name: str = "") -> str:
     """在管理台注册一台 cli, 返回它**自己**的接入 token。
 
-    以前所有 cli 共用一个 hub.token, 连上就自动登记; 现在 server 只认注册过的 cli,
-    token 每台一份, 在握手阶段(按 cli 明文自报的 id)校验。
+    传输层只有一份 HUB_TOKEN(两端一致才加密); 这台 cli 自己的 token 随 hello 上报,
+    server 按 agentId 查注册表核对 —— 不在表里/停用/对不上都上不了线。
     token 由调用方给(管理台页面同样是页面随机生成), server 不再自己摇。
     """
     token = secrets.token_hex(32)        # 与页面「随机」同形状: 32 字节 -> 64 位十六进制
@@ -554,8 +558,9 @@ def main(argv=None) -> int:
             "allowPackageManager": False, "allowNetwork": False, "unrestricted": False,
         },
         "network": {"enabled": False},
-        # token 留空: 起 cli 之前用注册回来的那台独立 token 补上(见 set_cli_token)
-        "server": {"host": "127.0.0.1", "port": port_hub, "token": "", "agentId": agent_id},
+        # hubToken = 传输口令(两端一致); token 留空: 起 cli 之前用注册回来的那台独立 token 补上
+        "server": {"host": "127.0.0.1", "port": port_hub, "hubToken": HUB_TOKEN,
+                   "token": "", "agentId": agent_id},
         "http": {"bind": "127.0.0.1", "port": port_cli_http, "token": ""},
     })
 
@@ -565,7 +570,7 @@ def main(argv=None) -> int:
         "logFile": fwd(os.path.join(logs, "server.log")),
         # 本机回归不备证书: 显式关掉 TLS(仅测试)
         "http": {"bind": "127.0.0.1", "port": port_http, "ssl": {"enabled": False}},
-        "hub": {"bind": "127.0.0.1", "port": port_hub},
+        "hub": {"bind": "127.0.0.1", "port": port_hub, "token": HUB_TOKEN},
         "agents": [],
     })
     # server 的 /api/* 要登录会话: 先初始化管理员(客户端拿不到免鉴权入口)

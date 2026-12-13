@@ -16,8 +16,8 @@ JZInprocCli::~JZInprocCli()
 }
 
 bool JZInprocCli::startCli(const std::string &configPath, const std::string &agentName,
-                           const std::string &hubHost, int hubPort, CliTokenFn tokenFn,
-                           const std::vector<std::string> &extraTools,
+                           const std::string &hubHost, int hubPort, const std::string &hubToken,
+                           CliTokenFn tokenFn, const std::vector<std::string> &extraTools,
                            std::string &error)
 {
     // 配置解析放在调用线程: 这里只是读文件 + 填结构体, 不碰任何 JZ 对象,
@@ -30,6 +30,7 @@ bool JZInprocCli::startCli(const std::string &configPath, const std::string &age
     // 否则会出现"进程内跑着, 却连到别的服务器"这种事故。
     config.server.host = hubHost;
     config.server.port = hubPort;
+    config.server.hubToken = hubToken;
     if (config.server.agentId.empty())
         config.server.agentId = agentName;
     // 每台 cli 各用自己的 token: 按最终 agentId 现取(注册表在 server 侧)
@@ -50,6 +51,7 @@ bool JZInprocCli::startCli(const std::string &configPath, const std::string &age
     m_agentName = agentName;
     m_hubHost = hubHost;
     m_hubPort = hubPort;
+    m_hubToken = hubToken;
     m_tokenFn = tokenFn;
     m_extraTools = extraTools;
 
@@ -92,6 +94,7 @@ void JZInprocCli::run()
     }
     config.server.host = m_hubHost;
     config.server.port = m_hubPort;
+    config.server.hubToken = m_hubToken;
     if (config.server.agentId.empty())
         config.server.agentId = m_agentName;
     // token 每次起线程现取: 管理员重置过 token / 停用过, 重启这台 cli 就按最新注册表走

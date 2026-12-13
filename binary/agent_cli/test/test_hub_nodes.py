@@ -38,7 +38,7 @@ import uuid
 # 复用 remote_ssh 用例里的 mock 模型与工具函数(同一目录, 一起维护)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    PROMPT, free_port, fwd, http_json, init_admin, kill_all, log, login_admin,
+    HUB_TOKEN, PROMPT, free_port, fwd, http_json, init_admin, kill_all, log, login_admin,
     register_cli, set_cli_nodes, set_cli_token, start_mock_llm, start_proc,
     wait_server_agent, wait_server_nodes_online, wait_tcp, write_json,
 )
@@ -153,8 +153,9 @@ def main(argv=None) -> int:
             "allowPackageManager": False, "allowNetwork": False, "unrestricted": False,
         },
         "network": {"enabled": False},
-        # token 留空: 起 cli 之前用注册回来的那台独立 token 补上(见 set_cli_token)
-        "server": {"host": "127.0.0.1", "port": port_hub, "token": "", "agentId": agent_id},
+        # hubToken = 传输口令(两端一致); token 留空: 起 cli 之前用注册回来的那台独立 token 补上
+        "server": {"host": "127.0.0.1", "port": port_hub, "hubToken": HUB_TOKEN,
+                   "token": "", "agentId": agent_id},
         "http": {"bind": "127.0.0.1", "port": port_cli_http, "token": ""},
     })
 
@@ -164,7 +165,7 @@ def main(argv=None) -> int:
         "dataDir": fwd(data_dir),
         # 本机回归不备证书: 这里显式关掉 TLS(仅测试; mTLS 客户端证书已移除)
         "http": {"bind": "127.0.0.1", "port": port_http, "ssl": {"enabled": False}},
-        "hub": {"bind": "127.0.0.1", "port": port_hub},
+        "hub": {"bind": "127.0.0.1", "port": port_hub, "token": HUB_TOKEN},
         "agents": [],
     })
     init_admin(data_dir)      # /api/* 要登录会话

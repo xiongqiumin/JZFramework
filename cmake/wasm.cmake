@@ -18,7 +18,10 @@
 #   * JZWidget 在 EMSCRIPTEN 下只编 browser/ 的三个后端(见 JZWidget.cmake), 主源列表里
 #     JZWindow/JZScreen/JZAbstractTextEdit/... 还带 Win32 实现, 没有 __EMSCRIPTEN__ 分支;
 #   * 所以 JZGame 目前只编到**静态库**, 链接出完整应用还缺上面那批平台分支;
-#   * 未纳入: JZNet/JZHttpServer/JZJSEngine(依赖 mongoose/quickjs/系统 OpenSSL)、
+#   * JZNet 已纳入: 浏览器侧传输只有 WebSocket(JZNetClient), 监听服务端只"能编不可用"
+#     (浏览器不能开监听); JZNet 包协议的加密用纯 C++ 的 SHA256 + ChaCha20-Poly1305
+#     (JZCore/crypto/JZPortableCrypto.*, wasm 下经 JZWebCrypto.cpp 接到 JZCrypto 的接口上);
+#   * 未纳入: JZHttpServer/JZJSEngine(依赖 mongoose/quickjs/系统 OpenSSL)、
 #     JZCv(OpenCV + ONNX Runtime)、JZAudio/JZCamera/... (平台设备)。
 # =============================================================================
 # 由根 CMakeLists.txt 的 -DBUILD_WASM=ON 打开; 这里再判一次, 让本文件单独被

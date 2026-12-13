@@ -1257,8 +1257,8 @@ bool JZAgentHttpServer::start(std::string &error)
     // 控制面(JZNet)独立成 JZAgentCliServer: 传输 + cli 域业务(收包分发)都在那边;
     // 本类只监听它的信号做 HTTP 域收尾, 不直接碰 hub 包、不反向调 cli 类的业务。
     m_cliLink = new JZAgentCliServer();
-    // 接入凭据: 注册表就是本类的 m_known(agents.json), 控制面在**握手阶段**按明文 id 问这里要 token。
-    // 返回空 = 未注册/已停用 → 握手直接拒, 连 hello 都走不到。
+    // 接入凭据: 注册表就是本类的 m_known(agents.json), 控制面在**应用层 hello** 时按 agentId
+    // 问这里要这台 cli 的 token。返回空 = 未注册/已停用 → hello 直接判失败并断开。
     m_cliLink->setCliTokenProvider([this](const std::string &cliId)
     {
         return cliTokenFor(cliId);
@@ -1326,9 +1326,9 @@ bool JZAgentHttpServer::start(std::string &error)
         req.text = text;
         onCliBotCallReq(conn, req);
     });
-    // 注册表先载盘再开监听: 控制面握手要问它要 token, 空表 = 谁都被拒。
+    // 注册表先载盘再开监听: 控制面收到 hello 时要问它要 token, 空表 = 谁都被拒。
     loadAgentStore();
-    if (!m_cliLink->startHub(m_config.hub.bind, m_config.hub.port, error))
+    if (!m_cliLink->startHub(m_config.hub.bind, m_config.hub.port, m_config.hub.token, error))
         return false;
     // 5s 巡检(心跳回收/卡死任务/卡死 fs/鉴权过期/SSE 心跳): 与控制面一起起来
     m_reapTimer = new JZTimer(this);
@@ -1365,7 +1365,7 @@ void JZAgentHttpServer::onCliHello(uint64_t conn, const JZHubPackHello &hello)
         return;
 
     // 更新注册表里的那一条(离线后列表仍然认得出这台)。
-    // ⚠ 只更新、不新建: 表里没有的 cli 在握手阶段就被拒了, 不存在"见过就记一条"。
+    // ⚠ 只更新、不新建: 表里没有的 cli 在 hello 校验时就被拒了, 不存在"见过就记一条"。
     KnownAgent known;
     known.agentId = agent->agentId;
     known.name = agent->name;
@@ -2256,7 +2256,7 @@ void JZAgentHttpServer::saveAgentStore()
 }
 
 // hello 之后的档案更新: **只更新已注册的那一条**, 永不新建。
-// (能走到这里的一定是握手阶段就查到 token 的 id; 这里再挡一次是防边角路径把表写脏。)
+// (能走到这里的一定是 hello 里 token 核对通过的 id; 这里再挡一次是防边角路径把表写脏。)
 void JZAgentHttpServer::touchKnown(const KnownAgent &info)
 {
     auto it = m_known.find(info.agentId);
@@ -2286,8 +2286,8 @@ void JZAgentHttpServer::touchKnown(const KnownAgent &info)
 }
 
 // ---------------------------------------------------------------------------
-// cli 接入注册表: 只有这里登记过的 cli 才能连上控制面(表里没有 = 连不上)。
-//   控制面在**握手阶段**就要 token(cliTokenFor), 管理台在**网页上**增删改(registerCli 等)。
+// cli 接入注册表: 只有这里登记过的 cli 才被控制面接受(表里没有 = hi 也上不了线)。
+//   控制面在**应用层 hello** 里要 token(cliTokenFor), 管理台在**网页上**增删改(registerCli 等)。
 // ---------------------------------------------------------------------------
 // 唯一的"server 自己摇 token"的地方: inproc cli(server 自己拉起、没有页面参与)。
 // 管理台注册/重置的 token 一律由页面给(见 cliTokenOk)。
@@ -2313,7 +2313,7 @@ static bool cliIdOk(const std::string &id)
 }
 
 // token 由**调用方**给(管理台页面随机生成 / 手工填): server 自己不再摇随机数。
-// token 只是握手派生密钥的密码串(JZNet 侧 "JZ"+nonce+token 喂 ChaCha20), 不要求某种编码;
+// token 是这台 cli 的身份凭据(hello 里核对), 不要求某种编码;
 // 只限"8~256 位可见 ASCII": 能塞进 JSON/配置/日志而不用操心转义与编码。
 static bool cliTokenOk(const std::string &token)
 {
@@ -2334,7 +2334,7 @@ std::string JZAgentHttpServer::cliTokenFor(const std::string &agentId) const
         return std::string();
     auto it = m_known.find(agentId);
     if (it == m_known.end())
-        return std::string();     // 没注册: 没有密钥可派生, 握手直接拒
+        return std::string();     // 没注册: hello 里没有可核对的 token, 上线直接拒
     const KnownAgent &a = it->second;
     if (!a.enabled)
         return std::string();     // 已停用: 同上
@@ -2444,7 +2444,7 @@ bool JZAgentHttpServer::removeCli(const std::string &agentId, std::string &error
         error = "没有这条记录: " + agentId;
         return false;
     }
-    // 在线就先断开: 断掉后 token 也没了, 它重连会被握手拒(不会带档案回来)
+    // 在线就先断开: 断了它重连时 hello 会被拒(注册表里已经没有这条)
     const uint64_t conn = m_cliLink->connOf(agentId);
     if (conn != 0)
         m_cliLink->closeConnection(conn);
@@ -5041,7 +5041,7 @@ bool JZAgentHttpServer::spawnAgent(const string &name)
         return token;
     };
     if (!inst->inproc->startCli(cfgPath, inst->cfg.name,
-                                "127.0.0.1", m_config.hub.port, tokenFor,
+                                "127.0.0.1", m_config.hub.port, m_config.hub.token, tokenFor,
                                 inst->cfg.tools, err))
     {
         inst->state = JZCliAgent_Stopped;

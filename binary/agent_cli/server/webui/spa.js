@@ -33,7 +33,7 @@
     '/manage': {
       key: 'manage', frag: 'manage', admin: true, title: '管理后台',
       css: ['/views/manage.css?v=2'],
-      scripts: ['/manage.js?v=14']
+      scripts: ['/manage.js?v=15']
     },
     '/agent': {
       key: 'agent', frag: 'agent', admin: true, title: '控制台',

@@ -977,7 +977,8 @@ void JZAgentCli::startServerLink()
             cfg.modelWindows[m.name] = m.contextWindow;
     cfg.host = m_config.server.host;
     cfg.port = m_config.server.port;
-    cfg.token = m_config.server.token;
+    cfg.hubToken = m_config.server.hubToken;   // 传输层口令(所有 cli 共用)
+    cfg.token = m_config.server.token;         // 这台 cli 自己的接入 token(hello 里上报)
 
     m_hub = new JZHubLink(cfg, this);
     m_hub->setNodesProvider([this]() { return nodesStruct(); });

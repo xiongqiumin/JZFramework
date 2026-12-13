@@ -26,7 +26,7 @@ class CliLogObserver;
 // 那个子进程方案要自己看护孤儿、跨进程收日志, 杀掉还等于丢现场。
 //
 // 职责只有三件:
-//   · 编辑 exe 同目录 config.json 的 server.host/port/token/agentId;
+//   · 编辑 exe 同目录 config.json 的 server.host/port/hubToken/token/agentId;
 //   · 启动 / 停止那个 cli 线程, 状态栏显示"运行中(在线/未连接)";
 //   · 关窗或系统最小化 -> 收进托盘, 托盘菜单: 显示 / 启动 / 停止 / 退出。
 //
@@ -73,7 +73,8 @@ private:
     JZLabel *m_statusLabel = nullptr;
     JZLineEdit *m_addrEdit = nullptr;
     JZLineEdit *m_agentEdit = nullptr;
-    JZLineEdit *m_tokenEdit = nullptr;
+    JZLineEdit *m_hubTokenEdit = nullptr;   // 传输口令(server 的 hub.token)
+    JZLineEdit *m_tokenEdit = nullptr;      // 这台 cli 自己的接入 token
     JZPushButton *m_startBtn = nullptr;
     JZPushButton *m_stopBtn = nullptr;
     JZPushButton *m_trayBtn = nullptr;

@@ -37,12 +37,12 @@ public:
     typedef std::function<std::string(const std::string &agentId)> CliTokenFn;
 
     // 准备并启动线程。configPath = agent_cli 的配置文件(与独立 exe 用的那份完全一样);
-    // hubHost/hubPort = 本机控制面, 会**覆盖**配置里的 server.*(inproc 的 cli
-    // 只能连自己这台 server); token 由 tokenFn 按最终 agentId 现取(server 侧注册表)。
+    // hubHost/hubPort/hubToken = 本机控制面, 会**覆盖**配置里的 server.*(inproc 的 cli
+    // 只能连自己这台 server); 这台 cli 自己的 token 由 tokenFn 按最终 agentId 现取(注册表)。
     // 配置解析在调用线程上做, 出错直接返回 false。
     bool startCli(const std::string &configPath, const std::string &agentName,
-                  const std::string &hubHost, int hubPort, CliTokenFn tokenFn,
-                  const std::vector<std::string> &extraTools,
+                  const std::string &hubHost, int hubPort, const std::string &hubToken,
+                  CliTokenFn tokenFn, const std::vector<std::string> &extraTools,
                   std::string &error);
 
     // 退出事件循环并等线程结束(可重复调用)
@@ -61,6 +61,7 @@ private:
     std::string m_agentName;
     std::string m_hubHost;
     int m_hubPort = 0;
+    std::string m_hubToken;      // 控制面传输口令(server config 的 hub.token)
     CliTokenFn m_tokenFn;
     std::vector<std::string> m_extraTools;
 

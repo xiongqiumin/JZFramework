@@ -251,6 +251,21 @@ void DesktopCliWindow::setupUi()
         root->addWidget(row, 0);
     }
 
+    // 传输口令(server 的 hub.token)
+    {
+        JZWidget *row = new JZWidget(this);
+        JZHBoxLayout *h = new JZHBoxLayout(0, 8);
+        JZLabel *lab = new JZLabel("传输口令", row);
+        lab->setFixedSize(kLabelW, kRowH);
+        m_hubTokenEdit = new JZLineEdit(row);
+        m_hubTokenEdit->setPassword(true);
+        m_hubTokenEdit->setPlaceholderText("server config 的 hub.token(只加密通道, 不认身份)");
+        h->addWidget(lab, 0);
+        h->addWidget(m_hubTokenEdit, 1);
+        row->setLayout(h);
+        root->addWidget(row, 0);
+    }
+
     // 接入 Token
     {
         JZWidget *row = new JZWidget(this);
@@ -357,6 +372,7 @@ void DesktopCliWindow::reloadSettings()
     const int port = srv.get("port", 7777).asInt();
     m_addrEdit->setText(host.empty() ? string() : (host + ":" + to_string(port)));
     m_agentEdit->setText(srv.get("agentId", "").asString());
+    m_hubTokenEdit->setText(srv.get("hubToken", "").asString());
     m_tokenEdit->setText(srv.get("token", "").asString());
 }
 
@@ -369,6 +385,7 @@ bool DesktopCliWindow::applySettings(string &error)
         return false;
 
     const string agentId = m_agentEdit->text();
+    const string hubToken = m_hubTokenEdit->text();
     const string token = m_tokenEdit->text();
     if (agentId.empty())
     {
@@ -391,6 +408,7 @@ bool DesktopCliWindow::applySettings(string &error)
     Json::Value &srv = root["server"];
     srv["host"] = host;
     srv["port"] = port;
+    srv["hubToken"] = hubToken;
     srv["token"] = token;
     srv["agentId"] = agentId;
 

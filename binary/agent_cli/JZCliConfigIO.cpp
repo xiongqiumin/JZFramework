@@ -588,7 +588,8 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     //   ⚠ 这是**模式开关**, 不是可选项: managed 时不起 HTTP(见 startServerLink)。
     cfg.str("server.host", config.server.host);
     cfg.i32("server.port", config.server.port);
-    cfg.str("server.token", config.server.token);
+    cfg.str("server.hubToken", config.server.hubToken);   // 传输口令(和 server 的 hub.token 一致)
+    cfg.str("server.token", config.server.token);         // 这台 cli 自己的接入 token
     cfg.str("server.agentId", config.server.agentId);
 
     // 任务队列: 每个队列一个独立 JZAgent(独立会话), 队列内串行/队列间并发
@@ -787,6 +788,7 @@ static const char *kDefaultConfigJson = R"json({
     "server": {
         "host":             "",
         "port":             8090,
+        "hubToken":         "",
         "token":            "",
         "agentId":          ""
     },

@@ -699,10 +699,6 @@ void JZNet::setConfig(JZNetConfig config)
     JZNET_MAX_SEND = config.maxSendSize;
 }
 
-// 自定义包协议(JZNetPacket.cpp, 依赖 JZCrypto 的加密包)不进 wasm 构建, 但 JZDriver::init()
-// 会无条件调它 —— 这里给个空实现, 表示"浏览器侧没有自定义包处理器"。
-void JZNetPackInit()
-{
-}
+// (自定义包协议 JZNetPacket.cpp / JZNetPacketProcessor.cpp 已纳入 wasm 构建, JZNetPackInit 由它们提供。)
 
 #endif  // __EMSCRIPTEN__

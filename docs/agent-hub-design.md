@@ -159,21 +159,22 @@ managed 模式下必须有等价的 `taskCancel` 包，否则任务没法中断�
 
 复用 `JZNetClient` / `JZNetServer`（`JZNet/JZNetClient.h`、`JZNet/JZNetServer.h`）：
 
-- 客户端：`setClientId(id)` + `setToken()` → `connectToHost(ip, port)` → `sigConnected` → `sendPacket()` / `sigPacketReceive`；
-- 服务端：`setClientTokenResolver(fn)` → `listen(port)` → `sigAccept` + `nextPendingConnection()` → `sigPacketReceive(connId, pack)` / `sendPacket(connId, pack)`；
-- 握手由框架内部完成：`JZNetPackHand(nonce, clientId)` → `JZNetPackHandRes`。
-  控制面上**每台 cli 一份 token**（2026-12-12 起，替代全局 `hub.token`）：服务端在收到明文的 Hand 时按 `clientId`
-  查这台 cli 的 token，双方用 `"JZ" + nonce + token` 派生 ChaCha20 密钥，**之后的包都是加密的**
-  （见 `JZNet/JZNetClient.cpp` 的 hand 分支）。
+- 客户端：`setToken()` → `connectToHost(ip, port)` → `sigConnected` → `sendPacket()` / `sigPacketReceive`；
+- 服务端：`setToken()` → `listen(port)` → `sigAccept` + `nextPendingConnection()` → `sigPacketReceive(connId, pack)` / `sendPacket(connId, pack)`；
+- 握手由框架内部完成：`JZNetPackHand(nonce)` → `JZNetPackHandRes`，双方用 `"JZ" + nonce + token` 派生
+  ChaCha20 密钥，**之后的包都是加密的**（见 `JZNet/JZNetClient.cpp` 的 hand 分支）。
 
-⚠ **token 的校验语义要清楚**：
+**分层：传输层只有一份口令，身份与凭据在应用层 hello**
 
-- 查不到（未注册/停用/注销）→ 没有密钥可派生，**握手阶段直接断开**：连 hello 都走不到，对端表现是
-  "TCP 连上、包解不开、永远不上线"。token 写错也是同一个表现（只差一条 server 日志）。
+- 传输口令 = server 的 `hub.token` / cli 的 `server.hubToken`，**所有 cli 共用一份**。它只负责加密，
+  `JZNet` 不比对内容、不认身份；两端不一致（或只有一边配了）就是"TCP 连上、包解不开、永远不上线"。
+  两边都为空 = 明文传输。
+- 接入凭据 = 每台 cli 自己的 token（管理台「CLI」页注册/重置给的那一份），**随 `hello` 上报**，
+  server 按 `hello.agentId` 查注册表核对；不通过就回 `helloAck(ok=false, error=原因)` 并断开。
+  这把"谁能上线"收在业务层，传输层保持单一，不掺 per-client 逻辑。
 - 注册表是 server 的 `data/agents.json`（每台一条：token/enabled/nodes/展示信息），token 必须**可逆**存
   （明文 + 600），管理台注册/重置那一次回明文，列表只回 `enabled`（在表里 = 已注册）。
-- 应用层 `hello` 再报一次 `agentId`，必须与握手明文里的 `clientId` 一致，否则拒（防拿 A 的 token 冒充 B）。
-- node 的 `link` token 仍是"进程级一份"（`setToken`），与上面这套并存：node 是执行面，不走 cli 注册表。
+- node 的 `link` token 是另一套"进程级一份"（`JZNetServer::setToken`）：node 是执行面，不走 cli 注册表。
 
 ### 4.2 包类型
 
@@ -676,7 +677,7 @@ remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/
 | `http.trustProxy` | **默认 false**：客户端 IP 取 TCP 对端，`X-Forwarded-For` 一概不信。只有确实挡在 nginx 之类后面、且 `http.bind` 只对反代可达（通常 `127.0.0.1`）时才置 true —— 否则客户端自带一个 `X-Forwarded-For` 就能伪装来源，`http.auth.*` 的失败封禁（按 IP 计数）直接失效。开启后首段还要通过 IP 形态校验，不然退回对端地址。<br>⚠ 这是**应用层策略**：框架的 `JZHttpRequest::remoteAddr()` 恒为 TCP 对端，读 `X-Forwarded-For` 由本进程（`clientIpOf()`）自己决定 |
 | ~~`http.ssl.requireClientCert` / `caFile`~~ | **已于 2026-11-14 移除**（mTLS 客户端证书）。老配置里留着不报错，只是不再生效；应用层 token 鉴权待接入，在那之前管理台只应绑 `127.0.0.1` |
 | `hub.bind` / `hub.port` | `JZNetServer` 监听（默认 8090），控制面专用，不能与 `http.port` 相同 |
-| ~~`hub.token`~~ | **已废弃**（2026-12-12）：控制面接入凭据改为"每台 cli 一份"，注册表在 `data/agents.json`（管理台「CLI」页维护），老配置里留着只打一行 WARN |
+| `hub.token` | 控制面的**单一**传输口令（所有 cli 的 `server.hubToken` 与它一致）：只派生 ChaCha20 密钥，不认身份；空 = 明文传输（启动时打一行提示）。接入凭据是每台 cli 自己的 token，在 `hello` 里按 `data/agents.json` 核对 |
 | `agents[]` | server **本机**托管的 cli 实例：源码引用跑在 server 进程线程里（`JZInprocCli`），通过本机 hub 上线；字段 `name/enabled/args/dir/tools`。**不是** CLI 注册表（但 server 会给它们自动补注册，因为这是 admin 在配置里声明的本机 cli） |
 
 > server 进程**不再内嵌 frps**（2026-11-10 移除）；内网穿透需要时单独部署
@@ -703,7 +704,12 @@ openssl x509 -req -in certs/server.csr -CA certs/ca.crt -CAkey certs/ca.key -CAc
 
 ```json
 {
-  "server": { "host": "10.0.0.5", "port": 8090, "token": "t-a1", "agentId": "a1" },
+  "server": {
+    "host": "10.0.0.5", "port": 8090,
+    "hubToken": "与 server 的 hub.token 一致（只加密通道）",
+    "token": "t-a1（管理台注册这台 cli 时发的，hello 里核对）",
+    "agentId": "a1"
+  },
   "llm": { "...": "不变" },
   "terminal": { "...": "不变（本地工作区/权限）" }
 }
@@ -754,7 +760,7 @@ cli 配置分组（两种模式共用，managed 下忽略 `http.*`）：
 | 面 | 机制 | 备注 |
 | --- | --- | --- |
 | 管理台 / API | **暂无鉴权**（客户端证书 mTLS 已于 2026-11-14 移除，应用层 token 待接入） | `http.ssl.*` 只剩加密（单向 TLS）；谁的能连上端口谁就能管理，因此默认只绑 `127.0.0.1`，对外开放必须靠网络隔离 |
-| 控制通道 | 每台 cli 独立 token（握手派生密钥，管理台注册）+ 握手明文 id 与 `hello.agentId` 双重核对 | 未注册/停用直接断开（server 日志记 id+来源 IP）；表现是"包解不开、不上线" |
+| 控制通道 | 传输层单一 `hub.token`（两端一致才加密）+ 应用层 hello 报每台 cli 自己的 token（管理台注册）按 `agentId` 核对 | 未注册/停用/token 不对 → `helloAck` 失败并断开（server 日志记 id+原因） |
 | node（`link`） | `token`（JZNet 握手）+ 默认只绑内网 | 无 token 时**拒绝启动**；`mcp` 模式仍是"无鉴权"，必须靠网络隔离 |
 | 模型侧 | node 的区域/白名单/危险命令策略照旧 | `unrestricted=true` 等于交出 shell，文档必须显著标注 |
 
@@ -1255,8 +1261,8 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 
 - **没有 `logAppend`**：server 侧看不到 cli 的控制台日志；managed 模式下 cli 也没 HTTP，现场排障只能看 cli 自己落盘的 `Agent.log`。这是 managed 模式最该先补的一项。
 - ~~**没有 agent 白名单 / per-agent token**~~（2026-12-12 已补）：每台 cli 一份 token + `enabled` 开关，注册表在
-  server 的 `data/agents.json`，管理台 `/manage`→「CLI」页注册/重置/停用/注销；握手阶段按 cli 自报的 id 校验，
-  未注册直接断开，hello 再核对身份（§4.1）。全局 `hub.token` 已废弃。
+  server 的 `data/agents.json`，管理台 `/manage`→「CLI」页注册/重置/停用/注销；校验在**应用层 hello**
+  （`hello.token` 按 `agentId` 核对），传输层只留单一 `hub.token`（§4.1）。
 - ~~管理台没有事件流~~（2026-11-10 已补）：server 在 `Task.metadata.events` 保留有界事件序列（上限 200 条，每 20 条 + 终态落盘），并提供 `GET /api/tasks/subscribe?id=` 的 SSE 订阅。**仍未做**的是 cli 控制台日志的 `logAppend`，以及管理台按轮次展示完整工具输出/trace。
 - **管理台正文仍按段出现，不是逐字流式**（2026-11-24 盘点，待办）：LLM→cli 已是逐 delta（`sigReply`/`sigThinking`），但 server 的 `appendTaskEvent()` 把 `reply/thinking` 合并进 `openText`，只有累计 ≥8KB、切换事件类型、详情/事件接口请求或收尾时才 `flushOpenSegment()`；页面 SSE 只推 `{taskId,seq,...}` 信号，`seq` 未增长时前端直接忽略，实际靠 5s 轮询/8KB 分片拉取；拉到后 `renderTask()` 又整块重绘 `#thread`。表现是短回复常在 `task_end` 一次性出现，长思考按 8KB 跳。
   建议分两步：① 先试 256–512 字节或按时间 flush，并让 `eventSeq` 随 flush 增长，验证观感；② 真正流式需要 server 推正文增量或 `openText` 快照，前端只追加当前 reply 的 DOM，`task_end` 仍以完整回复为准；不按 token 落 `tasks.db`。
@@ -1266,8 +1272,8 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 
 **未决**
 
-- ~~**`hub.token` 为空仍可启动**~~（2026-12-12 随 per-agent token 一起解决）：已没有全局 token，
-  未注册的 cli 在握手阶段就被拒；`hub.bind=0.0.0.0` 只意味着端口暴露，不意味着谁都能接上任务。
+- ~~**`hub.token` 为空仍可启动**~~（2026-12-12 随 per-agent token 一起解决）：未注册/停用/凭据不对的 cli
+  在 hello 就被拒；`hub.bind=0.0.0.0` 与 `hub.token` 为空只意味着通道明文，不意味着谁都能接上任务。
 - **大包策略**：下行 `taskSubmit`（`images` 的 dataURL）与上行大 `taskEnd` 的传输/截断语义目前靠 §4.4 的截断兜住一半，
   下行没兜。要不要限制图片大小、要不要给下行也加裁剪，待单独定。
 - **managed 模式是否保留本地诊断端口**（只绑 `127.0.0.1` 的 `/info`、`/events`）？

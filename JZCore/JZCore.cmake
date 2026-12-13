@@ -69,6 +69,8 @@ set(JZCORE_SOURCES
     crypto/JZChaCha20.cpp
     crypto/JZChaCha20Poly1305.h
     crypto/JZChaCha20Poly1305.cpp
+    crypto/JZPortableCrypto.h
+    crypto/JZPortableCrypto.cpp
     JZCrypto.cpp
     JZCrypto.h
     JZElapsedTimer.h
@@ -130,6 +132,12 @@ if(EMSCRIPTEN OR ANDROID)
         crypto/JZAes.cpp
         crypto/JZChaCha20.cpp
         crypto/JZChaCha20Poly1305.cpp)
+endif()
+
+if(EMSCRIPTEN)
+    # wasm 侧把 JZCrypto::sha256 与 JZChaCha20Poly1305 接到纯 C++ 的 Portable 实现上
+    # (JZCrypto 的两个符号在 wasm 下没有 OpenSSL 版本) —— JZNet 控制面包要用它们派生密钥/加密。
+    list(APPEND JZCORE_SOURCES crypto/JZWebCrypto.cpp)
 endif()
 
 if(ANDROID)

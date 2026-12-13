@@ -1,8 +1,13 @@
 ﻿if(EMSCRIPTEN)
-    # ---- 浏览器(WASM): 只有客户端, 传输层换成 fetch / WebSocket ----
-    # 不做: 裸 TCP、UDP、所有监听服务端(Http/WS/MQTT/TCP)、MQTT 客户端、
-    #       自定义加密包(JZNetPacketProcessor 依赖 OpenSSL)、文件传输。
-    # JZNetObject.cpp(Windows, mongoose socket)不编, 由 JZNetObjectBrowser.cpp 顶上。
+    # ---- 浏览器(WASM): 传输只有 WebSocket(HTTP 走 fetch) ----
+    # JZNetObject.cpp(Windows, mongoose socket)不编, 由 JZNetObjectBrowser.cpp 顶上:
+    #   同一组类/事件, socket 与事件循环交给浏览器(WebSocket / fetch), 见 browser/jz_net_bridge.js。
+    # JZNetClient / JZNetServer / 包协议都编进来:
+    #   · JZNetClient 走 WebSocket(只有这一种后端, 见 JZNetTransport);
+    #   · JZNetServer 只是"能编"—— 浏览器不能监听, listen() 一律失败并打提示;
+    #   · 包协议(JZNetPacket + JZNetPacketProcessor)的加密在 wasm 下由
+    #     JZCore/crypto/JZWebCrypto.cpp(纯 C++ 的 SHA256 + ChaCha20-Poly1305)顶上。
+    # 不做: 裸 TCP、UDP、所有监听服务端(Http/WS/MQTT/TCP)、MQTT 客户端。
     # mongoose.c 仍然编, 但只当**协议解析库**(MG_ENABLE_SOCKET=0):
     #   JZNetworkAccessManager 用 mg_http_parse 解析自己收到的原始响应字节。
     set(JZNET_SOURCES
@@ -20,7 +25,16 @@
         JZWebSocket.cpp
         JZWebSocket.h
         JZNetObject.h
+        JZNetClient.cpp
+        JZNetClient.h
+        JZNetServer.cpp
+        JZNetServer.h
+        JZNetPacket.cpp
         JZNetPacket.h
+        JZNetPacketProcessor.cpp
+        JZNetPacketProcessor.h
+        JZNetFileTrans.cpp
+        JZNetFileTrans.h
         mongoose.c
         mongoose.h
     )
@@ -29,7 +43,7 @@
     target_include_directories(${JZ_MODULE_TARGET} PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
     # 与 Windows 侧的头文件布局保持一致: mongoose 头在两边都要看到同一个 MG_ENABLE_SOCKET
     target_compile_definitions(${JZ_MODULE_TARGET} PUBLIC MG_ENABLE_SOCKET=0)
-    message(STATUS "[JZNet] EMSCRIPTEN -> 只编 HTTP(fetch) + WebSocket 客户端")
+    message(STATUS "[JZNet] EMSCRIPTEN -> HTTP(fetch) + WebSocket; 编 JZNetClient/JZNetServer/包协议(服务端 listen 不可用)")
     return()
 endif()
 

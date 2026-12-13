@@ -1448,7 +1448,7 @@ void JZAgentHttpServer::onApiAdminBots(JZHttpServerClient *client, const JZHttpR
 // ---------------------------------------------------------------------------
 // CLI 管理: 接入注册表 + 一台 cli 的远端节点清单(link 模式 agent_node)。
 //   真源都在 server 的 data/agents.json:
-//     · 注册(token/enabled): **只有注册过且启用的 cli 才能连上控制面**(握手阶段按 id 查 token)
+//     · 注册(token/enabled): **只有注册过且启用的 cli 才被控制面接受**(应用层 hello 按 id 核对 token)
 //       —— 表里没有这台 = 连不上；没有"未注册档案"这种状态
 //     · 节点清单: hello 之后 / 后台保存时经控制面 nodeConfig 包下发
 //   GET  /api/admin/clis → {clis:[{agentId,enabled,online,...,nodes,runtime}]}

@@ -1,4 +1,5 @@
 ﻿#include <string>
+#include <cstring>
 #include "JZNetClient.h"
 #include "JZPlatform.h"
 #include "JZLog.h"
@@ -7,6 +8,7 @@
 #include "JZCrypto.h"
 #include "JZNetServer.h"
 #include "JZDebug.h"
+#include "JZStd.h"
 #include "JZUuid.h"
 
 using namespace std;
@@ -40,21 +42,6 @@ std::string JZNetClient::token()
     return m_token;
 }
 
-void JZNetClient::setClientId(std::string clientId)
-{
-    m_clientId = clientId;
-}
-
-std::string JZNetClient::clientId()
-{
-    return m_clientId;
-}
-
-void JZNetClient::setTokenResolver(TokenResolver resolver)
-{
-    m_tokenResolver = std::move(resolver);
-}
-
 void JZNetClient::setLastError(std::string error)
 {
     m_error = error;
@@ -70,15 +57,62 @@ void JZNetClient::clearLastError()
     m_error.clear();
 }
 
+void JZNetClient::setTransport(JZNetTransport t)
+{
+#if defined(__EMSCRIPTEN__)
+    if (t != JZNetTransportWebSocket)
+    {
+        jzWarning() << "wasm: 只有 WebSocket 后端可用, 忽略 Tcp";
+        t = JZNetTransportWebSocket;
+    }
+#endif
+    m_transport = t;
+}
+
 void JZNetClient::connectToHost(std::string ip, int port)
 {
     JZ_ASSERT(!m_conn);
 
+    // 带 scheme 的一律当显式 URL(端口已经在里面, 不再拼 port)
+    if (ip.find("://") != std::string::npos)
+    {
+        connectToUrl(ip);
+        return;
+    }
+
+    connectToUrl((m_transport == JZNetTransportWebSocket ? "ws://" : "tcp://") + ip + ":" + to_string(port));
+}
+
+void JZNetClient::connectToUrl(const std::string &url)
+{
+    JZ_ASSERT(!m_conn);
+
     JZSocketInfo info;
-    info.type = JZSocketInfo::TcpSocket;
-    info.url = ip + ":" + to_string(port);
+    info.url = url;
+    // ws/wss 一定是 WebSocket; 显式 tcp:// 或裸 "host:port" 按当前 transport
+    if (str_startsWith(str_toLower(url), "ws://") || str_startsWith(str_toLower(url), "wss://"))
+    {
+        info.type = JZSocketInfo::WebSocket;
+        m_transport = JZNetTransportWebSocket;
+    }
+    else
+    {
+#if defined(__EMSCRIPTEN__)
+        // 浏览器没有裸 socket: 只有 WebSocket 可用
+        info.type = JZSocketInfo::WebSocket;
+        m_transport = JZNetTransportWebSocket;
+        if (str_startsWith(str_toLower(url), "tcp://"))
+            info.url = "ws://" + url.substr(strlen("tcp://"));
+#else
+        info.type = (m_transport == JZNetTransportWebSocket) ? JZSocketInfo::WebSocket
+                                                            : JZSocketInfo::TcpSocket;
+        if (str_startsWith(str_toLower(url), "tcp://"))
+            info.url = url.substr(strlen("tcp://"));
+#endif
+    }
+
     openConn(info);
-    m_state = ConnectingState;    
+    m_state = ConnectingState;
 }
 
 bool JZNetClient::waitForConnected(int ms)
@@ -131,7 +165,7 @@ void JZNetClient::disconnectFromHost()
 void JZNetClient::sendHandPacket(const JZNetPack *packet)
 {
     JZByteArray buffer = m_packet.formatPacket(packet);
-    writeConn(WriteBin, buffer.data(), buffer.size());
+    writeConn(packetWriteCmd(), buffer.data(), buffer.size());
 }
 
 void JZNetClient::sendPacket(const JZNetPack *packet)
@@ -143,7 +177,7 @@ void JZNetClient::sendPacket(const JZNetPack *packet)
     }
     
     JZByteArray buffer = m_packet.formatPacket(packet);
-    writeConn(WriteBin, buffer.data(), buffer.size());
+    writeConn(packetWriteCmd(), buffer.data(), buffer.size());
 }
 
 JZNetPackPtr JZNetClient::waitPacket(int ms)
@@ -201,17 +235,26 @@ void JZNetClient::onNetEvent(JZNetResEvent *event)
     JZ_ASSERT(m_conn == event->conn);
     
     int ev = event->event;
-    if (ev == JZ_NET_EV_CONNECT)
+    // WebSocket 后端: 握手完成(WS_OPEN)与裸 TCP 的 CONNECT 同一语义;
+    // 数据是一帧 WS 二进制消息, 与裸 TCP 的 READ 同一语义(都是"一段 JZNet 字节流")。
+    //
+    // ⚠ WebSocket 连接上 CONNECT 只是**底层 TCP 连上了**, WS 升级/子协议协商还没完
+    //   (mongoose 先 MG_EV_CONNECT 再 MG_EV_WS_OPEN)。这时发 Hand 会以裸字节写出去,
+    //   两端 nonce/密钥从此错位(实测: 客户端收 HandRes 时 tag 校验必挂)。所以 WS 连接
+    //   的 JZNet 握手一律等 WS_OPEN。
+    if (ev == JZ_NET_EV_CONNECT && isWebSocketConn())
+        return;
+
+    if (ev == JZ_NET_EV_CONNECT || ev == JZ_NET_EV_WS_OPEN)
     {
         m_packet.clearPacket();
         m_packet.resetCrypto();
 
         // 客户端主动发起握手,先给服务器发送 Hand
+        // (服务端 accept 出的对象由 JZNetServer 建好后等客户端的 Hand, 这里不用发东西)
         if (m_server == nullptr && m_state == ConnectingState)
         {
             JZNetPackHand hand;
-            // 身份标签(明文): 服务端按它查这台客户端的 token。token 本身不进明文。
-            hand.clientId = m_clientId;
             if (!m_token.empty())
             {
                 // 必须先发送一个没加密的,在加密
@@ -228,6 +271,11 @@ void JZNetClient::onNetEvent(JZNetResEvent *event)
             }
         }
     }
+    else if (ev == JZ_NET_EV_WS_CTL)
+    {
+        // PING/PONG/CLOSE 帧: 交给传输层自己处理(mongoose / 浏览器都已回 pong),
+        // JZNet 协议只认二进制消息体。
+    }
     else if (ev == JZ_NET_EV_CLOSE)
     {
         if (m_conn)
@@ -236,112 +284,99 @@ void JZNetClient::onNetEvent(JZNetResEvent *event)
             closeInternal(false);
         }
     }
-    else if (ev == JZ_NET_EV_READ)
+    else if (ev == JZ_NET_EV_READ || ev == JZ_NET_EV_WS_MSG)
     {
-        m_packet.append(event->binData.data(), event->binData.size());
-        if (!m_packet.parse())
-        {
-            // 加密模式下最常见的失败原因就是**两端 token 不一致**: 密钥不同, 密文校验通不过,
-            // 表现成"TCP 连上了但永远不上线"。不给一句日志, 运维只能靠猜。
-            jzWarning().noquote()
-                << (m_token.empty() ? "报文解析失败(明文模式)"
-                                    : "报文解析/解密失败: 多半是两端 token 不一致");
-            closeConn(true);
-            disconnectFromHost();
-            return;
-        }
-
-        if (m_state == ConnectingState)
-        {
-            auto pkt = m_packet.takePacket();
-            if (!pkt)
-                return;
-
-            if (m_server == nullptr)
-            {
-                // 客户端侧:等待服务器的握手回包
-                if (pkt->packetType() == NetPack_handRes)
-                {
-                    m_state = ConnectedState;
-                    sigConnected.emit();
-                }
-                else
-                {
-                    jzWarning() << "unknow packet in connecting state" << pkt->packetType();
-                    closeInternal(true);
-                }
-            }
-            else
-            {
-                // 服务器侧:收到客户端的 Hand,校验后回 HandRes
-                if (pkt->packetType() == NetPack_hand)
-                {
-                    JZNetPackHand *hand = (JZNetPackHand *)pkt.get();
-                    // 身份: 对端自称的 id(控制面之后要拿它核对 hello.agentId)
-                    m_clientId = hand->clientId;
-
-                    // 有解析器 = 每台客户端各有自己的 token: 按明文 id 现查。
-                    // 查不到(未注册/已停用/没带 id)就不可能有正确密钥,直接掐断 ——
-                    // 不给对端任何提示,与"token 写错"的表现一致(不给枚举注册表的机会)。
-                    std::string token = m_token;
-                    if (m_tokenResolver)
-                    {
-                        token = m_tokenResolver(hand->clientId);
-                        if (token.empty())
-                        {
-                            jzWarning().noquote().nospace()
-                                << "拒绝未注册的客户端: id=\"" << hand->clientId
-                                << "\" 来自 " << peerIp() << ":" << peerPort()
-                                << " (在服务端管理台注册后才有 token)";
-                            closeInternal(true);
-                            return;
-                        }
-                    }
-
-                    if (hand->nonce.empty() != token.empty())
-                    {
-                        jzWarning() << "client server token not equal";
-                        closeInternal(true);
-                    }
-                    else
-                    {
-                        if (!hand->nonce.empty())
-                        {
-                            std::string key = "JZ" + hand->nonce + token;
-                            m_packet.setPassword(key, false);  // 服务器侧角色(被 accept 的连接)
-                        }
-
-                        JZNetPackHandRes hand_res;
-                        sendHandPacket(&hand_res);
-
-                        m_state = ConnectedState;
-                        m_server->sigAccept.emit(m_conn);
-                    }
-                }
-                else
-                {
-                    jzWarning() << "unknow packet in connecting state" << pkt->packetType();
-                    closeInternal(true);
-                }
-            }
-
-            if (m_state != ConnectedState)
-                return;
-        }
-
-        while (!m_waitPacket)
-        {
-            auto pkt = m_packet.takePacket();
-            if (pkt)
-            {
-                sigPacketReceive.emit(pkt);
-            }
-            else
-                break;
-        }
+        onDataArrived(event->binData);
     }
     else if (ev == JZ_NET_EV_ERROR)
     {
         closeInternal(true);
+    }
+}
+
+void JZNetClient::onDataArrived(const JZByteArray &data)
+{
+    m_packet.append(data.data(), data.size());
+    if (!m_packet.parse())
+    {
+        // 加密模式下最常见的失败原因就是**两端 token 不一致**: 密钥不同, 密文校验通不过,
+        // 表现成"TCP 连上了但永远不上线"。不给一句日志, 运维只能靠猜。
+        jzWarning().noquote()
+            << (m_token.empty() ? "报文解析失败(明文模式)"
+                                : "报文解析/解密失败: 多半是两端 token 不一致");
+        closeConn(true);
+        disconnectFromHost();
+        return;
+    }
+
+    if (m_state == ConnectingState)
+    {
+        auto pkt = m_packet.takePacket();
+        if (!pkt)
+            return;
+
+        if (m_server == nullptr)
+        {
+            // 客户端侧:等待服务器的握手回包
+            if (pkt->packetType() == NetPack_handRes)
+            {
+                m_state = ConnectedState;
+                sigConnected.emit();
+            }
+            else
+            {
+                jzWarning() << "unknow packet in connecting state" << pkt->packetType();
+                closeInternal(true);
+            }
+        }
+        else
+        {
+            // 服务器侧:收到客户端的 Hand,校验后回 HandRes
+            if (pkt->packetType() == NetPack_hand)
+            {
+                JZNetPackHand *hand = (JZNetPackHand *)pkt.get();
+                // 单一握手口令: 两端都配了 token 才派生密钥, 都没配 = 明文。
+                const std::string &token = m_token;
+
+                if (hand->nonce.empty() != token.empty())
+                {
+                    jzWarning() << "client server token not equal";
+                    closeInternal(true);
+                }
+                else
+                {
+                    if (!hand->nonce.empty())
+                    {
+                        std::string key = "JZ" + hand->nonce + token;
+                        m_packet.setPassword(key, false);  // 服务器侧角色(被 accept 的连接)
+                    }
+
+                    JZNetPackHandRes hand_res;
+                    sendHandPacket(&hand_res);
+
+                    m_state = ConnectedState;
+                    m_server->sigAccept.emit(m_conn);
+                }
+            }
+            else
+            {
+                jzWarning() << "unknow packet in connecting state" << pkt->packetType();
+                closeInternal(true);
+            }
+        }
+
+        if (m_state != ConnectedState)
+            return;
+    }
+
+    while (!m_waitPacket)
+    {
+        auto pkt = m_packet.takePacket();
+        if (pkt)
+        {
+            sigPacketReceive.emit(pkt);
+        }
+        else
+            break;
     }
 }

@@ -41,13 +41,11 @@ int JZNetPackHand::packetType() const
 void JZNetPackHand::saveToStream(JZDataStream& s) const
 {
     s << nonce;
-    s << clientId;
 }
 
 void JZNetPackHand::loadFromStream(JZDataStream& s)
 {
     s >> nonce;
-    s >> clientId;
 }
 
 // JZNetPackHandRes

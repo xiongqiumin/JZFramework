@@ -18,12 +18,14 @@ void JZHubPackHello::saveToStream(JZDataStream &s) const
 {
     s << agentId << name << version << rootDir << project << modelName << nodes;
     s << contextWindow << modelWindows;
+    s << token;    // 追加在末尾(已有字段顺序不动)
 }
 
 void JZHubPackHello::loadFromStream(JZDataStream &s)
 {
     s >> agentId >> name >> version >> rootDir >> project >> modelName >> nodes;
     s >> contextWindow >> modelWindows;
+    s >> token;
 }
 
 // ---- helloAck ----

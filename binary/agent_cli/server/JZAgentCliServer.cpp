@@ -309,22 +309,15 @@ JZAgentCliServer::~JZAgentCliServer()
     stopHub();
 }
 
-bool JZAgentCliServer::startHub(const std::string &bind, int port, std::string &error)
+bool JZAgentCliServer::startHub(const std::string &bind, int port, const std::string &token,
+                                std::string &error)
 {
     JZAgentHubPacketInit();
 
     m_hub = new JZNetServer(this);
-    // 每台 cli 各用自己的 token: 握手明文里报 id, 这里按 id 现查(注册表在 http 域)。
-    // 没有 provider 就是"谁都能连"—— 这个模式不再提供, 一律按注册表校验。
-    m_hub->setClientTokenResolver([this](const std::string &cliId) -> std::string
-    {
-        if (!m_cliTokenProvider)
-        {
-            jzWarning() << "控制面: 没有接入凭据来源(cliTokenProvider 未接线), 拒绝 " << cliId.c_str();
-            return std::string();
-        }
-        return m_cliTokenProvider(cliId);
-    });
+    // 传输层只有这一份口令(与所有 cli 的 server.hubToken 一致), 只用来派生 ChaCha20 密钥;
+    // "谁能上线"在应用层 hello 里按注册表核对(见 handlePacket 的 HubPack_hello 分支)。
+    m_hub->setToken(token);
 
     // 文件同步与任务控制面共用同一条 TCP: 把 server 交给 FileTrans 收/发文件包。
     m_fileTrans.setServer(m_hub);
@@ -350,7 +343,8 @@ bool JZAgentCliServer::startHub(const std::string &bind, int port, std::string &
         return false;
     }
     jzInfo() << "控制面已启动(JZNet):" << bind << ":" << port
-             << "  凭据=每台 cli 独立 token(管理台注册)";
+             << (token.empty() ? "  hub.token=(无: 明文传输)" : "  hub.token=(已启用)")
+             << "  接入凭据=每台 cli 独立 token(hello 校验, 管理台注册)";
     return true;
 }
 
@@ -608,18 +602,31 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
             return;
         }
 
-        // 身份必须与握手明文里报的一致: token 决定"谁能连", hello 决定"他是谁"。
-        // 不一致 = 拿 A 的 token 冒充 B, 直接拒(否则在线表/任务路由会被顶掉)。
-        const std::string claimed = m_hub->clientIdOf(conn);
-        if (claimed != hello->agentId)
+        // 接入凭据: 每台 cli 自己的 token 由 hello 上报, 这里按 agentId 查注册表现场核对。
+        // 查不到(未注册/已停用/已注销)或对不上 → 不能上线(在线表/任务路由绝不登记它)。
+        std::string reject;
+        if (!m_cliTokenProvider)
+        {
+            reject = "控制面没有接入凭据来源(cliTokenProvider 未接线)";
+        }
+        else
+        {
+            const std::string expect = m_cliTokenProvider(hello->agentId);
+            if (expect.empty())
+                reject = "这台 cli 未注册或已停用: 先在管理台「CLI」页注册 " + hello->agentId;
+            else if (hello->token != expect)
+                reject = "接入 token 不对(管理台「CLI」页重置过?)";
+            if (!reject.empty())
+                jzWarning().noquote().nospace() << "控制面: 拒绝 " << hello->agentId
+                                                << " 上线: " << reject;
+        }
+        if (!reject.empty())
         {
             JZHubPackHelloAck ack;
             ack.ok = false;
-            ack.error = "hello.agentId 与握手身份不一致(" + claimed + " != " + hello->agentId + ")";
+            ack.error = reject;
             ack.serverTimeMs = now;
             sendPack(conn, &ack);
-            jzWarning().noquote().nospace() << "控制面: 拒绝身份不一致的连接 conn=" << conn
-                                            << "  握手=" << claimed << "  hello=" << hello->agentId;
             closeConnection(conn);
             return;
         }

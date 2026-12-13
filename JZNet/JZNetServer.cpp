@@ -40,19 +40,6 @@ std::string JZNetServer::token()
     return m_token;
 }
 
-void JZNetServer::setClientTokenResolver(ClientTokenResolver resolver)
-{
-    m_clientTokenResolver = std::move(resolver);
-}
-
-std::string JZNetServer::clientIdOf(uint64_t c) const
-{
-    auto it = m_clients.find(c);
-    if (it == m_clients.end() || it->second == nullptr)
-        return std::string();
-    return it->second->clientId();
-}
-
 bool JZNetServer::isListening() const
 {
     return m_conn != INVALID_NET_HANDLE;
@@ -65,16 +52,26 @@ bool JZNetServer::listen(int port)
 
 bool JZNetServer::listen(std::string ip, int port)
 {    
+#if defined(__EMSCRIPTEN__)
+    // 浏览器不能开监听: wasm 侧只编 JZNetClient(见 JZNet/JZNet.cmake), 这里明确拒绝,
+    // 不做"假装监听成功、永远等不到连接"的静默降级。
+    jzWarning().noquote().nospace() << "wasm: 浏览器不能监听(" << ip << ":" << port
+                                    << "), JZNetServer 只用于原生服务端";
+    return false;
+#else
     char ip_addr[32];
     sprintf(ip_addr, "%s:%d", ip.c_str(), port);    
 
     JZSocketInfo info;
     info.url = ip_addr;
-    info.type = JZSocketInfo::TcpServer;
+    // WebSocket: 同一个 mongoose HTTP 监听, 收到 Upgrade 后握手; 裸 TCP 走 TcpServer
+    info.type = (m_transport == JZNetTransportWebSocket) ? JZSocketInfo::WebSocketListen
+                                                        : JZSocketInfo::TcpServer;
     if (!openConn(info))
         return false;                    
     
     return true;
+#endif
 }
 
 
@@ -162,14 +159,16 @@ JZNetObject *JZNetServer::onAccept(uint64_t conn, const JZNetAddr &addr)
     JZNetClient *socket = new JZNetClient(this);
     socket->m_conn = conn;
     socket->m_state = ConnectingState;
+    socket->m_transport = m_transport;
+    // 传输后端决定这条连接怎么发: WebSocket 上每个包是一帧二进制消息
+    socket->m_connType = (m_transport == JZNetTransportWebSocket) ? JZSocketInfo::WebSocketServer
+                                                                  : JZSocketInfo::TcpSocket;
     socket->moveToThread(this->thread());
     socket->setConnAddr(addr);      // 先写地址: 后续握手/接收回调里要能读到
     socket->m_server = this;
-    // 把服务端配置的 token 传给被 accept 的连接, 握手时才能用相同 token 派生 ChaCha20 密钥;
-    // 配了解析器(每台客户端各自 token)就交给它按握手明文里的 id 现查。
+    // 把服务端配置的 token 传给被 accept 的连接, 握手时才能用相同 token 派生 ChaCha20 密钥。
+    // 全服务端只有这一份口令(只派发密钥, 不认身份); 身份核对在应用层的 hello 里做。
     socket->setToken(m_token);
-    if (m_clientTokenResolver)
-        socket->setTokenResolver(m_clientTokenResolver);
 
     connect(&socket->sigDisconnected, this, &JZNetServer::onClientDisconnect);
     connect(&socket->sigPacketReceive, this, &JZNetServer::onClientPackReceive);

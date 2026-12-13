@@ -80,19 +80,14 @@ void JZHubLink::connectToServer()
         return;
 
     m_client = new JZNetClient(this);
-    // 每台 cli 一个独立 token(管理台注册时发的): 握手明文里自报 id, 服务端按 id 查这份 token,
-    // 未注册/已停用就没有密钥可派生, 连接会被服务端直接掐掉。
-    m_client->setClientId(m_agentId);
+    // 传输层只有一份口令(与 server 的 hub.token 一致), 空 = 明文; 它不认身份。
+    m_client->setToken(m_config.hubToken);
     if (m_config.token.empty())
     {
-        // 不给提示的话现场只会看到"连上了但什么也没发生"; 仍然照常连(服务端会拒), 让重连循环留着
+        // 没带自己的 token: 仍然照常连(server 的 hello 校验会拒), 让重连循环留着
         m_lastError = "没有配置接入 token: 先在服务端管理台「CLI」页注册这台 cli("
                       + m_agentId + "), 把发下来的 token 填进配置的 server.token";
         jzWarning().noquote().nospace() << m_lastError;
-    }
-    else
-    {
-        m_client->setToken(m_config.token);
     }
 
     // 文件同步与任务控制面共用同一条 TCP: 把 client 交给 FileTrans 发/收文件包。
@@ -129,12 +124,16 @@ void JZHubLink::ensureConnected()
     if (m_client && now - m_connectAtMs < 5000)
         return;                       // 这一轮刚发起, 给它 5s(公网连接 + hello)
 
-    // 上一轮还挂着(连不上 / 连上了但没被 ack): 换一条新连接, 别在原地死等
+    // 上一轮还挂着(连不上 / 连上了但没上线): 换一条新连接, 别在原地死等
     if (m_client)
     {
-        m_lastError = m_client->isConnected()
-            ? "server 没有回应 hello: 这台 cli 多半没在管理台注册(token 不对), 或者 hub 端口不对"
-            : "连不上 server: 检查 server.host/port 与网络";
+        // 收到 ack 但 ok=false 的, m_lastError 里已经是 server 给的具体原因(未注册/token 不对),
+        // 别用泛泛的"没回应 hello"把它盖掉。
+        m_lastError = (m_helloAcked && !m_lastError.empty())
+            ? m_lastError
+            : (m_client->isConnected()
+                ? "server 没有回应 hello(端口不对, 或两端 hubToken 不一致导致包解不开)"
+                : "连不上 server: 检查 server.host/port 与网络");
         jzWarning().noquote().nospace() << m_lastError;
         m_client->disconnectFromHost();
         m_client->deleteLater();
@@ -148,8 +147,8 @@ void JZHubLink::ensureConnected()
 
 void JZHubLink::onConnected()
 {
-    // 只发 hello。连上了但没被 ack(典型: token 不对 / 没在管理台注册)由常驻看护发现并重连
-    // —— JZNet 的 token 只派生密钥, 写错的表现是"包解不开", 没有单独的认证失败包可等。
+    // 只发 hello。能不能上线由 server 的 hello 校验决定: 不通过会回 ack(ok=false + 原因),
+    // 由常驻看护发现并重连; 连"ack 都没回来"(hubToken 不一致/端口不对)也是同一条路径。
     sendHello();
 }
 
@@ -478,6 +477,7 @@ void JZHubLink::sendHello()
 
     JZHubPackHello hello;
     hello.agentId = m_agentId;
+    hello.token = m_config.token;      // 这台 cli 自己的接入凭据(server 查注册表核对)
     hello.name = m_config.name;
     hello.version = m_config.version;
     hello.rootDir = m_config.rootDir;

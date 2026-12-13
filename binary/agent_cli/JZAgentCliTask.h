@@ -55,6 +55,9 @@ struct JZCliServerLinkConfig
 {
     std::string host;
     int port = 8090;
+    // 控制面传输口令: 与 server config 的 hub.token 一致(只派生加密密钥, 空 = 明文)
+    std::string hubToken;
+    // 这台 cli 自己的接入 token: 管理台「CLI」页注册时发, 随 hello 上报由 server 核对
     std::string token;
     std::string agentId;
 };

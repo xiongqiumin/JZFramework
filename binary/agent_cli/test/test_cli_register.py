@@ -4,8 +4,9 @@
 
 背景(与旧行为的分界):
   · 以前所有 cli 共用一个 hub.token, 谁连上就自动记进 agents.json;
-  · 现在没有全局 token: 每台 cli 有独立 token + enabled 开关, 在管理台「CLI」页注册,
-    server 在**握手阶段**按 cli 明文自报的 id 查 token, 未注册/停用直接断开(连 hello 都到不了)。
+  · 现在传输层只有一份 hub.token(只加密通道), 每台 cli 另有独立 token + enabled 开关
+    (管理台「CLI」页注册), 随 hello 上报, server 按 agentId 查注册表核对:
+    未注册/停用/token 不对 → helloAck 失败并断开(上不了线)。
 
 断言(硬):
   1. 未注册的 cli(随便填个 token)连不上去: /api/status 的 online[] 里没有它;
@@ -30,7 +31,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    free_port, fwd, http_json, init_admin, kill_all, log, login_admin, register_cli,
+    HUB_TOKEN, free_port, fwd, http_json, init_admin, kill_all, log, login_admin, register_cli,
     set_cli_token, start_proc, wait_tcp, write_json,
 )
 
@@ -106,7 +107,7 @@ def run_case(agent_cli: str, agent_server: str, root: str) -> None:
     cfg_cli = os.path.join(root, "cli.json")
     cfg_server = os.path.join(root, "server.json")
 
-    # cli 先用一个"看起来正常但其实没人认"的 token: 未注册就该被拒
+    # cli 先用一个"看起来正常但其实没人认"的 token: 未注册就该被 hello 拒
     write_json(cfg_cli, {
         "agentName": "agent_cli",
         "logFile": fwd(os.path.join(logs, "cli.log")),
@@ -114,14 +115,14 @@ def run_case(agent_cli: str, agent_server: str, root: str) -> None:
                             "contextWindow": 160000}], "maxRounds": 2},
         "terminal": {"rootDir": fwd(ws_cli), "allowTerminal": True, "allowFileTools": True},
         "network": {"enabled": False},
-        "server": {"host": "127.0.0.1", "port": port_hub, "token": "not-registered-yet",
-                   "agentId": AGENT_ID},
+        "server": {"host": "127.0.0.1", "port": port_hub, "hubToken": HUB_TOKEN,
+                   "token": "not-registered-yet", "agentId": AGENT_ID},
     })
     write_json(cfg_server, {
         "dataDir": fwd(data_dir),
         "logFile": fwd(os.path.join(logs, "server.log")),
         "http": {"bind": "127.0.0.1", "port": port_http, "ssl": {"enabled": False}},
-        "hub": {"bind": "127.0.0.1", "port": port_hub},
+        "hub": {"bind": "127.0.0.1", "port": port_hub, "token": HUB_TOKEN},
         "agents": [],
     })
     init_admin(data_dir)
@@ -145,8 +146,8 @@ def run_case(agent_cli: str, agent_server: str, root: str) -> None:
         if cli_row(base, AGENT_ID):
             raise AssertionError("未注册的 cli 不该被自动记进 agents.json")
         srv_log = open(os.path.join(logs, "server.log"), "rb").read().decode("utf-8", "replace")
-        if "拒绝未注册的客户端" not in srv_log:
-            raise AssertionError("server 日志里没有拒绝记录(校验没生效?)\n" + srv_log[-2000:])
+        if ("拒绝 " + AGENT_ID) not in srv_log:
+            raise AssertionError("server 日志里没有拒绝记录(hello 校验没生效?)\n" + srv_log[-2000:])
         log("[OK] 未注册被拒(server 日志有拒绝记录, 注册表里没有它)")
 
         # ---- 2) 注册 + 正确 token: 上线 ----

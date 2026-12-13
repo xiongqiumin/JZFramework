@@ -52,6 +52,18 @@ enum SocketState
     ConnectedState
 };
 
+// JZNetClient / JZNetServer 的传输后端。
+// 包协议(握手 + 长度前缀分包 + ChaCha20)完全一样, 只是承载它的东西不同:
+//   · Tcp       : 裸 TCP(原生默认)。服务端 listen 一个 TCP 端口, 客户端直接连;
+//   · WebSocket : 服务端 listen HTTP 端口, 收到 Upgrade 后握手成 WS, 之后每个 JZNet 包是一帧二进制消息。
+//                 **浏览器(WASM)唯一可行的一种**(浏览器不能开监听、也没有裸 socket),
+//                 原生侧两头都实现了 —— 这样一个 wasm 客户端(或网页)可以直接连现有服务端。
+enum JZNetTransport
+{
+    JZNetTransportTcp,
+    JZNetTransportWebSocket,
+};
+
 enum SocketWrite
 {
     WriteBin,

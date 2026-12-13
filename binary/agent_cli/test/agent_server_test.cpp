@@ -780,7 +780,7 @@ private:
         Json::Value hub(Json::objectValue);
         hub["bind"] = "127.0.0.1";
         hub["port"] = m_hubPort;
-        // 没有全局 hub token 了: 每台 cli 的接入凭据在管理台注册(agents.json)
+        // 控制面传输口令留空 = 明文(本机回归): inproc cli 会用 server 的 hub.token, 两端一致
         scfg["hub"] = hub;
         Json::Value agents(Json::arrayValue);
         if (!m_case.noLlm)   // 纯 HTTP 用例不拉 cli(没人派活, 也不用等它上线)

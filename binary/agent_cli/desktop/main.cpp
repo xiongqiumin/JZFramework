@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <chrono>
 #include <fstream>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -232,7 +233,15 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
 
     config.hub.bind = "127.0.0.1";
     config.hub.port = hubPort;
-    // 接入凭据不在这里: desktop 拉起的 inproc cli 由 server 自动注册一份独立 token
+    // 控制面传输口令: 每次启动现摇一个(只走本机回环), 由 server 传给 inproc cli —— 两端一致即可。
+    // 这台 cli 自己的接入 token 不在这里: 由 server 按注册表自动注册并注入。
+    {
+        std::random_device rd;
+        char buf[41];
+        for (int i = 0; i < 40; i += 8)
+            snprintf(buf + i, 9, "%08x", (unsigned)rd());
+        config.hub.token.assign(buf, 40);
+    }
 
     JZCliServerAgentConfig worker;
     worker.name = "server";

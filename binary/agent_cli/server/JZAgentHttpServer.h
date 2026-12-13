@@ -104,12 +104,14 @@ enum JZCliAgentState
 
 // 控制面(hub): cli 出站连进来的 JZNetServer
 //   ⚠ 与 http.port(8088, 管理网页/API)是两个端口: 这是二进制协议, 只给 cli 用。
-//   凭据不在这里: 每台 cli 各有一份独立 token, 存在 data/agents.json 的注册表里
-//   (管理台「CLI」页注册/重置/停用), 握手时按 cli 明文自报的 id 现查。
+//   token 是**单一**的握手口令(所有 cli 的 server.hubToken 与它一致): 只派生 ChaCha20 密钥,
+//   空 = 明文传输。它是谁上线由应用层 hello 定: 每台 cli 自己的 token 在 data/agents.json
+//   的注册表里(管理台「CLI」页注册/重置/停用), hello 时按 agentId 核对。
 struct JZCliServerHubConfig
 {
     std::string bind = "0.0.0.0";
     int port = 8090;
+    std::string token;
 };
 
 // 在线连接表(JZCliServerOnlineAgent / m_onlineByConn / m_connByAgent)已归
@@ -692,7 +694,7 @@ private:
         std::vector<jz_hub::CliNode> nodes;
 
         // ---- 接入注册(后台「CLI」页) ----
-        // 这台 cli 自己的 token: 控制面用它派生 ChaCha20 密钥, 所以必须**可逆**存(明文落盘,
+        // 这台 cli 自己的 token: 控制面在应用层 hello 里与它核对, 所以必须**可逆**存(明文落盘,
         // 文件权限 600); API 从不回 token, 明文只在注册/重置那一次的响应里出现。
         // 只在注册表里的 cli 才有记录(= 已注册)，没有"未注册档案"这种状态。
         std::string token;
@@ -705,7 +707,7 @@ private:
     void touchKnown(const KnownAgent &info); // hello: 只更新已注册的那一条(不新建)
     Json::Value knownAgentsJson() const;     // 含离线 + 内置 agent
 
-    // ---- cli 接入注册表(只有登记过的 cli 才能连上控制面) ----
+    // ---- cli 接入注册表(只有登记过的 cli 才被 hello 接受) ----
     std::string cliTokenFor(const std::string &agentId) const;   // 未注册/已停用 → 空
     // token 一律由调用方给(管理台页面随机生成 / 手工填), server 不自己摇
     std::string registerCli(const std::string &agentId, const std::string &name,

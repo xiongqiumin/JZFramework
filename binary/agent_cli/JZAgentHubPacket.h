@@ -56,6 +56,9 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::string agentId;      // server 侧登记的身份(配置 server.agentId, 空则用 agentName)
+    // 这台 cli 自己的接入 token(管理台「CLI」页注册时发的那一份): server 按 agentId 查注册表核对。
+    // 传输层的 token 只派生加密密钥、不认身份 —— 身份与凭据都在这一层(应用 hello)定。
+    std::string token;
     std::string name;         // 展示名
     std::string version;      // cli 版本
     std::string rootDir;      // 工作区(管理台展示/排障)

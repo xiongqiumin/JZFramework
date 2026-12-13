@@ -525,7 +525,8 @@
         '<td>' + cliRuntimeCell(c) + '</td>' +
         '<td class="jz-table__num">' + cliActionsHtml(c, i) + '</td></tr>';
     }).join('') || '<tr><td colspan="7" class="empty">还没有注册过 cli。点右上角「+ 注册 CLI」' +
-      '填一个 id（= cli 配置里的 server.agentId），把发下来的 token 写进那台 cli 的 server.token</td></tr>';
+      '填一个 id（= cli 配置里的 server.agentId），把发下来的 token 写进那台 cli 的 server.token，' +
+      'server.hubToken 填 server config 的 hub.token</td></tr>';
   }
 
   function cliPost(payload) {
@@ -601,7 +602,8 @@
   function cliRegisterDialog() {
     dialog('注册 CLI',
       '<p class="jz-label" style="margin-top:0">注册后这台 cli 才有接入 token；' +
-      '把 id 与 token 一起写进那台机器配置的 <code>server.agentId</code> / <code>server.token</code> 才能上线。' +
+      '把 id 与 token 一起写进那台机器配置的 <code>server.agentId</code> / <code>server.token</code>，' +
+      '再填 <code>server.hubToken</code> = server config 的 <code>hub.token</code>（传输口令，所有 cli 共用）才能上线。' +
       'token 只显示这一次，丢了就重置。</p>' +
       '<div class="fld"><div class="jz-label">CLI ID（= server.agentId）</div>' +
         '<input class="jz-input" id="cliId" placeholder="如 tencent-1 / win-exec-1（字母/数字/.-_）"></div>' +

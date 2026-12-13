@@ -4,7 +4,7 @@
 include_guard(GLOBAL)
 
 # ==================== Python 解释器 ====================
-# 部分代码生成脚本 (jz_resources.py / jz_proto_json.py) 依赖 Python。
+# 部分代码生成脚本 (jz_resources.py / jz_proto.py) 依赖 Python。
 # 使用 CMake 标准 FindPython3 模块探测解释器 (兼容 python3 / python / py -3 launcher)。
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
@@ -510,7 +510,7 @@ endfunction()
 #   生成 jz_<name>_pb.h / jz_<name>_pb.cpp 到 build/generated/<target>/ 下, 编译进静态库 <target>
 #   调用方按需 #include "jz_<name>_pb.h" 即可使用对应生成的 struct 及其 fromJson / toJson 方法
 function(jz_add_proto_json TARGET_NAME)
-    set(JZ_PROTO_PY "${JZFRAMEWORK_ROOT_DIR}/tools/jz_proto_json.py")
+    set(JZ_PROTO_PY "${JZFRAMEWORK_ROOT_DIR}/tools/jz_proto.py")
     set(GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/${TARGET_NAME}")
     file(MAKE_DIRECTORY "${GEN_DIR}")
 

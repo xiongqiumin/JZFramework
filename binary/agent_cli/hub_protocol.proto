@@ -1,5 +1,5 @@
 // agent_cli <-> agent_cli_server 控制面载荷的结构定义。
-// jz_proto_json.py 生成 JZDataStream 二进制序列化 (struct + operator<< / >>)。
+// jz_proto.py 生成 JZDataStream 二进制序列化 (struct + operator<< / >>)。
 // 所有包内业务载荷都是强类型结构, 不再有 JSON 字符串字段。
 
 package jz_hub;

@@ -27,7 +27,7 @@
 #include "JZNet/JZNetPacket.h"
 #include "JZAgentHubPacket.h"   // 控制面包类型(信号参数需要完整类型)
 #include "JZAgentTaskStore.h"   // 任务历史: SQLite 摘要库(JZAgentTaskRecord)
-#include "jz_hub_protocol_pb.h" // 控制面载荷 + ctx 结构(jz_proto_json.py 生成)
+#include "jz_hub_protocol_pb.h" // 控制面载荷 + ctx 结构(jz_proto.py 生成)
 #include "json/json.h"
 
 using jz_hub::ContextMessage;

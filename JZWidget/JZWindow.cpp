@@ -521,6 +521,11 @@ bool JZWindow::event(JZEvent* e)
     if (e->type() == JZEvent_mouse)
         return onWindowProcess(e);
 
+    // 手势同理: Android 后端在 UI 线程识别出手势后 postEvent 进来(postToLogic),
+    // 这里必须走命中分发, 而不是落到窗口自己的 event() 完事。
+    if (e->type() == JZEvent_gesture)
+        return onWindowProcess(e);
+
     // 键盘/IME 同理: 它们的目标是**焦点控件** (见 dispatchKey/dispatchIme), 不是窗口自己 ——
     // 不在这里转交的话会落到 JZWidget::event -> 窗口自己的 keyPressEvent 上, 焦点控件永远
     // 收不到 (表现为"注入了按键但输入框还是空的")。
@@ -557,6 +562,8 @@ bool JZWindow::onWindowProcess(JZEvent* event)
         // 无焦点控件时返回 false, 交回平台层 —— 不要静默吞掉,
         // 否则 IME 消息没有去处, 组字内容会凭空消失。
         return dispatchIme((JZImeEvent*)event);
+    case JZEvent_gesture:
+        return dispatchGesture((JZGestureEvent*)event);
     case JZEvent_focusIn:
         onWindowFocus(true);
         return true;
@@ -630,6 +637,35 @@ bool JZWindow::dispatchMouse(JZMouseEvent* ev)
     // 抓取期间系统不发 WM_SETCURSOR, 只靠它会在拖动全程不更新。
     applyMouseCursor();
     return true;
+}
+
+// 手势: 与鼠标同一条命中链(全局坐标命中 -> 回填 localPos -> 投递), 但
+//   · 不抢焦点 (手势不该像点击那样把焦点搬走);
+//   · 不改悬停态 (没有"光标"。指针 hover 由 mouseMove 那条路维护);
+//   · 从命中控件沿父链逐级向上, 未被 accept 的继续 (外层滚动区/容器才有机会接)。
+// 全屏蒙版(AI 操作期间)照样屏蔽真实手势: 蒙版外的位置直接丢弃。
+bool JZWindow::dispatchGesture(JZGestureEvent* ev)
+{
+    if (m_inputGate && m_inputGate->isVisible()) {
+        JZWidget* hit = hitTest(ev->globalPos());
+        if (!hit || !jzWindowHitInGate(hit, m_inputGate))
+            return true;   // 丢弃, 不外泄到蒙版下的控件
+    }
+
+    for (JZWidget* w = hitTest(ev->globalPos()); w; w = w->parentWidget()) {
+        // 顶层内容控件的 parent 就是窗口自己: 继续冒泡会回到 JZWindow::event()
+        // 再从 hitTest 重新分发同一手势 -> 无限递归(与滚轮冒泡同一个坑)。
+        if (jzobject_cast<JZWindow*>(w))
+            break;
+        ev->ignore();   // 每一级重新给处理机会
+        JZPoint gTop = w->mapToGlobal(w->rect().topLeft());
+        ev->setLocalPos(JZPoint(ev->globalPos().x() - gTop.x(),
+                                ev->globalPos().y() - gTop.y()));
+        jzApp->sendEvent(w, ev);
+        if (ev->isAccepted())
+            return true;
+    }
+    return true;   // 没人接也吞掉, 不外泄到平台层
 }
 
 // 键盘: 从焦点控件开始, 未被 accept 的键逐级向上 (父控件) 传播,

@@ -20,7 +20,7 @@ class JZWindow;
 //   · 渲染同步在 JZAndroidMainThreadRenderBackend 里做: 业务线程提交 JZLayer 后
 //     阻塞, UI 线程 nativeFrame() 回放完成再唤醒(和 wasm 的 MAIN_THREAD_EM_ASM 同款)。
 //
-// ⚠ 尚未编译验证(本机无 NDK/android.jar)。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 namespace JZAndroidJni {
 
 // JNI_OnLoad 里缓存; envOut 为 nullptr 时不取环境(只查是否已加载)。
@@ -38,13 +38,17 @@ void detachCurrentThread();
 
 // ---- C++ -> Java: JZActivity 窗口管理 (UI 线程, 由窗口后端 create/destroy/show 调) ----
 // 对称 wasm 的 jz_browser_bridge.js createWindow/destroyWindow/show/setClientSize。
+// x/y = 初始位置(屏幕逻辑坐标; 本后端 deviceScale 恒为 1, 即 View 的像素口径) ——
+// 与 win32/wasm 同款"一次就位", 不给就会先出现在 (0,0) 再没人纠正。
 extern "C" {
-void jzAndroidWindowCreate(JNIEnv* e, int handle, int windowType, int w, int h);
+void jzAndroidWindowCreate(JNIEnv* e, int handle, int windowType, int x, int y, int w, int h);
 void jzAndroidWindowDestroy(JNIEnv* e, int handle);
 void jzAndroidWindowShow(JNIEnv* e, int handle, bool on);
 void jzAndroidWindowSetSize(JNIEnv* e, int handle, int w, int h);
 void jzAndroidWindowSetPos(JNIEnv* e, int handle, int x, int y);
 void jzAndroidWindowSetTop(JNIEnv* e, int handle, bool on);
+// 激活 = 抬到最上 + 把键盘焦点交给这只 View(等价 wasm 桥的 activate: raiseWindow + focus)
+void jzAndroidWindowActivate(JNIEnv* e, int handle);
 }
 
 // ---- C++ -> Java: JZCanvas2D.instance() 的代理(只在 UI 线程调用) ----

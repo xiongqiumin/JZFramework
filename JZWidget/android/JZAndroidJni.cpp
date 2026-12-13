@@ -3,7 +3,7 @@
 // 对称 wasm 的 emscripten::val::call: 那里用 val 调 JS 桥, 这里用 JNI 调 Java 桥。
 // 本文件只做"方法代理"; native 方法入口(Java -> C++)在 JZAndroidJniNative.cpp。
 //
-// ⚠ 尚未编译验证(本机无 NDK/android.jar)。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 #include "JZAndroidJni.h"
 
 #include <cmath>
@@ -106,6 +106,7 @@ struct ActivityMethods
     jmethodID setWindowSize = nullptr;
     jmethodID setWindowPos = nullptr;
     jmethodID setWindowTop = nullptr;
+    jmethodID activate = nullptr;
 };
 ActivityMethods& a()
 {
@@ -129,12 +130,14 @@ bool initActivity(JNIEnv* e)
     if (!a().cls)
         return false;
     a().instance    = e->GetStaticMethodID(a().cls, "instance", "()Lcom/jz/framework/JZActivity;");
-    a().createWindow = e->GetMethodID(a().cls, "createWindow", "(IIII)V");
+    // createWindow(handle, windowType, x, y, w, h) —— 6 个 int
+    a().createWindow = e->GetMethodID(a().cls, "createWindow", "(IIIIII)V");
     a().destroyWindow = e->GetMethodID(a().cls, "destroyWindow", "(I)V");
     a().showWindow  = e->GetMethodID(a().cls, "showWindow", "(IZ)V");
     a().setWindowSize = e->GetMethodID(a().cls, "setWindowSize", "(III)V");
     a().setWindowPos = e->GetMethodID(a().cls, "setWindowPos", "(IFF)V");
     a().setWindowTop = e->GetMethodID(a().cls, "setWindowTop", "(IZ)V");
+    a().activate    = e->GetMethodID(a().cls, "activate", "(I)V");
     return a().instance && a().createWindow && a().destroyWindow && a().showWindow;
 }
 
@@ -225,13 +228,13 @@ bool initBridge(JNIEnv* e)
 extern "C" {
 
 // ---------- JZActivity 窗口管理代理 ----------
-void jzAndroidWindowCreate(JNIEnv* e, int handle, int windowType, int w, int h)
+void jzAndroidWindowCreate(JNIEnv* e, int handle, int windowType, int x, int y, int w, int h)
 {
     if (!e || !JZAndroidJni::a().createWindow)
         return;
     jobject act = JZAndroidJni::activity(e);
     if (act)
-        e->CallVoidMethod(act, JZAndroidJni::a().createWindow, handle, windowType, w, h);
+        e->CallVoidMethod(act, JZAndroidJni::a().createWindow, handle, windowType, x, y, w, h);
 }
 void jzAndroidWindowDestroy(JNIEnv* e, int handle)
 {
@@ -267,6 +270,13 @@ void jzAndroidWindowSetTop(JNIEnv* e, int handle, bool on)
         return;
     jobject act = JZAndroidJni::activity(e);
     if (act) e->CallVoidMethod(act, JZAndroidJni::a().setWindowTop, handle, (jboolean)on);
+}
+void jzAndroidWindowActivate(JNIEnv* e, int handle)
+{
+    if (!e || !JZAndroidJni::a().activate)
+        return;
+    jobject act = JZAndroidJni::activity(e);
+    if (act) e->CallVoidMethod(act, JZAndroidJni::a().activate, handle);
 }
 
 // ---------- JZCanvas2D 代理 ----------

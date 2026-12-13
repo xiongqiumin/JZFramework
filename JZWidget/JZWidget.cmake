@@ -1,7 +1,8 @@
 ﻿# JZWidget 平台支持:
 #   · Windows     : Direct2D 渲染后端 + JZWin32WindowBackend(真窗口), 见下方主源列表;
 #   · WASM/浏览器 : Canvas2D 渲染后端 + JZBrowserWindowBackend(见 browser/), 走 EMSCRIPTEN 分支;
-#   · Android     : JZAndroidRenderBackend + JZAndroidWindowBackend(见 android/), 走 ANDROID 分支(占位, 未实现);
+#   · Android     : JZAndroidRenderBackend + JZAndroidWindowBackend(见 android/), 走 ANDROID 分支
+#                   (与 WASM 共用下面这份源列表; 手势在 Java 侧识别后经 JNI 投递, 见 JZGestureEvent);
 #   · 其它平台    : 暂不编译此模块。
 # 浏览器(WASM) 与 Android 共用同一份源列表: 两者都是"业务线程 + UI/主线程回放"模型,
 # 控件树 / 绘制任务 / 事件 / 布局 / 动画 完全一致, 差异只在平台后端(见本段末尾的内层 if)。
@@ -36,6 +37,7 @@ if(EMSCRIPTEN OR ANDROID)
         JZKeySequence.h     JZKeySequence.cpp
         JZImeEvent.h        JZImeEvent.cpp
         JZMouseEvent.h      JZMouseEvent.cpp
+        JZGestureEvent.h    JZGestureEvent.cpp
         JZPainterEvent.h    JZPainterEvent.cpp
         JZResizeEvent.h     JZResizeEvent.cpp
         JZShowEvent.h       JZShowEvent.cpp
@@ -259,6 +261,8 @@ set(JZ_SOURCES
     JZCloseEvent.cpp
     JZMouseEvent.h
     JZMouseEvent.cpp
+    JZGestureEvent.h
+    JZGestureEvent.cpp
     JZMimeData.h
     JZMimeData.cpp
     JZDragEvent.h

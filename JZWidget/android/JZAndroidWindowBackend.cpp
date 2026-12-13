@@ -2,7 +2,7 @@
 //
 // 与 browser/JZBrowserWindowBackend.cpp 同构: 平台专属实现放在 android/ 子目录,
 // CMake 只在 ANDROID 分支把这些文件编进 JZWidget。
-// ⚠ 尚未编译验证(本机无 NDK/android.jar)。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 #include "JZAndroidWindowBackend.h"
 
 #include <algorithm>
@@ -61,12 +61,18 @@ bool JZAndroidWindowBackend::create(JZWindow* w)
     m_h = ch;
     m_window = w;
 
-    // 通知 Java 建一只 JZSurfaceView(按 windowType 定初始 z-order)。
+    // 初始位置: 读 JZWindow 里 moveScreen 记下的屏幕坐标(与 Win32/wasm 后端同款)。
+    // 不读的话"先 moveScreen 再 show"的窗口(下拉框/上下文菜单都是这个用法)会先在
+    // (0,0) 出现, 之后再没人纠正 —— Java 侧的 setWindowPos 只有 moveScreen 会触发。
+    m_x = w->m_hasScreenPos ? w->m_screenX : 0;
+    m_y = w->m_hasScreenPos ? w->m_screenY : 0;
+
+    // 通知 Java 建一只 JZSurfaceView(按 windowType 定 z-order 层带, 并一次就位)。
     // create 在业务线程发生(JZWindow::showEvent), 用 env() attach 取 JNIEnv。
     JNIEnv* e = JZAndroidJni::env();
     if (!e)
         return false;
-    jzAndroidWindowCreate(e, m_handle, windowTypeOf(w), cw, ch);
+    jzAndroidWindowCreate(e, m_handle, windowTypeOf(w), m_x, m_y, cw, ch);
 
     // 业务线程 device 装 proxy 后端: doPaint -> proxy -> UI 线程回放。
     JZDisplayDevice* dev = w->device();
@@ -159,7 +165,16 @@ void JZAndroidWindowBackend::setTop(JZWindow*, bool on)
 void JZAndroidWindowBackend::showMinimized(JZWindow*) {}
 void JZAndroidWindowBackend::showMaximized(JZWindow*) {}
 void JZAndroidWindowBackend::showNormal(JZWindow*) {}
-void JZAndroidWindowBackend::activate(JZWindow*) {}
+
+// 激活 = 抬到最上 + 把键盘焦点交给这只 View(Java 侧 activate)。
+// 焦点回流由 JZSurfaceView.onFocusChanged -> nativeWindowFocus -> JZWindow::setWindowFocus
+// 完成(等价 Win32 的 WM_SETFOCUS), 于是 isActiveWindow()/activeWindow() 才有真值。
+void JZAndroidWindowBackend::activate(JZWindow*)
+{
+    if (!m_created) return;
+    if (JNIEnv* e = JZAndroidJni::env())
+        jzAndroidWindowActivate(e, m_handle);
+}
 void JZAndroidWindowBackend::updateCursor(JZWindow*) {}
 void JZAndroidWindowBackend::setCapture(JZWindow*, bool) {}
 

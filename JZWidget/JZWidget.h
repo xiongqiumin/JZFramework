@@ -15,6 +15,7 @@
 #include "JZKeyEvent.h"
 #include "JZImeEvent.h"
 #include "JZMouseEvent.h"
+#include "JZGestureEvent.h"
 #include "JZPainterEvent.h"
 #include "JZResizeEvent.h"
 #include "JZShowEvent.h"
@@ -525,6 +526,11 @@ protected:
     // 输入法事件: 组字 / 上屏 / 候选窗定位。控件收到后自绘组字串,
     // 并在需要时把光标位置回写给 IME (由控件自己调用平台 IMM 接口)。
     virtual void imeEvent(JZImeEvent* event);
+
+    // 手势事件 (等价 Qt 的 QGestureEvent): 平台识别器产出的高层手势 (单击/双击/长按/
+    // 拖动/甩动/缩放), 由 JZWindow::dispatchGesture 按位置命中本控件后投递, 未被 accept
+    // 的继续沿父链向上(外层滚动区等)。默认空实现 = 不接。
+    virtual void gestureEvent(JZGestureEvent* event);
 
     // 焦点进出: 文本控件在此开关光标闪烁, 并接上 / 断开输入上下文。
     virtual void focusInEvent(JZEvent* event);

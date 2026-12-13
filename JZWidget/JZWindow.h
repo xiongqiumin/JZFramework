@@ -294,6 +294,7 @@ protected:
 
     // 输入分发 (onWindowProcess 按事件类型调用)
     bool dispatchMouse(JZMouseEvent* ev);   // 命中测试定位控件, 回填 localPos 后投递
+    bool dispatchGesture(JZGestureEvent* ev); // 手势: 按位置命中后沿父链冒泡(不抢焦点/不改悬停)
     bool dispatchKey(JZKeyEvent* ev);       // 键盘: 从焦点控件起, 未处理的键逐级向上传播
     bool dispatchIme(JZImeEvent* ev);       // IME: 投递给焦点控件; 无焦点控件返回 false
     // 动作快捷键分发: 焦点链没人要的按键, 拿去匹配各控件/窗口登记的 action 的 shortcut。
@@ -325,6 +326,11 @@ protected:
 #if defined(__EMSCRIPTEN__)
     // 浏览器窗口后端和 Win32 后端是同一层的东西: 要 hitTest() 算光标下的控件
     friend class JZBrowserWindowBackend;
+#endif
+#if defined(__ANDROID__)
+    // Android 后端同理: create 时读 m_hasScreenPos/m_screenX/Y 让窗口"一次就位"
+    // (与 win32 / wasm 后端同一口径), 否则"先 moveScreen 再 show"的弹层会落在 (0,0)。
+    friend class JZAndroidWindowBackend;
 #endif
 
     JZDisplayDevice* m_device = nullptr;

@@ -10,6 +10,7 @@
 
 extern int runWindowTimerBench(int argc, char** argv);
 extern int runSleepBench(int argc, char** argv);
+extern int runGestureCheck();     // gesture_check.cpp: 手势分发自检(不需要平台识别器)
 
 int app_main(int argc, char* argv[])
 {
@@ -41,6 +42,8 @@ int main(int argc, char* argv[])
             return runWindowTimerBench(argc, argv);
         if (std::strcmp(argv[i], "--sleep-bench") == 0)
             return runSleepBench(argc, argv);
+        if (std::strcmp(argv[i], "--gesture-check") == 0)
+            return runGestureCheck();
     }
     return app_main(argc, argv);
 }

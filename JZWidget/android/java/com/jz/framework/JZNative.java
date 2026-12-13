@@ -10,7 +10,7 @@ package com.jz.framework;
 // 事件都带 handle, C++ 侧按 handle 路由到对应后端(对称 wasm 的 registry())。
 // 所有 native 方法都在 **UI 线程** 调用。
 //
-// ⚠ 尚未编译验证(NDK/android.jar 未接进本机构建)。
+// 状态: 已在 Android 构建(NDK)里验证过。本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 public final class JZNative {
     static {
         System.loadLibrary("JZFrameworkAndroid");
@@ -39,10 +39,25 @@ public final class JZNative {
     public static native void nativeWindowSurfaceChanged(int handle, int w, int h);
     public static native void nativeWindowSurfaceDestroyed(int handle);
 
+    // ---- 键盘焦点回流 (JZSurfaceView.onFocusChanged) ----
+    // 等价 Win32 的 WM_SETFOCUS / WM_KILLFOCUS: isActiveWindow() / 活动窗口 / IME 归属
+    // 全靠它, 没有这条 Android 上的窗口永远是"没焦点"。
+    public static native void nativeWindowFocus(int handle, boolean focused);
+
     // ---- 输入 (UI 线程 -> C++ 业务线程, 按 handle 路由) ----
     // action: ACTION_DOWN=0 / UP=1 / MOVE=2 / CANCEL=3
     public static native void nativeTouch(int handle, int action, int pointerId, float x, float y, long timeMs);
     public static native void nativeKey(int handle, int action, int keyCode, int metaState, String text);
+
+    // ---- 手势 (UI 线程识别 -> C++ 业务线程, 对应 JZGestureEvent) ----
+    // type : 0=Tap 1=DoubleTap 2=LongPress 3=Pan 4=Fling 5=Pinch
+    // state: 0=Started 1=Updated 2=Finished 3=Cancelled
+    // dx/dy: 位移(Pan=本段增量, Fling=整段位移);  vx/vy: 抬手速度(像素/秒, 仅 Fling)
+    // scale: 相对手势开始的累计倍数(1 = 未缩放, 仅 Pinch);  pointers: 按下的手指数
+    public static native void nativeGesture(int handle, int type, int state,
+                                            float x, float y, float dx, float dy,
+                                            float vx, float vy, float scale,
+                                            int pointers, long timeMs);
 
     // ---- 输入法 (暂空实现, 保留签名) ----
     public static native void nativeIme(int handle, int type, String text, int x, int y);

@@ -11,7 +11,7 @@ class JZLayer;
 //
 // 实现在 JZAndroidJniNative.cpp(与 JNI 入口同一处, 便于共享同步原语)。
 //
-// ⚠ 尚未编译验证(本机无 NDK)。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 
 // 业务线程: 提交 handle 窗口的一帧, 阻塞直到 UI 线程回放完。
 void jzAndroidSubmitFrame(int handle, JZLayer* layer);

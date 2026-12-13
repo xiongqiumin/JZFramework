@@ -21,7 +21,7 @@
 //   · 渐变支持线性/径向, 纹理画刷退化成兜底色;
 //   · 文本布局是近似实现(对齐/换行), 不追求 DirectWrite 的精确规则。
 //
-// ⚠ 尚未编译验证(本机无 NDK)。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 class JZAndroidRenderBackend : public JZRenderBackend
 {
 public:

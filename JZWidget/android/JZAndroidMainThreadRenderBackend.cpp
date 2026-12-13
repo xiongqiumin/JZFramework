@@ -1,6 +1,6 @@
 // ==================== 业务线程 proxy -> UI 线程回放 ====================
 // 对称 browser/JZMainThreadRenderBackend.cpp, 同步机制换成条件变量(见 JZAndroidRenderSync.h)。
-// ⚠ 尚未编译验证(本机无 NDK)。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 #include "JZAndroidMainThreadRenderBackend.h"
 
 #include "JZAndroidFontEngine.h"

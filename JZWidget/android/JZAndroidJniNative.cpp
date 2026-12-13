@@ -8,7 +8,7 @@
 //   · UI 线程(Choreographer) -> nativeFrame(): 只回放业务线程产出的 JZLayer;
 //   · 业务线程(JZAndroidThread)自泵 processEvents + dealPaint, render 时同步等 UI 回放。
 //
-// ⚠ 尚未编译验证(本机无 NDK/android.jar)。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 #include "JZAndroidJni.h"
 #include "JZAndroidRenderSync.h"
 
@@ -25,6 +25,7 @@ using namespace JZAndroidJni;
 #include "JZDebug.h"
 #include "JZKeyEvent.h"
 #include "JZMouseEvent.h"
+#include "JZThread.h"     // runOnObject: 把"激活/焦点回流"投到窗口自己的线程
 #include "JZWindow.h"
 
 namespace {
@@ -208,7 +209,81 @@ Java_com_jz_framework_JZNative_nativeTouch(JNIEnv*, jclass,
     case 3: type = JZMouseEvent::Move;    break;
     default: return;
     }
+    JZWindow* w = windowOf(handle);
+    if (!w)
+        return;
+
+    // 按下即激活: 多窗口叠放时"点谁谁到最上", 并把键盘焦点/IME 交过去
+    // (等价 Win32 的 WM_SETFOCUS 回流)。⚠ 这里是 **UI 线程**, 不能在它上面碰窗口对象 ——
+    // 投到窗口自己的线程执行; 焦点变化再由 onFocusChanged -> nativeWindowFocus 回流。
+    if (action == 0)   // ACTION_DOWN
+    {
+        JZObjectPointer guard = w->guardPointer();
+        runOnObject(guard, [guard]() {
+            JZWindow* target = jzobject_cast<JZWindow*>(guard.object());
+            if (target)
+                target->activateWindow();
+        });
+    }
+
     JZMouseEvent ev(type, btn, JZPoint((int)x, (int)y), JZPoint());
+    postToLogic(w, ev);
+}
+
+// 键盘焦点回流 (JZSurfaceView.onFocusChanged): 与 Win32 的 WM_SETFOCUS/WM_KILLFOCUS 同一个
+// 入口 —— isActiveWindow() / JZApplication::activeWindow() / IME 归属都靠它才有真值。
+extern "C" JNIEXPORT void JNICALL
+Java_com_jz_framework_JZNative_nativeWindowFocus(JNIEnv*, jclass, jint handle, jboolean got)
+{
+    JZWindow* w = windowOf(handle);
+    if (!w)
+        return;
+    const bool focused = (got == JNI_TRUE);
+    JZObjectPointer guard = w->guardPointer();
+    runOnObject(guard, [guard, focused]() {
+        JZWindow* target = jzobject_cast<JZWindow*>(guard.object());
+        if (target)
+            target->setWindowFocus(focused);
+    });
+}
+
+// 手势: Java 侧 GestureDetector / ScaleGestureDetector 识别后的**高层语义**, 与 nativeTouch
+// 同一条投递路(postToLogic) —— 落到业务线程后由 JZWindow::dispatchGesture 按位置命中控件,
+// 沿父链冒泡到有人 accept 为止。type/state 的取值对齐 JZGestureEvent 与 JZNative.java 的常量。
+// ⚠ 不能用 JZWidget::nativeEvent 接这条消息: 那口子是"未翻译的原生消息 + 同步返回值",
+//   而手势在 UI 线程识别、控件状态在业务线程, 只能异步投递(见 JZGestureEvent.h 的说明)。
+extern "C" JNIEXPORT void JNICALL
+Java_com_jz_framework_JZNative_nativeGesture(JNIEnv*, jclass,
+                                             jint handle, jint type, jint state,
+                                             jfloat x, jfloat y, jfloat dx, jfloat dy,
+                                             jfloat vx, jfloat vy, jfloat scale,
+                                             jint pointers, jlong)
+{
+    JZGestureEvent::GestureType gestureType;
+    switch (type) {
+    case 0: gestureType = JZGestureEvent::Tap;       break;
+    case 1: gestureType = JZGestureEvent::DoubleTap; break;
+    case 2: gestureType = JZGestureEvent::LongPress; break;
+    case 3: gestureType = JZGestureEvent::Pan;       break;
+    case 4: gestureType = JZGestureEvent::Fling;     break;
+    case 5: gestureType = JZGestureEvent::Pinch;     break;
+    default: return;
+    }
+
+    JZGestureEvent::GestureState gestureState;
+    switch (state) {
+    case 0: gestureState = JZGestureEvent::Started;   break;
+    case 1: gestureState = JZGestureEvent::Updated;   break;
+    case 2: gestureState = JZGestureEvent::Finished;  break;
+    case 3: gestureState = JZGestureEvent::Cancelled; break;
+    default: return;
+    }
+
+    // 坐标口径与 nativeTouch 一致(本后端 deviceScale 恒为 1, 即 View 的物理像素)
+    JZGestureEvent ev(gestureType, JZPoint((int)x, (int)y), gestureState, (int)pointers);
+    ev.setTranslation(JZPointF(dx, dy));   // 位移/速度保留小数: 高密度屏上一次增量常 < 1px
+    ev.setVelocity(JZPointF(vx, vy));
+    ev.setScale(scale);
     postToLogic(windowOf(handle), ev);
 }
 

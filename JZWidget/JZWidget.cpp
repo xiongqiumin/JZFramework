@@ -1145,7 +1145,7 @@ bool JZWidget::event(JZEvent* e)
     {
         const int t = e->type();
         // 拖放也算输入: 禁用的控件不当落点, 也不要放行让父控件替它收。
-        if (t == JZEvent_mouse || t == JZEvent_key || t == JZEvent_ime ||
+        if (t == JZEvent_mouse || t == JZEvent_key || t == JZEvent_ime || t == JZEvent_gesture ||
             t == JZEvent_dragEnter || t == JZEvent_dragMove ||
             t == JZEvent_dragLeave || t == JZEvent_drop)
             return true;
@@ -1204,6 +1204,14 @@ bool JZWidget::event(JZEvent* e)
     if (e->type() == JZEvent_ime)
     {
         imeEvent((JZImeEvent*)e);
+        return true;
+    }
+
+    // 手势: 平台识别器产出 (Android = GestureDetector), 经 JZWindow::dispatchGesture
+    // 按位置命中后投递; 没人 accept 的由 dispatchGesture 继续向上冒泡。
+    if (e->type() == JZEvent_gesture)
+    {
+        gestureEvent((JZGestureEvent*)e);
         return true;
     }
 
@@ -1392,6 +1400,11 @@ void JZWidget::keyReleaseEvent(JZKeyEvent*)
 
 void JZWidget::imeEvent(JZImeEvent*)
 {
+}
+
+void JZWidget::gestureEvent(JZGestureEvent*)
+{
+    // 默认不接: 事件保持 ignore, JZWindow::dispatchGesture 会继续沿父链向上
 }
 
 void JZWidget::focusInEvent(JZEvent*)

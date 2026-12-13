@@ -130,7 +130,7 @@ endif()
 # ⚠ agent_cli_server 列在这张表里是因为它默认到**自己 exe 同目录**去找 agent_cli 拉起
 #   （见 JZAgentHttpServer::resolveProgram），两者必须同目录。
 # ---------------------------------------------------------------------------
-foreach(t code_runtime virtual_device agent_cli agent_cli_server agent_node
+foreach(t code_runtime virtual_device agent_cli agent_cli_desktop agent_cli_server agent_node
           jzfrpc jzfrps jzupdater jzpdf)
     if(TARGET ${t})
         set_target_properties(${t} PROPERTIES

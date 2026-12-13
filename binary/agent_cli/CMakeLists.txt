@@ -71,6 +71,22 @@ add_custom_command(TARGET agent_cli POST_BUILD
         -P ${JZFRAMEWORK_ROOT_DIR}/cmake/copy_if_absent.cmake
     COMMENT "Place test_llm.json next to agent_cli (sample if absent)")
 
+# ---------------------------------------------------------------------------
+# agent_cli_desktop —— Windows 桌面版(托盘常驻的壳)
+#
+# 它不链接 agent_cli_core: 不驱动 JZAgentCli, 只是"配置编辑器 + 进程看护 + 托盘"。
+# 启动/停止 = 拉起/结束同目录的 agent_cli.exe -c config.json, UI 与 agent 互不影响。
+# 只用 JZFramework 里的 JZWidget(窗口/控件) + JZJson + JZPlatform。
+# ---------------------------------------------------------------------------
+if(WIN32)
+    add_executable(agent_cli_desktop WIN32
+        desktop_cli/main.cpp
+        desktop_cli/DesktopCliWindow.h
+        desktop_cli/DesktopCliWindow.cpp
+    )
+    target_link_libraries(agent_cli_desktop PRIVATE JZFramework shell32 user32)
+endif()
+
 # test: --loop 端到端等测试(见 test/CMakeLists.txt; 测试脚本与它的验证程序都放在那里)
 #   评测程序 agent_cli_test(复用 benchmark/ 用例评测 JZAgentCli)也在 test/ 下面,
 #   由 test/CMakeLists.txt 自己 add_subdirectory —— 与其它测试脚本同一处管理。

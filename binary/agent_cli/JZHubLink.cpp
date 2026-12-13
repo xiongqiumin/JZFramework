@@ -139,6 +139,9 @@ void JZHubLink::ensureConnected()
         m_client->disconnectFromHost();
         m_client->deleteLater();
         m_client = nullptr;
+        // 每失败一次退避一档(1s→2s→…→30s), 免得 server 长期不在时刷日志; ack 成功时复位
+        m_nextRetryMs = now + m_retryMs;
+        m_retryMs = min(m_retryMs * 2, 30000);
     }
     connectToServer();
 }

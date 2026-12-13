@@ -4,6 +4,7 @@
 
 #include "JZAgentHubPacket.h"
 #include "JZDebug.h"
+#include "JZDateTime.h"
 #include "JZNet/JZNetClient.h"
 #include "JZNet/JZNetPacket.h"
 #include "JZTimer.h"
@@ -103,41 +104,50 @@ void JZHubLink::connectToServer()
 
     jzInfo().noquote().nospace() << "连接 server(控制面) " << m_config.host << ":" << m_config.port
                                  << "  agentId=" << m_agentId;
+    m_connectAtMs = JZDateTime::currentMSecsSinceEpoch();
     m_client->connectToHost(m_config.host, m_config.port);
 
-    // 连接看护: JZNetClient 只在"已连上之后断开"才 emit sigDisconnected —— 连不上
-    // (ConnectingState 阶段失败, 比如 server 正在重启、端口还没听) 是**静默**的,
-    // 不兜这一手 cli 就永久停在"没连接也不重连"(实测: server 发布重启后 cli 再也不回来,
-    // 只能手工 restart)。超时没连上就自己走重连。
-    const int gen = ++m_connectGen;
-    JZTimer::singleShot(5000, this, [this, gen]()
+    // 连接看护: 常驻 timer 每 2s 看一眼 —— 没连上就重连。
+    // JZNetClient 只在"已连上之后断开"才 emit sigDisconnected, 连不上(ConnectingState 阶段失败,
+    // 比如 server 正在重启、端口还没听)是**静默**的; 只靠断线回调的话 cli 会永久停在
+    // "没连接也不重连"(实测: server 发布重启后 cli 再也不回来, 只能手工 restart)。
+    if (!m_watchdog)
     {
-        if (gen != m_connectGen || m_online)
-            return;
-        m_lastError = "连接 server 超时(5s), 重试";
+        m_watchdog = new JZTimer(this);
+        connect(&m_watchdog->sigTimeout, this, [this]() { ensureConnected(); });
+        m_watchdog->start(2000);
+    }
+}
+
+void JZHubLink::ensureConnected()
+{
+    if (m_config.host.empty() || m_online)
+        return;                       // 独立模式 / 连着呢
+    const int64_t now = JZDateTime::currentMSecsSinceEpoch();
+    if (now < m_nextRetryMs)
+        return;                       // 退避中
+    if (m_client && now - m_connectAtMs < 5000)
+        return;                       // 这一轮刚发起, 给它 5s(公网连接 + hello)
+
+    // 上一轮还挂着(连不上 / 连上了但没被 ack): 换一条新连接, 别在原地死等
+    if (m_client)
+    {
+        m_lastError = m_client->isConnected()
+            ? "server 没有回应 hello: 这台 cli 多半没在管理台注册(token 不对), 或者 hub 端口不对"
+            : "连不上 server: 检查 server.host/port 与网络";
         jzWarning().noquote().nospace() << m_lastError;
-        if (m_client)
-            m_client->disconnectFromHost();
-        scheduleReconnect();
-    });
+        m_client->disconnectFromHost();
+        m_client->deleteLater();
+        m_client = nullptr;
+    }
+    connectToServer();
 }
 
 void JZHubLink::onConnected()
 {
+    // 只发 hello。连上了但没被 ack(典型: token 不对 / 没在管理台注册)由常驻看护发现并重连
+    // —— JZNet 的 token 只派生密钥, 写错的表现是"包解不开", 没有单独的认证失败包可等。
     sendHello();
-
-    // 与 JZNodeLink 同一个理由: JZNet 的 token 只派生密钥, 写错的表现是"包解不开",
-    // 不给超时的话现场只会看到"连上了但什么也没发生"。
-    JZTimer::singleShot(3000, this, [this]()
-    {
-        if (m_helloAcked)
-            return;
-        m_lastError = "server 没有回应 hello(3s): 这台 cli 多半没在服务端管理台注册(token 不对), "
-                      "或者 hub 端口不对";
-        jzWarning().noquote().nospace() << m_lastError;
-        if (m_client)
-            m_client->disconnectFromHost();
-    });
 }
 
 void JZHubLink::onDisconnected()
@@ -494,19 +504,11 @@ void JZHubLink::scheduleReconnect()
     if (m_config.host.empty())
         return;
 
+    // 只登记"最早什么时候能再连"(退避), 真正的重连由常驻看护 timer 兑现 —— 一条路径管到底
     const int delayMs = m_retryMs;
     m_retryMs = min(m_retryMs * 2, 30000);
-
+    m_nextRetryMs = JZDateTime::currentMSecsSinceEpoch() + delayMs;
     jzInfo().noquote().nospace() << "server 连接 " << delayMs << "ms 后重试";
-    JZTimer::singleShot(delayMs, this, [this]()
-    {
-        if (m_client)
-        {
-            m_client->deleteLater();
-            m_client = nullptr;
-        }
-        connectToServer();
-    });
 }
 
 void JZHubLink::setTaskState(bool busy, int round, const string &taskId)

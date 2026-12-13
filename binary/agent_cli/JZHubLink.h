@@ -145,6 +145,8 @@ protected:
     void sendHello();
     void sendHeartbeat();
     void scheduleReconnect();
+    // 常驻看护(每 2s): 没连上就重连, 退避由 scheduleReconnect 登记的时间戳兑现
+    void ensureConnected();
     void notifyState();
 
     Config m_config;
@@ -154,9 +156,10 @@ protected:
     JZNetFileTrans m_fileTrans;
     JZNetClient *m_client = nullptr;
     JZTimer *m_heartbeat = nullptr;
+    JZTimer *m_watchdog = nullptr;   // 连接看护, connectToServer 首次创建
     int m_retryMs = 1000;
-    // 每次 connectToServer 递增: 让"连接看护"定时器只对最近一次连接生效
-    int m_connectGen = 0;
+    int64_t m_nextRetryMs = 0;       // 早于这个时间点不重连(退避)
+    int64_t m_connectAtMs = 0;       // 本轮发起连接的时刻(给这次尝试留够时间)
 
     bool m_online = false;
     bool m_helloAcked = false;

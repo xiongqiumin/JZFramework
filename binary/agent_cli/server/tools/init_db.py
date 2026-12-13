@@ -145,15 +145,36 @@ def hash_password(password: str):
 
 
 def ensure_columns(conn) -> None:
-    """老库补列: CREATE TABLE IF NOT EXISTS 只建表, 不会给已存在的表加列。
+    """把现有库的结构对齐到 SCHEMA: 缺的列直接 ALTER TABLE ADD COLUMN。
 
-    bots.phase 是后加的(edit/deployed), 旧库没有它时 server 建 bot 会直接
-    "table bots has no column named phase" —— 所以这里必须现场补上。
+    **只在部署时跑**(server 代码里不做运行时兼容): 升级流程是"server 先停 → 把 chat.db
+    拉回本地 → 这里改结构 → 传回去 → 再起"。除 chat.db 之外的库文件(tasks.db、
+    *.db-wal/-shm)一律丢弃, 由 server 自己重建。
+
+    "应然"直接从 SCHEMA 在内存库里建一份取, 免得再手工维护一份列清单(加列时只改 SCHEMA)。
     """
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(bots)")}
-    if "phase" not in cols:
-        conn.execute("ALTER TABLE bots ADD COLUMN phase TEXT NOT NULL DEFAULT 'edit'")
-        print("[migrate] bots.phase 已补上(默认 edit)")
+    ref = sqlite3.connect(":memory:")
+    try:
+        ref.executescript(SCHEMA)
+        tables = [r[0] for r in ref.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        for table in tables:
+            want = ref.execute("PRAGMA table_info(%s)" % table).fetchall()
+            have = {r[1] for r in conn.execute("PRAGMA table_info(%s)" % table)}
+            if not have:
+                continue        # 表刚由 executescript 新建, 不会缺列
+            for _cid, name, ctype, notnull, dflt, pk in want:
+                if name in have or pk:
+                    continue
+                sql = "ALTER TABLE %s ADD COLUMN %s %s" % (table, name, ctype or "")
+                if notnull:
+                    sql += " NOT NULL"
+                if dflt is not None:
+                    sql += " DEFAULT %s" % dflt
+                conn.execute(sql)
+                print("[migrate] %s.%s 已补上" % (table, name))
+    finally:
+        ref.close()
 
 
 def main() -> int:

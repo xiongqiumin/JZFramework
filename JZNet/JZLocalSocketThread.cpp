@@ -71,11 +71,14 @@ void JZLocalSocketThread::addObject(JZLocalSocketServer* server)
         JZMutexLocker locker(&m_mutex);
         if (!vec_contains(m_servers, server))
             m_servers.push_back(server);
-        needStart = !m_ioActive.load();
+        // 这里必须"先占位再判断": start() 拉起的新线程要跑进 run() 才会置位,
+        // 若只读标志, 主线程紧接着的 addObject 会误判成"线程没在跑" → wait() join
+        // 一个正在跑的线程 → 死锁(实测 5 次里 1 次)
+        needStart = !m_ioActive.exchange(true);
     }
     // ⚠ wait() 必须在锁外: 线程收尾时 hasObjects()/poll 也要拿 m_mutex, 持锁 join 会死锁。
-    // 上一轮(无对象可服务时自己退出)的 std::thread 句柄要先回收, 否则 start() 里给一个
-    // joinable 的句柄赋值会直接 terminate。
+    // 走到这里说明上一轮 run() 已经退出循环(它退出前才把标志置回 false), 所以 join 一定
+    // 能返回; 回收句柄也是必须的, 否则 start() 里给 joinable 句柄赋值会直接 terminate。
     if (needStart)
     {
         wait();
@@ -90,7 +93,7 @@ void JZLocalSocketThread::addObject(JZLocalSocketClient* client)
         JZMutexLocker locker(&m_mutex);
         if (!vec_contains(m_clients, client))
             m_clients.push_back(client);
-        needStart = !m_ioActive.load();
+        needStart = !m_ioActive.exchange(true);
     }
     if (needStart)
     {

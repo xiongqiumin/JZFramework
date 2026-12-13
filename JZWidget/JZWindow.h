@@ -341,6 +341,8 @@ protected:
     bool m_scaleExplicit = false;        // 已显式设定 DPI (setDeviceScale), create 不覆盖
     std::string m_title;
     WindowType m_windowType = Normal;
+    // 首次 show 前的期望显示状态 (0=normal, 1=min, 2=max): create 后一次到位, 避免两段式。
+    int m_initialShowState = 0;
     bool m_top = false;                 // 置顶
 
     bool m_dispatchingKey = false;      // 正在派发键/IME 事件 (挡 event() 的递归, 见 JZWindow::event)

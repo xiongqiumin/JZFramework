@@ -94,6 +94,7 @@ endforeach()
 unset(_jz_mod)
 
 set(JZ_INSTALL_JZGAME_STATIC FALSE)
+set(JZ_HAS_APPMIN FALSE)   # android 无 Win32 GUI 入口
 configure_package_config_file(
     "${JZFRAMEWORK_ROOT_DIR}/cmake/JZFrameworkConfig.cmake.in"
     "${CMAKE_BINARY_DIR}/JZFrameworkConfig.cmake"

@@ -146,6 +146,7 @@ endforeach()
 unset(_jz_mod)
 
 set(JZ_INSTALL_JZGAME_STATIC FALSE)
+set(JZ_HAS_APPMIN FALSE)   # wasm 无 Win32 GUI 入口
 if(TARGET JZGame)
     # wasm 下 JZGame 是静态库; 由 config 走 STATIC IMPORTED 分支。
     set(JZ_INSTALL_JZGAME_STATIC TRUE)

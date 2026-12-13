@@ -57,6 +57,23 @@ else()
     endif()
 endif()
 
+# ---- Windows GUI 入口适配: JZAppMain (WinMain -> app_main) ----
+# WIN32 子系统 exe 没有 WinMain 时会报 LNK2019 invoke_main; 链接本目标即可。
+# exe 自己仍提供 app_main(int argc, char* argv[])。
+if(WIN32 AND NOT EMSCRIPTEN AND @JZ_HAS_APPMIN@)
+    add_library(JZFramework::JZAppMain STATIC IMPORTED)
+    set_target_properties(JZFramework::JZAppMain PROPERTIES
+        IMPORTED_CONFIGURATIONS "DEBUG;RELEASE"
+        IMPORTED_LOCATION_DEBUG "${_jz_root}/lib/Debug/JZAppMain.lib"
+        IMPORTED_LOCATION_RELEASE "${_jz_root}/lib/Release/JZAppMain.lib"
+        MAP_IMPORTED_CONFIG_DEBUG Debug
+        MAP_IMPORTED_CONFIG_RELEASE Release
+        MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release
+        MAP_IMPORTED_CONFIG_MINSIZEREL Release)
+    set_property(TARGET JZFramework::JZAppMain APPEND PROPERTY
+        INTERFACE_INCLUDE_DIRECTORIES "${_jz_root}/include/JZFramework/JZCore")
+endif()
+
 # ---- 共享模块: JZGame (2D 游戏层, 单独 DLL; 构建时启用才有) ----
 # 用法: target_link_libraries(app PRIVATE JZFramework::JZGame JZFramework::JZFramework)
 #   它自己 PUBLIC 链 JZFramework::JZFramework, 所以 include 路径/宏/JZGAME_DYNAMIC

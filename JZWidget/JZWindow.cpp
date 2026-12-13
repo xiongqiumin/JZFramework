@@ -202,8 +202,16 @@ void JZWindow::showEvent(JZShowEvent* event)
     }
 
     createWindow();
-    if (m_windowCreated && m_backend)
-        m_backend->show(this);
+    if (m_windowCreated && m_backend) {
+        // 首次显示按之前记下的意图一次到位 (SW_MAXIMIZE/SW_MINIMIZE 本身就带显示),
+        // 避免先 SW_SHOW 再 SW_MAXIMIZE 的"两段式"闪一下。
+        if (m_initialShowState == 2)
+            m_backend->showMaximized(this);
+        else if (m_initialShowState == 1)
+            m_backend->showMinimized(this);
+        else
+            m_backend->show(this);
+    }
 }
 
 void JZWindow::hideEvent(JZHideEvent* event)
@@ -410,6 +418,16 @@ void JZWindow::dropWidget(JZWidget* w)
         if (*ref == w)
             *ref = nullptr;
     }
+    // 悬停的是最深控件, 它可能不是 w 本身而是 w 的后代: 销毁/摘除祖先时整棵子树一起
+    // 失效, 必须按祖先关系清掉, 否则 updateHover 会沿野指针 parentWidget() 崩溃。
+    if (m_hoverWidget) {
+        for (JZWidget* p = m_hoverWidget; p; p = p->parentWidget()) {
+            if (p == w) {
+                m_hoverWidget = nullptr;
+                break;
+            }
+        }
+    }
 
     if (focusChanged)
         updateImeContext();
@@ -455,8 +473,30 @@ static void collectHoverChain(JZWidget* from, JZWidget* root, std::vector<JZWidg
         chain.push_back(w);
 }
 
+static bool widgetInTree(JZWidget* root, JZWidget* target)
+{
+    if (!target)
+        return false;
+    if (root == target)
+        return true;
+    // 只比较指针值, 不解引用 target (它可能是已析构的悬空指针)。
+    if (!root)
+        return false;
+    for (JZObject* obj : root->children()) {
+        JZWidget* c = jzobject_cast<JZWidget*>(obj);
+        if (c && widgetInTree(c, target))
+            return true;
+    }
+    return false;
+}
+
 void JZWindow::updateHover(JZWidget* newHover)
 {
+    // 旧悬停控件若随场景切换被销毁, m_hoverWidget 可能是悬空指针: 只做指针值
+    // 比对确认它仍在控件树里, 不在就当没有旧悬停, 避免 collectHoverChain 解引用野指针。
+    if (!widgetInTree(this, m_hoverWidget))
+        m_hoverWidget = nullptr;
+
     if (newHover == m_hoverWidget)
         return;
 
@@ -1083,18 +1123,35 @@ void JZWindow::setTop(bool on)
 
 void JZWindow::showMinimized()
 {
+    if (!m_windowCreated) {
+        // 首次调用: 记下意图交给 showEvent, create 后直接 SW_MINIMIZE (一次到位)。
+        m_initialShowState = 1;
+        show();
+        return;
+    }
     if (m_backend)
         m_backend->showMinimized(this);
 }
 
 void JZWindow::showMaximized()
 {
+    if (!m_windowCreated) {
+        // 首次调用: 记下意图交给 showEvent, create 后直接 SW_MAXIMIZE (一次到位)。
+        m_initialShowState = 2;
+        show();
+        return;
+    }
     if (m_backend)
         m_backend->showMaximized(this);
 }
 
 void JZWindow::showNormal()
 {
+    if (!m_windowCreated) {
+        m_initialShowState = 0;
+        show();
+        return;
+    }
     if (m_backend)
         m_backend->showNormal(this);
 }

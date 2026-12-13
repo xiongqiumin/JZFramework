@@ -217,6 +217,12 @@ install(TARGETS JZFramework
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib)
 
+# JZAppMain: Windows GUI 入口适配库 (WinMain -> app_main), 消费方 WIN32 exe 需要链接。
+# 该 target 无 DEBUG_POSTFIX, Debug/Release 同名, 按配置分子目录避免覆盖。
+if(WIN32 AND TARGET JZAppMain)
+    install(TARGETS JZAppMain ARCHIVE DESTINATION "lib/$<CONFIG>")
+endif()
+
 # 模块公共头: 保留 <module>/... 目录结构；config 会把所有含头文件的目录
 # 加入 INTERFACE_INCLUDE_DIRECTORIES，消费方仍可 #include "JZApplication.h"。
 foreach(_jz_mod ${JZFRAMEWORK_ADDED_MODULES})
@@ -261,6 +267,13 @@ unset(_jz_mod)
 
 # Windows 下 JZGame 是 DLL; 消费方走 SHARED IMPORTED 分支 (config 里 _jz_game_static)。
 set(JZ_INSTALL_JZGAME_STATIC FALSE)
+
+# JZAppMain 是否随本前缀发布 (Windows 才有该 target)。
+if(WIN32 AND TARGET JZAppMain)
+    set(JZ_HAS_APPMIN TRUE)
+else()
+    set(JZ_HAS_APPMIN FALSE)
+endif()
 
 configure_package_config_file(
     "${JZFRAMEWORK_ROOT_DIR}/cmake/JZFrameworkConfig.cmake.in"

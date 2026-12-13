@@ -25,12 +25,27 @@
 #    include <arpa/inet.h>
 #    include <unistd.h>
 #    include <fcntl.h>
+#    include <errno.h>
 #    define JZ_LOCAL_INVALID_SOCKET (-1)
 #    define JZ_LOCAL_SOCKET_ERROR (-1)
 #  endif
 #else
 // 嵌入式: 无操作系统级套接字, 通过全局变量访问同进程内的服务端
 #endif
+
+// ---------------------------------------------------------------------------
+// 底层错误码 -> 能直接看懂的文本(sigError 里带出去, 免得只看到一个"connect error")
+// ---------------------------------------------------------------------------
+static std::string jzLocalErrorText(const std::string& what)
+{
+#if (JZ_OS == JZ_OS_LINUX)
+    return what + ": " + strerror(errno) + " (errno=" + std::to_string(errno) + ")";
+#elif (JZ_OS == JZ_OS_WINDOWS)
+    return what + " (WSA=" + std::to_string((int)::WSAGetLastError()) + ")";
+#else
+    return what;
+#endif
+}
 
 // ---------------------------------------------------------------------------
 // 跨线程把接收到的数据/状态投递回对象所属线程
@@ -101,13 +116,13 @@ void JZLocalSocketClient::connectToHost(const JZNetworkRequest& req)
         m_sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
         if (m_sock == JZ_LOCAL_INVALID_SOCKET)
         {
-            sigError.emit("socket error");
+            sigError.emit(jzLocalErrorText("socket error"));
             return;
         }
         if (::connect(m_sock, (struct sockaddr*)&addr, addrLen) == JZ_LOCAL_SOCKET_ERROR)
         {
+            sigError.emit(jzLocalErrorText("connect " + sockName));
             m_sock = JZ_LOCAL_INVALID_SOCKET;
-            sigError.emit("connect error");
             return;
         }
     }
@@ -119,7 +134,7 @@ void JZLocalSocketClient::connectToHost(const JZNetworkRequest& req)
         m_sock = (int)::socket(AF_INET, SOCK_STREAM, 0);
         if (m_sock == JZ_LOCAL_INVALID_SOCKET)
         {
-            sigError.emit("socket error");
+            sigError.emit(jzLocalErrorText("socket error"));
             return;
         }
         struct sockaddr_in addr;
@@ -129,14 +144,14 @@ void JZLocalSocketClient::connectToHost(const JZNetworkRequest& req)
         if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1)
         {
             m_sock = JZ_LOCAL_INVALID_SOCKET;
-            sigError.emit("invalid host");
+            sigError.emit("invalid host: " + host);
             return;
         }
         if (::connect(m_sock, (struct sockaddr*)&addr, sizeof(addr))
             == JZ_LOCAL_SOCKET_ERROR)
         {
+            sigError.emit(jzLocalErrorText("connect " + host + ":" + std::to_string(port)));
             m_sock = JZ_LOCAL_INVALID_SOCKET;
-            sigError.emit("connect error");
             return;
         }
     }

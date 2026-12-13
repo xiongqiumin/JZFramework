@@ -130,7 +130,8 @@ int test_localSocket()
             [&cliProbe](const string &msg) { cliProbe.error++; cliProbe.lastError = msg; });
 
     client->connectToHost(makeRequest(LOCAL_URL));
-    expectTrue(client->isConnected(), "connectToHost 后 isConnected() 为假");
+    expectTrue(client->isConnected(),
+               "connectToHost 后 isConnected() 为假 (sigError='" + cliProbe.lastError + "')");
     expectTrue(cliProbe.connected == 1, "sigConnected 未触发(次数=" + to_string(cliProbe.connected) + ")");
     expectTrue(client->waitForConnected(1000), "waitForConnected 超时");
     expectTrue(client->name() == EXPECT_CLIENT_NAME, "client::name() 与期望不符, 实际=" + client->name());

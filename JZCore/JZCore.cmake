@@ -119,31 +119,23 @@ if(EMSCRIPTEN)
     list(APPEND JZCORE_SOURCES JZWebThread.cpp)
 endif()
 
-# crypto/ 里这几个直接 #include <openssl/evp.h> + 调 EVP_*: wasm(Emscripten sysroot) 与
-# android(NDK 只有系统 libcrypto.so, 无头文件) 都没有可编译的 OpenSSL, 先整体排除。
-# ⇒ 代价: JZCrypto.cpp / 调用方会缺 JZCrypto::sha256/aes/... 符号。
-#    要补的话二选一: ①自己编一份 BoringSSL/OpenSSL; ②这几处换内置实现
-#    (mbedtls / 手写 SHA256+AES+ChaCha20)。目前先让其余部分能编过。
+# SHA-256 / ChaCha20-Poly1305: JZSha256.cpp 与 JZChaCha20Poly1305.cpp 里同时有
+# OpenSSL(EVP) 和内置纯 C++(JZPortableCrypto) 两条路径；无 OpenSSL 的平台
+# (wasm/android) 定义 JZ_NO_OPENSSL 走内置实现, JZNet 包协议两端逐字节一致。
+# 这两个源文件所有平台都编, 不再有 wasm 专用桥接 / Android 缺符号桩。
+if(EMSCRIPTEN OR ANDROID)
+    target_compile_definitions(${JZ_MODULE_TARGET} PRIVATE JZ_NO_OPENSSL)
+endif()
+
+# crypto/ 里这几个只有 EVP 实现、暂无内置兜底: wasm(Emscripten sysroot) 与
+# android(NDK 只有系统 libcrypto.so, 无头文件) 没有可编译的 OpenSSL, 整体排除。
+# 这两个平台目前没有调用方; 将来要用时照 JZSha256.cpp 的办法在各自 cpp 里接 Portable。
 if(EMSCRIPTEN OR ANDROID)
     list(REMOVE_ITEM JZCORE_SOURCES
-        crypto/JZSha256.cpp
         crypto/JZHmac.cpp
         crypto/JZPbkdf2.cpp
         crypto/JZAes.cpp
-        crypto/JZChaCha20.cpp
-        crypto/JZChaCha20Poly1305.cpp)
-endif()
-
-if(EMSCRIPTEN)
-    # wasm 侧把 JZCrypto::sha256 与 JZChaCha20Poly1305 接到纯 C++ 的 Portable 实现上
-    # (JZCrypto 的两个符号在 wasm 下没有 OpenSSL 版本) —— JZNet 控制面包要用它们派生密钥/加密。
-    list(APPEND JZCORE_SOURCES crypto/JZWebCrypto.cpp)
-endif()
-
-if(ANDROID)
-    # Android 的 .so 在 dlopen 时立即解析符号, 缺 SHA-256 的实现会 "cannot locate
-    # symbol" 直接崩, 所以补一份"用到就明确失败"的占位(见 crypto/JZCryptoAndroidStub.cpp)。
-    list(APPEND JZCORE_SOURCES crypto/JZCryptoAndroidStub.cpp)
+        crypto/JZChaCha20.cpp)
 endif()
 
 if(ANDROID)

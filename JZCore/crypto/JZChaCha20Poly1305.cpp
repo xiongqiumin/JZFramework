@@ -1,6 +1,13 @@
 #include <string.h>
-#include <openssl/evp.h>
 #include "JZChaCha20Poly1305.h"
+
+// 有 OpenSSL 时用 EVP；无 OpenSSL(wasm / android)时用 JZCore 内置的纯 C++ 实现。
+// 两条路径都在本文件，wasm 不再需要单独的桥接源文件。
+#if defined(JZ_NO_OPENSSL)
+#    include "crypto/JZPortableCrypto.h"
+#else
+#    include <openssl/evp.h>
+#endif
 
 namespace JZCrypto
 {
@@ -8,13 +15,55 @@ namespace
 {
     const int kTagSize = 16;
 
+#if !defined(JZ_NO_OPENSSL)
     JZByteArray zeros(int n)
     {
         JZByteArray b;
         b.resize(n, '\0');
         return b;
     }
+#endif
 } // namespace
+
+#if defined(JZ_NO_OPENSSL)
+
+JZByteArray JZChaCha20Poly1305::encrypt(const JZByteArray &key, const JZByteArray &nonce,
+                                        const JZByteArray &aad, const JZByteArray &plaintext)
+{
+    if (key.size() != 32 || nonce.size() != 12)
+        return JZByteArray();
+
+    JZByteArray out;
+    out.resize(plaintext.size() + kTagSize, '\0');
+    if (!Portable::chacha20Poly1305Encrypt((const unsigned char *)key.constData(),
+                                           (const unsigned char *)nonce.constData(),
+                                           (const unsigned char *)aad.constData(), (size_t)aad.size(),
+                                           (const unsigned char *)plaintext.constData(),
+                                           (size_t)plaintext.size(),
+                                           (unsigned char *)out.data()))
+        return JZByteArray();
+    return out;
+}
+
+JZByteArray JZChaCha20Poly1305::decrypt(const JZByteArray &key, const JZByteArray &nonce,
+                                        const JZByteArray &aad, const JZByteArray &ciphertextWithTag)
+{
+    if (key.size() != 32 || nonce.size() != 12 || ciphertextWithTag.size() < kTagSize)
+        return JZByteArray();
+
+    JZByteArray out;
+    out.resize(ciphertextWithTag.size() - kTagSize, '\0');
+    if (!Portable::chacha20Poly1305Decrypt((const unsigned char *)key.constData(),
+                                           (const unsigned char *)nonce.constData(),
+                                           (const unsigned char *)aad.constData(), (size_t)aad.size(),
+                                           (const unsigned char *)ciphertextWithTag.constData(),
+                                           (size_t)ciphertextWithTag.size(),
+                                           (unsigned char *)out.data()))
+        return JZByteArray();
+    return out;
+}
+
+#else // JZ_NO_OPENSSL
 
 JZByteArray JZChaCha20Poly1305::encrypt(const JZByteArray &key, const JZByteArray &nonce,
                                         const JZByteArray &aad, const JZByteArray &plaintext)
@@ -91,5 +140,7 @@ JZByteArray JZChaCha20Poly1305::decrypt(const JZByteArray &key, const JZByteArra
     plain.resize(len1 + len2);
     return plain;
 }
+
+#endif // JZ_NO_OPENSSL
 
 } // namespace JZCrypto

@@ -5,8 +5,8 @@
     # JZNetClient / JZNetServer / 包协议都编进来:
     #   · JZNetClient 走 WebSocket(只有这一种后端, 见 JZNetTransport);
     #   · JZNetServer 只是"能编"—— 浏览器不能监听, listen() 一律失败并打提示;
-    #   · 包协议(JZNetPacket + JZNetPacketProcessor)的加密在 wasm 下由
-    #     JZCore/crypto/JZWebCrypto.cpp(纯 C++ 的 SHA256 + ChaCha20-Poly1305)顶上。
+    #   · 包协议(JZNetPacket + JZNetPacketProcessor)的加密在 wasm 下由 JZCore 的
+    #     JZSha256.cpp / JZChaCha20Poly1305.cpp 走内置纯 C++ 实现顶上(无 OpenSSL)。
     # 不做: 裸 TCP、UDP、所有监听服务端(Http/WS/MQTT/TCP)、MQTT 客户端。
     # mongoose.c 仍然编, 但只当**协议解析库**(MG_ENABLE_SOCKET=0):
     #   JZNetworkAccessManager 用 mg_http_parse 解析自己收到的原始响应字节。

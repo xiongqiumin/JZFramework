@@ -88,9 +88,10 @@ void JZPushButton::paintEvent(JZPainterEvent* event)
     JZPainter p(this);
 
     JZStyleSet s = style();
-    // 按下反馈: 底色压暗 (不写死颜色 —— 任意主题下都成立;
-    // 默认主题下 #e0e0e0 * 0.84 ≈ #bcbcbc, 与原硬编码 #c0c0c0 基本一致)
-    if (m_pressed && s.background.isSome())
+    // 无样式表时保留原来的按下压暗反馈; 一旦样式表给了自己的背景(:active 等), 就交给样式决定。
+    JZStyleSet ua = uaStyle();
+    if (m_pressed && s.background.isSome() && ua.background.isSome()
+        && s.background.value() == ua.background.value())
     {
         JZColor c = s.background.value();
         s.background = JZOptional<JZColor>::Some(JZColor(
@@ -103,7 +104,7 @@ void JZPushButton::paintEvent(JZPainterEvent* event)
 
     // 内容层: 图标 + 文本, 基于 contentRect (border + padding 内缩)
     JZRect cr = JZStylePainter::contentRect(s, rect());
-    JZFont font(14);
+    JZFont font = JZStylePainter::font(s, 14);
     p.setPen(JZPen(s.color.valueOr(JZColor(0x20, 0x20, 0x20)), 1));
     p.setFont(font);
 
@@ -142,6 +143,7 @@ void JZPushButton::paintEvent(JZPainterEvent* event)
 void JZPushButton::mousePressEvent(JZMouseEvent* event)
 {
     m_pressed = true;
+    setStyleState(Pressed, true);
     update();
 }
 
@@ -150,5 +152,6 @@ void JZPushButton::mouseReleaseEvent(JZMouseEvent* event)
     if (m_pressed)
         sigClicked.emit();
     m_pressed = false;
+    setStyleState(Pressed, false);
     update();
 }

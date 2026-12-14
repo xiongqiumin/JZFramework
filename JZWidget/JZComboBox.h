@@ -42,6 +42,9 @@ public:
     std::vector<std::string> aiItems() const override { return m_items; }
     std::vector<JZAiAction> aiActions() const override { return {{"select", "number 项索引"}}; }
 
+    // 消费的样式属性: 基类盒子 + 文字色 (能力查询, 故为 public)
+    std::vector<std::string> styleProps() const override;
+
     // 下拉弹层 (Popup 型 JZWindow + JZListWidget, 惰性创建)
     void showPopup();
     void hidePopup();
@@ -53,6 +56,12 @@ jz_signals:
 
 protected:
     void paintEvent(JZPainterEvent* event) override;
+
+    // UA 默认外观 (等价原来的硬编码): 白底 + #808080 边框 + 3px 圆角 + 深灰字
+    JZStyleSet uaStyle() const override;
+    // 部件: arrow (箭头色) / popup (弹层背景/边框) / option (选项背景/文字色)
+    JZStyleSet uaStyleFor(const std::string& part) const override;
+
     void mousePressEvent(JZMouseEvent* event) override;
     void wheelEvent(JZMouseEvent* event) override;
 

@@ -141,6 +141,9 @@ public:
     // 固定项 (stretch=0) 的布局里被压成 0。
     JZSize sizeHint() const override;
 
+    // 消费的样式属性: 基类盒子 + 文字色
+    std::vector<std::string> styleProps() const override;
+
     // 设置自定义绘图函数; 不设置则使用 item->paint()
     void setItemPaint(PaintFn fn);
 
@@ -212,6 +215,9 @@ public:
 protected:
     void showEvent(JZShowEvent* e) override;
     void paintEvent(JZPainterEvent* event) override;
+    // UA 默认外观: 列表底色; 部件 (::part) item-selected / item-text
+    JZStyleSet uaStyle() const override;
+    JZStyleSet uaStyleFor(const std::string& part) const override;
     void resizeEvent(JZResizeEvent* event) override;
     void mousePressEvent(JZMouseEvent* event) override;
     void mouseMoveEvent(JZMouseEvent* event) override;

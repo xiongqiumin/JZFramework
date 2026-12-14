@@ -54,6 +54,22 @@ JZScrollArea::~JZScrollArea()
 {
 }
 
+JZStyleSet JZScrollArea::uaStyle() const
+{
+    // 与改造前硬编码一致: 浅灰底 (无边框)
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor(0xF5, 0xF5, 0xF5));
+    return s;
+}
+
+JZStyleSet JZScrollArea::uaStyleFor(const std::string& part) const
+{
+    JZStyleSet s;
+    if (part == "viewport")
+        s.background = JZOptional<JZColor>::Some(JZColor::White);   // 视口默认白底
+    return s;
+}
+
 // ----------------------------------------------------------------------------
 // 滚动条策略
 // ----------------------------------------------------------------------------
@@ -441,9 +457,10 @@ bool JZScrollArea::eventFilter(JZObject* watched, JZEvent* event)
         // 自建 painter: 与控件 paintEvent 同一约定(裁剪由 painter 构造设定),
         // 这里按被拦截的视口构造, 裁剪/坐标原点都对齐视口。
         JZPainter p(m_viewport);
-        const JZStyleSet& st = resolvedStyle();
-        const JZColor bg = (st.background.isSome() && st.background.value().alpha() > 0)
-                               ? st.background.value()
+        // 视口底色走 ::part(viewport), 默认白 (等价原硬编码)
+        JZStyleSet ps = styleFor("viewport");
+        const JZColor bg = (ps.background.isSome() && ps.background.value().alpha() > 0)
+                               ? ps.background.value()
                                : JZColor::White;
         p.fillRect(0, 0, m_viewport->width(), m_viewport->height(), bg);
         return false;   // 默认 (空) paintEvent 继续派发, 无副作用
@@ -461,15 +478,9 @@ void JZScrollArea::paintEvent(JZPainterEvent* event)
     layoutScrollBars();
 
     JZPainter p(this);
-    const int w = width(), h = height();
-    // 滚动区底色: 默认浅灰 (模型 B 的子类会整体盖住, 模型 A 由 viewport 底色盖住内部)。
-    // 样式表给了背景就按样式画 —— 例如 setStyleSheet("JZScrollArea { background-color:
-    // #000000; }") 把滚动区刷成黑色 (viewport 那条也一并跟随, 见 eventFilter)。
-    const JZStyleSet& st = resolvedStyle();
-    if (st.background.isSome() && st.background.value().alpha() > 0)
-        JZStylePainter::drawBox(p, st, JZRect(0, 0, w, h));
-    else
-        p.fillRect(0, 0, w, h, JZColor(0xf5, 0xf5, 0xf5));
+    // 盒子层: 默认浅灰底 (模型 B 的子类会整体盖住, 模型 A 由 viewport 底色盖住内部)。
+    // 底色/边框/圆角全部来自样式; 视口另走 ::part(viewport) (见 eventFilter)。
+    JZStylePainter::drawBox(p, style(), rect());
 }
 
 void JZScrollArea::wheelEvent(JZMouseEvent* event)

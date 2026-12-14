@@ -61,6 +61,9 @@ public:
     void resizeEvent(JZResizeEvent* event) override;
     JZSize sizeHint() const override;
 
+    // 消费的样式属性: 基类盒子 + 标签文字色
+    std::vector<std::string> styleProps() const override;
+
 jz_signals:
     JZSigInt currentChanged;
 
@@ -72,6 +75,9 @@ public:
 
 protected:
     void paintEvent(JZPainterEvent* event) override;
+    // UA 默认外观: 标签条/标签/页面区 (part 契约见 uaStyleFor)
+    JZStyleSet uaStyle() const override;
+    JZStyleSet uaStyleFor(const std::string& part) const override;
     void mousePressEvent(JZMouseEvent* event) override;
     bool eventFilter(JZObject* watched, JZEvent* event) override;
 

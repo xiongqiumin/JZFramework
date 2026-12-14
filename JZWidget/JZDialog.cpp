@@ -1,5 +1,6 @@
 #include "JZDialog.h"
 #include "JZPainter.h"
+#include "JZStylePainter.h"
 #include "JZDebug.h"
 #include "JZLog.h"
 
@@ -82,11 +83,17 @@ void JZDialog::keyPressEvent(JZKeyEvent* event)
 }
 
 
+JZStyleSet JZDialog::uaStyle() const
+{
+    // 默认白底, 无圆角无边框: 与原来的硬编码一致 (系统标题栏/边框由 DWM 绘制)
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor::White);
+    return s;
+}
+
 void JZDialog::paintEvent(JZPainterEvent* event)
 {
-    // 对话框底色: 整个矩形客户区直接铺白 (系统标题栏/边框由 DWM 绘制)。
-    // 不要画圆角矩形/描边 —— 圆角几何覆盖不到四角与边缘取整行, 会与
-    // 四周系统边框之间露出白边/虚边 (曾表现为"窗口边上透明边框")。
+    // 盒子层走样式; 默认无圆角/描边, 不会与四周系统边框之间露出白边/虚边。
     JZPainter p(this);
-    p.fillRect(rect(), JZColor::White);
+    JZStylePainter::drawBox(p, style(), rect());
 }

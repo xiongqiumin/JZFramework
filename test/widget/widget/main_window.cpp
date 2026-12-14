@@ -392,19 +392,23 @@ void MainWindow::setupUi()
 {
     setObjectName("main");   // 样式表用 #main 命中本窗口
 
-    // 顶部工具条: 换肤 (整表替换)
+    // 顶部工具条: 多套样式 / 换肤 (整表替换)
     JZWidget* bar = new JZWidget(this);
     bar->setStyleClass("panel");   // 通用容器也吃样式 (JZWidget 基类画样式盒子)
     JZHBoxLayout* barLayout = new JZHBoxLayout(6, 4);
 
-    // 换肤按钮: 必须 addWidget 进工具条布局 —— 只 new 出来(无父、不在布局里)就不在对象树上,
-    // 渲染/命中都看不到它(这正是"最上角切换样式的按钮没了"的原因)。
-    m_themeBtn = new JZPushButton("主题: 浅色", nullptr);
-    m_themeBtn->setFixedSize(120, 30);
-    barLayout->addWidget(m_themeBtn, 0);
+    // 控件必须 addWidget 进工具条布局 —— 只 new 出来(不在对象树上)不会被渲染/命中。
+    JZLabel* themeLabel = new JZLabel("样式", bar);
+    themeLabel->setStyleClass("caption");
+    barLayout->addWidget(themeLabel, 0);
+
+    m_themeCombo = new JZComboBox(bar);
+    m_themeCombo->addItems({ "浅色", "深色", "靛蓝", "暖橙", "森林" });
+    m_themeCombo->setFixedSize(140, 28);
+    barLayout->addWidget(m_themeCombo, 0);
     barLayout->addStretch(1);
     bar->setLayout(barLayout);
-    connect(&m_themeBtn->sigClicked, this, &MainWindow::onToggleTheme);
+    connect(&m_themeCombo->currentIndexChanged, this, &MainWindow::onThemeChanged);
 
     // 中间容器: 左列表 + 右预览
     m_top = new JZWidget(this);
@@ -437,69 +441,153 @@ void MainWindow::setupUi()
     m_list->setCurrentIndex(0);
     connect(&m_list->currentIndexChanged, this, &MainWindow::onSelectChanged);
 
-    applyTheme(false);   // 初始: 浅色主题
+    m_themeCombo->setCurrentIndex(0);
+    applyTheme(0);   // 初始: 浅色主题
     log("ready. select a widget on the left.");
 }
 
 // ==================== 换肤 (整表替换) ====================
 //
 // 变量仅 :root 作用域, 且是 parse 期文本替换 (无继承 / 无作用域覆盖),
-// 所以换主题只能"重设整份样式表"。下面两份 CSS 只有 :root 块不同,
+// 所以换主题只能"重设整份样式表"。五套主题只有 :root 令牌块不同,
 // 组件规则 (kThemeRules) 一字不改 —— 即"仅覆盖令牌, 组件规则零改动"。
-static const char* kThemeRootLight =
+static const char* kThemeRoots[] = {
 ":root {\n"
-// --bg = 窗口底色: 浅灰 #f0f0f0, 与框架默认窗口底色(见 JZWindow.cpp 的 kDefaultWindowBackground)
-// 以及 Qt 的 QPalette::Window 一致。原来是纯白, 白色控件(输入框/表格/列表框)在那上面分不出边界。
-"    --bg: #f0f0f0;\n"
-// --panel = 顶部换肤工具条: 比底色略深(原来比底色略浅, 底色变灰后层次会反过来)
-"    --panel: #e6e8ec;\n"
-"    --text: #202020;\n"
-"    --border: #d4dbe6;\n"
-"    --btn: #e0e0e0;\n"
-"    --btn-border: #808080;\n"
-"    --btn-text: #202020;\n"
-"    --accent: #3498db;\n"
-"}\n";
-
-static const char* kThemeRootDark =
+"    --bg: #f0f0f0; --panel: #e6e8ec; --text: #202020; --muted: #6b7280;\n"
+"    --border: #d4dbe6; --btn: #e0e0e0; --btn-border: #808080; --btn-text: #202020;\n"
+"    --hover: #d0d0d0; --active: #bcbcbc; --field: #ffffff; --track: #dddddd;\n"
+"    --accent: #3498db; --accent-hover: #2c80c0; --on-accent: #ffffff;\n"
+"    --danger: #d9534f; --radius: 6px; --fs: 14px;\n"
+"}\n",
 ":root {\n"
-"    --bg: #161a21;\n"
-"    --panel: #10141a;\n"
-"    --text: #e6e9ef;\n"
-"    --border: #3a414d;\n"
-"    --btn: #2a3140;\n"
-"    --btn-border: #4a5364;\n"
-"    --btn-text: #e6e9ef;\n"
-"    --accent: #4f8cff;\n"
-"}\n";
+"    --bg: #161a21; --panel: #10141a; --text: #e6e9ef; --muted: #9aa3b2;\n"
+"    --border: #3a414d; --btn: #2a3140; --btn-border: #4a5364; --btn-text: #e6e9ef;\n"
+"    --hover: #35405a; --active: #43506d; --field: #202632; --track: #2a3140;\n"
+"    --accent: #4f8cff; --accent-hover: #3d76e0; --on-accent: #ffffff;\n"
+"    --danger: #e55353; --radius: 8px; --fs: 14px;\n"
+"}\n",
+":root {\n"
+"    --bg: #eef2ff; --panel: #e0e7ff; --text: #1e293b; --muted: #64748b;\n"
+"    --border: #c7d2fe; --btn: #ffffff; --btn-border: #a5b4fc; --btn-text: #3730a3;\n"
+"    --hover: #e0e7ff; --active: #c7d2fe; --field: #ffffff; --track: #e0e7ff;\n"
+"    --accent: #6366f1; --accent-hover: #4f46e5; --on-accent: #ffffff;\n"
+"    --danger: #ef4444; --radius: 10px; --fs: 14px;\n"
+"}\n",
+":root {\n"
+"    --bg: #fff8f0; --panel: #ffedd5; --text: #431407; --muted: #9a3412;\n"
+"    --border: #fed7aa; --btn: #fff7ed; --btn-border: #fdba74; --btn-text: #9a3412;\n"
+"    --hover: #ffedd5; --active: #fed7aa; --field: #ffffff; --track: #ffedd5;\n"
+"    --accent: #f97316; --accent-hover: #ea580c; --on-accent: #ffffff;\n"
+"    --danger: #dc2626; --radius: 12px; --fs: 15px;\n"
+"}\n",
+":root {\n"
+"    --bg: #f0f7f2; --panel: #dcf2e3; --text: #142d20; --muted: #4b7d5b;\n"
+"    --border: #a7d8b7; --btn: #ffffff; --btn-border: #86c79f; --btn-text: #166534;\n"
+"    --hover: #dcf2e3; --active: #bce6cb; --field: #ffffff; --track: #dcf2e3;\n"
+"    --accent: #16a34a; --accent-hover: #15803d; --on-accent: #ffffff;\n"
+"    --danger: #dc2626; --radius: 4px; --fs: 13px;\n"
+"}\n"
+};
 
-// 组件规则: 两个主题完全一致, 只吃令牌
+static const char* const kThemeNames[] = { "浅色", "深色", "靛蓝", "暖橙", "森林" };
+
+// 组件规则: 五套主题完全一致, 只吃令牌; 同时演示多类组合 / 状态伪类 / ::part 部件寻址。
 static const char* kThemeRules =
 "#main { background-color: var(--bg); }\n"
-"JZLabel { color: var(--text); }\n"
+".panel { background-color: var(--panel); border-radius: 6px; }\n"
+"JZLabel { color: var(--text); font-size: var(--fs); }\n"
 "JZPushButton {\n"
-"    background-color: var(--btn);\n"
-"    border: 1px solid var(--btn-border);\n"
-"    color: var(--btn-text);\n"
-"    border-radius: 4px;\n"
+"    background-color: var(--btn); border: 1px solid var(--btn-border);\n"
+"    color: var(--btn-text); border-radius: var(--radius); padding: 4px 8px;\n"
+"    font-size: var(--fs);\n"
 "}\n"
-".title { color: var(--accent); }\n"
-".panel { background-color: var(--panel); border-radius: 6px; }\n";
+"JZPushButton:hover { background-color: var(--hover); }\n"
+"JZPushButton:active { background-color: var(--active); }\n"
+"JZPushButton:disabled { background-color: var(--panel); color: var(--muted); }\n"
+"JZLineEdit, JZTextEdit, JZSpinBox, JZComboBox, JZDateEdit {\n"
+"    background-color: var(--field); border: 1px solid var(--border);\n"
+"    color: var(--text); border-radius: 4px;\n"
+"}\n"
+"JZCheckbox, JZRadioButton, JZGroupBox { color: var(--text); border-color: var(--border); }\n"
+"JZListWidget, JZTableWidget, JZTreeWidget, JZChart {\n"
+"    background-color: var(--field); color: var(--text); border-color: var(--border);\n"
+"}\n"
+"JZListWidget::part(item-selected), JZTableWidget::part(cell-selected),\n"
+"JZTreeWidget::part(item-selected) { background-color: var(--accent); color: var(--on-accent); }\n"
+"JZTableWidget::part(header), JZTreeWidget::part(header) {\n"
+"    background-color: var(--panel); color: var(--text);\n"
+"}\n"
+"JZTabWidget::part(tab-bar), JZTabWidget::part(page) {\n"
+"    background-color: var(--panel); color: var(--text);\n"
+"}\n"
+"JZTabWidget::part(tab-checked) {\n"
+"    background-color: var(--field); color: var(--accent); font-weight: 700;\n"
+"}\n"
+"JZProgressBar { background-color: var(--track); border-color: var(--border); color: var(--text); }\n"
+"JZProgressBar::part(chunk) { background-color: var(--accent); }\n"
+"JZSlider::part(groove), JZSwitch::part(track), JZScrollBar::part(groove) {\n"
+"    background-color: var(--track); border-color: var(--border);\n"
+"}\n"
+"JZSlider::part(sub-page), JZSwitch::part(track-checked) { background-color: var(--accent); }\n"
+"JZSlider::part(knob) { background-color: var(--field); border-color: var(--accent); }\n"
+"JZSwitch::part(knob), JZScrollBar::part(button) { background-color: var(--field); }\n"
+"JZScrollBar::part(thumb) { background-color: var(--btn); border-color: var(--btn-border); }\n"
+"JZChart::part(grid) { border-color: var(--border); }\n"
+"JZChart::part(axis) { color: var(--muted); }\n"
+".title { color: var(--accent); font-size: 18px; font-weight: 700; }\n"
+".caption { color: var(--muted); font-size: 12px; }\n"
+".strong { font-weight: 700; }\n"
+".btn { padding: 6px 12px; border-radius: var(--radius); font-size: var(--fs); }\n"
+".btn.primary { background-color: var(--accent); border-color: var(--accent);\n"
+"               color: var(--on-accent); font-weight: 700; }\n"
+".btn.primary:hover { background-color: var(--accent-hover); }\n"
+".btn.ghost { background-color: transparent; border-color: var(--btn-border);\n"
+"             color: var(--accent); }\n"
+".btn.danger { background-color: var(--danger); border-color: var(--danger);\n"
+"              color: #ffffff; }\n"
+".btn.round { border-radius: 50%; }\n";
 
-void MainWindow::applyTheme(bool dark)
+void MainWindow::applyTheme(int index)
 {
-    m_dark = dark;
-    std::string css = std::string(dark ? kThemeRootDark : kThemeRootLight) + kThemeRules;
+    if (index < 0 || index >= (int)(sizeof(kThemeRoots) / sizeof(kThemeRoots[0])))
+        return;
+    m_themeIndex = index;
+    std::string css = std::string(kThemeRoots[index]) + kThemeRules;
     if (!jzApp->setStyleSheet(css))
         log("theme error: " + jzApp->styleSheetError());
 }
 
-void MainWindow::onToggleTheme()
+void MainWindow::onThemeChanged(int index)
 {
-    applyTheme(!m_dark);
-    if (m_themeBtn)
-        m_themeBtn->setText(m_dark ? "主题: 深色" : "主题: 浅色");
-    log(std::string("theme -> ") + (m_dark ? "dark" : "light") + " (整表替换)");
+    applyTheme(index);
+    log(std::string("theme -> ") + kThemeNames[m_themeIndex] + " (整表替换)");
+}
+
+// 现场生成一张演示图: 不依赖外部图片文件, 直接走 JZImage::create + 离屏 JZPainter。
+static JZImage makeDemoImage()
+{
+    const int w = 160, h = 120;
+    JZImage img = JZImage::create(w, h, JZColor(0xf8, 0xfb, 0xff));
+    {
+        JZPainter p(img);
+        // 淡色棋盘底: 让图片区域一眼可辨
+        for (int y = 0; y < h; y += 16)
+        {
+            int x0 = ((y / 16) % 2) ? 0 : 8;
+            for (int x = x0; x < w; x += 16)
+                p.fillRect(x, y, 8, 8, JZColor(0xe8, 0xf1, 0xfc));
+        }
+        p.setBrush(JZBrush(JZColor(0x34, 0x98, 0xdb)));
+        p.setPen(JZPen(JZColor(0x1f, 0x6f, 0xa8), 2));
+        p.drawEllipse(18, 16, 56, 56);
+        p.setBrush(JZBrush(JZColor(0xe7, 0x4c, 0x3c)));
+        p.setPen(JZPen(JZColor(0xff, 0xff, 0xff), 1));
+        p.drawRoundRect(86, 20, 52, 48, 10);
+        p.setFont(JZFont(14));
+        p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
+        p.drawText(12, 94, "runtime JZImage");
+    }
+    return img;
 }
 
 JZWidget* MainWindow::makePage()
@@ -522,6 +610,14 @@ void MainWindow::onSelectChanged(int idx)
     if (idx < 0 || idx >= (int)m_names.size()) return;
     m_preview->setCurrentIndex(idx);
     log("select: " + m_names[idx]);
+}
+
+void MainWindow::onImageScaleModeChanged(int idx)
+{
+    if (!m_imageLabel || idx < 0 || idx > 4)
+        return;
+    m_imageLabel->setScaleMode((JZImageLabel::ScaleMode)idx);
+    log(std::string("image scale mode -> ") + std::to_string(idx));
 }
 
 void MainWindow::onLogVoid()        { log("event: clicked"); }
@@ -560,9 +656,16 @@ void MainWindow::buildPages()
         l->setAlign(JZAlignCenter);
         l->setText("Hello");
         m_labelDemo = l;
+        JZLabel* title = new JZLabel("样式演示 / title", page);
+        title->setStyleClass("title");
+        JZLabel* caption = new JZLabel("caption: 小号次要文字", page);
+        caption->setStyleClass("caption");
         JZPushButton* b = new JZPushButton("Update");
+        b->setStyleClass("btn primary");
         connect(&b->sigClicked, this, &MainWindow::onLabelUpdate);
         static_cast<JZVBoxLayout*>(page->layout())->addWidget(l);
+        static_cast<JZVBoxLayout*>(page->layout())->addWidget(title);
+        static_cast<JZVBoxLayout*>(page->layout())->addWidget(caption);
         static_cast<JZVBoxLayout*>(page->layout())->addWidget(b);
         m_preview->addWidget(page);
     }
@@ -572,7 +675,20 @@ void MainWindow::buildPages()
         JZWidget* page = makePage();
         JZPushButton* b = new JZPushButton("Click Me");
         connect(&b->sigClicked, this, &MainWindow::onLogVoid);
+        JZPushButton* primary = new JZPushButton("Primary");
+        primary->setStyleClass("btn primary");
+        JZPushButton* ghost = new JZPushButton("Ghost");
+        ghost->setStyleClass("btn ghost");
+        JZPushButton* danger = new JZPushButton("Danger");
+        danger->setStyleClass("btn danger");
+        JZPushButton* disabled = new JZPushButton("Disabled");
+        disabled->setStyleClass("btn");
+        disabled->setEnabled(false);
         static_cast<JZVBoxLayout*>(page->layout())->addWidget(b);
+        static_cast<JZVBoxLayout*>(page->layout())->addWidget(primary);
+        static_cast<JZVBoxLayout*>(page->layout())->addWidget(ghost);
+        static_cast<JZVBoxLayout*>(page->layout())->addWidget(danger);
+        static_cast<JZVBoxLayout*>(page->layout())->addWidget(disabled);
         m_preview->addWidget(page);
     }
 
@@ -814,11 +930,27 @@ void MainWindow::buildPages()
     {
         JZWidget* page = makePage();
         JZImageLabel* img = new JZImageLabel(page);
-        img->resize(60, 60);
+        m_imageLabel = img;
+        img->setImage(makeDemoImage());   // 现场画一张, 不再是 "(no image loaded)"
+
+        JZWidget* bar = new JZWidget(page);
+        JZHBoxLayout* hlay = new JZHBoxLayout(6, 4);
+        JZLabel* tip = new JZLabel("缩放", bar);
+        JZComboBox* mode = new JZComboBox(bar);
+        mode->addItems({ "拉伸", "等比适配", "等比填充", "原始尺寸", "平铺" });
+        mode->setFixedSize(110, 26);
+        hlay->addWidget(tip, 0);
+        hlay->addWidget(mode, 0);
+        hlay->addStretch(1);
+        bar->setLayout(hlay);
+        connect(&mode->currentIndexChanged, this, &MainWindow::onImageScaleModeChanged);
+
         JZLabel* note = new JZLabel(page);
-        note->setText("(no image loaded)");
-        static_cast<JZVBoxLayout*>(page->layout())->addWidget(img);
-        static_cast<JZVBoxLayout*>(page->layout())->addWidget(note);
+        note->setStyleClass("caption");
+        note->setText("runtime-generated JZImage (no file)");
+        static_cast<JZVBoxLayout*>(page->layout())->addWidget(bar, 0);
+        static_cast<JZVBoxLayout*>(page->layout())->addWidget(img, 0);
+        static_cast<JZVBoxLayout*>(page->layout())->addWidget(note, 0);
         m_preview->addWidget(page);
     }
 

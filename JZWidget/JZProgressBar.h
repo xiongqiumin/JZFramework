@@ -14,8 +14,15 @@ public:
     void setValue(int32_t v, bool anim = false);
     int32_t value() const;
 
+    // 消费的样式属性: 基类盒子 + 百分比文字色 (能力查询, 故为 public)
+    std::vector<std::string> styleProps() const override;
+
 protected:
     void paintEvent(JZPainterEvent* event) override;
+
+    // UA 默认外观: 凹槽底色/边框/圆角 + 文字色, 填充段见 uaStyleFor
+    JZStyleSet uaStyle() const override;
+    JZStyleSet uaStyleFor(const std::string& part) const override;
 
 private:
     int32_t m_min = 0;

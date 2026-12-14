@@ -29,6 +29,11 @@ jz_signals:
 
 protected:
     void paintEvent(JZPainterEvent* event) override;
+
+    // UA 默认外观: 盒子无底色/边框, 轨道/滑块色见 uaStyleFor
+    JZStyleSet uaStyle() const override;
+    JZStyleSet uaStyleFor(const std::string& part) const override;
+
     void mousePressEvent(JZMouseEvent* event) override;
     void mouseReleaseEvent(JZMouseEvent* event) override;
 

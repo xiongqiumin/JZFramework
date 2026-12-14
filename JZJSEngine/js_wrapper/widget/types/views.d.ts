@@ -279,7 +279,7 @@ declare class JZScrollArea extends JZWidget {
   setHorizontalScrollBarPolicy(policy: number): void;
 }
 
-// 图片显示(缩放倍率 / 旋转角度)
+// 图片显示(缩放策略 / 倍率 / 旋转角度)
 /** @final */
 declare class JZImageLabel extends JZWidget {
   constructor(parent?: JZWidget | null);
@@ -287,8 +287,13 @@ declare class JZImageLabel extends JZWidget {
   /** 传 null 抛异常 */
   setImage(image: JZImage): void;
   image(): JZImage;
-  setScale(zoom: number): void;
-  /** 角度制 */
+  /** 0=拉伸(默认) 1=等比适配 2=等比填充(裁剪) 3=原始尺寸 4=平铺 */
+  setScaleMode(mode: number): void;
+  /** 0=左 1=中(默认) 2=右; 垂直始终居中 */
+  setAlign(align: number): void;
+  /** 倍率: 1.0=原大, 2.0=两倍; <=0 视为自动(=1.0) */
+  setScale(scale: number): void;
+  /** 角度制(占位, 暂未生效) */
   setRotation(angle: number): void;
 }
 

@@ -116,12 +116,13 @@ private:
     // 日志
     void log(const std::string& line);
 
-    // 换肤: 整表替换 (两份 CSS 只差 :root 令牌块)
-    void applyTheme(bool dark);
-    void onToggleTheme();
+    // 换肤: 多套主题共用一份组件规则, 只换 :root 令牌 (整表替换)
+    void applyTheme(int index);
+    void onThemeChanged(int index);
 
     // 选择
     void onSelectChanged(int idx);
+    void onImageScaleModeChanged(int idx);
 
     // 通用信号槽
     void onLogVoid();
@@ -198,6 +199,9 @@ private:
     JZListWidget* m_listDemo = nullptr;
     int m_listSeq = 0;
 
+    // ImageLabel 演示
+    JZImageLabel* m_imageLabel = nullptr;
+
     // Chart 演示
     JZChart* m_chart = nullptr;
     unsigned m_chartSeed = 20260922u;   // 线性同余随机源("随机数据"每次点击结果都不同)
@@ -208,6 +212,6 @@ private:
     JZPushButton*     m_animBox = nullptr;     // 被动画的方块 (objectName=animBox)
 
     // 换肤
-    JZPushButton* m_themeBtn = nullptr;
-    bool          m_dark = false;
+    JZComboBox* m_themeCombo = nullptr;
+    int         m_themeIndex = 0;
 };

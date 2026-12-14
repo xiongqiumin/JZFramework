@@ -1,8 +1,5 @@
 // JZStyleSheet (CSS 子集) 单元测试
-//   覆盖: JZStyleSheetParser 解析行为 / JZWidget 控件级样式表与 class / JZApplication 全局样式表
-//
-// 当前阶段的样式表只落"文本 -> 规则列表 + 素材存取", 尚未接入规则匹配 (resolve) 与生效,
-// 因此这里全部是逻辑层断言, 不需要窗口与渲染后端 (JZWidget 未 show 时 update() 直接空转)。
+//   覆盖: 解析 / 级联与特异性 / 状态伪类 / ::part / inline style / 字体属性 / 整树失效
 #include "JZTest.h"
 #include "JZApplication.h"
 #include "JZWidget.h"
@@ -481,10 +478,15 @@ static bool prop_table_lookup()
     // 未知属性
     JZ_TEST_TRUE(JZStyleSet::findProperty("box-shadow") == nullptr);
 
-    // 规划中的属性登记在表里, 但 implemented = false
+    // 字体属性已生效
     const JZStylePropInfo* fs = JZStyleSet::findProperty("font-size");
     JZ_TEST_TRUE(fs != nullptr);
-    JZ_TEST_FALSE(fs->implemented);
+    JZ_TEST_TRUE(fs->implemented);
+
+    // 规划中的属性登记在表里, 但 implemented = false
+    const JZStylePropInfo* op = JZStyleSet::findProperty("opacity");
+    JZ_TEST_TRUE(op != nullptr);
+    JZ_TEST_FALSE(op->implemented);
     return true;
 }
 
@@ -492,13 +494,15 @@ static bool prop_table_lookup()
 static bool prop_table_not_implemented_ignored()
 {
     JZStyleSet s;
-    JZ_TEST_FALSE(s.applyDecl("font-size", "16px"));          // 登记但未实现
+    JZ_TEST_FALSE(s.applyDecl("opacity", "0.5"));             // 登记但未实现
     JZ_TEST_FALSE(s.applyDecl("border-left", "1px solid #f00"));
     JZ_TEST_FALSE(s.applyDecl("box-shadow", "0 0 4px #000"));  // 未知
     JZ_TEST_TRUE(s.background.isNone());
     JZ_TEST_TRUE(s.color.isNone());
 
-    JZ_TEST_TRUE(s.applyDecl("background-color", "#123456"));  // 已实现
+    JZ_TEST_TRUE(s.applyDecl("font-size", "16px"));            // 已实现
+    JZ_TEST_EQ(16, s.fontSize);
+    JZ_TEST_TRUE(s.applyDecl("background-color", "#123456"));
     JZ_TEST_EQ(0x12, (int)s.background.value().red());
     return true;
 }
@@ -550,6 +554,105 @@ static bool props_undeclared_not_applied()
     return true;
 }
 
+// 状态伪类: :hover / :active / :disabled 随状态位与 enabled 变化重新解析
+static bool resolve_state_pseudo()
+{
+    JZApplication::instance()->setStyleSheet(
+        "JZPushButton { background-color: #e0e0e0; }\n"
+        "JZPushButton:hover { background-color: #ff0000; }\n"
+        "JZPushButton:active { background-color: #00ff00; }\n"
+        "JZPushButton:disabled { background-color: #0000ff; }\n");
+
+    JZPushButton b;
+    JZ_TEST_EQ(0xe0, (int)b.resolvedStyle().background.value().red());
+
+    b.setStyleState(JZWidget::Hover, true);
+    JZ_TEST_EQ(0xff, (int)b.resolvedStyle().background.value().red());
+    b.setStyleState(JZWidget::Pressed, true);
+    JZ_TEST_EQ(0xff, (int)b.resolvedStyle().background.value().green());
+    b.setStyleState(JZWidget::Pressed, false);
+    b.setStyleState(JZWidget::Hover, false);
+
+    b.setEnabled(false);
+    JZ_TEST_EQ(0xff, (int)b.resolvedStyle().background.value().blue());
+    b.setEnabled(true);
+    JZApplication::instance()->setStyleSheet("");
+    return true;
+}
+
+// ::part: 部件规则命中独立样式集, 但不污染宿主自身样式
+static bool resolve_part_style()
+{
+    JZApplication::instance()->setStyleSheet(
+        "JZPushButton::part(icon) { color: #ff0000; }\n"
+        "JZPushButton::part(icon):hover { color: #00ff00; }\n");
+
+    JZPushButton b;
+    JZStyleSet icon = b.styleFor("icon");
+    JZ_TEST_TRUE(icon.color.isSome());
+    JZ_TEST_EQ(0xff, (int)icon.color.value().red());
+    JZ_TEST_EQ(0x20, (int)b.resolvedStyle().color.value().red());   // 宿主不吃 part 规则
+
+    b.setStyleState(JZWidget::Hover, true);
+    icon = b.styleFor("icon");
+    JZ_TEST_EQ(0xff, (int)icon.color.value().green());
+    b.setStyleState(JZWidget::Hover, false);
+    JZApplication::instance()->setStyleSheet("");
+    return true;
+}
+
+// inline style: 优先级高于全局表与控件级表
+static bool resolve_inline_style()
+{
+    JZApplication::instance()->setStyleSheet(".btn { color: #00ff00; }");
+    JZPushButton b;
+    b.setStyleClass("btn");
+    JZ_TEST_EQ(0xff, (int)b.resolvedStyle().color.value().green());
+
+    JZ_TEST_TRUE(b.setStyle("color: #ff0000; padding: 3px"));
+    JZ_TEST_EQ(0xff, (int)b.resolvedStyle().color.value().red());
+    JZ_TEST_EQ(3, b.resolvedStyle().paddingLeft);
+    JZ_TEST_TRUE(b.inlineStyle().find("color") != std::string::npos);
+    JZApplication::instance()->setStyleSheet("");
+    return true;
+}
+
+// class API: add/remove/toggle/has
+static bool widget_class_api()
+{
+    JZWidget w;
+    w.setStyleClass("btn primary");
+    JZ_TEST_TRUE(w.hasStyleClass("btn"));
+    JZ_TEST_TRUE(w.hasStyleClass("primary"));
+    JZ_TEST_FALSE(w.hasStyleClass("danger"));
+    w.addStyleClass("danger");
+    JZ_TEST_EQ(std::string("btn primary danger"), w.styleClass());
+    JZ_TEST_FALSE(w.toggleStyleClass("danger"));
+    JZ_TEST_TRUE(w.toggleStyleClass("danger"));
+    w.removeStyleClass("primary");
+    JZ_TEST_EQ(std::string("btn danger"), w.styleClass());
+    return true;
+}
+
+// 字体属性 + border-radius:50% 特例
+static bool resolve_font_props()
+{
+    JZApplication::instance()->setStyleSheet(
+        "JZLabel { font-size: 18px; font-weight: 700; font-style: italic;\n"
+        "          font-family: 'Microsoft YaHei'; text-align: right;\n"
+        "          border-radius: 50%; }\n");
+    JZLabel l;
+    const JZStyleSet& s = l.resolvedStyle();
+    JZ_TEST_EQ(18, s.fontSize);
+    JZ_TEST_EQ(700, s.fontWeight);
+    JZ_TEST_EQ(1, s.fontStyle);
+    JZ_TEST_EQ(std::string("Microsoft YaHei"), s.fontFamily);
+    JZ_TEST_EQ(std::string("right"), s.textAlign);
+    JZ_TEST_TRUE(s.radiusPercent);
+    JZApplication::instance()->setStyleSheet("");
+    return true;
+}
+
 static void test_stylesheet(JZTest* test)
 {
     auto parserSuite = std::make_shared<JZTestSuite>("JZStyleSheetParser");
@@ -571,6 +674,7 @@ static void test_stylesheet(JZTest* test)
     auto widgetSuite = std::make_shared<JZTestSuite>("JZWidgetStyleApi");
     test->addSuite(widgetSuite);
     widgetSuite->addTestCase("style_class", widget_style_class);
+    widgetSuite->addTestCase("class_api", widget_class_api);
     widgetSuite->addTestCase("style_sheet", widget_style_sheet);
     widgetSuite->addTestCase("style_sheet_error", widget_style_sheet_error);
 
@@ -586,6 +690,10 @@ static void test_stylesheet(JZTest* test)
     resolveSuite->addTestCase("base_widget_ua", resolve_base_widget_ua);
     resolveSuite->addTestCase("label_padding", resolve_label_padding);
     resolveSuite->addTestCase("button_box", resolve_button_box);
+    resolveSuite->addTestCase("state_pseudo", resolve_state_pseudo);
+    resolveSuite->addTestCase("part_style", resolve_part_style);
+    resolveSuite->addTestCase("inline_style", resolve_inline_style);
+    resolveSuite->addTestCase("font_props", resolve_font_props);
 
     auto propSuite = std::make_shared<JZTestSuite>("JZStylePropertyTable");
     test->addSuite(propSuite);

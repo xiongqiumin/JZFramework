@@ -7,6 +7,7 @@
 #include "JZPen.h"
 #include "JZFont.h"
 #include "JZFontMetrics.h"
+#include "JZStylePainter.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -59,9 +60,25 @@ void JZListWidgetItem::paint(JZPainter& p, const JZRect& rect, const JZListItemP
 {
     const bool sel = info.selected;
 
+    // 部件样式经所属列表查询 (item 不是控件, 走 owner 的 ::part)
+    JZColor selBg(0x33, 0x66, 0xcc);
+    JZColor textColor = sel ? JZColor::White : JZColor::Black;
+    JZFont font = m_widget ? JZStylePainter::font(m_widget->style(), 14) : JZFont(14);
+    if (m_widget)
+    {
+        JZStyleSet ss = m_widget->styleFor("item-selected");
+        if (ss.background.isSome() && ss.background.value().alpha() > 0)
+            selBg = ss.background.value();
+        JZStyleSet ts = m_widget->styleFor("item-text");
+        if (ts.color.isSome() && ts.color.value().alpha() > 0)
+            textColor = ts.color.value();
+        else if (m_widget->style().color.isSome() && m_widget->style().color.value().alpha() > 0)
+            textColor = m_widget->style().color.value();
+    }
+
     // 选中底色由项自己画(默认实现画蓝底 + 白字); 自绘项要高亮就同样按 info.selected 自己画
     if (sel)
-        p.fillRect(rect.x(), rect.y(), rect.width(), rect.height(), JZColor(0x33, 0x66, 0xcc));
+        p.fillRect(rect.x(), rect.y(), rect.width(), rect.height(), selBg);
 
     const int iconSize = 20;
     int textX = rect.x() + 6;
@@ -73,8 +90,7 @@ void JZListWidgetItem::paint(JZPainter& p, const JZRect& rect, const JZListItemP
         textX = ix + iconSize + 6;
     }
     // drawText 取 pen.color() (非 brush): 选中行白字, 否则黑字
-    p.setPen(JZPen(sel ? JZColor::White : JZColor::Black, 1));
-    JZFont font(14);
+    p.setPen(JZPen(textColor, 1));
     p.setFont(font);
     const int ty = rect.y() + JZFontMetrics::centerY(font, rect.height());
     p.drawText(textX, ty, m_text.c_str());
@@ -372,7 +388,7 @@ bool JZListWidget::atBottom() const
 void JZListWidget::setBackgroundColor(const JZColor& c)
 {
     m_bgColor = c;
-    update();
+    styleChanged();   // uaStyle() 取自 m_bgColor, 需重解析
 }
 
 void JZListWidget::setEmptyText(const std::string& text)
@@ -609,6 +625,30 @@ void JZListWidget::paintItemAt(JZPainter& p, int index, const JZRect& rect)
     it->paint(p, rect, info);
 }
 
+JZStyleSet JZListWidget::uaStyle() const
+{
+    // 默认底色沿用 setBackgroundColor() 设定的值 (原硬编码白)
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(m_bgColor);
+    return s;
+}
+
+JZStyleSet JZListWidget::uaStyleFor(const std::string& part) const
+{
+    JZStyleSet s;
+    if (part == "item-selected")
+        s.background = JZOptional<JZColor>::Some(JZColor(0x33, 0x66, 0xcc));
+    // item-text 不设默认色: 文字色随选中态在绘制时给出 (选中白 / 未选中黑)
+    return s;
+}
+
+std::vector<std::string> JZListWidget::styleProps() const
+{
+    std::vector<std::string> v = JZWidget::styleProps();
+    v.push_back("color");   // 项文字色 / 空提示色
+    return v;
+}
+
 void JZListWidget::paintEvent(JZPainterEvent* event)
 {
     (void)event;
@@ -618,14 +658,15 @@ void JZListWidget::paintEvent(JZPainterEvent* event)
     const int viewH = viewportHeight();
     const int sy = scrollY();
 
-    p.fillRect(0, 0, width(), height(), m_bgColor);
+    // 盒子层: 底色/边框由样式驱动 (UA 默认 = m_bgColor)
+    JZStylePainter::drawBox(p, style(), rect());
 
     if (m_items.empty())
     {
         if (!m_emptyText.empty())
         {
-            JZFont font(14);
-            p.setPen(JZPen(JZColor(0x99, 0x99, 0x99), 1));
+            JZFont font = JZStylePainter::font(style(), 14);
+            p.setPen(JZPen(style().color.valueOr(JZColor(0x99, 0x99, 0x99)), 1));
             p.setFont(font);
             const int tx = JZFontMetrics::centerX(m_emptyText, font, width());
             p.drawText(tx, JZFontMetrics::centerY(font, height()), m_emptyText.c_str());

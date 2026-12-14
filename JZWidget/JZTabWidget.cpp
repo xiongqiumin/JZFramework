@@ -5,6 +5,7 @@
 #include "JZMouseEvent.h"
 #include "JZPen.h"
 #include "JZColor.h"
+#include "JZStylePainter.h"
 #include <algorithm>
 
 JZ_OBJECT_IMPL(JZTabWidget, JZWidget)
@@ -246,11 +247,43 @@ JZSize JZTabWidget::sizeHint() const
 
 // ==================== 绘制 ====================
 
+JZStyleSet JZTabWidget::uaStyle() const
+{
+    // 本体无背景/边框 (标签条/页面区由 part 提供)
+    return JZStyleSet();
+}
+
+JZStyleSet JZTabWidget::uaStyleFor(const std::string& part) const
+{
+    JZStyleSet s;
+    if (part == "tab-bar") {
+        s.background = JZOptional<JZColor>::Some(kTabBarBg);
+        s.borderColor = JZOptional<JZColor>::Some(kSeparator);   // 与页面区之间的分隔线
+    } else if (part == "tab") {
+        s.color = JZOptional<JZColor>::Some(kTextOff);           // 未选中标签文字
+    } else if (part == "tab-checked") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0xff, 0xff, 0xff));
+        s.borderColor = JZOptional<JZColor>::Some(kAccentColor); // 贴页面区一侧的主题色边
+        s.color = JZOptional<JZColor>::Some(kTextOn);            // 选中标签文字
+    } else if (part == "page") {
+        s.background = JZOptional<JZColor>::Some(kPageBg);
+    }
+    return s;
+}
+
+std::vector<std::string> JZTabWidget::styleProps() const
+{
+    std::vector<std::string> v = JZWidget::styleProps();
+    v.push_back("color");   // 标签文字色
+    return v;
+}
+
 // 画一个标签的文字: North/South 横排; West/East 用画布矩阵转 90° 竖排。
 void JZTabWidget::paintTabText(JZPainter& p, const JZRect& r, const std::string& text, bool sel)
 {
-    JZFont font(14);
-    p.setPen(JZPen(sel ? kTextOn : kTextOff, 1));
+    JZFont font = JZStylePainter::font(style(), 14);
+    JZStyleSet ts = styleFor(sel ? "tab-checked" : "tab");
+    p.setPen(JZPen(ts.color.valueOr(sel ? kTextOn : kTextOff), 1));
 
     if (m_tabPosition == North || m_tabPosition == South) {
         p.drawText(r.x() + kLabelPadding,
@@ -280,14 +313,22 @@ void JZTabWidget::paintTabText(JZPainter& p, const JZRect& r, const std::string&
 void JZTabWidget::paintEvent(JZPainterEvent* event)
 {
     JZPainter p(this);
+    const JZStyleSet& s = style();
+
+    // 盒子层 (默认无背景/边框, 空转; 样式表可给整体加底)
+    JZStylePainter::drawBox(p, s, rect());
+
     const int w = width();
     const int h = height();
     const int th = tabThickness();
     const JZRect bar = tabBarRect();
 
+    JZStyleSet barStyle = styleFor("tab-bar");
+    JZStyleSet checkedStyle = styleFor("tab-checked");
+
     // 标签条背景 + 与页面区之间的分隔线 (页面区背景见 eventFilter 对 m_pageArea 的绘制)
-    p.fillRect(bar, kTabBarBg);
-    p.setPen(JZPen(kSeparator, 1));
+    p.fillRect(bar, barStyle.background.valueOr(kTabBarBg));
+    p.setPen(JZPen(barStyle.borderColor.valueOr(kSeparator), 1));
     switch (m_tabPosition) {
     case North: p.drawLine(0, th - 1, w, th - 1); break;
     case South: p.drawLine(0, h - th, w, h - th); break;
@@ -295,7 +336,7 @@ void JZTabWidget::paintEvent(JZPainterEvent* event)
     default:    p.drawLine(w - th, 0, w - th, h); break;   // East
     }
 
-    JZFont font(14);
+    JZFont font = JZStylePainter::font(s, 14);
     p.setFont(font);
 
     for (int i = 0; i < (int)m_labels.size(); ++i) {
@@ -304,19 +345,20 @@ void JZTabWidget::paintEvent(JZPainterEvent* event)
 
         if (sel) {
             // 选中标签: 白底 + 贴页面区那一侧的主题色边
-            p.fillRect(r, JZColor(0xff, 0xff, 0xff));
+            p.fillRect(r, checkedStyle.background.valueOr(JZColor(0xff, 0xff, 0xff)));
+            JZColor accent = checkedStyle.borderColor.valueOr(kAccentColor);
             switch (m_tabPosition) {
             case North:
-                p.fillRect(r.x(), r.y() + r.height() - kAccentThickness, r.width(), kAccentThickness, kAccentColor);
+                p.fillRect(r.x(), r.y() + r.height() - kAccentThickness, r.width(), kAccentThickness, accent);
                 break;
             case South:
-                p.fillRect(r.x(), r.y(), r.width(), kAccentThickness, kAccentColor);
+                p.fillRect(r.x(), r.y(), r.width(), kAccentThickness, accent);
                 break;
             case West:
-                p.fillRect(r.x() + r.width() - kAccentThickness, r.y(), kAccentThickness, r.height(), kAccentColor);
+                p.fillRect(r.x() + r.width() - kAccentThickness, r.y(), kAccentThickness, r.height(), accent);
                 break;
             default:   // East
-                p.fillRect(r.x(), r.y(), kAccentThickness, r.height(), kAccentColor);
+                p.fillRect(r.x(), r.y(), kAccentThickness, r.height(), accent);
                 break;
             }
         }
@@ -331,7 +373,9 @@ bool JZTabWidget::eventFilter(JZObject* watched, JZEvent* event)
     if (watched == m_pageArea && event->type() == JZEvent_paint) {
         // 自建 painter: 与控件 paintEvent 同一约定(裁剪由 painter 构造设定)
         JZPainter p(m_pageArea);
-        p.fillRect(0, 0, m_pageArea->width(), m_pageArea->height(), kPageBg);
+        JZStyleSet pageStyle = styleFor("page");
+        p.fillRect(0, 0, m_pageArea->width(), m_pageArea->height(),
+                   pageStyle.background.valueOr(kPageBg));
         return false;   // 继续默认派发 (默认 paintEvent 为空, 无副作用)
     }
     return JZWidget::eventFilter(watched, event);

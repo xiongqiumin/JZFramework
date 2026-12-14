@@ -1,6 +1,7 @@
 #include "JZStackedWidget.h"
 #include "JZStd.h"
 #include "JZPainter.h"
+#include "JZStylePainter.h"
 #include <algorithm>
 
 
@@ -159,11 +160,17 @@ JZSize JZStackedWidget::sizeHint() const
     return s;
 }
 
+JZStyleSet JZStackedWidget::uaStyle() const
+{
+    // 与改造前硬编码一致: #E8E8E8 底 + 同色 1px 边框 (视觉上就是纯色填充)
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor(0xE8, 0xE8, 0xE8));
+    s.setBorder(JZColor(0xE8, 0xE8, 0xE8), 1);
+    return s;
+}
+
 void JZStackedWidget::paintEvent(JZPainterEvent* event)
 {
     JZPainter p(this);
-    int w = width(), h = height();
-    p.setBrush(JZBrush(JZColor(0xe8, 0xe8, 0xe8)));
-    p.setPen(JZPen(JZColor(0xe8, 0xe8, 0xe8), 1));
-    p.drawRect(0, 0, w, h);
+    JZStylePainter::drawBox(p, style(), rect());
 }

@@ -32,6 +32,9 @@ public:
     void resizeEvent(JZResizeEvent* event) override;
     void paintEvent(JZPainterEvent* event) override;
 
+    // UA 默认外观 (等价原来的硬编码): #E8E8E8 底 + 同色细边框
+    JZStyleSet uaStyle() const override;
+
 private:
     void updateVisibility();
 

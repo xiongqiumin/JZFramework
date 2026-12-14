@@ -87,6 +87,9 @@ public:
     // 便捷: 一次性设置多条序列 (各自独立配色, 名称默认 "Series N")
     void setData(const std::vector<std::vector<double>>& seriesList);
 
+    // 消费的样式属性: 基类盒子 + 标题/文字色 (数据系列配色不走样式表)
+    std::vector<std::string> styleProps() const override;
+
     // ---- 分类标签 (折线/柱状的 X 轴标签; 饼图的扇区名称) ----
     void setCategories(const std::vector<std::string>& categories);
     const std::vector<std::string>& categories() const;
@@ -106,13 +109,17 @@ public:
 
 protected:
     void paintEvent(JZPainterEvent* event) override;
+    // UA 默认外观: 白底 + #eeeeee 边框; 部件 (::part) grid / axis
+    JZStyleSet uaStyle() const override;
+    JZStyleSet uaStyleFor(const std::string& part) const override;
 
     void computeRange(double& yMin, double& yMax) const;              // 左轴(兼容入口)
     void computeRangeFor(int axis, double& yMin, double& yMax) const; // 指定 Y 轴的值域
     void computeXRange(double& xMin, double& xMax, bool& numeric) const;  // X 值域 + 是否数值模式
     void drawAxis(JZPainter& p, const JZRect& plot,
                   double yMin, double yMax, double y2Min, double y2Max, bool rightAxis,
-                  double xMin, double xMax, bool numericX) const;
+                  double xMin, double xMax, bool numericX,
+                  const JZStyleSet& gridStyle, const JZStyleSet& axisStyle) const;
     void drawLineChart(JZPainter& p, const JZRect& plot,
                        double yMin, double yMax, double y2Min, double y2Max,
                        double xMin, double xMax, bool numericX) const;

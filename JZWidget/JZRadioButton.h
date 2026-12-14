@@ -25,11 +25,19 @@ public:
     bool aiChecked() const override { return m_checked; }
     std::vector<JZAiAction> aiActions() const override { return {{"click", ""}}; }
 
+    // 消费的样式属性: 基类盒子 + 文字色 (能力查询, 故为 public)
+    std::vector<std::string> styleProps() const override;
+
 jz_signals:
     JZSigVoid sigToggled;   // 选中时触发
 
 protected:
     void paintEvent(JZPainterEvent* event) override;
+
+    // UA 默认外观: 盒子无底色/边框, 指示器与文字色见 uaStyleFor / uaStyle
+    JZStyleSet uaStyle() const override;
+    JZStyleSet uaStyleFor(const std::string& part) const override;
+
     void mousePressEvent(JZMouseEvent* event) override;
     void mouseReleaseEvent(JZMouseEvent* event) override;
 

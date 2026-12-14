@@ -108,6 +108,9 @@ public:
     // 设置自定义绘图函数; 不设置则使用内置默认绘图(图标 + 文本)
     void setItemPaint(PaintFn fn);
 
+    // 消费的样式属性: 基类盒子 + 单元格文字色
+    std::vector<std::string> styleProps() const override;
+
     // ---- 选择 ----
     // 选中粒度(对齐 Qt QAbstractItemView::SelectionBehavior; 取值顺序与 Qt 一致):
     //   SelectItems = 选中一个单元格(默认), SelectRows = 选中整行(整行高亮)。
@@ -134,6 +137,9 @@ jz_signals:
 protected:
     void showEvent(JZShowEvent* e) override;
     void paintEvent(JZPainterEvent* event) override;   // 绘制冻结表头
+    // UA 默认外观: 表体底色; 部件 (::part) header / grid / cell-selected
+    JZStyleSet uaStyle() const override;
+    JZStyleSet uaStyleFor(const std::string& part) const override;
     // 选中: 左键点单元格 / 方向键移动当前格 (Qt QTableWidget 语义; 焦点由窗口在按下时给)
     void mousePressEvent(JZMouseEvent* event) override;
     void keyPressEvent(JZKeyEvent* event) override;

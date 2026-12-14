@@ -207,6 +207,11 @@ const std::vector<JZStylePropInfo>& JZStyleSet::propertyTable()
         { "padding-top",      K::Length,          true },
         { "padding-right",    K::Length,          true },
         { "padding-bottom",   K::Length,          true },
+        { "font-size",        K::Length,          true },
+        { "font-weight",      K::Keyword,         true },
+        { "font-style",       K::Keyword,         true },
+        { "font-family",      K::String,          true },
+        { "text-align",       K::Keyword,         true },
 
         // ---- 规划中: 能被解析但当前不生效 ----
         // 登记出来是为了让"能力查询 / 校验"能明确告诉使用者"先别写",
@@ -220,10 +225,6 @@ const std::vector<JZStylePropInfo>& JZStyleSet::propertyTable()
         { "margin-top",    K::Length,           false },
         { "margin-right",  K::Length,           false },
         { "margin-bottom", K::Length,           false },
-        { "font-size",     K::Length,           false },
-        { "font-weight",   K::Keyword,          false },
-        { "font-family",   K::String,           false },
-        { "text-align",    K::Keyword,          false },
         { "opacity",       K::Number,           false },
         { "line-height",   K::Length,           false },
     };
@@ -266,11 +267,19 @@ bool JZStyleSet::applyDecl(const std::string& property, const std::string& value
     }
     case JZStyleValueKind::Length:
     {
+        // border-radius:50% 是设计文档里的特例: 绘制时按 min(w,h)/2 求值。
+        if (property == "border-radius" && lowerStr(v) == "50%")
+        {
+            radius = 0;
+            radiusPercent = true;
+            return true;
+        }
         int n;
         if (!parseLength(v, n))
             return false;
         if (property == "border-width")        borderWidth = n;
-        else if (property == "border-radius")  radius = n;
+        else if (property == "border-radius") { radius = n; radiusPercent = false; }
+        else if (property == "font-size")      fontSize = n;
         else if (property == "padding-left")   paddingLeft = n;
         else if (property == "padding-top")    paddingTop = n;
         else if (property == "padding-right")  paddingRight = n;
@@ -349,8 +358,54 @@ bool JZStyleSet::applyDecl(const std::string& property, const std::string& value
             borderColor = JZOptional<JZColor>::Some(c);
         return true;
     }
+    case JZStyleValueKind::Keyword:
+    {
+        std::string k = lowerStr(v);
+        if (property == "font-weight")
+        {
+            if (k == "normal")        fontWeight = 400;
+            else if (k == "bold")     fontWeight = 700;
+            else if (!k.empty() && k.find_first_not_of("0123456789") == std::string::npos)
+                fontWeight = atoi(k.c_str());
+            else
+                return false;
+            return true;
+        }
+        if (property == "font-style")
+        {
+            if (k == "normal")       fontStyle = 0;
+            else if (k == "italic")  fontStyle = 1;
+            else return false;
+            return true;
+        }
+        if (property == "text-align")
+        {
+            if (k != "left" && k != "center" && k != "right")
+                return false;
+            textAlign = k;
+            return true;
+        }
+        return false;
+    }
+    case JZStyleValueKind::String:
+    {
+        if (property != "font-family")
+            return false;
+        // 只取回退列表第一项 (渲染后端只接受单个字体族); 去掉引号。
+        std::string f = trimStr(v);
+        size_t comma = f.find(',');
+        if (comma != std::string::npos)
+            f = trimStr(f.substr(0, comma));
+        if (f.size() >= 2 && ((f[0] == '"' && f[f.size() - 1] == '"') ||
+                              (f[0] == '\'' && f[f.size() - 1] == '\'')))
+            f = f.substr(1, f.size() - 2);
+        if (f.empty())
+            return false;
+        fontFamily = f;
+        return true;
+    }
     default:
-        return false;   // Keyword / Number / String 当前都未实现
+        return false;   // Number 当前未实现
     }
 
     return false;

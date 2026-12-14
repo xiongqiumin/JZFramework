@@ -347,19 +347,37 @@ public:
     const JZStyleSet& style() const { return m_style; }
 
     // ---- 样式表 (CSS 子集, 见 docs/jzstylesheet-design.md) ----
-    // 本阶段只落"选择器素材 + 文本 -> 规则"的解析链路, 暂不做规则匹配 (resolve) 与生效:
-    //   setStyleClass: 空格分隔的类名串 (同 HTML class 属性), 供将来的类选择器匹配;
-    //   setStyleSheet: 控件级样式表 (Qt 语义: 作用于本控件), 解析结果由本控件持有;
-    //                  返回 false 表示 CSS 有语法错误, 原因见 styleSheetError();
+    // 级联来源: UA 默认 (uaStyle) < 全局 author 表 < 控件级表 < inline style (setStyle)。
+    //   setStyleClass: 空格分隔的类名串 (同 HTML class 属性);
     //   全局样式表见 JZApplication::setStyleSheet。
     void setStyleClass(const std::string& cls);
     const std::string& styleClass() const;
+    bool hasStyleClass(const std::string& cls) const;
+    void addStyleClass(const std::string& cls);
+    void removeStyleClass(const std::string& cls);
+    bool toggleStyleClass(const std::string& cls);   // 返回切换后的状态
+
+    // inline style (等价 HTML style=""), 优先级高于所有样式表。
+    // 传声明块文本 (如 "color: red; padding: 4px")，不需自己包选择器。
+    bool setStyle(const std::string& declarations);
+    std::string inlineStyle() const;
 
     bool setStyleSheet(const std::string& css);
     std::string styleSheet() const;
     std::string styleSheetError() const;
     // 解析结果 (未设置过样式表则返回 nullptr)
     const JZStyleSheetParser* styleSheetParser() const;
+
+    // 原生交互状态 (M3): 供 :hover/:active/:checked/:disabled/:focus 匹配。
+    enum StyleState {
+        Hover = 1, Pressed = 2, Checked = 4, Disabled = 8, Focus = 16
+    };
+    virtual unsigned styleState() const;
+    // 显式设置状态位 (应用/测试也可驱动; 内部事件同样经此入口失效缓存)。
+    void setStyleState(unsigned flag, bool on);
+    // 组合控件子部件样式: 基样式 ∪ 命中 "类型::part(name)" 的规则。
+    // 未写 part 规则时回落到 uaStyleFor(part) (控件可在此给出默认部件外观)。
+    JZStyleSet styleFor(const std::string& part);
 
     // ---- 样式解析 (resolve) ----
     // 本控件**消费**哪些样式属性。声明驱动解析: 未声明的属性不会被写入本控件的
@@ -376,6 +394,8 @@ public:
     // UA 默认外观: 各控件重写返回自己的硬编码默认值 (换肤色之前的外观基线)。
     // 每次重算样式时以此为起点, 再叠加样式表规则, 保证"未写样式的属性"回落到默认外观。
     virtual JZStyleSet uaStyle() const;
+    // 子部件的 UA 默认外观, 默认空; 有 ::part 契约的控件重写。
+    virtual JZStyleSet uaStyleFor(const std::string& part) const;
 
     // 样式失效: 清掉本控件与其子树 (控件级样式表才影响子孙) 的解析缓存并重绘。
     // 类变化 / 换表 / 控件级 setStyleSheet 后调用。
@@ -469,6 +489,8 @@ public:
     virtual JZVariant property(const std::string& name) const override;
 
 protected:
+    void resolveInto(const std::string* part, JZStyleSet& out);
+
     virtual void showEvent(JZShowEvent* event);
     virtual void hideEvent(JZHideEvent* event);
     // 注意: 没有 closeEvent —— 关闭是"窗口"的概念 (普通控件不可关闭), 在 JZWindow。
@@ -566,6 +588,8 @@ protected:
     std::string m_styleClass;
     std::string m_styleSheetText;             // 原始 CSS 文本 (styleSheet() 原样返回)
     JZStyleSheetParser* m_styleSheet = nullptr;   // 懒创建: 首次 setStyleSheet 时 new
+    JZStyleSheetParser* m_inlineStyle = nullptr;  // inline style (最高优先级)
+    unsigned m_styleState = 0;
 
     // 解析缓存: m_style 是否已按当前 (表版本 + 类 + 自身表) 解析过
     bool m_styleResolved = false;

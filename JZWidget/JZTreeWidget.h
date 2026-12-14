@@ -101,6 +101,9 @@ public:
                                        JZTreeWidgetItem* item, int depth, bool expanded)>;
     void setItemPaint(PaintFn fn);
 
+    // 消费的样式属性: 基类盒子 + 项文字色
+    std::vector<std::string> styleProps() const override;
+
     // ---- 选择 ----
     JZTreeWidgetItem* currentItem() const { return m_current; }
     int currentIndex() const;                              // 行索引(可见行)
@@ -124,6 +127,9 @@ jz_signals:
 protected:
     void showEvent(JZShowEvent* e) override;
     void paintEvent(JZPainterEvent* event) override;
+    // UA 默认外观: 树底色; 部件 (::part) header / item-selected
+    JZStyleSet uaStyle() const override;
+    JZStyleSet uaStyleFor(const std::string& part) const override;
     void mousePressEvent(JZMouseEvent* event) override;
     void keyPressEvent(JZKeyEvent* event) override;
 

@@ -1254,7 +1254,7 @@ function adoptContext(id) {
   AG.ctx = (t && t.contextId) || '';
   // 历史任务自带工作目录: 接着它就落回它原来那个目录
   const p = (t && (meta(t) || {}).project) || '';
-  if (isAbsPath(p)) { lsSet(WD_KEY + AG.id,p); noteRecentDir(AG.id, p); }
+  if (isAbsPath(p)) { lsSet(WD_KEY + AG.id,p); noteRecentDir(AG.id, p); notifyWorkspace(AG.id, p); }
 }
 
 /* ---- 工作目录: 每条任务都带着它(不改进程配置), 每个 agent 各记一份 ---- */
@@ -1270,9 +1270,18 @@ function setWorkdir(p) {
   syncComposer();
   renderHead();
   noteRecentDir(AG.id, p);                          // 当前用户的最近目录同步到 server
+  notifyWorkspace(AG.id, p);                        // 让 cli 知道当前工作区, 启停文件监视
   if (SIDE.view === 'files') fsEnter(true);         // 文件树跟着工作区走
   else if (SIDE.view === 'hosts') loadHosts(true);  // 主机列表要更新"当前"
   loadTasks();                                      // 会话列表也跟着工作区走
+}
+
+// 告诉 server「这个 agent 的控制台现在看哪个目录」: server 再经 hub 推给在线 cli。
+// 与任务 rootDir 无关 —— 任务还是每条请求自带目录; 这里只为"cli 该监视哪里"。
+async function notifyWorkspace(agentId, p) {
+  if (!agentId) return;
+  try { await JZ.api('/api/workspace', { method: 'POST', body: { agentId: agentId, dir: p || '' } }); }
+  catch (e) { /* 通知失败不影响切目录本身 */ }
 }
 
 async function noteRecentDir(agentId, p) {
@@ -1588,12 +1597,15 @@ async function loadInfo() {
   if (dq && isAbsPath(dq)) {
     lsSet(WD_KEY + AG.id,dq);
     noteRecentDir(AG.id, dq);
+    notifyWorkspace(AG.id, dq);
     u0.searchParams.delete('dir');
     history.replaceState(null, '', u0);
     // 打开链接就落在会话页(任务页); 目录只记下来, 不把桌面切到文件 tab
     // (手机本来就只记住工作区, 落地仍是主机页)
   }
-
+  // 打开控制台就把上次选的工作区告诉 cli, 不必等用户再切一次
+  const savedWd = lsGet(WD_KEY + AG.id);
+  if (savedWd) notifyWorkspace(AG.id, savedWd);
 }
 
 async function loadTasks(fresh) {
@@ -1955,6 +1967,21 @@ function openEvents() {
     dropTasks([m.taskId]);
     if (m.taskId === AG.sel) { AG.sel = ''; renderTask(true); }
     if (window.JzUI) JzUI.toast('这条任务已被删除', 'warn');
+  });
+  // cli 的 fileWatch 提示: 只在用户正看这台 agent 的工作区时刷新文件树。
+  // 变动是尽力而为的(监视器会丢事件), 所以只做刷新提示, 不据此断言文件状态。
+  EVT.addEventListener('workspace_files', (e) => {
+    evtBeat();
+    let m = null;
+    try { m = JSON.parse(e.data); } catch (_) { m = null; }
+    if (!m || m.agentId !== AG.id) return;
+    // server 已按会话 userId 定向; 这里再按目录过滤, 免得切走后旧目录的迟到帧刷错页面
+    const wd = workdir();
+    if (wd && m.dir && m.dir !== wd) return;
+    const n = (m.changes && m.changes.length) || 0;
+    if (!n) return;
+    if (SIDE.view === 'files') fsEnter(true);
+    if (window.JzUI) JzUI.toast('工作区有 ' + n + ' 个文件变动' + (SIDE.view === 'files' ? '，已刷新' : ''));
   });
   // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
   // 交给 common.js 的遮罩: 说明原因, 用户点「重新登录」再去登录页。
@@ -3386,6 +3413,7 @@ function enterWorkspace(agentId, dir, fresh) {
   AG.id = MOBILE.agentId;
   QS.set('id', AG.id);                 // QS 是启动时的快照, 跨 agent 时要同步
   lsSet(WD_KEY + AG.id,MOBILE.dir);
+  notifyWorkspace(AG.id, MOBILE.dir);
   const u = new URL(location.href);
   u.searchParams.set('id', AG.id);
   u.searchParams.delete('dir');

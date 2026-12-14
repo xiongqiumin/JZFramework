@@ -114,6 +114,14 @@ public:
     // 后台新建/改动/部署 bot 后: 在线就立刻推一份(离线则等它下次 hello)。
     void pushBotConfig(const std::string &agentId);
 
+    // ---- 控制台当前工作区(某用户此刻在看哪个目录, 与任务 rootDir 无关) ----
+    // ⚠ 一台 cli 上可能有多个用户各看各的目录, 真源按 (agentId, userId) 两份存;
+    // 网页切换只改调用者自己的那一份。在线立刻推给 cli, 离线记下等 hello 再推。
+    void pushWorkspace(const std::string &userId, const std::string &agentId,
+                       const std::string &rootDir);
+    // 用户真正离线(常连断开超过宽限期): 清掉他在所有 agent 上的工作区并让 cli 停监视。
+    void clearWorkspacesOfUser(const std::string &userId);
+
     // ---- 在线表(连接是 cli 通信的状态, 归本类所有) ----
     void registerHello(uint64_t conn, const JZHubPackHello &hello, int64_t lastSeen);
     void updateHeartbeat(uint64_t conn, bool busy, int round, const std::string &taskId,
@@ -215,6 +223,9 @@ jz_signals:
     // 任务被判失败(recordFail 落盘): http 做 SSE 终态(不群聊回帖)
     JZSignal<const std::string &, const std::string &, const std::string &>
         sigTaskFailed;                                         // taskId, state, error
+    // 工作区文件变动(cli 上报的尽力而为提示): userId, agentId, rootDir, changes=[{path,kind}]
+    JZSignal<const std::string &, const std::string &, const std::string &, const Json::Value &>
+        sigWorkspaceFiles;
     JZSignal<const JZHubPackFsRes &> sigFsResult;              // 远端文件操作回包
     // cli 请求当前群信息(群名/成员/最近记录/文件空间): http 域查聊天库后回 ack
     JZSignal<uint64_t, const std::string &, const std::string &>
@@ -248,6 +259,9 @@ private:
     JZNetFileTrans m_fileTrans;
     std::map<uint64_t, JZCliServerOnlineAgent> m_onlineByConn;
     std::map<std::string, uint64_t> m_connByAgent;   // agentId -> conn
+    // agentId -> (userId -> 该用户当前工作区): 进程内状态, 重启后网页再切一次会重新推。
+    // 必须按用户分开: 两个用户看同一台 cli 的不同目录时不能互相覆盖。
+    std::map<std::string, std::map<std::string, std::string>> m_workspaces;
 
     // ---- 任务记录(server 是任务历史的主人) ----
     std::map<std::string, TaskRecord> m_tasks;      // taskId -> 记录

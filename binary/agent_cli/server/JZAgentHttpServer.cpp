@@ -653,6 +653,16 @@ private:
     JZAgentHttpServer *m_s;
 };
 
+// 控制台切换工作区: POST {agentId, dir}, dir 为空 = 取消监视
+class ApiWorkspaceHandler : public JZHttpHandler
+{
+public:
+    explicit ApiWorkspaceHandler(JZAgentHttpServer *s) : m_s(s) {}
+    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override { m_s->onApiWorkspace(c, r); }
+private:
+    JZAgentHttpServer *m_s;
+};
+
 // ---------------------------------------------------------------------------
 // 小工具
 // ---------------------------------------------------------------------------
@@ -1292,6 +1302,18 @@ bool JZAgentHttpServer::start(std::string &error)
                                                    const std::string &data, const Json::Value &evData)
     {
         onCliTaskEvent(taskId, type, data, evData);
+    });
+    connect(&m_cliLink->sigWorkspaceFiles, this, [this](const std::string &userId,
+                                                        const std::string &agentId,
+                                                        const std::string &rootDir,
+                                                        const Json::Value &changes)
+    {
+        Json::Value v(Json::objectValue);
+        v["agentId"] = agentId;
+        v["dir"] = rootDir;
+        v["changes"] = changes;
+        // 按 userId 定向: 同一台 cli 上别人的工作区变动不会推到我的页面
+        broadcastPageEventToUser(userId, "workspace_files", v);
     });
     connect(&m_cliLink->sigTaskInputMiss, this, [this](const std::string &taskId, const std::string &text)
     {
@@ -2769,6 +2791,21 @@ void JZAgentHttpServer::broadcastPageEvent(const string &name, const Json::Value
     }
 }
 
+void JZAgentHttpServer::broadcastPageEventToUser(const string &userId,
+                                                 const string &name, const Json::Value &v)
+{
+    if (m_pageStreams.empty() || userId.empty())
+        return;
+    const string chunk = sseChunk(makeSseFrame(name, toJsonLine(v)));
+    const vector<PageStream> streams = m_pageStreams;   // 拷贝: 写失败可能回收
+    for (const PageStream &ps : streams)
+    {
+        // 只认这条 SSE 建立时的会话用户, 不认请求参数 —— 防串号/越权看别人的工作区。
+        if (ps.userId == userId)
+            ps.client->write(chunk.data(), (int)chunk.size(), false);
+    }
+}
+
 void JZAgentHttpServer::broadcastAgentEvent()
 {
     Json::Value v(Json::objectValue);
@@ -3904,6 +3941,54 @@ void JZAgentHttpServer::onApiUserSettings(JZHttpServerClient *client, const JZHt
     respondJson(client, req, 200, out);
 }
 
+void JZAgentHttpServer::onApiWorkspace(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    const JZChatSession s = sessionOf(req);
+    if (!s.valid)
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "未登录";
+        v["reason"] = "none";
+        respondJson(client, req, 401, v);
+        return;
+    }
+    if (req.methodString() != "POST" || !m_cliLink)
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "只支持 POST";
+        respondJson(client, req, req.methodString() == "POST" ? 503 : 405, v);
+        return;
+    }
+
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "请求体必须是 JSON 对象";
+        respondJson(client, req, 400, v);
+        return;
+    }
+    const string agentId = body.get("agentId", "").asString();
+    const string dir = body.get("dir", "").asString();
+    if (agentId.empty())
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "缺少 agentId";
+        respondJson(client, req, 400, v);
+        return;
+    }
+
+    // userId 只认会话, 不读请求体: 一个用户改不了别人的工作区/监视表。
+    m_cliLink->pushWorkspace(s.userId, agentId, dir);   // 离线也记着, 等 cli 下次 hello 再推
+
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    out["agentId"] = agentId;
+    out["userId"] = s.userId;
+    out["dir"] = dir;
+    respondJson(client, req, 200, out);
+}
+
 Json::Value JZAgentHttpServer::snapshotTask(const string &taskId) const
 {
     auto it = m_cliLink->tasks().find(taskId);
@@ -4895,6 +4980,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/auth/logout", new ApiAuthLogoutHandler(this));
     m_http->addRoute("/api/auth/me", new ApiAuthMeHandler(this));
     m_http->addRoute("/api/user/settings", new ApiUserSettingsHandler(this));
+    m_http->addRoute("/api/workspace", new ApiWorkspaceHandler(this));
     m_http->addRoute("/api/auth/password", new ApiAuthPasswordHandler(this));
     m_http->addRoute("/api/auth/register", new ApiAuthRegisterHandler(this));
     m_http->addRoute("/api/admin/users", new ApiAdminUsersHandler(this));

@@ -105,6 +105,16 @@ public:
     typedef std::function<void(const std::vector<jz_hub::BotPackage> &)> BotConfigHandler;
     void setBotConfigHandler(BotConfigHandler h) { m_onBots = std::move(h); }
 
+    // 控制台当前工作区(server 下发, 按用户区分): rootDir 空 = 该用户停止监视。
+    // 宿主维护 userId -> rootDir 的多份监视, 一个用户切换不影响其他人。
+    typedef std::function<void(const std::string &, const std::string &)> WorkspaceHandler;
+    void setWorkspaceHandler(WorkspaceHandler h) { m_onWorkspace = std::move(h); }
+    // 工作区文件变动合并上报(cli -> server), 带 userId 让 server 定向推给本人。
+    // 失败/离线静默丢弃(本来就是尽力而为提示)。
+    void sendWorkspaceFiles(const std::string &userId, const std::string &rootDir,
+                            const std::vector<std::string> &paths,
+                            const std::vector<std::string> &kinds);
+
     void setTaskSubmitHandler(SubmitHandler h) { m_onSubmit = std::move(h); }
     void setTaskCancelHandler(TaskIdHandler h) { m_onCancel = std::move(h); }
     void setTaskInputHandler(TaskInputHandler h) { m_onInput = std::move(h); }
@@ -188,6 +198,7 @@ protected:
     NodeConfigHandler m_onNodes;
     LlmConfigHandler m_onLlm;
     BotConfigHandler m_onBots;
+    WorkspaceHandler m_onWorkspace;
     SubmitHandler m_onSubmit;
     TaskIdHandler m_onCancel;
     TaskInputHandler m_onInput;

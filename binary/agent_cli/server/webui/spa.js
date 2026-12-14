@@ -40,7 +40,7 @@
       css: ['/app.css?v=61', '/vendor/atom-one-dark.min.css?v=1',
             '/vendor/katex/katex.min.css?v=1'],
       scripts: ['/ui/jz-ui.js?v=2', '/vendor/highlight.min.js?v=1',
-                '/vendor/katex/katex.min.js?v=1', '/app.js?v=209']
+                '/vendor/katex/katex.min.js?v=1', '/app.js?v=211']
     }
   };
 
@@ -51,7 +51,7 @@
       css: ['/app.css?v=61', '/mobile.css?v=6', '/vendor/atom-one-dark.min.css?v=1',
             '/vendor/katex/katex.min.css?v=1'],
       scripts: ['/ui/jz-ui.js?v=2', '/vendor/highlight.min.js?v=1',
-                '/vendor/katex/katex.min.js?v=1', '/app.js?v=209']
+                '/vendor/katex/katex.min.js?v=1', '/app.js?v=211']
     };
   }
 

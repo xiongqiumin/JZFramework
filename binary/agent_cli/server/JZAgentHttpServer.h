@@ -276,6 +276,8 @@ public:
     void onApiAuthRegister(JZHttpServerClient *client, const JZHttpRequest &req);
     // 当前登录用户的通用设置: GET 读(可按 key 细粒度), POST 写(key/value 或整份 settings)
     void onApiUserSettings(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 控制台切换工作区: 通知在线 cli 启停文件监视(与任务 rootDir 无关)
+    void onApiWorkspace(JZHttpServerClient *client, const JZHttpRequest &req);
 
     // ---- 后台(仅 admin) ----
     void onApiAdminUsers(JZHttpServerClient *client, const JZHttpRequest &req);      // GET 列表
@@ -550,6 +552,9 @@ private:
                               const std::string &onlyUserId = std::string());
     // 管理面事件(task/deleted/agents): 只推 admin; 群聊事件走 chatBroadcast 按成员过滤。
     void broadcastPageEvent(const std::string &name, const Json::Value &v);
+    // 只推给指定用户的页面(不受 admin 限制): 工作区文件变动属于本人, 不能串给别人。
+    void broadcastPageEventToUser(const std::string &userId,
+                                  const std::string &name, const Json::Value &v);
     void broadcastAgentEvent();
 
     // ---- 账号 / 群聊(chat.db) ----

@@ -25,6 +25,7 @@ JZ_OBJECT_IMPL(JZFileSystemWatcher, JZObject)
 
 namespace {
 
+// 只统一分隔符/补尾 '/', 不改大小写 —— 对外 emit 的路径要保持磁盘上的原始名称
 std::string normalizePath(const std::string& p)
 {
     std::string s = p;
@@ -33,6 +34,9 @@ std::string normalizePath(const std::string& p)
     return s;
 }
 
+// 仅用于 Windows 内部查找键(m_watches / WatchItem::files):
+// Windows 文件系统大小写不敏感, 小写化才能让 add/remove/contains 命中同一项。
+// 与对外发出的路径无关 —— emit 的 full 始终是原始大小写。
 std::string toLower(std::string s)
 {
     for (char& c : s) c = (char)::tolower((unsigned char)c);
@@ -64,9 +68,9 @@ struct JZFileSystemWatcher::WatchItem
     OVERLAPPED ol = {};
     HANDLE hEvent = nullptr;
     std::vector<BYTE> buffer;
-    std::string dirPath;            // 规范化监控目录(结尾 '/')
+    std::string dirPath;            // 规范化监控目录(结尾 '/', 保留原始大小写, 拼 emit 路径用)
     bool watchAll = false;          // true=监视整目录；false=仅 files 集合内的文件
-    std::set<std::string> files;    // watchAll=false 时关注的文件名(小写)
+    std::set<std::string> files;    // watchAll=false 时关注的文件名(小写, 仅内部匹配用)
     std::atomic<bool> stop{false};
     std::thread* thread = nullptr;
     JZFileSystemWatcher* owner = nullptr;
@@ -93,7 +97,7 @@ bool JZFileSystemWatcher::addPath(const std::string& path)
     std::string fileName = isDir ? std::string() : fi.fileName();
 
     std::string dirNorm = normalizePath(watchDir);
-    std::string key = toLower(dirNorm);
+    std::string key = toLower(dirNorm);   // 仅内部 key: 大小写不敏感, 不参与 emit
 
     {
         JZMutexLocker lock(&m_mutex);
@@ -224,6 +228,8 @@ void JZFileSystemWatcher::processEvents(WatchItem* item, uint32_t bytes)
         std::wstring wname(fni->FileName, fni->FileNameLength / sizeof(WCHAR));
         std::string name = wstr_to_str(wname);
         for (char& c : name) if (c == '\\') c = '/';
+        // full 用原始大小写的文件名, 对外 emit 的就是磁盘上的真实名称;
+        // base 小写只用于和 item->files(同样小写) 匹配, 不参与 emit。
         std::string full = item->dirPath + name;
         std::string base = toLower(baseNameOf(name));
 

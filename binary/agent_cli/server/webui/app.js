@@ -1978,10 +1978,11 @@ function openEvents() {
     // server 已按会话 userId 定向; 这里再按目录过滤, 免得切走后旧目录的迟到帧刷错页面
     const wd = workdir();
     if (wd && m.dir && m.dir !== wd) return;
-    const n = (m.changes && m.changes.length) || 0;
-    if (!n) return;
+    if (!(m.changes && m.changes.length)) return;
+    // 已打开的文件 tab: 内容命中变更就重新读一次(否则 tab 里 t.text 一直是旧的)
+    reloadChangedFileTabs(wd, m.changes);
+    // 静默刷新: 不弹 toast, 只把文件树重读一次
     if (SIDE.view === 'files') fsEnter(true);
-    if (window.JzUI) JzUI.toast('工作区有 ' + n + ' 个文件变动' + (SIDE.view === 'files' ? '，已刷新' : ''));
   });
   // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
   // 交给 common.js 的遮罩: 说明原因, 用户点「重新登录」再去登录页。
@@ -2508,11 +2509,17 @@ async function openFileTab(path) {
   ED.list.push(t);
   activateTab(id);
   if (IS_MOBILE) setWorkspaceView('preview');   // 手机: 切到代码预览, 三段仍高亮「文件」
+  await loadFileTab(t);
+}
 
+/* 真正去服务端读文件内容: 首次打开和 fileWatch 命中后的重读都走这里。
+   重读期间保持旧 t.text 不动, 失败只改 note —— 不闪白屏。 */
+async function loadFileTab(t) {
+  const id = t.id;
   const show = () => { if (ED.act === id) paintFileTab(t); };
   let r = null;
   try {
-    r = await fetchT(api('fs/raw') + '?path=' + encodeURIComponent(path) +
+    r = await fetchT(api('fs/raw') + '?path=' + encodeURIComponent(t.path) +
       (AG.id ? '&agentId=' + encodeURIComponent(AG.id) : ''), null, 15000);
   }
   catch (e) { t.note = '读取失败：' + netReason(e); show(); return; }
@@ -2530,6 +2537,23 @@ async function openFileTab(path) {
   t.note = `${dec.encoding.toUpperCase()} · ${fmtSize(size)}`
     + (truncated ? ' · 已截断（只显示前 1MB）' : '');
   show();
+}
+
+/* cli 报上来的 path 是相对工作区 root 的; 把已打开 tab 也折成相对路径再比对,
+   命中的才重读, 不相关的 tab 不去打扰。只统一分隔符, 大小写原样保留。 */
+function reloadChangedFileTabs(dir, changes) {
+  const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = norm(dir);
+  const relOf = (p) => (base && p.indexOf(base + '/') === 0) ? p.slice(base.length + 1) : p;
+  const changed = {};
+  (changes || []).forEach(c => {
+    const p = norm(c && c.path);
+    if (p) changed[relOf(p)] = true;
+  });
+  ED.list.forEach(t => {
+    if (t.kind !== 'file' || !t.path) return;
+    if (changed[relOf(norm(t.path))]) loadFileTab(t);
+  });
 }
 
 /* 点弹窗背景关闭: 必须"按在背景 + 抬在背景"才算。

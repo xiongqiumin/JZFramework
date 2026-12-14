@@ -32,7 +32,7 @@
     },
     '/manage': {
       key: 'manage', frag: 'manage', admin: true, title: '管理后台',
-      css: ['/views/manage.css?v=2'],
+      css: ['/views/manage.css?v=3'],
       scripts: ['/manage.js?v=15']
     },
     '/agent': {
@@ -40,7 +40,7 @@
       css: ['/app.css?v=61', '/vendor/atom-one-dark.min.css?v=1',
             '/vendor/katex/katex.min.css?v=1'],
       scripts: ['/ui/jz-ui.js?v=2', '/vendor/highlight.min.js?v=1',
-                '/vendor/katex/katex.min.js?v=1', '/app.js?v=204']
+                '/vendor/katex/katex.min.js?v=1', '/app.js?v=205']
     }
   };
 
@@ -51,7 +51,7 @@
       css: ['/app.css?v=61', '/mobile.css?v=6', '/vendor/atom-one-dark.min.css?v=1',
             '/vendor/katex/katex.min.css?v=1'],
       scripts: ['/ui/jz-ui.js?v=2', '/vendor/highlight.min.js?v=1',
-                '/vendor/katex/katex.min.js?v=1', '/app.js?v=204']
+                '/vendor/katex/katex.min.js?v=1', '/app.js?v=205']
     };
   }
 

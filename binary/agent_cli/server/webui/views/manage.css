@@ -74,3 +74,25 @@
   .fld-row { display: flex; gap: 8px; align-items: center; }
   .fld-row > .jz-btn { flex: none; }
   .empty { color: var(--jz-text-dim, #8b93a3); font-size: 12.5px; padding: 20px 0; }
+
+  /* 手机窄屏: 侧边 tab 改横滑, 拖拽条无意义, 表格/按钮按触控尺寸排 */
+  @media (max-width: 720px) {
+    body.is-mobile #mid { flex-direction: column; }
+    body.is-mobile #tabs {
+      width: auto; flex: 0 0 auto; display: flex; align-items: stretch;
+      overflow-x: auto; padding: 6px 8px; gap: 4px;
+      border-bottom: 1px solid var(--jz-border);
+      -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    }
+    body.is-mobile #tabs::-webkit-scrollbar { display: none; }
+    body.is-mobile #tabs .jz-tab {
+      flex: 0 0 auto; min-height: 44px; display: flex; align-items: center;
+      padding: 0 12px; white-space: nowrap;
+    }
+    body.is-mobile #spAdminTabs { display: none; }
+    body.is-mobile #body { padding: 12px; }
+    body.is-mobile .bar { flex-wrap: wrap; }
+    body.is-mobile .grid2 { grid-template-columns: minmax(0, 1fr); }
+    body.is-mobile .ch-row .row-acts { opacity: 1; }   /* 触屏没有 hover */
+    body.is-mobile .jz-table { font-size: 12px; }
+  }

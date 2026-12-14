@@ -23,6 +23,38 @@
   // 同一套组件样式, 自带一份最稳。成功后服务端已换发新 cookie, 这里只管关窗。
   // ---------------------------------------------------------------------------
   var pwOpen = false;
+  var pwBox = null;
+  var pwHistoryPushed = false;
+
+  function closeDialog() {
+    pwOpen = false;
+    document.body.classList.remove('jz-pwd-open');
+    if (pwBox && pwBox.parentNode) pwBox.parentNode.removeChild(pwBox);
+    pwBox = null;
+  }
+
+  // 弹窗压一条历史, 手机返回键才能关窗(而不是直接离开当前页/没反应)
+  function clearPwHistory() {
+    if (!pwHistoryPushed) return;
+    pwHistoryPushed = false;
+    var st = {}, cur = history.state || {};
+    Object.keys(cur).forEach(function (k) { if (k !== 'jzPwdDialog') st[k] = cur[k]; });
+    history.replaceState(st, '', location.href);
+  }
+  function cancelDialog() {
+    if (!pwOpen) return;
+    closeDialog();
+    if (pwHistoryPushed) {
+      pwHistoryPushed = false;
+      history.back();
+    }
+  }
+  window.addEventListener('popstate', function () {
+    if (!pwOpen) return;
+    // 这次返回弹掉的就是弹窗那条历史, 不要再 back 一次(否则连页面一起退)
+    pwHistoryPushed = false;
+    closeDialog();
+  });
 
   function ensurePwCss() {
     if (document.getElementById('jz-pwd-css')) return;
@@ -83,6 +115,11 @@
       '</div>';
     document.body.appendChild(box);
     document.body.classList.add('jz-pwd-open');
+    pwBox = box;
+    try {
+      history.pushState({ jzPwdDialog: 1 }, '', location.href);
+      pwHistoryPushed = true;
+    } catch (e) { /* 非 http 场景没有 history, 只能靠取消按钮 */ }
 
     var oldEl = box.querySelector('#jz-pwd-old');
     var newEl = box.querySelector('#jz-pwd-new');
@@ -90,11 +127,6 @@
     var errEl = box.querySelector('#jz-pwd-err');
     var okBtn = box.querySelector('[data-pwd-ok]');
 
-    function close() {
-      pwOpen = false;
-      document.body.classList.remove('jz-pwd-open');
-      if (box.parentNode) box.parentNode.removeChild(box);
-    }
     function fail(msg) { errEl.textContent = msg || '修改失败'; okBtn.disabled = false; }
 
     function submit() {
@@ -112,13 +144,13 @@
       }).then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (j) {
           if (r.status === 401) {   // 会话已失效: 交给统一入口(遮罩 / 去登录页)
-            close();
+            clearPwHistory(); closeDialog();
             if (window.JZ && JZ.authFail) JZ.authFail(j && j.reason);
             else location.replace('/login');
             return;
           }
           if (!r.ok) { fail((j && j.error) || ('HTTP ' + r.status)); return; }
-          close();
+          clearPwHistory(); closeDialog();
           // 改密不再自动续期: 当前会话也已失效, 统一弹窗提示重新登录
           if (window.JZ && JZ.sessionKicked) JZ.sessionKicked('password_changed');
           else location.replace('/login');
@@ -127,14 +159,14 @@
     }
 
     okBtn.addEventListener('click', submit);
-    box.querySelector('[data-pwd-cancel]').addEventListener('click', close);
+    box.querySelector('[data-pwd-cancel]').addEventListener('click', cancelDialog);
     [oldEl, newEl, new2El].forEach(function (el) {
       el.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); submit(); }
       });
     });
     box.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') cancelDialog();
     });
     oldEl.focus();
   }

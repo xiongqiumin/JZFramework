@@ -1125,8 +1125,11 @@ function renderHead() {
   const sub = $('headSub');
   const acts = $('headActs');
   const online = info.online !== false;
-  title.textContent = AG.id || 'agent';
-  if (IS_MOBILE && MOBILE.dir) title.textContent = AG.id + ' / ' + projName(MOBILE.dir);
+  // 手机没有全站抬头(品牌由 site-header.css 隐藏), 控制台自己要有标题:
+  // 主机列表页显示「控制台」, 进了工作区显示 agent / 工作区名。
+  title.textContent = AG.id || (IS_MOBILE ? '控制台' : 'agent');
+  if (IS_MOBILE && MOBILE.screen !== 'workspace') title.textContent = '控制台';
+  else if (IS_MOBILE && MOBILE.dir) title.textContent = (AG.id || '控制台') + ' / ' + projName(MOBILE.dir);
   // 工作区 = 这条任务要跑的目录(侧栏可切换); 完整路径放 title
   const proj = workdir() || info.rootDir || info.project || '';
   // 模型: 选中了任务就显示**这条任务实际用的模型**(服务端提交时记下的 modelName),

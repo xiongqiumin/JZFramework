@@ -8,13 +8,13 @@
 #include "JZSignal.h"
 #include "JZMutex.h"
 
-// 基于 Windows ReadDirectoryChangesW 的文件系统监视器。
-//  - 仅在 Windows 平台提供真实实现；其它平台为兼容空壳（接口一致、不触发任何信号）。
+// 文件系统监视器：Windows 用 ReadDirectoryChangesW，Linux 用 inotify。
+//  - Windows / Linux 提供真实实现；其它平台为兼容空壳（接口一致、不触发任何信号）。
 //  - 监视目录（可递归子树）的文件增/删/改/重命名，并通过信号通知。
-//  - ⚠ 非 Windows 下是空壳、且事件本身也可能丢（缓冲区溢出、网络盘、事件延迟），
-//    所以**不要拿它做正确性保证**（例如靠它失效缓存）；它只适合做"尽力而为"的刷新提示。
+//  - ⚠ 事件本身也可能丢（缓冲区溢出、网络盘、事件延迟），所以**不要拿它做正确性保证**
+//    （例如靠它失效缓存）；它只适合做"尽力而为"的刷新提示。
 //  - 当前全仓无使用者（此前的文件内容 LRU 缓存已删除）。
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 
 class JZFRAMEWORK_API JZFileSystemWatcher : public JZObject
 {
@@ -45,12 +45,12 @@ private:
     static void watchLoop(WatchItem* item);
 
     mutable JZMutex m_mutex;
-    std::unordered_map<std::string, WatchItem*> m_watches;  // key = 规范化目录(小写)
+    std::unordered_map<std::string, WatchItem*> m_watches;  // key = 规范化目录(Win 小写/Linux 原样)
 };
 
-#else // !_WIN32
+#else // !_WIN32 && !__linux__
 
-// 非 Windows 平台占位实现：当前不参与实际监视，仅提供兼容接口。
+// 其它平台占位实现：当前不参与实际监视，仅提供兼容接口。
 class JZFRAMEWORK_API JZFileSystemWatcher : public JZObject
 {
 public:
@@ -73,6 +73,6 @@ jz_signals:
     JZSignal<std::string> sigFileRenamed;
 };
 
-#endif // _WIN32
+#endif // _WIN32 || __linux__
 
 #endif // JZ_FILE_SYSTEM_WATCHER_H

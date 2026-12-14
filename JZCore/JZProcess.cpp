@@ -354,6 +354,7 @@ public:
     JZProcess::ProcessChannelMode channelMode;
     JZProcess::InputChannelMode inputMode = JZProcess::ManagedInputChannel;
     JZProcess::OutputChannelMode outputMode = JZProcess::ManagedOutputChannel;
+    int platformFlags = JZProcess::PlatformFlag_None;   // 见 setPlatformFlags()
     std::map<std::string, std::string> envVars;   // 子进程环境覆盖(见 setEnvironmentVariables)
     // 每一路的标准 IO 目标(见 JZProcess::ChannelTarget); start() 时从 JZProcess 拷过来
     JZProcess::ChannelTarget stdinChan;
@@ -712,7 +713,11 @@ bool JZProcessPrivate::createProcess()
                                            inheritList.data(),
                                            inheritList.size() * sizeof(HANDLE), nullptr, nullptr);
     }
+    // 默认保持 CreateProcess 原行为(继承父控制台); 只有调用方显式设了
+    // PlatformFlag_NoWindow 才隐藏控制台(后台服务里不弹黑框)。
     DWORD createFlags = wEnvBlock.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT;
+    if (platformFlags & JZProcess::PlatformFlag_NoWindow)
+        createFlags |= CREATE_NO_WINDOW;
     LPVOID envPtr = wEnvBlock.empty() ? nullptr : (LPVOID)&wEnvBlock[0];
     if (attrOk)
     {
@@ -1190,6 +1195,7 @@ public:
     JZProcess::ProcessChannelMode channelMode;
     JZProcess::InputChannelMode inputMode = JZProcess::ManagedInputChannel;
     JZProcess::OutputChannelMode outputMode = JZProcess::ManagedOutputChannel;
+    int platformFlags = JZProcess::PlatformFlag_None;   // 见 setPlatformFlags()
     std::map<std::string, std::string> envVars;   // 子进程环境覆盖(见 setEnvironmentVariables)
     // 每一路的标准 IO 目标(见 JZProcess::ChannelTarget); start() 时从 JZProcess 拷过来
     JZProcess::ChannelTarget stdinChan;
@@ -1994,6 +2000,7 @@ public:
     vector<string> arguments;
     string workingDirectory;
     JZProcess::ProcessChannelMode channelMode;
+    int platformFlags = JZProcess::PlatformFlag_None;   // 见 setPlatformFlags()
     // 每一路的标准 IO 目标(见 JZProcess::ChannelTarget); start() 时从 JZProcess 拷过来
     JZProcess::ChannelTarget stdinChan;
     JZProcess::ChannelTarget stdoutChan;
@@ -2368,6 +2375,16 @@ void JZProcess::killProcess()
 void JZProcess::setWorkingDirectory(const string &dir)
 {
     d_ptr->workingDirectory = dir;
+}
+
+void JZProcess::setPlatformFlags(int flags)
+{
+    d_ptr->platformFlags = flags;
+}
+
+int JZProcess::platformFlags() const
+{
+    return d_ptr->platformFlags;
 }
 
 string JZProcess::workingDirectory() const

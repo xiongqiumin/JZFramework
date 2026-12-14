@@ -594,7 +594,7 @@ const FULL_LOAD_TRIED = new Set();   // taskId:seq, 自动回拉只试一次, �
 
 const AG = {
   id: '', kind: '', info: null, card: null, sel: '',
-  tasks: [], es: null, watchId: '', poll: 0, sig: null, openMap: {},
+  tasks: [], tasksLoading: true, es: null, watchId: '', poll: 0, sig: null, openMap: {},
   detailLoaded: {},   // taskId -> true/'loading'/false: 聊天区是否已拿到详情事件页
   renderedSeq: {},    // taskId -> 已渲染到的最大 eventSeq
   // 正在生成的那一段(thinking/reply)的实时文本: 服务端把逐 token 的分片攒成一整段才落事件,
@@ -945,7 +945,10 @@ function renderSide() {
     html += `<div class="ag-group">${DAY_BUCKETS[i]} <span class="ag-group__n">${arr.length}</span></div>`
       + arr.map(sideItemHtml).join('');
   });
-  box.innerHTML = html || `<div class="jz-empty">还没有任务。<br>写一句，${IS_MOBILE ? '点「发送」' : 'Enter 发送'}。</div>`;
+  // 首次拉取还没回来时别急着说"还没有任务"——那只是还没拿到, 不是真的空
+  box.innerHTML = html || (AG.tasksLoading
+    ? '<div class="jz-empty">读取中…</div>'
+    : `<div class="jz-empty">还没有任务。<br>写一句，${IS_MOBILE ? '点「发送」' : 'Enter 发送'}。</div>`);
   box.querySelectorAll('[data-task]').forEach(el => {
     el.onclick = () => selectTask(el.dataset.task, true);
   });
@@ -964,9 +967,11 @@ function renderSide() {
   const running = AG.tasks.filter(isRunning).length;
   const sub = $('sideSub');
   if (sub && SIDE.view === 'chats') {          // 文件/主机视图有自己的副标题
-    sub.textContent = AG.tasks.length
-      ? `${AG.tasks.length} 个队列${running ? ' · ' + running + ' 个在跑' : ''}`
-      : '还没有任务';
+    sub.textContent = AG.tasksLoading && !AG.tasks.length
+      ? '读取中…'
+      : (AG.tasks.length
+        ? `${AG.tasks.length} 个队列${running ? ' · ' + running + ' 个在跑' : ''}`
+        : '还没有任务');
   }
 }
 /* URL 与 QS 同步: QS 是启动快照, history.replaceState 后必须手动跟。 */
@@ -1249,7 +1254,7 @@ function adoptContext(id) {
   AG.ctx = (t && t.contextId) || '';
   // 历史任务自带工作目录: 接着它就落回它原来那个目录
   const p = (t && (meta(t) || {}).project) || '';
-  if (isAbsPath(p)) { lsSet(WD_KEY + AG.id, p); noteRecentDir(AG.id, p); }
+  if (isAbsPath(p)) { lsSet(WD_KEY + AG.id,p); noteRecentDir(AG.id, p); }
 }
 
 /* ---- 工作目录: 每条任务都带着它(不改进程配置), 每个 agent 各记一份 ---- */
@@ -1581,7 +1586,7 @@ async function loadInfo() {
   const u0 = new URL(location.href);
   const dq = u0.searchParams.get('dir');
   if (dq && isAbsPath(dq)) {
-    lsSet(WD_KEY + AG.id, dq);
+    lsSet(WD_KEY + AG.id,dq);
     noteRecentDir(AG.id, dq);
     u0.searchParams.delete('dir');
     history.replaceState(null, '', u0);
@@ -1592,6 +1597,9 @@ async function loadInfo() {
 }
 
 async function loadTasks(fresh) {
+  const wasEmpty = !AG.tasks.length;
+  AG.tasksLoading = true;
+  if (wasEmpty) renderSide();     // 从"读取中"开始, 不要先闪一下"还没有任务"
   const q = ['limit=50', 'origin=user'];
   if (AG.id) q.push('agentId=' + encodeURIComponent(AG.id));
   try {
@@ -1607,9 +1615,12 @@ async function loadTasks(fresh) {
       if (i >= 0) AG.tasks[i] = keep;
     }
   } catch (e) {
+    AG.tasksLoading = false;
+    if (wasEmpty) renderSide();     // 失败时也把"读取中"撤掉, 交回"还没有任务"
     $('msg').textContent = '读取任务失败: ' + e;
     return;
   }
+  AG.tasksLoading = false;
   AG.busy = AG.tasks.some(isRunning);
   if (fresh) {
     // 切换工作区 = 新会话: 不把上一条任务捡回来(否则聊天区还是旧目录的对话)
@@ -1626,10 +1637,12 @@ async function loadTasks(fresh) {
     AG.sel = '';
     AG.sig = null;
   } else {
-    const want = QS.get('task');   // 深链: ?id=..&task=..
+    const want = QS.get('task');   // 深链: ?id=..&task=.. (群聊「去控制台继续」)
     if (!AG.sel && want && AG.tasks.some(t => taskId(t) === want)) {
       AG.sel = want;
       AG.sig = null;
+      // 群聊里点过来也算"打开过这个工作区": adoptContext 会 noteRecentDir 落到服务端
+      adoptContext(want);
       scrollMode = 'bottom';
     }
     if (!AG.sel && AG.tasks.length) {
@@ -3005,30 +3018,20 @@ async function loadHosts(force) {
       byId[d.agentId] = { agentId: d.agentId, online: false, rootDir: '' };
   });
 
+  // 最近目录只渲染服务端用户设置里的条目; 当前工作区/rootDir 不再混进来凑行数,
+  // 当前那条由 renderHosts() 用 workdir() 高亮即可。
   HOSTS.list = Object.keys(byId).map(id => {
     const a = byId[id];
-    const cur = AG.id && a.agentId === AG.id ? workdir() : '';
     const seen = Object.create(null);
-    const list = [];
+    const dirs = [];
     recent.filter(d => d.agentId === a.agentId)
       .sort((x, y) => (y.lastMs || 0) - (x.lastMs || 0))
       .forEach(d => {
         if (seen[d.path]) return;
         seen[d.path] = 1;
-        list.push({ path: d.path, lastMs: d.lastMs || 0, count: d.count || 0 });
+        dirs.push({ path: d.path, lastMs: d.lastMs || 0, count: d.count || 0 });
       });
-    // 当前工作区也列进来排最前
-    if (cur && !seen[cur]) {
-      seen[cur] = 1;
-      list.unshift({ path: cur, lastMs: Date.now(), count: 0 });
-    }
-    else if (cur) list.sort((x, y) => (x.path === cur ? -1 : y.path === cur ? 1 : y.lastMs - x.lastMs));
-    const root = a.rootDir || '';
-    if (root && isAbsPath(root) && !seen[root]) {
-      seen[root] = 1;
-      list.push({ path: root, lastMs: 0, count: 0 });
-    }
-    return { agentId: a.agentId, online: a.online, rootDir: root, dirs: list };
+    return { agentId: a.agentId, online: a.online, rootDir: a.rootDir || '', dirs: dirs };
   }).sort((x, y) => (x.agentId === AG.id ? -1 : y.agentId === AG.id ? 1 : x.agentId.localeCompare(y.agentId)));
 
   HOSTS.loaded = true;
@@ -3382,7 +3385,7 @@ function enterWorkspace(agentId, dir, fresh) {
   MOBILE.dir = dir || workdir();
   AG.id = MOBILE.agentId;
   QS.set('id', AG.id);                 // QS 是启动时的快照, 跨 agent 时要同步
-  lsSet(WD_KEY + AG.id, MOBILE.dir);
+  lsSet(WD_KEY + AG.id,MOBILE.dir);
   const u = new URL(location.href);
   u.searchParams.set('id', AG.id);
   u.searchParams.delete('dir');

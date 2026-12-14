@@ -3097,6 +3097,8 @@ JZShell::StageResult JZShell::runExternal(const string &program, const vector<st
 
     JZProcess proc;
     proc.setWorkingDirectory(m_cwd);
+    // 命令输出走管道, 不需要控制台; 后台 server 没控制台时别给子进程闪黑框
+    proc.setPlatformFlags(JZProcess::PlatformFlag_NoWindow);
     proc.setProcessChannelMode(merged ? JZProcess::MergedChannels : JZProcess::SeparateChannels);
     // 直写模式下让子进程直接写我们的 fd 1 / fd 2(bash 的做法): 两路的先后由内核保证,
     // 不会出现"整块 stdout 拼整块 stderr"那种错序。
@@ -5287,6 +5289,7 @@ bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult
     {
         procs[i].reset(new JZProcess());
         procs[i]->setWorkingDirectory(m_cwd);
+        procs[i]->setPlatformFlags(JZProcess::PlatformFlag_NoWindow);   // 同上: 真管道也不该闪黑框
         // 真管道这条捷径也得带上 export 过的环境, 否则 `export X=1; env | grep X` 是空的
         {
             std::map<std::string, std::string> childEnv = m_childEnvExtra;
@@ -5550,6 +5553,7 @@ bool JZShell::spawnDetachedSimple(const NodePtr &n, const string &outFile, const
     // IO 必须在 start() 之前定好: 输出接文件的进程才不会占管道, 之后 detach 才安全。
     JZProcess proc;
     proc.setWorkingDirectory(m_cwd);
+    proc.setPlatformFlags(JZProcess::PlatformFlag_NoWindow);   // 后台命令也不弹控制台
     const JZProcess::FileOpenMode mode = append ? JZProcess::Append : JZProcess::Truncate;
     if (outFile.empty())
         proc.setStandardOutputNull();      // 没有重定向 = 丢弃

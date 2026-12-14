@@ -84,6 +84,8 @@ window.JZ = (function () {
   function sessionKicked(reason) {
     if (kickedShown) return;
     kickedShown = true;
+    // SSE 建连时服务端发现根本没带 token(会话已过期/被清), 直接去登录页, 不弹"被顶号"遮罩
+    if (reason === 'none') { location.replace(loginUrl()); return; }
     var byPassword = reason === 'password_changed';
     ensureKickedCss();
     var box = document.createElement('div');

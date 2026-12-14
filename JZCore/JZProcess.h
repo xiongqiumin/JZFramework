@@ -67,6 +67,15 @@ public:
         UnknownError
     };
 
+    // 平台相关的进程创建参数(位标志, 可组合)。非 Windows 平台全部忽略 —— 没有控制台窗口概念。
+    enum PlatformFlag {
+        PlatformFlag_None     = 0,
+        // Windows: 给子进程 CREATE_NO_WINDOW。默认**不设**, 保持"继承父控制台"的原行为;
+        // 父进程本身没有控制台时(后台服务), 新起的 console 子进程会弹一个黑框,
+        // JZShell 这类托管命令的调用方应显式设这个标志。
+        PlatformFlag_NoWindow = 0x1
+    };
+
     // 启动一个分离进程: 不创建管道、不跟踪状态、不回收, 父进程退出后子进程独立存活。
     // 成功返回 true (仅表示创建成功, 不等待子进程结束)。
     static bool startDetached(const std::string &program,
@@ -114,6 +123,10 @@ public:
 
     void setWorkingDirectory(const std::string &dir);
     std::string workingDirectory() const;
+
+    // 平台参数(PlatformFlag 按位或)。默认 PlatformFlag_None; 仅 Windows 生效, 其它平台 no-op。
+    void setPlatformFlags(int flags);
+    int platformFlags() const;
 
     // 子进程的环境变量(覆盖/追加到本进程环境之上)。空 = 直接继承本进程环境。
     // 用途: shell 的 `export FOO=bar` / `FOO=bar cmd` —— 变量只存在于解释器的表里,

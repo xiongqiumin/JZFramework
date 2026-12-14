@@ -157,6 +157,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
     # Android 是 Linux 内核, JZProcess.cpp 的 POSIX 分支同样可用
     # (JZCrashReport.cpp 的 addr2line 路径要用 JZProcess::start)。
     list(APPEND JZCORE_SOURCES JZProcess.cpp)
+    # inotify 在 Linux/Android 都可用(__linux__), 提供真实的文件监视实现。
+    list(APPEND JZCORE_SOURCES JZFileSystemWatcher.h)
+    list(APPEND JZCORE_SOURCES JZFileSystemWatcher.cpp)
 endif()
 
 # 平台驱动

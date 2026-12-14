@@ -70,13 +70,12 @@
 /* 控制台是整屏 grid: 给统一页头让出高度 */
 .jz-site-header + .ag-app { height: calc(100dvh - var(--jz-site-header-h)); }
 
-/* 手机壳(app.html 会给 body 加 is-mobile): 不显示产品抬头与顶栏改密入口,
-   导航(群聊/控制台/管理后台)和退出仍留在页头; 改密入口保留在管理台自己那行。 */
+/* 手机壳(app.html 会给 body 加 is-mobile): 不显示产品抬头,
+   导航(群聊/控制台/管理后台)和退出仍留在页头; 改密入口只在管理台自己那行。 */
 body.is-mobile .jz-site-brand { display: none; }
-body.is-mobile .jz-site-header [data-password] { display: none !important; }
 
 @media (max-width: 720px) {
-  /* 手机: 页头单行横向滑动 —— 管理员项 + 改密码/退出 全都留着(不做二级菜单),
+  /* 手机: 页头单行横向滑动 —— 管理员项和退出都留着(不做二级菜单),
      挤不下就左右滑, 不要换行或截断 */
   .jz-site-header {
     padding: 0 var(--jz-sp-3);

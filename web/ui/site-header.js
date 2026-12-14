@@ -1,6 +1,7 @@
 /* ===========================================================================
-   site-header.js —— 统一页头的角色/当前项/退出/改密
-   页面只放静态骨架; 这里按 /api/auth/me 控制管理员入口、用户名、退出和改密弹窗。
+   site-header.js —— 统一页头的角色/当前项/退出
+   页面只放静态骨架; 这里按 /api/auth/me 控制管理员入口、用户名和退出。
+   改密弹窗只给管理后台「自己」那行复用(顶层入口已移除)。
    =========================================================================== */
 (function () {
   'use strict';
@@ -186,12 +187,7 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-admin-only]'), function (el) {
       el.hidden = !(me && isAdminRole(me.role));
     });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-password]'), function (btn) {
-      btn.hidden = !me;
-      if (btn.dataset.pwBound) return;
-      btn.dataset.pwBound = '1';
-      btn.addEventListener('click', openPasswordDialog);
-    });
+    // 顶层改密入口已移除; 弹窗只由管理后台「自己」那行通过 JZPassword.open 使用
     Array.prototype.forEach.call(document.querySelectorAll('[data-logout]'), function (btn) {
       btn.hidden = !me;
       if (btn.dataset.bound) return;

@@ -2641,14 +2641,29 @@ void JZAgentHttpServer::openPageStream(JZHttpServerClient *client, const JZHttpR
     resp.setHeader("Transfer-Encoding", "chunked");
     client->write(resp.toHeadByteArray(0, false), false);
 
+    // /api/events 在 httpAuthGuard 里是白名单(首屏还没拿到 /api/auth/me 时也要能建连),
+    // 所以必须在这里自己复核会话: 被顶号/改密后 EventSource 会拿旧 cookie 自动重连,
+    // 不能让它建一条没身份的常连继续吃 keepalive/hello —— 看起来就是"被踢了还在收消息"。
+    const JZChatSession s = sessionOf(req);
+    const string token = sessionTokenOf(req);
+    if (!s.valid)
+    {
+        Json::Value v(Json::objectValue);
+        v["reason"] = token.empty() ? "none" : "revoked";
+        v["message"] = token.empty() ? "未登录" : "账号在别处登录, 当前会话已失效";
+        const string chunk = sseChunk(makeSseFrame("session_revoked", toJsonLine(v)));
+        client->write(chunk.data(), (int)chunk.size(), false);
+        client->deleteLater();     // 析构里 closeConn, 浏览器侧流结束; 前端收到帧会 close()
+        return;
+    }
+
     // 记下是谁在听: 群聊帧要按"这条消息所在空间的成员"过滤, 不能推给所有人。
     // tokenHash 用于后续复核会话: 单会话模型下, 账号在别处登录会把这条流踢掉。
-    const JZChatSession s = sessionOf(req);
     PageStream ps;
     ps.client = client;
     ps.userId = s.userId;
     ps.role = s.role;
-    ps.tokenHash = jzAuthHashToken(sessionTokenOf(req));
+    ps.tokenHash = jzAuthHashToken(token);
     m_pageStreams.push_back(ps);
     connect(static_cast<JZSignal<JZObject*>*>(&client->sigDestroyed), this,
             [this, client](JZObject *) { removePageStream(client); });
@@ -4644,6 +4659,12 @@ bool JZAgentHttpServer::httpAuthGuard(JZHttpServerClient *client, const JZHttpRe
 
     // 登录/注册自己处理失败计数, 这里只做 CSRF
     if (path == "/api/auth/login" || path == "/api/auth/register")
+        return true;
+
+    // /api/events 由 openPageStream 自己复核会话: 失效时推一帧 session_revoked 再关流,
+    // EventSource 才能收到事件并 close()。若在这里回 401, EventSource 读不到 body,
+    // 只会不停重连 —— 表现就是"被踢了还在收消息"。CSRF 上面已经查过, 这里可以放行。
+    if (path == "/api/events")
         return true;
 
     const JZChatSession s = sessionOf(req);

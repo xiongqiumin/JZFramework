@@ -62,6 +62,11 @@ public:
     // 参数是原始 request(路径 / 查询串 / 头 / cookie 都可读)。
     void setAuthFilter(std::function<bool(JZHttpServerClient *, const JZHttpRequest &)> filter);
 
+    // 请求耗时钩子: 每次请求结束(正常分发/鉴权拦截/404)后回调 (原始 uri, 耗时 ms)。
+    // 放框架层是为了不漏路由 —— 计数/聚合由应用侧自己做。
+    void setRequestTimingHook(std::function<void(const std::string &uri, long long ms)> hook)
+    { m_requestTimingHook = hook; }
+
 protected:
     friend JZHttpServerClient;
 
@@ -71,6 +76,7 @@ protected:
 
     JZHttpRoute m_route;
     std::function<bool(JZHttpServerClient *, const JZHttpRequest &)> m_authFilter;
+    std::function<void(const std::string &uri, long long ms)> m_requestTimingHook;
 };
 
 #endif // ! MG_SERVER_H_

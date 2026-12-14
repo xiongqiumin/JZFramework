@@ -151,12 +151,15 @@ public:
     void recordEnd(const std::string &taskId, const Json::Value &result);
     void recordFail(const std::string &taskId, const std::string &state, const std::string &error);
     void recordEvent(const std::string &taskId, const std::string &type, const Json::Value &data);
-    Json::Value taskJson(const TaskRecord &r, int evLimit = 1000) const;
+    // summaryOnly=true: 只回摘要, 不重建 ctx 事件(列表接口用)。history/artifacts 仍从
+    // payload_json 解析, 事件留空由详情/events 接口按需加载。
+    Json::Value taskJson(const TaskRecord &r, int evLimit = 1000, bool summaryOnly = false) const;
     Json::Value taskUsageTurn(const TaskRecord &r) const;
     // origin 留空 = 不过滤; "user" = 只要人下发的
     Json::Value tasksJson(const std::string &agentId, const std::string &state, int limit,
                           const std::string &contextId = std::string(),
-                          const std::string &origin = std::string()) const;
+                          const std::string &origin = std::string(),
+                          const std::string &project = std::string()) const;
 
     // ---- 会话上下文存档: 一个 contextId 一个文件(data/ctx/<id>.json, 内容是 JSONL) ----
     std::string contextFile(const std::string &contextId) const;

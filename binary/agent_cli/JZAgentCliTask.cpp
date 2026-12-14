@@ -1300,7 +1300,8 @@ void JZAgentCliTask::setupAgent()
         std::string list;
         for (const JZCliNodeConfig &n : m_config.nodes)
         {
-            list += "  - " + n.name + " (" + n.host + ":" + std::to_string(n.port) + ")\n";
+            // 清单本身就说清 host 填什么: 括号里是连接地址, 只是说明, 不能填进 host
+            list += "  - host=\"" + n.name + "\"  (连接地址 " + n.host + ":" + std::to_string(n.port) + ")\n";
         }
 
         // worker 不自己连 node: 借用 master 的那批连接(host 必填, 没有默认节点)

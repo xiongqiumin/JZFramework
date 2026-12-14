@@ -200,6 +200,9 @@ const taskById = (id) => (AG.tasks || []).filter(t => taskId(t) === id)[0] || nu
 /* 列表项标题用会话第一条用户指令: metadata.prompt 在续说时会被覆盖成最后一句。
    history[0] 列表接口就带; events 只作旧数据兜底(列表只回最近 30 条)。 */
 function taskListPrompt(t) {
+  // 服务端给的首句(续说不会被覆盖); 老数据没这个字段才退回 history/events。
+  const first = (meta(t) || {}).firstPrompt;
+  if (first) return String(first).trim();
   const history = (t && t.history) || [];
   for (const m of history) {
     if (!m || (m.role !== 'ROLE_USER' && m.role !== 'user')) continue;
@@ -1612,14 +1615,15 @@ async function loadTasks(fresh) {
   const wasEmpty = !AG.tasks.length;
   AG.tasksLoading = true;
   if (wasEmpty) renderSide();     // 从"读取中"开始, 不要先闪一下"还没有任务"
+  // 会话页按**工作区**看: 筛选下推到服务端(前端再兜一次防时序错位)。
+  // 想跨工作区看全部, 去管理后台「任务记录」页(那儿有项目筛选, 也能看到 bot 的工作区)。
+  const wd = workdir();
   const q = ['limit=50', 'origin=user'];
   if (AG.id) q.push('agentId=' + encodeURIComponent(AG.id));
+  if (wd) q.push('project=' + encodeURIComponent(wd));
   try {
     const data = await getJson(api('tasks?' + q.join('&')));
     const keep = AG.sel && AG.detailLoaded[AG.sel] === true ? taskById(AG.sel) : null;
-    // 会话页按**工作区**看: 只列当前工作区(侧栏可切)下的任务。
-    // 想跨工作区看全部, 去管理后台「任务记录」页(那儿有项目筛选, 也能看到 bot 的工作区)。
-    const wd = workdir();
     AG.tasks = (data.tasks || []).filter(t => !wd || (meta(t) || {}).project === wd);
     // 列表接口每任务只回最近 30 条; 已加载详情的选中任务不能被它冲掉。
     if (keep) {

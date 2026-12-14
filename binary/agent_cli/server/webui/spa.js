@@ -28,7 +28,7 @@
     '/chat': {
       key: 'chat', frag: 'chat', title: '群聊',
       css: ['/chat.css?v=5'],
-      scripts: ['/chat.js?v=12']
+      scripts: ['/chat.js?v=13']
     },
     '/manage': {
       key: 'manage', frag: 'manage', admin: true, title: '管理后台',
@@ -40,7 +40,7 @@
       css: ['/app.css?v=61', '/vendor/atom-one-dark.min.css?v=1',
             '/vendor/katex/katex.min.css?v=1'],
       scripts: ['/ui/jz-ui.js?v=2', '/vendor/highlight.min.js?v=1',
-                '/vendor/katex/katex.min.js?v=1', '/app.js?v=214']
+                '/vendor/katex/katex.min.js?v=1', '/app.js?v=215']
     }
   };
 
@@ -51,7 +51,7 @@
       css: ['/app.css?v=61', '/mobile.css?v=6', '/vendor/atom-one-dark.min.css?v=1',
             '/vendor/katex/katex.min.css?v=1'],
       scripts: ['/ui/jz-ui.js?v=2', '/vendor/highlight.min.js?v=1',
-                '/vendor/katex/katex.min.js?v=1', '/app.js?v=214']
+                '/vendor/katex/katex.min.js?v=1', '/app.js?v=215']
     };
   }
 

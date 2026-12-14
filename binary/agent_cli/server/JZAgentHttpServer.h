@@ -2,6 +2,7 @@
 #define JZ_AGENT_HTTP_SERVER_H_
 
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -27,6 +28,15 @@ class JZHttpRequest;
 // 都能读写, 给 bot 的 file_sync 做文件中转。⚠ cli 侧同名字符串见 JZAgentCliTask.cpp
 // 的 kCliPublicSpace, 改要一起改。
 extern const char *kChatPublicSpaceId;
+
+// API 耗时统计(按去掉 query 的路径聚合): 框架 hook 每次请求回调一次, 这里只存计数/总量/峰值。
+struct JZApiTimingStat
+{
+    long long count = 0;
+    long long totalMs = 0;
+    long long maxMs = 0;
+    long long lastMs = 0;
+};
 
 // ---------------------------------------------------------------------------
 // JZAgentHttpServer —— agent_cli 管理服务器
@@ -297,6 +307,7 @@ public:
     void onApiAdminChatContext(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊上下文(查看/重置/压缩)
     void onApiAdminChatHealth(JZHttpServerClient *client, const JZHttpRequest &req);// 群聊 bot 健康状态(列表/恢复失败态)
     void onApiAdminDebugTask(JZHttpServerClient *client, const JZHttpRequest &req);   // 排障: 任务+ctx 全貌(admin)
+    void onApiAdminStats(JZHttpServerClient *client, const JZHttpRequest &req);       // 各 API 耗时统计(admin)
     // 定时任务(群聊 × bot): 到点由 server 自动向 bot 派一轮活, 回复落回该群。
     //   GET  /api/admin/schedules              → {schedules:[...]}
     //   POST /api/admin/schedules {action...}  → create / update / delete / toggle / run
@@ -347,6 +358,8 @@ private:
     // /api/* 的鉴权总闸(挂在 setAuthFilter 上): 白名单放行, 其余按登录/角色判定
     bool httpAuthGuard(JZHttpServerClient *client, const JZHttpRequest &req);
     bool adminGuard(JZHttpServerClient *client, const JZHttpRequest &req);
+    // JZHttpServer 的计时 hook: 只收 /api/*, 路径去掉 query 后按接口聚合
+    void noteApiTiming(const std::string &uri, long long ms);
     // 登录失败计数(只给 /api/auth/login 用)
     bool loginBanned(JZHttpServerClient *client, const JZHttpRequest &req, int &retryAfterSec);
     void noteLoginFail(const std::string &ip);
@@ -498,6 +511,9 @@ private:
     JZAccountPool m_pool;
     std::map<std::string, std::string> m_taskAccount;   // taskId -> 借到的账号代号(结算用)
     JZHttpServer *m_http = nullptr;
+    // API 耗时统计: key = 去掉 query 的路径, 只聚合数字, 不影响任何业务状态
+    std::map<std::string, JZApiTimingStat> m_apiTiming;
+    std::mutex m_apiTimingMutex;
     // 页面级 server-side JS: 懒创建(见 JZSiteRuntime), 仅 site.enabled 时存在
     JZSiteRuntime *m_siteRuntime = nullptr;
 

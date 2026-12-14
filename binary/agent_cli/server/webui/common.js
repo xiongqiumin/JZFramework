@@ -87,6 +87,14 @@ window.JZ = (function () {
     // SSE 建连时服务端发现根本没带 token(会话已过期/被清), 直接去登录页, 不弹"被顶号"遮罩
     if (reason === 'none') { location.replace(loginUrl()); return; }
     var byPassword = reason === 'password_changed';
+    // 已打开的对话框(showModal 的 <dialog> 在 top layer)会盖住普通遮罩 —— 直接关掉
+    var opened = document.querySelectorAll('dialog[open], .jz-dialog:not([hidden])');
+    for (var i = 0; i < opened.length; i++) {
+      try {
+        if (opened[i].tagName === 'DIALOG' && typeof opened[i].close === 'function') opened[i].close();
+        else opened[i].hidden = true;
+      } catch (_) {}
+    }
     ensureKickedCss();
     var box = document.createElement('div');
     box.className = 'jz-kicked';

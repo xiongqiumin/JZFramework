@@ -508,6 +508,7 @@ JZ_CHAT_HANDLER(ApiAdminBillingHandler, onApiAdminBilling)
 JZ_CHAT_HANDLER(ApiAdminChatContextHandler, onApiAdminChatContext)
 JZ_CHAT_HANDLER(ApiAdminChatHealthHandler, onApiAdminChatHealth)
 JZ_CHAT_HANDLER(ApiAdminDebugTaskHandler, onApiAdminDebugTask)
+JZ_CHAT_HANDLER(ApiAdminStatsHandler, onApiAdminStats)
 JZ_CHAT_HANDLER(ApiAdminSchedulesHandler, onApiAdminSchedules)
 JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
 JZ_CHAT_HANDLER(ApiChannelsReadHandler, onApiChannelsRead)
@@ -2882,6 +2883,7 @@ void JZAgentHttpServer::onApiTaskList(JZHttpServerClient *client, const JZHttpRe
     const string agentId = req.queryParam("agentId");
     const string state = req.queryParam("state");
     const string contextId = req.queryParam("contextId");
+    const string project = req.queryParam("project");   // 控制台当前工作区; 空 = 不过滤
     // origin 留空 = 全部(脚本/调试的既有行为); 管理台显式传 user 只看人下发的任务
     string origin = req.queryParam("origin");
     if (origin != kOriginUser && origin != kOriginAgent)
@@ -2891,7 +2893,7 @@ void JZAgentHttpServer::onApiTaskList(JZHttpServerClient *client, const JZHttpRe
         limit = 50;
 
     Json::Value j(Json::objectValue);
-    j["tasks"] = m_cliLink->tasksJson(agentId, state, limit, contextId, origin);
+    j["tasks"] = m_cliLink->tasksJson(agentId, state, limit, contextId, origin, project);
     j["nextPageToken"] = "";
     j["pageSize"] = limit;
     j["totalSize"] = (int)m_cliLink->tasks().size();
@@ -2957,6 +2959,54 @@ void JZAgentHttpServer::onApiAdminDebugTask(JZHttpServerClient *client, const JZ
         out["ctx"] = m_cliLink->debugContextJson(contextId, req.queryParam("brief") == "1");
     if (!taskId.empty() && !contextId.empty())
         out["systemPrompt"] = systemPromptToJson(m_cliLink->systemPromptRecord(contextId, taskId));
+    respondJson(client, req, 200, out);
+}
+
+void JZAgentHttpServer::noteApiTiming(const string &uri, long long ms)
+{
+    // query 不能进 key(带 taskId/token 会把同一接口拆成无数条, 还可能泄密)
+    const string path = uri.substr(0, uri.find('?'));
+    if (path.compare(0, 5, "/api/") != 0)
+        return;
+    if (ms < 0)
+        ms = 0;
+    lock_guard<mutex> lock(m_apiTimingMutex);
+    JZApiTimingStat &s = m_apiTiming[path];
+    ++s.count;
+    s.totalMs += ms;
+    s.lastMs = ms;
+    if (ms > s.maxMs)
+        s.maxMs = ms;
+}
+
+// GET /api/admin/stats[?reset=1] —— 各 API 响应时间统计(admin)。
+// 只读内存计数, reset=1 是唯一副作用(清零后重新累计)。
+void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!adminGuard(client, req))
+        return;
+
+    map<string, JZApiTimingStat> snap;
+    {
+        lock_guard<mutex> lock(m_apiTimingMutex);
+        snap = m_apiTiming;
+        if (req.queryParam("reset") == "1")
+            m_apiTiming.clear();
+    }
+    Json::Value arr(Json::arrayValue);
+    for (const auto &kv : snap)
+    {
+        Json::Value one(Json::objectValue);
+        one["api"] = kv.first;
+        one["count"] = kv.second.count;
+        one["totalMs"] = kv.second.totalMs;
+        one["avgMs"] = kv.second.count ? (double)kv.second.totalMs / kv.second.count : 0.0;
+        one["maxMs"] = kv.second.maxMs;
+        one["lastMs"] = kv.second.lastMs;
+        arr.append(one);
+    }
+    Json::Value out(Json::objectValue);
+    out["apis"] = arr;
     respondJson(client, req, 200, out);
 }
 
@@ -4864,6 +4914,10 @@ void JZAgentHttpServer::pruneAuthFails()
 bool JZAgentHttpServer::startHttp(std::string &error)
 {
     m_http = new JZHttpServer(this);
+    // 统一计时: 框架 hook 覆盖所有路由(含鉴权拦截/404), 这里只聚合 /api/*。
+    m_http->setRequestTimingHook([this](const std::string &uri, long long ms) {
+        noteApiTiming(uri, ms);
+    });
 
     // 页面级 server-side JS(体验页动态后端): 只有 site.enabled 时才建运行时;
     // 引擎是**按需**起的(见 JZSiteRuntime), 这里只准备空表 + 限额。
@@ -4995,6 +5049,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/admin/chat/context", new ApiAdminChatContextHandler(this));
     m_http->addRoute("/api/admin/chat/health", new ApiAdminChatHealthHandler(this));
     m_http->addRoute("/api/admin/debug/task", new ApiAdminDebugTaskHandler(this));
+    m_http->addRoute("/api/admin/stats", new ApiAdminStatsHandler(this));
     m_http->addRoute("/api/admin/schedules", new ApiAdminSchedulesHandler(this));
     m_http->addRoute("/api/channels", new ApiChannelsHandler(this));
     m_http->addRoute("/api/channels/read", new ApiChannelsReadHandler(this));
@@ -5040,6 +5095,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/register.js", webFiles);
     m_http->addRoute("/manage.js", webFiles);
     m_http->addRoute("/common.js", webFiles);
+    m_http->addRoute("/lazyList.js", webFiles);   // 通用按需列表(首屏+游标翻页+局部 patch)
     // 单页壳: 外壳样式/路由脚本 + 运行时拉取的视图片段(views/*.frag.html)
     m_http->addRoute("/spa.css", webFiles);
     m_http->addRoute("/spa.js", webFiles);

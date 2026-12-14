@@ -554,9 +554,9 @@ JZRemoteSshTool::JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)
         "(下一条又回根), `export` 同理; 要进子目录就在同一条命令里写 `cd 子目录 && ...`。\n"
         "  - 节点忙时会直接报忙(不排队), 等它跑完再来。\n"
         "  - 这里的超时默认 120s(上限 15min), 超时会请求节点停止该命令。\n"
-        "可用节点(host 必填, 就是节点名):\n" + m_nodeList;
+        "可用节点: host 填下面 host= 后的节点名, 不是括号里的连接地址。\n" + m_nodeList;
 
-    def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 见上方列表)"));
+    def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 如 nas; 不是 IP:端口)"));
     def.parameters.push_back(makeSshParam("command", ParamType::String, "要执行的完整 shell 命令"));
     def.parameters.push_back(makeSshParam("timeout_ms", ParamType::Number, "超时毫秒数, 默认 120000, 上限 900000"));
     setToolDefine(def);
@@ -667,7 +667,7 @@ JZNodeFileTool::JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> 
         "local 是本机工作区内的路径(相对路径以工作区为基准); "
         "remote 是节点工作区内的相对路径, 越界会被节点拒绝。\n"
         "二进制/大文件/整目录只能用它搬, 不要靠命令里拼文本输出。\n"
-        "可用节点(host 必填):\n" + m_nodeList;
+        "可用节点: host 填下面 host= 后的节点名, 不是括号里的连接地址。\n" + m_nodeList;
     auto param = [](const std::string &name, const std::string &desc) {
         ParamSchema p;
         p.name = name;
@@ -675,7 +675,7 @@ JZNodeFileTool::JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> 
         p.type = ParamType::String;
         return p;
     };
-    def.parameters.push_back(param("host", "节点名(必填, 见上方列表)"));
+    def.parameters.push_back(param("host", "节点名(必填, 如 nas; 不是 IP:端口)"));
     def.parameters.push_back(param("method",
         "push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir"));
     def.parameters.push_back(param("local", "本机路径(相对路径以任务工作区为基准)"));

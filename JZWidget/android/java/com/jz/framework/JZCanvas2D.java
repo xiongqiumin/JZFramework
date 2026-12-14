@@ -23,7 +23,7 @@ import java.util.Map;
 // 把 JZDrawTask 回放到 android.graphics.Canvas 上。
 // 所有方法都在 **UI 线程** 调用(nativeFrame 由 Choreographer 驱动), 不涉及线程同步。
 //
-// 状态: 已在 Android 构建(NDK)里验证过。本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
+// 状态: 已在 Android 构建(NDK)里验证过。本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 public final class JZCanvas2D {
     private static final JZCanvas2D s_instance = new JZCanvas2D();
     public static JZCanvas2D instance() { return s_instance; }

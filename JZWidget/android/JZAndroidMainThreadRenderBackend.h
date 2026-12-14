@@ -14,7 +14,7 @@
 //
 // 代价: 业务线程帧节奏被 UI 线程的绘制时长绑定(背压), 这是同步方案的固有属性。
 //
-// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 class JZAndroidMainThreadRenderBackend : public JZRenderBackend
 {
 public:

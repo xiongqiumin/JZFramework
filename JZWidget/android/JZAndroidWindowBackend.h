@@ -20,7 +20,7 @@
 //   · 主循环    = C++ 业务线程自泵; UI 线程 Choreographer 只回放 + 投递输入;
 //   · 模态      = execModal 非阻塞(对齐 wasm), 靠 JZWindow 的输入 gate 实现。
 //
-// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 // 与 JZBrowserWindowBackend 一样刻意不加
 //   JZFRAMEWORK_API —— 它只进 Android 构建, 不进 Windows 的 JZFramework.dll。
 class JZAndroidWindowBackend : public JZWindowBackend

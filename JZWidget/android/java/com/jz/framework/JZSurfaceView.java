@@ -20,7 +20,7 @@ import android.view.SurfaceView;
 //                  JZNative.nativeGesture (C++ 侧是 JZGestureEvent, 走 gestureEvent 分发)。
 // 识别器只是"旁听"事件流(不吞), 所以单击既会点按钮, 也会报一次 Tap。
 //
-// 状态: 已在 Android 构建(NDK)里验证过。本机 E:\libs\android-min 只有 SDK(打包/签名/adb),
+// 状态: 已在 Android 构建(NDK)里验证过。本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb),
 // 没有 NDK —— 改这里需在带 NDK 的环境复核。
 public final class JZSurfaceView extends SurfaceView implements SurfaceHolder.Callback {
     // 手势种类/阶段: 与 C++ 的 JZGestureEvent::GestureType / GestureState 一一对应

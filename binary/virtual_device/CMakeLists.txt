@@ -64,12 +64,6 @@ target_include_directories(jz_virtual_process PUBLIC
     "${JZFRAMEWORK_ROOT_DIR}/binary/js_runtime"                 # JZEngineRuntime.h
     "${JZFRAMEWORK_ROOT_DIR}/binary/agent_cli/desktop")        # JZScreenShot.h 等按裸名被引用
 
-# 容器里跑的 JS 程序也可能 new JZEmulatorView（JZEngineRuntime 就在本库里），所以这里接线。
-# 静态库只接头/宏/链接，DLL 由最终 exe（virtual_device / code_runtime）去拷。
-if(HAS_JZEmulator)
-    jz_emulator_enable(jz_virtual_process)
-endif()
-
 # computer use 的**像素族模板匹配**（matchImage）要 OpenCV：找到就接, 没装自动跳过。
 # ⚠ 这一份 JZComputerUse.cpp 编在**本库**里（见上面的 SOURCES），所以宏/头要加在本库上;
 #   运行库 DLL 由 exe 那侧拷（见下面 virtual_device 的 jz_opencv_enable）。
@@ -95,12 +89,6 @@ add_executable(virtual_device main.cpp)
 target_link_libraries(virtual_device PRIVATE jz_virtual_process)
 # 输出目录不在这里定: virtual_device 是**发布** exe, 名字在 binary/CMakeLists.txt 末尾那张
 # 发布清单里 —— 统一输出到 <build>/binary/bin/<CONFIG>, 与 code_agent 那几个 exe 同目录。
-
-# 游戏模拟器控件：exe 这边负责把 mgba_host.dll 与它的 MinGW 运行库拷到边上
-# （静态库那边只接线，见上面 jz_virtual_process 的说明）
-if(HAS_JZEmulator)
-    jz_emulator_enable(virtual_device)
-endif()
 
 # computer use 的像素族（matchImage 模板匹配）也要 OpenCV ⇒ exe 这边把 opencv_world DLL
 # 按配置拷到边上（宏/头加在 jz_virtual_process 上, 因为那份 JZComputerUse.cpp 编在那里）

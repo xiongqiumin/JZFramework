@@ -7,8 +7,6 @@ game_play 任务 —— 环境侧（容器客户端 + 程序的生命周期 + �
   · Container      —— virtual_device 的 HTTP 客户端（只认 /api/health、/api/windows、
                       /api/screen、/api/input/key、/api/programs*；接口权威定义见
                       binary/virtual_device/JZVirtualDeviceHttp.h）；
-  · GameSession    —— 容器里"游戏机"程序（题目侧 gba.ts）的生命周期：加载 → 等窗口 →
-                      截图 / 按键。**链路自检**（checks/chain_smoke.py）与外部证据都走它；
   · write_play_config —— 给容器里的 **play.ts**（最终产出的一键脚本）写参数
                       （build/play/play.json：产物目录/窗口标题/预热/步数/节拍）；
   · png / 像素工具 —— 纯 zlib 解码（不引第三方依赖）：非黑比例、两帧差异比例。
@@ -41,21 +39,16 @@ except Exception:
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 
-# GBA 原生画面（1:1 上屏，不放大不超分 —— 见 JZEmulatorView.h 头注释）
-GBA_W, GBA_H = 240, 160
-
 # 容器里就是**两个进程**（= POST /api/programs 的 name）：
-#   gba    = 题目侧的"游戏机"（game/gba.ts）：只开窗 + 跑 ROM，没有任何策略；
-#   script = **最终产出的一键脚本**（play/play.ts）：用 computer use 自己看画面、自己按键。
-# 脚本是"人"，gba 是"App" —— 两者只通过同一块屏幕和键盘发生关系。
-GAME_PROGRAM = "gba"
+#   玩法程序 = 题目侧的"游戏机"（各玩法自带本体）：只开窗 + 跑本体，没有任何策略；
+#   script   = **最终产出的一键脚本**（play/play.ts）：用 computer use 自己看画面、自己按键。
+# 脚本是"人"，玩法程序是"App" —— 两者只通过同一块屏幕和键盘发生关系。
 PLAY_PROGRAM = "script"
-WINDOW_TITLE = "GBA"
 
 
-def write_play_config(script_dir, out, window=WINDOW_TITLE, warmup_sec=3.0,
+def write_play_config(script_dir, out, window="", warmup_sec=3.0,
                       steps=120, step_ms=400, max_seconds=0.0,
-                      app=GAME_PROGRAM, play=""):
+                      app="", play=""):
     """给容器里的脚本写参数（**写在脚本自己所在目录**，名字固定 play.json）。
 
     脚本按 `jzApp.applicationDirPath()`（= 它自己所在目录）找这份配置 —— 产出物是
@@ -65,7 +58,7 @@ def write_play_config(script_dir, out, window=WINDOW_TITLE, warmup_sec=3.0,
     字段与脚本的 PlayCfg 一一对应；路径一律**绝对路径**
     （脚本运行在容器线程里，工作目录不保证是谁的）。
     app  = 目标进程名（游戏机），由驱动按玩法给；
-    play = 玩法名（hello / shooter / gba …）—— 脚本据此选按键映射与策略。
+    play = 玩法名（hello / shooter / gomoku …）—— 脚本据此选按键映射与策略。
     """
     path = os.path.join(script_dir, "play.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -93,40 +86,6 @@ def wait_file(path, timeout=60.0, interval=0.2):
             return True
         time.sleep(interval)
     return False
-
-# ==================== 按键名 ====================
-# 策略侧说的是 **GBA 键名**（A/B/Start/Select/L/R + 方向），驱动在这一层翻成 Win32 键名
-# 再发给容器（容器只认 Win32 名字，见 JZVirtualDeviceHttp.cpp 的 vkFromName）。
-# 这张表**必须与 JZEmulatorView::gbaKeyOf 一致**（那是权威映射，改了要两边一起改）：
-#   GBA A -> 'Z'   GBA B -> 'X'   Start -> Return   Select -> Shift   L -> 'A'   R -> 'S'
-#   ⚠ "A"/"S" 这两个**字母**在容器里是 L/R，不是 GBA 的 A/B —— 用 GBA 键名就不会踩这个坑。
-GBA_KEYS = {
-    "a": "Z", "b": "X", "start": "Return", "select": "Shift",
-    "l": "A", "r": "S",
-    "up": "Up", "down": "Down", "left": "Left", "right": "Right",
-}
-
-# 容器认识的"原样名字"（给"我就想直接按 Win32 键"留的口子；见 vkFromName）
-WINDOWS_KEYS = {
-    "return", "enter", "tab", "escape", "esc", "backspace", "delete", "space", "insert",
-    "home", "end", "pageup", "pagedown", "up", "down", "left", "right", "shift", "ctrl",
-    "control", "alt", "capslock", "numlock", "scrolllock",
-} | {"f%d" % i for i in range(1, 13)}
-
-
-def key_of(name):
-    """GBA 键名 / Win32 键名 -> 容器要的 Win32 键名。认不出来抛 ValueError（早报，别等 400）。"""
-    n = (name or "").strip()
-    low = n.lower()
-    if low in GBA_KEYS:
-        return GBA_KEYS[low]
-    if low in WINDOWS_KEYS:
-        return n if len(n) > 1 else n.upper()
-    if len(n) == 1 and n.isalnum():
-        return n.upper()
-    raise ValueError("不认识的按键名: %r（用 GBA 键名 A/B/Start/Select/L/R/Up/Down/Left/Right，"
-                     "或 Win32 键名如 Return/Shift/Z）" % name)
-
 
 # ==================== 玩法（题目自包含：`game/<玩法>/config.json`） ====================
 def load_task(base_dir=None):
@@ -265,29 +224,18 @@ def container_exe(cfg="Debug"):
 
 
 def runtime_bin_dir(cfg="Debug"):
-    """code_runtime 那一堆产物所在目录：ts_compiler / js_wrapper / **mgba_host.dll 与它的
-    MinGW 运行库**都在这儿（JZEmulator 模块的 POST_BUILD 把它们拷到 exe 边上）。
+    """code_runtime 那一堆产物所在目录：ts_compiler / js_wrapper 都在这儿。
 
     = <build>/binary/bin/<cfg> —— binary/ 下的 exe 全在这一个目录里（见 binary/CMakeLists.txt）。"""
     return os.path.join(ROOT, "build", "binary", "bin", cfg)
-
-
-def emulator_dll_dir(cfg="Debug"):
-    """mgba_host.dll 所在目录 —— 交给 JS 侧 `view.openRom(dllDir, rom)` 的第一个参数。
-
-    ⚠ 容器 exe（virtual_device.exe）边上**不一定**有这几个 DLL（它只在接了 JZEmulator
-    模块时才有），所以这里显式指到 code_runtime 目录，靠 JZEmulatorCore::load(dir) 的
-    LOAD_WITH_ALTERED_SEARCH_PATH 从该目录找依赖（三个 MinGW 运行库必须与它同目录）。
-    """
-    return runtime_bin_dir(cfg)
 
 
 def write_game_config(game_dir, dll_dir, rom, status_path=None, extra=None):
     """把玩法的运行参数写到它的**运行根**（= 编译产物所在目录，如 build/game 或
     build/game/shooter）下的 `game.json`，由题目侧程序自己读：
 
-      · gba 玩法：dllDir / rom / statusPath（开窗 + 开 ROM + 状态上报）
-      · shooter 玩法：只往 stdout 打印状态行、**不落状态文件**；通关线由玩法配置的
+      · statusPath：题目侧程序可选的状态文件（诊断用）；
+      · shooter / hello 等玩法：只往 stdout 打印状态行、**不落状态文件**；通关线由玩法配置的
         `targetScore` 给（尺子自己判 score >= target，不必写进这里）
 
     extra 里的字段原样并进去（玩法自己的参数）。
@@ -374,7 +322,7 @@ class Container:
     def programs(self):
         """程序表（GET /api/programs）-> [{"name":..,"windows":[..]}, ...]。
 
-        用来证明"容器里就这两个进程"（gba + script）—— 证据里能看见，报告里也写出来。
+        用来证明"容器里就这两个进程"（玩法程序 + script）—— 证据里能看见，报告里也写出来。
         """
         return self._json("GET", "/api/programs").get("programs") or []
 
@@ -411,7 +359,7 @@ class Container:
         return self._json("POST", "/api/input/key", body)
 
     def tap(self, name, hold_ms=60, window=None):
-        """按一下（按下 → 保持 → 松开）。GBA 的一帧 16.7ms，60ms 足够被跑到。"""
+        """按一下（按下 → 保持 → 松开）。保持 60ms，足够被一帧采样到。"""
         a = self.key(name, True, window)
         time.sleep(hold_ms / 1000.0)
         b = self.key(name, False, window)
@@ -644,35 +592,10 @@ class AgentCliProc:
             self.logf = None
 
 
-def press_keys(c, window_key, keys, hold_ms=60):
-    """按一次"组合键"：所有 keys **同时**按下 → 保持 hold_ms → 一起松开。
-
-    keys 用 **GBA 键名**（A/B/Start/Select/L/R/Up/Down/Left/Right），这里翻成容器认的
-    Win32 键名（映射的权威是 JZEmulatorView::gbaKeyOf，见 key_of）。
-    返回 {"gbaKeys":[...], "winKeys":[...], "holdMs":.., "handled":bool, "error":str|None}。
-    """
-    try:
-        win_keys = [key_of(k) for k in keys]
-    except ValueError as ex:
-        return {"gbaKeys": list(keys), "winKeys": [], "holdMs": hold_ms,
-                "handled": False, "error": str(ex)}
-    out = {"gbaKeys": list(keys), "winKeys": win_keys, "holdMs": hold_ms,
-           "handled": True, "error": None}
-    for k in win_keys:
-        r = c.key(k, True, window_key)
-        out["handled"] = out["handled"] and bool(r.get("handled"))
-    time.sleep(max(0, hold_ms) / 1000.0)
-    for k in win_keys:
-        r = c.key(k, False, window_key)
-        out["handled"] = out["handled"] and bool(r.get("handled"))
-    return out
-
-
 class HeadlessContainer:
     """无头容器的生命周期（起进程 → 等 health → 用；退出先删程序再收进程）。
 
-    与 GameSession 的分工：GameSession 是"我要开一个游戏机来测链路"（checks 用），
-    这里是"我只要一台容器，往里装任意程序"（run.py 用：装 game + 装 play）。
+    用途："我只要一台容器，往里装任意程序"（run.py 用：装 game + 装 play）。
     """
 
     def __init__(self, cfg="Debug", desktop="320x240", exe="", log_path=None):
@@ -729,136 +652,6 @@ class HeadlessContainer:
         if self.logf:
             self.logf.close()
         return False
-
-
-class GameSession:
-    """一局游戏：容器 + 里面那个"游戏机"程序（窗口 = 240x160 的 JZEmulatorView）。
-
-    用法:
-        with GameSession(cfg="Debug", rom=..., dll_dir=..., desktop="320x240") as g:
-            img = g.shot("runs/current/frames/0001.png")
-            g.press("Right", hold_ms=400)
-    """
-
-    def __init__(self, cfg="Debug", rom="", dll_dir="", desktop="320x240",
-                 name=GAME_PROGRAM, container=None, cwd=None, log_path=None,
-                 game_dir=None, on_log=None):
-        self.cfg = cfg
-        self.rom = rom
-        self.dll_dir = dll_dir or emulator_dll_dir(cfg)
-        self.desktop = desktop
-        self.name = name
-        # ⚠ 容器进程的**工作目录**落在 runs/current：模拟器宿主 DLL 会随手写点日志文件，
-        #   别让它们掉在任务根（那会变成"没人知道该不该入库的垃圾"）。
-        self.cwd = cwd or os.path.join(HERE, "runs", "current")
-        self.log_path = log_path or os.path.join(HERE, "runs", "current", "container_stdout.txt")
-        self.exe = container or container_exe(cfg)
-        # 编译产物在 build/game/game.js（见 tsconfig.json: outDir=build, rootDir=.）
-        self.game_dir = game_dir or os.path.join(HERE, "build", "game")
-        self.on_log = on_log              # 可选: 每步打印一行（驱动用）
-        self.proc = None
-        self.c = None
-        self.win = None
-        self.window_key = None
-
-    # ---- 生命周期 ----
-    def __enter__(self):
-        return self.open()
-
-    def __exit__(self, *exc):
-        self.close()
-        return False
-
-    def log(self, text):
-        if self.on_log:
-            self.on_log(text)
-
-    def open(self):
-        os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
-        os.makedirs(self.cwd, exist_ok=True)
-        self.proc = ContainerProc(self.exe, self.desktop, free_port(), self.cwd, self.log_path)
-        self.c = self.proc.start()
-        self.load_game()
-        return self
-
-    def load_game(self):
-        """把"游戏机"当 JS 程序加载进容器，等它的窗口，量一次客户区。
-
-        游戏机 = `game/gba.ts`（编译到 build/game/gba.js）：它开一个 240x160 的窗口，
-        里面是 JZEmulatorView；DLL 目录与 ROM 由运行根下的 `game.json` 给（驱动写）。
-        """
-        js = os.path.join(self.game_dir, "gba.js")
-        if not os.path.exists(js):
-            raise RuntimeError("找不到游戏机程序: %s（先编译：tsc -p auto_code/game_play/tsconfig.json）" % js)
-        write_game_config(self.game_dir, self.dll_dir, self.rom)
-        self.c.load_program(self.name, js, work_dir=self.game_dir)
-        self.win = self.c.wait_window(self.name, timeout=60)
-        # 句柄最稳（下标会随建窗/关窗变）；按键与截图都用它
-        self.window_key = self.win.get("id") or self.win.get("index")
-        self.c.activate(self.window_key)          # 置顶 + 激活：桌面那条输入路也要它在前台
-        client = self.win.get("client") or [0, 0, 0, 0]
-        self.client_size = (int(client[2]), int(client[3]))
-        self.log("== 游戏窗口: title=%s client=%s 句柄=%s =="
-                 % (self.win.get("title", ""), client, self.window_key))
-        # 起点状态：等程序把状态文件写出来（它跟开 ROM 同一段代码，通常一瞬间就有）——
-        # 这样"帧数从多少涨到多少"才有起点可读（尺子 G3 要用）。
-        self.status0 = self.wait_status(timeout=5.0)
-        return self.win
-
-    def wait_status(self, timeout=5.0, interval=0.2):
-        end = time.time() + timeout
-        while True:
-            st = self.game_status()
-            if "frames" in st:
-                return st
-            if time.time() >= end:
-                return st
-            time.sleep(interval)
-
-    def game_status(self):
-        """读游戏机**自己写的**状态文件（`game.json.statusPath`，由题目侧程序写）。
-
-        用途：把"ROM 没打开 / 定时器没在跑"这类**链路故障**与"游戏玩得不好"分开
-        —— 后者不归尺子管（这一版不自动判分，见 verify.py 的头注释）。
-        ⚠ 它是题目侧程序写的**自报值**，只当诊断用；硬门里真正算数的是像素。
-        """
-        path = os.path.join(self.game_dir, "game.json")
-        try:
-            with open(path, encoding="utf-8") as f:
-                status_path = json.load(f).get("statusPath")
-            with open(status_path, encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            return {"error": "读状态失败: %s" % e}
-
-    def close(self):
-        if self.c:
-            self.c.stop_program(self.name)
-        if self.proc:
-            self.proc.stop()
-
-    # ---- 观测 / 操作 ----
-    def shot(self, path):
-        """取一张客户区 PNG 落盘，返回 (path, (w, h))。"""
-        raw = self.c.screen_png(self.window_key)
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with open(path, "wb") as f:
-            f.write(raw)
-        return path, png_size(raw)
-
-    def press(self, name, hold_ms=60, direct=True):
-        """按一下（name 用 **GBA 键名** A/B/Start/...；翻译见 key_of）。"""
-        key = self.window_key if direct else None
-        return self.c.tap(key_of(name), hold_ms=hold_ms, window=key)
-
-    def hold(self, name, ms=300, direct=True):
-        """按住 ms 毫秒再松开（走一步要用持续方向键时用这个）。"""
-        key = self.window_key if direct else None
-        win = key_of(name)
-        self.c.key(win, True, key)
-        time.sleep(ms / 1000.0)
-        self.c.key(win, False, key)
-        return ms
 
 
 # ==================== PNG / 像素（不引依赖） ====================

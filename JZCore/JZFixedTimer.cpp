@@ -27,7 +27,7 @@
 // 职责只有一件: **到点**。每个 JZFixedTimer 只在这里登记一个"下次到期时刻", 线程睡到
 // 最近的那个点到点后, 把对应的 JZFixedTimer::tick() 投回它自己的线程执行:
 //   · 为什么不在这里直接 emit sigTimeout: JZObject 的线程归宿定义了它的信号从哪个线程
-//     发出, 使用者(JZEmulatorView / GameWidget)的槽里直接操作窗口和模拟器, 必须留在
+//     发出, 使用者(如 GameWidget)的槽里直接操作窗口和控件, 必须留在
 //     原线程; 框架其它地方也是这样钉着的(见 JZThread.cpp 的 processTimers:
 //     JZ_ASSERT(t.object->thread() == this))。
 //   · 于是本线程**不碰**任何定时器的状态, 补帧计算全在各自对象线程里跑 ⇒ 定时器这边无锁。

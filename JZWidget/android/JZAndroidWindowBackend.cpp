@@ -2,7 +2,7 @@
 //
 // 与 browser/JZBrowserWindowBackend.cpp 同构: 平台专属实现放在 android/ 子目录,
 // CMake 只在 ANDROID 分支把这些文件编进 JZWidget。
-// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 #include "JZAndroidWindowBackend.h"
 
 #include <algorithm>

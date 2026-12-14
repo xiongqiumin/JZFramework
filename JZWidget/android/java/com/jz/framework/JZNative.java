@@ -10,7 +10,7 @@ package com.jz.framework;
 // 事件都带 handle, C++ 侧按 handle 路由到对应后端(对称 wasm 的 registry())。
 // 所有 native 方法都在 **UI 线程** 调用。
 //
-// 状态: 已在 Android 构建(NDK)里验证过。本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
+// 状态: 已在 Android 构建(NDK)里验证过。本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 public final class JZNative {
     static {
         System.loadLibrary("JZFrameworkAndroid");

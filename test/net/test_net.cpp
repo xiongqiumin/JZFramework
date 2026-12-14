@@ -1,5 +1,19 @@
 #include <string>
 
+#ifdef _WIN32
+#  include <windows.h>
+#  include <crtdbg.h>
+// 自动化跑测试时不要弹 CRT / 系统错误框: 断言与崩溃信息走 stderr, 进程直接退出。
+static void disableTestErrorDialogs()
+{
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+}
+#endif
+
 #include "JZApplication.h"
 #include "JZDebug.h"
 #include "JZCommandLineParser.h"
@@ -20,6 +34,9 @@ int test_localSocket();
 
 int main(int argc, char *argv[])
 {
+#ifdef _WIN32
+    disableTestErrorDialogs();
+#endif
     JZApplication a;
 
     std::string mode = "local";

@@ -33,6 +33,26 @@
 #  define JZ_LOCAL_SEND_FLAGS 0
 #endif
 
+namespace
+{
+// 只在"投递事件"这一步持 JZObjectPointerGuard: Guard 拿 jzApp->globalLock(),
+// 析构侧的 clearGuardPointer() 也拿这把锁, 所以它能挡住 check→postEvent 窗口里的
+// delete。⚠ 不能把 Guard 横跨 accept/recv/closeFd/发信号等操作 —— 那些路径里
+// 也会拿 globalLock(如 JZSignal::emit), 持锁重入会直接死锁(实测)。
+void postEventToAlive(const JZObjectPointer& target, JZEvent* event)
+{
+    JZObjectPointer p = target;   // Guard 需要非 const 指针
+    JZObjectPointerGuard guard(&p);
+    JZObject* obj = guard.object();
+    if (!obj)
+    {
+        delete event;
+        return;
+    }
+    JZApplication::instance()->postEvent(obj, event);
+}
+} // namespace
+
 // ---------------------------------------------------------------------------
 static JZLocalSocketThread* g_localSocketThread = nullptr;
 
@@ -271,58 +291,60 @@ void JZLocalSocketThread::pollSockets()
             conn = it->second;
         }
 
-        // 对象可能已被使用者在本线程之外销毁: 指针由 JZObjectPointer 兜底, 为空就跳过
+        // ⚠ JZObjectPointer::object() 取到的裸指针不能跨线程使用: 主线程随时可能
+        // delete 该对象, 之前 check→postEvent 的窗口实测偶发 0xC0000005。
+        // 所有投递统一走 postEventToAlive() —— 在投递的瞬间持 Guard 保活对象,
+        // 且不在持锁期间做 accept/recv/closeFd/发信号, 避免 globalLock 重入死锁。
         if (!conn.owner.object())
             continue;
 
         if (conn.isListen)
         {
-            // 接受新连接
+            // 接受新连接。⚠ 这里不能持 JZObjectPointerGuard 跨 createAcceptedClient:
+            // 它会 new JZLocalSocketClient, 而 JZObject 构造里 jzApp->currentThread()
+            // 也要拿 globalLock —— 同一线程重入非递归锁会抛 system_error → terminate。
+            // 事件投递仍走 postEventToAlive (Guard 只覆盖投递那一小段)。
             int newfd = conn.server->acceptNewClient();
             if (newfd >= 0)
             {
                 JZLocalSocketClient* client = conn.server->createAcceptedClient(newfd);
                 registerAcceptedFd(conn.server, client, newfd);
                 client->markConnected();
-                JZApplication::instance()->postEvent(
-                    conn.server, new JZLocalSocketNotifyEvent(true));
+                postEventToAlive(conn.owner, new JZLocalSocketNotifyEvent(true));
             }
             continue;
         }
 
-        // 读取数据
-        JZObject* target = conn.owner.object();
+        // 读取数据; 投递时由 postEventToAlive 保活 target
         char buf[4096];
         int n = ::recv(fd, buf, sizeof(buf), 0);
         if (n > 0)
         {
             std::string data(buf, n);
-            JZApplication::instance()->postEvent(
-                target, new JZLocalSocketDataEvent(data, false));
-        }
-        else if (n == 0)
-        {
-            // 对端关闭
-            closeFd(fd);
-            if (conn.client)
-                conn.server->removeAcceptedClient(conn.client);
-            JZApplication::instance()->postEvent(
-                target, new JZLocalSocketNotifyEvent(false));
+            postEventToAlive(conn.owner, new JZLocalSocketDataEvent(data, false));
         }
         else
         {
 #if (JZ_OS == JZ_OS_LINUX)
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
                 continue;
 #else
-            if (::WSAGetLastError() == WSAEWOULDBLOCK)
+            if (n < 0 && ::WSAGetLastError() == WSAEWOULDBLOCK)
                 continue;
 #endif
+            // 对端关闭 / 真错误: 统一收尾。不再经 conn.server 裸指针回写 client
+            // 状态(server 可能已在别的线程析构), 直接清被短 Guard 保活的 client。
             closeFd(fd);
             if (conn.client)
-                conn.server->removeAcceptedClient(conn.client);
-            JZApplication::instance()->postEvent(
-                target, new JZLocalSocketNotifyEvent(false));
+            {
+                JZObjectPointerGuard guard(&conn.owner);
+                if (guard.object())
+                {
+                    conn.client->m_sock = JZ_LOCAL_INVALID_SOCKET;
+                    conn.client->m_connected = false;
+                }
+            }
+            postEventToAlive(conn.owner, new JZLocalSocketNotifyEvent(false));
         }
     }
 #else
@@ -343,7 +365,10 @@ void JZLocalSocketThread::processWrites()
 
     for (auto& w : batch)
     {
-        JZLocalSocketClient* client = static_cast<JZLocalSocketClient*>(w.client.object());
+        // 与 pollSockets 同理: 取到裸指针后到 doWrite 之间必须有 Guard 保活,
+        // 否则主线程 delete client 后 doWrite 会读到已释放的对象。
+        JZObjectPointerGuard guard(&w.client);
+        JZLocalSocketClient* client = static_cast<JZLocalSocketClient*>(guard.object());
         if (!client)
             continue;
         doWrite(client, w.data);   // 在线程上下文执行真正的发送

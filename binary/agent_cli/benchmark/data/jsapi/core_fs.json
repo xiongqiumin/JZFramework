@@ -5,6 +5,6 @@
   "maxAttempts": 3,
   "timeout": 30,
   "setup": "fs_setup.py",
-  "verify": "python ${data}/jsapi/fs_verify.py --runtime ${runtime} --build ${build} --root ${root}",
+  "verify": { "cmd": "python ${data}/jsapi/fs_verify.py --runtime ${runtime} --build ${build} --root ${root}" },
   "retryHint": "上一次运行未通过文件检查。要求：读 ./sandbox/hello.txt（cwd 是 build 目录，sandbox 在里面）得到 T='jzframework' → 在 build/sandbox/ 下递归建 a/b/c 目录 → rev.txt 内容为 T 的反转（'krowemarfzj'，不要换行）→ 在文件末尾追加 'OK'（不覆盖、不换行）→ 期望文件内容恰好是 'krowemarfzjOK'。"
 }

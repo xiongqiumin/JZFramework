@@ -124,6 +124,19 @@ static std::string sec1(int64_t ms)
 // 占位符替换(定义在文件后部, 提前声明以便 CliTest 内联使用)
 static void str_replace(std::string &s, const std::string &from, const std::string &to);
 
+// ---- 验证配置(用例 JSON 的 "verify" 对象)----
+// cmd    : 脚本模式的命令(非空才跑脚本验证); mode="script"(默认)
+// mode   : script(退出码判定) / llm(独立 SubAgent 按 prompt 评测)
+// prompt : LLM 模式的评测提示词; model: 评测模型名(空=当前模型); port: 验证服务端口
+struct BenchmarkVerify
+{
+    std::string cmd;
+    std::string mode = "script";
+    std::string prompt;
+    std::string model;
+    int port = 3900;
+};
+
 // ---- 用例定义(与 benchmark 对齐, 仅取 JZAgentCli 用得到的字段)----
 struct BenchmarkCase
 {
@@ -135,9 +148,12 @@ struct BenchmarkCase
     // 注入给本用例的输入(空串表示无需输入); 运行时由全局 HTTP 服务 /input 暴露给 agent
     std::string input;
 
-    // 外部程序验证(非空时启用): 交给 JZAgentCli 的 verify_cmd(原生验证机制)
-    std::string verifyCmd;
-    int verifyPort = 3900;
+    // 本用例自己的 cli 配置(模型端点 / verify.mode+prompt 等从用例下发给 cli)。
+    // 不再有 CliTest 全局 cfg —— 每个任务自带一份, 由宿主在装载用例时用基础配置播种。
+    JZCliConfig cliConfig;
+
+    // 验证: 对象形式, cmd 非空=脚本模式; mode=llm 时用 prompt/model。
+    BenchmarkVerify verify;
 
     // setup 准备脚本: 相对『用例 json 所在目录』的 .py 路径; initProject 之后、agent 开始前
     // 由宿主同步执行, 传入 --root <工程根> --input <输入> --data <评测集目录>; 非零退出判 setup 失败。
@@ -406,9 +422,9 @@ class CliTest : public JZObject
 public:
     // codeBinDir = code_runtime / tsc 所在的部署目录(bin/<CONFIG>): 工程骨架的
     // js_wrapper 从这里拷进每个用例工程(一棵与源码同构的树)。
-    CliTest(JZEventLoop *loop, const JZCliConfig &cfg, const std::string &codeRuntime,
+    CliTest(JZEventLoop *loop, const std::string &codeRuntime,
             const std::string &codeBinDir, const std::string &dataDir)
-        : m_loop(loop), m_config(cfg), m_codeRuntime(codeRuntime),
+        : m_loop(loop), m_codeRuntime(codeRuntime),
           m_codeBinDir(codeBinDir), m_dataDir(dataDir)
     {
     }
@@ -550,7 +566,9 @@ protected:
             }
         }
 
-        JZCliConfig cfg = m_config;
+        // 用本用例自带的配置(装载时由基础配置播种, 验证字段来自用例 JSON 的 "verify" 对象)。
+        // 不再有 CliTest 全局 cfg —— 每个任务下发自己那份。
+        JZCliConfig cfg = m_case.cliConfig;
         cfg.rootDir = root;
         // 输入文件(在工程外的输入目录)路径交给运行时: 见 net_harness/main.ts 与用例 prompt
         if (!m_inputDir.empty())
@@ -589,7 +607,7 @@ protected:
         // 验证命令: 用例给了 verify 就用它(benchmark 原样搬过来); 没给但有 expect.contains/equals,
         // 就挂通用 stdout 验证(data/stdout_verify.py: 先 tsc 编译 -> 按 tsconfig 定位产物
         // -> 跑 code_runtime -> 比对输出), 即 benchmark 宿主原本内联的那段判定。
-        std::string verifyCmd = m_case.verifyCmd;
+        std::string verifyCmd = m_case.verify.cmd;
         if (verifyCmd.empty() && (!m_case.expectContains.empty() || !m_case.expectEquals.empty()))
             verifyCmd = buildStdoutVerifyCmd(cfg, root, m_case);
 
@@ -883,7 +901,7 @@ protected:
         str_replace(s, "${root}", root);
         str_replace(s, "${build}", root + "/build");
         str_replace(s, "${runtime}", m_codeRuntime);
-        str_replace(s, "${port}", std::to_string(m_case.verifyPort));
+        str_replace(s, "${port}", std::to_string(m_case.verify.port));
         str_replace(s, "${bench}", JZPlatform::applicationDirPath());
         str_replace(s, "${data}", m_dataDir);
         return s;
@@ -962,7 +980,7 @@ protected:
         // 直接拉起解释器 + 脚本 + 参数(不再经 cmd.exe /c), 避免 Windows 多层引号转义把路径拆坏。
         // 同样的坑见 JZAgentCli::runVerifyAsync 注释: JZProcess 给含空格参数加引号时把内层 " 转义成
         //  \", 而 cmd.exe 不认 \", 导致 python 收到 "...\"C:\..." 这样的坏路径。
-        std::string interpreter = detectVerifyInterpreter(m_config.programPaths);
+        std::string interpreter = detectVerifyInterpreter(c.cliConfig.programPaths);
         std::string program;
         std::vector<std::string> args;
         splitInterpreter(interpreter, program, args);
@@ -1048,7 +1066,6 @@ protected:
     }
 
     JZEventLoop *m_loop;
-    JZCliConfig m_config;
     std::string m_codeRuntime;
     std::string m_codeBinDir;      // code_runtime / tsc 所在目录(工程骨架取 js_wrapper/)
     std::string m_dataDir;
@@ -1124,9 +1141,30 @@ static bool parseCaseObject(const Json::Value &root, const std::string &src, Ben
     c.timeoutMs = (root.isMember("timeout") ? root["timeout"].asInt() : 30) * 1000;
     c.input = (root.isMember("input") && root["input"].isString())
                   ? root["input"].asString() : "";
-    c.verifyCmd = (root.isMember("verify") && root["verify"].isString())
-                      ? root["verify"].asString() : "";
-    c.verifyPort = root.isMember("verifyPort") ? root["verifyPort"].asInt() : 3900;
+    // verify 是对象: {"cmd": "...", "mode": "script|llm", "prompt": "...", "model": "...", "port": 3900}
+    // 兼容旧的字符串写法(整串当 cmd), 但仓库内用例都已迁到对象形式。
+    if (root.isMember("verify"))
+    {
+        const Json::Value &v = root["verify"];
+        if (v.isString())
+            c.verify.cmd = v.asString();
+        else if (v.isObject())
+        {
+            if (v.isMember("cmd") && v["cmd"].isString())
+                c.verify.cmd = v["cmd"].asString();
+            if (v.isMember("mode") && v["mode"].isString())
+                c.verify.mode = v["mode"].asString();
+            if (v.isMember("prompt") && v["prompt"].isString())
+                c.verify.prompt = v["prompt"].asString();
+            if (v.isMember("model") && v["model"].isString())
+                c.verify.model = v["model"].asString();
+            if (v.isMember("port") && v["port"].isInt())
+                c.verify.port = v["port"].asInt();
+        }
+    }
+    // 兼容旧的平铺 verifyPort
+    if (root.isMember("verifyPort") && root["verifyPort"].isInt())
+        c.verify.port = root["verifyPort"].asInt();
     c.setup = (root.isMember("setup") && root["setup"].isString())
                 ? root["setup"].asString() : "";
     c.daemon = (root.isMember("daemon") && root["daemon"].isString())
@@ -1409,6 +1447,13 @@ static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &f
         cfg.selectedModel = first->name;
     cfg.model.netTimeout = num("netTimeoutMs", cfg.model.netTimeout);
     cfg.maxRounds = num("maxRounds", cfg.maxRounds);
+    // verify 模式(脚本 / LLM sub-agent): agent_cli_test 不经过 jzCliParseConfig, 这里自己读。
+    const std::string vm = str_toLower(str("verifyMode"));
+    if (vm == "llm" || vm == "model" || vm == "agent")
+        cfg.verifyMode = JZVerifyMode::Llm;
+    cfg.verifyModel = str("verifyModel");
+    cfg.verifyPrompt = str("verifyPrompt");
+    cfg.verifyTimeoutMs = num("verifyTimeoutMs", cfg.verifyTimeoutMs);
 }
 
 // ⚠ 命令行选项要写到调用方活着的字符串里, parse() 之后再由 applyCliModelOverrides 落进配置。
@@ -1582,13 +1627,27 @@ int main(int argc, char *argv[])
         }
     }
 
+    // 每个用例自带一份 cli 配置(从进程基础配置播种), 再把用例 "verify" 对象里的验证方式
+    // 落到这份配置上 —— CliTest 不再持有全局 cfg, 每个任务下发自己那份。
+    for (auto &c : cases)
+    {
+        c.cliConfig = cfg;
+        const std::string vm = str_toLower(c.verify.mode);
+        if (vm == "llm" || vm == "model" || vm == "agent")
+            c.cliConfig.verifyMode = JZVerifyMode::Llm;
+        else if (vm == "script" || vm == "cmd")
+            c.cliConfig.verifyMode = JZVerifyMode::Script;
+        c.cliConfig.verifyPrompt = c.verify.prompt;
+        c.cliConfig.verifyModel = c.verify.model;
+    }
+
     // 需要"通用 stdout 验证"的用例(expect.contains 且没给 verify)必须有 code_runtime + tsc:
     // 验证脚本要 tsc 先编译、code_runtime 再跑产物, 两者都从 build 目录定位(见 detectProgram)。
     // 找不到就直接失败(与 benchmark 一致) —— 否则这些用例会一路"无验证"跑成假 PASS。
     {
         bool needRuntime = false;
         for (const auto &c : cases)
-            if (c.verifyCmd.empty() && (!c.expectContains.empty() || !c.expectEquals.empty()))
+            if (c.verify.cmd.empty() && (!c.expectContains.empty() || !c.expectEquals.empty()))
                 needRuntime = true;
         if (needRuntime && (codeRuntime.empty() || tscPath.empty()))
         {
@@ -1609,7 +1668,7 @@ int main(int argc, char *argv[])
     }
 
     JZEventLoop loop;
-    CliTest test(&loop, cfg, codeRuntime, codeBinDir, dataDir);
+    CliTest test(&loop, codeRuntime, codeBinDir, dataDir);
     test.setCases(cases);
 
     // 输入 HTTP 服务(供需要输入的用例, 如 hello_http)

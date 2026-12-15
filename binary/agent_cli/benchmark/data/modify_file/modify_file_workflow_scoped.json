@@ -6,6 +6,6 @@
   "timeout": 30,
   "input": "workflow_scoped",
   "setup": "modify_file_workflow_setup.py",
-  "verify": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_scoped",
+  "verify": { "cmd": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_scoped" },
   "retryHint": "上一次未通过。请重新 search_context 搜索 class Second，read_file 确认上下文，然后用 modify_file 只改 Second 块，不要动 First 块。"
 }

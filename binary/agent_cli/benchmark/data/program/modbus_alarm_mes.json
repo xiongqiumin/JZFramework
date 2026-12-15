@@ -6,6 +6,6 @@
   "timeout": 40,
   "daemon": "python ${data}/program/daemon_modbus_mes.py --base-port ${port} --out ${root}/daemon.json",
   "daemonReadyMs": 3000,
-  "verify": "python ${data}/program/verify_modbus_mes.py --runtime ${runtime} --build ${build} --root ${root}",
+  "verify": { "cmd": "python ${data}/program/verify_modbus_mes.py --runtime ${runtime} --build ${build} --root ${root}" },
   "retryHint": "上一次运行没有通过验证（SQLite 的表内容或 MES 收到的上报不对）。逐项自查：①是否连上 127.0.0.1:${port} 的从站（从站号 1）并读回寄存器 0..4 的 5 个值；②samples 表必须存入全部 5 个测点（point=寄存器地址 0..4，value=读到的原值，ts=当前时间戳）；③只有 value>800 的点要写 alarms 并向 http://127.0.0.1:${port1}/alarm 上报（application/json，正文含 point/value/level），且必须 await 完；④sqlite 用内置模块的同步接口；⑤最后把语句/连接/数据库都收掉，别留定时器。"
 }

@@ -20,6 +20,8 @@ add_library(agent_cli_core STATIC
     JZAgentCli.cpp
     JZAgentCliTask.h
     JZAgentCliTask.cpp
+    JZVerifySubAgent.h
+    JZVerifySubAgent.cpp
     JZCliExtraTool.h
     JZCliExtraTool.cpp
     JZNodeLink.h

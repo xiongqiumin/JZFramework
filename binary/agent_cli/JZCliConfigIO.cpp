@@ -442,6 +442,36 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     // verify(验证脚本门控循环的默认值: /task 里同名参数可覆盖)
     cfg.i32("verify.maxRounds", config.verifyMaxRounds);
     cfg.i32("verify.timeoutMs", config.verifyTimeoutMs);
+    // verify.mode: script(默认, 退出码判定) / llm(独立 sub-agent 按提示词评测)。
+    // llm 模式可配 verify.model(评测模型名, 空=用当前模型) 与 verify.prompt(评测提示词, 空=内置契约)。
+    {
+        const Json::Value *mode = cfg.value("verify.mode");
+        if (mode)
+        {
+            if (!mode->isString())
+            {
+                error = "verify.mode 必须是字符串(script / llm)";
+                return false;
+            }
+            const string m = str_toLower(mode->asString());
+            if (m == "llm" || m == "model" || m == "agent")
+                config.verifyMode = JZVerifyMode::Llm;
+            else if (m.empty() || m == "script" || m == "cmd")
+                config.verifyMode = JZVerifyMode::Script;
+            else
+            {
+                error = "verify.mode 只能是 script / llm: " + mode->asString();
+                return false;
+            }
+        }
+        cfg.str("verify.model", config.verifyModel);
+        cfg.str("verify.prompt", config.verifyPrompt);
+        if (!config.verifyModel.empty() && !config.model.find(config.verifyModel))
+        {
+            error = "verify.model 不在 llm.models[] 里: " + config.verifyModel;
+            return false;
+        }
+    }
 
     // memory(跨任务长期记忆: 开工注入 + memory 工具读写; 文件统一落 <rootDir>/.jzagent/memory/)
     cfg.flag("memory.enabled", config.memoryEnabled);
@@ -743,8 +773,11 @@ static const char *kDefaultConfigJson = R"json({
     },
 
     "verify": {
+        "mode":             "script",
         "maxRounds":        30,
-        "timeoutMs":        60000
+        "timeoutMs":        60000,
+        "model":            "",
+        "prompt":           ""
     },
 
     "memory": {

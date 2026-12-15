@@ -23,6 +23,9 @@
   --jz-accent: #2f6fed;        /* 主色(按钮/链接/选中) */
   --jz-accent-2: #1f5bd0;      /* 主色 hover */
   --jz-accent-weak: #eaf1fe;   /* 主色浅底(选中行/标签) */
+  --jz-on-accent: #ffffff;     /* 主色/深底上的文字 */
+  --jz-overlay: rgba(31, 35, 40, .45);              /* 弹窗遮罩 */
+  --jz-scrollbar-hover: #adb6c2;                    /* 滚动条 hover */
 
   --jz-ok: #1a7f37;
   --jz-ok-weak: #e8f5ec;
@@ -65,32 +68,9 @@
 
   /* ---- 层级 ---- */
   --jz-z-topbar: 10;
-  --jz-z-toast: 1000;
+  --jz-z-dialog: 900;          /* 手写 .jz-dialog(非原生 dialog) 弹层 */
+  --jz-z-toast: 1000;          /* toast 在弹窗之上: 全局反馈 */
 
-  /* =========================================================================
-     兼容映射(迁移期): agent_cli 控制台与 agent_cli_server 管理台的老变量名。
-     页面改完、老样式删净之后, 这一段整体删掉。
-     ========================================================================= */
-  --bg: var(--jz-bg);
-  --panel: var(--jz-panel);
-  --panel-2: var(--jz-panel-2);
-  --field: var(--jz-field);
-  --border: var(--jz-border);
-  --border-strong: var(--jz-border-strong);
-  --text: var(--jz-text);
-  --muted: var(--jz-muted);
-  --accent: var(--jz-accent);
-  --accent-2: var(--jz-accent-2);
-  --ok: var(--jz-ok);
-  --fail: var(--jz-fail);
-  --user: var(--jz-accent);
-  --shadow: var(--jz-shadow-1);
-  /* server 管理台 */
-  --line: var(--jz-border);
-  --fg: var(--jz-text);
-  --mut: var(--jz-muted);
-  --grn: var(--jz-ok);
-  --red: var(--jz-fail);
-  --yel: var(--jz-warn);
-  --blu: var(--jz-accent);
+  /* 旧的 --bg/--panel/--accent/--line... 兼容别名已移除(2026-12-15):
+     全仓只剩 --jz-* 一套; 页面别再写老名字。 */
 }

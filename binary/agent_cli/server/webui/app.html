@@ -4,11 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>JZ Agent</title>
-<link rel="stylesheet" href="/ui/tokens.css?v=2">
-<link rel="stylesheet" href="/ui/base.css?v=2">
-<link rel="stylesheet" href="/ui/components.css?v=4">
-<link rel="stylesheet" href="/ui/site-header.css?v=3">
-<link rel="stylesheet" href="/spa.css?v=1">
+<!-- 静态资源不带 ?v= : server 侧 webFiles->setCacheMaxAge(0) 每次回源校验 ETag,
+     改文件刷新即生效, 不用手写维护版本号 -->
+<link rel="stylesheet" href="/ui/tokens.css">
+<link rel="stylesheet" href="/ui/base.css">
+<link rel="stylesheet" href="/ui/components.css">
+<link rel="stylesheet" href="/ui/site-header.css">
+<link rel="stylesheet" href="/spa.css">
 </head>
 <body>
 <script>
@@ -40,9 +42,11 @@
 <!-- 视图挂载点: 每个视图 mount 一次后常驻(隐藏), 切换不重新加载脚本/DOM -->
 <main id="viewRoot"></main>
 
-<script src="/common.js?v=11"></script>
-<script src="/lazyList.js?v=1"></script>
-<script src="/ui/site-header.js?v=7"></script>
-<script src="/spa.js?v=16"></script>
+<!-- jz-ui.js 全局先于 common.js: JZ.toast 直接转发 JzUI.toast, 各视图不再单独引 -->
+<script src="/ui/jz-ui.js"></script>
+<script src="/common.js"></script>
+<script src="/lazyList.js"></script>
+<script src="/ui/site-header.js"></script>
+<script src="/spa.js"></script>
 </body>
 </html>

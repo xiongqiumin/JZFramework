@@ -1,7 +1,9 @@
 # Web UI 设计：统一视觉层（jz-ui）
 
-> 2026-11-06 成文。**状态：P0 已落地（`web/ui/{tokens,base,components}.css` + `demo.html` + `jz-ui.js`），
-> `agent_cli` 控制台与 `agent_cli_server` 管理台已引用；页面内部 class 迁移到 `.jz-*` 未做（见 §9 P1）**。
+> 2026-11-06 成文；2026-12-15 对齐现状（兼容变量别名已删、弹窗统一原生 `<dialog>`、静态资源不再手写
+> `?v=`；产品专用控件留在 `binary/agent_cli/server/webui/spa.css`，不进 `web/ui`）。
+> **状态：`web/ui/{tokens,base,components,site-header}.css` + `site-header.js` + `jz-ui.js` + `demo.html` + `README.md`
+> 已落地；`agent_cli_server` 管理台/控制台/群聊统一引用；页面内部 class 迁移到 `.jz-*` 未做（见 §9 P1）**。
 > 落地后本文继续作为"视觉层"的唯一文档，各页面的业务结构（谁调用什么接口）不写在这里。
 
 ---
@@ -103,20 +105,8 @@ app.css         页面特例(只写"这套组件拼不成"的东西)
 
 1. **组件只认变量**，不写死颜色/圆角/间距；页面不直接写颜色。
 2. 命名空间统一：变量 `--jz-*`、类 `.jz-*`、自定义元素 `<jz-*>`、data 属性 `data-jz-*`。
-3. **不改 `agent_cli` 现有变量名**（`--bg/--panel/--text/--muted/--accent/--ok/--fail/--border`），
-   迁移期在 `tokens.css` 里做一层映射，页面改完后删掉映射：
-
-```css
-:root{
-  --jz-bg:#f3f5f8;      --jz-panel:#fff;     --jz-border:#e2e5ea;
-  --jz-text:#1f2328;    --jz-muted:#6b7280;  --jz-accent:#2f6fed;
-  --jz-ok:#1a7f37;      --jz-fail:#cf222e;
-  /* 迁移期兼容：老页面继续用旧名 */
-  --bg:var(--jz-bg); --panel:var(--jz-panel); --border:var(--jz-border);
-  --text:var(--jz-text); --muted:var(--jz-muted); --accent:var(--jz-accent);
-  --ok:var(--jz-ok); --fail:var(--jz-fail);
-}
-```
+3. **只用 `--jz-*` 一套变量名**。迁移期的老别名（`--bg/--panel/--text/--accent/--line...`）已在
+   2026-12-15 删除；`JZSimulator` 等其它消费方也都只认 `--jz-*`。
 
 4. 主题：**只做浅色一种显示**（2026-11-06 定）。不做 `prefers-color-scheme` 分支、不做 `[data-theme]`，
    `tokens.css` 里也没有暗色变量位 —— 少一半验收面，等真有需要再加（加的时候只改 tokens，不动组件）。
@@ -140,23 +130,23 @@ web/ui/
 ├── tokens.css
 ├── base.css
 ├── components.css
-├── jz-ui.js          # 经典 script(非 module)：toast / 日志自动贴底
+├── site-header.css   # 站点统一页头
+├── site-header.js    # 页头角色/当前项/退出 + 改密弹窗(原生 dialog)
+├── jz-ui.js          # 经典 script(非 module)：toast / dialog / 日志贴底
 ├── demo.html         # 组件总览(改样式时的肉眼验收页；随包走, 现场也能打开看)
 └── README.md         # 怎么加一个组件、怎么改主题
 ```
 
-分发一份源、三处消费：
+分发一份源、多处消费：
 
 | 宿主 | 怎么拿到 |
 | --- | --- |
-| `agent_cli` | CMake POST_BUILD：`copy_directory <root>/web/ui → <exeDir>/webui/ui`；页面里 `<link href="/ui/components.css">` |
-| `agent_cli_server` | 页面**不在 C++ 里**：与 cli 同一份源 `binary/agent_cli/webui/` → POST_BUILD 拷到 `<exeDir>/server_web/`，`web/ui` 再拷进 `server_web/ui`；`/` 读文件返回，`/app.css` `/app.js` `/ui/*` 走静态路由。**目录缺失 = 500 + 明确提示**（不做内嵌兜底） |
-| `JZSimulator` | qrc 用 `alias` 直接指到 `web/ui/tokens.css`，`css/style.css` 里 `@import`，不复制副本 |
+| `agent_cli_server` | 页面源 `binary/agent_cli/server/webui/` → CMake POST_BUILD 拷到 `<exeDir>/server_web/`，`web/ui` 再拷进 `server_web/ui`；`/ui/*` 走静态路由。**目录缺失 = 500 + 明确提示**（不做内嵌兜底） |
+| `JZSimulator` | qrc 用 `alias` 直接指到 `web/ui/tokens.css`，`css/style.css` 里 `@import`（只共享变量），不复制副本 |
 
-⚠ 前端源码只有一份（`binary/agent_cli/webui/`），但**运行目录分开**：server 用 `<exeDir>/server_web/`，cli 用 `<exeDir>/webui/` —— 两个 exe 同目录时才不会互相覆盖。
-
-缓存：页面引用统一带版本 `?v=N`（沿用现在的做法），升级后改 N；`JZHttpStaticFiles`
-已有 1 小时 `max-age`，所以**必须**靠 `?v=` 失效，否则改了样式现场看不到。
+缓存：`JZAgentHttpServer.cpp` 对 `webFiles` 设了 `setCacheMaxAge(0)`，每次回源校验 ETag，
+改文件刷新即生效；所以页面里的 `/ui/*.css`、`/app.js` 等**不再手写 `?v=`**（若以后改强缓存，
+再统一在构建期按资源哈希重写，不要回到手写数字）。
 
 ---
 
@@ -192,8 +182,12 @@ web/ui/
 | 日志 | `<pre class="jz-log">` | 等宽、`overflow:auto`、可选 `data-autoscroll`（贴底） |
 | 时间线 | `.jz-step > .jz-step__dot + .jz-step__tag + .jz-step__body` | `--ok` `--fail` `--run`（运行中脉冲，尊重 reduced-motion） |
 | 空状态 | `.jz-empty` | 一句话说明 + 可选一个按钮（**不要只放图标**） |
-| 顶栏 | `.jz-topbar > .jz-brand + .jz-tools` | 手机端 `--sticky` |
-| Toast | `jz-ui.js` 注入 `#jz-toasts`（`aria-live="polite"`） | `ok/fail/warn`；3s 自动消失；同时最多 3 条 |
+| 页头 | `.jz-site-header > .jz-site-brand + .jz-site-nav + .jz-site-spacer + .jz-site-user` + 按钮 | 产品统一页头（`site-header.css` / `site-header.js`）；手机横向滑动；管理员项 `[data-admin-only]` 由脚本控制 |
+| 通用顶栏 | `.jz-topbar > .jz-brand + .jz-tools` | 独立页可用；**产品页统一用 `.jz-site-header`** |
+| Toast | `jz-ui.js` 注入 `#jz-toasts`（`aria-live="polite"`） | `ok/fail/warn`；3s 自动消失；同时最多 3 条；`common.js::JZ.toast` 只转发 |
+| Tabs / 分隔条 | `.jz-tabs > .jz-tab`（`--line`/`--side`）；`.jz-splitter`（行为见 `common.js::JZ.splitter()`） | 通用组件，在 `components.css` |
+| 产品专用控件 | `.fs-row` / `.side-toggle,.side-acts,.side-icon` | **不进 `web/ui`**：定义在 `binary/agent_cli/server/webui/spa.css`，只有 `agent_cli_server` 页面用 |
+| 弹窗行为 | `JzUI.dialog()` / `JzUI.confirm()`（外观 `.jz-dialog`） | `body` 字符串**默认纯文本**（`textContent`），HTML 显式 `html:true`；`closable:false` 去 ×；`dismissible:false` 禁点遮罩与 Esc；改密弹窗与被顶号告警也走原生 `<dialog>` |
 
 **不做**：自研 modal / tooltip / 下拉菜单（用 `<dialog>`、`title`、Popover）；
 不做"表格分页组件"（现在三个页面都不需要，等真需要再说）。
@@ -202,14 +196,16 @@ web/ui/
 
 ## 8. JS 约定
 
-- **ES module，无构建**：`<script type="module" src="/ui/jz-ui.js">`；不用 bundle、不用转译，
-  代码里只用 ES2020 以内（`?.`/`??` 可用）。
-- **渐进增强**：布局与配色在**没有 JS**时也必须正确；JS 只做 toast、dialog 增强、表格排序、
-  自动贴底这类"锦上添花"。
-- **无全局污染**：只导出 `JzUI.toast()` 等少数函数 + 注册 `jz-*` 自定义元素；不挂 `window.xxx`。
-- **数据驱动**：行为靠 `data-*`（`data-sortable`、`data-autoscroll`），不靠给每个元素加 `onclick`。
-- **不引第三方**：不引 htmx（我们已有 SSE）、不引 jQuery、不引图标库（图标用内联 SVG，
-  统一放 `web/ui/icons.svg` 作为 `<symbol>` sprite）。
+- **经典 script（非 module）、无构建**：`jz-ui.js` / `site-header.js` 都是 IIFE；`app.html` 按序加载
+  （`jz-ui.js` 在 `common.js` 之前），各视图不再单独引 `jz-ui.js`。
+- **渐进增强**：布局与配色在**没有 JS**时也必须正确；JS 只做 toast、dialog 增强、日志贴底这类
+  "锦上添花"。
+- **少量全局入口**：`window.JzUI`（toast/dialog/confirm/watchLog）、`window.JZHeader`（页头）、
+  `window.JZPassword`（改密弹窗）；业务侧 `window.JZ`（common.js，`toast` 只转发 `JzUI.toast`）。
+- **数据驱动**：行为靠 `data-*`（如 `data-autoscroll`）；动态插入的日志块由插入方调
+  `JzUI.watchLog(el)` 挂上贴底观察器。`demo.html` 里的内联 `onclick` 只算文档示例。
+- **不引第三方**：不引 htmx（我们已有 SSE）、不引 jQuery、不引图标库；图标用内联 SVG
+  （`common.js::JZ.icon()` 的 `ICON_PATH`），没有外部 sprite 文件。
 
 ---
 

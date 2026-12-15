@@ -42,7 +42,7 @@ img, svg, video { max-width: 100%; height: auto; }
   border-radius: var(--jz-r-1);
 }
 
-/* 细滚动条 */
+/* 细滚动条(WebKit) + Firefox 标准属性兜底 */
 *::-webkit-scrollbar { width: 10px; height: 10px; }
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-thumb {
@@ -51,7 +51,10 @@ img, svg, video { max-width: 100%; height: auto; }
   background: var(--jz-border-strong);
   background-clip: content-box;
 }
-*::-webkit-scrollbar-thumb:hover { background: #adb6c2; background-clip: content-box; }
+*::-webkit-scrollbar-thumb:hover { background: var(--jz-scrollbar-hover); background-clip: content-box; }
+@supports (-moz-appearance: none) {
+  * { scrollbar-width: thin; scrollbar-color: var(--jz-border-strong) transparent; }
+}
 
 .hidden { display: none !important; }
 

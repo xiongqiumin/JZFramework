@@ -1204,6 +1204,7 @@ function renderHead() {
       await JzUI.dialog({
         title: '当前会话系统提示词',
         size: 'lg',
+        html: true,             // body 是这里拼的 HTML(内容已 esc); dialog 默认按纯文本放
         body: body,
         actions: [{ text: '关闭', value: 'close' }]
       });

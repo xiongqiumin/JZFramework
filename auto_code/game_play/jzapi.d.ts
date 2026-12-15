@@ -38,7 +38,7 @@ declare const __jz: {
         type(text: string): void;
         /** 阻塞等（毫秒）—— 在脚本自己的线程上睡，游戏机在另一个线程照跑 */
         wait(ms: number): void;
-        /** 像素/文字兜底查找（模板匹配要 OpenCV、OCR 要模型；没接后端时返回 null，不假装成功） */
+        /** 像素兜底查找（只剩 color 可用；ocr/image 已移除、yolo 未接入，恒返回 null） */
         match(locatorJson: string): { x: number; y: number; w: number; h: number } | null;
         /**
          * **颜色查找·一次多色 + 一次多块**（一帧要同时看几样东西时用它，省往返——贵的是取帧）。
@@ -110,6 +110,7 @@ declare const __jz: {
          *   · `title` 空 = 只启动、不等窗口。
          */
         launch(optsJson: string): boolean;
+        /** 已移除 (JZCv/OpenCV 依赖已删): 兼容旧脚本, 恒 false / 空 */
         ocrReady(): boolean;
         ocrTexts(): unknown;
     };

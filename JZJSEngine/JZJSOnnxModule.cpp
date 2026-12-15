@@ -7,9 +7,8 @@
 // 为什么数据走 JSON 数组: 第一版要的是"能跑通、形状清楚"; 大张量(几万元素以上)会明显变慢,
 //   后面要改的是**二进制通道**(base64/内存句柄)与"按需取输出", 而不是这个接口的形状。
 //
-// 工具集: 本工程是 VS2015(v140 / C++14) ⇒ 只能用 ONNX Runtime 的 **C API**
-//   (C++ 头 onnxruntime_cxx_api.h 要 C++17)。补丁的来龙去脉见
-//   JZCv/paddleocr/onnx_engine.cpp 顶部 —— 那边是同一处 hack, 这里照抄。
+// 工具集: 本工程是 C++14 ⇒ 只能用 ONNX Runtime 的 **C API**
+//   (C++ 头 onnxruntime_cxx_api.h 要 C++17)。补丁的来龙去脉见下面 noexcept 那一节。
 // ————————————————————————————————————————————————————————————————————————————
 // ⚠ NOMINMAX/WIN32_LEAN_AND_MEAN 必须早于第一处 <windows.h>(json/json.h 就会带进来),
 //   否则 min/max 宏会漏进后面所有头(与 JZComputerUse.h / onnx_engine.cpp 同一个坑)。
@@ -50,7 +49,6 @@ JZJSOnnxModule::~JZJSOnnxModule() = default;
 // ⚠ 判据按**语言标准**而非工具集版本：本工程 CMAKE_CXX_STANDARD 14，用 VS2022 编也仍是
 //   /std:c++14 ⇒ ORT 头把 NO_EXCEPTION(=noexcept) 用在函数指针 typedef 上仍报 C2279；
 //   旧判据 `_MSC_VER < 1910`（只有 v140 命中）在 VS2022 下为假 ⇒ 补丁失效（2026-10-08 实测）。
-//   完整来龙去脉见 JZCv/paddleocr/onnx_engine.cpp 顶部。
 #if defined(_MSC_VER) && (!defined(_MSVC_LANG) ? (_MSC_VER < 1910) : (_MSVC_LANG < 201703L))
 #  define noexcept
 #  define JZ_ORT_V140_COMPAT 1
@@ -76,7 +74,7 @@ void OrtCheck(const OrtApi* api, OrtStatus* status, const char* what) {
     throw std::runtime_error(std::string(what) + ": " + text);
 }
 
-// 进程级 Env(与 JZCv 那套一样建议单例)
+// 进程级 Env(建议单例)
 OrtEnv* GlobalEnv(const OrtApi* api) {
     static OrtEnv* env = [](const OrtApi* a) -> OrtEnv* {
         OrtEnv* e = nullptr;
@@ -158,7 +156,7 @@ size_t DtypeSize(ONNXTensorElementDataType t) {
     }
 }
 
-// —— base64(自带; 与 JZJSCvModule 同一份实现) ——
+// —— base64(自带, 不引第三方) ——
 const char* kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 int b64Val(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';

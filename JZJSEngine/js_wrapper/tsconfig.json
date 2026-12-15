@@ -21,10 +21,8 @@
     { "path": "./modbus" },
     { "path": "./serialport" },
     { "path": "./computeruse" },
-    { "path": "./cv" },
     { "path": "./onnx" },
     { "path": "./audio" },
-    { "path": "./ocr" },
     { "path": "./widget" }
   ]
 }

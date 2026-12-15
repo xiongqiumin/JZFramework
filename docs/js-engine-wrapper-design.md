@@ -146,7 +146,7 @@ C++ 只往 `globalThis.__jz` 上挂"原子能力"，形状**不迁就 Node**：
 declare const __jz: any;
 // __jz.core.* / __jz.net.* / __jz.http.createServer / __jz.ws.connect
 // __jz.bytes.* / __jz.sqlite.* / __jz.serialport.* / __jz.modbus.* / __jz.worker.* / __jz.os.networkInterfaces
-// 宿主能力(由 exe 侧的模块挂载, 没编时 available() 为 false): __jz.cv.* / __jz.onnx.* / __jz.audio.* / __jz.computeruse.*
+// 宿主能力(由 exe 侧的模块挂载, 没编时 available() 为 false): __jz.onnx.* / __jz.audio.* / __jz.computeruse.*
 ```
 
 Node 语义由**包内 `index.ts`** 抹平，原则是"**只翻译，不实现**"：

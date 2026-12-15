@@ -25,12 +25,8 @@ set(CODE_RUNTIME_SOURCES
     ${JZFRAMEWORK_ROOT_DIR}/JZComputerUse/JZComputerUse.h
     ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSComputerUseModule.cpp
     ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSComputerUseModule.h
-    # OpenCV 图像处理桥（__jz.cv）：JZEngineRuntime 会挂载它 ⇒ 必须跟着一起编。
-    # 下面 HAS_JZCv 段里的 jz_opencv_enable 给的就是 JZ_CU_OPENCV 宏, 所以是"编入 OpenCV"的版本。
-    ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSCvModule.cpp
-    ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSCvModule.h
-    # ONNX Runtime 推理桥（__jz.onnx）：同样由 JZEngineRuntime 挂载 ⇒ 必须跟着编。
-    # 编入 ORT 与否由下面的 jz_onnx_enable 决定（它独立于 JZCv）。
+    # ONNX Runtime 推理桥（__jz.onnx）：JZEngineRuntime 会挂载它 ⇒ 必须跟着编。
+    # 编入 ORT 与否由下面的 jz_onnx_enable 决定。
     ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSOnnxModule.cpp
     ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSOnnxModule.h
     # 音频录放桥（__jz.audio）：JZEngineRuntime 会挂载 ⇒ 必须跟着编(JZAudio 本体在 JZFramework 库里)。
@@ -49,18 +45,8 @@ target_link_libraries(code_runtime PRIVATE jz_virtual_device)
 # 迁移后挪到这里)。
 add_dependencies(code_runtime copy_jz_js)
 
-# computer use 的**像素族**后端: 有 JZCv(即 OpenCV + ONNX Runtime 齐)就把它们都开起来。
-#   JZ_CU_OPENCV=1 -> matchImage / matchColor (模板匹配 / 颜色查找)
-#   JZ_CU_OCR=1    -> matchText / ocrTexts (本地 PP-OCR), 即 match({kind:'ocr', text})
-# 缺依赖时这几个接口一律返回"未找到", 不影响其它功能(退化路径必须显式)。
-if(HAS_JZCv)
-    target_link_libraries(code_runtime PRIVATE JZCv)
-    target_compile_definitions(code_runtime PRIVATE JZ_CU_OCR=1)
-    jz_opencv_enable(code_runtime)   # 头/库 + 按配置拷 opencv_world DLL
-endif()
-
 # ONNX Runtime：__jz.onnx 用它跑**任意** .onnx 模型（JZ_ONNX=1 + 头/库 + 拷 onnxruntime DLL）。
-# ⚠ 独立于 JZCv 判断：只要装了 ORT 就该接上 —— OCR 需要它，但"脚本跑自己的模型"不需要 OCR。
+# 只要装了 ORT 就该接上 —— 脚本跑自己的模型不需要 OCR。
 jz_onnx_enable(code_runtime)
 
 # ASan 构建: 把 ASan 运行库拷到 exe 边上(见根 CMakeLists 的 JZ_ENABLE_ASAN)

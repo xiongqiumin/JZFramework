@@ -113,16 +113,11 @@ int test_jscu(int argc, char *argv[])
                                           " && typeof __jz.computeruse.layoutTree === 'function'").get()),
           "JS 侧看得见后端 (__jz.computeruse.layoutTree)");
 
-#ifndef JZ_CU_OPENCV
-#define JZ_CU_OPENCV 0
-#endif
-
     // ---- 驱动脚本: 就是"一份 CU 脚本会写的样子"(import 包 → 用包的 API 驱动界面) ----
     const std::string wrapper = JZ_JS_WRAPPER_DIR;
     const std::string driverPath = wrapper + "/_test_jscu_driver.mjs";
     const std::string mjs =
         "import * as cu from './computeruse/dist/index.js';\n"
-        "globalThis.__cuOpenCv = " + std::string(JZ_CU_OPENCV ? "true" : "false") + ";\n"
         R"JS(
 const S = [];
 function t(name, ok) { S.push(name + '=' + (ok ? 'ok' : 'FAIL')); }
@@ -186,13 +181,9 @@ globalThis.__cuState = '';
 
     // ⑧ 稳定判定 + 像素族兜底(颜色)
     t('sync', (await app.sync({ settle: 20, timeoutMs: 2000 })) === true);
-    if (globalThis.__cuOpenCv) {
-      const col = await cu.backend.match({ kind: 'color', color: '#FF00FF' });
-      t('matchColor', !!col && col.w > 0 && col.h > 0);
-      t('matchColorMiss', (await cu.backend.match({ kind: 'color', color: '#00FF00' })) === null);
-    } else {
-      S.push('matchColor=skip');
-    }
+    const col = await cu.backend.match({ kind: 'color', color: '#FF00FF' });
+    t('matchColor', !!col && col.w > 0 && col.h > 0);
+    t('matchColorMiss', (await cu.backend.match({ kind: 'color', color: '#00FF00' })) === null);
     // yolo 未实现 ⇒ 明确 null(不假装成功)
     t('yoloUnsupported', (await cu.backend.match({ kind: 'yolo', model: 'x' })) === null);
 
@@ -284,12 +275,8 @@ globalThis.__cuState = '';
     check(has("sync"), "sync 稳定判定通过");
 
     printf("[JS 侧] 像素族 / 不适用能力\n");
-#if JZ_CU_OPENCV
     check(has("matchColor"), "像素族(颜色) 在虚拟桌面上命中");
     check(has("matchColorMiss"), "找不到的颜色返回 null (不假装成功)");
-#else
-    printf("  [skip] 未接入 OpenCV —— 像素族那条跳过\n");
-#endif
     check(has("yoloUnsupported"), "yolo 未实现 ⇒ null (不假装成功)");
     check(has("launchSafe"), "虚拟模式下 launch 明确失败 (不启动真实程序)");
 

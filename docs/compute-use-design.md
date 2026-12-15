@@ -116,14 +116,14 @@ try {
 ```ts
 export type Locator =
   | { kind: 'layout'; path: string }                             // ⭐ 运行期正路（待落 types.ts）
-  | { kind: 'ocr'  ; text: string;  region?: Rect }              // 像素族：建模期辅助 + 无布局时兜底
-  | { kind: 'image'; image: string; region?: Rect }
-  | { kind: 'color'; color: string; region?: Rect; tol?: number }
-  | { kind: 'yolo' ; model: string; label?: string; region?: Rect };
+  | { kind: 'ocr'  ; text: string;  region?: Rect }              // 已移除（恒不命中），保留仅为兼容旧脚本
+  | { kind: 'image'; image: string; region?: Rect }             // 已移除（恒不命中）
+  | { kind: 'color'; color: string; region?: Rect; tol?: number } // 当前唯一可用的像素兜底
+  | { kind: 'yolo' ; model: string; label?: string; region?: Rect }; // 未接入
 ```
 
-像素族的取舍（仍然成立，但已降级）：有文字 → `ocr`；图标 → `image`（单尺度，不做多尺度）；
-色块 → `color`；复杂图标 → `yolo`。`region` 是**物理像素**小搜索区（与截图/click 同一口径），不传则搜整屏。
+像素族的取舍：`ocr` / `image` 已随 JZCv 移除，`yolo` 未接入；只剩 `color`（纯 C++ 颜色查找）。
+`region` 是**物理像素**小搜索区（与截图/click 同一口径），不传则搜整屏。
 
 `click()` 契约不变：**先 `locate()` 判存在**（`index.ts:94-99`）**→ 找不到抛异常 → 找到才注入**
 （`index.ts:102-107`）。
@@ -131,21 +131,21 @@ export type Locator =
 ## 4. 校验（在 computeruse 包内）
 
 - 文本 / 勾选 / 范围值**先问布局**（`aiText` / `aiChecked` / `aiRangeValue`，`JZWidget.h:364-373`）；
-- 布局问不到才退像素（OCR = 本地 PP-OCR / 颜色 / 模板）；**OCR 只识别文字，状态判定仍优先问布局**。
+- 布局问不到才退像素，当前只剩颜色查找（纯 C++ 扫帧）；**状态判定仍优先问布局**。
 
-⇒ 布局通道是"读字符串比较"，像素通道是"截图 + OCR"，成本差一个量级。
+⇒ 布局通道是"读字符串比较"，像素通道是"截图 + 颜色扫描"，成本差一个量级。
 
 ## 5. 分层边界
 
 - **JS 侧**：`types.ts` 只有类型；`index.ts` 只有类与操作，所有副作用经 `backend`（= `__jz.computeruse`）；
   `setBackend` 是注入点，后端可整体替换（换平台 / 换测试桩）。
 - **C++ 侧**：`JZComputerUse` 出 `switchToDesktop / click / drag / key / type / screenshot / layoutTree /
-  matchImage / matchColor / matchText / ocrTexts / waitStable / launch`；`JZJSComputerUseModule` 建
+  matchColor / matchColorEx / waitStable / launch`；`JZJSComputerUseModule` 建
   `__jz.computeruse`（`match` 收 `JSON.stringify(Locator)` 并按 kind 分派：`layout` **不在这里** ——
-  路径规则只在 JS 侧；`image` / `color` / `ocr` 已接，`yolo` 未接）。
+  路径规则只在 JS 侧；`color` 已接，`image` / `ocr` 已移除且恒不命中，`yolo` 未接）。
   `saveModel` / `loadModel` **不在 C++**：JS 侧序列化后经 `__jz.core` 读写文件。
-  ✅ 两个类都已进 CMake（编在 `binary/code_agent/runtime`）。`ocr` 走 **JZCv（本地 PP-OCR, ONNX Runtime）**：
-  用前 `__jz.computeruse.initOcr({modelRoot})` 或设 `JZ_CU_OCR_MODEL`；虚拟桌面下 OCR **直接读桌面合成帧**（不抓屏）。
+  ✅ 两个类都已进 CMake（编在 `binary/code_agent/runtime`）。原 `ocr` 走 JZCv（本地 PP-OCR），
+  该依赖已删除；保留兼容接口一律显式返回 false / 空，不再读 `modelRoot` / `JZ_CU_OCR_MODEL`。
 - 为什么这样切：C++ 不碰控件树（那是业务模型），JS 不碰系统 API（副作用全走 backend）。
 
 ## 6. API 速查
@@ -195,11 +195,11 @@ edit / combobox / checkbox / slider / label / canvas`。
    - ⚠ 虚拟桌面下 UIA 够不到（虚拟窗口没有原生 HWND）⇒ 那条腿明确返回空，不假装成功。
    - 仍未接：MSAA（只在"老应用只实现 IAccessible"时才有增量）；"按无障碍名字直接 Invoke"
      （现在靠 `rect` + 现有 `click` 已经够用，要更稳的动作语义再接）。
-2. ✅ `JZComputerUse` / `JZJSComputerUseModule` 已进 CMake；像素族后端：`ocr` 已接（JZCv / PP-OCR，
-   ONNX Runtime），`image` / `color` 需 OpenCV（`cmake/opencv.cmake`），`yolo` 待接。
+2. ✅ `JZComputerUse` / `JZJSComputerUseModule` 已进 CMake；像素族后端只剩 `color`（纯 C++），
+   `ocr` / `image` 已随 JZCv 移除，`yolo` 待接。
 3. 建模期的人审/标注 **UI**：`explore` 的 `review` 钩子已留（默认不传 = 行为不变），缺全屏标注窗。
 4. 接大模型：`formatEvidence()` 已能产出证据包，缺"发给模型 → 解析修法 → 写 **override** 层"。
-5. 像素族后端：✅ `ocr` 已接（本地 PP-OCR，`matchText`/`ocrTexts`）；`yolo`（小检测模型）仍未接。
+5. 像素族后端：✅ `color` 已接（纯 C++）；`ocr` / `image` 已移除，`yolo`（小检测模型）仍未接。
 6. ⏳ **闸门（预算 / 去重 / 影响面 / 无人值守）—— 最后再做。**
 
 ## 8. 参考

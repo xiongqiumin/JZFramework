@@ -29,8 +29,6 @@ if(HAS_JZWidget)
         ${JZFRAMEWORK_ROOT_DIR}/binary/agent_cli/desktop/JZScreenShot.cpp)
     target_include_directories(test_jsengine PRIVATE ${JZFRAMEWORK_ROOT_DIR}/binary/agent_cli/desktop)
     target_link_libraries(test_jsengine jz_virtual_device)
-    # 像素族(颜色匹配)要走 OpenCV: 装上就开, 没装自动跳过(JS 侧那条断言会打印 [skip])
-    jz_opencv_enable(test_jsengine)
     target_compile_definitions(test_jsengine PRIVATE
         JZ_TEST_HAS_WIDGET=1
         JZ_TEST_HAS_CU=1

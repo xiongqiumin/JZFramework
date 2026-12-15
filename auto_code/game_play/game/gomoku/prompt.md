@@ -50,9 +50,8 @@
 | --- | --- |
 | `screenshot()` | 整块桌面的 PNG data URL ——"看"的唯一入口（想存帧就给 `fs` 写盘） |
 | `click(x, y, btn)` | 归一化坐标（0~1，相对**整块桌面**）；**三个参数都不能省**（`btn` = `'left'/'right'/'middle'`） |
-| `match(locatorJson)` | 像素兜底查找：`{"kind":"color","color":"#rrggbb"}` 或 `{"kind":"ocr","text":"…"}`；**可带 `region`**：`{"kind":"color","color":"#111111","region":{"x":…,"y":…,"w":…,"h":…}}` |
+| `match(locatorJson)` | 像素兜底只剩颜色：`{"kind":"color","color":"#rrggbb"}`；**可带 `region`**：`{"kind":"color","color":"#111111","region":{"x":…,"y":…,"w":…,"h":…}}`。`ocr` / `image` 已移除 |
 | `layoutTree(json)` | 目标窗口的可访问布局（`{"title":"五子棋"}`）；找不到窗口返回 null —— 可当"窗口在不在" |
-| `ocrReady()` / `ocrTexts()` | 本地 OCR（本机没接后端，一律"未找到"——别指望它读状态栏） |
 | `key(name)` / `type(text)` / `wait(ms)` | 键盘 / 打字 / 阻塞等（游戏在另一个线程照跑） |
 | `waitStable(optsJson)` / `launch(optsJson)` | 等画面稳定 / 启动程序（虚拟桌面下 launch 不适用） |
 

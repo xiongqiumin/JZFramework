@@ -15,13 +15,8 @@
 #   primes_verify.py —— 上面那个用例的验证程序(也是"验证程序该长什么样"的模板):
 #       由 test_loop_primes.py / agent_loop.py 作为 verify_cmd 传进去, 不作为独立 ctest 条目。
 #
-#   test_icon_find.py —— 图标查找回归(先用 OpenCV 后端, VLM/YOLO 后端留接口):
-#       合成截图场景 -> build 出图标库模型 -> find 定位 -> 断言召回/类别/中心点误差/零误检。
-#       纯本机计算(不需要模型, 不需要 GPU), 秒级, 直接进快速回归:
-#           ctest -C Release -R agent_cli.icon_find --output-on-failure
-#       缺 numpy/opencv 时返回 77 ⇒ 跳过(不算失败)。
 # ---------------------------------------------------------------------------
-# ---- ctest: 一个区域一条, 由 run_all.py 顺序拉起原 7 个子进程 ----
+# ---- ctest: 一个区域一条, 由 run_all.py 顺序拉起各子用例 ----
 # 子用例各自独立(临时目录/端口/退出码), 聚合只收 CTest 粒度; LLM 那条仍带 llm 标签。
 add_test(NAME agent_cli.test_agent_cli
          COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_all.py

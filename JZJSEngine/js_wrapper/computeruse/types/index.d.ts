@@ -33,8 +33,8 @@ export interface ScreenInfo {
 export type MouseBtn = 'left' | 'right' | 'middle';
 
 /** 一个 **JZImage**（widget 包的全局类，`screenshotImage()` 给的就是它）。
- *  本包与 cv 包一样刻意**不 import** widget 的类型（自包含），只声明用得上的那几个方法；
- *  运行期由 C++ 侧按真实类型校验。配合 `cv.fromImage(img)` 使用。 */
+ *  本包刻意**不 import** widget 的类型（自包含），只声明用得上的那几个方法；
+ *  运行期由 C++ 侧按真实类型校验。 */
 export interface JZImageLike {
   width(): number;
   height(): number;
@@ -52,7 +52,7 @@ export type LayoutPath = string;
 /**
  * 定位策略(建模期决定"这个控件靠什么被找到"):
  *   layout ⭐ 运行期正路(按布局路径问当前几何, 不涉像素);
- *   ocr / image / color / yolo 是**像素族**，只用于建模期辅助与无布局时的显式兜底。
+ *   像素兜底只剩 color；ocr/image 已移除、yolo 未接入，它们的类型仅为兼容旧脚本保留。
  * region 为可选的小搜索区域(**物理像素**); 不传则搜整屏。
  */
 export type Locator =
@@ -285,9 +285,9 @@ export interface ComputerUseBackend {
   wait(ms: number): Promise<void>;
   /** 截图 → dataURL。尺寸 = 该后端的**物理像素**（与上面的坐标同一空间）。 */
   screenshot(): Promise<string>;
-  /** 截图 → **原始帧**（JZImage，不编码）。给"要自己处理像素"的用 ——
-   *  例如 `cv.fromImage(img)` 走 OpenCV，省掉 dataURL 那条路的 PNG 编码 + 再解码两遍。
-   *  要给人看 / 送模型的**图片**仍用上面那个 screenshot()；两者尺寸口径完全一致。 */
+  /** 截图 → **原始帧**（JZImage，不编码）。给"要自己处理像素"的用，省掉 dataURL 那条路的
+   *  PNG 编码 + 再解码两遍。要给人看 / 送模型的**图片**仍用上面那个 screenshot()；
+   *  两者尺寸口径完全一致。 */
   screenshotImage(): Promise<JZImageLike>;
   /** 屏幕尺寸/缩放：把"图上的像素"换算成物理坐标的依据。后端没实现时缺省。 */
   screenInfo?(): Promise<ScreenInfo>;
@@ -560,7 +560,7 @@ export function type(text: string): Promise<void>;
 export function wait(ms: number): Promise<void>;
 
 // ————————————————————————————————————————————————
-// 感知层(可换后端: VLM / OCR / 检测 都在 perceive.ts 这一个文件里)
+// 感知层(可换后端: VLM / 检测 都在 perceive.ts 这一个文件里)
 // ————————————————————————————————————————————————
 export function setVlmConfig(cfg: VlmOptions | null): void;
 export function vlmConfig(): VlmOptions | null;

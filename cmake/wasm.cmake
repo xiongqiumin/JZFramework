@@ -23,7 +23,7 @@
 #     (JZCore/crypto/JZSha256.cpp / JZChaCha20Poly1305.cpp 在无 OpenSSL 时用
 #      JZPortableCrypto.*, 与原生 EVP 实现逐字节一致);
 #   * 未纳入: JZHttpServer/JZJSEngine(依赖 mongoose/quickjs/系统 OpenSSL)、
-#     JZCv(OpenCV + ONNX Runtime)、JZAudio/JZCamera/... (平台设备)。
+#     JZAudio/JZCamera/... (平台设备)。
 # =============================================================================
 # 由根 CMakeLists.txt 的 -DBUILD_WASM=ON 打开; 这里再判一次, 让本文件单独被
 # include 时也不会误伤主构建。

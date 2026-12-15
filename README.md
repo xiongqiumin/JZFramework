@@ -78,7 +78,6 @@ exe 只有两个落点：
 | `JZAudio` | 音频采集/播放 |
 | `JZCamera` | 摄像头取帧 |
 | `JZSerialPort` `JZGpio` `JZSensor` | 串口、GPIO、传感器（均带 ESP32 驱动实现） |
-| `JZCv` | 视觉/OCR（OpenCV + ONNX Runtime，PaddleOCR；单例模块，C++17） |
 | `JZComputerUse` | 屏幕/鼠标/键盘操作后端（含虚拟桌面） |
 
 **UI 与游戏**
@@ -167,7 +166,7 @@ QuickJS-ng（仅 ESM），TS 包按固定 5 步部署（包目录、`builtinModu
 | VS2022 / MSVC x64 | Windows 构建 | — |
 | Python3 | 构建期代码生成 | 缺失直接报错 |
 | OpenSSL | TLS（`MG_TLS_OPENSSL`） | 框架已内置链接 |
-| OpenCV + ONNX Runtime | `JZCv`（OCR） | 找不到就不建该模块 |
+| ONNX Runtime | `__jz.onnx`（脚本跑自己的 .onnx） | 找不到就退化为 available()=false |
 | PDFium（`-DJZ_PDFIUM_DIR=`） | `jzpdf` | 留空则只有 docx/xlsx 可用 |
 
 ## 约定（读代码前值得知道）

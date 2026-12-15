@@ -112,9 +112,6 @@ if (JZ_ENABLE_ASAN)
 endif()
 
 #module list
-# 注: JZCv(视觉/OCR) **不在这个普通模块列表里** —— 它要求 C++17 且依赖 OpenCV/ONNX Runtime,
-#     以**单例模块**形式加入(见文件末尾的 JZ_SINGLE_MODULES)。放进普通模块会把它的源码编进
-#     JZFramework(全局 C++14) 里, 既编不过也污染核心库。
 set(JZ_MODULE_LIST JZCore JZNet JZAgent JZAudio JZCamera JZCoroutine JZCrashReport
         JZFrp JZGpio JZHttpServer JZJson JZDatabase JZMcpServer JZModbus JZNode
         JZOTA JZSensor JZSerialPort JZTest JZCompress JZXml JZDocument JZJSEngine)
@@ -135,13 +132,6 @@ set(JZ_SHARED_MODULES "")
 
 include(JZFramework.cmake)
 
-# JZCv(视觉/OCR) 依赖 OpenCV + ONNX Runtime (在上面的 include 里已探测), 缺任一就不建它。
-# 它以**单例模块**形式加入: 自己一个 target ⇒ 能单独用 C++17(OCR 内核要求), 不污染核心库。
-set(JZ_SINGLE_MODULES "")
-if(JZ_OPENCV_FOUND AND JZ_ONNXRUNTIME_FOUND)
-    list(APPEND JZ_SINGLE_MODULES JZCv)
-endif()
-
 # JZGame: Windows 专属(JZWidget 只有 Windows 实现), 依赖 JZWidget —— 模块自己的 .cmake
 # 还会再检查一次, 缺依赖时只跳过、不建空 DLL。
 if(WIN32)
@@ -149,7 +139,6 @@ if(WIN32)
 endif()
 
 jzframework_use_modules(${JZ_MODULE_LIST}
-    SINGLE_MODULES ${JZ_SINGLE_MODULES}
     SHARED_MODULES ${JZ_SHARED_MODULES})
 # TLS 后端: 用系统 OpenSSL(mongoose 的 MG_TLS_OPENSSL 分支)而不是内置实现。
 # 内置实现只支持 P-256 与 RSA —— 证书链里出现 P-384 会直接 "reject secp386 for now"

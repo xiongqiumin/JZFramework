@@ -46,12 +46,8 @@ set(JZVirtualProcess_SOURCES
     ${JZFRAMEWORK_ROOT_DIR}/binary/agent_cli/desktop/JZScreenShot.cpp
     ${JZFRAMEWORK_ROOT_DIR}/JZComputerUse/JZComputerUse.cpp
     ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSComputerUseModule.cpp
-    # OpenCV 图像处理桥（__jz.cv）：和 JZComputerUse 一样"谁需要谁编"。编入 OpenCV 与否由
-    # 上面 jz_opencv_enable(jz_virtual_process) 决定 —— 容器里已经有 OpenCV(DLL 在 exe 边),
-    # 所以容器里的脚本也能直接做滤波/形态学这类像素处理。
-    ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSCvModule.cpp
     # ONNX Runtime 推理桥（__jz.onnx）：让容器里的脚本也能跑 .onnx 模型。
-    # 与 cv 一样"谁需要谁编"; 编入 ORT 与否由下面的 jz_onnx_enable 决定。
+    # 编入 ORT 与否由下面的 jz_onnx_enable 决定。
     ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSOnnxModule.cpp
     # 音频录放桥（__jz.audio）：让容器里的脚本也能录音/放音。
     ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSAudioModule.cpp
@@ -64,24 +60,9 @@ target_include_directories(jz_virtual_process PUBLIC
     "${JZFRAMEWORK_ROOT_DIR}/binary/js_runtime"                 # JZEngineRuntime.h
     "${JZFRAMEWORK_ROOT_DIR}/binary/agent_cli/desktop")        # JZScreenShot.h 等按裸名被引用
 
-# computer use 的**像素族模板匹配**（matchImage）要 OpenCV：找到就接, 没装自动跳过。
-# ⚠ 这一份 JZComputerUse.cpp 编在**本库**里（见上面的 SOURCES），所以宏/头要加在本库上;
-#   运行库 DLL 由 exe 那侧拷（见下面 virtual_device 的 jz_opencv_enable）。
-#   颜色查找 matchColor **不依赖 OpenCV**（纯 C++ 实现, 快且能取到"最大的那块"）。
-jz_opencv_enable(jz_virtual_process)
-
 # ONNX Runtime（__jz.onnx）：容器里的脚本跑 .onnx 模型要用。宏/头加在本库上（那份
-# JZJSOnnxModule.cpp 编在这里），运行库 DLL 由下面的 exe 那侧拷（与 OpenCV 同款分工）。
+# JZJSOnnxModule.cpp 编在这里），运行库 DLL 由下面的 exe 那侧拷。
 jz_onnx_enable(jz_virtual_process)
-
-# OCR（__jz.computeruse 的 initOcr/ocrReady/ocrTexts/match{kind:'ocr'}）：让容器里的脚本
-# 也能"读屏幕上的字"。要的是 **JZCv 静态库 + JZ_CU_OCR=1**（那份 JZComputerUse.cpp 编在本库里）。
-# ⚠ 只有 OpenCV + ONNX Runtime 都在时 JZCv 才存在 ⇒ 整块挂在 HAS_JZCv 里。
-#   模型目录不在 exe 边: 用 JZ_CU_OCR_MODEL 环境变量指(或 initOcr({modelRoot}))。
-if(HAS_JZCv)
-    target_link_libraries(jz_virtual_process PRIVATE JZCv)
-    target_compile_definitions(jz_virtual_process PRIVATE JZ_CU_OCR=1)
-endif()
 
 # 宿主程序: VirtualVm 风格 —— 菜单栏 + 中央滚动区, 滚动区里是 800x600 的虚拟屏;
 # 菜单里可以"新建进程窗口"(起一个线程 + 一份 JS 运行时, 里面建窗口)
@@ -90,10 +71,7 @@ target_link_libraries(virtual_device PRIVATE jz_virtual_process)
 # 输出目录不在这里定: virtual_device 是**发布** exe, 名字在 binary/CMakeLists.txt 末尾那张
 # 发布清单里 —— 统一输出到 <build>/binary/bin/<CONFIG>, 与 code_agent 那几个 exe 同目录。
 
-# computer use 的像素族（matchImage 模板匹配）也要 OpenCV ⇒ exe 这边把 opencv_world DLL
-# 按配置拷到边上（宏/头加在 jz_virtual_process 上, 因为那份 JZComputerUse.cpp 编在那里）
-jz_opencv_enable(virtual_device)
-# ONNX Runtime 的运行库同理（宏/头在上面 jz_virtual_process 那侧）
+# ONNX Runtime 的运行库（宏/头在上面 jz_virtual_process 那侧）
 jz_onnx_enable(virtual_device)
 
 # 控件类层(widget/dist/index.js)由 **copy_jz_js** 一起部署: 进程里的引擎按

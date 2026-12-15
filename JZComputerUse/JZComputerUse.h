@@ -34,7 +34,7 @@ struct CuRect { double x = 0, y = 0, w = 0, h = 0; };
 //
 // ⭐ 坐标口径 (2026-10-03 统一, 与 JZVirtualDeviceHttp 同一条规矩):
 //   · **对外一律物理像素** —— 参数/返回值 (click/drag 的 x,y、CuRect、layoutTree 的 rect、
-//     ocrTexts 的框) 都是"外面那个世界"的像素: 真桌面 = 屏幕物理像素 (抓屏 / SendInput /
+//     matchColor 的框) 都是"外面那个世界"的像素: 真桌面 = 屏幕物理像素 (抓屏 / SendInput /
 //     UIA / GetWindowRect 都是它), 虚拟桌面 = 桌面逻辑 × 桌面 scale (合成帧就是它);
 //   · **不再有归一化坐标** (旧契约是 0..1; 模型输出"图上的像素"由 JS 侧 perceive 内部
 //     换算成物理 —— 那是它的私事, 不是对外口径);
@@ -42,11 +42,10 @@ struct CuRect { double x = 0, y = 0, w = 0, h = 0; };
 //     桌面坐标) 恒为**逻辑坐标** —— 换算只在本类边界上做一次 (见 toAbsolute / click 的
 //     虚拟桌面分支 / layoutTree 的自家窗口分支)。
 //   为什么: 外面那一圈原生全是物理像素; "窗口在中间、要按一个按钮"必须与它们同口径。
-// 感知的**三条腿**(见 docs/compute-use-design.md §2/§7):
+// 感知的两条腿(见 docs/compute-use-design.md §2/§7):
 //   ① 布局(正路) = 自家窗口走框架语义树 / **外部软件先走 UI Automation**、退路 Win32 子窗口枚举;
-//   ② 像素族(兜底) = matchImage / matchColor —— 默认**不编**(要启用就定义 JZ_CU_OPENCV=1);
-//   ③ OCR   (兜底) = matchText / ocrTexts —— 默认**不编**(要启用就定义 JZ_CU_OCR=1 + JZCv);
-// ②③ 都是"显式退化"路径: 没编入 / 没识别到一律返回"空 / 未找到", 绝不假装成功。
+//   ② 颜色(兜底) = matchColor / matchColorEx —— 纯 C++ 扫描, 恒可用。
+// 模板匹配 / OCR 依赖已移除; 兼容接口 matchImage / initOcr / ocrTexts / matchText 一律显式返回空。
 class JZComputerUse {
 public:
     enum class MouseBtn { Left, Right, Middle };
@@ -148,13 +147,14 @@ public:
     //   或走 screenshotImage() 拿 1:1 的原始帧。给人看/送模型用这个, 计算用那个。
     static std::string screenshot();
     // 截图·**原始帧**(不编码): 直接给那一帧 JZImage(RGBA8888)。给"要在脚本里自己处理像素"的场景
-    //   用 —— 例如喂给 cv.fromImage() 走 OpenCV, 省掉"编码成 PNG、脚本再解码回来"那两遍(帧本来
-    //   就在内存里)。要给人看 / 存盘 / 送 VLM 的**图片**仍用上面那个 screenshot(): 编码归它管。
+    //   用, 省掉"编码成 PNG、脚本再解码回来"那两遍(帧本来就在内存里)。要给人看 / 存盘 / 送 VLM
+    //   的**图片**仍用上面那个 screenshot(): 编码归它管。
     // ⚠ 与 screenshot() 同一个帧源(见 .cpp 的 currentFrame()), 所以尺寸/坐标口径完全一致。
     static JZImage screenshotImage();
     // 下面几个的 region 都是**物理像素** (可选的小搜索区; 缺省 = 整屏), 返回的 CuRect 也是
     // 物理像素 (x,y = 命中框左上角, w,h = 框尺寸); 未找到 ⇒ w == 0。
-    static CuRect    matchImage(const std::string& templatePath, const CuRect& region); // 模板匹配(单尺度)
+    // 模板匹配已移除(OpenCV 依赖已删): 保留声明兼容旧调用, 恒返回空 CuRect。
+    static CuRect    matchImage(const std::string& templatePath, const CuRect& region);
     // 颜色查找·**一次多色 + 一次多块**（给"一帧要看好几样东西"的脚本用）:
     //   opts(JSON): { colors:["#e65a5a","#dc46a0"] | color:"#..", region:{x,y,w,h}?,
     //                 all?:bool, minW?, minH?, limit?, tol? }
@@ -165,31 +165,19 @@ public:
     static Json::Value matchColorEx(const std::string& optsJson);
 
     // 颜色查找: 返回最**大**的一块同色区域(未找到 w==0)。
-    // ⚠ 没编 OpenCV 的构建(如 virtual_device 容器)走**纯 C++ 兜底**: 扫帧 + 连通块取最大,
-    //   容差与框口径与 OpenCV 版一致 ⇒ "容器里的脚本按颜色找东西"这条路是可用的。
+    // 纯 C++ 实现(扫帧 + 连通块取最大), 真桌面与虚拟桌面同一套口径, 恒可用。
     static CuRect    matchColor(const std::string& hexColor, const CuRect& region);
 
-    // —— OCR（像素族兜底里的"文字"那一条；对应 JS 侧 Locator{kind:'ocr',text}）——
-    // 本地 PP-OCR（JZCv/JZPaddleOCR, ONNX Runtime）—— 不依赖任何外部服务, 也不碰屏幕
-    // (虚拟桌面下直接读桌面合成帧)。用途: 目标**没有可访问布局**时, 用文字定位。
-    // ⚠ 这条是**显式退化**路径(docs §4.1): 没 init / 没模型 / 没识别到, 一律返回"空/未找到",
-    //    绝不假装成功, 让上层能判出"这次的定位是退化来的"。
-    // 模型目录: 显式传; 或环境变量 JZ_CU_OCR_MODEL; 或默认 <exe目录>/model/paddle_ocr。
-    //   目录里两套布局都认: ① 开发布局 <root>/PP-OCRv6_small_{det,rec}/… (与 model/ 一致)
-    //                       ② 平铺布局 <root>/{det.onnx,rec.onnx,dict.txt}
+    // —— OCR 兼容接口 ——
+    // JZCv/PP-OCR 已移除; 以下声明保留给旧调用方, 实现一律显式退化:
+    // initOcr/ocrReady/ocrBuilt 恒 false, deinitOcr 空操作, ocrInfo 报 built=false + hint,
+    // ocrTexts 回空数组, matchText 回空 CuRect。不再读 modelRoot / 环境变量。
     static bool initOcr(const std::string& modelRoot = std::string());
     static bool ocrReady();
-    static void deinitOcr();          // 释放模型占的内存（之后 ocrReady() 变 false）
-    // 本构建是否**编入了** OCR —— 与 ocrReady() 不同: 那个是"模型加载好了没"。
-    // 脚本先问 built() 才能区分两种情况: "这个 exe 没有 OCR 能力" vs "模型没配好"。
+    static void deinitOcr();
     static bool ocrBuilt();
-    // 诊断信息: {built, ready, cls, modelRoot}。ready=false 时 modelRoot 往往就是问题所在
-    //（没编入时额外带一句 hint）。
     static Json::Value ocrInfo();
-    // 屏幕上所有文字: [{text,score,x,y,w,h}]（rect 是**物理像素**, 与 layoutTree/click 同口径,
-    // 拿到就能直接点）。region 同样是物理像素。
     static Json::Value ocrTexts(const CuRect& region = CuRect(), double minScore = 0.6);
-    // 按文字找: 命中返回归一化矩形; 未找到 w==0（等价 matchImage 的文本版）
     static CuRect matchText(const std::string& text, const CuRect& region = CuRect(),
                             double minScore = 0.6);
 
@@ -225,8 +213,7 @@ public:
     //     **没注入** ⇒ 明确失败, 绝不假装成功。
     // 仍**明确失败**的只剩一类: 按**系统 pid** 的 terminateProcess(DWORD) / focusProcess(DWORD)
     //   —— 虚拟进程没有系统 pid, 按名字走。
-    //   (像素族匹配在虚拟桌面下**可用**: 帧就是桌面合成帧, 见 currentFrame; 未编 OpenCV 时
-    //    走纯 C++ 兜底, 见 matchColor)
+    //   (颜色匹配在虚拟桌面下同样可用: 帧就是桌面合成帧, 见 currentFrame / matchColor)
     static void setVirtualDesktop(JZVirtualDevice* desk);   // nullptr = 回到真实桌面
     static JZVirtualDevice* virtualDesktop();
     static bool isVirtualDesktop();

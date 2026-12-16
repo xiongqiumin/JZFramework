@@ -1,121 +1,58 @@
 #ifndef JZ_AI_DRIVER_H_
 #define JZ_AI_DRIVER_H_
 #include "JZWidget.h"
-#include "JZTimer.h"
-#include "JZSignal.h"
-#include <functional>
+#include "JZImage.h"
 
-class JZPushButton;
+class JZWindow;
+class JZEvent;
 
-// ==================== AI 鼠标覆盖层 ====================
-// 全窗蒙版: 半透明遮罩 + 命中透传 (setPassThrough) 让 AI 合成点击可穿到目标,
-// 由 JZWindow::setInputGate 配套屏蔽真实用户输入 (见 JZWindow::dispatchMouse)。
-// 绘制 AI 光标箭头/点击涟漪/左下角状态条; 唯一可命中的子控件是"取消"按钮。
-// 注意: 覆盖层 setOpaque(0) —— 不向身后的内容贡献"不透明覆盖", 否则重绘剔除
-// 会冻结蒙版下的内容, 移动中的 AI 光标在帧缓冲里留下旧帧残影。
-// 由 JZAiDriver 驱动; 坐标为根窗口逻辑像素, 覆盖层位于根 (0,0) 处两者一致。
-class JZFRAMEWORK_API JZAiOverlay : public JZWidget
-{
-    JZ_OBJECT_DECLARE(JZAiOverlay)
-
-public:
-    explicit JZAiOverlay(JZWidget* parent = nullptr);
-
-    void setCursorPos(const JZPoint& pos);      // AI 光标位置
-    void setStatusText(const std::string& text);// 状态条文本 (空 = 隐藏状态条)
-    void startClickEffect(const JZPoint& pos);  // 点击涟漪
-    void tickEffect();                          // 涟漪推进 (由驱动每 tick 调用)
-    void syncToParent();                        // 尺寸对齐父窗口 (含新旧区域失效)
-
-jz_signals:
-    JZSigVoid sigCancelRequested;               // 用户点击"取消"或按 Esc
-
-protected:
-    void paintEvent(JZPainterEvent* event) override;
-    void keyPressEvent(JZKeyEvent* event) override;   // 蒙版期间 Esc=取消, 其余吞掉
-    void drawArrow(JZPainter& p, const JZPoint& pos) const;   // 扫描线填充箭头
-    void layoutBanner();                        // 状态条布局 (确定性的, 布局与绘制分离)
-
-private:
-    JZPushButton* m_cancelBtn = nullptr;
-    JZPoint m_cursorPos;
-    std::string m_statusText;
-    JZRect m_bannerRect;                        // 状态条矩形 (空 = 隐藏)
-    bool m_effectOn = false;
-    JZPoint m_effectPos;
-    int m_effectTick = 0;
-};
-
-// ==================== AI 驱动 (ai-native-design L2 可视化子集) ====================
-// 操作序列: 状态条显示操作 -> AI 光标平滑移动 (缓动) 到目标中心 ->
-//           (click 类) 点击涟漪 + 合成真实鼠标点击 -> (其它) 直调动作 -> 结束回报。
-// 异步: 通过 sigDone(seq, ok, message) 回报; 状态条上的"取消"按钮可中断序列。
+// 每个 JZWindow 挂一个 JZAiDriver (由窗口持有, 懒建)。无状态门面: 不建覆盖层、
+// 不做动画、不改输入。AI / 自动化 / MCP 通过它统一取三样东西:
+//   ① 控件树与每个控件的 AI 操作 (semanticTree/widgetInfo/resolve/actions);
+//   ② 本窗口当前帧 (grab/render/savePng);
+//   ③ 任意 JZEvent 的事件投递 (postEvent/sendEvent)。
+//
+// ⚠ 取帧与控件树读取须在窗口所属线程调用 (后端抓帧/控件树有线程亲和);
+//   postEvent 任意线程可调, sendEvent 宜在窗口线程 (跨线程会阻塞等待)。
 class JZFRAMEWORK_API JZAiDriver : public JZObject
 {
     JZ_OBJECT_DECLARE(JZAiDriver)
 
 public:
-    explicit JZAiDriver(JZWindow* root, JZObject* parent = nullptr);
+    explicit JZAiDriver(JZWindow* window, JZObject* parent = nullptr);
+    JZWindow* window() const { return m_window; }
 
-    // 移动到控件中心; performClick=true 时到达后合成真实点击 (带涟漪)。
-    // onArrive: 到达后执行的动作 (setValue/setText/select 等直调)。
-    // statusText 显示在左下角状态条。返回序列号 (匹配 sigDone); 忙时返回 -1。
-    int moveToWidget(JZWidget* target, bool performClick, const std::string& statusText,
-                     std::function<void()> onArrive = nullptr);
+    // ---- 控件树 / AI 能力 (只读) ----
+    // 无障碍语义树, 等价于窗口的 dumpSemanticTree; maxDepth<0 不限深。
+    Json::Value semanticTree(int maxDepth = -1) const;
+    // 单个控件节点 (不含子树), 供 MCP 取 viewId/text/role/bounds/actions。
+    Json::Value widgetInfo(JZWidget* w) const;
+    // "#viewId" 按对象名精确匹配; 其余按 aiRole(role) 不区分大小写匹配。
+    // 深度优先, 取第一个可见命中 (根节点自身也参与); 不跨子窗口。
+    JZWidget* resolve(const std::string& selector) const;
+    // 该控件声明支持的 AI 动作 (click/setValue/setText/select/toggle ...)。
+    std::vector<JZAiAction> actions(JZWidget* w) const;
+    bool supports(JZWidget* w, const std::string& action) const;
+    // [{name, params}, ...], 直接给 MCP 回包用。
+    Json::Value actionsJson(JZWidget* w) const;
 
-    void cancel();                    // 用户中断当前序列
+    // ---- 取帧 ----
+    JZImage grab() const;                  // 最近一次上屏帧 (JZWidget::grab)
+    JZImage render(float scale = 0) const; // 当场重绘帧 (scale<=0 跟随窗口 DPI)
+    bool savePng(const std::string& path, bool forceRender = false) const;
 
-    // ---- 可视化 (AI 光标箭头 / 半透明全屏蒙版 / 左下角状态条 / 点击涟漪) ----
-    // ⭐ 默认**关闭**。关掉的三个后果(自动化/评测要的就是这个):
-    //   ① 不建覆盖层 ⇒ 截图里没有 AI 光标与蒙版, 也不会把目标控件"糊"一层半透明;
-    //   ② 不上输入屏蔽 (setInputGate) ⇒ 真实鼠标/键盘照常可用;
-    //   ③ 不做移动动画与停留展示 ⇒ click/改值**立即**执行(原来一次要约 0.3~1.2s 移动 + 0.42s 停留)。
-    // 打开 = 原"给人看"的行为(平滑移动 + 涟漪 + 状态条 + 覆盖层上的取消按钮)。
-    void setVisualEnabled(bool on);
-    bool visualEnabled() const { return m_visual; }
-
-    // 切换驱动作用的根窗口 (UI MCP 的 ui_activate_window 换目标窗口时调用):
-    // 覆盖层跟着迁到新窗口; 进行中的序列作废(回报取消)。传 nullptr 只解绑。
-    // 覆盖层挂在根窗口上(受它拥有), 故切换后旧窗口不再有蒙版。
-    void setRoot(JZWindow* root);
-    // 全屏蒙版是否在岗 (真实用户输入被丢弃; 仅取消按钮/Esc 可操作)
-    bool maskActive() const { return m_phase != PhaseIdle; }
-    bool busy() const { return m_phase != PhaseIdle; }
-
-jz_signals:
-    JZSignal<int, bool, const std::string&> sigDone;   // (seq, ok, message)
-
-protected:
-    void onTick();
-    void doArrive();   // 到达后执行动作 (经 runOnObject 投递, 脱离 timer 栈:
-                       // 合成点击/onArrive 可能开模态循环, 嵌在 processTimers
-                       // 栈内会被重入的 processTimers 再次触发 onTick)
-    void finish(bool ok, const std::string& msg);
-    JZAiOverlay* ensureOverlay();   // 可视化为开时按需创建(挂在当前根窗口上)
+    // ---- 事件注入 ----
+    // post: 异步, 接管 event 所有权; 走 JZApplication::postEvent(m_window, ev),
+    //       窗口线程按类型路由 (mouse 命中测试 / key 焦点链 / close / 自定义事件)。
+    void postEvent(JZEvent* ev);
+    // send: 同步, 不接管所有权, 返回 ev->isAccepted()。
+    bool sendEvent(JZEvent* ev);
+    // 直接投给窗口内指定对象 (绕过窗口级路由; 调用方自己填好 localPos 等字段)。
+    void postEvent(JZObject* target, JZEvent* ev);
+    bool sendEvent(JZObject* target, JZEvent* ev);
 
 private:
-    enum Phase { PhaseIdle, PhaseMoving, PhaseActing };
-
-    JZWindow* m_root = nullptr;
-    JZAiOverlay* m_overlay = nullptr;   // 懒建: 只有 visualEnabled() 为真才有
-    JZTimer* m_timer = nullptr;
-
-    bool m_visual = false;              // 默认不显示 AI 光标/蒙版 (见 setVisualEnabled)
-
-    Phase m_phase = PhaseIdle;
-    int m_seq = 0;
-    JZPoint m_cursorPos { 30, 30 };   // AI 光标常驻位置 (初始左上角)
-    JZPoint m_from;
-    JZPoint m_to;
-    int m_tick = 0;
-    int m_totalTicks = 0;
-    int m_actTicks = 0;
-    bool m_performClick = false;
-    bool m_cancelRequested = false;
-    std::function<void()> m_onArrive;
-
-    static const int kTickMs = 30;
-    static const int kActTicks = 14;  // 点击效果停留 ~420ms
+    JZWindow* m_window;   // 拥有者; 本对象是它的子对象, 生命周期由窗口保证
 };
 
 #endif // JZ_AI_DRIVER_H_

@@ -23,13 +23,14 @@ int app_main(int argc, char* argv[])
     window.show();   // not shown = not displayed
 
 #ifdef HAS_JZMcpServer
-    // AI-Native P2: MCP server — 读(get_ui_state/ui_screenshot) + 写(ui_invoke)
-    JZUiMcpBridge mcp(&window);
-    mcp.core()->setInstructions(
+    // AI-Native: 全局唯一 MCP server — 读(get_ui_state/ui_screenshot) + 写(ui_invoke)
+    JZUiMcpBridge* mcp = JZUiMcpBridge::instance();
+    mcp->setTarget(&window);   // 固定目标; 不固定则跟随当前活动窗口
+    mcp->core()->setInstructions(
         "JZWidget 控件演示窗口的自动化工具。先 get_ui_state 看语义树 "
         "(className/viewId/text/boundsInScreen/能力位), 再 ui_invoke 驱动交互, "
         "ui_screenshot 截图核对结果。");
-    if (!mcp.listenHttp("127.0.0.1",9602))
+    if (!mcp->listenHttp("127.0.0.1",9602))
         return 1;
 #endif
 

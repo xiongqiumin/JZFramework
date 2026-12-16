@@ -3,9 +3,11 @@
 """
 computer_use 脚手架 —— 极简 MCP 客户端（Streamable HTTP）
 
-为什么需要它：`code_runtime --debug` 会懒启动 JZUiMcpBridge（窗口一出现就起，
-端口 = 调试端口+1，端点 /mcp），提供 ui_screenshot / ui_invoke / ui_windows ...
-脚手架就用它取"屏幕"（PNG）与做动作 —— 这条通道是现成的，不用新增 JS 绑定。
+为什么需要它：`code_runtime --debug --ui-mcp-port N`（命令行优先），或给没有命令行
+接口的程序设 `JZ_UI_MCP_PORT=N`，框架层的全局 JZUiMcpBridge 就会监听
+127.0.0.1:N/mcp，提供 ui_screenshot / ui_invoke / ui_windows ... 脚手架就用它取
+"屏幕"（PNG）与做动作 —— 不用新增 JS 绑定。
+可选 `JZ_UI_MCP_WINDOW` 固定目标窗口；不设则跟随当前活动窗口。
 
 ⚠ 只用 ui_screenshot / ui_invoke / ui_windows / ui_activate_window。
    get_ui_state 是**答案本身**（语义树），做视觉评测时禁止调用（见 prompt.md）。
@@ -14,7 +16,6 @@ computer_use 脚手架 —— 极简 MCP 客户端（Streamable HTTP）
   python mcp.py --port 9223 --list
   python mcp.py --port 9223 --call ui_screenshot
   python mcp.py --port 9223 --invoke "#n3" click
-  python mcp.py --port 9223 --invoke "#n3" click --visual true
 """
 import argparse
 import json

@@ -110,42 +110,46 @@ struct JZAiAction {
     { "role": "button", "name": "Update", "actions": [{"name":"click"}] } ] }
 ```
 
-### L2 驱动层 — AI 的手
+### L2 驱动层 — 每窗口一个 JZAiDriver
+
+`JZWindow::aiDriver()` 懒建一个 `JZAiDriver`（parent=窗口，随窗口销毁）。它是无状态门面，
+不做蒙版/光标动画/动作路由；AI 与 MCP 统一从它取三样东西：
 
 ```cpp
-class JZUiDriver : public JZObject {
+class JZAiDriver : public JZObject {
 public:
-    explicit JZUiDriver(JZWindow* root);
+    // 控件树与每个控件的 AI 操作 (在窗口线程读)
+    Json::Value semanticTree(int maxDepth = -1) const;      // = JZWidget::dumpSemanticTree
+    Json::Value widgetInfo(JZWidget* w) const;              // 单节点(不含子树)
+    JZWidget*   resolve(const std::string& selector) const; // "#viewId" / role
+    std::vector<JZAiAction> actions(JZWidget* w) const;
+    bool        supports(JZWidget* w, const std::string& action) const;
+    Json::Value actionsJson(JZWidget* w) const;
 
-    // 读: 可在任意线程调用 (内部快照, 无锁读语义树的红利: UI 线程外只读不可变副本)
-    Json::Value find(const std::string& selector);       // 语义节点摘要
-    Json::Value read(const std::string& selector);       // 该节点 value 详情
+    // 取帧
+    JZImage grab() const;                  // 最近上屏帧
+    JZImage render(float scale = 0) const; // 当场重绘帧
 
-    // 动: 必须转 UI 线程执行 —— act() 把动作打包成 JZEvent post 给 window,
-    // UI 线程 event 分发时真正 invoke 控件, 完成后 sigActionDone 回 AI 线程。
-    void act(const std::string& selector, const std::string& action,
-             const Json::Value& args = Json::Value());
-
-    // 观察: 语义树变化流 (update()/setVisible/setValue 时合并节流, 200ms 窗口)
-    JZSigJson sigSemanticChanged;    // 增量: 变化节点子树
-
-    // 选择器语法 (最小实现):
-    //   "#name"  按对象名;  "role" 按角色;  "role#name";  "#name/child-role" 路径
-    JZWidget* resolve(const std::string& selector);
+    // 任意 JZEvent 注入: post 异步接管所有权(任意线程), send 同步不接管(返回 accepted)
+    void postEvent(JZEvent* ev);
+    bool sendEvent(JZEvent* ev);
 };
 ```
 
-关键线程模型 (与现有机制完全对齐):
-- **写操作一律经事件队列**: 复用 `JZApplication::postEvent` + 自定义 `JZUiActEvent`,
-  UI 线程在 `JZWin32Thread::run()` 的 `processEvents()` 环节消费 —— 零新增线程基础设施;
-- **信号跨线程回送**: `sigActionDone/sigSemanticChanged` 用 AutoConnection, 接收方在
-  AI 线程时自动 Queued —— JZObject 已支持;
-- **读操作**: `dumpSemanticTree` 在 UI 线程生成快照 (act/read 也统一走 UI 线程最简单,
-  第一版全部投递到 UI 线程, 避免锁)。
+控件自身的 `aiRole/aiText/aiName/aiActions/aiRangeValue/aiItems` 是唯一真源，
+`dumpSemanticTree` 负责序列化；MCP 的 `get_ui_state`/`ui_invoke`/`ui_screenshot` 全部经
+driver 取树、解析目标、查动作清单、取帧与投递事件，不再各自实现一套路由。
+
+线程模型:
+- 取帧/控件树/`aiDriver()` 首次调用须在窗口线程（`JZObject` 构造绑定当前线程）；
+- `postEvent` 走 `JZApplication::postEvent(window, ev)`，任意线程可调，窗口线程按类型
+  分发（mouse 命中测试 / key 焦点链 / close / 自定义事件落到重写的 `event()`）；
+- `sendEvent` 同步派发，宜在窗口线程；跨线程会等待窗口线程处理完。
 
 ### L3 协议层 — 标准出口
 
-1. **MCP tools** (JZUiMcpBridge, 组合 JZMcpServer + JZUiDriver):
+1. **MCP tools** (全局唯一的 `JZUiMcpBridge`, 组合 JZMcpServer + 各窗口的 `JZAiDriver`):
+   由 `JZDriver::init()` 按环境变量启动 (`JZ_UI_MCP_PORT` / `JZ_UI_MCP_WINDOW`), 不传窗口 = 跟随当前活动窗口;
    - `ui_dump_tree` — 全量/子树语义树;
    - `ui_read(selector)` — 节点详情;
    - `ui_act(selector, action, args)` — 调动作 (带权限检查);
@@ -242,10 +246,10 @@ JZAgent 需要的小改造: 流式增量信号 (processResponseDelta 已有, 确
 
 ## 3. 安全与权限
 
-- **默认只读**: dump/read 永远开放; act 类动作需 `JZUiDriver::setActionsEnabled(true)` 显式开;
+- **默认只读**: 语义树/取帧只读开放; 写操作经 MCP `ui_invoke` 显式调用;
 - **危险动作确认**: schema 里标 `"confirm": true` 的动作 → 自动弹 JZMessageBox (UI 线程天然能弹);
 - **审计**: 每次 act 落一条日志 (时间/selector/action/args/结果), 复用 JZDebug;
-- **作用域**: JZUiDriver 绑定单个 JZWindow, 跨窗口要显式注册 —— 对话框默认不被外部 agent 驱动。
+- **作用域**: 每个 JZAiDriver 绑定一个 JZWindow, 跨窗口由 MCP 的 `ui_activate_window` 切换目标。
 
 ---
 

@@ -62,13 +62,14 @@ int app_main(int argc, char* argv[])
     ui.main->showMaximized();
 
 #ifdef HAS_JZMcpServer
-    // AI-Native: 起 MCP server(读 get_ui_state/ui_screenshot + 写 ui_invoke), 供外部自动化驱动。
+    // AI-Native: 全局唯一 MCP server(读 get_ui_state/ui_screenshot + 写 ui_invoke), 供外部自动化驱动。
     // ⚠ 端口与 test_widget(9602)错开: 两个示例可能同时开着。
-    JZUiMcpBridge mcp(ui.main);
-    mcp.core()->setInstructions(
+    JZUiMcpBridge* mcp = JZUiMcpBridge::instance();
+    mcp->setTarget(ui.main);   // 固定目标; 不固定则跟随当前活动窗口
+    mcp->core()->setInstructions(
         "BTEServer 界面骨架的自动化工具。先 ui_windows/get_ui_state 看控件树(className/viewId/"
         "boundsInScreen/能力位), 再 ui_invoke 驱动交互, ui_screenshot 截图核对。");
-    if (!mcp.listenHttp("127.0.0.1", 9603))
+    if (!mcp->listenHttp("127.0.0.1", 9603))
         return 1;
 #endif
 

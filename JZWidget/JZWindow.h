@@ -7,6 +7,7 @@
 
 class JZWindowBackend;
 class JZWin32WindowBackend;
+class JZAiDriver;
 
 // 顶层窗口 = 平台窗口后端 + 根控件。
 //   - 组合一个 JZDisplayDevice (渲染调度), 自身作为渲染树根;
@@ -101,6 +102,11 @@ public:
     void setWindowBackend(JZWindowBackend* backend);
     JZWindowBackend* windowBackend() const { return m_backend; }
 
+    // AI 驱动: 每窗口一个, 首次调用时懒建 (parent=this, 随窗口销毁)。
+    // 统一提供控件树/每控件 AI 操作、取帧与事件注入; ⚠ 首次调用须在窗口线程
+    // (JZObject 构造绑定当前线程)。
+    JZAiDriver* aiDriver();
+
     // ---- 坐标 / 取帧 (口径都由后端决定, 见 JZWindowBackend) ----
     // 客户区逻辑坐标 <-> 屏幕逻辑坐标。真窗口走 ClientToScreen; 虚拟窗口 = 桌面坐标。
     // ⚠ JZWidget::mapToGlobal / 命中测试 / 归一化 rect 全都建立在这两个上面 ——
@@ -148,14 +154,6 @@ public:
     // 窗口级动作: **不在控件父子链上**的 action 从这里交出来参与分发。典型是菜单栏里的菜单项
     // (它们挂在 JZMenu 上) —— 由 JZMainWindow override 提供; 普通窗口默认没有。
     virtual std::vector<JZObjectPointer> extraActions() const;
-
-    // ---- 输入屏蔽 (全屏蒙版, AI 操作期间) ----
-    // 设置 gate 后, gate 可见期间本窗口丢弃真实用户的鼠标/键盘/IME 输入, 只放行
-    // gate 自身子树 (如蒙版上的"取消"按钮); Esc 会交给 gate 处理 (= 取消)。
-    // gate==nullptr 解除屏蔽。AI 合成的程序化鼠标事件 (JZMouseEvent::setProgrammatic)
-    // 不受屏蔽, 保证 AI 点击能穿过蒙版落到目标控件。
-    void setInputGate(JZWidget* gate);
-    JZWidget* inputGate() const { return m_inputGate; }
 
     // 是否活动窗口: 平台窗口持有键盘焦点 (真窗口 = WM_SETFOCUS / WM_KILLFOCUS;
     // 虚拟桌面 = 桌面管理器切换活动窗口) 维护。
@@ -335,6 +333,7 @@ protected:
 
     JZDisplayDevice* m_device = nullptr;
     JZWindowBackend* m_backend = nullptr;   // 平台后端 (所有权在本窗口)
+    JZAiDriver* m_aiDriver = nullptr;       // AI 门面 (懒建, parent=this)
     bool m_topLevelWindow = true;       // 是否登记进 app 顶层窗口表 (见 setTopLevelWindow)
     bool m_windowCreated = false;       // 平台窗口是否已创建 (惰性, showEvent 触发)
     bool m_painting = false;            // 正在 doPaint (挡"绘制中又被同步调进来"的重入)
@@ -345,14 +344,13 @@ protected:
 
     bool m_dispatchingKey = false;      // 正在派发键/IME 事件 (挡 event() 的递归, 见 JZWindow::event)
 
-    // ---- 窗口级的"控件引用" (下面四个都是**裸指针**, 生命周期不归窗口管) ----
+    // ---- 窗口级的"控件引用" (下面三个都是**裸指针**, 生命周期不归窗口管) ----
     // ⚠ 控件只能通过 delete 销毁 ⇒ 一定会走 ~JZWidget; 换父也会走 setParentWidget。
-    //   这两个入口都调 dropWidget(this) 把下面四个摘干净, 所以不存在第三条"控件离开窗口"的路。
+    //   这两个入口都调 dropWidget(this) 把下面三个摘干净, 所以不存在第三条"控件离开窗口"的路。
     //   新增同类成员时: 往 dropWidget 里加一行 (那里是集中处理), 别只在窗口析构时清 ——
     //   栈上 `JZWindow w; JZWidget c(&w);` 是 c 先析构, 窗口还活着却指着已释放的控件。
     JZWidget* m_focusWidget = nullptr;  // 当前焦点控件 (接收键盘/IME)
     JZWidget* m_mouseGrabber = nullptr; // 鼠标抓取控件 (grabMouse 后所有鼠标事件直发它)
-    JZWidget* m_inputGate = nullptr;    // 输入屏蔽层 (setInputGate; 可见期间丢真实输入)
     JZWidget* m_hoverWidget = nullptr;  // 当前悬停的最深控件 (updateHover 派发 enter/leave)
     bool m_hasWindowFocus = false;      // 窗口是否有键盘焦点 (平台焦点消息回报)
     bool m_imeGotResult = false;        // 本次组字是否已由 ResultStr 上屏

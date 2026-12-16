@@ -470,16 +470,6 @@ void JZBrowserWindowBackend::updateCursor(JZWindow* w)
     if (!target)
         target = w;
 
-    // 全屏蒙版期间: 蒙版下方一律默认箭头(不露出下层控件的光标)
-    if (w->inputGate() && w->inputGate()->isVisible() && target != w->inputGate()) {
-        bool inGate = false;
-        for (JZWidget* p = target; p; p = p->parentWidget()) {
-            if (p == w->inputGate()) { inGate = true; break; }
-        }
-        if (!inGate)
-            target = w;
-    }
-
     const std::string cursor = cssCursorName(target->cursor().shape());
     MAIN_THREAD_EM_ASM({
         _jzBrowserMainCall($0, $1, $2, 0, 0);   // JZ_BM_SetCursor, a0 = char* 指针
@@ -499,7 +489,7 @@ void JZBrowserWindowBackend::setCapture(JZWindow* w, bool on)
 int JZBrowserWindowBackend::execModal(JZWindow* w, bool disableOwner)
 {
     // wasm 跑在浏览器主线程上, 不能阻塞(阻塞会把渲染与输入一起冻住)。
-    // 模态语义改由 JZWindow::setInputGate(全屏蒙版) + 页面内状态机实现, 这里直接返回。
+    // 模态语义由页面内状态机/调用方管理, 这里直接返回。
     (void)w;
     (void)disableOwner;
     return 0;

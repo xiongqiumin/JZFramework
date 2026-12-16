@@ -42,11 +42,6 @@ public:
     //   (ev->modifiers() & JZKeyEvent::CtrlModifier) != 0
     uint32_t modifiers() const { return m_modifiers; }
 
-    // 程序化 (框架/AI/测试) 合成注入的输入: 分发时不受全屏蒙版输入屏蔽限制
-    // (蒙版只挡真实用户, 不挡 AI 自己的点击)。默认 false = 真实用户输入。
-    bool isProgrammatic() const { return m_programmatic; }
-    void setProgrammatic(bool on) { m_programmatic = on; }
-
 private:
     MouseType m_mouseType;
     Button m_button;
@@ -54,7 +49,6 @@ private:
     JZPoint m_localPos;
     int m_wheelDelta = 0;
     uint32_t m_modifiers = JZKeyEvent::NoModifier;
-    bool m_programmatic = false;
 };
 
 #endif // JZ_MOUSE_EVENT_H_

@@ -30,6 +30,8 @@ public:
     int  maximum() const;
     void setValue(int v);
     int  value() const;
+    // AI 语义: 可被自动化直接设值
+    std::vector<JZAiAction> aiActions() const override { return {{"setValue", "number 新值"}}; }
     void setSingleStep(int step);
     int  singleStep() const;
     void setPageStep(int step);

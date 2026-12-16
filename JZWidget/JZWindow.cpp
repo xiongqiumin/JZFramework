@@ -3,9 +3,10 @@
 // JZWindowBackend (真窗口 = JZWin32WindowBackend; 虚拟桌面 = JZVirtualWindowBackend)。
 //
 // 这里留下的是"窗口的**行为**": 控件树/布局、命中测试、事件分发(鼠标/键盘/IME/焦点)、
-// 悬停跟踪、输入蒙版、焦点与 IMC 语义、关闭流程、绘制调度 —— 两个平台共用同一份,
+// 悬停跟踪、焦点与 IMC 语义、关闭流程、绘制调度 —— 两个平台共用同一份,
 // 于是"虚拟窗口与真实窗口行为一致"是结构上保证的, 不是两边各写一遍去对齐。
 #include "JZWindow.h"
+#include "JZAiDriver.h"
 #include "JZAction.h"        // 动作快捷键分发(见 dispatchShortcut)
 #include "JZKeySequence.h"   // 快捷键文本 <-> (键码, 修饰键)
 #include "JZWindowBackend.h"
@@ -94,6 +95,13 @@ if (jzApp)
 
     delete m_device;
     m_device = nullptr;
+}
+
+JZAiDriver* JZWindow::aiDriver()
+{
+    if (!m_aiDriver)
+        m_aiDriver = new JZAiDriver(this, this);   // 懒建, 随窗口销毁
+    return m_aiDriver;
 }
 
 // ==================== 平台后端 ====================
@@ -296,25 +304,6 @@ bool JZWindow::filterPopupPress(int screenX, int screenY)
     return !insideAny;
 }
 
-// ==================== 输入屏蔽 (全屏蒙版) ====================
-void JZWindow::setInputGate(JZWidget* gate)
-{
-    m_inputGate = gate;
-    // 屏蔽上闸期间正在组字的输入法应整体取消, 否则组字窗口/上屏状态悬空
-    if (gate && m_focusWidget && m_focusWidget->imeEnabled())
-        cancelImeComposition();
-}
-
-// hit 是否等于 gate 自身或位于其子树内 (全屏蒙版只放行自身子树, 如"取消"按钮)
-static bool jzWindowHitInGate(JZWidget* hit, JZWidget* gate)
-{
-    for (JZWidget* w = hit; w; w = w->parentWidget()) {
-        if (w == gate)
-            return true;
-    }
-    return false;
-}
-
 // 按当前光标位置 SetCursor: 取目标控件的生效光标 JZWidget::cursor()
 // (自身 setCursor 或沿父链继承, 全无则箭头)。实际动作在后端 (它有系统光标)。
 void JZWindow::applyMouseCursor()
@@ -403,9 +392,9 @@ void JZWindow::dropWidget(JZWidget* w)
         focusChanged = true;
     }
 
-    // 其余三个没有副作用, 用表驱动: 以后新增同类成员只要往数组里加一项,
-    // 不会出现"加了成员忘了在四个 if 里补一行"这种漏。
-    JZWidget** refs[] = { &m_mouseGrabber, &m_inputGate, &m_hoverWidget };
+    // 其余两个没有副作用, 用表驱动: 以后新增同类成员只要往数组里加一项,
+    // 不会出现"加了成员忘了在 if 里补一行"这种漏。
+    JZWidget** refs[] = { &m_mouseGrabber, &m_hoverWidget };
     for (JZWidget** ref : refs) {
         if (*ref == w)
             *ref = nullptr;
@@ -579,20 +568,9 @@ bool JZWindow::onWindowProcess(JZEvent* event)
 // 鼠标: 命中测试定位最深可见控件, 回填 localPos 后投递; 左键按下同时切换焦点。
 bool JZWindow::dispatchMouse(JZMouseEvent* ev)
 {
-    // ---- 全屏蒙版输入屏蔽 (AI 操作期间) ----
-    // 丢弃真实用户的鼠标 (按/放/移/滚轮), 只放行蒙版自身子控件 (取消按钮);
-    // AI 合成的程序化点击 (isProgrammatic) 不受限制, 可穿透蒙版落到目标控件;
-    // 鼠标抓取 (拖拽) 进行中不屏蔽: 抓取中的 move/up 必须完整送达, 否则拖死。
-    if (m_inputGate && m_inputGate->isVisible() && !ev->isProgrammatic() && !m_mouseGrabber) {
-        JZWidget* hit = hitTest(ev->globalPos());
-        if (!hit || !jzWindowHitInGate(hit, m_inputGate))
-            return true;   // 事件丢弃, 不外泄到蒙版下的控件
-    }
-
-    // 悬停跟踪: mouseMove 命中控件变化时派发 enter/leave (拖拽抓取 / AI 蒙版期间不跟踪,
+    // 悬停跟踪: mouseMove 命中控件变化时派发 enter/leave (拖拽抓取期间不跟踪,
     // 避免弹层/提示在错误时机弹出)。press/release/wheel 不改悬停态。
-    if (!m_mouseGrabber && !(m_inputGate && m_inputGate->isVisible()) &&
-        ev->mouseType() == JZMouseEvent::Move) {
+    if (!m_mouseGrabber && ev->mouseType() == JZMouseEvent::Move) {
         updateHover(hitTest(ev->globalPos()));
     }
 
@@ -643,15 +621,8 @@ bool JZWindow::dispatchMouse(JZMouseEvent* ev)
 //   · 不抢焦点 (手势不该像点击那样把焦点搬走);
 //   · 不改悬停态 (没有"光标"。指针 hover 由 mouseMove 那条路维护);
 //   · 从命中控件沿父链逐级向上, 未被 accept 的继续 (外层滚动区/容器才有机会接)。
-// 全屏蒙版(AI 操作期间)照样屏蔽真实手势: 蒙版外的位置直接丢弃。
 bool JZWindow::dispatchGesture(JZGestureEvent* ev)
 {
-    if (m_inputGate && m_inputGate->isVisible()) {
-        JZWidget* hit = hitTest(ev->globalPos());
-        if (!hit || !jzWindowHitInGate(hit, m_inputGate))
-            return true;   // 丢弃, 不外泄到蒙版下的控件
-    }
-
     for (JZWidget* w = hitTest(ev->globalPos()); w; w = w->parentWidget()) {
         // 顶层内容控件的 parent 就是窗口自己: 继续冒泡会回到 JZWindow::event()
         // 再从 hitTest 重新分发同一手势 -> 无限递归(与滚轮冒泡同一个坑)。
@@ -673,17 +644,6 @@ bool JZWindow::dispatchGesture(JZGestureEvent* ev)
 // (Tab / Alt 菜单等系统默认行为)。
 bool JZWindow::dispatchKey(JZKeyEvent* ev)
 {
-    // ---- 全屏蒙版输入屏蔽 (AI 操作期间) ----
-    // 键盘整体丢弃 (焦点控件收不到), 仅 Esc = 取消: 交给蒙版自己处理。
-    if (m_inputGate && m_inputGate->isVisible()) {
-        if (ev->isPress() && ev->key() == Key_Escape) {
-            ev->ignore();
-            jzApp->sendEvent(m_inputGate, ev);
-            return ev->isAccepted();
-        }
-        return true;   // 其余按键全部丢弃
-    }
-
     for (JZWidget* w = m_focusWidget; w; w = w->parentWidget()) {
         ev->ignore();   // 每一级重新给处理机会
         jzApp->sendEvent(w, ev);   // 同步派发; 每级先过该控件的事件过滤器链
@@ -750,10 +710,6 @@ bool JZWindow::dispatchShortcut(JZKeyEvent* ev)
 // IME: 组字/上屏/候选事件只投递给焦点控件; 无焦点控件返回 false (交回系统)。
 bool JZWindow::dispatchIme(JZImeEvent* ev)
 {
-    // ---- 全屏蒙版输入屏蔽 (AI 操作期间) ----
-    if (m_inputGate && m_inputGate->isVisible())
-        return true;   // 丢弃 IME 组字/上屏 (蒙版期间焦点控件不允许进字)
-
     if (!m_focusWidget)
         return false;
     jzApp->sendEvent(m_focusWidget, ev);   // 同步派发, 过焦点控件的过滤器链

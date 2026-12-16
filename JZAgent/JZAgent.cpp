@@ -216,6 +216,8 @@ void JZAgent::reset()
     m_loopDetector.reset();
     m_textLoop.reset();
     m_pendingCalls.clear();
+    m_pendingToolTiming.clear();
+    m_toolStats.clear();   // 新任务从空统计开始
 }
 
 const LLMContext* JZAgent::context() const
@@ -941,6 +943,12 @@ void JZAgent::processToolCall(ToolCall& tool_call)
 {
     sigToolCall.emit(tool_call);
 
+    // 计时必须在调用工具前记: 工具不存在/参数解析失败都会同步回调 onToolCallResult。
+    ToolTiming timing;
+    timing.name = tool_call.function_name;
+    timing.startMs = JZPlatform::getTickCountMs();
+    m_pendingToolTiming[tool_call.id] = timing;
+
     // 先记下"这一步调用了什么" —— 结果要等工具返回才知道, 而工具可能同步回调
     // (工具不存在/参数解析失败都是同步 onToolCallResult), 所以必须在调用之前记。
     {
@@ -1459,6 +1467,23 @@ const JZAgentTool* JZAgent::tool(const std::string &name) const
 
 void JZAgent::onToolCallResult(const ToolCallResult &response)
 {
+    // 工具耗时按工具名累加: 只算拿到结果的调用(取消/中止没回来的不计),
+    // 结果 id 只会消费一次, 避免同步回调+外部补发重复计数。
+    auto timingIt = m_pendingToolTiming.find(response.id);
+    if (timingIt != m_pendingToolTiming.end())
+    {
+        int64_t ms = JZPlatform::getTickCountMs() - timingIt->second.startMs;
+        if (ms < 0)
+            ms = 0;
+        JZAgentToolStat &stat = m_toolStats[timingIt->second.name];
+        ++stat.count;
+        stat.totalMs += ms;
+        if (ms > stat.maxMs)
+            stat.maxMs = ms;
+        stat.lastMs = ms;
+        m_pendingToolTiming.erase(timingIt);
+    }
+
     auto it = m_pendingTools.find(response.id);
     if(it != m_pendingTools.end())
     {
@@ -1596,6 +1621,7 @@ void JZAgent::llmEnd(bool notify)
     m_loopDetector.reset();
     m_textLoop.reset();
     m_pendingCalls.clear();
+    m_pendingToolTiming.clear();   // 没回来的工具不计入耗时
     m_pendingToolRound.reset();
 
     m_state = State::Idle;

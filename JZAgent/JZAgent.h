@@ -1,6 +1,7 @@
 #ifndef JZ_AGENT_H_
 #define JZ_AGENT_H_
 #include <atomic>
+#include <map>
 #include <memory>
 
 #include "JZNetworkAccessManager.h"
@@ -16,6 +17,18 @@ struct JZFRAMEWORK_API SkillDefine
     std::string name;
     std::string tips;
     std::string usage;
+};
+
+// 单个工具的调用统计: 次数 + 累计/最大/最近一次耗时(毫秒)。
+// 只统计"发出调用且拿到结果"的工具; 被取消/中止没回来的不计。
+struct JZFRAMEWORK_API JZAgentToolStat
+{
+    int count = 0;
+    int64_t totalMs = 0;
+    int64_t maxMs = 0;
+    int64_t lastMs = 0;
+
+    double avgMs() const { return count > 0 ? double(totalMs) / count : 0.0; }
 };
 
 // 单轮(或多轮累计)的 token 用量。
@@ -416,6 +429,9 @@ public:
     std::vector<std::string> skillNames() const;
     // 已注册的工具名(本地 + MCP + 宿主额外工具, 顺序即注册顺序), 供卡片/排障展示
     std::vector<std::string> toolNames() const;
+    // 按工具名分开的调用统计(次数/累计耗时/峰值)。只在本会话内累计, reset() 清空。
+    typedef std::map<std::string, JZAgentToolStat> ToolStatMap;
+    const ToolStatMap& toolStats() const { return m_toolStats; }
     JZResult<SkillDefine> loadSkill(std::string skill_name, const std::string& skill_path);
 
     std::string errorString();
@@ -579,6 +595,15 @@ protected:
         std::string args;
     };
     std::map<std::string, PendingCall> m_pendingCalls;
+
+    // 工具耗时: 调用发出时按 id 记开始时间(工具可能同步回调), 结果回来时按工具名累加。
+    struct ToolTiming
+    {
+        std::string name;
+        int64_t startMs = 0;
+    };
+    std::map<std::string, ToolTiming> m_pendingToolTiming;
+    ToolStatMap m_toolStats;
 
     // assistant(tool_calls) 先暂存, 等所有 tool result 到齐再整批入 history ——
     // history 里不允许出现"带未执行工具调用的 assistant"这种中间态。

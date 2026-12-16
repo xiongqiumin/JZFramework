@@ -121,6 +121,39 @@ static std::string sec1(int64_t ms)
     return std::string(buf);
 }
 
+// 工具耗时按调用总计降序展示(同工具聚合, 便于一眼看出瓶颈)。
+// withPeak=true 时额外给均值/峰值, 用于最终汇总; 单用例只给次数/累计。
+static std::string toolStatsText(const JZAgent::ToolStatMap &stats, bool withPeak)
+{
+    std::vector<std::pair<std::string, const JZAgentToolStat*>> rows;
+    rows.reserve(stats.size());
+    for (const auto &kv : stats)
+        rows.push_back(std::make_pair(kv.first, &kv.second));
+    std::sort(rows.begin(), rows.end(), [](const std::pair<std::string, const JZAgentToolStat*> &a,
+                                          const std::pair<std::string, const JZAgentToolStat*> &b) {
+        if (a.second->totalMs != b.second->totalMs)
+            return a.second->totalMs > b.second->totalMs;
+        return a.first < b.first;
+    });
+
+    std::string out;
+    char buf[192];
+    for (const auto &row : rows)
+    {
+        if (!out.empty())
+            out += ", ";
+        if (withPeak)
+            snprintf(buf, sizeof(buf), "%s %d次/%ss (均 %ss, 峰 %ss)", row.first.c_str(),
+                     row.second->count, sec1(row.second->totalMs).c_str(),
+                     sec1((int64_t)row.second->avgMs()).c_str(), sec1(row.second->maxMs).c_str());
+        else
+            snprintf(buf, sizeof(buf), "%s %d次/%ss", row.first.c_str(),
+                     row.second->count, sec1(row.second->totalMs).c_str());
+        out += buf;
+    }
+    return out.empty() ? std::string("-") : out;
+}
+
 // 占位符替换(定义在文件后部, 提前声明以便 CliTest 内联使用)
 static void str_replace(std::string &s, const std::string &from, const std::string &to);
 
@@ -218,6 +251,8 @@ struct CaseResult
     double predMs = 0;
     int draftN = 0;            // MTP/投机采样草稿数
     int draftAccepted = 0;     // MTP/投机采样被接受数
+    // JZAgent 按工具名分开的调用统计(次数/累计耗时/峰值), 任务结束时从 agent 拷出
+    JZAgent::ToolStatMap toolStats;
     std::string lastStatus;
     std::string lastVerifyOutput;
     std::string lastAgentError;
@@ -654,6 +689,7 @@ protected:
     {
         if (!agent)
             return;
+        m_agent = agent;   // 任务回包前仍活着, onSubmitDone 从它取工具耗时
         // 思考/回复是流式增量: 攒起来, 遇到别的事件或用例结束再整段打, 免得一个 token 一行
         connect(&agent->sigThinking, this, [this](const std::string &s) { m_thinkBuf += s; });
         connect(&agent->sigReply, this, [this](const std::string &s) { m_sayBuf += s; });
@@ -753,6 +789,18 @@ protected:
         }
         m_totalLlmMs += m_result.llmMs;
 
+        // 任务对象一次性, agent 随后会被销毁 —— 在回包里把工具耗时拷出来(按名字聚合)。
+        if (m_agent)
+            m_result.toolStats = m_agent->toolStats();
+        for (const auto &kv : m_result.toolStats)
+        {
+            JZAgentToolStat &dst = m_totalToolStats[kv.first];
+            dst.count += kv.second.count;
+            dst.totalMs += kv.second.totalMs;
+            dst.maxMs = std::max(dst.maxMs, kv.second.maxMs);
+            dst.lastMs = kv.second.lastMs;
+        }
+
         finishCase();
     }
 
@@ -789,6 +837,8 @@ protected:
             : std::string();
         jzDebug().nospace() << "     LLM " << sec1(r.llmMs).c_str() << "s" << speed.c_str()
                             << mtp.c_str();
+        if (!r.toolStats.empty())
+            jzDebug().nospace() << "     工具 " << toolStatsText(r.toolStats, false).c_str();
         if (!r.passed && !r.lastAgentError.empty())
             jzDebug().nospace() << "    agentError: " << r.lastAgentError.substr(0, 400);
         if (!r.passed && !r.lastVerifyOutput.empty())
@@ -800,6 +850,7 @@ protected:
         if (m_cli)
             m_cli->deleteLater();
         m_cli = nullptr;
+        m_agent = nullptr;
 
         size_t next = m_idx + 1;
         if (next < m_cases.size())
@@ -889,6 +940,9 @@ protected:
                                 << " = " << (m_totalDraftAccepted * 100.0 / m_totalDraft) << "%";
         jzDebug().nospace() << "耗时分解: 总=" << sec1(m_benchTimer.elapsed()).c_str() << "s"
                             << "  LLM=" << sec1(m_totalLlmMs).c_str() << "s";
+        if (!m_totalToolStats.empty())
+            jzDebug().nospace() << "工具耗时(全部用例): "
+                                << toolStatsText(m_totalToolStats, true).c_str();
         jzDebug() << "=====================================================";
 
         m_loop->quit();
@@ -1071,6 +1125,7 @@ protected:
     std::string m_dataDir;
 
     JZAgentCli *m_cli = nullptr;
+    JZAgent *m_agent = nullptr;      // 当前用例的 agent(仅任务期内有效, 用于取工具耗时)
     JZProcess *m_daemon = nullptr;   // 本用例的后台服务(daemon 字段拉起), finishCase() 时杀掉
     int64_t m_llmStartMs = 0;
 
@@ -1089,6 +1144,7 @@ protected:
     double m_totalPredMs = 0;     // 全部用例累计生成耗时(llama.cpp)
     int m_totalDraft = 0;         // 全部用例累计投机采样草稿数
     int m_totalDraftAccepted = 0; // 全部用例累计投机采样被接受数
+    JZAgent::ToolStatMap m_totalToolStats;  // Σ各用例, 按工具名分开
     int m_maxContextTokens = -1;  // 各用例"最后一轮上下文"的最大值(用例会话互相独立, 只报最大)
     std::string m_maxContextName;
     int64_t m_totalLlmMs = 0;

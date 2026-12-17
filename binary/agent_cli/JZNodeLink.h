@@ -25,7 +25,7 @@ class JZTimer;
 //
 // 职责:
 //   - 按配置连一台 node(带 token 握手), 断线按 1/2/4/…/30s 退避重连;
-//   - 一次只允许一条 exec 在飞(设备上并跑只会互相拖死), 忙时直接拒绝;
+//   - 允许多条 exec 并发在飞, 每条占节点一台独立终端(session 轮转); 全部占满才拒绝;
 //   - 超时双保险: 本地定时器到点发 execCancel 并本地收口, node 侧也有 timeoutMs 兜底。
 //
 // 多台 node 由 JZAgentCli 管理, 对模型只暴露一个 remote_ssh 工具(按 host 路由)。
@@ -80,8 +80,10 @@ public:
 
     const Config &config() const { return m_config; }
     bool online() const { return m_online; }
-    // 前台在飞或还有后台命令没结束都算忙(后台也算占用并发额度, 见节点侧 maxConcurrent)
-    bool busy() const { return m_pending != nullptr || !m_bgRuns.empty(); }
+    // 还有命令在飞(前台或后台)就算忙; 仅作状态展示, exec 不再据此拒绝
+    bool busy() const { return !m_pending.empty() || !m_bgRuns.empty(); }
+    // 与节点 maxSessions 对齐的并发上限: 每条命令占一台终端, 轮转复用
+    static const int kMaxConcurrentRuns = 8;
     const std::string &lastError() const { return m_lastError; }
     const std::string &nodeName() const { return m_nodeName; }
     const std::string &rootDir() const { return m_rootDir; }
@@ -97,8 +99,8 @@ public:
     // 跑一条命令。owner 标识发起它的任务队列, 取消时只停该队列的命令。
     // background=true: 节点立刻回 started(结果待查), 之后用 query()/cancelRun()。
     // cwd 空 = 节点工作区根(每条命令都从它开始, 节点侧无状态执行); 工具面不再传 cwd。
-    // session 省略 = 按 owner 自动分配(工具面不再暴露 session, 这里留出协议层/内部调用能力)。
-    // 返回 false = 没发起(离线 / 正忙), error 有原因。
+    // session 省略 = 从空闲终端里轮转分配一台(工具面不暴露 session); 显式指定则独占那台。
+    // 返回 false = 没发起(离线 / 并发已满), error 有原因。
     bool exec(const std::string &command, const std::string &cwd, int timeoutMs, bool background,
               const void *owner, const ExecCallback &cb, std::string &error,
               const std::string &session = std::string());
@@ -122,9 +124,13 @@ protected:
     void onConnected();
     void onDisconnected();
     void onPacket(JZNetPackPtr pack);
-    void finishPending(const ExecResult &result, bool notify);
+    void finishPending(const std::string &runId, const ExecResult &result, bool notify);
     void finishQuery(const QueryResult &result, bool notify);
+    // 选一台当前空闲的终端(session); 全占满返回空串
+    std::string acquireSession();
     void scheduleReconnect();
+    // 常驻看门狗(1s): 不在线、且当前不是"连接中/已连接"状态时就发起连接
+    void ensureConnected();
     // 保活: 5s 一次 ping。node 侧 20s 收不到就当作本端掉线 —— kill 在跑的命令 + 关连接,
     // 这正是 shell 的语义(终端没了, 前台任务跟着死), 不做断线续跑。
     void sendPing();
@@ -136,9 +142,11 @@ protected:
     // 把在途任务逐个判失败(FileTrans 会发 sigTaskFinished)。
     JZNetFileTrans m_fileTrans;
     JZNetClient *m_client = nullptr;
-    JZTimer *m_reconnectTimer = nullptr;
+    JZTimer *m_reconnectTimer = nullptr;   // 常驻连接看门狗(1s)
     JZTimer *m_pingTimer = nullptr;   // 保活(仅 online 时跑)
     int m_retryMs = 1000;         // 退避(1/2/4/…/30s)
+    int64_t m_nextRetryMs = 0;    // 下一次允许重连的时间(ms since epoch)
+    int64_t m_connectAtMs = 0;    // 最近一次 connectToNode 发起时间(判断连接中是否卡死)
     // 连接代际: 每次 onConnected 自增。hello 的 3s 超时/日志都要先比对它 ——
     // 否则旧连接的定时器可能在新连接刚建好时触发, 把新连接掐掉。
     int m_connGen = 0;
@@ -155,22 +163,22 @@ protected:
     struct Pending
     {
         std::string runId;
-        std::string session;           // 落到节点上的哪个终端(每个任务队列一台)
+        std::string session;           // 落到节点上的哪台终端(每条命令独占一台)
         ExecCallback cb;
         JZTimer *timer = nullptr;
         int timeoutMs = 0;
         const void *owner = nullptr;   // 发起队列; 仅做身份比较, 不解引用
     };
-    std::unique_ptr<Pending> m_pending;
+    // runId -> 在飞的前台命令。多条并发各占一条, 结果按 runId 路由
+    std::map<std::string, std::unique_ptr<Pending>> m_pending;
 
-    // 发起方(任务队列) -> 节点上的 session 名。每个队列一台独立终端: 各自的 cwd/export
-    // 不会串到别的任务(以前的单终端是全局共享的 shell, 一个任务的 cd 会影响下一个)。
-    std::string sessionFor(const void *owner);
-    std::map<const void *, std::string> m_ownerSession;
-    int m_sessionGen = 0;
-
-    // 后台运行: runId -> 发起队列。留着是为了 busy() 与按 owner 取消(节点侧在跑)。
-    std::map<std::string, const void *> m_bgRuns;
+    struct BgRun
+    {
+        const void *owner = nullptr;   // 发起队列, 用于按 owner 取消
+        std::string session;           // 占着的终端, 归还给 acquireSession 用
+    };
+    // 后台运行: runId -> {发起队列, 终端}。后台也占一台终端直到节点回"结束"
+    std::map<std::string, BgRun> m_bgRuns;
 
     struct QueryPending
     {
@@ -229,8 +237,9 @@ private:
     std::string m_nodeList;
     std::string m_workspace;              // 本机工作区(local 相对路径的基准)
     std::set<JZNodeLink *> m_connected;   // 已接过 sigTaskFinished 的节点(每条连接只连一次)
-    // FileTrans taskId -> done(ok, ListDir 结果); 收尾/超时后移除
-    std::map<int, std::function<void(bool, const std::vector<std::string> &)>> m_waits;
+    // (节点, FileTrans taskId) -> done(ok, ListDir 结果); 收尾/超时后移除。
+    // ⚠ 每条连接的 FileTrans 各自从 0 计 taskId, 跨节点并发会撞号 —— 必须带上节点作 key。
+    std::map<std::pair<JZNodeLink *, int>, std::function<void(bool, const std::vector<std::string> &)>> m_waits;
 };
 
 #endif // !JZ_NODE_LINK_H_

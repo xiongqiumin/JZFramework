@@ -4609,8 +4609,11 @@ void JZAgentHttpServer::onApiTaskCancel(JZHttpServerClient *client, const JZHttp
         return;
     }
 
-    auto pit = m_taskWaiters.find(taskId);
-    if (pit == m_taskWaiters.end())
+    // ⚠ 不能以 m_taskWaiters 为"任务还在跑"的判据: 网页提交一律 returnImmediately=true
+    // (waiter=nullptr, 根本不登记), 群聊/工具提交也不登记 —— 只按 waiter 找会让网页的
+    // "取消任务"永远 404。真正的判据是任务记录处于 working 且对应 cli 在线。
+    JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId);
+    if (!rec || !isWorkingState(rec->state))
     {
         Json::Value e(Json::objectValue);
         e["error"] = "没有这个在跑的任务: " + taskId;
@@ -4618,18 +4621,22 @@ void JZAgentHttpServer::onApiTaskCancel(JZHttpServerClient *client, const JZHttp
         return;
     }
 
-    const uint64_t conn = m_cliLink->connOf(pit->second.agentId);
-    if (conn != 0 && m_cliLink->hasHub())
+    const uint64_t conn = m_cliLink->connOf(rec->agentId);
+    if (conn == 0 || !m_cliLink->hasHub())
     {
-        JZHubPackTaskCancel cancel;
-        cancel.taskId = taskId;
-        m_cliLink->sendPack(conn, &cancel);
+        Json::Value e(Json::objectValue);
+        e["error"] = "任务对应的 cli 不在线, 无法取消: " + taskId;
+        respondJson(client, req, 409, e);
+        return;
     }
+
+    JZHubPackTaskCancel cancel;
+    cancel.taskId = taskId;
+    m_cliLink->sendPack(conn, &cancel);
 
     // A2A CancelTask: 返回更新后的 Task, 且**不保证真的取消成功**(可能刚好已跑完)。
     // 状态仍是非终态是对的, 前端要继续跟到终态, 不能自己把徽标改成 canceled。
-    JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId);
-    respondJson(client, req, 202, rec ? m_cliLink->taskJson(*rec) : Json::Value(Json::objectValue));
+    respondJson(client, req, 202, m_cliLink->taskJson(*rec));
 }
 
 // 删除历史任务记录: 只删"已经不在跑"的, 在跑的要先取消(删了取消/收尾都找不到记录)。

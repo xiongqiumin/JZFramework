@@ -426,6 +426,10 @@ public:
 
 protected:
     void setupAgent();
+    // 把任务工具注册到指定 agent(主 agent 与 LLM 评审 sub-agent 共用同一套工具/工作区, 各自持有工具对象)
+    void registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *> *outTools);
+    // 给 LLM 评审 sub-agent 装配与主 agent 一致的工具/工作区, 并记录评审自己的工具调用日志
+    void prepareVerifyAgent(JZAgent *agent);
     // 工具白名单(bot 的 tools[]): 非 gated 恒 true; gated 按注册名精确匹配。
     // 注册(setupAgent)与"进群才挂"的群工具(runTask)共用同一套判定。
     bool toolAllowed(const std::string &name) const;
@@ -451,6 +455,8 @@ protected:
     // LLM 验证(verify.mode=llm): 用 JZVerifySubAgent 按提示词评测, 结论经 onVerifyDone 复用同一循环。
     void runLlmVerifyAsync();
     std::string buildVerifyEvidence() const;
+    // 开始一轮主 agent 执行(首次请求/验证失败喂回后): 记本轮起点并快照工具统计基线
+    void beginVerifyRound();
     void onLlmVerifyDone(bool ok, const JZVerifyResult &r, const std::string &err);
     void onLoopFinished();
 
@@ -552,6 +558,17 @@ protected:
     std::string m_verifyModel;
     std::string m_accumReply;
     std::string m_lastVerifyOutput;
+
+    // 评审 evidence 用的运行统计: 时间戳 + 每轮开始时的工具统计基线。
+    // 本轮工具调用/耗时直接从 m_agent->toolStats() 做差, 不逐次计数。
+    struct VerifyRunStats
+    {
+        int64_t taskStartMs = 0;     // 任务开始(首次请求前)
+        int64_t roundStartMs = 0;    // 本轮开始(首次请求/上次验证失败喂回前)
+        int64_t lastReplyAtMs = 0;   // 本轮回复完成时间(onLoopFinished 入口)
+        std::map<std::string, JZAgentToolStat> roundToolBase;
+    };
+    VerifyRunStats m_verifyRun;
 
     JZProcess *m_verifyProc = nullptr;
     bool m_verifyRunning = false;

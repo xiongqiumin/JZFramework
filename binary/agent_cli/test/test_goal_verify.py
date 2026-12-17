@@ -35,6 +35,10 @@ class GoalLlm(BaseHTTPRequestHandler):
     main_calls = 0
     judge_calls = 0
     fail_task = ""          # 回显到主 agent 的 prompt 里含它时, judge 恒 passed=false
+    judge_inputs = []       # 每次 judge 请求的 user 文本(evidence)
+    judge_systems = []      # 每次 judge 请求的 system prompt
+    tool_called = False     # GOAL-TOOL 用例: judge 是否已发出过工具调用
+    tool_saw_result = False
     lock = threading.Lock()
 
     def log_message(self, fmt, *args):
@@ -57,11 +61,10 @@ class GoalLlm(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
 
-    def _send_json_reply(self, content: str) -> None:
+    def _send_json_message(self, message: dict, finish: str = "stop") -> None:
         obj = {
             "id": "mock", "object": "chat.completion", "created": 0, "model": "mock",
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
-                         "finish_reason": "stop"}],
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
         }
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -72,6 +75,9 @@ class GoalLlm(BaseHTTPRequestHandler):
         self.wfile.write(data)
         self.wfile.flush()
 
+    def _send_json_reply(self, content: str) -> None:
+        self._send_json_message({"role": "assistant", "content": content})
+
     def do_GET(self):  # noqa: N802
         self.send_response(404)
         self.send_header("Content-Length", "0")
@@ -81,11 +87,45 @@ class GoalLlm(BaseHTTPRequestHandler):
         raw = self._read_body().decode("utf-8", "replace")
         is_stream = '"stream": true' in raw or '"stream":true' in raw
         if not is_stream:
-            # judge(JZVerifySubAgent, 非流式): 第一轮未通过, 第二轮通过
+            use_tool = "GOAL-TOOL" in raw
+            sys_txt = usr_txt = ""
+            try:
+                req = json.loads(raw)
+                for m in req.get("messages") or []:
+                    if m.get("role") == "system":
+                        sys_txt += str(m.get("content") or "")
+                    elif m.get("role") == "user":
+                        usr_txt += str(m.get("content") or "")
+            except Exception:  # noqa: BLE001
+                pass
             with GoalLlm.lock:
                 GoalLlm.judge_calls += 1
                 n = GoalLlm.judge_calls
+                GoalLlm.judge_systems.append(sys_txt)
+                GoalLlm.judge_inputs.append(usr_txt)
                 force_fail = bool(GoalLlm.fail_task) and GoalLlm.fail_task in raw
+                need_tool = use_tool and not GoalLlm.tool_called
+                if need_tool:
+                    GoalLlm.tool_called = True
+                elif use_tool and "GOAL-TOOL-EVIDENCE" in raw:
+                    GoalLlm.tool_saw_result = True
+            # GOAL-TOOL: 评审先调用 read_file 读工作区文件, 再给出最终结论
+            if need_tool:
+                self._send_json_message({
+                    "role": "assistant", "content": "",
+                    "tool_calls": [{
+                        "id": "verify_read_1", "type": "function",
+                        "function": {"name": "read_file",
+                                     "arguments": json.dumps({"path": "goal_probe.txt"})},
+                    }],
+                }, "tool_calls")
+                return
+            if use_tool:
+                self._send_json_reply(json.dumps({
+                    "passed": True, "reason": "已读工作区文件核验", "advice": "",
+                }, ensure_ascii=False))
+                return
+            # judge(JZVerifySubAgent, 非流式): 第一轮未通过, 第二轮通过
             if force_fail or n == 1:
                 self._send_json_reply(json.dumps({
                     "passed": False, "reason": "目标尚未达成",
@@ -181,9 +221,16 @@ def main(argv=None) -> int:
                                 os.path.dirname(agent_cli)))
         wait_online(port_http, "a1")
 
+        with open(os.path.join(ws, "goal_probe.txt"), "w", encoding="utf-8") as f:
+            f.write("GOAL-TOOL-EVIDENCE")
+
         # 1) Goal 成功路径: 第一次 judge 未通过 -> 喂回建议 -> 主 agent 第二轮 -> judge 通过
         GoalLlm.main_calls = 0
         GoalLlm.judge_calls = 0
+        GoalLlm.judge_inputs = []
+        GoalLlm.judge_systems = []
+        GoalLlm.tool_called = False
+        GoalLlm.tool_saw_result = False
         GoalLlm.fail_task = ""
         goal_prompt = "GOAL-OK 目标：完成一件事并验收通过"
         body = http_json(base + "/api/tasks", {
@@ -209,12 +256,27 @@ def main(argv=None) -> int:
         reply_evs = [e for e in (meta.get("events") or []) if e.get("type") == "verify"]
         assert len(reply_evs) >= 2, "缺少 verify 事件: %s" % [e.get("type") for e in (meta.get("events") or [])]
         assert "主 agent 第 2 轮输出" in artifact_text(done), artifact_text(done)[:300]
+        # 评审输入增强: 运行信息(轮次/时间/耗时/工具调用) + 评审拿到与主 agent 相同的工具
+        ev_all = "\n".join(GoalLlm.judge_inputs)
+        assert len(GoalLlm.judge_inputs) >= 2, GoalLlm.judge_inputs
+        assert "【运行信息】" in ev_all, ev_all[:400]
+        assert "轮次: 第 1/4 轮" in GoalLlm.judge_inputs[0], GoalLlm.judge_inputs[0][:300]
+        assert "轮次: 第 2/4 轮" in GoalLlm.judge_inputs[1], GoalLlm.judge_inputs[1][:300]
+        for key in ("任务开始:", "本轮开始:", "本轮耗时:", "任务累计耗时:", "本轮回复时间:"):
+            assert key in GoalLlm.judge_inputs[0], (key, GoalLlm.judge_inputs[0][:500])
+        assert "本轮工具调用: 0 次（本轮未调用任何工具）" in GoalLlm.judge_inputs[0], (
+            GoalLlm.judge_inputs[0][:800])
+        assert "【上一次验证输出(若有)】" in GoalLlm.judge_inputs[1], GoalLlm.judge_inputs[1][:800]
+        assert any("相同的工具" in s for s in GoalLlm.judge_systems), (
+            "评审 system prompt 未进入带工具契约: %s" % (GoalLlm.judge_systems[:1],))
         log("Goal 成功路径通过: main_calls=%d judge_calls=%d rounds=%s" % (
             GoalLlm.main_calls, GoalLlm.judge_calls, meta.get("rounds")))
 
         # 2) 最大迭代次数上限: maxVerifyRounds=1, judge 恒 false -> 终态失败且提示最大迭代次数
         GoalLlm.main_calls = 0
         GoalLlm.judge_calls = 0
+        GoalLlm.judge_inputs = []
+        GoalLlm.judge_systems = []
         GoalLlm.fail_task = "MAXFAIL"
         body2 = http_json(base + "/api/tasks", {
             "agentId": "a1",
@@ -236,6 +298,35 @@ def main(argv=None) -> int:
             "失败原因应说明达到最大迭代次数: %s" % json.dumps(done2.get("status"), ensure_ascii=False))
         log("最大迭代次数限制通过: judge_calls=%d state=%s" % (
             GoalLlm.judge_calls, state(done2)))
+
+        # 3) 评审 sub-agent 与主 agent 一致的工具/工作区: judge 自己调用 read_file 读工作区文件
+        GoalLlm.main_calls = 0
+        GoalLlm.judge_calls = 0
+        GoalLlm.judge_inputs = []
+        GoalLlm.judge_systems = []
+        GoalLlm.tool_called = False
+        GoalLlm.tool_saw_result = False
+        GoalLlm.fail_task = ""
+        body3 = http_json(base + "/api/tasks", {
+            "agentId": "a1",
+            "message": {"role": "ROLE_USER", "parts": [{"text": "GOAL-TOOL 读工作区文件核验"}]},
+            "verifyMode": "llm",
+            "maxVerifyRounds": 3,
+            "rootDir": fwd(ws),
+            "project": fwd(ws),
+            "returnImmediately": True,
+            "taskTimeoutMs": 60000,
+        }, 10.0)
+        tid3 = body3.get("id", "")
+        assert tid3, body3
+        done3 = wait_status(port_http, tid3, {"TASK_STATE_COMPLETED", "TASK_STATE_FAILED"}, 20.0)
+        assert state(done3) == "TASK_STATE_COMPLETED", (
+            "评审用工具的 Goal 任务未完成: %s" % json.dumps(done3.get("metadata"), ensure_ascii=False))
+        assert GoalLlm.tool_called, "评审没有调用 read_file 工具"
+        assert GoalLlm.tool_saw_result, "评审工具结果没有回给模型(第二次 judge 请求未带文件内容)"
+        assert GoalLlm.judge_calls >= 2, GoalLlm.judge_calls
+        log("评审工具/工作区对齐通过: judge_calls=%d main_calls=%d" % (
+            GoalLlm.judge_calls, GoalLlm.main_calls))
         return 0
     finally:
         kill_all(procs)

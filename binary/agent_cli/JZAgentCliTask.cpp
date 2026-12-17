@@ -176,6 +176,7 @@ static std::string logTextLine(const char *tag, const std::string &text)
 #include <sstream>
 #include <thread>
 #include <chrono>             // 历史记录的起止时间戳(nowMs)
+#include <ctime>              // 评审 evidence 的本地时间/时区
 
 using namespace std;
 
@@ -917,6 +918,7 @@ static std::string clipForModel(const std::string& out)
 
 void JZAgentCliTask::onLoopFinished()
 {
+    m_verifyRun.lastReplyAtMs = nowMs();   // 本轮主 agent 回复完成时间(评审 evidence 用)
     // 0) 用户语义打断: 收尾轮(interruptRun 提交的那一轮)跑完就到此为止 —— 不再跑验证、
     //    不再续跑, 否则"停止"又变成接着干活。已产出的正文照常回给 server(群里落一条带总结的
     //    回复), 任务照常走 success 终态, 会话不结束。
@@ -989,11 +991,18 @@ void JZAgentCliTask::onLoopFinished()
             cfg.modelToken = entry->token;
             cfg.netTimeout = m_config.verifyTimeoutMs > 0 ? m_config.verifyTimeoutMs : 60000;
             cfg.maxToken = entry->contextWindow;
-            cfg.maxRounds = 2;   // 见 runLlmVerifyAsync: llmRequest 的 >= 判定要 2 才允许第 1 次请求
+            cfg.maxRounds = 10;   // 评审挂工具后允许多轮工具调用再给结论
             cfg.reuseConnection = false;
             cfg.tokenStrategy = JZAgentConfig::TokenError;
             if (!m_verifyAgent)
                 m_verifyAgent = new JZVerifySubAgent(this);
+            std::string prepErr;
+            if (!m_verifyAgent->prepare(cfg, prepErr))
+            {
+                last(-1, "LLM 验证启动失败: " + prepErr);
+                return;
+            }
+            prepareVerifyAgent(m_verifyAgent->agent());
             if (!m_verifyAgent->evaluate(m_verifyPrompt, buildVerifyEvidence(), cfg,
                     [this, last](bool ok, const JZVerifyResult &r, const std::string &err)
                     {
@@ -1002,7 +1011,10 @@ void JZAgentCliTask::onLoopFinished()
                             + "\n理由: " + r.reason + "\n改进建议: " + r.advice;
                         last(r.passed ? 0 : 1, out);
                     }))
+            {
+                m_verifyAgent->abort();
                 last(-1, "LLM 验证启动失败");
+            }
             return;
         }
         runVerifyAsync(m_verifyCmd, m_verifyTimeoutMs, m_config.rootDir, last);
@@ -1021,18 +1033,127 @@ void JZAgentCliTask::onLoopFinished()
 }
 
 // ---------------------------------------------------------------------------
-// LLM 验证(verify.mode=llm): 用 JZVerifySubAgent 评"任务要求 + 主 agent 这一轮的产出"。
-// Judge 无工具、新鲜上下文, 只看喂给它的材料; 结论 {passed,reason,advice} 转成与脚本同形:
-//   passed -> exit_code 0; 未通过 -> 1, output 里带 reason + advice, 交给 onVerifyDone 续跑。
+// LLM 验证(verify.mode=llm): 用 JZVerifySubAgent 评"运行信息 + 任务要求 + 本轮产出"。
+// 评审拿到与主 agent 相同的工具/工作区, 可自行读文件/跑检查核验(仍只输出 JSON 结论);
+// 结论 {passed,reason,advice} 转成与脚本同形: passed -> exit_code 0; 未通过 -> 1, 交给 onVerifyDone 续跑。
 // ---------------------------------------------------------------------------
+static std::string fmtLocalTimeMs(int64_t ms)
+{
+    if (ms <= 0)
+        return "-";
+    time_t sec = (time_t)(ms / 1000);
+    tm lt{}, gt{};
+#ifdef _WIN32
+    localtime_s(&lt, &sec);
+    gmtime_s(&gt, &sec);
+#else
+    localtime_r(&sec, &lt);
+    gmtime_r(&sec, &gt);
+#endif
+    int offMin = (lt.tm_hour * 60 + lt.tm_min) - (gt.tm_hour * 60 + gt.tm_min);
+    if (offMin > 12 * 60) offMin -= 24 * 60;
+    if (offMin < -12 * 60) offMin += 24 * 60;
+    const int offAbs = offMin < 0 ? -offMin : offMin;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "%04d-%02d-%02d %02d:%02d:%02d %c%02d%02d",
+             lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+             lt.tm_hour, lt.tm_min, lt.tm_sec,
+             offMin < 0 ? '-' : '+', offAbs / 60, offAbs % 60);
+    return msg;
+}
+
+static std::string fmtDurationMs(int64_t ms)
+{
+    if (ms < 0)
+        ms = 0;
+    char buf[32];
+    if (ms < 60000)
+        snprintf(buf, sizeof(buf), "%.1fs", ms / 1000.0);
+    else
+        snprintf(buf, sizeof(buf), "%lldm%02llds",
+                 (long long)(ms / 60000), (long long)((ms / 1000) % 60));
+    return buf;
+}
+
+void JZAgentCliTask::beginVerifyRound()
+{
+    m_verifyRun.roundStartMs = nowMs();
+    m_verifyRun.lastReplyAtMs = 0;
+    m_verifyRun.roundToolBase.clear();
+    if (m_agent)
+        m_verifyRun.roundToolBase = m_agent->toolStats();
+}
+
+void JZAgentCliTask::prepareVerifyAgent(JZAgent *agent)
+{
+    if (!agent)
+        return;
+    registerTaskTools(agent, nullptr);   // 工具/工作区与主 agent 一致(工具对象各自持有, 宿主/池共享)
+    connect(&agent->sigToolCall, this, [](const ToolCall &call)
+    {
+        agentLog("verify tool: " + call.function_name + " args=" +
+                 logSummary(call.function_args, kToolResultBytes));
+    });
+    connect(&agent->sigToolResult, this, [](const ToolCallResult &r)
+    {
+        agentLog("verify tool: result " + std::string(r.isOk ? "ok" : "fail") + " " +
+                 logSummary(r.result, kToolResultBytes));
+    });
+}
+
 std::string JZAgentCliTask::buildVerifyEvidence() const
 {
-    std::string ev = "【任务要求】\n" + m_currentPrompt + "\n\n";
+    const int64_t now = nowMs();
+    const int64_t roundMs = (m_verifyRun.roundStartMs > 0 && m_verifyRun.lastReplyAtMs > 0)
+        ? (m_verifyRun.lastReplyAtMs - m_verifyRun.roundStartMs) : 0;
+    const int64_t taskMs = m_verifyRun.taskStartMs > 0 ? (now - m_verifyRun.taskStartMs) : 0;
+
+    // 本轮工具统计: 当前 toolStats - 本轮开始时的基线(按工具名做差)
+    int roundCalls = 0;
+    std::string toolParts;
+    if (m_agent)
+    {
+        const auto &cur = m_agent->toolStats();
+        for (auto it = cur.begin(); it != cur.end(); ++it)
+        {
+            int baseCount = 0;
+            int64_t baseMs = 0;
+            auto bi = m_verifyRun.roundToolBase.find(it->first);
+            if (bi != m_verifyRun.roundToolBase.end())
+            {
+                baseCount = bi->second.count;
+                baseMs = bi->second.totalMs;
+            }
+            const int dc = it->second.count - baseCount;
+            if (dc <= 0)
+                continue;
+            int64_t dms = it->second.totalMs - baseMs;
+            if (dms < 0)
+                dms = 0;
+            roundCalls += dc;
+            if (!toolParts.empty())
+                toolParts += "、";
+            toolParts += it->first + " x" + std::to_string(dc) + " / " + fmtDurationMs(dms);
+        }
+    }
+
+    std::string ev = "【运行信息】\n";
+    ev += "轮次: 第 " + std::to_string(m_loopRound + 1) + "/" + std::to_string(m_maxLoopRounds) + " 轮\n";
+    ev += "任务开始: " + fmtLocalTimeMs(m_verifyRun.taskStartMs) + "\n";
+    ev += "本轮开始: " + fmtLocalTimeMs(m_verifyRun.roundStartMs) + "\n";
+    ev += "本轮耗时: " + fmtDurationMs(roundMs) + "\n";
+    ev += "任务累计耗时: " + fmtDurationMs(taskMs) + "\n";
+    ev += "本轮回复时间: " + fmtLocalTimeMs(m_verifyRun.lastReplyAtMs) + "\n";
+    if (roundCalls > 0)
+        ev += "本轮工具调用: " + std::to_string(roundCalls) + " 次（" + toolParts + "）\n";
+    else
+        ev += "本轮工具调用: 0 次（本轮未调用任何工具）\n";
+    ev += "\n【任务要求】\n" + m_currentPrompt + "\n\n";
     ev += "【执行结果(agent 本轮回复)】\n";
     ev += m_accumReply.empty() ? std::string("(本轮没有文字回复)") : m_accumReply;
     if (!m_lastVerifyOutput.empty())
         ev += "\n\n【上一次验证输出(若有)】\n" + m_lastVerifyOutput;
-    // 与 clipForModel 同口径: 别把 judge 的上下文撑爆
+    // 与 clipForModel 同口径: 别把 judge 的上下文撑爆(运行信息在最前面, 截断只切后面长回复)
     const size_t kMaxEvidenceBytes = 24000;
     if (ev.size() > kMaxEvidenceBytes)
         ev = utf8CutAtByteLimit(ev, kMaxEvidenceBytes) + "\n...(评测材料已截断)";
@@ -1056,20 +1177,29 @@ void JZAgentCliTask::runLlmVerifyAsync()
     cfg.modelToken = entry->token;
     cfg.netTimeout = m_config.verifyTimeoutMs > 0 ? m_config.verifyTimeoutMs : 60000;
     cfg.maxToken = entry->contextWindow;
-    // JZAgent::llmRequest 在 m_currentRound >= maxRounds 时就报错, 所以给 2 才允许第 1 次请求;
-    // judge 不挂工具, 一回合回复完就 sigFinished, 不会真跑第 2 轮。
-    cfg.maxRounds = 2;
+    // 评审挂与主 agent 相同的工具: 允许多轮工具调用后给最终 JSON(llmRequest 在 >= maxRounds 时报错)
+    cfg.maxRounds = 10;
     cfg.reuseConnection = false;
     cfg.tokenStrategy = JZAgentConfig::TokenError;
 
     if (!m_verifyAgent)
         m_verifyAgent = new JZVerifySubAgent(this);
+    std::string prepErr;
+    if (!m_verifyAgent->prepare(cfg, prepErr))
+    {
+        onVerifyDone(-1, "LLM 验证启动失败: " + prepErr);
+        return;
+    }
+    prepareVerifyAgent(m_verifyAgent->agent());
     const bool started = m_verifyAgent->evaluate(m_verifyPrompt,
         buildVerifyEvidence(), cfg,
         [this](bool ok, const JZVerifyResult &r, const std::string &err)
         { onLlmVerifyDone(ok, r, err); });
     if (!started)
+    {
+        m_verifyAgent->abort();
         onVerifyDone(-1, "LLM 验证启动失败(sub-agent 忙 / 材料为空)");
+    }
 }
 
 void JZAgentCliTask::onLlmVerifyDone(bool ok, const JZVerifyResult &r, const std::string &err)
@@ -1167,6 +1297,7 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
     m_failed = false;
     m_cancelled = false;
     m_lastError.clear();
+    beginVerifyRound();
     agentLog(logTextLine("input(continue)", feedback));
     m_agent->request(feedback);   // 重新驱动 agent; 结束后再次进入 onLoopFinished
 }
@@ -1237,6 +1368,14 @@ void JZAgentCliTask::setupAgent()
     if (m_config.recycleSec > 0)
         m_termPool->setRecycleMs(m_config.recycleSec * 1000);
 
+    registerTaskTools(m_agent, &m_tools);
+}
+
+// 把任务工具注册给指定 agent: 主 agent 与 LLM 评审 sub-agent 共用同一套工具与工作区。
+// 工具对象不能同时挂两个 agent, 所以每次按 agent 各建一份(parent 归各自 agent);
+// host / 终端池 / 网络管理器 / 白名单是同一个任务的, 直接共享。
+void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *> *outTools)
+{
     // 工具白名单(bot 的 tools[]): 只有 gated 才过滤; bot 任务 gated 恒 true,
     // 列表为空 = 一个工具都不给(不继承 cli 的工具集)。按**注册名**过滤, 不是按能力组 ——
     // bot 只想给 read_file/web_fetch 时, 不该因为 allowFileTools=true 就连写文件一起给。
@@ -1317,7 +1456,7 @@ void JZAgentCliTask::setupAgent()
         "并用 replace 更正(别只往上堆)。\n"
         "  - 根目录: " + memoryDir() + "\n";
 
-    auto addTool = [this, &allowedTool](const std::string &name, JZAgentTool *tool,
+    auto addTool = [this, &allowedTool, agent, outTools](const std::string &name, JZAgentTool *tool,
                                         const string &note = string())
     {
         if (!allowedTool(name))
@@ -1329,8 +1468,9 @@ void JZAgentCliTask::setupAgent()
         // 文件类工具要拿宿主做路径审核; remote_ssh 这类不吃 host, 跳过一个 dynamic_cast 即可。
         if (JZCodeTool *codeTool = dynamic_cast<JZCodeTool *>(tool))
             codeTool->setHost(&m_host);
-        m_agent->addTool(tool);
-        m_tools.push_back(tool);
+        agent->addTool(tool);
+        if (outTools)
+            outTools->push_back(tool);
     };
 
     // 群相关工具(group_info / call_bot)不在这里挂: 它们只对"群聊派活"的任务有意义,
@@ -1420,10 +1560,14 @@ void JZAgentCliTask::setupAgent()
         // 开工时注入任务消息(见 buildMemoryBlock), 任务里由模型自己用 memory append 写。
         // 文件路径由宿主给定(模型改不了), 所以这个工具不参与路径审核;
         // 配到工作区外就等于授权它往那儿写。
-        m_memory = new JZMemoryTool();
-        m_memory->setup(memoryDir(), jzCliMemoryFilePath(m_config), m_config.memoryMaxBytes);
+        JZMemoryTool *mem = new JZMemoryTool();
+        mem->setup(memoryDir(), jzCliMemoryFilePath(m_config), m_config.memoryMaxBytes);
+        if (agent == m_agent)
+            m_memory = mem;          // buildMemoryBlock 用主 agent 这一份
         if (allowedTool("memory"))
-            addTool("memory", m_memory, memoryNote);
+            addTool("memory", mem, memoryNote);
+        else if (agent != m_agent)
+            delete mem;              // 评审 agent 不保留未挂载的工具
     }
 
     if (!m_config.nodes.empty())
@@ -1459,8 +1603,9 @@ void JZAgentCliTask::setupAgent()
             jzWarning() << "额外工具未注册, 已跳过:" << name.c_str();
             continue;
         }
-        m_agent->addTool(tool);
-        m_tools.push_back(tool);
+        agent->addTool(tool);
+        if (outTools)
+            outTools->push_back(tool);
     }
 }
 
@@ -1862,6 +2007,8 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     m_thinkLogged = false;
     m_lastVerifyOutput.clear();
     m_currentPrompt = prompt;          // 记录 prompt, 供连接快照
+    m_verifyRun = VerifyRunStats();    // 掉评审 evidence 的运行统计: 新任务重新计时
+    m_verifyRun.taskStartMs = nowMs();
     m_accumThink.clear();
     m_thinkLogged = false;
     m_toolSnaps.clear();
@@ -1914,6 +2061,7 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     }
 
     pushHistory(prompt, m_verifyCmd);   // 记一条"最近任务"(running), 收尾时回填结果
+    beginVerifyRound();
 
     // 多模态: 图片与文字同属这一条 user 消息(走 JZAgent 的 request(text, images) 重载, 与桌面版同一条路)。
     // 后续续跑/验证失败的喂回仍是纯文本 —— 图只在首轮给一次。

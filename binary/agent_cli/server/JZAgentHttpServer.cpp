@@ -634,6 +634,15 @@ private:
     JZAgentHttpServer *m_s;
 };
 
+class ApiFsOpHandler : public JZHttpHandler
+{
+public:
+    explicit ApiFsOpHandler(JZAgentHttpServer *s) : m_s(s) {}
+    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override { m_s->onApiFsOp(c, r); }
+private:
+    JZAgentHttpServer *m_s;
+};
+
 // 主机视图: 一次拿全「每个 agent + 它用过的目录」
 class ApiProjectsHandler : public JZHttpHandler
 {
@@ -1624,8 +1633,27 @@ bool JZAgentHttpServer::fsForward(const string &agentId, const string &op, const
     req.reqId = "fs" + to_string(++m_fsSeq) + "-" + to_string(JZPlatform::getTickCountMs());
     req.op = op;
     {
-        JZJsonStream bs(&body);
+        // jz_hub_protocol_pb 的 JSON operator>> 是按**必填成员**读的: 少一个字段就 makeError,
+        // 后面字段全不读。HTTP 侧每个 op 只带自己要用的字段(如 rename 不带 maxBytes),
+        // 直接喂给生成器会让 root/dir/name 全丢 —— 表现就是远端 rename/create 报"缺少 root/path/name"。
+        // 这里先把 FsReqBody 的全部字段补齐(缺省值), 再走同一份生成代码。
+        Json::Value full(body);
+        if (!full.isObject())
+            full = Json::Value(Json::objectValue);
+        if (!full.isMember("path")) full["path"] = "";
+        if (!full.isMember("defaultDir")) full["defaultDir"] = "";
+        if (!full.isMember("maxBytes")) full["maxBytes"] = (Json::Int64)0;
+        if (!full.isMember("root")) full["root"] = "";
+        if (!full.isMember("dir")) full["dir"] = "";
+        if (!full.isMember("name")) full["name"] = "";
+        if (!full.isMember("kind")) full["kind"] = "";
+        JZJsonStream bs(&full);
         bs >> req.body;
+        if (bs.isError())
+        {
+            error = "文件操作参数序列化失败: " + bs.errorString();
+            return false;
+        }
     }
 
     PendingFs p;
@@ -3467,6 +3495,61 @@ void JZAgentHttpServer::onApiFsRename(JZHttpServerClient *client, const JZHttpRe
     respondJson(client, req, 200, out);
 }
 
+void JZAgentHttpServer::onApiFsOp(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    SlowReqGuard slow("api/fs/op");
+
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
+        return;
+    }
+    const string op = body.get("op", "").asString();
+    if (op != "rename" && op != "delete" && op != "copy" && op != "move")
+    {
+        respondJson(client, req, 400, Json::Value("不支持的文件操作: " + op));
+        return;
+    }
+
+    const string agentId = body.get("agentId", "").asString();
+    if (fsRoute(client, req, agentId, op, body, "json") != 0)
+        return;
+
+    // 本机(内置 cli / 没指定 agentId): 直接落盘; 远端已由 fsRoute 异步转发。
+    const string root = body.get("root", "").asString();
+    const string path = body.get("path", "").asString();
+    const string dir = body.get("dir", "").asString();
+    const string name = body.get("name", "").asString();
+    string outPath, error, kind;
+    bool ok = false;
+    if (op == "rename")
+    {
+        ok = JZFileOps::renamePath(root, path, name, outPath, error);
+        kind = JZFileInfo(outPath).isDir() ? "dir" : "file";
+    }
+    else if (op == "delete")
+    {
+        ok = JZFileOps::remove(root, path, error);
+        outPath = path;
+    }
+    else if (op == "copy")
+        ok = JZFileOps::copyTo(root, path, dir, name, outPath, error);
+    else if (op == "move")
+        ok = JZFileOps::moveTo(root, path, dir, name, outPath, error);
+    if (!ok)
+    {
+        respondJson(client, req, 400, Json::Value(error.empty() ? "文件操作失败" : error));
+        return;
+    }
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    out["path"] = outPath;
+    if (!kind.empty())
+        out["kind"] = kind;
+    respondJson(client, req, 200, out);
+}
+
 void JZAgentHttpServer::onApiFsDelete(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     SlowReqGuard slow("api/fs/delete");
@@ -5028,6 +5111,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/fs/create", new ApiFsCreateHandler(this));
     m_http->addRoute("/api/fs/rename", new ApiFsRenameHandler(this));
     m_http->addRoute("/api/fs/delete", new ApiFsDeleteHandler(this));
+    m_http->addRoute("/api/fs/op", new ApiFsOpHandler(this));
     m_http->addRoute("/api/projects", new ApiProjectsHandler(this));
     m_http->addRoute("/api/agent/forget", new ApiAgentForgetHandler(this));
     m_http->addRoute("/api/agents", new ApiAgentsHandler(this));

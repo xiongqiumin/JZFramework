@@ -185,21 +185,91 @@ static bool globMatchOne(const string &name, const string &pattern)
     return pi == pattern.size();
 }
 
-// file_filter 支持逗号分隔的多个模式，如 "*.cpp,*.h"
-static bool fileFilterMatch(const string &fileName, const string &filter, bool caseSensitive)
+// 多个 glob 由调用方以数组传入；逗号是普通字符，不在这里切分。
+static bool fileFilterMatch(const string &fileName, const vector<string> &patterns, bool caseSensitive)
 {
     string name = caseSensitive ? fileName : str_toLower(fileName);
-    vector<string> patterns = str_split(caseSensitive ? filter : str_toLower(filter), ",", JZ::SkipEmptyParts);
-    if (patterns.empty())
-        return true;
-
-    for (const auto &p : patterns)
+    for (const auto &raw : patterns)
     {
-        string pat = str_trimmed(p);
+        string pat = str_trimmed(caseSensitive ? raw : str_toLower(raw));
         if (globMatchOne(name, pat))
             return true;
     }
     return false;
+}
+
+// 新字段是字符串数组；旧字段是单个字符串(按一个 pattern 处理，不按逗号切)。
+static bool collectPatterns(const Json::Value &params, const char *newKey, const char *oldKey,
+                            bool required, const string &defaultPattern,
+                            vector<string> &out, string &error)
+{
+    out.clear();
+    if (params.isMember(newKey))
+    {
+        const Json::Value &v = params[newKey];
+        if (!v.isArray())
+        {
+            error = string("参数 ") + newKey + " 必须是字符串数组";
+            return false;
+        }
+        if (v.empty())
+        {
+            error = string("参数 ") + newKey + " 不能为空数组";
+            return false;
+        }
+        for (Json::ArrayIndex i = 0; i < v.size(); i++)
+        {
+            if (!v[i].isString())
+            {
+                error = string("参数 ") + newKey + " 的第 " + to_string(i + 1) + " 项必须是字符串";
+                return false;
+            }
+            string p = str_trimmed(v[i].asString());
+            if (p.empty())
+            {
+                error = string("参数 ") + newKey + " 的第 " + to_string(i + 1) + " 项不能为空字符串";
+                return false;
+            }
+            out.push_back(p);
+        }
+        return true;
+    }
+    if (params.isMember(oldKey))
+    {
+        const Json::Value &v = params[oldKey];
+        if (!v.isString())
+        {
+            error = string("参数 ") + oldKey + " 必须是字符串";
+            return false;
+        }
+        string p = str_trimmed(v.asString());
+        if (p.empty())
+        {
+            error = string("参数 ") + oldKey + " 不能为空字符串";
+            return false;
+        }
+        out.push_back(p);   // 旧字符串只当一个模式；逗号不再分隔
+        return true;
+    }
+    if (required)
+    {
+        error = string("参数 ") + newKey + " 不能为空";
+        return false;
+    }
+    out.push_back(defaultPattern);
+    return true;
+}
+
+static string patternsText(const vector<string> &patterns)
+{
+    string s;
+    for (const auto &p : patterns)
+    {
+        if (!s.empty())
+            s += ", ";
+        s += p;
+    }
+    return s;
 }
 
 static bool hasUtf8Bom(const string &text)
@@ -402,6 +472,8 @@ string jzTerminalRunNotes()
 #ifdef _WIN32
     s += "语法：Git Bash 子集，非 cmd/PowerShell，勿用 dir/copy 等命令。\n";
     s += "路径：shell 可用 /c/tmp、~/x；程序内路径写 C:/...，/c/... 不会自动转盘符。\n";
+    s += "原生程序选项：与 Git Bash/MSYS 一致，`/xxx` 会被当路径转换；要传字面 `/xxx` 写 `//xxx`"
+         "（如 `tasklist //FI \"IMAGENAME eq x.exe\"`）。\n";
 #else
     s += "语法：POSIX bash 子集，支持管道、重定向、通配、变量、$()、heredoc、if/for 等。\n";
 #endif
@@ -468,6 +540,13 @@ ParamSchema JZCodeTool::makeParam(const string &name, ParamType type, const stri
     return p;
 }
 
+static ParamSchema makeStringArrayParam(const string &name, const string &desc)
+{
+    ParamSchema p = JZCodeTool::makeParam(name, ParamType::Array, desc);
+    p.array_item_type = ParamType::String;
+    return p;
+}
+
 void JZCodeTool::finish(const ToolCall &call, bool ok, const string &text, DenyReason deny)
 {
     ToolCallResult result;
@@ -522,12 +601,13 @@ JZSearchContextTool::JZSearchContextTool()
     def.name = "search_context";
     def.description = "在工作区的代码中搜索文本或正则表达式，返回 \"相对工作区路径:行号:内容\" 形式的匹配列表。" \
                       "path 可以是目录(递归搜索)也可以是单个文件；regex=true 时 pattern 按正则解析。" \
+                      "file_filters 是文件名过滤数组，每项支持 * ?，逗号是普通字符；默认 [\"*\"]。" \
                       "默认跳过隐藏目录和 build/out 等生成目录；二进制 / 超过 2MB / 读取失败的文件会跳过并在结果里注明数量，不会静默漏掉。" \
                       "找**文件名**请用 search_file（本工具是找内容）。";
     def.parameters.push_back(makeParam("pattern", ParamType::String, "要搜索的文本或正则表达式"));
     def.parameters.push_back(makeParam("path", ParamType::String, "在哪个目录或文件下搜索，默认 \".\" 表示整个工作区"));
-    def.parameters.push_back(makeParam("file_filter", ParamType::String, "文件名过滤，支持 * ? 与逗号分隔多个模式，如 \"*.cpp,*.h\"，默认 \"*\""));
-    def.parameters.push_back(makeParam("case_sensitive", ParamType::Boolean, "是否区分大小写，默认 false"));
+    def.parameters.push_back(makeStringArrayParam("file_filters", "文件名过滤数组，每项支持 * ?，如 [\"*.cpp\",\"*.h\"]，默认 [\"*\"]"));
+    def.parameters.push_back(makeParam("case_sensitive", ParamType::Boolean, "是否区分大小写（同时作用于搜索内容与文件名过滤），默认 false"));
     def.parameters.push_back(makeParam("regex", ParamType::Boolean, "pattern 是否按正则表达式解析，默认 false（纯文本搜索）"));
     def.parameters.push_back(makeParam("max_results", ParamType::Number, "最多返回多少条匹配，默认 50"));
     def.parameters.push_back(makeParam("max_files", ParamType::Number, "最多扫描多少个文件，默认 1000，避免大仓库一次扫太多"));
@@ -575,7 +655,7 @@ struct SearchStat
 };
 
 static void searchInDir(const string &absDir, const string &relBase, const string &pattern,
-                        const string &fileFilter, bool caseSensitive, const JZRegExp *regexp,
+                        const vector<string> &fileFilters, bool caseSensitive, const JZRegExp *regexp,
                         int maxResults, int maxFiles, long long maxBytes,
                         vector<string> &out, SearchStat &stat, ICodeToolHost *host)
 {
@@ -603,7 +683,7 @@ static void searchInDir(const string &absDir, const string &relBase, const strin
         if (info.isDir())
         {
             if (!isSkipDir(info.fileName()))
-                searchInDir(info.filePath(), rel, pattern, fileFilter, caseSensitive, regexp,
+                searchInDir(info.filePath(), rel, pattern, fileFilters, caseSensitive, regexp,
                             maxResults, maxFiles, maxBytes, out, stat, host);
             continue;
         }
@@ -611,7 +691,7 @@ static void searchInDir(const string &absDir, const string &relBase, const strin
         // 顺序讲究: 先过 file_filter, 再判"太大 / 是二进制"。
         // skipped 是给模型的信号("有该搜而没搜成的"), 被模型自己给的过滤条件排除掉的文件不算漏搜 ——
         // 否则回包会谎报(如 file_filter=*.ts 时把几 MB 的 .dat 也算进"跳过 N 个")。
-        if (!fileFilterMatch(info.fileName(), fileFilter, false))
+        if (!fileFilterMatch(info.fileName(), fileFilters, caseSensitive))
             continue;
         if (info.size() > 2 * 1024 * 1024)
         {
@@ -674,7 +754,13 @@ void JZSearchContextTool::call(const ToolCall &params)
         return;
     }
     string rel = params.params.get("path", ".").asString();
-    string fileFilter = params.params.get("file_filter", "*").asString();
+    vector<string> fileFilters;
+    string filterError;
+    if (!collectPatterns(params.params, "file_filters", "file_filter", false, "*", fileFilters, filterError))
+    {
+        finish(params, false, filterError);
+        return;
+    }
     bool caseSensitive = params.params.get("case_sensitive", false).asBool();
     bool useRegex = params.params.get("regex", false).asBool();
     int maxResults = params.params.get("max_results", 50).asInt();
@@ -720,16 +806,16 @@ void JZSearchContextTool::call(const ToolCall &params)
     SearchStat stat;
     if (info.isDir())
     {
-        searchInDir(abs, outBase == "." ? string() : outBase, pattern, fileFilter, caseSensitive, regexp,
+        searchInDir(abs, outBase == "." ? string() : outBase, pattern, fileFilters, caseSensitive, regexp,
                     maxResults, maxFiles, maxBytes, results, stat, m_host);
     }
     else
     {
         // 显式点了文件名时也要过 file_filter, 别悄悄忽略模型给的过滤条件
-        if (!fileFilterMatch(info.fileName(), fileFilter, false))
+        if (!fileFilterMatch(info.fileName(), fileFilters, caseSensitive))
         {
-            finish(params, false, "文件名不匹配 file_filter: " + info.fileName() +
-                                  " (file_filter = " + fileFilter + ")");
+            finish(params, false, "文件名不匹配 file_filters: " + info.fileName() +
+                                  " (file_filters = " + patternsText(fileFilters) + ")");
             return;
         }
         if (!isTextFile(abs))
@@ -786,14 +872,14 @@ void JZSearchContextTool::call(const ToolCall &params)
     {
         text = "匹配 \"" + pattern + "\" 共 " + to_string(results.size()) + " 处" +
                (results.size() == (size_t)maxResults ?
-                    "（已达 max_results 上限，可能还有更多，可缩小 path / file_filter）" : "") + ":\n";
+                    "（已达 max_results 上限，可能还有更多，可缩小 path / file_filters）" : "") + ":\n";
         for (const auto &r : results)
             text += r + "\n";
     }
     if (stat.stopped)
         text += "\n（已扫描 " + to_string(stat.files) + " 个文件 / 约 " +
                 to_string(stat.bytes / (1024 * 1024)) + "MB，达到单次搜索上限，结果可能不全；"
-                "可缩小 path / file_filter 范围后重试）";
+                "可缩小 path / file_filters 范围后重试）";
     if (stat.skipped > 0)
         text += "\n（另有 " + to_string(stat.skipped) + " 个文件因二进制内容 / 超过 2MB / 读取失败被跳过）";
     finish(params, true, text);
@@ -805,16 +891,16 @@ JZSearchFileTool::JZSearchFileTool()
     ToolDefine def;
     def.name = "search_file";
     def.description = "按**文件名 / 相对路径**在工作区里找文件，返回相对工作区路径列表(目录带尾 \"/\")。" \
-                      "pattern 用通配符 * ?，可逗号分隔多个(如 \"*.d.ts,tsconfig.json\")；命中规则 = 文件名或相对工作区路径任一匹配" \
-                      "(所以既能写 \"*.d.ts\"，也能写 \"js_wrapper/*/types/*.d.ts\")。" \
+                      "patterns 是通配符数组，每项用 * ?，逗号是普通字符；命中规则 = 文件名或相对工作区路径任一匹配" \
+                      "(所以既能写 [\"*.d.ts\"]，也能写 [\"js_wrapper/*/types/*.d.ts\"])。" \
                       "本工具只回路径、不回内容: 找内容用 search_context，看内容用 read_file。" \
                       "默认跳过隐藏目录和 build/out/bin 等生成目录，跳过与触顶都会在结果末尾注明。";
-    def.parameters.push_back(makeParam("pattern", ParamType::String, "文件名/路径通配符(* ?)，逗号分隔多个，如 \"*.d.ts,tsconfig.json\""));
+    def.parameters.push_back(makeStringArrayParam("patterns", "文件名/路径通配符数组，每项支持 * ?，如 [\"*.d.ts\",\"tsconfig.json\"]"));
     def.parameters.push_back(makeParam("path", ParamType::String, "从哪个目录或文件开始找，默认 \".\" 表示整个工作区"));
     def.parameters.push_back(makeParam("case_sensitive", ParamType::Boolean, "是否区分大小写，默认 false"));
     def.parameters.push_back(makeParam("max_results", ParamType::Number, "最多返回多少个文件/目录，默认 100"));
     def.parameters.push_back(makeParam("max_entries", ParamType::Number, "最多扫描多少个目录项，默认 20000，避免大仓库一次扫太多"));
-    def.required_parameters.push_back("pattern");
+    def.required_parameters.push_back("patterns");
     setToolDefine(def);
 }
 
@@ -841,7 +927,7 @@ static void noteSkippedDir(vector<string> &skipped, const string &name)
     skipped.push_back(name);
 }
 
-static void findInDir(const string &absDir, const string &relBase, const string &pattern,
+static void findInDir(const string &absDir, const string &relBase, const vector<string> &patterns,
                       bool caseSensitive, int maxResults, int maxEntries,
                       vector<string> &out, vector<string> &skippedDirs, FindStat &stat)
 {
@@ -868,8 +954,8 @@ static void findInDir(const string &absDir, const string &relBase, const string 
 
         const string name = info.fileName();
         const string rel = relBase.empty() ? name : relBase + "/" + name;
-        const bool hit = fileFilterMatch(name, pattern, caseSensitive) ||
-                         fileFilterMatch(rel, pattern, caseSensitive);
+        const bool hit = fileFilterMatch(name, patterns, caseSensitive) ||
+                         fileFilterMatch(rel, patterns, caseSensitive);
 
         if (info.isDir())
         {
@@ -886,7 +972,7 @@ static void findInDir(const string &absDir, const string &relBase, const string 
                 if ((int)out.size() >= maxResults)
                     return;
             }
-            findInDir(info.filePath(), rel, pattern, caseSensitive, maxResults, maxEntries, out, skippedDirs, stat);
+            findInDir(info.filePath(), rel, patterns, caseSensitive, maxResults, maxEntries, out, skippedDirs, stat);
             continue;
         }
 
@@ -903,12 +989,14 @@ static void findInDir(const string &absDir, const string &relBase, const string 
 
 void JZSearchFileTool::call(const ToolCall &params)
 {
-    string pattern = params.params.get("pattern", "").asString();
-    if (pattern.empty())
+    vector<string> patterns;
+    string patternError;
+    if (!collectPatterns(params.params, "patterns", "pattern", true, string(), patterns, patternError))
     {
-        finish(params, false, "参数 pattern 不能为空");
+        finish(params, false, patternError);
         return;
     }
+    const string patternText = patternsText(patterns);
     string rel = params.params.get("path", ".").asString();
     bool caseSensitive = params.params.get("case_sensitive", false).asBool();
     int maxResults = params.params.get("max_results", 100).asInt();
@@ -941,17 +1029,17 @@ void JZSearchFileTool::call(const ToolCall &params)
     FindStat stat;
     if (info.isDir())
     {
-        findInDir(abs, outBase == "." ? string() : outBase, pattern, caseSensitive,
+        findInDir(abs, outBase == "." ? string() : outBase, patterns, caseSensitive,
                   maxResults, maxEntries, results, skippedDirs, stat);
     }
     else
     {
         // 显式点了文件: 名字或路径命中就回它, 否则明确说不匹配(别静默返回空)
-        const bool hit = fileFilterMatch(info.fileName(), pattern, caseSensitive) ||
-                         fileFilterMatch(outBase, pattern, caseSensitive);
+        const bool hit = fileFilterMatch(info.fileName(), patterns, caseSensitive) ||
+                         fileFilterMatch(outBase, patterns, caseSensitive);
         if (!hit)
         {
-            finish(params, false, "文件名/路径不匹配 pattern: " + outBase + " (pattern = " + pattern + ")");
+            finish(params, false, "文件名/路径不匹配 patterns: " + outBase + " (patterns = " + patternText + ")");
             return;
         }
         stat.entries = 1;
@@ -962,12 +1050,12 @@ void JZSearchFileTool::call(const ToolCall &params)
     string text;
     if (results.empty())
     {
-        text = "没有匹配 \"" + pattern + "\" 的文件或目录（已扫描 " + to_string(stat.entries) +
+        text = "没有匹配 \"" + patternText + "\" 的文件或目录（已扫描 " + to_string(stat.entries) +
                " 个目录项 / " + to_string(stat.dirs) + " 个目录）。";
     }
     else
     {
-        text = "匹配 \"" + pattern + "\" 共 " + to_string(results.size()) + " 项" +
+        text = "匹配 \"" + patternText + "\" 共 " + to_string(results.size()) + " 项" +
                "（文件 " + to_string(stat.hitFiles) + " / 目录 " + to_string(stat.hitDirs) + "）:\n";
         for (const auto &r : results)
             text += r + "\n";

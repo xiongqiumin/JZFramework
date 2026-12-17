@@ -54,14 +54,12 @@ const char kPathSep = ':';
 #endif
 
 // ---- Git Bash 的"参数路径转换" ----
-// MSYS 运行时在启动**原生程序**(tsc / code_runtime / node / cmd …)时, 会把参数里"像 POSIX 绝对路径"
-// 的那部分翻成 Windows 路径: `/c/tmp` -> `C:/tmp`。
-// 模型在终端里就是这么写的(`tsc -p /c/tmp/x`), 所以 shell 层必须跟着翻 —— 否则原样传给原生程序,
-// 它根本不认识 `/c/...`(实测真 Node: argv 收到 "/c/tmp" 时 path.resolve 给 `C:\c\tmp`)。
-// ⚠ 只翻**盘符挂载**形式(`/c/...`): `/usr`、`/etc`、正则里的 `/foo/`、URL 里的 `/api/x` 一律不动 ——
-//   MSYS 那种"全量转换"连 `cmd /c` 都会误伤(所以 Git Bash 里得写 `cmd //c`), 不学。
-// ⚠ 不认 `/cygdrive/...`: Git Bash(MSYS2) 没有这个挂载点, 那边原样透传(Cygwin 才有)。
-// 关掉: `MSYS_NO_PATHCONV=1`(与 MSYS 同名, 便于对照)。
+// MSYS 运行时在启动**原生程序**(tsc / code_runtime / node / tasklist …)时, 会对 argv 做一套
+// POSIX -> Windows 转换(见 codeBashArgToWindows 的实测表): `/FI` -> `<GitRoot>/FI`,
+// `//FI` -> `/FI`, `/c/x` -> `C:/x`, `--out=/foo` 转右值……
+// 以前这里只翻盘符挂载, 结果模型按 Git Bash 习惯写 `tasklist //FI` 时报错 —— 用户要求**行为对齐**,
+// 所以现在直接复用配置层那份完整转换(同一份也被工具测试直接覆盖)。
+// 关掉: 设置 `MSYS_NO_PATHCONV`(MSYS 只看"有没有这个变量", 不看值)。
 bool driveMountToWin(const string &s, string &out)
 {
     size_t i = 0;
@@ -82,21 +80,10 @@ bool driveMountToWin(const string &s, string &out)
     return true;
 }
 
-// `--out=/c/tmp/x` 这种带 '=' 的, 只翻 '=' 之后那段(前半是选项名)
+// 原生程序 argv 的完整 MSYS 转换(实现/测试都在 JZVirtualTerminalConfig.cpp)。
 string convertBashPathArg(const string &a)
 {
-    if (a.empty())
-        return a;
-
-    string out;
-    if (driveMountToWin(a, out))
-        return out;
-
-    const size_t eq = a.find('=');
-    if (eq != string::npos && eq + 1 < a.size() && driveMountToWin(a.substr(eq + 1), out))
-        return a.substr(0, eq + 1) + out;
-
-    return a;
+    return codeBashArgToWindows(a);
 }
 
 // ---- 动态变量用的两个时钟 ----
@@ -2967,12 +2954,12 @@ string JZShell::resolveSpawnProgram(const string &name) const
 bool JZShell::pathConvEnabled() const
 {
 #ifdef _WIN32
-    // 与 MSYS 同名开关; 脚本里 `MSYS_NO_PATHCONV=1 cmd /c ...` 也能生效
-    auto it = m_env.find("MSYS_NO_PATHCONV");
-    if (it != m_env.end())
-        return it->second.empty();
-    const string fromOs = envGet("MSYS_NO_PATHCONV");
-    return fromOs.empty();
+    // MSYS 只看"这个变量有没有被设置", 值是什么都无所谓(连 `=0` / 空值都关)。
+    // 之前是"非空才关", 与 Git Bash 不一致 —— 一并对齐。
+    if (m_env.find("MSYS_NO_PATHCONV") != m_env.end())
+        return false;
+    return envGet("MSYS_NO_PATHCONV").empty() &&
+           getenv("MSYS_NO_PATHCONV") == nullptr;
 #else
     return false;
 #endif

@@ -230,6 +230,8 @@ public:
     void onApiTaskDetail(JZHttpServerClient *client, const JZHttpRequest &req);
     // 事件分页: ?id=&before=<offset> 往前翻(加载更多); ?id=&after=<seq> 往后增量。
     void onApiTaskEvents(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 工作区文件变更统一入口: op = rename/delete/copy/move, 走同一个 fsReq/fsRes 包
+    void onApiFsOp(JZHttpServerClient *client, const JZHttpRequest &req);
     // A2A: 订阅一个 Task 的状态/产物事件(SSE, 终态自动关流)
     // ⚠ 网页已改用下面的常连, 这个接口只为兼容外部调用方保留
     void onApiTaskSubscribe(JZHttpServerClient *client, const JZHttpRequest &req);

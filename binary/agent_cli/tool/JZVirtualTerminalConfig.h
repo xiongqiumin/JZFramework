@@ -179,6 +179,12 @@ const char *zoneText(Zone zone);
 std::string codeBashPathToWindows(const std::string &input,
                                   const std::vector<std::string> &tempDirs = std::vector<std::string>());
 
+// 启动**原生 Windows 程序**时的 MSYS/Git-Bash 风格 argv 转换(与上面"路径"口径不同):
+//   /FI -> <GitRoot>/FI, //FI -> /FI, /c/x -> C:/x, //c/x 原样(UNC),
+//   --out=/x / -I/x 转右值, /usr/bin:/bin -> Windows 分号路径表。
+// JZShell 调它; 单独暴露是为了给工具测试直接覆盖(不必起进程看 argv)。
+std::string codeBashArgToWindows(const std::string &arg);
+
 // 看起来像 bash 风格绝对路径吗(`/...` 且非盘符写法)—— 报错时据此给可操作提示。
 bool codeLooksLikeBashPath(const std::string &input);
 

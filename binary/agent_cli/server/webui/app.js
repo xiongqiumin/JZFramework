@@ -1258,23 +1258,31 @@ function adoptContext(id) {
   AG.ctx = (t && t.contextId) || '';
   // 历史任务自带工作目录: 接着它就落回它原来那个目录
   const p = (t && (meta(t) || {}).project) || '';
-  if (isAbsPath(p)) { lsSet(WD_KEY + AG.id,p); noteRecentDir(AG.id, p); notifyWorkspace(AG.id, p); }
+  if (isAbsPath(p)) { changeWorkdir(p); }
 }
 
 /* ---- 工作目录: 每条任务都带着它(不改进程配置), 每个 agent 各记一份 ---- */
 const WD_KEY = 'jz.workdir.';
 function isAbsPath(p) { return /^([A-Za-z]:[\\/]|\/)/.test(String(p || '')); }
+function normDir(p) { return String(p || '').replace(/\\/g, '/').replace(/\/+$/, ''); }
+// 真正换工作区才关文件 tab; 同一目录换个写法不算。
+function changeWorkdir(p) {
+  const next = p || '';
+  const changed = normDir(workdir()) !== normDir(next);
+  lsSet(WD_KEY + AG.id, next);
+  if (changed) closeFileTabs();
+  noteRecentDir(AG.id, next);
+  notifyWorkspace(AG.id, next);
+}
 function workdir() {
   const saved = lsGet(WD_KEY + AG.id);
   if (saved) return saved;
   return (AG.info && (AG.info.rootDir || AG.info.project)) || '';
 }
 function setWorkdir(p) {
-  lsSet(WD_KEY + AG.id, p || '');
+  changeWorkdir(p);                                  // 真换了工作区就关掉旧文件 tab
   syncComposer();
   renderHead();
-  noteRecentDir(AG.id, p);                          // 当前用户的最近目录同步到 server
-  notifyWorkspace(AG.id, p);                        // 让 cli 知道当前工作区, 启停文件监视
   if (SIDE.view === 'files') fsEnter(true);         // 文件树跟着工作区走
   else if (SIDE.view === 'hosts') loadHosts(true);  // 主机列表要更新"当前"
   loadTasks();                                      // 会话列表也跟着工作区走
@@ -2306,6 +2314,20 @@ function closeTab(id) {
   if (ED.act === id) activateTab((ED.list[i] || ED.list[i - 1] || ED.list[0]).id);
   else renderTabs();
 }
+/* 工作区/agent 换了: 文件 tab 是全局的, 留着会把上一个工作区的内容继续显示。
+   对话 tab 常驻, 文件 tab 全关并回到会话 —— 和 IDE 切 workspace 的预期一致。 */
+function closeFileTabs() {
+  const had = ED.list.some(t => t.kind === 'file');
+  if (!had) return false;
+  ED.list = ED.list.filter(t => t.kind === 'chat');
+  const pp = $('prevPath'), meta = $('prevMeta'), body = $('prevBody');
+  if (pp) { pp.textContent = ''; pp.title = ''; }
+  if (meta) meta.textContent = '';
+  if (body) body.innerHTML = '';
+  if (ED.act !== 'chat') activateTab('chat');
+  else renderTabs();
+  return true;
+}
 /* 语法高亮: 语言按扩展名给, **不用** hljs 的自动检测 —— 它会把 .h 猜成 C、
    短 Python 猜成 Ruby, 这些文件恰恰是我们天天看的。 */
 const HLJS_LANG = {
@@ -2427,6 +2449,13 @@ async function refreshTreeDir(dir) {
   fsRender();
 }
 
+/* 工作区文件变更统一走 /api/fs/op: rename/delete/copy/move 只换 op 字段。
+   远端 agent 也是同一个 fsReq 包(op 字段), 不为每种动作新增协议。 */
+async function fsChange(op, fields) {
+  const body = Object.assign({ agentId: AG.id, root: workdir(), op: op }, fields || {});
+  return postJson(api('fs/op'), body);
+}
+
 async function submitNew() {
   const inp = $('fNewName');
   const name = (inp.value || '').trim();
@@ -2440,7 +2469,7 @@ async function submitNew() {
   try {
     if (NEW.mode === 'rename') {
       const old = NEW.path;
-      const r = await postJson(api('fs/rename'), { agentId: AG.id, root: workdir(), path: old, name: name });
+      const r = await fsChange('rename', { path: old, name: name });
       if (!r.ok) {
         if (window.JzUI) JzUI.toast((r.json && r.json.error) || '重命名失败', 'fail');
         return;
@@ -2491,7 +2520,7 @@ async function deleteEntry(path, isDir) {
   }
   if (!ok) return;
   try {
-    const r = await postJson(api('fs/delete'), { agentId: AG.id, root: workdir(), path: path });
+    const r = await fsChange('delete', { path: path });
     if (!r.ok) {
       if (window.JzUI) JzUI.toast((r.json && r.json.error) || '删除失败', 'fail');
       return;
@@ -2502,6 +2531,50 @@ async function deleteEntry(path, isDir) {
     if (window.JzUI) JzUI.toast('已删除 ' + name, 'ok');
   } catch (e) {
     if (window.JzUI) JzUI.toast('删除失败：' + (e && e.message ? e.message : e), 'fail');
+  }
+}
+
+/* 复制/剪切只记录一个条目(当前没有多选), 粘贴时由服务端按 path+dir 执行 copy/move。
+   剪贴板带 agent/root, 切到别的 agent/工作区就不认, 免得把路径粘到错误的机器上。 */
+function clipEntry(path, mode) {
+  if (!path) { if (window.JzUI) JzUI.toast('先选一个文件或文件夹', 'warn'); return; }
+  FS.clip = { path: path, mode: mode === 'move' ? 'move' : 'copy',
+              agentId: AG.id, root: workdir() };
+  if (window.JzUI) JzUI.toast((mode === 'move' ? '已剪切 ' : '已复制 ') + baseName(path), 'ok');
+}
+
+function clipReady() {
+  const c = FS.clip;
+  return !!(c && c.path && c.agentId === AG.id && c.root === workdir());
+}
+
+async function pasteInto(dir) {
+  const c = FS.clip;
+  if (!clipReady()) { if (window.JzUI) JzUI.toast('剪贴板里没有当前工作区的项目', 'warn'); return; }
+  const dst = dir || workdir();
+  if (!dst) { if (window.JzUI) JzUI.toast('先选一个目标文件夹', 'warn'); return; }
+  const src = c.path;
+  const name = baseName(src);
+  try {
+    const r = await fsChange(c.mode, { path: src, dir: dst, name: name });
+    if (!r.ok) {
+      if (window.JzUI) JzUI.toast((r.json && r.json.error) || '粘贴失败', 'fail');
+      return;
+    }
+    const made = (r.json && r.json.path) || (dst + '/' + name);
+    if (c.mode === 'move') {
+      delete FS.open[src];
+      FS.sel = '';
+      FS.clip = null;
+      delete FS.nodes[dirOf(src)];
+      await fsLoad(dirOf(src));
+    }
+    delete FS.nodes[dst];
+    await fsLoad(dst);
+    fsRender();
+    if (window.JzUI) JzUI.toast((c.mode === 'move' ? '已移动 ' : '已复制 ') + name, 'ok');
+  } catch (e) {
+    if (window.JzUI) JzUI.toast('粘贴失败：' + (e && e.message ? e.message : e), 'fail');
   }
 }
 
@@ -2691,6 +2764,9 @@ function initChatPage() {
         if (act === 'copy') copyPath(CTX.path, '路径');
         else if (act === 'copy-rel') copyPath(relPath(CTX.path), '相对路径');
         else if (act === 'copy-name') copyPath(baseName(CTX.path), '名称');
+        else if (act === 'clip-copy') clipEntry(CTX.path, 'copy');
+        else if (act === 'clip-cut') clipEntry(CTX.path, 'move');
+        else if (act === 'paste') pasteInto(CTX.isDir ? CTX.path : dirOf(CTX.path));
         else if (act === 'new-dir') openNewDlg('dir');
         else if (act === 'new-file') openNewDlg('file');
         else if (act === 'rename') openRenameDlg(CTX.path);
@@ -2823,7 +2899,7 @@ function setSideView(name) {
 }
 
 /* ---- 文件: 当前工作区的只读文件树(懒加载子目录) ---- */
-const FS = { root: '', open: {}, nodes: {}, collapsed: false, sel: '' };
+const FS = { root: '', open: {}, nodes: {}, collapsed: false, sel: '', clip: null };
 
 /* 记"当前选中的那一项": F2 和右键都靠它定位(没有多选, 就是最近点过的那行) */
 function markTreeSel(btn) {
@@ -2900,6 +2976,12 @@ function showCtxMenu(ev, path, isDir) {
     if (CTX.isDir) el.removeAttribute('hidden');
     else el.setAttribute('hidden', '');
   });
+  // 粘贴只在剪贴板有当前工作区项目时可用; 目标 = 右键的目录, 或右键文件的父目录
+  const pasteBtn = m.querySelector('[data-act="paste"]');
+  if (pasteBtn) {
+    if (clipReady()) pasteBtn.removeAttribute('hidden');
+    else pasteBtn.setAttribute('hidden', '');
+  }
   // 先量尺寸再定位: 靠右下角右键时会超出视口, 往回收
   m.classList.remove('hidden');
   m.style.left = '0px'; m.style.top = '0px';
@@ -3436,11 +3518,14 @@ function setWorkspaceView(view) {
 // 从主机列表进工作区仍传 false —— 那时用户想看的是这台 agent 最近的任务。
 function enterWorkspace(agentId, dir, fresh) {
   if (!IS_MOBILE) return;
+  const prevAgent = AG.id;
+  const prevDir = workdir();
   MOBILE.screen = 'workspace';
   MOBILE.agentId = agentId || AG.id;
   MOBILE.dir = dir || workdir();
   AG.id = MOBILE.agentId;
   QS.set('id', AG.id);                 // QS 是启动时的快照, 跨 agent 时要同步
+  if (prevAgent !== AG.id || normDir(prevDir) !== normDir(MOBILE.dir)) closeFileTabs();
   lsSet(WD_KEY + AG.id,MOBILE.dir);
   notifyWorkspace(AG.id, MOBILE.dir);
   const u = new URL(location.href);

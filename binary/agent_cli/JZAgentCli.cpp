@@ -1379,6 +1379,19 @@ bool JZAgentCli::onHubFs(const std::string &op, const jz_hub::FsReqBody &body,
         out.ok = true;
         return true;
     }
+    if (op == "copy" || op == "move")
+    {
+        std::string outPath;
+        const bool ok = (op == "copy")
+            ? JZFileOps::copyTo(body.root, path, body.dir, body.name, outPath, out.error)
+            : JZFileOps::moveTo(body.root, path, body.dir, body.name, outPath, out.error);
+        if (!ok)
+            return false;
+        out.change.path = outPath;
+        out.change.kind = JZFileInfo(outPath).isDir() ? "dir" : "file";
+        out.ok = true;
+        return true;
+    }
 
     out.error = "不支持的文件操作: " + op;
     return false;

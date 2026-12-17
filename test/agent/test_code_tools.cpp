@@ -9,7 +9,7 @@
 // 覆盖:
 //   工具名与注册名一致(改名没漏) / 通配符与"文件名或路径任一命中" / 大小写不敏感 / 递归
 //   跳过生成目录(build)并在回包里说明 / max_results 上限提示 / 无匹配时的统计
-//   search_context 的文本·正则·file_filter·非法正则报错 / 参数缺失报错
+//   search_context 的文本·正则·file_filters·非法正则报错 / 参数缺失报错
 //   bash 风格路径翻译(整张 MSYS 挂载表)
 //   web_search / web_fetch 被**并行调用**时两次结果都要回来(回归: 旧实现共享成员状态, 并发互踩)
 // 期望输出: ALL PASS
@@ -161,6 +161,8 @@ public:
         makeFile("src/a.ts", "const a = 1; // NEEDLE_A\n");
         makeFile("src/sub/b.ts", "// NEEDLE_B\nconst b = 2;\n");
         makeFile("other/c.ts", "// needle_c(小写)\n");
+        // 文件名带逗号: 验证数组里逗号是字面字符(旧字符串调用也不再按逗号拆)
+        makeFile("comma/a,b.md", "NEEDLE_COMMA\n");
         // 类型声明(真实工程里的布局: js_wrapper/<包>/types/*.d.ts)
         makeFile("js_wrapper/net/types/http.d.ts", "export function createServer(): void;\n");
         makeFile("js_wrapper/core/types/bytes.d.ts", "export class ByteReader {}\n");
@@ -180,6 +182,24 @@ public:
 
         check(m_file.toolName() == "search_file", "工具名 = search_file (找文件)");
         check(m_context.toolName() == "search_context", "工具名 = search_context (搜内容, 原 search_file 改名)");
+        const auto &fp = m_file.toolDefine().parameters;
+        const auto &cp = m_context.toolDefine().parameters;
+        check(!fp.empty() && fp[0].name == "patterns" && fp[0].type == ParamType::Array &&
+              fp[0].array_item_type.isSome() && fp[0].array_item_type.value() == ParamType::String,
+              "search_file schema 宣传 patterns:string[]");
+        check(cp.size() > 2 && cp[2].name == "file_filters" && cp[2].type == ParamType::Array &&
+              cp[2].array_item_type.isSome() && cp[2].array_item_type.value() == ParamType::String,
+              "search_context schema 宣传 file_filters:string[]");
+        const auto &fileParams = m_file.toolDefine().parameters;
+        const auto &contextParams = m_context.toolDefine().parameters;
+        check(!fileParams.empty() && fileParams[0].name == "patterns" &&
+              fileParams[0].type == ParamType::Array && fileParams[0].array_item_type.isSome() &&
+              fileParams[0].array_item_type.value() == ParamType::String,
+              "search_file 的 patterns schema 是 string[]");
+        check(contextParams.size() > 2 && contextParams[2].name == "file_filters" &&
+              contextParams[2].type == ParamType::Array && contextParams[2].array_item_type.isSome() &&
+              contextParams[2].array_item_type.value() == ParamType::String,
+              "search_context 的 file_filters schema 是 string[]");
 
         testBashPathTranslate();
         testFindByName();
@@ -263,7 +283,7 @@ private:
     void testFindByName()
     {
         printf("search_file: 按文件名\n");
-        runFile("{\"pattern\":\"*.d.ts\"}");
+        runFile("{\"patterns\":[\"*.d.ts\"]}");
         check(m_fileRes.ok && m_fileRes.count == 1, "调用成功且只回一次包");
         check(contains(m_fileRes.text, "js_wrapper/net/types/http.d.ts"), "命中 js_wrapper/net/types/http.d.ts");
         check(contains(m_fileRes.text, "js_wrapper/core/types/bytes.d.ts"), "命中整棵树里的同类文件(递归)");
@@ -272,51 +292,59 @@ private:
         check(contains(m_fileRes.text, "已跳过这些生成/隐藏目录") && contains(m_fileRes.text, "build"),
               "回包里说明了被跳过的目录(build)");
 
-        runFile("{\"pattern\":\"b.ts\"}");
+        runFile("{\"pattern\":\"b.ts\"}");   // 旧字段兼容: 单个字符串当一个 pattern
         check(contains(m_fileRes.text, "src/sub/b.ts"), "按精确文件名命中(含子目录)");
 
-        runFile("{\"pattern\":\"*.D.TS\"}");
+        runFile("{\"patterns\":[\"*.D.TS\"]}");
         check(contains(m_fileRes.text, "js_wrapper/net/types/http.d.ts"), "默认不区分大小写(*.D.TS 也能命中)");
-        runFile("{\"pattern\":\"*.D.TS\",\"case_sensitive\":true}");
+        runFile("{\"patterns\":[\"*.D.TS\"],\"case_sensitive\":true}");
         check(contains(m_fileRes.text, "没有匹配"), "case_sensitive=true 时不命中");
     }
 
     void testFindByPathPattern()
     {
         printf("search_file: 按路径通配\n");
-        runFile("{\"pattern\":\"js_wrapper/*/types/*.d.ts\"}");
+        runFile("{\"patterns\":[\"js_wrapper/*/types/*.d.ts\"]}");
         check(m_fileRes.ok && contains(m_fileRes.text, "共 2 项"),
               "路径式通配命中 2 个(靠相对路径匹配, 不是文件名)");
         check(contains(m_fileRes.text, "js_wrapper/net/types/http.d.ts") &&
                   contains(m_fileRes.text, "js_wrapper/core/types/bytes.d.ts"),
               "两个包目录都在结果里");
 
-        runFile("{\"pattern\":\"src,js_wrapper/core\"}");
+        runFile("{\"patterns\":[\"src\",\"js_wrapper/core\"]}");
         check(contains(m_fileRes.text, "src/a.ts") || contains(m_fileRes.text, "src/"),
-              "逗号分隔多个模式的第一个生效");
-        check(contains(m_fileRes.text, "js_wrapper/core"), "逗号分隔多个模式的第二个也生效");
+              "数组第一个模式生效");
+        check(contains(m_fileRes.text, "js_wrapper/core"), "数组第二个模式生效");
+
+        runFile("{\"pattern\":\"src,js_wrapper/core\"}");
+        check(!m_fileRes.ok || contains(m_fileRes.text, "没有匹配"),
+              "旧字符串里的逗号是字面字符，不再拆成多个模式");
+
+        runFile("{\"patterns\":[\"a,b.md\"]}");
+        check(m_fileRes.ok && contains(m_fileRes.text, "comma/a,b.md"),
+              "数组模式里的逗号是字面字符，能匹配含逗号的文件名");
     }
 
     void testFindScopeAndOptions()
     {
         printf("search_file: path 与上限\n");
-        runFile("{\"pattern\":\"*.ts\",\"path\":\"src\"}");
+        runFile("{\"patterns\":[\"*.ts\"],\"path\":\"src\"}");
         check(m_fileRes.ok, "指定 path=src 能跑");
         check(contains(m_fileRes.text, "src/a.ts") && contains(m_fileRes.text, "src/sub/b.ts"),
               "path 之下递归命中两个 .ts");
         check(m_fileRes.text.find("other/c.ts") == string::npos, "path 之外的文件没被扫到");
 
-        runFile("{\"pattern\":\"*.ts\",\"path\":\"src/sub/b.ts\"}");
+        runFile("{\"patterns\":[\"*.ts\"],\"path\":\"src/sub/b.ts\"}");
         check(m_fileRes.ok && contains(m_fileRes.text, "src/sub/b.ts"), "path 直接给一个文件时命中它就回它");
 
-        runFile("{\"pattern\":\"*.ts\",\"path\":\"src/a.ts\",\"file_filter\":\"x\"}");
+        runFile("{\"patterns\":[\"*.ts\"],\"path\":\"src/a.ts\",\"file_filter\":\"x\"}");
         check(m_fileRes.ok, "path 给文件时不再受 file_filter 影响(那是 search_context 的参数)");
 
-        runFile("{\"pattern\":\"*.ts\",\"max_results\":1}");
+        runFile("{\"patterns\":[\"*.ts\"],\"max_results\":1}");
         check(contains(m_fileRes.text, "已达 max_results 上限"), "max_results 触顶有明确提示");
 
         // 真去生成目录里找: 跳过只作用于"递归的子目录", 直接指过去应该能扫到
-        runFile("{\"pattern\":\"skip.d.ts\",\"path\":\"build\"}");
+        runFile("{\"patterns\":[\"skip.d.ts\"],\"path\":\"build\"}");
         check(m_fileRes.ok && contains(m_fileRes.text, "build/gen/skip.d.ts"),
               "直接把 path 指到生成目录时能扫到里面的文件");
     }
@@ -324,20 +352,23 @@ private:
     void testFindEdges()
     {
         printf("search_file: 边界\n");
-        runFile("{\"pattern\":\"\"}");
-        check(!m_fileRes.ok && contains(m_fileRes.text, "pattern 不能为空"), "空 pattern 明确报错");
+        runFile("{\"patterns\":[]}");
+        check(!m_fileRes.ok && contains(m_fileRes.text, "patterns 不能为空"), "空 patterns 明确报错");
 
-        runFile("{\"pattern\":\"nope*.zzz\"}");
+        runFile("{\"patterns\":[\"\"]}");
+        check(!m_fileRes.ok && contains(m_fileRes.text, "不能为空字符串"), "空字符串模式明确报错");
+
+        runFile("{\"patterns\":[\"nope*.zzz\"]}");
         check(m_fileRes.ok && contains(m_fileRes.text, "没有匹配"), "没有匹配时回统计信息, 不是错误");
         check(contains(m_fileRes.text, "已扫描"), "无匹配回包带扫描量");
 
-        runFile("{\"pattern\":\"*.ts\",\"path\":\"not_exist_dir\"}");
+        runFile("{\"patterns\":[\"*.ts\"],\"path\":\"not_exist_dir\"}");
         check(!m_fileRes.ok && contains(m_fileRes.text, "路径不存在"), "path 不存在明确报错");
 
-        runFile("{\"pattern\":\"c.ts\",\"path\":\"other/c.ts\"}");
+        runFile("{\"patterns\":[\"c.ts\"],\"path\":\"other/c.ts\"}");
         check(m_fileRes.ok, "path 直接给文件且命中");
 
-        runFile("{\"pattern\":\"x.ts\",\"path\":\"other/c.ts\"}");
+        runFile("{\"patterns\":[\"x.ts\"],\"path\":\"other/c.ts\"}");
         check(!m_fileRes.ok && contains(m_fileRes.text, "不匹配"), "path 给文件但不匹配时明确报错(不静默回空)");
     }
 
@@ -364,10 +395,16 @@ private:
         runContext("{\"pattern\":\"NEEDLE_[AB]\",\"regex\":true}");
         check(contains(m_contextRes.text, "共 2 处"), "正则命中两处");
 
-        runContext("{\"pattern\":\"const\",\"path\":\"src\",\"file_filter\":\"*.ts\"}");
-        check(contains(m_contextRes.text, "src/a.ts:1:"), "file_filter 生效");
+        runContext("{\"pattern\":\"const\",\"path\":\"src\",\"file_filters\":[\"*.ts\"]}");
+        check(contains(m_contextRes.text, "src/a.ts:1:"), "file_filters 生效");
+        runContext("{\"pattern\":\"const\",\"path\":\"src\",\"file_filters\":[\"*.ts\",\"*.cpp\"]}");
+        check(contains(m_contextRes.text, "src/a.ts:1:"), "file_filters 数组多项生效");
         runContext("{\"pattern\":\"const\",\"path\":\"src\",\"file_filter\":\"*.cpp\"}");
-        check(contains(m_contextRes.text, "没有找到匹配"), "file_filter 不匹配时不命中");
+        check(contains(m_contextRes.text, "没有找到匹配"), "旧 file_filter 字符串仍兼容");
+
+        runContext("{\"pattern\":\"NEEDLE_COMMA\",\"path\":\"comma\",\"file_filters\":[\"a,b.md\"]}");
+        check(m_contextRes.ok && contains(m_contextRes.text, "comma/a,b.md:1:"),
+              "file_filters 里的逗号是字面字符，能匹配含逗号的文件名");
     }
 
     void testSearchEdges()
@@ -444,7 +481,7 @@ private:
         printf("search_context: 跳过统计只算本要搜的文件\n");
         makeFile("src/huge.dat", string(3 * 1024 * 1024, 'x'));   // 3MB, 超过 2MB 单文件上限
 
-        runContext("{\"pattern\":\"NEEDLE_A\",\"path\":\"src\",\"file_filter\":\"*.ts\"}");
+        runContext("{\"pattern\":\"NEEDLE_A\",\"path\":\"src\",\"file_filters\":[\"*.ts\"]}");
         check(m_contextRes.ok && contains(m_contextRes.text, "src/a.ts:1:"), "过滤 *.ts 后仍能搜到");
         check(m_contextRes.text.find("被跳过") == string::npos,
               "被 file_filter 排除的大文件不该算进\"跳过\"统计(不然模型以为漏搜了相关文件)");
@@ -484,8 +521,53 @@ private:
         check(codeBashPathToWindows("/dev/null") == "/dev/null",
               "/dev/null 是虚拟设备(硬盘上没有): 不翻, 由报错提示兜");
         check(codeBashPathToWindows("/proc/self/status") == "/proc/self/status", "/proc/* 伪文件系统: 不翻");
+
+        // 原生程序 argv 的 MSYS 转换(与上面的"路径"口径不同): 实测 Git Bash 后对齐。
+        // 任务 t1797486872335-1 里 `tasklist //FI ...` 失败就是这里少了 // -> /。
+        const string gitUsr = codeBashPathToWindows("/usr");
+        const string gitRoot = (gitUsr.size() > 4 && gitUsr.compare(gitUsr.size() - 4, 4, "/usr") == 0)
+                                   ? gitUsr.substr(0, gitUsr.size() - 4) : string();
+        check(codeBashArgToWindows("//FI") == "/FI", "argv //FI -> /FI(传给原生程序的转义开关)");
+        check(codeBashArgToWindows("/FI") == (gitRoot.empty() ? "/FI" : gitRoot + "/FI"),
+              "argv /FI -> <GitRoot>/FI(Git Bash 实测)");
+        check(codeBashArgToWindows("///FI") == "//FI", "argv ///FI -> //FI(UNC 保留)");
+        check(codeBashArgToWindows("/foo/bar") == (gitRoot.empty() ? "/foo/bar" : gitRoot + "/foo/bar"),
+              "argv 普通根路径 -> <GitRoot>/...");
+        check(codeBashArgToWindows("/c/x") == "C:/x", "argv /c/x -> C:/x");
+        check(codeBashArgToWindows("//c/x") == "//c/x", "argv //c/x 是 UNC, 原样");
+        check(codeBashArgToWindows("/c:/x") == "c:/x", "argv /c:/x -> c:/x");
+        check(codeBashArgToWindows("/dev/null") == "nul", "argv /dev/null -> nul");
+        const auto &argvTemps = zoneTempDirs();
+        if (!argvTemps.empty())
+            check(codeBashArgToWindows("/tmp/x") == argvTemps.front() + "/x",
+                  "argv /tmp/x -> 系统临时目录(与 Git Bash 一致)");
+        const string procSelf = codeBashArgToWindows("/proc/self/status");
+        check(procSelf.find("/proc/") == 0 && procSelf.size() > string("/proc/").size() &&
+                  procSelf.compare(procSelf.size() - 7, 7, "/status") == 0,
+              "argv /proc/self/status -> /proc/<pid>/status(PID 进程相关,只验形状)");
+        check(codeBashArgToWindows("C:/x") == "C:/x", "argv Windows 盘符路径原样");
+        check(codeBashArgToWindows("http://host/a") == "http://host/a", "argv URL 原样");
+        check(codeBashArgToWindows("a/b") == "a/b", "argv 相对路径原样");
+        check(codeBashArgToWindows("//server/share") == "//server/share", "argv UNC 原样");
+        check(codeBashArgToWindows("--out=/foo") ==
+                  (gitRoot.empty() ? "--out=/foo" : "--out=" + gitRoot + "/foo"),
+              "argv --out=/foo 只转右值");
+        check(codeBashArgToWindows("-I/foo") ==
+                  (gitRoot.empty() ? "-I/foo" : "-I" + gitRoot + "/foo"),
+              "argv -I/foo 转 -X 后的路径");
+        if (!gitRoot.empty())
+        {
+            string winRoot = gitRoot;
+            for (char &ch : winRoot)
+                if (ch == '/')
+                    ch = '\\';
+            const string want = winRoot + "\\usr\\bin;" + winRoot + "\\usr\\bin";
+            check(codeBashArgToWindows("/usr/bin:/bin") == want,
+                  "argv POSIX 路径表转成分号分隔 Windows 路径表");
+        }
 #else
         check(codeBashPathToWindows("/c/tmp/x") == "/c/tmp/x", "非 Windows 平台原样返回");
+        check(codeBashArgToWindows("//FI") == "//FI", "非 Windows 平台 argv 原样返回");
 #endif
         check(codeBashPathToWindows("src/a.ts") == "src/a.ts", "相对路径原样返回");
         check(codeBashPathToWindows("C:/x") == "C:/x", "已是 Windows 盘符路径: 原样返回");

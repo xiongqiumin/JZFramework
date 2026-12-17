@@ -35,7 +35,7 @@ auto_code/<task>/
 | 任务 | 目标 | 状态 |
 | --- | --- | --- |
 | `computer_use/` | 让 `js_wrapper/computeruse` 的探索实现（`App.explore`）能从屏幕像素产出语义场景树 | ✅ 全链路绿灯（出题→截图→感知→装配→判分→归档）：8 个种子五项硬门全过，数字见 `baseline.json`；感知后端 = `perceive()` 打多模态接口（地址由驱动给）；⚠ 最短板 `iou75` 无余量。屏幕已有两条路：真窗口路（默认）/ **无头容器路**（`run.py --container`，虚拟桌面当容器，已接入并实测链路通） |
-| `game_play/` | 交一个**一键通关脚本**：容器里**两个进程** —— 游戏（题目侧）+ `script`（脚本），脚本用 computer use 看画面/按键，把一个游戏**打通关**。玩法**自包含**（`game/<玩法>/` = **任务书 prompt.md** + 本体 + 它自己的尺子 + 配置；驱动级说明在 `game_play/README.md`）：`hello`（**默认**，点球 480x360，判通关）/ `shooter`（飞行射击 800x600，**本体直接用 `binary/code_agent/runtime/test_jsshooter`**，只判"跑起来了"）/ `gba`（模拟器 240x160，代码保留） | 🟢 `hello` 已跑通（2026-10-02：`python run.py --config build/run_hello.json` → 1 轮 PASS，尺子判 `cleared` score=10）；`shooter`/`gba` 链路通、形态已定：**产出 = `play/play.ts`**（作为进程 `script` 跑在 virtual_device 里，用 `__jz.computeruse.*`：screenshot/click/key/wait）；驱动只装这两个进程、**从外面抓帧当旁证**，判分与归档**委托玩法自己的尺子**。人的插手口子 = **玩法自己的** `watch.py`（`game/<玩法>/watch.py`：看画面 / 打断 agent_cli 当前任务 / 下自己的任务；不需要就不放）。⚠ 判分口径按玩法自定：`hello` 要通关（`CLEAR!`），`shooter` **不判通关**（本体没有通关线，只打印 `[shooter] score=..`） |
+| `game_play/` | 交一个**一键通关脚本**：容器里**两个进程** —— 游戏（题目侧）+ `script`（脚本），脚本用 computer use 看画面/按键，把一个游戏**打通关**。玩法**自包含**（`game/<玩法>/` = **任务书 prompt.md** + 本体 + 它自己的尺子 + 配置；驱动级说明在 `game_play/README.md`）：`hello`（**默认**，点球 480x360，判通关）/ `shooter`（飞行射击 800x600，**本体直接用 `binary/code_agent/runtime/test_jsshooter`**，只判"跑起来了"） | 🟢 `hello` 已跑通（2026-10-02：`python run.py --config build/run_hello.json` → 1 轮 PASS，尺子判 `cleared` score=10）；`shooter` 链路通、形态已定：**产出 = `play/play.ts`**（作为进程 `script` 跑在 virtual_device 里，用 `__jz.computeruse.*`：screenshot/click/key/wait）；驱动只装这两个进程、**从外面抓帧当旁证**，判分与归档**委托玩法自己的尺子**。人的插手口子 = **玩法自己的** `watch.py`（`game/<玩法>/watch.py`：看画面 / 打断 agent_cli 当前任务 / 下自己的任务；不需要就不放）。⚠ 判分口径按玩法自定：`hello` 要通关（`CLEAR!`），`shooter` **不判通关**（本体没有通关线，只打印 `[shooter] score=..`） |
 
 ## 怎么跑（以 computer_use 为例）
 
@@ -54,7 +54,8 @@ python verify.py --self-test      # 只校尺子（真值当预测应满分）
 链路里的三段（都在本目录，都不进构建）：
 - 题目：`scenes/gen.ts`（一份声明 → `uiLoader` 真控件树 + 同源 `scenes/truth.json`）；
 - 屏幕（两条路，用 `run.py --container` 切）：
-  · **真窗口路**（默认）：场景进程**常驻**拉起（`code_runtime --debug --ui-mcp-port N`），
+  · **真窗口路**（默认）：场景进程**常驻**拉起（`code_runtime --debug --ui-mcp-port N`；
+    没有命令行接口的程序改设 `JZ_UI_MCP_PORT=N`），
     `mcp.py` 走 `ui_screenshot` 取 PNG（尺寸随宿主 DPI，本机实测 525x400 = 1.25 倍，不是固定倍数；
     窗口逻辑尺寸从 `ui_windows` 的 bounds 取，真值用它同一坐标系）；
   · **容器路**（`--container`）：起 `virtual_device.exe --headless --http-port N --desktop WxH`，

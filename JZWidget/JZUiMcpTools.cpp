@@ -12,27 +12,26 @@
 #include "JZLineEdit.h"
 #include "JZTextEdit.h"
 #include "JZScrollBar.h"
+#include "JZSpinBox.h"
+#include "JZTabWidget.h"
 #include "JZMouseEvent.h"
+#include "JZKeyEvent.h"
 #include "JZApplication.h"
 #include "JZThread.h"
 #include "JZImage.h"
+#include <cctype>
 #include <cmath>
-#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <vector>
 #include "json/json.h"
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-
-#include <windows.h>
-
 JZ_OBJECT_IMPL(JZUiGetStateTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiScreenshotTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiWindowsTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiActivateWindowTool, JZMcpTool)
+JZ_OBJECT_IMPL(JZUiKeyTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiInvokeTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiMcpBridge, JZMcpServer)
 
@@ -48,6 +47,29 @@ static Json::Value makeTextResult(const std::string& text, bool isError = false)
     Json::Value result(Json::objectValue);
     result["content"] = content;
     result["isError"] = isError;
+    return result;
+}
+
+// MCP 标准 image content: PNG 字节的 base64 直接随工具结果回送, 不落盘。
+// 同时附一条 text 摘要, 便于只看 text 的客户端知道尺寸/格式。
+static Json::Value makePngResult(const std::string& base64, int w, int h)
+{
+    Json::Value content(Json::arrayValue);
+    Json::Value img(Json::objectValue);
+    img["type"] = "image";
+    img["mimeType"] = "image/png";
+    img["data"] = base64;
+    content.append(img);
+
+    Json::Value summary(Json::objectValue);
+    summary["type"] = "text";
+    summary["text"] = "screenshot " + std::to_string(w) + "x" + std::to_string(h) +
+                      " (image/png, base64)";
+    content.append(summary);
+
+    Json::Value result(Json::objectValue);
+    result["content"] = content;
+    result["isError"] = false;
     return result;
 }
 
@@ -78,39 +100,64 @@ static std::string lower(std::string s)
     return s;
 }
 
-// 目标解析: "#viewId" 按对象名; 其余按 className(role) 匹配。
-// 深度优先, 取第一个可见命中 (根节点自身也参与匹配)。
-static JZWidget* resolveWidget(JZWidget* w, const std::string& target)
+static std::string upper(std::string s)
 {
-    if (target.empty())
-        return nullptr;
-    if (target[0] == '#') {
-        if (w->objectName() == target.substr(1))
-            return w;
-    } else if (lower(w->aiRole()) == lower(target)) {
-        return w;
-    }
-
-    for (auto* obj : w->children()) {
-        auto* c = jzobject_cast<JZWidget*>(obj);
-        if (!c || jzobject_cast<JZWindow*>(c) || !c->isVisible())
-            continue;
-        if (JZWidget* hit = resolveWidget(c, target))
-            return hit;
-    }
-    return nullptr;
+    for (auto& c : s)
+        c = (char)toupper((unsigned char)c);
+    return s;
 }
 
-static std::string wideToUtf8(const std::wstring& ws)
+// 键名 -> JZKey 数值 (与 Win32 VK_* 一致)。支持 Key_ 前缀、常见别名、单字符与数字码。
+static bool parseKeyCode(const std::string& in, uint32_t& key)
 {
-    if (ws.empty())
-        return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(),
-                                nullptr, 0, nullptr, nullptr);
-    std::string out(n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(),
-                        &out[0], n, nullptr, nullptr);
-    return out;
+    std::string s = upper(in);
+    const std::string prefix = "KEY_";
+    if (s.compare(0, prefix.size(), prefix) == 0)
+        s.erase(0, prefix.size());
+
+    struct Pair { const char* name; uint32_t code; };
+    static const Pair table[] = {
+        { "BACKSPACE", Key_Backspace }, { "TAB", Key_Tab }, { "RETURN", Key_Return },
+        { "ENTER", Key_Return }, { "SHIFT", Key_Shift }, { "CONTROL", Key_Control },
+        { "CTRL", Key_Control }, { "ALT", Key_Alt }, { "ESCAPE", Key_Escape },
+        { "ESC", Key_Escape }, { "SPACE", Key_Space }, { "PAGEUP", Key_PageUp },
+        { "PAGEDOWN", Key_PageDown }, { "END", Key_End }, { "HOME", Key_Home },
+        { "LEFT", Key_Left }, { "UP", Key_Up }, { "RIGHT", Key_Right },
+        { "DOWN", Key_Down }, { "INSERT", Key_Insert }, { "DELETE", Key_Delete },
+        { "LWIN", Key_LWin }, { "RWIN", Key_RWin },
+        { "F1", Key_F1 }, { "F2", Key_F2 }, { "F3", Key_F3 }, { "F4", Key_F4 },
+        { "F5", Key_F5 }, { "F6", Key_F6 }, { "F7", Key_F7 }, { "F8", Key_F8 },
+        { "F9", Key_F9 }, { "F10", Key_F10 }, { "F11", Key_F11 }, { "F12", Key_F12 },
+    };
+    for (const auto& p : table) {
+        if (s == p.name) { key = p.code; return true; }
+    }
+    if (s.size() == 1 && isalnum((unsigned char)s[0])) {
+        key = (uint32_t)s[0];
+        return true;
+    }
+    if (!s.empty() && (isdigit((unsigned char)s[0]) ||
+        (s[0] == '0' && s.size() > 1 && (s[1] == 'X' || s[1] == 'x')))) {
+        char* end = nullptr;
+        unsigned long v = strtoul(s.c_str(), &end, 0);
+        if (end && *end == '\0' && v > 0 && v <= 0xFFFFFFFFu) {
+            key = (uint32_t)v;
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint32_t parseKeyModifiers(const std::string& s)
+{
+    const std::string l = lower(s);
+    uint32_t m = 0;
+    if (l.find("shift") != std::string::npos) m |= JZKeyEvent::ShiftModifier;
+    if (l.find("ctrl")  != std::string::npos) m |= JZKeyEvent::CtrlModifier;
+    if (l.find("alt")   != std::string::npos) m |= JZKeyEvent::AltModifier;
+    if (!s.empty() && s.find_first_not_of("0123456789") == std::string::npos)
+        m |= (uint32_t)atoi(s.c_str());
+    return m;
 }
 
 // 窗口位置尺寸: 屏幕逻辑坐标 [x, y, w, h]
@@ -148,9 +195,8 @@ static std::string windowListText()
 
 // ==================== get_ui_state ====================
 
-JZUiGetStateTool::JZUiGetStateTool(JZUiMcpBridge* bridge, JZObject* parent)
+JZUiGetStateTool::JZUiGetStateTool(JZObject* parent)
     : JZMcpTool(parent)
-    , m_bridge(bridge)
 {
     setName("get_ui_state");
     setDescription("导出**当前目标窗口**的无障碍语义树 (AccessibilityNodeInfo 风格 JSON: "
@@ -165,26 +211,28 @@ void JZUiGetStateTool::run(const Json::Value& id, const Json::Value& args)
     int maxDepth = args.get("maxDepth", -1).asInt();
     runOnThread(jzApp->mainThread(), [this, id, maxDepth]() {
         // 目标窗口每次现取: 期间可能被 ui_activate_window 换掉 / 被 JS 关掉
-        JZWindow* root = m_bridge ? m_bridge->liveRoot() : nullptr;
+        JZUiMcpBridge* bridge = JZUiMcpBridge::instance();
+        JZWindow* root = bridge ? bridge->currentWindow() : nullptr;
         if (!root) {
             sigFinished.emit(id, makeTextResult("没有可用的目标窗口 (尚未创建或已关闭): "
                                                 "先 ui_windows 查看, 再 ui_activate_window 切换", true));
             return;
         }
-        Json::Value tree = root->dumpSemanticTree(maxDepth);
+        Json::Value tree = root->aiDriver()->semanticTree(maxDepth);
         sigFinished.emit(id, makeTextResult(tree.toStyledString()));
     });
 }
 
 // ==================== ui_screenshot ====================
 
-JZUiScreenshotTool::JZUiScreenshotTool(JZUiMcpBridge* bridge, JZObject* parent)
+JZUiScreenshotTool::JZUiScreenshotTool(JZObject* parent)
     : JZMcpTool(parent)
-    , m_bridge(bridge)
 {
     setName("ui_screenshot");
-    setDescription("抓取**当前目标窗口**当前帧保存为 PNG, 返回文件路径 (exe 目录下)。"
-                   "目标窗口用 ui_windows 查看、ui_activate_window 切换。");
+    setDescription(        "把**当前目标窗口**离屏重绘一帧, 以 PNG 的 base64 返回 (MCP image content), "
+                   "不落盘。输出按窗口**逻辑像素** (与 ui_windows 的 bounds 宽高一致, 不含标题栏/桌面), "
+                   "不是物理像素也不是整屏; 后台/无头模式 (JZ_GAME_BACKGROUND=1) 与屏幕外窗口同样有效; "
+                   "不走屏幕抓帧。目标窗口用 ui_windows 查看、ui_activate_window 切换。");
     setInputSchema(makeSchema({}, {}));
 }
 
@@ -193,7 +241,8 @@ void JZUiScreenshotTool::run(const Json::Value& id, const Json::Value& args)
     (void)args;
     // GDI+/窗口操作线程亲和: 投递到 UI 线程执行
     runOnThread(jzApp->mainThread(), [this, id]() {
-        JZWindow* root = m_bridge ? m_bridge->liveRoot() : nullptr;
+        JZUiMcpBridge* bridge = JZUiMcpBridge::instance();
+        JZWindow* root = bridge ? bridge->currentWindow() : nullptr;
         if (!root) {
             sigFinished.emit(id, makeTextResult("没有可用的目标窗口 (尚未创建或已关闭)", true));
             return;
@@ -204,37 +253,30 @@ void JZUiScreenshotTool::run(const Json::Value& id, const Json::Value& args)
 
 void JZUiScreenshotTool::screenshot(const Json::Value& id, JZWindow* root)
 {
-    // 抓图统一走 JZWidget::grab (PrintWindow + DPI 缩放 -> RGBA), 编码保存交给 JZImage
-    JZImage img = root->grab();
+    // 走 JZAiDriver::render (JZWidget::render 离屏重绘整棵控件树 -> RGBA):
+    // 不取"最近一次上屏帧", 因此后台模式(JZ_GAME_BACKGROUND=1 丢脏区/不 ShowWindow)
+    // 与屏幕外窗口都能拿到真实内容; grab() 只在确实需要"屏幕上那一帧"时用。
+    // scale=1 => 窗口逻辑像素 (960x600 就是 960x600), 与 ui_windows bounds / 语义树
+    // boundsInScreen 的宽高同口径; 默认 render() 会按 DPI 放大到物理像素, 不适合做坐标判读。
+    JZImage img = root->aiDriver()->render(1.0f);
     if (img.isNull()) {
         sigFinished.emit(id, makeTextResult("截屏失败 (窗口未创建或客户区为空)", true));
         return;
     }
-
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring dir(exe);
-    dir = dir.substr(0, dir.find_last_of(L'\\') + 1);
-
-    static int seq = 0;
-    wchar_t name[64];
-    swprintf(name, 64, L"ui_shot_%03d.png", ++seq);
-    std::wstring full = dir + name;
-
-    if (!img.save(wideToUtf8(full))) {
-        sigFinished.emit(id, makeTextResult("PNG 保存失败", true));
+    JZByteArray png = img.encode(JZImage::Format::Png);
+    if (png.isEmpty()) {
+        sigFinished.emit(id, makeTextResult("PNG 编码失败", true));
         return;
     }
-    sigFinished.emit(id, makeTextResult("screenshot saved: " + wideToUtf8(full) +
-                                        " (" + std::to_string(img.width()) + "x" +
-                                        std::to_string(img.height()) + " px)"));
+    JZByteArray b64 = png.toBase64();
+    sigFinished.emit(id, makePngResult(std::string(b64.constData(), b64.size()),
+                                       img.width(), img.height()));
 }
 
 // ==================== ui_windows / ui_activate_window ====================
 
-JZUiWindowsTool::JZUiWindowsTool(JZUiMcpBridge* bridge, JZObject* parent)
+JZUiWindowsTool::JZUiWindowsTool(JZObject* parent)
     : JZMcpTool(parent)
-    , m_bridge(bridge)
 {
     setName("ui_windows");
     setDescription("列出所有顶层窗口: index / viewId(objectName) / title / className / visible / "
@@ -248,7 +290,8 @@ void JZUiWindowsTool::run(const Json::Value& id, const Json::Value& args)
     (void)args;
     runOnThread(jzApp->mainThread(), [this, id]() {
         JZWindow* active = jzApp->activeWindow();                   // 系统活跃窗口(可能为空)
-        JZWindow* cur = m_bridge ? m_bridge->liveRoot() : nullptr;  // 本服务当前目标窗口
+        JZUiMcpBridge* bridge = JZUiMcpBridge::instance();
+        JZWindow* cur = bridge ? bridge->currentWindow() : nullptr; // 本服务当前目标窗口
 
         std::vector<JZWindow*> list = jzApp->topLevelWindows();      // 拷贝: 遍历期间窗口表可能变
         Json::Value arr(Json::arrayValue);
@@ -283,9 +326,8 @@ void JZUiWindowsTool::run(const Json::Value& id, const Json::Value& args)
     });
 }
 
-JZUiActivateWindowTool::JZUiActivateWindowTool(JZUiMcpBridge* bridge, JZObject* parent)
+JZUiActivateWindowTool::JZUiActivateWindowTool(JZObject* parent)
     : JZMcpTool(parent)
-    , m_bridge(bridge)
 {
     setName("ui_activate_window");
     setDescription("切换本服务的**当前目标窗口**并激活它(前置 + 焦点): 之后 get_ui_state / ui_screenshot / "
@@ -299,19 +341,21 @@ void JZUiActivateWindowTool::run(const Json::Value& id, const Json::Value& args)
 {
     std::string target = args.get("target", "").asString();
     runOnThread(jzApp->mainThread(), [this, id, target]() {
-        if (!m_bridge) {
-            sigFinished.emit(id, makeTextResult("UI MCP bridge 已失效", true));
+        JZUiMcpBridge* bridge = JZUiMcpBridge::instance();
+        if (!bridge) {
+            sigFinished.emit(id, makeTextResult("UI MCP bridge 尚未初始化", true));
             return;
         }
 
-        JZWindow* w = m_bridge->findWindow(target);
+        JZWindow* w = bridge->findWindow(target);
         if (!w) {
             sigFinished.emit(id, makeTextResult("未找到顶层窗口: \"" + target +
                                                 "\"; 可选: " + windowListText(), true));
             return;
         }
 
-        m_bridge->setRoot(w);   // 切目标 + 激活 + 迁移 AI 覆盖层
+        w->activateWindow();    // 系统前台锁定可能拒绝, 但目标已固定
+        bridge->setTarget(w);
 
         Json::Value out(Json::objectValue);
         out["ok"] = true;
@@ -335,47 +379,90 @@ void JZUiActivateWindowTool::run(const Json::Value& id, const Json::Value& args)
     });
 }
 
+// ==================== ui_key ====================
+
+JZUiKeyTool::JZUiKeyTool(JZObject* parent)
+    : JZMcpTool(parent)
+{
+    setName("ui_key");
+    setDescription("向**当前目标窗口**注入键盘事件 (走焦点链, 与真实按键同路径)。"
+                   "key: Space/Enter/Escape/Left/Up/Right/Down/R/A/F1 等键名(可带 Key_ 前缀), "
+                   "或单字符 / 数字键码; type: press|release|click(默认 click=按下+抬起); "
+                   "modifiers: 可选 shift/ctrl/alt; text: 可选可打印文本。"
+                   "适合游戏按键(开火/重开)与快捷键。");
+    setInputSchema(makeSchema({{"key", "string"}, {"type", "string"},
+                               {"modifiers", "string"}, {"text", "string"}},
+                              {"key"}));
+}
+
+void JZUiKeyTool::run(const Json::Value& id, const Json::Value& args)
+{
+    runOnThread(jzApp->mainThread(), [this, id, args]() {
+        keyOnUi(id, args);
+    });
+}
+
+void JZUiKeyTool::keyOnUi(const Json::Value& id, const Json::Value& args)
+{
+    uint32_t key = 0;
+    if (!parseKeyCode(args.get("key", "").asString(), key)) {
+        sigFinished.emit(id, makeTextResult(
+            "无法识别 key: " + args.get("key", "").asString() +
+            "; 可用 Space/Enter/Escape/Left/Up/R/F1/A 等键名、单字符或数字键码", true));
+        return;
+    }
+
+    std::string type = lower(args.get("type", "click").asString());
+    if (type.empty())
+        type = "click";
+    if (type != "press" && type != "release" && type != "click") {
+        sigFinished.emit(id, makeTextResult("type 只能是 press/release/click", true));
+        return;
+    }
+
+    JZUiMcpBridge* bridge = JZUiMcpBridge::instance();
+    JZWindow* root = bridge ? bridge->currentWindow() : nullptr;
+    if (!root) {
+        sigFinished.emit(id, makeTextResult("没有可用的目标窗口", true));
+        return;
+    }
+
+    const uint32_t modifiers = parseKeyModifiers(args.get("modifiers", "").asString());
+    std::string text = args.get("text", "").asString();
+    if (text.empty() && key >= 0x20 && key <= 0x7E)
+        text = std::string(1, (char)key);
+
+    JZAiDriver* driver = root->aiDriver();
+    auto post = [&](bool press) {
+        JZKeyEvent* ev = new JZKeyEvent(key, modifiers, text);
+        ev->setPress(press);
+        driver->postEvent(ev);   // 交给窗口线程按焦点链分发
+    };
+    if (type == "press")
+        post(true);
+    else if (type == "release")
+        post(false);
+    else {
+        post(true);
+        post(false);
+    }
+    sigFinished.emit(id, makeTextResult("ok: " + type + " key=" + std::to_string(key)));
+}
+
 // ==================== ui_invoke ====================
 
-JZUiInvokeTool::JZUiInvokeTool(JZUiMcpBridge* bridge, JZObject* parent)
+JZUiInvokeTool::JZUiInvokeTool(JZObject* parent)
     : JZMcpTool(parent)
-    , m_bridge(bridge)
 {
     setName("ui_invoke");
     setDescription("驱动**当前目标窗口**里的控件交互。target: '#viewId' 按对象名, "
                    "或 className(role) 如 'button'/'slider'; "
                    "action: click|toggle|setValue|setText|select; value: setValue/setText/select 的参数。"
-                   "visual: 是否显示 AI 光标/半透明蒙版/状态条 (默认**不显示** —— 自动化与截图评测用; "
-                   "传 true 才走可视化流程, 那样会等移动动画且截图会带上光标与蒙版)。"
+                   "目标与动作清单都取自窗口的 JZAiDriver; 无动画/蒙版。"
                    "目标窗口用 ui_windows 查看、ui_activate_window 切换。");
     setInputSchema(makeSchema({{"target", "string"}, {"action", "string"},
-                               {"value", "string"}, {"visual", "boolean"}},
+                               {"value", "string"}},
                               {"target", "action"}));
-    if (m_bridge && m_bridge->aiDriver())
-        connect(&m_bridge->aiDriver()->sigDone, this, &JZUiInvokeTool::onAiDone);
-}
-
-void JZUiInvokeTool::onAiDone(int seq, bool ok, const std::string& msg)
-{
-    if (m_pendingSeq != seq || m_pendingId.isNull())
-        return;
-    // 恢复本次调用临时覆盖的 visual 开关 (见 invokeOnUi)
-    if (m_restoreVisual && m_bridge && m_bridge->aiDriver())
-    {
-        m_bridge->aiDriver()->setVisualEnabled(m_prevVisual);
-        m_restoreVisual = false;
-    }
-    sigFinished.emit(m_pendingId, makeTextResult(msg, !ok));
-    m_pendingId = Json::Value::null;
-    m_pendingSeq = -1;
-}
-
-void JZUiInvokeTool::cancel(const Json::Value& id)
-{
-    (void)id;
-    // 用户/MCP 取消: 中断驱动序列, 最终结果经 onAiDone 正常回送
-    if (m_bridge && m_bridge->aiDriver())
-        m_bridge->aiDriver()->cancel();
 }
 
 void JZUiInvokeTool::run(const Json::Value& id, const Json::Value& args)
@@ -397,90 +484,93 @@ void JZUiInvokeTool::invokeOnUi(const Json::Value& id, const Json::Value& args)
         sigFinished.emit(id, makeTextResult("target 与 action 必填", true));
         return;
     }
-    // 目标窗口与驱动每次现取: 期间可能被 ui_activate_window 换掉 / 被 JS 关掉
-    JZWindow* root = m_bridge ? m_bridge->liveRoot() : nullptr;
-    JZAiDriver* driver = m_bridge ? m_bridge->aiDriver() : nullptr;
-    if (!root || !driver) {
+    // 目标窗口每次现取: 期间可能被 ui_activate_window 换掉 / 被 JS 关掉
+    JZUiMcpBridge* bridge = JZUiMcpBridge::instance();
+    JZWindow* root = bridge ? bridge->currentWindow() : nullptr;
+    if (!root) {
         sigFinished.emit(id, makeTextResult("没有可用的目标窗口 (尚未创建或已关闭): "
                                             "先 ui_windows 查看, 再 ui_activate_window 切换", true));
         return;
     }
-    if (driver->busy()) {
-        sigFinished.emit(id, makeTextResult("AI 操作进行中, 请等待或先取消", true));
-        return;
-    }
+    JZAiDriver* driver = root->aiDriver();
 
-    // 可选 visual: 只覆盖**本次**调用 —— 序列结束(onAiDone)恢复成 bridge 的默认值。
-    // 默认关(见 JZUiMcpBridge::setAiVisual): 截图干净 + 立即执行。
-    if (args.isMember("visual")) {
-        m_prevVisual = driver->visualEnabled();
-        m_restoreVisual = true;
-        driver->setVisualEnabled(args["visual"].asBool());
-    }
-    else {
-        m_restoreVisual = false;
-    }
-
-    JZWidget* w = resolveWidget(root, target);
+    // 目标解析 / 动作清单 / 描述统一经窗口的 JZAiDriver
+    JZWidget* w = driver->resolve(target);
     if (!w) {
-        sigFinished.emit(id, makeTextResult("未找到目标: " + target, true));
+        sigFinished.emit(id, makeTextResult("未找到目标: " + target +
+                                            "; 可先 get_ui_state 查看控件树", true));
+        return;
+    }
+    std::string desc = driver->widgetInfo(w)["contentDesc"].asString();
+    if (desc.empty())
+        desc = w->aiRole();
+
+    // 点击类: 目标中心 -> 屏幕逻辑坐标, 经 driver 注入 Press/Release
+    // (走 JZWindow::event 的命中分发, 与真实点击同一条路径; 无蒙版/动画)
+    if (action == "click" || action == "toggle") {
+        const JZPoint center(w->width() / 2, w->height() / 2);
+        const JZPoint global = root->mapToGlobal(w->mapTo(root, center));
+        driver->postEvent(new JZMouseEvent(JZMouseEvent::Press, JZMouseEvent::LeftButton,
+                                           global, JZPoint()));
+        driver->postEvent(new JZMouseEvent(JZMouseEvent::Release, JZMouseEvent::LeftButton,
+                                           global, JZPoint()));
+        sigFinished.emit(id, makeTextResult("ok: " + action + " " + desc));
         return;
     }
 
-    // 动作分派: needClick = 到达后合成真实点击; 其它在到达回调里直调
-    std::string verb;
-    bool needClick = false;
-    std::function<void()> onArrive;
+    // 其余动作: 先按控件声明的 AI 能力校验, 再在 UI 线程直调
+    if (!driver->supports(w, action)) {
+        sigFinished.emit(id, makeTextResult(
+            "目标 (" + w->aiRole() + ") 不支持 " + action + "; 可用动作: " +
+            Json::writeString(Json::StreamWriterBuilder(), driver->actionsJson(w)), true));
+        return;
+    }
 
-    if (action == "click" || action == "toggle") {
-        verb = "点击";
-        needClick = true;   // click 语义覆盖 button/checkbox/switch/radiobutton/tab
-    } else if (action == "setValue" || action == "setText") {
-        verb = "设置";
+    if (action == "setValue" || action == "setText") {
         if (auto* s = jzobject_cast<JZSlider*>(w)) {
             if (!value.isNumeric()) {
                 sigFinished.emit(id, makeTextResult("setValue 需要 number 参数", true));
                 return;
             }
             int v = value.asInt();
-            onArrive = [s, v]() {
-                s->setValue(v);
-                s->sigValueChanged.emit(s->value());
-            };
+            s->setValue(v);
+            s->sigValueChanged.emit(s->value());
         } else if (auto* sb = jzobject_cast<JZScrollBar*>(w)) {
             if (!value.isNumeric()) {
                 sigFinished.emit(id, makeTextResult("setValue 需要 number 参数", true));
                 return;
             }
-            int v = value.asInt();
-            onArrive = [sb, v]() { sb->setValue(v); };   // setValue 内部已 emit sigValueChanged
+            sb->setValue(value.asInt());   // setValue 内部已 emit sigValueChanged
+        } else if (auto* spin = jzobject_cast<JZSpinBox*>(w)) {
+            if (!value.isNumeric()) {
+                sigFinished.emit(id, makeTextResult("setValue 需要 number 参数", true));
+                return;
+            }
+            spin->setValue(value.asInt());
         } else if (auto* le = jzobject_cast<JZLineEdit*>(w)) {
-            std::string v = value.asString();
-            onArrive = [le, v]() { le->setText(v); };
+            le->setText(value.asString());
         } else if (auto* te = jzobject_cast<JZTextEdit*>(w)) {
-            std::string v = value.asString();
-            onArrive = [te, v]() { te->setText(v); };
+            te->setText(value.asString());
         } else {
             sigFinished.emit(id, makeTextResult(
                 "目标 (" + w->aiRole() + ") 不支持 " + action, true));
             return;
         }
     } else if (action == "select") {
-        verb = "选择";
         if (!value.isNumeric()) {
             sigFinished.emit(id, makeTextResult("select 需要 number 参数", true));
             return;
         }
         int idx = value.asInt();
         if (auto* cb = jzobject_cast<JZComboBox*>(w)) {
-            onArrive = [cb, idx]() {
-                cb->setCurrentIndex(idx);
-                cb->update();
-                cb->currentIndexChanged.emit(cb->currentIndex());
-                cb->currentTextChanged.emit(cb->currentText());
-            };
+            cb->setCurrentIndex(idx);
+            cb->update();
+            cb->currentIndexChanged.emit(cb->currentIndex());
+            cb->currentTextChanged.emit(cb->currentText());
         } else if (auto* lw = jzobject_cast<JZListWidget*>(w)) {
-            onArrive = [lw, idx]() { lw->setCurrentIndex(idx); };
+            lw->setCurrentIndex(idx);
+        } else if (auto* tw = jzobject_cast<JZTabWidget*>(w)) {
+            tw->setCurrentIndex(idx);
         } else {
             sigFinished.emit(id, makeTextResult(
                 "目标 (" + w->aiRole() + ") 不支持 select", true));
@@ -490,76 +580,111 @@ void JZUiInvokeTool::invokeOnUi(const Json::Value& id, const Json::Value& args)
         sigFinished.emit(id, makeTextResult("未知动作: " + action, true));
         return;
     }
-
-    // 状态条: "AI 正在点击: 'Update'" — 描述用可见文本, 无则用 role
-    std::string desc = w->aiText();
-    if (desc.empty())
-        desc = w->aiRole();
-    std::string status = "AI 正在" + verb + ": " + desc;
-
-    m_pendingSeq = driver->moveToWidget(w, needClick, status, std::move(onArrive));
-    if (m_pendingSeq < 0) {
-        sigFinished.emit(id, makeTextResult("AI 操作进行中, 请等待或先取消", true));
-        return;
-    }
-    m_pendingId = id;   // 序列已启动, 结果经 onAiDone 回送
+    sigFinished.emit(id, makeTextResult("ok: " + action + " " + desc));
 }
 
 // ==================== JZUiMcpBridge ====================
 
-JZUiMcpBridge::JZUiMcpBridge(JZWindow* root, JZObject* parent)
+JZUiMcpBridge* JZUiMcpBridge::s_instance = nullptr;
+
+JZUiMcpBridge::JZUiMcpBridge(JZObject* parent)
     : JZMcpServer(parent)
-    , m_root(root)
 {
-    // AI 驱动(覆盖层/光标/合成点击)也随目标窗口走: setRoot 会把它迁到新窗口
-    m_driver = new JZAiDriver(root, this);
-
     core()->setServerInfo("JZUi", "0.1.0");
+    core()->setInstructions(
+        "运行中的控件树自动化工具。多窗口工程按这个顺序用: "
+        "① ui_windows 看有哪些顶层窗口（active=系统活跃窗口, current=本服务当前目标窗口）; "
+        "② ui_activate_window 切换目标窗口（target: '#viewId' / 标题子串 / 序号）; "
+        "③ get_ui_state 看当前目标窗口的语义树"
+        "（className/viewId/text/contentDesc/boundsInScreen/能力位/children）; "
+        "④ ui_invoke 驱动控件 / ui_key 注入按键（Space/R/方向键等游戏操作）; "
+        "⑤ ui_screenshot 截图核对。");
     // 先"看局面"再"动控件": 窗口类工具排在最前
-    core()->registerTool(new JZUiWindowsTool(this, core()));
-    core()->registerTool(new JZUiActivateWindowTool(this, core()));
-    core()->registerTool(new JZUiGetStateTool(this, core()));
-    core()->registerTool(new JZUiScreenshotTool(this, core()));
-    core()->registerTool(new JZUiInvokeTool(this, core()));
+    core()->registerTool(new JZUiWindowsTool(core()));
+    core()->registerTool(new JZUiActivateWindowTool(core()));
+    core()->registerTool(new JZUiGetStateTool(core()));
+    core()->registerTool(new JZUiScreenshotTool(core()));
+    core()->registerTool(new JZUiKeyTool(core()));
+    core()->registerTool(new JZUiInvokeTool(core()));
 }
 
-void JZUiMcpBridge::setAiVisual(bool on)
+JZUiMcpBridge* JZUiMcpBridge::instance()
 {
-    if (m_driver)
-        m_driver->setVisualEnabled(on);
+    if (!s_instance)
+        s_instance = new JZUiMcpBridge(jzApp);
+    return s_instance;
 }
 
-bool JZUiMcpBridge::aiVisual() const
+bool JZUiMcpBridge::isInitialized()
 {
-    return m_driver && m_driver->visualEnabled();
+    return s_instance != nullptr;
 }
 
-JZWindow* JZUiMcpBridge::liveRoot() const
+bool JZUiMcpBridge::initialize(int port, const std::string& windowSelector)
 {
-    if (!m_root || !jzApp)
+    if (port <= 0 || port > 65535)
+        return false;
+    if (s_instance)
+        shutdown();   // 命令行端口覆盖环境变量/上一次监听
+    JZUiMcpBridge* s = instance();
+    if (!s)
+        return false;
+    if (!windowSelector.empty())
+        s->setTargetSelector(windowSelector);   // 解析不到就回落活动窗口
+    return s->listenHttp("127.0.0.1", port);
+}
+
+void JZUiMcpBridge::shutdown()
+{
+    if (!s_instance)
+        return;
+    s_instance->close();
+    JZUiMcpBridge* old = s_instance;
+    s_instance = nullptr;
+    delete old;   // parent=jzApp, 析构里会从父对象摘掉
+}
+
+JZWindow* JZUiMcpBridge::currentWindow() const
+{
+    if (!jzApp)
         return nullptr;
+    const auto list = jzApp->topLevelWindows();
 
-    // 目标窗口可能已被 JS 关窗销毁: 只在顶层窗口表里比指针, 绝不访问对象本身
-    for (JZWindow* w : jzApp->topLevelWindows())
-    {
-        if (w == m_root)
-            return m_root;
+    // 1) 显式固定目标 (环境变量 / ui_activate_window): 只在顶层窗口表里比指针,
+    //    绝不访问可能已析构的对象
+    for (JZWindow* w : list) {
+        if (w && w == m_target)
+            return w;
+    }
+    // 2) 系统当前活动窗口
+    if (JZWindow* a = jzApp->activeWindow())
+        return a;
+    // 3) 第一个可见且已建原生窗口的顶层窗口
+    for (JZWindow* w : list) {
+        if (w && w->isVisible() && w->nativeHandle())
+            return w;
     }
     return nullptr;
 }
 
-void JZUiMcpBridge::setRoot(JZWindow* root)
+JZAiDriver* JZUiMcpBridge::aiDriver() const
 {
-    if (root == m_root)
-        return;
+    JZWindow* w = currentWindow();
+    return w ? w->aiDriver() : nullptr;
+}
 
-    // 覆盖层随目标窗口迁移 (进行中的序列由 driver 作废并回报取消)
-    m_driver->setRoot(root);
-    m_root = root;
+void JZUiMcpBridge::setTarget(JZWindow* w)
+{
+    m_target = w;   // nullptr = 回到"跟随活动窗口"
+}
 
-    // 切目标 = 同时把它带到前台 (系统前台锁定可能拒绝, 见 JZWindow::activateWindow)
-    if (m_root)
-        m_root->activateWindow();
+bool JZUiMcpBridge::setTargetSelector(const std::string& selector)
+{
+    JZWindow* w = findWindow(selector);
+    if (!w)
+        return false;
+    m_target = w;
+    return true;
 }
 
 JZWindow* JZUiMcpBridge::findWindow(const std::string& target) const

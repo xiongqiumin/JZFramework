@@ -90,7 +90,7 @@ if(WIN32)
 endif()
 
 # Windows 下 Debug 产物加 d 后缀(JZFrameworkd.dll/.lib), 让 Debug/Release
-# 可以安装到同一个前缀而不互相覆盖(与 OpenCV 的命名习惯一致)。
+# 可以安装到同一个前缀而不互相覆盖。
 # Linux/macOS 保持单份, 同一前缀只保留最后一次安装的库。
 if(WIN32)
     set_target_properties(JZFramework PROPERTIES DEBUG_POSTFIX "d")
@@ -164,8 +164,7 @@ include("${JZFRAMEWORK_ROOT_DIR}/cmake/jz_version.cmake")
 
 # ==================== 可选第三方依赖 (找得到就接, 找不到就跳过) ====================
 # 用 find_package 探测系统/用户配置的包; 真正接线由需要它的 target 调
-# jz_opencv_enable(<target>) / jz_onnx_enable(<target>) 完成。
-include("${JZFRAMEWORK_ROOT_DIR}/cmake/opencv.cmake")
+# jz_onnx_enable(<target>) 完成。
 include("${JZFRAMEWORK_ROOT_DIR}/cmake/onnx.cmake")
 
 # 已添加模块的缓存列表（防止重复添加）

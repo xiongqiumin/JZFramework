@@ -3,7 +3,8 @@
 #include <stddef.h>
 #include "JZByteArray.h"
 
-// OpenSSL EVP 实现的 SHA-256, 全部位于 JZCrypto 命名空间下(避免与链接的 OpenSSL libcrypto 符号冲突)。
+// SHA-256: 有 OpenSSL 时用 EVP；无 OpenSSL(wasm/android)时用 JZCore 内置的纯 C++ 实现。
+// 全部位于 JZCrypto 命名空间下(避免与链接的 OpenSSL libcrypto 符号冲突)。
 namespace JZCrypto
 {
     // 一次性计算 SHA-256 摘要(32 字节)

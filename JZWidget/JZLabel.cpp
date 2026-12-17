@@ -98,7 +98,7 @@ void JZLabel::paintEvent(JZPainterEvent* event)
 
     // 内容层: 文本基于 contentRect (border + padding 内缩)
     JZRect cr = JZStylePainter::contentRect(s, rect());
-    JZFont font(14);
+    JZFont font = JZStylePainter::font(s, 14);
     p.setPen(JZPen(s.color.valueOr(JZColor(0x33, 0x33, 0x33)), 1));
     p.setFont(font);
 
@@ -113,12 +113,17 @@ void JZLabel::paintEvent(JZPainterEvent* event)
     if (ty < cr.y())
         ty = cr.y();
 
+    int align = m_align;
+    if (s.textAlign == "center") align = 1;
+    else if (s.textAlign == "right") align = 2;
+    else if (s.textAlign == "left") align = 0;
+
     for (const auto& line : lines)
     {
         const int lw = JZFontMetrics::textWidth(line, font);
-        int tx = (m_align == 1) ? cr.x() + (cr.width() - lw) / 2
-               : (m_align == 2) ? cr.x() + cr.width() - lw
-                                : cr.x();
+        int tx = (align == 1) ? cr.x() + (cr.width() - lw) / 2
+               : (align == 2) ? cr.x() + cr.width() - lw
+                              : cr.x();
         p.drawText(tx, ty, line.c_str());
         ty += lh;   // 空行同样占一行高度
     }

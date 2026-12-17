@@ -1,5 +1,6 @@
 #include "JZSplitter.h"
 #include "JZPainter.h"
+#include "JZStylePainter.h"
 #include <algorithm>
 
 JZ_OBJECT_IMPL(JZSplitter, JZWidget)
@@ -370,23 +371,48 @@ int JZSplitter::handleIndexAt(const JZPoint& p) const
 }
 
 // ==================== 绘制 ====================
+JZStyleSet JZSplitter::uaStyle() const
+{
+    // 默认外观: 面板底色 #f2f2f2 + #e2e2e2 1px 边框 (与改造前一致)
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor(0xf2, 0xf2, 0xf2));
+    s.setBorder(JZColor(0xe2, 0xe2, 0xe2), 1);
+    return s;
+}
+
+JZStyleSet JZSplitter::uaStyleFor(const std::string& part) const
+{
+    if (part == "handle") {
+        // 分隔条默认边框色; 背景默认随悬停/拖动态在绘制时给出 (保留原反馈)
+        JZStyleSet s;
+        s.borderColor = JZOptional<JZColor>::Some(JZColor(0xb6, 0xb6, 0xb6));
+        return s;
+    }
+    return JZWidget::uaStyleFor(part);
+}
+
 void JZSplitter::paintEvent(JZPainterEvent* event)
 {
     JZPainter p(this);
+    const JZStyleSet& s = style();
+
+    // 盒子层: 面板底色 + 边框 (样式驱动)
+    JZStylePainter::drawBox(p, s, rect());
+
     int w = width(), h = height();
 
-    // 面板底色 (覆盖分隔条间隙与潜在边距)
-    p.setBrush(JZBrush(JZColor(0xf2, 0xf2, 0xf2)));
-    p.setPen(JZPen(JZColor(0xe2, 0xe2, 0xe2), 1));
-    p.drawRect(0, 0, w, h);
+    // 分隔条部件样式 (::part(handle))
+    JZStyleSet ps = styleFor("handle");
+    JZColor handleBorder = ps.borderColor.valueOr(JZColor(0xb6, 0xb6, 0xb6));
 
     int hn = (int)m_handleLeft.size();
     int cum = 0;
     for (int i = 0; i < hn; ++i) {
         cum += m_sizes[m_handleLeft[i]];
         bool hot = (i == m_hoverHandle) || (i == m_dragHandle);
-        JZBrush hb(hot ? JZColor(0xcf, 0xd8, 0xe8) : JZColor(0xd6, 0xd6, 0xd6));
-        JZPen hp(JZColor(0xb6, 0xb6, 0xb6), 1);
+        JZBrush hb(ps.background.valueOr(hot ? JZColor(0xcf, 0xd8, 0xe8)
+                                            : JZColor(0xd6, 0xd6, 0xd6)));
+        JZPen hp(handleBorder, 1);
 
         if (m_orientation == Horizontal) {
             int hx = cum;

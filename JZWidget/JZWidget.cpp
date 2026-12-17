@@ -170,9 +170,51 @@ JZWidget::~JZWidget()
         delete m_styleSheet;
         m_styleSheet = nullptr;
     }
+
+    if (m_inlineStyle)
+    {
+        delete m_inlineStyle;
+        m_inlineStyle = nullptr;
+    }
 }
 
 // ==================== 样式表 (CSS 子集) ====================
+
+namespace
+{
+
+bool styleClassContains(const std::string& cls, const std::string& name);
+
+std::vector<std::string> splitStyleClasses(const std::string& cls)
+{
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < cls.size())
+    {
+        while (i < cls.size() && (unsigned char)cls[i] <= ' ')
+            i++;
+        size_t st = i;
+        while (i < cls.size() && (unsigned char)cls[i] > ' ')
+            i++;
+        if (i > st)
+            out.push_back(cls.substr(st, i - st));
+    }
+    return out;
+}
+
+std::string joinStyleClasses(const std::vector<std::string>& classes)
+{
+    std::string out;
+    for (size_t i = 0; i < classes.size(); i++)
+    {
+        if (i)
+            out += ' ';
+        out += classes[i];
+    }
+    return out;
+}
+
+} // namespace
 
 void JZWidget::setStyleClass(const std::string& cls)
 {
@@ -185,6 +227,72 @@ void JZWidget::setStyleClass(const std::string& cls)
 const std::string& JZWidget::styleClass() const
 {
     return m_styleClass;
+}
+
+bool JZWidget::hasStyleClass(const std::string& cls) const
+{
+    return styleClassContains(m_styleClass, cls);
+}
+
+void JZWidget::addStyleClass(const std::string& cls)
+{
+    if (cls.empty() || hasStyleClass(cls))
+        return;
+    std::vector<std::string> classes = splitStyleClasses(m_styleClass);
+    classes.push_back(cls);
+    setStyleClass(joinStyleClasses(classes));
+}
+
+void JZWidget::removeStyleClass(const std::string& cls)
+{
+    std::vector<std::string> classes = splitStyleClasses(m_styleClass);
+    std::vector<std::string> kept;
+    for (size_t i = 0; i < classes.size(); i++)
+    {
+        if (classes[i] != cls)
+            kept.push_back(classes[i]);
+    }
+    setStyleClass(joinStyleClasses(kept));
+}
+
+bool JZWidget::toggleStyleClass(const std::string& cls)
+{
+    if (hasStyleClass(cls))
+    {
+        removeStyleClass(cls);
+        return false;
+    }
+    addStyleClass(cls);
+    return true;
+}
+
+bool JZWidget::setStyle(const std::string& declarations)
+{
+    if (!m_inlineStyle)
+        m_inlineStyle = new JZStyleSheetParser();
+    if (!m_inlineStyle->parse("* { " + declarations + " }"))
+        return false;
+    styleChanged();
+    return true;
+}
+
+std::string JZWidget::inlineStyle() const
+{
+    // 解析结果里的声明块就是 inline style 的规范化文本; 简单回拼, 便于调试与断言。
+    if (!m_inlineStyle)
+        return std::string();
+    std::string out;
+    const std::vector<JZStyleRule>& rules = m_inlineStyle->rules();
+    for (size_t i = 0; i < rules.size(); i++)
+    {
+        for (size_t j = 0; j < rules[i].decls.size(); j++)
+        {
+            if (!out.empty())
+                out += "; ";
+            out += rules[i].decls[j].property + ": " + rules[i].decls[j].value;
+        }
+    }
+    return out;
 }
 
 bool JZWidget::setStyleSheet(const std::string& css)
@@ -217,9 +325,9 @@ const JZStyleSheetParser* JZWidget::styleSheetParser() const
 
 // ==================== 样式解析 (resolve) ====================
 //
-// 顺序 (对齐设计 §3): UA 默认 (uaStyle) < 全局 author 表 < 控件级表;
+// 顺序 (对齐设计 §3): UA 默认 (uaStyle) < 全局 author 表 < 控件级表 < inline style;
 // 同层内按特异性升序, 同特异性按书写顺序后者胜; !important 提到最后。
-// 暂不参与匹配: 伪类 (状态) 与 ::part (部件) —— 待 StyleState / partName 接入。
+// 原生交互状态 (:hover 等) 与 ::part(name) 均参与匹配。
 
 namespace
 {
@@ -242,10 +350,39 @@ bool styleClassContains(const std::string& cls, const std::string& name)
     return false;
 }
 
-bool selectorMatches(const JZWidget* w, const JZStyleSelector& s)
+bool pseudoMatches(const std::string& name, unsigned state)
 {
-    if (!s.part.empty())      return false;   // ::part 待接入
-    if (!s.pseudos.empty())   return false;   // 状态伪类待接入
+    unsigned flag = 0;
+    if (name == "hover")       flag = JZWidget::Hover;
+    else if (name == "active") flag = JZWidget::Pressed;
+    else if (name == "checked")flag = JZWidget::Checked;
+    else if (name == "focus")  flag = JZWidget::Focus;
+    else if (name == "disabled") return (state & JZWidget::Disabled) != 0;
+    else if (name == "enabled")  return (state & JZWidget::Disabled) == 0;
+    else return false;
+    return (state & flag) != 0;
+}
+
+bool selectorMatches(const JZWidget* w, const JZStyleSelector& s,
+                     unsigned state, const std::string* part)
+{
+    // 部件查询只吃 ::part(name) 规则; 宿主查询只吃不带 part 的规则。
+    if (part)
+    {
+        if (s.part != *part)
+            return false;
+    }
+    else if (!s.part.empty())
+        return false;
+
+    for (size_t i = 0; i < s.pseudos.size(); i++)
+    {
+        const std::string& p = s.pseudos[i];
+        bool negated = !p.empty() && p[0] == '!';
+        bool hit = pseudoMatches(negated ? p.substr(1) : p, state);
+        if (negated ? hit : !hit)
+            return false;
+    }
     if (!s.type.empty() && s.type != "*" && s.type != w->className())
         return false;
     if (!s.id.empty() && s.id != w->objectName())
@@ -260,6 +397,7 @@ bool selectorMatches(const JZWidget* w, const JZStyleSelector& s)
 
 struct StyleHit
 {
+    int layer;      // 级联来源: 0=全局, 1=控件级, 2=inline (数值大者胜)
     int spec;
     int order;
     bool important;
@@ -268,8 +406,11 @@ struct StyleHit
 
 bool hitLess(const StyleHit& a, const StyleHit& b)
 {
+    // !important 跨来源覆盖普通声明; 其余先比来源, 再比特异性, 最后比书写顺序。
     if (a.important != b.important)
-        return !a.important && b.important;   // 非 important 排前
+        return !a.important && b.important;
+    if (a.layer != b.layer)
+        return a.layer < b.layer;
     if (a.spec != b.spec)
         return a.spec < b.spec;
     return a.order < b.order;
@@ -282,28 +423,55 @@ JZStyleSet JZWidget::uaStyle() const
     return JZStyleSet();   // 基类: 无默认外观
 }
 
-std::vector<std::string> JZWidget::styleProps() const
+JZStyleSet JZWidget::uaStyleFor(const std::string&) const
 {
-    // 基类绘制样式盒子 (drawBox): 背景 / 边框 / 圆角 / padding
-    return { "background-color", "background", "border", "border-color",
-             "border-width", "border-radius", "padding",
-             "padding-left", "padding-top", "padding-right", "padding-bottom" };
+    return JZStyleSet();
 }
 
-const JZStyleSet& JZWidget::resolvedStyle()
+unsigned JZWidget::styleState() const
 {
-    if (m_styleResolved)
-        return m_style;
+    unsigned st = m_styleState;
+    if (!isEnabled())
+        st |= Disabled;
+    return st;
+}
 
-    m_style = uaStyle();
+void JZWidget::setStyleState(unsigned flag, bool on)
+{
+    unsigned st = m_styleState;
+    if (on)
+        st |= flag;
+    else
+        st &= ~flag;
+    if (st == m_styleState)
+        return;
+    m_styleState = st;
+    styleChanged();
+}
+
+std::vector<std::string> JZWidget::styleProps() const
+{
+    // 基类绘制样式盒子 (drawBox): 背景 / 边框 / 圆角 / padding; 文本属性统一透传,
+    // 由真正画文字的控件自行读取 (JZStylePainter::font)。
+    return { "background-color", "background", "border", "border-color",
+             "border-width", "border-radius", "padding",
+             "padding-left", "padding-top", "padding-right", "padding-bottom",
+             "font-size", "font-weight", "font-style", "font-family", "text-align" };
+}
+
+void JZWidget::resolveInto(const std::string* part, JZStyleSet& out)
+{
+    out = part ? uaStyleFor(*part) : uaStyle();
 
     std::vector<StyleHit> hits;
     int order = 0;
-    const JZStyleSheetParser* sheets[2] = {
+    const JZStyleSheetParser* sheets[3] = {
         jzApp ? jzApp->styleSheetParser() : nullptr,   // 全局 author 表
-        m_styleSheet                                   // 控件级表 (优先级更高)
+        m_styleSheet,                                  // 控件级表
+        m_inlineStyle                                  // inline style (最高)
     };
-    for (int k = 0; k < 2; k++)
+    unsigned state = styleState();
+    for (int k = 0; k < 3; k++)
     {
         if (!sheets[k])
             continue;
@@ -313,7 +481,7 @@ const JZStyleSet& JZWidget::resolvedStyle()
             int best = -1;
             for (size_t j = 0; j < rules[i].selectors.size(); j++)
             {
-                if (selectorMatches(this, rules[i].selectors[j]))
+                if (selectorMatches(this, rules[i].selectors[j], state, part))
                     best = std::max(best, rules[i].selectors[j].specificity());
             }
             if (best < 0)
@@ -321,6 +489,7 @@ const JZStyleSet& JZWidget::resolvedStyle()
             for (size_t j = 0; j < rules[i].decls.size(); j++)
             {
                 StyleHit h;
+                h.layer = k;
                 h.spec = best;
                 h.order = order++;
                 h.important = rules[i].decls[j].important;
@@ -339,11 +508,24 @@ const JZStyleSet& JZWidget::resolvedStyle()
         const std::string& p = hits[i].decl->property;
         if (std::find(props.begin(), props.end(), p) == props.end())
             continue;
-        m_style.applyDecl(p, hits[i].decl->value);
+        out.applyDecl(p, hits[i].decl->value);
     }
+}
 
+const JZStyleSet& JZWidget::resolvedStyle()
+{
+    if (m_styleResolved)
+        return m_style;
+    resolveInto(nullptr, m_style);
     m_styleResolved = true;
     return m_style;
+}
+
+JZStyleSet JZWidget::styleFor(const std::string& part)
+{
+    JZStyleSet out;
+    resolveInto(&part, out);
+    return out;
 }
 
 void JZWidget::styleChanged()
@@ -907,6 +1089,7 @@ void JZWidget::setEnabled(bool enabled)
         return;
 
     m_enabled = enabled;
+    styleChanged();   // :disabled / :enabled 参与样式匹配
 
     if (!enabled)
     {
@@ -1295,6 +1478,8 @@ void JZWidget::mouseMoveEvent(JZMouseEvent*)
 
 void JZWidget::enterEvent(JZEvent*)
 {
+    setStyleState(Hover, true);
+
     // 悬浮提示: 设置 tooltip 文本的控件, 鼠标进入后不立即弹出, 而是起一个一次性
     // 延时定时器; 悬停够久才显示 (onTooltipShow), 移出 (leaveEvent) 立即取消并收起。
     if (m_tooltipText.empty())
@@ -1309,6 +1494,8 @@ void JZWidget::enterEvent(JZEvent*)
 
 void JZWidget::leaveEvent(JZEvent*)
 {
+    setStyleState(Hover, false);
+
     // 鼠标离开本控件 (含子树): 取消未触发的显示延时, 并立即收起已显示的提示
     if (m_tooltipTimer)
         m_tooltipTimer->stop();
@@ -1409,10 +1596,12 @@ void JZWidget::gestureEvent(JZGestureEvent*)
 
 void JZWidget::focusInEvent(JZEvent*)
 {
+    setStyleState(Focus, true);
 }
 
 void JZWidget::focusOutEvent(JZEvent*)
 {
+    setStyleState(Focus, false);
 }
 
 void JZWidget::showEvent(JZShowEvent*)

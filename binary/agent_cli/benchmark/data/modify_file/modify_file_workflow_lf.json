@@ -6,6 +6,6 @@
   "timeout": 30,
   "input": "workflow_lf",
   "setup": "modify_file_workflow_setup.py",
-  "verify": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_lf",
+  "verify": { "cmd": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_lf" },
   "retryHint": "上一次未通过。请重新按 search_context -> read_file -> modify_file 的顺序做：只在 alpha 和 beta 两行之间插入 inserted = 9，old_str 必须是连续两行整段替换。"
 }

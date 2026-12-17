@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="components.css">
+<link rel="stylesheet" href="site-header.css">
 <style>
   /* ---- 文档站布局: 左侧组件列表 + 右侧详情 ---- */
   .doc {
@@ -147,19 +148,18 @@
 <body>
 <div class="jz-shell">
 
-  <header class="jz-topbar">
-    <div class="jz-brand">
-      <span class="jz-brand__logo">JZ</span>
-      <div>
-        <div class="jz-brand__title">jz-ui 组件总览</div>
-        <div class="jz-brand__sub">tokens / base / components · 浅色单主题 · 手机 / 平板 / 桌面</div>
-      </div>
-    </div>
-    <div class="jz-tools">
-      <span class="jz-badge jz-badge--ok">在线</span>
-      <button class="jz-btn jz-btn--ghost" onclick="JzUI.toast('已重置')">重置</button>
-      <button class="jz-btn jz-btn--primary" onclick="JzUI.toast('已保存', 'ok')">保存</button>
-    </div>
+  <!-- 页头直接用产品那套 .jz-site-header(与登录后的真实页面一致), 避免验收时看错组件 -->
+  <header class="jz-site-header">
+    <span class="jz-site-brand">JZ Agent</span>
+    <nav class="jz-site-nav" aria-label="主导航">
+      <a href="#" onclick="return false" class="is-active">群聊</a>
+      <a href="#" onclick="return false">控制台</a>
+      <a href="#" onclick="return false">管理后台</a>
+    </nav>
+    <span class="jz-site-spacer"></span>
+    <span class="jz-site-user">demo · 管理员</span>
+    <button class="jz-btn jz-btn--ghost jz-btn--sm" type="button" onclick="JzUI.toast('已重置')">重置</button>
+    <button class="jz-btn jz-btn--primary jz-btn--sm" type="button" onclick="JzUI.toast('已保存', 'ok')">保存</button>
   </header>
 
   <div class="doc">
@@ -412,7 +412,8 @@ JZ-494726970EBB4D2D
         <h2>弹窗 dialog</h2>
         <p class="doc__lead">基于原生 <code>&lt;dialog&gt;</code> —— 焦点陷阱、<kbd>Esc</kbd>、顶层渲染都由浏览器负责，
           我们只加外观。<code>JzUI.dialog()</code> 返回 <code>Promise&lt;value&gt;</code>，
-          <code>JzUI.confirm()</code> 返回 <code>Promise&lt;boolean&gt;</code>。</p>
+          <code>JzUI.confirm()</code> 返回 <code>Promise&lt;boolean&gt;</code>。
+          <code>body</code> 传字符串时默认按纯文本放（不解析标签），要 HTML 显式传 <code>html: true</code>。</p>
         <div class="doc__body jz-stack">
           <div class="jz-row" style="flex-wrap:wrap">
             <button class="jz-btn" onclick="demoDlg('plain')">普通弹窗</button>
@@ -428,7 +429,7 @@ JZ-494726970EBB4D2D
           <pre class="jz-log">JzUI.confirm('删除后不可恢复，继续？', { danger: true })
   .then(ok => JzUI.toast(ok ? '已删除' : '已取消', ok ? 'ok' : ''));
 
-JzUI.dialog({ title: '详情', size: 'lg', body: '&lt;p&gt;任意 HTML&lt;/p&gt;' });</pre>
+JzUI.dialog({ title: '详情', size: 'lg', html: true, body: '&lt;p&gt;任意 HTML&lt;/p&gt;' });</pre>
         </div>
       </section>
 
@@ -462,7 +463,7 @@ JzUI.dialog({ title: '详情', size: 'lg', body: '&lt;p&gt;任意 HTML&lt;/p&gt;
     if (kind === 'long') {
       var ps = '';
       for (var i = 1; i <= 30; i++) ps += '<p>第 ' + i + ' 段：内容区自己滚动，弹窗高度不超过 84dvh。</p>';
-      JzUI.dialog({ title: '长内容（lg）', size: 'lg', body: ps });
+      JzUI.dialog({ title: '长内容（lg）', size: 'lg', html: true, body: ps });
       return;
     }
 

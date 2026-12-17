@@ -1,3 +1,4 @@
+#include <chrono>
 #include <string>
 #include "JZHttpServer.h"
 #include "JZLog.h"
@@ -267,6 +268,25 @@ void JZHttpServer::onHttpMessage(JZHttpServerClient* client, const JZByteArray& 
     // "谁都能伪装来源"变成默认行为 —— 按 IP 的失败封禁会因此形同虚设。
     // 需要 XFF 的场合在 handler 里自己读 req.header("X-Forwarded-For")。
     request.setRemoteAddr(client->peerIp());
+
+    // 请求耗时统计: RAII 覆盖鉴权拦截/404/正常分发所有出口, 应用侧挂 hook 自己聚合。
+    // 只量 handler 同步执行的时间: SSE/异步回包的后续写入不算, 避免把"长连存活"记成慢请求。
+    const auto timingStart = std::chrono::steady_clock::now();
+    std::function<void(const std::string &, long long)> timingHook = m_requestTimingHook;
+    struct TimingGuard
+    {
+        const std::function<void(const std::string &, long long)> &hook;
+        const std::string &uri;
+        std::chrono::steady_clock::time_point start;
+        ~TimingGuard()
+        {
+            if (hook)
+            {
+                hook(uri, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start).count());
+            }
+        }
+    } timingGuard{ timingHook, uri, timingStart };
 
     // 鉴权: 分发之前拦一道(见 setAuthFilter)
     if (m_authFilter && !m_authFilter(client, request))

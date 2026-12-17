@@ -114,6 +114,11 @@ protected:
     bool eventFilter(JZObject* watched, JZEvent* event) override;
     void resizeEvent(JZResizeEvent* event) override;
 
+    // UA 默认外观 (等价原来的硬编码): 浅灰底
+    JZStyleSet uaStyle() const override;
+    // 部件: viewport (视口底色, 默认白)
+    JZStyleSet uaStyleFor(const std::string& part) const override;
+
     // 重新摆放/同步滚动条与 viewport (内容或视口尺寸变化后调用)
     void layoutScrollBars();
 

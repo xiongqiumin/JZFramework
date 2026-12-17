@@ -3,9 +3,11 @@
 """
 computer_use 脚手架 —— 极简 MCP 客户端（Streamable HTTP）
 
-为什么需要它：`code_runtime --debug` 会懒启动 JZUiMcpBridge（窗口一出现就起，
-端口 = 调试端口+1，端点 /mcp），提供 ui_screenshot / ui_invoke / ui_windows ...
-脚手架就用它取"屏幕"（PNG）与做动作 —— 这条通道是现成的，不用新增 JS 绑定。
+为什么需要它：`code_runtime --debug --ui-mcp-port N`（命令行优先），或给没有命令行
+接口的程序设 `JZ_UI_MCP_PORT=N`，框架层的全局 JZUiMcpBridge 就会监听
+127.0.0.1:N/mcp，提供 ui_screenshot / ui_invoke / ui_windows ... 脚手架就用它取
+"屏幕"（PNG）与做动作 —— 不用新增 JS 绑定。
+可选 `JZ_UI_MCP_WINDOW` 固定目标窗口；不设则跟随当前活动窗口。
 
 ⚠ 只用 ui_screenshot / ui_invoke / ui_windows / ui_activate_window。
    get_ui_state 是**答案本身**（语义树），做视觉评测时禁止调用（见 prompt.md）。
@@ -14,11 +16,13 @@ computer_use 脚手架 —— 极简 MCP 客户端（Streamable HTTP）
   python mcp.py --port 9223 --list
   python mcp.py --port 9223 --call ui_screenshot
   python mcp.py --port 9223 --invoke "#n3" click
-  python mcp.py --port 9223 --invoke "#n3" click --visual true
 """
 import argparse
+import base64
 import json
+import os
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -88,17 +92,36 @@ class McpClient:
 
     # ---- 便捷封装 ----
     def screenshot(self):
-        """抓当前目标窗口 -> PNG。返回工具给的文本(含保存路径)。"""
+        """抓当前目标窗口, 返回工具的文本摘要 (尺寸/格式)。"""
         return self.call_or_raise("ui_screenshot")
 
-    def screenshot_path(self):
-        """抓图并返回 PNG 文件路径（工具存到 exe 目录, 所以要把路径解析出来）。"""
-        import re
-        text = self.screenshot()
-        m = re.search(r"screenshot saved:\s*(.+?)\s*(?:\(|$)", text)
-        if not m:
-            raise RuntimeError("没解析出截图路径: %s" % text)
-        return m.group(1).strip()
+    def screenshot_base64(self):
+        """抓当前目标窗口 -> PNG 的 base64 字符串 (MCP image content)。"""
+        res = self.rpc("tools/call", {"name": "ui_screenshot", "arguments": {}}) or {}
+        if res.get("isError"):
+            raise RuntimeError(_text_of(res)[0])
+        for item in res.get("content", []) or []:
+            if (isinstance(item, dict) and item.get("type") == "image"
+                    and item.get("mimeType") == "image/png" and item.get("data")):
+                return item["data"]
+        raise RuntimeError("ui_screenshot 未返回 PNG image content")
+
+    def screenshot_path(self, path=None):
+        """抓图并在本地落盘, 返回路径 (服务端只回 base64, 不落盘)。"""
+        data = base64.b64decode(self.screenshot_base64())
+        if path is None:
+            fd, path = tempfile.mkstemp(prefix="jz_ui_shot_", suffix=".png")
+            os.close(fd)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def key(self, key_name, type="click", modifiers=None):
+        """向当前目标窗口注入按键 (ui_key)，如 Space/R/Left。"""
+        a = {"key": key_name, "type": type}
+        if modifiers:
+            a["modifiers"] = modifiers
+        return self.call("ui_key", a)
 
     def windows(self):
         return self.call_or_raise("ui_windows")
@@ -175,6 +198,7 @@ def main():
     ap.add_argument("--args", default="{}", help="工具参数 JSON")
     ap.add_argument("--screenshot", action="store_true", help="抓一次图并打印 PNG 路径")
     ap.add_argument("--invoke", nargs=2, metavar=("TARGET", "ACTION"), help="ui_invoke 快捷方式")
+    ap.add_argument("--key", help="ui_key 键名快捷方式 (Space/R/Left...，默认 click)")
     ap.add_argument("--visual", choices=["true", "false"], help="ui_invoke 是否显示 AI 光标/蒙版")
     args = ap.parse_args()
 
@@ -195,6 +219,9 @@ def main():
         t0 = time.time()
         print(c.invoke(args.invoke[0], args.invoke[1], visual=visual))
         print("[mcp] elapsed=%.0fms" % ((time.time() - t0) * 1000))
+        return 0
+    if args.key:
+        print(c.key(args.key))
         return 0
     print("什么都没做 —— 用 --list / --call / --invoke")
     return 0

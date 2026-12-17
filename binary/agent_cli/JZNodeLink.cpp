@@ -53,8 +53,20 @@ void JZNodeLink::connectToNode()
     connect(&m_client->sigDisconnected, this, &JZNodeLink::onDisconnected);
     connect(&m_client->sigPacketReceive, this, [this](JZNetPackPtr pack) { onPacket(pack); });
 
+    // 常驻连接看门狗: 每 1s 看一次连接状态, 不在线且不在"连接中/已连接"就发起连接。
+    // 不能只靠 onDisconnected 里的单次重连定时器: JZNetClient 在连接/握手阶段失败时
+    // 不保证发 sigDisconnected(连接被拒/握手前对端关闭/解析失败), 一次重连失败后
+    // 就再也没人发起下一次(m_client 还挂着, connectToNode 也会直接 return)。
+    if (!m_reconnectTimer)
+    {
+        m_reconnectTimer = new JZTimer(this);
+        connect(&m_reconnectTimer->sigTimeout, this, [this]() { ensureConnected(); });
+        m_reconnectTimer->start(1000);
+    }
+
     jzInfo().noquote().nospace() << "连接节点 " << m_config.name << " -> " << m_config.host
                                  << ":" << m_config.port;
+    m_connectAtMs = JZDateTime::currentMSecsSinceEpoch();
     m_client->connectToHost(m_config.host, m_config.port);
 }
 
@@ -96,11 +108,12 @@ void JZNodeLink::onDisconnected()
     // 在途文件任务全部判失败(FileTrans 逐个发 sigTaskFinished), 否则 node_file 会一直挂着等回包
     m_fileTrans.closeConn(0);
 
-    if (m_pending)
+    // 逐条收口: 断线时所有在飞的命令都拿不到结果, 别让它们的工具调用永久挂着
+    for (auto it = m_pending.begin(); it != m_pending.end();)
     {
         ExecResult r;
         r.error = "与节点 " + m_config.name + " 的连接已断开, 命令结果未知";
-        finishPending(r, true);
+        finishPending((it++)->first, r, true);
     }
 
     if (m_query)
@@ -180,13 +193,18 @@ void JZNodeLink::onPacket(JZNetPackPtr pack)
     if (type == NodePack_execResult)
     {
         JZNodePackExecResult *in = (JZNodePackExecResult *)pack.get();
-        if (!m_pending || m_pending->runId != in->runId)
+        auto pit = m_pending.find(in->runId);
+        if (pit == m_pending.end())
         {
             // 后台命令的"结束"通知(启动时已回过 started, 现在只是收尾): 摘掉"在跑"标记,
             // 结果本身以 termQuery 为准, 这里不重复报。
-            if (m_bgRuns.erase(in->runId) > 0)
+            auto bit = m_bgRuns.find(in->runId);
+            if (bit != m_bgRuns.end())
+            {
                 jzInfo().noquote().nospace() << "后台命令结束: " << in->runId
                                              << (in->ok ? " (ok)" : (" (失败: " + in->error + ")"));
+                m_bgRuns.erase(bit);   // session 归还给 acquireSession 轮转
+            }
             return;   // 其它情况是迟到的结果(已被超时收口)直接丢
         }
 
@@ -201,9 +219,9 @@ void JZNodeLink::onPacket(JZNetPackPtr pack)
         r.error = in->error;
 
         if (in->started)
-            m_bgRuns[in->runId] = m_pending->owner;   // 之后靠 query/cancel 收口
+            m_bgRuns[in->runId] = BgRun{ pit->second->owner, pit->second->session }; // 之后靠 query/cancel 收口
 
-        finishPending(r, true);
+        finishPending(in->runId, r, true);
         return;
     }
 
@@ -254,29 +272,63 @@ void JZNodeLink::scheduleReconnect()
     if (!m_config.name.empty() && m_config.host.empty())
         return;   // 没配地址, 不重连
 
+    // 不在这里起一次性定时器: 只登记退避到点时间, 真正的重连统一由看门狗 ensureConnected() 兑现
     const int delayMs = m_retryMs;
     m_retryMs = min(m_retryMs * 2, 30000);
+    m_nextRetryMs = JZDateTime::currentMSecsSinceEpoch() + delayMs;
 
     jzInfo().noquote().nospace() << "节点 " << m_config.name << " " << delayMs << "ms 后重连";
-    JZTimer::singleShot(delayMs, this, [this]()
-    {
-        if (m_client)
-        {
-            m_client->deleteLater();
-            m_client = nullptr;
-        }
-        connectToNode();
-    });
 }
 
-std::string JZNodeLink::sessionFor(const void *owner)
+void JZNodeLink::ensureConnected()
 {
-    auto it = m_ownerSession.find(owner);
-    if (it != m_ownerSession.end())
-        return it->second;
-    const std::string sid = "q" + std::to_string(m_sessionGen++);
-    m_ownerSession[owner] = sid;
-    return sid;
+    if (m_online)
+        return;   // 在线(握手已完成), 不用管
+    if (!m_config.name.empty() && m_config.host.empty())
+        return;   // 没配地址, 不重连
+
+    const int64_t now = JZDateTime::currentMSecsSinceEpoch();
+
+    if (m_client)
+    {
+        SocketState state = m_client->state();
+        if (state == ConnectedState)
+            return;   // 已建连, 等 helloAck(hello 3s 超时会断开并走 onDisconnected)
+        if (state == ConnectingState && now - m_connectAtMs < 5000)
+            return;   // 这次连接/握手还没结束, 不重复发起; 卡超过 5s 按失败处理
+
+        // 上一次尝试已失败(连接/握手阶段失败 JZNetClient 不保证发 sigDisconnected)
+        // 或停在连接中超时: 换一条新连接
+        m_client->disconnectFromHost();
+        m_client->deleteLater();
+        m_client = nullptr;
+    }
+
+    if (now < m_nextRetryMs)
+        return;   // 退避中
+
+    // 看门狗发起尝试: 先排下一档退避(成功后 helloAck 会把 m_retryMs 复位成 1s)
+    const int delayMs = m_retryMs;
+    m_retryMs = min(m_retryMs * 2, 30000);
+    m_nextRetryMs = now + delayMs;
+    connectToNode();
+}
+
+std::string JZNodeLink::acquireSession()
+{
+    // 每条在飞命令(前台/后台)独占一台终端; 全占满就报满, 不排队(排队会变成任务黑洞)
+    std::set<std::string> busy;
+    for (const auto &kv : m_pending)
+        busy.insert(kv.second->session);
+    for (const auto &kv : m_bgRuns)
+        busy.insert(kv.second.session);
+    for (int i = 0; i < kMaxConcurrentRuns; ++i)
+    {
+        const std::string sid = "q" + std::to_string(i);
+        if (!busy.count(sid))
+            return sid;
+    }
+    return std::string();
 }
 
 
@@ -294,17 +346,17 @@ bool JZNodeLink::exec(const std::string &command, const std::string &cwd, int ti
         error = "节点 " + m_config.name + " 离线" + (m_lastError.empty() ? string("(还没连上)") : "(" + m_lastError + ")");
         return false;
     }
-    if (m_pending)
+    // 多条命令可以并发: 每条占节点一台终端。8 台全占满才拒绝(与节点 maxSessions 对齐)。
+    std::string execSession = session;
+    if (execSession.empty())
     {
-        error = "节点 " + m_config.name + " 正忙(同时只跑一条命令)";
-        return false;
-    }
-    // 后台命令仍占着节点那唯一的前台终端(节点侧串行): 本地不拦的话,
-    // 请求会白跑一趟网络再被节点打回"节点忙"。
-    if (!m_bgRuns.empty())
-    {
-        error = "节点 " + m_config.name + " 正忙(上一条命令还在跑, 等它结束再来)";
-        return false;
+        execSession = acquireSession();
+        if (execSession.empty())
+        {
+            error = "节点 " + m_config.name + " 的 " + std::to_string(kMaxConcurrentRuns) +
+                    " 台终端都被占用(并发已满), 等某条命令结束再来";
+            return false;
+        }
     }
     if (timeoutMs <= 0)
         timeoutMs = 120000;
@@ -318,11 +370,9 @@ bool JZNodeLink::exec(const std::string &command, const std::string &cwd, int ti
     pending->cb = cb;
     pending->timeoutMs = timeoutMs;
     pending->owner = owner;
-    // 模型显式指定了就按它, 否则用这个任务队列自己的终端
-    pending->session = session.empty() ? sessionFor(owner) : session;
+    pending->session = execSession;   // 独占这一台终端, 跑完(或后台结束)才归还
 
     const string runId = pending->runId;
-    const string execSession = pending->session;
     // 后台命令本身没有超时(与 terminal_run background 一致), 但"节点确认已启动"要有超时
     const int waitMs = background ? 15000 : timeoutMs;
 
@@ -330,14 +380,15 @@ bool JZNodeLink::exec(const std::string &command, const std::string &cwd, int ti
     timer->setSingleShot(true);
     connect(&timer->sigTimeout, this, [this, runId, execSession, background]()
     {
-        if (!m_pending || m_pending->runId != runId)
+        auto it = m_pending.find(runId);
+        if (it == m_pending.end())
             return;
         if (background)
         {
             // 还没收到 "已启动": 命令可能跑了, 也可能没跑 —— 不重放, 让调用方按"结果未知"处理
             ExecResult r;
             r.error = "节点没有确认后台命令已启动(15s), 结果未知";
-            finishPending(r, true);
+            finishPending(runId, r, true);
             return;
         }
         // 超时: 先请节点停掉, 再本地收口(不等它的回包 —— 它可能已经卡死)
@@ -350,13 +401,13 @@ bool JZNodeLink::exec(const std::string &command, const std::string &cwd, int ti
         }
         ExecResult r;
         r.timedOut = true;
-        r.error = "执行超时(" + std::to_string(m_pending->timeoutMs) + "ms), 已请求节点停止";
-        finishPending(r, true);
+        r.error = "执行超时(" + std::to_string(it->second->timeoutMs) + "ms), 已请求节点停止";
+        finishPending(runId, r, true);
     });
     pending->timer = timer;
     timer->start(waitMs);
 
-    m_pending = std::move(pending);
+    m_pending[runId] = std::move(pending);
 
     JZNodePackExec exec;
     exec.runId = runId;
@@ -426,21 +477,22 @@ bool JZNodeLink::cancelRun(const std::string &runId, std::string &error)
 
     JZNodePackExecCancel cancel;
     cancel.runId = runId;
-    if (m_pending && m_pending->runId == runId)
-        cancel.session = m_pending->session;
+    auto pit = m_pending.find(runId);
+    if (pit != m_pending.end())
+        cancel.session = pit->second->session;
     else
     {
         auto bi = m_bgRuns.find(runId);
         if (bi != m_bgRuns.end())
-            cancel.session = sessionFor(bi->second);
+            cancel.session = bi->second.session;
     }
     m_client->sendPacket(&cancel);
 
-    if (m_pending && m_pending->runId == runId)
+    if (pit != m_pending.end())
     {
         ExecResult r;
         r.error = "已请求节点停止";
-        finishPending(r, true);
+        finishPending(runId, r, true);
     }
     m_bgRuns.erase(runId);
     return true;
@@ -448,58 +500,68 @@ bool JZNodeLink::cancelRun(const std::string &runId, std::string &error)
 
 void JZNodeLink::cancelRunning(const void *owner)
 {
-    if (m_pending && (!owner || m_pending->owner == owner))
+    // 该队列(或全部)在飞的前台命令逐条停掉
+    for (auto it = m_pending.begin(); it != m_pending.end();)
     {
+        const std::string runId = it->first;
+        if (owner && it->second->owner != owner)
+        {
+            ++it;
+            continue;
+        }
         if (m_client)
         {
             JZNodePackExecCancel cancel;
-            cancel.runId = m_pending->runId;
-            cancel.session = m_pending->session;
+            cancel.runId = runId;
+            cancel.session = it->second->session;
             m_client->sendPacket(&cancel);
         }
         ExecResult r;
         r.error = "任务被重置, 已请求节点停止";
-        finishPending(r, true);
+        finishPending(runId, r, true);
+        it = m_pending.begin();   // finishPending 会 erase, 从头再来避免迭代器失效
     }
 
     // 后台命令也要停: 否则任务结束了, 远端还在跑
-    if (m_client)
+    for (auto it = m_bgRuns.begin(); it != m_bgRuns.end();)
     {
-        for (auto it = m_bgRuns.begin(); it != m_bgRuns.end();)
+        if (owner && it->second.owner != owner)
         {
-            if (owner && it->second != owner)
-            {
-                ++it;
-                continue;
-            }
+            ++it;
+            continue;
+        }
+        if (m_client)
+        {
             JZNodePackExecCancel cancel;
             cancel.runId = it->first;
-            cancel.session = sessionFor(it->second);
+            cancel.session = it->second.session;
             m_client->sendPacket(&cancel);
-            it = m_bgRuns.erase(it);
         }
+        it = m_bgRuns.erase(it);
     }
 }
 
-void JZNodeLink::finishPending(const ExecResult &result, bool notify)
+void JZNodeLink::finishPending(const std::string &runId, const ExecResult &result, bool notify)
 {
-    if (!m_pending)
+    auto it = m_pending.find(runId);
+    if (it == m_pending.end())
         return;
+    Pending *pending = it->second.get();
 
-    if (m_pending->timer)
+    if (pending->timer)
     {
-        m_pending->timer->stop();
-        m_pending->timer->deleteLater();
-        m_pending->timer = nullptr;
+        pending->timer->stop();
+        pending->timer->deleteLater();
+        pending->timer = nullptr;
     }
 
     // runId 统一在收口时补齐: 模型要拿它去 query/cancel, 不能只靠调用方自己记
     ExecResult r = result;
     if (r.runId.empty())
-        r.runId = m_pending->runId;
+        r.runId = runId;
 
-    ExecCallback cb = m_pending->cb;
-    m_pending.reset();
+    ExecCallback cb = pending->cb;
+    m_pending.erase(it);   // session 归还给 acquireSession 轮转
 
     if (notify && cb)
         cb(r);
@@ -552,11 +614,11 @@ JZRemoteSshTool::JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)
         + jzTerminalRunNotes() +
         "  - 执行也是无状态的: 每条命令都从该节点的工作区根开始, `cd` 只对**这一条**有效"
         "(下一条又回根), `export` 同理; 要进子目录就在同一条命令里写 `cd 子目录 && ...`。\n"
-        "  - 节点忙时会直接报忙(不排队), 等它跑完再来。\n"
+        "  - 多条命令可同时跑(各占节点一台独立终端); 8 台全占满才直接报并发已满(不排队)。\n"
         "  - 这里的超时默认 120s(上限 15min), 超时会请求节点停止该命令。\n"
-        "可用节点(host 必填, 就是节点名):\n" + m_nodeList;
+        "可用节点: host 填下面 host= 后的节点名, 不是括号里的连接地址。\n" + m_nodeList;
 
-    def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 见上方列表)"));
+    def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 如 nas; 不是 IP:端口)"));
     def.parameters.push_back(makeSshParam("command", ParamType::String, "要执行的完整 shell 命令"));
     def.parameters.push_back(makeSshParam("timeout_ms", ParamType::Number, "超时毫秒数, 默认 120000, 上限 900000"));
     setToolDefine(def);
@@ -667,7 +729,7 @@ JZNodeFileTool::JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> 
         "local 是本机工作区内的路径(相对路径以工作区为基准); "
         "remote 是节点工作区内的相对路径, 越界会被节点拒绝。\n"
         "二进制/大文件/整目录只能用它搬, 不要靠命令里拼文本输出。\n"
-        "可用节点(host 必填):\n" + m_nodeList;
+        "可用节点: host 填下面 host= 后的节点名, 不是括号里的连接地址。\n" + m_nodeList;
     auto param = [](const std::string &name, const std::string &desc) {
         ParamSchema p;
         p.name = name;
@@ -675,7 +737,7 @@ JZNodeFileTool::JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> 
         p.type = ParamType::String;
         return p;
     };
-    def.parameters.push_back(param("host", "节点名(必填, 见上方列表)"));
+    def.parameters.push_back(param("host", "节点名(必填, 如 nas; 不是 IP:端口)"));
     def.parameters.push_back(param("method",
         "push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir"));
     def.parameters.push_back(param("local", "本机路径(相对路径以任务工作区为基准)"));
@@ -778,9 +840,10 @@ void JZNodeFileTool::call(const ToolCall &params)
     if (m_connected.insert(link).second)
     {
         connect(&ft->sigTaskFinished, this,
-                [this](int taskId, bool ok, const std::vector<std::string> &list)
+                [this, link](int taskId, bool ok, const std::vector<std::string> &list)
                 {
-                    auto it = m_waits.find(taskId);
+                    // 每条连接的 taskId 都从 0 起, 必须带节点身份才能区分并发的跨节点传输
+                    auto it = m_waits.find(std::make_pair(link, taskId));
                     if (it == m_waits.end())
                         return;
                     std::function<void(bool, const std::vector<std::string> &)> done = it->second;
@@ -791,7 +854,7 @@ void JZNodeFileTool::call(const ToolCall &params)
     }
 
     const int taskId = task->taskId;
-    m_waits[taskId] = [finish, host, method, local, remote, needLocal](
+    m_waits[std::make_pair(link, taskId)] = [finish, host, method, local, remote, needLocal](
                           bool ok, const std::vector<std::string> &list)
     {
         // check_md5 的 ok=false 是"两端不一致"(不是传输失败), 得分开说, 否则模型会去查网络
@@ -828,9 +891,9 @@ void JZNodeFileTool::call(const ToolCall &params)
     };
 
     // 兜底超时: 把这一格工具收口, 免得整轮静默挂在文件传输上
-    JZTimer::singleShot(kNodeFileTimeoutMs, this, [this, finish, taskId, host]()
+    JZTimer::singleShot(kNodeFileTimeoutMs, this, [this, finish, link, taskId, host]()
     {
-        auto it = m_waits.find(taskId);
+        auto it = m_waits.find(std::make_pair(link, taskId));
         if (it == m_waits.end())
             return;   // 已经正常结束
         m_waits.erase(it);

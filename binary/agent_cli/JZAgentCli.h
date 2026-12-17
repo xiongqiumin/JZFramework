@@ -4,11 +4,14 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <mutex>
+#include <set>
 #include <string>
 #include <map>
 #include <vector>
 
 #include "JZAgentCliTask.h"
+#include "JZCore/JZFileSystemWatcher.h"  // 控制台当前工作区的尽力而为变动提示
 #include "JZHubLink.h"            // 控制面连接 + 文件操作结果结构
 #include "jz_hub_protocol_pb.h"   // 节点清单结构
 
@@ -56,6 +59,11 @@ public:
     // 收到就写 <rootDir>/<bot.dir>/{bot.json, .jzagent/skills/**}, 目录不存在就建;
     // **不删**清单外的旧目录(那是 bot 的工作区, 删不删是人的决定)。
     void applyBotConfig(const std::vector<jz_hub::BotPackage> &bots);
+
+    // 某个用户控制台当前打开的工作区(server 下发): 启停 JZFileSystemWatcher, 变动合并上报。
+    // ⚠ 同一台 cli 可同时有多个用户各看各的目录 —— 按 userId 区分, 一个用户切换不影响别人;
+    //   只影响"看目录/推提示", 不改本进程配置/任务 rootDir。
+    void applyWorkspace(const std::string &userId, const std::string &rootDir);
 
     // 起控制面(managed 模式): JZNetClient 连 server, 上报 hello/心跳, 收 taskSubmit/taskCancel/reset。
     // 必须在事件循环起来前调用; 未配置 server.host 时什么都不做(standalone)。
@@ -159,6 +167,11 @@ protected:
     void onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSubmitBody &body);
     void onHubTaskCancel(const std::string &taskId);
     void onHubReset(const std::string &scope);
+    // 工作区文件变动: 监视线程经信号转主线程, 只入待发集合; 1s 合并 flush 一次。
+    void onWorkspaceFileChanged(const std::string &path, const std::string &kind);
+    void flushWorkspaceFiles();
+    // 清空全部用户的工作区监视(控制面掉线时调: 没人收就别继续扫盘)
+    void clearWorkspaceWatches();
     // 远端文件操作(管理台文件树): server 只给 op + 强类型参数, 在**本机**执行
     bool onHubFs(const std::string &op, const jz_hub::FsReqBody &body, JZHubLink::FsResult &out);
     std::vector<jz_hub::NodeInfo> nodesStruct() const;
@@ -178,6 +191,16 @@ protected:
     JZNetworkAccessManager *m_netMan = nullptr;
 
     JZTimer *m_recycleTimer = nullptr;   // 空闲任务对象周期回收
+
+    // ---- 控制台工作区文件监视(尽力而为, 只做刷新提示) ----
+    // server 下发的是"某用户当前工作区", 不是任务 rootDir; 多用户可同时监视不同目录。
+    JZFileSystemWatcher m_fileWatcher;
+    std::map<std::string, std::string> m_watchRoots;    // userId -> 归一后的绝对路径(空 none)
+    std::set<std::string> m_activeWatches;              // 实际挂在 watcher 上的目录(多人共用同目录只挂一份)
+    JZTimer *m_watchTimer = nullptr;                    // 1s 单次合并, 避免一次落盘刷一串包
+    std::mutex m_watchMutex;                            // 信号可能来自监视线程
+    // userId -> 相对路径 -> kind; 按用户分开, 上报时才能定向推给本人
+    std::map<std::string, std::map<std::string, std::string>> m_pendingFiles;
 
     // 控制面(managed 模式): 到 server 的连接。standalone 下为空。
     JZHubLink *m_hub = nullptr;

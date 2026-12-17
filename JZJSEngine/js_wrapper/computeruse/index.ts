@@ -5,9 +5,8 @@
 //   - 控件树(App/Tab/Button/...)与所有 UI 操作都在 JS 侧完成。
 //   - 真正的"操作系统"动作(点击/按键/截图/查找) 100% 由 C++ JZJSComputerUseModule 提供，
 //     这里只通过 __jz.computeruse.* 调用, 不重复造轮子, 也不在 C++ 侧构建控件树。
-//   - ocr 的"后端"已接**本地 PP-OCR**(JZCv, ONNX Runtime): match({kind:'ocr',text}) 直接可用,
-//     用前先 __jz.computeruse.initOcr({modelRoot}) 或设环境变量 JZ_CU_OCR_MODEL;
-//     yolo 仍待接入(C++ 侧 match 对未实现的一律返回"未找到", 不假装成功)。
+//   - 像素兜底只剩 color（纯 C++）；ocr/image 已随 JZCv 移除，yolo 仍待接入。
+//     C++ 侧 match 对未实现/已移除的一律返回"未找到", 不假装成功。
 
 import type {
   Rect, Point, MouseBtn, Presence, Locator, ExploreOptions,
@@ -62,8 +61,8 @@ export let backend: ComputerUseBackend = {
   type: async (text) => cu().type(text),
   wait: async (ms) => cu().wait(ms),
   screenshot: async () => cu().screenshot(),
-  // 原始帧(不编码): 给"要自己处理像素"的用 —— 例如 cv.fromImage(img) 走 OpenCV,
-  // 省掉 dataURL 那条路的 "PNG 编码 + 再解码" 两遍(见 JZComputerUse::screenshotImage)
+  // 原始帧(不编码): 给"要自己处理像素"的用, 省掉 dataURL 那条路的
+  // "PNG 编码 + 再解码" 两遍(见 JZComputerUse::screenshotImage)
   screenshotImage: async () => cu().screenshotImage(),
   // 尺寸/缩放: 把"图上的像素"换算成物理坐标的依据 (perceive 用它; 截图没缩放时 = 图尺寸)
   screenInfo: async (): Promise<ScreenInfo> => {
@@ -311,7 +310,7 @@ export class ComboBox extends CuNode implements IComboBox {
   }
 }
 
-// —— 复选框（状态判定需 OCR/colorFind，后续补；当前默认点击切换）——
+// —— 复选框（状态判定需 colorFind，后续补；当前默认点击切换）——
 export class CheckBox extends CuNode implements ICheckBox {
   readonly type = 'checkbox';
   constructor(label: string, locator: Locator) { super(label, { locator }); }
@@ -699,7 +698,7 @@ export type {
   RepairTarget, RepairModelOptions, RepairOptions, RepairAnswer, RepairResult,
 } from './types';
 
-// 感知层（可换后端：VLM/OCR/检测都在 perceive.ts 这一个文件里）
+// 感知层（可换后端：VLM/检测都在 perceive.ts 这一个文件里）
 export { perceive, buildPrompt, setVlmConfig, vlmConfig } from './perceive';
 
 // 布局工具（路径 / 拍平 / 查找 / 指纹 / 认领）与本地分级（偶发 vs 真错）

@@ -67,6 +67,7 @@
 #include "JZStd.h"
 
 #include "JZAgentCli.h"
+#include "JZCliConfigIO.h"   // jzCliParseConfig: 用例 config 顶层 JSON 片段按既有规则合并
 
 // ---------------------------------------------------------------------------
 // 控制台 ANSI 颜色(同 benchmark, 不 include <windows.h>)
@@ -121,8 +122,54 @@ static std::string sec1(int64_t ms)
     return std::string(buf);
 }
 
+// 工具耗时按调用总计降序展示(同工具聚合, 便于一眼看出瓶颈)。
+// withPeak=true 时额外给均值/峰值, 用于最终汇总; 单用例只给次数/累计。
+static std::string toolStatsText(const JZAgent::ToolStatMap &stats, bool withPeak)
+{
+    std::vector<std::pair<std::string, const JZAgentToolStat*>> rows;
+    rows.reserve(stats.size());
+    for (const auto &kv : stats)
+        rows.push_back(std::make_pair(kv.first, &kv.second));
+    std::sort(rows.begin(), rows.end(), [](const std::pair<std::string, const JZAgentToolStat*> &a,
+                                          const std::pair<std::string, const JZAgentToolStat*> &b) {
+        if (a.second->totalMs != b.second->totalMs)
+            return a.second->totalMs > b.second->totalMs;
+        return a.first < b.first;
+    });
+
+    std::string out;
+    char buf[192];
+    for (const auto &row : rows)
+    {
+        if (!out.empty())
+            out += ", ";
+        if (withPeak)
+            snprintf(buf, sizeof(buf), "%s %d次/%ss (均 %ss, 峰 %ss)", row.first.c_str(),
+                     row.second->count, sec1(row.second->totalMs).c_str(),
+                     sec1((int64_t)row.second->avgMs()).c_str(), sec1(row.second->maxMs).c_str());
+        else
+            snprintf(buf, sizeof(buf), "%s %d次/%ss", row.first.c_str(),
+                     row.second->count, sec1(row.second->totalMs).c_str());
+        out += buf;
+    }
+    return out.empty() ? std::string("-") : out;
+}
+
 // 占位符替换(定义在文件后部, 提前声明以便 CliTest 内联使用)
 static void str_replace(std::string &s, const std::string &from, const std::string &to);
+
+// ---- 验证配置(用例 JSON 的 "verify" 对象)----
+// cmd    : 脚本模式的命令(非空才跑脚本验证); mode="script"(默认)
+// mode   : script(退出码判定) / llm(独立 SubAgent 按 prompt 评测)
+// prompt : LLM 模式的评测提示词; model: 评测模型名(空=当前模型); port: 验证服务端口
+struct BenchmarkVerify
+{
+    std::string cmd;
+    std::string mode = "script";
+    std::string prompt;
+    std::string model;
+    int port = 3900;
+};
 
 // ---- 用例定义(与 benchmark 对齐, 仅取 JZAgentCli 用得到的字段)----
 struct BenchmarkCase
@@ -135,9 +182,16 @@ struct BenchmarkCase
     // 注入给本用例的输入(空串表示无需输入); 运行时由全局 HTTP 服务 /input 暴露给 agent
     std::string input;
 
-    // 外部程序验证(非空时启用): 交给 JZAgentCli 的 verify_cmd(原生验证机制)
-    std::string verifyCmd;
-    int verifyPort = 3900;
+    // 本用例自己的 cli 配置(模型端点 / verify.mode+prompt 等从用例下发给 cli)。
+    // 不再有 CliTest 全局 cfg —— 每个任务自带一份, 由宿主在装载用例时用基础配置播种。
+    JZCliConfig cliConfig;
+
+    // 用例级配置覆盖: config 是与 config.json 同形状的顶层 JSON 片段, 播种基础配置后
+    // 按顶层 key 逐个覆盖(与 test_llm.json 同一套 applyCliConfigJson 规则)。
+    Json::Value configOverride;   // 空 = 无覆盖
+
+    // 验证: 对象形式, cmd 非空=脚本模式; mode=llm 时用 prompt/model。
+    BenchmarkVerify verify;
 
     // setup 准备脚本: 相对『用例 json 所在目录』的 .py 路径; initProject 之后、agent 开始前
     // 由宿主同步执行, 传入 --root <工程根> --input <输入> --data <评测集目录>; 非零退出判 setup 失败。
@@ -202,6 +256,8 @@ struct CaseResult
     double predMs = 0;
     int draftN = 0;            // MTP/投机采样草稿数
     int draftAccepted = 0;     // MTP/投机采样被接受数
+    // JZAgent 按工具名分开的调用统计(次数/累计耗时/峰值), 任务结束时从 agent 拷出
+    JZAgent::ToolStatMap toolStats;
     std::string lastStatus;
     std::string lastVerifyOutput;
     std::string lastAgentError;
@@ -406,9 +462,9 @@ class CliTest : public JZObject
 public:
     // codeBinDir = code_runtime / tsc 所在的部署目录(bin/<CONFIG>): 工程骨架的
     // js_wrapper 从这里拷进每个用例工程(一棵与源码同构的树)。
-    CliTest(JZEventLoop *loop, const JZCliConfig &cfg, const std::string &codeRuntime,
+    CliTest(JZEventLoop *loop, const std::string &codeRuntime,
             const std::string &codeBinDir, const std::string &dataDir)
-        : m_loop(loop), m_config(cfg), m_codeRuntime(codeRuntime),
+        : m_loop(loop), m_codeRuntime(codeRuntime),
           m_codeBinDir(codeBinDir), m_dataDir(dataDir)
     {
     }
@@ -550,7 +606,9 @@ protected:
             }
         }
 
-        JZCliConfig cfg = m_config;
+        // 用本用例自带的配置(装载时由基础配置播种, 验证字段来自用例 JSON 的 "verify" 对象)。
+        // 不再有 CliTest 全局 cfg —— 每个任务下发自己那份。
+        JZCliConfig cfg = m_case.cliConfig;
         cfg.rootDir = root;
         // 输入文件(在工程外的输入目录)路径交给运行时: 见 net_harness/main.ts 与用例 prompt
         if (!m_inputDir.empty())
@@ -589,7 +647,7 @@ protected:
         // 验证命令: 用例给了 verify 就用它(benchmark 原样搬过来); 没给但有 expect.contains/equals,
         // 就挂通用 stdout 验证(data/stdout_verify.py: 先 tsc 编译 -> 按 tsconfig 定位产物
         // -> 跑 code_runtime -> 比对输出), 即 benchmark 宿主原本内联的那段判定。
-        std::string verifyCmd = m_case.verifyCmd;
+        std::string verifyCmd = m_case.verify.cmd;
         if (verifyCmd.empty() && (!m_case.expectContains.empty() || !m_case.expectEquals.empty()))
             verifyCmd = buildStdoutVerifyCmd(cfg, root, m_case);
 
@@ -636,6 +694,7 @@ protected:
     {
         if (!agent)
             return;
+        m_agent = agent;   // 任务回包前仍活着, onSubmitDone 从它取工具耗时
         // 思考/回复是流式增量: 攒起来, 遇到别的事件或用例结束再整段打, 免得一个 token 一行
         connect(&agent->sigThinking, this, [this](const std::string &s) { m_thinkBuf += s; });
         connect(&agent->sigReply, this, [this](const std::string &s) { m_sayBuf += s; });
@@ -735,6 +794,18 @@ protected:
         }
         m_totalLlmMs += m_result.llmMs;
 
+        // 任务对象一次性, agent 随后会被销毁 —— 在回包里把工具耗时拷出来(按名字聚合)。
+        if (m_agent)
+            m_result.toolStats = m_agent->toolStats();
+        for (const auto &kv : m_result.toolStats)
+        {
+            JZAgentToolStat &dst = m_totalToolStats[kv.first];
+            dst.count += kv.second.count;
+            dst.totalMs += kv.second.totalMs;
+            dst.maxMs = std::max(dst.maxMs, kv.second.maxMs);
+            dst.lastMs = kv.second.lastMs;
+        }
+
         finishCase();
     }
 
@@ -771,6 +842,8 @@ protected:
             : std::string();
         jzDebug().nospace() << "     LLM " << sec1(r.llmMs).c_str() << "s" << speed.c_str()
                             << mtp.c_str();
+        if (!r.toolStats.empty())
+            jzDebug().nospace() << "     工具 " << toolStatsText(r.toolStats, false).c_str();
         if (!r.passed && !r.lastAgentError.empty())
             jzDebug().nospace() << "    agentError: " << r.lastAgentError.substr(0, 400);
         if (!r.passed && !r.lastVerifyOutput.empty())
@@ -782,6 +855,7 @@ protected:
         if (m_cli)
             m_cli->deleteLater();
         m_cli = nullptr;
+        m_agent = nullptr;
 
         size_t next = m_idx + 1;
         if (next < m_cases.size())
@@ -871,6 +945,9 @@ protected:
                                 << " = " << (m_totalDraftAccepted * 100.0 / m_totalDraft) << "%";
         jzDebug().nospace() << "耗时分解: 总=" << sec1(m_benchTimer.elapsed()).c_str() << "s"
                             << "  LLM=" << sec1(m_totalLlmMs).c_str() << "s";
+        if (!m_totalToolStats.empty())
+            jzDebug().nospace() << "工具耗时(全部用例): "
+                                << toolStatsText(m_totalToolStats, true).c_str();
         jzDebug() << "=====================================================";
 
         m_loop->quit();
@@ -883,7 +960,7 @@ protected:
         str_replace(s, "${root}", root);
         str_replace(s, "${build}", root + "/build");
         str_replace(s, "${runtime}", m_codeRuntime);
-        str_replace(s, "${port}", std::to_string(m_case.verifyPort));
+        str_replace(s, "${port}", std::to_string(m_case.verify.port));
         str_replace(s, "${bench}", JZPlatform::applicationDirPath());
         str_replace(s, "${data}", m_dataDir);
         return s;
@@ -962,7 +1039,7 @@ protected:
         // 直接拉起解释器 + 脚本 + 参数(不再经 cmd.exe /c), 避免 Windows 多层引号转义把路径拆坏。
         // 同样的坑见 JZAgentCli::runVerifyAsync 注释: JZProcess 给含空格参数加引号时把内层 " 转义成
         //  \", 而 cmd.exe 不认 \", 导致 python 收到 "...\"C:\..." 这样的坏路径。
-        std::string interpreter = detectVerifyInterpreter(m_config.programPaths);
+        std::string interpreter = detectVerifyInterpreter(c.cliConfig.programPaths);
         std::string program;
         std::vector<std::string> args;
         splitInterpreter(interpreter, program, args);
@@ -1048,12 +1125,12 @@ protected:
     }
 
     JZEventLoop *m_loop;
-    JZCliConfig m_config;
     std::string m_codeRuntime;
     std::string m_codeBinDir;      // code_runtime / tsc 所在目录(工程骨架取 js_wrapper/)
     std::string m_dataDir;
 
     JZAgentCli *m_cli = nullptr;
+    JZAgent *m_agent = nullptr;      // 当前用例的 agent(仅任务期内有效, 用于取工具耗时)
     JZProcess *m_daemon = nullptr;   // 本用例的后台服务(daemon 字段拉起), finishCase() 时杀掉
     int64_t m_llmStartMs = 0;
 
@@ -1072,6 +1149,7 @@ protected:
     double m_totalPredMs = 0;     // 全部用例累计生成耗时(llama.cpp)
     int m_totalDraft = 0;         // 全部用例累计投机采样草稿数
     int m_totalDraftAccepted = 0; // 全部用例累计投机采样被接受数
+    JZAgent::ToolStatMap m_totalToolStats;  // Σ各用例, 按工具名分开
     int m_maxContextTokens = -1;  // 各用例"最后一轮上下文"的最大值(用例会话互相独立, 只报最大)
     std::string m_maxContextName;
     int64_t m_totalLlmMs = 0;
@@ -1124,9 +1202,34 @@ static bool parseCaseObject(const Json::Value &root, const std::string &src, Ben
     c.timeoutMs = (root.isMember("timeout") ? root["timeout"].asInt() : 30) * 1000;
     c.input = (root.isMember("input") && root["input"].isString())
                   ? root["input"].asString() : "";
-    c.verifyCmd = (root.isMember("verify") && root["verify"].isString())
-                      ? root["verify"].asString() : "";
-    c.verifyPort = root.isMember("verifyPort") ? root["verifyPort"].asInt() : 3900;
+    // verify 是对象: {"cmd": "...", "mode": "script|llm", "prompt": "...", "model": "...", "port": 3900}
+    // 兼容旧的字符串写法(整串当 cmd), 但仓库内用例都已迁到对象形式。
+    if (root.isMember("verify"))
+    {
+        const Json::Value &v = root["verify"];
+        if (v.isString())
+            c.verify.cmd = v.asString();
+        else if (v.isObject())
+        {
+            if (v.isMember("cmd") && v["cmd"].isString())
+                c.verify.cmd = v["cmd"].asString();
+            if (v.isMember("mode") && v["mode"].isString())
+                c.verify.mode = v["mode"].asString();
+            if (v.isMember("prompt") && v["prompt"].isString())
+                c.verify.prompt = v["prompt"].asString();
+            if (v.isMember("model") && v["model"].isString())
+                c.verify.model = v["model"].asString();
+            if (v.isMember("port") && v["port"].isInt())
+                c.verify.port = v["port"].asInt();
+        }
+    }
+    // 兼容旧的平铺 verifyPort
+    if (root.isMember("verifyPort") && root["verifyPort"].isInt())
+        c.verify.port = root["verifyPort"].asInt();
+
+    // 用例级配置覆盖: config 是与 config.json 同形状的顶层片段, 原样存下, 播种后逐个 key 合并。
+    if (root.isMember("config") && root["config"].isObject())
+        c.configOverride = root["config"];
     c.setup = (root.isMember("setup") && root["setup"].isString())
                 ? root["setup"].asString() : "";
     c.daemon = (root.isMember("daemon") && root["daemon"].isString())
@@ -1355,31 +1458,11 @@ static std::string llmConfigPath()
     return dir.path() + "/test_llm.json";
 }
 
-static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &found)
+// 把一份 JSON 配置的顶层键逐个读进 cfg (分组优先, 回落顶层)。
+// test_llm.json 与用例级 config 覆盖共用这一套 "按顶层合并" 的规则。
+static void applyCliConfigJson(JZCliConfig &cfg, const Json::Value &root)
 {
-    found = false;
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        return;                                      // 没有这个文件: 交给上层明确报错
-
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string text = ss.str();
-    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF &&
-        (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
-        text.erase(0, 3);                            // 去掉 UTF-8 BOM (记事本另存常见)
-
-    Json::Value root;
-    Json::Reader reader;
-    if (!reader.parse(text, root) || !root.isObject())
-    {
-        jzWarning().nospace() << "[agent_cli_test] test_llm.json 解析失败, 按未配置处理: " << path;
-        return;
-    }
-    found = true;
-
     const Json::Value &g = (root["llm"].isObject() ? root["llm"] : root);
-    // "分组优先, 回落顶层" —— 与 JZAgentCli 读 config.json 的 findConfigMember 同一口味
     auto str = [&g, &root](const char *key) -> std::string {
         if (g[key].isString())
             return g[key].asString();
@@ -1402,13 +1485,45 @@ static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &f
     entry.name = name;
     entry.url = url;
     entry.token = token;
-    entry.contextWindow = num("contextWindow",160000);
+    entry.contextWindow = num("contextWindow", 160000);
     if (!entry.name.empty() || !entry.url.empty())
         cfg.model.models.push_back(entry);
     if (const JZCliModelEntry *first = cfg.model.first())
         cfg.selectedModel = first->name;
     cfg.model.netTimeout = num("netTimeoutMs", cfg.model.netTimeout);
     cfg.maxRounds = num("maxRounds", cfg.maxRounds);
+    // verify 模式(脚本 / LLM sub-agent): agent_cli_test 不经过 jzCliParseConfig, 这里自己读。
+    const std::string vm = str_toLower(str("verifyMode"));
+    if (vm == "llm" || vm == "model" || vm == "agent")
+        cfg.verifyMode = JZVerifyMode::Llm;
+    cfg.verifyModel = str("verifyModel");
+    cfg.verifyPrompt = str("verifyPrompt");
+    cfg.verifyTimeoutMs = num("verifyTimeoutMs", cfg.verifyTimeoutMs);
+}
+
+static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &found)
+{
+    found = false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return;                                      // 没有这个文件: 交给上层明确报错
+
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string text = ss.str();
+    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF &&
+        (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+        text.erase(0, 3);                            // 去掉 UTF-8 BOM (记事本另存常见)
+
+    Json::Value root;
+    Json::Reader reader;
+    if (!reader.parse(text, root) || !root.isObject())
+    {
+        jzWarning().nospace() << "[agent_cli_test] test_llm.json 解析失败, 按未配置处理: " << path;
+        return;
+    }
+    found = true;
+    applyCliConfigJson(cfg, root);
 }
 
 // ⚠ 命令行选项要写到调用方活着的字符串里, parse() 之后再由 applyCliModelOverrides 落进配置。
@@ -1582,13 +1697,36 @@ int main(int argc, char *argv[])
         }
     }
 
+    // 每个用例自带一份 cli 配置(从进程基础配置播种), 再把用例 "verify" 对象里的验证方式
+    // 落到这份配置上 —— CliTest 不再持有全局 cfg, 每个任务下发自己那份。
+    for (auto &c : cases)
+    {
+        c.cliConfig = cfg;
+        if (!c.configOverride.empty())
+        {
+            // 用例 config 是与 config.json 同形状的顶层片段: 走既有的 jzCliParseConfig
+            // "按顶层逐个 key 覆盖, 缺键保持现值" 规则, 不在测试 harness 里另写一份映射。
+            std::string cfgErr;
+            if (!jzCliParseConfig(c.configOverride, c.cliConfig, cfgErr))
+                jzWarning().nospace() << "[评测集] 用例 config 解析失败, 按默认执行: "
+                                      << c.name << ": " << cfgErr;
+        }
+        const std::string vm = str_toLower(c.verify.mode);
+        if (vm == "llm" || vm == "model" || vm == "agent")
+            c.cliConfig.verifyMode = JZVerifyMode::Llm;
+        else if (vm == "script" || vm == "cmd")
+            c.cliConfig.verifyMode = JZVerifyMode::Script;
+        c.cliConfig.verifyPrompt = c.verify.prompt;
+        c.cliConfig.verifyModel = c.verify.model;
+    }
+
     // 需要"通用 stdout 验证"的用例(expect.contains 且没给 verify)必须有 code_runtime + tsc:
     // 验证脚本要 tsc 先编译、code_runtime 再跑产物, 两者都从 build 目录定位(见 detectProgram)。
     // 找不到就直接失败(与 benchmark 一致) —— 否则这些用例会一路"无验证"跑成假 PASS。
     {
         bool needRuntime = false;
         for (const auto &c : cases)
-            if (c.verifyCmd.empty() && (!c.expectContains.empty() || !c.expectEquals.empty()))
+            if (c.verify.cmd.empty() && (!c.expectContains.empty() || !c.expectEquals.empty()))
                 needRuntime = true;
         if (needRuntime && (codeRuntime.empty() || tscPath.empty()))
         {
@@ -1609,7 +1747,7 @@ int main(int argc, char *argv[])
     }
 
     JZEventLoop loop;
-    CliTest test(&loop, cfg, codeRuntime, codeBinDir, dataDir);
+    CliTest test(&loop, codeRuntime, codeBinDir, dataDir);
     test.setCases(cases);
 
     // 输入 HTTP 服务(供需要输入的用例, 如 hello_http)

@@ -36,6 +36,9 @@ protected:
     void keyPressEvent(JZKeyEvent* event) override;
     void paintEvent(JZPainterEvent* event) override;
 
+    // UA 默认外观 (等价原来的硬编码): 白底 (不画圆角/描边, 避免与系统边框露白边)
+    JZStyleSet uaStyle() const override;
+
     Result m_result;
     // exec() 正在跑(模态循环进行中): 对齐 Qt —— 再对同一对象调 exec() 时打警告并返回 -1,
     // 不动 m_result(见 JZDialog.cpp)。不同对话框互相嵌套是支持的(独立栈帧)。

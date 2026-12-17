@@ -1,6 +1,7 @@
 #ifndef JZ_AGENT_H_
 #define JZ_AGENT_H_
 #include <atomic>
+#include <map>
 #include <memory>
 
 #include "JZNetworkAccessManager.h"
@@ -16,6 +17,18 @@ struct JZFRAMEWORK_API SkillDefine
     std::string name;
     std::string tips;
     std::string usage;
+};
+
+// 单个工具的调用统计: 次数 + 累计/最大/最近一次耗时(毫秒)。
+// 只统计"发出调用且拿到结果"的工具; 被取消/中止没回来的不计。
+struct JZFRAMEWORK_API JZAgentToolStat
+{
+    int count = 0;
+    int64_t totalMs = 0;
+    int64_t maxMs = 0;
+    int64_t lastMs = 0;
+
+    double avgMs() const { return count > 0 ? double(totalMs) / count : 0.0; }
 };
 
 // 单轮(或多轮累计)的 token 用量。
@@ -102,6 +115,7 @@ public:
         Message,      // 普通对话消息
         ContextStart, // 上下文起点: 用户输入的第一条消息(界面照常显示)
         Summary,      // 压缩摘要(内部: 不进界面, 但同样是新的上下文起点)
+        Hidden,       // 内部注入消息: 进历史(存档+发模型), 但不进界面显示
     };
 
     // 自增 id: 由所属 JZAgent 发号(JZAgent::m_historyIdSeed), 按入历史顺序严格递增。
@@ -182,6 +196,7 @@ public:
     std::string userPrompt;
     std::string systemPrompt;
     std::vector<std::string> images;   // 随本条 user 消息一起发送的图片(data URL)
+    LLMHistory::Kind kind = LLMHistory::Message;  // 本条请求入历史时的 kind
 
     ToolCall toolCall;
     ToolCallResult toolCallResult;
@@ -212,10 +227,20 @@ public:
         TokenCompress, // 超出则压缩历史（把最旧一段历史发给大模型做摘要替换）
     };
 
+    // LLM 轮数(maxRounds)用尽时的处理策略(与群聊单轮超时收尾同一套机制):
+    //   MaxRoundError  = 直接报错终止(llmError), 现有行为。
+    //   MaxRoundWrapUp = 禁工具 + addPendingRequest 一条"总结状态立刻返回"的 user 消息,
+    //                    让模型在当前轮正常收尾, 不报失败(群聊超时提示走的就是这条)。
+    enum MaxRoundPolicy {
+        MaxRoundError,   // 轮数用尽报错
+        MaxRoundWrapUp,  // 轮数用尽后总结收尾
+    };
+
     std::string rootPath;
 
-    // 额外的 skills 根目录(每个都是 ".../skills" 这一级), **在项目 skills 之后加载**,
-    // 同名 skill 不覆盖项目里的 —— 用来实现"全局 .jzagent 共用, 总是加载"。
+    // 额外的 skills 目录, 每项要指到 skills 本身这一层(如 <home>/.jzagent/skills), 不是 .jzagent 根。
+    // 加载时枚举该目录的下一级子目录当 skill(读 <子目录>/skill.md), 函数内部不会再拼 /skills。
+    // 排在项目 <rootPath>/.jzagent/skills 之后加载, 同名不覆盖 —— 用于所有项目共用的全局 skills。
     std::vector<std::string> globalSkillsDirs;
     
     std::string modelUrl;
@@ -245,6 +270,10 @@ public:
     // llmError(LoopError) 中止本轮(见 JZToolLoopDetector / JZTextLoopDetector)。
     // 关掉它也不会失去保护 —— maxRounds 仍是总闸; 但那样只能等到轮次用尽(或上下文被堆爆)才发现。
     JZLoopConfig loopDetect;
+
+    // maxRounds 用尽时按 maxRoundPolicy 处理; WrapUp 时发 maxRoundWrapUpPrompt(空则用内置文案)。
+    MaxRoundPolicy maxRoundPolicy = MaxRoundError;
+    std::string maxRoundWrapUpPrompt;
 };
 
 class JZMcpClient;
@@ -384,6 +413,11 @@ public:
     void addPendingRequest(const std::string &user_prompt);
     void addPendingRequest(const std::string &text, const std::vector<std::string> &image_urls);
 
+    // 后续 request()/addPendingRequest() 入历史的 kind: true=Hidden(存档+发模型, 不进界面)。
+    // 调用方成对设置/复位(如工具注入图片消息), 不要长期开着 —— 普通用户消息会一并隐藏。
+    void setRequestHidden(bool hidden) { m_requestHidden = hidden; }
+    bool requestHidden() const { return m_requestHidden; }
+
     void compressHistory();
 
     // 外部要求结束: 和内部错误走同一条路 —— 记一条 error 历史 + sigError + llmEnd(sigFinished)。
@@ -416,6 +450,9 @@ public:
     std::vector<std::string> skillNames() const;
     // 已注册的工具名(本地 + MCP + 宿主额外工具, 顺序即注册顺序), 供卡片/排障展示
     std::vector<std::string> toolNames() const;
+    // 按工具名分开的调用统计(次数/累计耗时/峰值)。只在本会话内累计, reset() 清空。
+    typedef std::map<std::string, JZAgentToolStat> ToolStatMap;
+    const ToolStatMap& toolStats() const { return m_toolStats; }
     JZResult<SkillDefine> loadSkill(std::string skill_name, const std::string& skill_path);
 
     std::string errorString();
@@ -550,6 +587,7 @@ protected:
     std::vector<JZAgentRequestPtr> m_requests;             // 常规请求队列(提交即发出)
     std::vector<JZAgentRequestPtr> m_transactionRequests;  // 事务期暂存的批次, commit() 时整批搬入 m_requests
     std::vector<JZAgentRequestPtr> m_pendingRequests;      // 运行期 pending: 工具完成/回复完成的提交点并入 m_requests
+    bool m_requestHidden = false;  // setRequestHidden: 新请求的 kind 用 Hidden(调用方负责复位)
     bool m_isActive;
     int m_currentRound;  //单词llm 请求的round
     State m_state;
@@ -579,6 +617,16 @@ protected:
         std::string args;
     };
     std::map<std::string, PendingCall> m_pendingCalls;
+
+    // 工具耗时: 调用发出时按 id 记开始时间(工具可能同步回调), 结果回来时按工具名累加。
+    struct ToolTiming
+    {
+        std::string name;
+        int64_t startMs = 0;
+    };
+    std::map<std::string, ToolTiming> m_pendingToolTiming;
+    ToolStatMap m_toolStats;
+    bool m_maxRoundWrapFired = false;      // MaxRoundWrapUp 只触发一次, 避免重复注入收尾消息
 
     // assistant(tool_calls) 先暂存, 等所有 tool result 到齐再整批入 history ——
     // history 里不允许出现"带未执行工具调用的 assistant"这种中间态。

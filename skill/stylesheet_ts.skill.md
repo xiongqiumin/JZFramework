@@ -15,9 +15,12 @@ description: 讲解 JZWidget 的 CSS 子集样式表如何在 TS/JS 侧使用，
 **不要把 `JZStyleSheetParser` 类暴露给 TS。** 它是纯解析器，职责只有 "CSS 文本 → 规则列表"；
 规则匹配（resolve）由框架在每次绘制前自动完成并缓存，TS 侧不需要（也无法）直接驱动。
 
-> **生效范围（先看这里）**：规则匹配与绘制已打通，但**只有已接入样式的控件类会响应 CSS** ——
-> `JZWidget`（基类容器）/ `JZWindow` / `JZPushButton` / `JZLabel`。
-> 其余控件（`JZTextEdit`、`JZListWidget`、`JZComboBox`…）外观仍是硬编码，写了样式也不变。详见 §七。
+> **生效范围（先看这里）**：规则匹配与绘制已打通，默认控件（`JZPushButton` / `JZLabel` /
+> `JZLineEdit` / `JZTextEdit` / `JZCheckbox` / `JZRadioButton` / `JZSwitch` / `JZSlider` /
+> `JZProgressBar` / `JZScrollBar` / `JZSpinBox` / `JZComboBox` / `JZListWidget` /
+> `JZTableWidget` / `JZTreeWidget` / `JZTabWidget` / `JZGroupBox` / `JZSplitter` /
+> `JZScrollArea` / `JZStackedWidget` / `JZImageLabel` / `JZChart` / `JZDialog` 等）均已接入。
+> 组合控件的内部区域用 `::part(name)` 单独着色（名字见各控件实现）。详见 §七。
 
 TS 侧真正能用的高层 API 是（全局对象，无需 import；类型声明见 `js_wrapper/widget/types/loader.d.ts` / `widgets.d.ts`）：
 
@@ -26,16 +29,16 @@ TS 侧真正能用的高层 API 是（全局对象，无需 import；类型声�
 | `jzWidget`（全局） | `setStyleSheet(css: string): boolean` | 全局 author 表，作用于所有控件 |
 | `jzWidget`（全局） | `styleSheetError(): string` | 上一次 `setStyleSheet` 失败原因 |
 | `JZWidget` | `setStyleSheet(css: string): boolean` | 控件级表：作用于**本控件及其子孙**，优先级高于全局表 |
-| `JZWidget` | `setStyleClass(cls: string): void` | 空格分隔的类名串，等价 HTML `class`（如 `"btn primary"`） |
-| `JZWidget` | `styleClass(): string` | 当前类名串 |
+| `JZWidget` | `setStyle(decls: string): boolean` | inline style（最高优先级），如 `"color: red; padding: 4px"` |
+| `JZWidget` | `setStyleClass` / `styleClass` / `hasStyleClass` / `addStyleClass` / `removeStyleClass` / `toggleStyleClass` | 空格分隔的类名串 API（同 HTML `class`） |
 | `JZWidget` | `setObjectName(name) / objectName(): string` | `#id` 选择器的来源 |
 
 `JZStyleSheetParser` 仅作为 `styleSheetParser()` 返回的内部只读解析结果，**不需要**在 TS 里直接 new 或调用。
 
 ## 二、概念模型（与 CSS 对齐的部分）
 
-- **级联来源**：`UA 表`（引擎内置默认外观，当前为各控件的 C++ `uaStyle()`，尚未搬成内置 CSS 表）< `author 表`（`app.setStyleSheet`）<
-  `inline`（`widget.setStyleSheet`）。`!important` 跨级覆盖。
+- **级联来源**：`UA 默认`（各控件的 C++ `uaStyle()`）< `author 表`（`app.setStyleSheet`）<
+  控件级表（`widget.setStyleSheet`）< `inline`（`widget.setStyle`）。`!important` 跨级覆盖。
 - **特异性**：三元组 `(id, 类+伪类, 类型)`，按 `100 / 10 / 1` 折算；同特异性后者胜。
 - **类型选择器 = 框架类名**：`JZPushButton` 在选择器里的角色等同 HTML 的 `<button>`。
 - **`#id` = `objectName`**：控件无 DOM id，用 `setObjectName()` 充当 id。
@@ -59,7 +62,8 @@ const ok = jzApp.setStyleSheet(`
   .btn         { padding: 7px 14px; border-radius: var(--radius); color: #202020; }
   .btn.primary { background-color: var(--accent); color: #fff; }
   .btn.danger  { background-color: var(--danger); color: #fff; }
-  .btn.primary:active { background-color: #2c80c0; }   /* ⚠️ 伪类当前不参与匹配, 暂不生效 */
+  .btn.primary:hover  { background-color: var(--accent-hover); }
+  .btn.primary:active { background-color: #2c80c0; }
 
   /* 类型选择器：UA 默认外观 / reset（只应出现在默认表） */
   JZPushButton { background-color: #e0e0e0; border: 1px solid #808080; }
@@ -96,9 +100,9 @@ if (!warnBtn.setStyleSheet(".btn.danger { background-color: #c0392b; }"))
 | 多类复合 | `.btn.primary`（全部须匹配） | ✅ |
 | id 选择器 | `#main`（= objectName） | ✅ |
 | 逗号组 | `a, b`（展开为多条规则） | ✅ |
-| 状态伪类 | `:hover :active :checked :disabled :enabled :focus` | ⚠️ 能解析，但**匹配阶段跳过 → 当前写了不生效** |
-| 反选伪类 | `:not(:disabled)`（仅单个已知伪类，`:not(:root)` 不被允许） | ⚠️ 同上（能解析，不参与匹配） |
-| 部件寻址 | `::part(arrow)`（可接伪类 `::part(arrow):active`） | ⚠️ 能解析，匹配与消费均未接入 |
+| 状态伪类 | `:hover :active :checked :disabled :enabled :focus` | ✅ 参与匹配（状态由控件事件/状态位驱动） |
+| 反选伪类 | `:not(:disabled)`（仅单个已知伪类） | ✅ |
+| 部件寻址 | `::part(name)`（可接状态伪类） | ✅ 命中独立样式集，由组合控件 own-draw 消费 |
 | `:root` | 变量作用域 | ✅ |
 | 后代/子代组合器 | ` ` 或 `>` | ❌ 当前解析**报错**（计划 M2） |
 | 兄弟组合器 | `+` `~` | ❌（计划 M2） |
@@ -128,62 +132,76 @@ if (!warnBtn.setStyleSheet(".btn.danger { background-color: #c0392b; }"))
 2. **变量仅在 `:root` + 解析期替换**：见 §五，无级联/作用域。
 3. **无布局进 CSS**：`display:flex/grid`、`float`、`width/height`、`position`、`margin:auto` 全部不支持 → 用 `JZLayout` / `setGeometry` / `setVisible`。`margin` 仅作布局留白读取（计划 M3）。
 4. **无动画/过渡**：`transition` / `animation` / `@keyframes` 不支持（可后续接 `JZPropertyAnimation`）。
-5. **无媒体查询 / `@` 规则 / 伪元素**：`::before/::after` 不支持；`::part()` 是部件寻址（标准语法，
-   可解析，但**匹配与消费均未接入**，见 §7.3）。
-6. **单位**：仅 `px`（支持小数）。`em` / `%` / `vw` / `vh` / `rem` 不支持；`border-radius:50%`（圆点/圆形）计划 M2 特例 = `min(w,h)/2`。
+5. **无媒体查询 / `@` 规则 / 伪元素**：`::before/::after` 不支持；`::part()` 是部件寻址，
+   已参与匹配，由组合控件的 own-draw 消费（见 §7.3）。
+6. **单位**：长度仅 `px`（支持小数）；`border-radius:50%` 是特例 = `min(w,h)/2`。
+   `em` / `%` / `vw` / `vh` / `rem` 其余场景不支持。
 7. **颜色**：`#RGB #RRGGBB #AARRGGBB` / `rgb()` / `rgba()`（alpha 支持 `0~1` 小数与 `0~255`）/
    `transparent` `none` / 命名色 `white black red green blue yellow cyan magenta gray lightgray darkgray orange`。
    `currentColor` 未实现。解析器不校验属性名与值语义（任意文本都收），
    **真正能否生效由消费层 `JZStyleSet::applyDecl` 决定**。
 8. **简写**：`padding` 1~4 值（2 值 = 上下/左右，4 值 = 上/右/下/左）与 `padding-left|top|right|bottom` 分项、
    `border` 简写（`1px solid #ccc`，也接受 `border: none`）**已生效**；
-   每边 border（`border-left` 等）未实现。`font-*` / `text-align` / `opacity` / `margin` 均不生效。
+   每边 border（`border-left` 等）未实现；`font-size` / `font-weight` / `font-style` /
+   `font-family` / `text-align` 已生效；`opacity` / `margin` / `line-height` 不生效。
 9. **特异性/顺序**：与 CSS3 一致（id×100 + (类+伪类)×10 + 类型×1，同值后者胜）；`!important` 跨级覆盖。
 10. **属性白名单未接**：当前属性"合法性"交给上层，解析阶段不拦未知属性（写了也不会报错，只是没控件消费）。
 
 ## 七、当前落地状态（重要，避免误用）
 
 **解析 → 匹配 → 绘制已打通**（`JZWidget::resolvedStyle()`）。绘制前自动按
-`UA 默认 → 全局表 → 控件级表` 解析并缓存；`app.setStyleSheet()` 成功后会自动让所有顶层窗口
+`UA 默认 → 全局表 → 控件级表 → inline style` 解析并缓存；`app.setStyleSheet()` 成功后会自动让所有顶层窗口
 **整树**重新解析并重绘 —— 换肤不需要手动刷新，也不需要重建控件。
 
-### 7.1 已接入样式的控件（只有这些会响应 CSS）
+### 7.1 默认控件的样式接入
 
-| 类 | 响应的内容 |
+所有默认控件都有 C++ `uaStyle()` 基线（外观与改造前一致），均响应盒属性与文字属性。
+组合控件的内部区域再用 `::part(name)` 单独着色，常用部件名：
+
+| 控件 | 部件名 |
 |---|---|
-| `JZWidget` | 背景 / 边框 / 圆角（UA 默认**无背景无边框**，没写样式时与以前完全一致） |
-| `JZWindow` | 窗口底色（UA 默认白） |
-| `JZPushButton` | 背景 / 边框 / 圆角 / padding / 文字色；**按下 = 背景压暗 ×0.84**（不写死颜色，任意主题通用） |
-| `JZLabel` | 背景 / 边框 / 圆角 / padding / 文字色（UA 默认左右 padding 6px、文字 `#333333`） |
+| `JZSlider` | `groove` / `sub-page` / `knob` |
+| `JZProgressBar` | `chunk` |
+| `JZSwitch` | `track` / `track-checked` / `knob` |
+| `JZCheckbox` / `JZRadioButton` | `indicator` / `indicator-checked` |
+| `JZScrollBar` | `groove` / `thumb` / `button` |
+| `JZSpinBox` | `up-button` / `down-button` |
+| `JZComboBox` | `arrow` / `popup` / `option` |
+| `JZTabWidget` | `tab-bar` / `tab` / `tab-checked` / `page` |
+| `JZListWidget` / `JZTableWidget` / `JZTreeWidget` | `item-selected` / `cell-selected` / `header` / `grid` |
+| `JZScrollArea` | `viewport` |
+| `JZChart` | `grid` / `axis` |
 
-其余控件（`JZTextEdit` / `JZListWidget` / `JZComboBox` / `JZTableWidget` …）外观仍是硬编码，
-**暂不响应样式**——给它们写 CSS 不会报错，但也不会有任何变化。
+未列出的部件名即使写了也不会生效（不会报错）。
 
 ### 7.2 已消费的属性（`JZStyleSet::applyDecl`）
 
 `background-color` `background`（色值子集）`color` `border`（简写）`border-color` `border-width`
-`border-radius` `padding`（1~4 值）`padding-left|top|right|bottom`。
+`border-radius`（含 `50%`）`padding`（1~4 值）`padding-left|top|right|bottom`
+`font-size` `font-weight` `font-style` `font-family` `text-align`。
 
-其余属性解析通过但**不生效**（含 `font-size` / `font-weight` / `font-family` / `text-align` /
-`opacity` / `margin` / `border-left` 等）。属性名大小写不敏感。
+其余属性解析通过但**不生效**（含 `opacity` / `margin` / `line-height` / `border-left` 等）。属性名大小写不敏感。
 
-### 7.3 暂不参与匹配
+### 7.3 状态伪类与部件
 
-状态伪类（`:hover :active :checked :disabled :enabled :focus`、`:not(...)`）与 `::part()`：
-规则能解析，但匹配阶段直接跳过，**当前写了不生效**。
+`:hover :active :checked :disabled :enabled :focus` 与 `:not(...)` 已参与匹配：状态由控件事件
+（enter/leave/focus、按下、选中、enabled）驱动，可在状态位变化后调用 `setStyleState()`。
+`::part()` 命中独立样式集（宿主样式不受污染），由组合控件 own-draw 消费。
 
 ### 7.4 里程碑
 
-- **M1 解析与级联核心**：✅ 已完成（解析器 + resolve + 缓存 + 整树失效）
-- **M2 UA 表化 + 全控件接入**：进行中 —— 当前只接入 §7.1 的 4 个类；UA 默认仍是 C++ `uaStyle()`
-  （尚未搬成内置 CSS 文本表）；每边 border、`JZFont` bold/family、组合器均未接
-- **M3 状态样式 + margin + opacity + 主题切换**：未开始（主题切换已可用整表替换实现，见 §九）
-- **M4（按需）**：属性选择器 / `linear-gradient` / `border-radius:50%` / `text-overflow:ellipsis`
+- **M1 解析与级联核心**：✅
+- **M2 UA 化 + 全控件接入 / 字体属性**：✅（UA 仍是 C++ `uaStyle()`，未搬成内置 CSS 文本表；
+  每边 border、后代/子代组合器仍未接）
+- **M3 状态样式 + 主题切换**：✅ 状态样式与整表换肤已可用；`margin` / `opacity` 未接
+- **M4（按需）**：属性选择器 / `linear-gradient` / `text-overflow:ellipsis`
 
 ### 7.5 可参考的现成实现
 
-- 换肤 demo：`test/widget/widget`（顶部「主题」按钮，两份 CSS 只差 `:root` 块）
-- 单元测试：`test/widget/stylesheet`（target `test_stylesheet`，覆盖解析 / 特异性 / 换肤 / 整树失效）
+- 换肤 demo：`test/widget/widget`（顶部「样式」下拉，5 套主题共用一份组件规则，
+  并演示多类组合 / 状态伪类 / `::part`）
+- 单元测试：`test/widget/stylesheet`（target `test_stylesheet`，覆盖解析 / 特异性 / 状态 / 部件 /
+  inline style / 字体 / 整树失效）
 
 ## 八、排错
 
@@ -191,9 +209,9 @@ if (!warnBtn.setStyleSheet(".btn.danger { background-color: #c0392b; }"))
 - 想验证一段 CSS 是否能被解析，但不想挂到真实控件：可先用 `app.setStyleSheet(css)` 看返回值与错误串。
 - 解析器不校验属性值语义：写了 `border-radius: banana` 不会报错，只是没控件消费——这类问题要在 UI 上肉眼确认。
 - **语法没错但界面没变化**，按这个顺序排查：
-  1. 目标控件类是否在 §7.1 列表里？（不在 → 该控件还没接入样式）
-  2. 用了状态伪类或 `::part()`？（§7.3：当前不参与匹配）
-  3. 属性是否在 §7.2 清单里？（不在 → 不生效）
+  1. 属性是否在 §7.2 清单里？（不在 → 不生效）
+  2. 用 `::part()` 时部件名是否正确、该控件是否真的有这个部件？（§7.1）
+  3. 状态伪类依赖的状态位是否被置上（hover/pressed/checked/focus/enabled）？（§7.3）
   4. 选择器没命中？类型选择器要写**实际类名**（见 §九的坑）；控件忘了 `setStyleClass()`。
 
 ## 九、换肤/主题推荐写法

@@ -1,6 +1,7 @@
 #include "JZGroupBox.h"
 #include "JZPainter.h"
 #include "JZFontMetrics.h"
+#include "JZStylePainter.h"
 
 #include <algorithm>
 
@@ -66,12 +67,34 @@ void JZGroupBox::resizeEvent(JZResizeEvent* event)
                                std::max(0, height() - m_titleH - m_pad));
 }
 
+JZStyleSet JZGroupBox::uaStyle() const
+{
+    // 默认外观: 缺口边框 #c0c4cc + 标题字 #333333 (无底色, 与改造前一致)
+    JZStyleSet s;
+    s.color = JZOptional<JZColor>::Some(JZColor(0x33, 0x33, 0x33));
+    return s;
+}
+
+std::vector<std::string> JZGroupBox::styleProps() const
+{
+    std::vector<std::string> v = JZWidget::styleProps();
+    v.push_back("color");   // 标题文字色
+    return v;
+}
+
 void JZGroupBox::paintEvent(JZPainterEvent*)
 {
     JZPainter p(this);
+    const JZStyleSet& s = style();
+
+    // 盒子层: 只让 drawBox 画背景; 缺口边框自己画, 清掉 borderColor 免得画成闭合矩形
+    JZStyleSet box = s;
+    box.borderColor = JZOptional<JZColor>();
+    JZStylePainter::drawBox(p, box, rect());
+
     int w = width(), h = height();
     int midY = m_titleH / 2;
-    JZColor line(0xC0, 0xC4, 0xCC);
+    JZColor line = s.borderColor.valueOr(JZColor(0xC0, 0xC4, 0xCC));
     p.setPen(JZPen(line, 1));
 
     // 左右竖线 + 底线
@@ -82,7 +105,7 @@ void JZGroupBox::paintEvent(JZPainterEvent*)
     // 顶线: 标题处留缺口 (形成分组框经典的"缺口"效果)
     int tw = 0;
     if (!m_title.empty()) {
-        JZFont font(13);
+        JZFont font = JZStylePainter::font(s, 13);
         p.setFont(font);
         tw = JZFontMetrics::textWidth(m_title, font);
     }
@@ -93,9 +116,9 @@ void JZGroupBox::paintEvent(JZPainterEvent*)
 
     // 标题文字 (缺口内)
     if (!m_title.empty()) {
-        JZFont font(13);
+        JZFont font = JZStylePainter::font(s, 13);
         p.setFont(font);
-        p.setPen(JZPen(JZColor(0x33, 0x33, 0x33), 1));
+        p.setPen(JZPen(s.color.valueOr(JZColor(0x33, 0x33, 0x33)), 1));
         p.drawText(tx, JZFontMetrics::centerY(font, m_titleH), m_title.c_str());
     }
 }

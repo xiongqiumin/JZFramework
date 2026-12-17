@@ -16,7 +16,7 @@ class JZAudioOutput;
 /**
  * JS 音频模块: 把 JZAudio(录音/放音/设备/WAV/重采样) 暴露成 `__jz.audio.*`。
  *
- * 与 JZJSCvModule / JZJSNetModule 平级: 各自 initEngine/deinitEngine, 复用全局 __jz 加子命名空间。
+ * 与 JZJSOnnxModule / JZJSNetModule 平级: 各自 initEngine/deinitEngine, 复用全局 __jz 加子命名空间。
  *
  * 设计要点(为什么是"拉"而不是"回调"):
  *   · JZAudioInput 的数据只从 `sigReadyRead` 出来, 而它在**音频线程**上触发; QuickJS 不是线程安全的,
@@ -26,9 +26,9 @@ class JZAudioOutput;
  *   · 不设回调, 于是也**不需要** JS 闭包的 GC 根(避免 JZJSSerialPortModule 那套 retainCallback)。
  *
  * 编入条件: HAS_JZAudio(JZFramework.cmake 里对 JZFramework 目标 PUBLIC 定义; 本机为 ON)。
- *   没编入时 available() 返回 false、调用抛 notBuilt —— 与 cv 对 OpenCV 的处理一致, 脚本好判定。
+ *   没编入时 available() 返回 false、调用抛 notBuilt —— 与 onnx 那套一致, 脚本好判定。
  */
-// ⚠ 同 JZJSCvModule.h: 共享源(不在 DLL 里) ⇒ 自己的类不带导出宏
+// ⚠ 共享源(不在 DLL 里) ⇒ 自己的类不带导出宏
 class JZJSAudioModule
 {
 public:

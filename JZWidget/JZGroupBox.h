@@ -18,6 +18,9 @@ public:
 
     JZSize sizeHint() const override;
 
+    // 消费的样式属性: 基类盒子 + 标题文字色
+    std::vector<std::string> styleProps() const override;
+
     void setTitle(const std::string& t);
     std::string title() const;
 
@@ -32,6 +35,8 @@ public:
 
 protected:
     void paintEvent(JZPainterEvent* event) override;
+    // UA 默认外观: 标题文字色 (缺口边框色在绘制时按 border-color 回落)
+    JZStyleSet uaStyle() const override;
     // 内部内容区跟着自身尺寸走: 挂 resizeEvent(框架钩子), 不重写 resize/setGeometry。
     void resizeEvent(JZResizeEvent* event) override;
 

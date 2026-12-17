@@ -20,7 +20,7 @@ import java.util.Map;
 // 窗口 View 的创建/销毁由 C++ 经 JZNative.nativeWindowCreated/Destroyed 主动调,
 // 本类只管 View 树; 业务内容(MainWindow 等)在 C++ 侧。
 //
-// 状态: 已在 Android 构建(NDK)里验证过。本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
+// 状态: 已在 Android 构建(NDK)里验证过。本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 public final class JZActivity extends Activity implements Choreographer.FrameCallback {
     private static JZActivity s_instance;
     public static JZActivity instance() { return s_instance; }

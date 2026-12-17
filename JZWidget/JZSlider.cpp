@@ -1,6 +1,16 @@
 #include "JZSlider.h"
 #include "JZPainter.h"
+#include "JZStylePainter.h"
 #include <algorithm>
+
+namespace
+{
+// 部件样式色优先: 仅当样式显式给出不透明色时才覆盖硬编码默认色
+JZColor partColor(const JZOptional<JZColor>& c, const JZColor& def)
+{
+    return (c.isSome() && c.value().alpha() > 0) ? c.value() : def;
+}
+} // namespace
 
 JZ_OBJECT_IMPL(JZSlider, JZWidget)
 
@@ -33,31 +43,57 @@ JZSize JZSlider::sizeHint() const
     return JZSize(w, 24);
 }
 
+JZStyleSet JZSlider::uaStyle() const
+{
+    return JZStyleSet();   // 盒子无默认底色/边框, 外观全在各部件
+}
+
+JZStyleSet JZSlider::uaStyleFor(const std::string& part) const
+{
+    JZStyleSet s;
+    if (part == "groove") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0xcc, 0xcc, 0xcc));
+        s.setBorder(JZColor(0xbb, 0xbb, 0xbb), 1);
+    } else if (part == "sub-page") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0x33, 0x66, 0xcc));
+        s.setBorder(JZColor(0x33, 0x66, 0xcc), 1);
+    } else if (part == "knob") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0xff, 0xff, 0xff));
+        s.setBorder(JZColor(0x33, 0x66, 0xcc), 1);
+    }
+    return s;
+}
+
 void JZSlider::paintEvent(JZPainterEvent* event)
 {
     JZPainter p(this);
+    // 盒子层: UA 默认无底色/边框, 空转
+    JZStylePainter::drawBox(p, style(), rect());
     int w = width(), h = height();
 
     int trackH = 4;
     int ty = (h - trackH) / 2;
 
-    // 滑轨
-    p.setBrush(JZBrush(JZColor(0xcc, 0xcc, 0xcc)));
-    p.setPen(JZPen(JZColor(0xbb, 0xbb, 0xbb), 1));
+    // 滑轨: ::part(groove)
+    JZStyleSet gs = styleFor("groove");
+    p.setBrush(JZBrush(partColor(gs.background, JZColor(0xcc, 0xcc, 0xcc))));
+    p.setPen(JZPen(partColor(gs.borderColor, JZColor(0xbb, 0xbb, 0xbb)), 1));
     p.drawRoundRect(2, ty, w - 4, trackH, trackH / 2);
 
-    // 滑块位置 + 已填充部分 (value 左侧高亮)
+    // 滑块位置 + 已填充部分: ::part(sub-page)
     int pos = knobCenterX();
     if (pos > 6) {
-        p.setBrush(JZBrush(JZColor(0x33, 0x66, 0xcc)));
-        p.setPen(JZPen(JZColor(0x33, 0x66, 0xcc), 1));
+        JZStyleSet fs = styleFor("sub-page");
+        p.setBrush(JZBrush(partColor(fs.background, JZColor(0x33, 0x66, 0xcc))));
+        p.setPen(JZPen(partColor(fs.borderColor, JZColor(0x33, 0x66, 0xcc)), 1));
         p.drawRoundRect(6, ty, pos - 6, trackH, trackH / 2);
     }
 
-    // 滑块 (白底蓝边圆点)
+    // 滑块: ::part(knob)
+    JZStyleSet ks = styleFor("knob");
     int knob = 12;
-    p.setBrush(JZBrush(JZColor(0xff, 0xff, 0xff)));
-    p.setPen(JZPen(JZColor(0x33, 0x66, 0xcc), 1));
+    p.setBrush(JZBrush(partColor(ks.background, JZColor(0xff, 0xff, 0xff))));
+    p.setPen(JZPen(partColor(ks.borderColor, JZColor(0x33, 0x66, 0xcc)), 1));
     p.drawRoundRect(pos - knob / 2, (h - knob) / 2, knob, knob, knob / 2);
 }
 
@@ -98,6 +134,7 @@ void JZSlider::mousePressEvent(JZMouseEvent* event)
         return;
     }
     m_dragging = true;
+    setStyleState(JZWidget::Pressed, true);
     grabMouse();   // 抓取: 拖出滑轨后松开也能收到 Release, 防拖动状态残留
     setCursor(JZCursor(JZCursorShape::SizeHor));   // 拖动中全程显示拖拽箭头
     setValue(valueFromPos(event->localPos().x()));
@@ -124,6 +161,7 @@ void JZSlider::mouseReleaseEvent(JZMouseEvent* event)
         return;
     }
     m_dragging = false;
+    setStyleState(JZWidget::Pressed, false);
     releaseMouse();   // 与 press 里 grabMouse 配对
     updateHoverCursor(event->localPos());   // 松手后恢复悬停规则
 }

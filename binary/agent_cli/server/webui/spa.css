@@ -46,3 +46,68 @@ body {
 
 /* .spa-view 自带 display:flex, 会盖掉 UA 的 [hidden]{display:none}, 这里显式压住 */
 [hidden] { display: none !important; }
+
+/* ===========================================================================
+   产品专用控件(只服务 agent_cli_server 的页面, 不属于通用视觉层 web/ui)
+   ---------------------------------------------------------------------------
+   · 文件行 .fs-tree/.fs-row/.fs-empty: 控制台文件树 和 群文件 共用,
+     DOM 由 common.js::JZ.fileRow() 生成; 想改外观改这一处两边一起变。
+   · 侧栏/文件面板标题栏小按钮 .side-toggle/.side-acts/.side-icon:
+     折叠箭头(⌄) + 图标组(新建文件/新建文件夹/刷新/折叠全部), 图标 SVG
+     由 common.js::JZ.icon() 给, 想改大小/颜色改这里。
+   通用的 .jz-tabs / .jz-splitter 在 web/ui/components.css。
+   =========================================================================== */
+.fs-tree { padding: 0 var(--jz-sp-2) var(--jz-sp-2); }
+.fs-row {
+  display: flex; align-items: center; gap: 6px;
+  box-sizing: border-box;
+  width: 100%; padding: 2px 6px;
+  background: none; border: 0; border-radius: 4px;
+  color: var(--jz-text); font: inherit; font-size: var(--jz-fs-1);
+  text-align: left; cursor: pointer;
+}
+.fs-row.is-on { background: var(--jz-panel-2); color: var(--jz-accent); }
+.fs-row.is-sel { background: var(--jz-accent-weak); }
+.fs-row__ico { flex: none; width: 14px; text-align: center; opacity: .9; }
+.fs-row__name {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fs-row__meta { flex: none; font-size: 10px; color: var(--jz-muted); }
+/* 行内操作(改名/删除): 只有群文件有, hover / 键盘聚焦时才露出来 */
+.fs-row__ops { flex: none; display: none; gap: 6px; }
+.fs-row:focus-within .fs-row__ops { display: flex; }
+.fs-row__ops button {
+  border: 0; background: none; padding: 0;
+  font: inherit; font-size: 10px; color: var(--jz-muted); cursor: pointer;
+}
+.fs-empty { padding: 4px 8px; font-size: var(--jz-fs-1); color: var(--jz-muted); }
+
+.side-toggle {
+  display: none;
+  width: 20px; height: 20px; flex: none;
+  align-items: center; justify-content: center;
+  background: none; border: 0; border-radius: 4px; padding: 0;
+  color: var(--jz-muted); font-size: 14px; line-height: 1; cursor: pointer;
+  transition: transform .12s ease;
+}
+.side-toggle.is-on { display: inline-flex; }
+.side-toggle.is-collapsed { transform: rotate(-90deg); }
+
+.side-acts { display: none; align-items: center; gap: 1px; flex: none; }
+.side-acts.is-on { display: flex; }
+.side-icon {
+  width: 22px; height: 22px; display: grid; place-items: center;
+  background: none; border: 0; border-radius: 4px; padding: 0;
+  color: var(--jz-muted); cursor: pointer;
+}
+.side-icon[disabled] { opacity: .4; cursor: default; }
+
+@media (hover: hover) {
+  .fs-row:hover { background: var(--jz-panel-2); }
+  .fs-row:hover .fs-row__ops { display: flex; }
+  .fs-row__ops button:hover { color: var(--jz-accent); text-decoration: underline; }
+  .side-toggle:hover { background: var(--jz-panel-2); color: var(--jz-text); }
+  .side-icon:hover { background: var(--jz-panel-2); color: var(--jz-text); }
+  .side-icon[disabled]:hover { background: none; color: var(--jz-muted); }
+}

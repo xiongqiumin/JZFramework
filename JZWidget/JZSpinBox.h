@@ -43,11 +43,20 @@ public:
     { value = (int)m_value; min = (int)m_min; max = (int)m_max; return true; }
     std::vector<JZAiAction> aiActions() const override { return {{"setValue", "number 新值"}}; }
 
+    // 消费的样式属性: 基类盒子 + 文字色 (能力查询, 故为 public)
+    std::vector<std::string> styleProps() const override;
+
 jz_signals:
     JZSigInt sigValueChanged;
 
 protected:
     void paintEvent(JZPainterEvent* event) override;
+
+    // UA 默认外观 (等价原来的硬编码): 白底 + #C0C4CC 边框 + 3px 圆角 + 深灰字
+    JZStyleSet uaStyle() const override;
+    // 部件: up-button / down-button (按钮底色 + 三角色)
+    JZStyleSet uaStyleFor(const std::string& part) const override;
+
     void mousePressEvent(JZMouseEvent* event) override;
     void mouseReleaseEvent(JZMouseEvent* event) override;
     void wheelEvent(JZMouseEvent* event) override;

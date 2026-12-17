@@ -724,8 +724,19 @@ bool JZCliToolHost::toolReadFile(const std::string &absPath, std::string &text, 
 
 JZAgentCli::JZAgentCli(JZObject *parent)
     : JZObject(parent)
-    
 {
+    // 工作区变动提示: 监视线程发信号 -> AutoConnection 转主线程, 只入待发集合。
+    connect(&m_fileWatcher.sigFileAdded, this,
+            [this](const std::string &p) { onWorkspaceFileChanged(p, "added"); });
+    connect(&m_fileWatcher.sigFileRemoved, this,
+            [this](const std::string &p) { onWorkspaceFileChanged(p, "removed"); });
+    connect(&m_fileWatcher.sigFileModified, this,
+            [this](const std::string &p) { onWorkspaceFileChanged(p, "modified"); });
+    connect(&m_fileWatcher.sigFileRenamed, this,
+            [this](const std::string &p) { onWorkspaceFileChanged(p, "renamed"); });
+    m_watchTimer = new JZTimer(this);
+    m_watchTimer->setSingleShot(true);
+    connect(&m_watchTimer->sigTimeout, this, [this]() { flushWorkspaceFiles(); });
 }
 
 JZAgentCli::~JZAgentCli()
@@ -786,6 +797,133 @@ void JZAgentCli::applyBotConfig(const std::vector<jz_hub::BotPackage> &bots)
         jzInfo().noquote().nospace() << "bot 已同步: " << pkg.bot.name << " (" << userId
                                      << ") dir=" << dir << " files=" << wrote;
     }
+}
+
+void JZAgentCli::applyWorkspace(const std::string &userId, const std::string &rootDir)
+{
+    // 控制台"当前工作区"= 某用户此刻在看哪个目录, 与任务 rootDir 是两回事:
+    // 只启停监视 + 上报变动, 绝不改 m_config.rootDir(改了会影响在跑任务的口径)。
+    // ⚠ 同一台 cli 上多用户并存: 每人一份, 切一个人不影响其他人。
+    if (userId.empty())
+        return;
+    const std::string want = str_trimmed(rootDir).empty()
+        ? std::string() : codeNormalizePath(str_trimmed(rootDir));
+
+    std::set<std::string> desired;
+    {
+        std::lock_guard<std::mutex> lock(m_watchMutex);
+        if (want.empty())
+            m_watchRoots.erase(userId);
+        else
+            m_watchRoots[userId] = want;
+        m_pendingFiles.erase(userId);       // 旧目录的待发变动没意义了
+        for (const auto &kv : m_watchRoots)
+            if (!kv.second.empty())
+                desired.insert(kv.second);
+    }
+    if (desired == m_activeWatches)
+        return;
+
+    // 先撤没人再看的目录, 再加新目录。两个用户看同一目录时只挂一份监视。
+    for (auto it = m_activeWatches.begin(); it != m_activeWatches.end();)
+    {
+        if (desired.count(*it))
+        {
+            ++it;
+            continue;
+        }
+        m_fileWatcher.removePath(*it);
+        it = m_activeWatches.erase(it);
+    }
+    for (const auto &root : desired)
+    {
+        if (m_activeWatches.count(root))
+            continue;
+        if (!JZFileInfo(root).isDir())
+        {
+            jzWarning() << "工作区不是目录, 不监视:" << root.c_str();
+            continue;
+        }
+        if (m_fileWatcher.addPath(root))
+        {
+            m_activeWatches.insert(root);
+            jzInfo().noquote().nospace() << "工作区文件监视: " << root;
+        }
+        else
+            jzWarning() << "工作区监视启动失败:" << root.c_str();
+    }
+}
+
+void JZAgentCli::onWorkspaceFileChanged(const std::string &path, const std::string &kind)
+{
+    if (path.empty())
+        return;
+    bool any = false;
+    {
+        std::lock_guard<std::mutex> lock(m_watchMutex);
+        // 一条变动可能落在多个用户的工作区里(目录嵌套), 各自记一份。
+        // 只发属于该用户工作区的相对路径 —— 绝不把绝对路径或别人的目录推给前端。
+        for (const auto &kv : m_watchRoots)
+        {
+            const std::string &root = kv.second;
+            if (root.empty() || path.size() <= root.size()
+                || path.compare(0, root.size(), root) != 0
+                || path[root.size()] != '/')
+                continue;
+            const std::string rel = path.substr(root.size() + 1);
+            if (rel.empty())
+                continue;
+            auto &perUser = m_pendingFiles[kv.first];
+            perUser[rel] = kind;   // 同一路径短时间内多种事件只留最后一种
+            if (perUser.size() > 200)
+                perUser.erase(perUser.begin());   // 防一次批量落盘把包撑爆
+            any = true;
+        }
+    }
+    if (any && m_watchTimer && !m_watchTimer->isActive())
+        m_watchTimer->start(1000);
+}
+
+void JZAgentCli::flushWorkspaceFiles()
+{
+    std::map<std::string, std::map<std::string, std::string>> batch;
+    std::map<std::string, std::string> roots;
+    {
+        std::lock_guard<std::mutex> lock(m_watchMutex);
+        batch.swap(m_pendingFiles);
+        roots = m_watchRoots;
+    }
+    if (!m_hub)
+        return;
+    for (const auto &user : batch)
+    {
+        auto it = roots.find(user.first);
+        if (it == roots.end() || it->second.empty())   // 用户此刻已停止监视: 丢掉过期提示
+            continue;
+        std::vector<std::string> paths, kinds;
+        paths.reserve(user.second.size());
+        kinds.reserve(user.second.size());
+        for (const auto &kv : user.second)
+        {
+            paths.push_back(kv.first);
+            kinds.push_back(kv.second);
+        }
+        m_hub->sendWorkspaceFiles(user.first, it->second, paths, kinds);
+    }
+}
+
+void JZAgentCli::clearWorkspaceWatches()
+{
+    if (m_watchTimer)
+        m_watchTimer->stop();
+    {
+        std::lock_guard<std::mutex> lock(m_watchMutex);
+        m_watchRoots.clear();
+        m_pendingFiles.clear();
+    }
+    for (const auto &dir : m_activeWatches)
+        m_fileWatcher.removePath(dir);
+    m_activeWatches.clear();
 }
 
 void JZAgentCli::applyLlmConfig(const jz_hub::LlmConfig &llm)
@@ -997,6 +1135,11 @@ void JZAgentCli::startServerLink()
     {
         applyBotConfig(bots);
     });
+    // 控制台当前工作区(按用户): 只启停文件监视, 不改任务 rootDir
+    m_hub->setWorkspaceHandler([this](const std::string &userId, const std::string &rootDir)
+    {
+        applyWorkspace(userId, rootDir);
+    });
     m_hub->setTaskSubmitHandler([this](const std::string &taskId,
                                        const jz_hub::TaskSubmitBody &body)
     {
@@ -1049,8 +1192,14 @@ void JZAgentCli::startServerLink()
         if (m_hub->online())
             jzInfo().noquote().nospace() << "控制面就绪(受 server 调度): " << m_config.server.host
                                          << ":" << m_config.server.port;
-        else if (!m_hub->lastError().empty())
-            jzWarning().noquote().nospace() << "控制面不可用: " << m_hub->lastError();
+        else
+        {
+            // 掉线/对端重启: 所有工作区监视立刻全停 —— 变动包发不出去, 继续扫盘没意义。
+            // 重连后 server 会按当时仍在线的用户重新下发工作区, 不用自己恢复。
+            clearWorkspaceWatches();
+            if (!m_hub->lastError().empty())
+                jzWarning().noquote().nospace() << "控制面不可用: " << m_hub->lastError();
+        }
     });
     m_hub->connectToServer();
 }
@@ -1227,6 +1376,19 @@ bool JZAgentCli::onHubFs(const std::string &op, const jz_hub::FsReqBody &body,
             return false;
         out.change.path = path;
         out.change.kind = "file";
+        out.ok = true;
+        return true;
+    }
+    if (op == "copy" || op == "move")
+    {
+        std::string outPath;
+        const bool ok = (op == "copy")
+            ? JZFileOps::copyTo(body.root, path, body.dir, body.name, outPath, out.error)
+            : JZFileOps::moveTo(body.root, path, body.dir, body.name, outPath, out.error);
+        if (!ok)
+            return false;
+        out.change.path = outPath;
+        out.change.kind = JZFileInfo(outPath).isDir() ? "dir" : "file";
         out.ok = true;
         return true;
     }

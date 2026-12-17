@@ -165,7 +165,7 @@ python3 agent_loop.py \
 
 | | 真窗口路（默认） | 容器路（`--container`） |
 | --- | --- | --- |
-| 屏幕从哪来 | `code_runtime --debug --ui-mcp-port N` + `ui_screenshot` | `virtual_device.exe --headless --http-port N --desktop 1024x768` |
+| 屏幕从哪来 | `code_runtime --debug --ui-mcp-port N`（无 CLI 的程序用 `JZ_UI_MCP_PORT=N`）+ `ui_screenshot` | `virtual_device.exe --headless --http-port N --desktop 1024x768` |
 | 窗口客户区 | 420x320 | 420x320（`client=[302,220,420,320]`） |
 | 截图 PNG | 525x400（scale 随宿主 DPI, 本机 1.25；不是固定倍数） | **420x320（无头下 scale 恒 1）** |
 | 需要真桌面 | 是 | 否 |

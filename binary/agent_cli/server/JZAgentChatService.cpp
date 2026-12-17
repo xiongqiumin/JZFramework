@@ -2858,7 +2858,13 @@ void JZAgentHttpServer::flushUserOfflineStates()
             offline.push_back(uid);
     }
     for (size_t i = 0; i < offline.size(); ++i)
+    {
         chatPushUserStateToSpaces(offline[i]);
+        // 同一条"真离线"判定也用来收工作区监视: 页面全关/会话失效宽限期过后,
+        // 让相关 cli 停掉这个用户的 fileWatch, 免得没人收还一直扫盘。
+        if (m_cliLink)
+            m_cliLink->clearWorkspacesOfUser(offline[i]);
+    }
 }
 
 void JZAgentHttpServer::onApiSpaceMembersView(JZHttpServerClient *client, const JZHttpRequest &req)

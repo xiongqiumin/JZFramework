@@ -55,6 +55,12 @@ bool create(const std::string &root, const std::string &dir, const std::string &
 bool renamePath(const std::string &root, const std::string &path, const std::string &name,
                 std::string &outPath, std::string &error);
 bool remove(const std::string &root, const std::string &path, std::string &error);
+// 复制/剪切(移动)到目标目录: src 必须在 root 内, dstDir 也必须在 root 内。
+// name 为空 = 用源文件名; 目标已存在直接失败(不覆盖)。outPath = 落地后的完整路径。
+bool copyTo(const std::string &root, const std::string &path, const std::string &dstDir,
+            const std::string &name, std::string &outPath, std::string &error);
+bool moveTo(const std::string &root, const std::string &path, const std::string &dstDir,
+            const std::string &name, std::string &outPath, std::string &error);
 
 // 名字必须是单层(不含分隔符, 不是 . / ..)
 bool validEntryName(const std::string &name);

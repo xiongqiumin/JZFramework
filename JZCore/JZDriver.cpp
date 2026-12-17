@@ -117,6 +117,11 @@
 #include "windows/JZD2DBackend.h"
 #endif
 
+#if defined(HAS_JZWidget) && defined(HAS_JZMcpServer) && defined(_WIN32)
+#include "JZUiMcpTools.h"
+#include <cstdlib>
+#endif
+
 
 
 // ==================== 模块初始化 / 反初始化 ====================
@@ -308,12 +313,26 @@ static void jzDriverInitWidget()
     // setEngine 本身不触发重排, 事后无法自动纠正。这里提前申请即消除该误差。
     JZD2DBackend::acquireFontEngine();
 #endif
+
+#if defined(HAS_JZMcpServer) && defined(_WIN32)
+    // UI MCP 全局唯一服务: 环境变量决定是否启动与目标窗口。
+    //   JZ_UI_MCP_PORT   >0 才监听 127.0.0.1:<port>/mcp; 未设或 0 = 不启动
+    //   JZ_UI_MCP_WINDOW 可选目标 (#viewId / 序号 / 标题子串); 空 = 跟随活动窗口
+    // 这里还没有任何窗口, 所以只按选择器固定目标/记住"跟随活动窗口", 工具每次现取。
+    const std::string portText = JZPlatform::getEnv("JZ_UI_MCP_PORT");
+    const int port = portText.empty() ? 0 : std::atoi(portText.c_str());
+    if (port > 0 && port <= 65535)
+        JZUiMcpBridge::initialize(port, JZPlatform::getEnv("JZ_UI_MCP_WINDOW"));
+#endif
 #endif
 }
 
 static void jzDriverDeinitWidget()
 {
 #ifdef HAS_JZWidget
+#if defined(HAS_JZMcpServer) && defined(_WIN32)
+    JZUiMcpBridge::shutdown();
+#endif
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
     // 与 jzDriverInitWidget 对称 (引用计数, 窗口仍存活时不会提前注销)。
     // 浏览器/Android 没有 D2D 字体引擎, 相应地在 init 里也没申请。

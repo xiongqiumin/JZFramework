@@ -40,7 +40,7 @@ public:
     // 与 renderToImage 同款重绘, 但**零拷贝**取帧: 返回的 JZPixmap 直接引用离屏
     // 帧缓冲 (32bppPARGB = B,G,R,A 预乘, stride=w*4)。不反预乘、不拷像素;
     // 内容在下次 render 前有效 (同一块缓冲被复用)。用于推流/编码: 不透明画面
-    // 的前 3 字节就是 BGR, 可直接喂 OpenCV VideoWriter。
+    // 的前 3 字节就是 BGR, 可直接喂常见的 BGR 视频编码器。
     bool renderToPixmap(JZWidget* root, JZPixmap& out);
 
     // 绘制期开关 (仅供 JZWidget::render 成对调用; 用 RAII 更安全)

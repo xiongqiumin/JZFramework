@@ -487,12 +487,12 @@ remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/
 实现要点：
 
 - **模型侧的会话**：`remote_ssh` 只有 `host/command/timeout_ms`，**没有 `action` / `session` / `cwd`**；
-  每次调用由 cli 按任务队列自动分配终端（`sessionFor(owner)` → `q0/q1…`）。`open`/`close`/`list`
-  与 `NodePack_sess` 协议包已在 2026-12-11 **全部删除**（终端由 cli 按任务分配，模型无从管理也不需要）；
+  每次调用由 cli 从空闲终端里轮转分配一台（`q0..q7`），跑完归还。`open`/`close`/`list`
+  与 `NodePack_sess` 协议包已在 2026-12-11 **全部删除**（终端由 cli 分配，模型无从管理也不需要）；
 - **多终端 / 并发**：一台 node 上按「连接 + session」持有多台终端（`map<conn, map<session, terminal>>`），
   每条终端同一时刻只跑 1 条命令，**同 session 再发就直接回「忙」，不排队**；
-  `maxSessions` = 每条连接最多几台终端，`maxConcurrent` = 每条连接最多几条命令同时跑；
-  cli 侧目前仍是"每个 node 一条在飞"(m_pending 单条)，所以真正的并发要等 cli 也放开；
+  `maxSessions` = 每条连接最多几台终端，`maxConcurrent` = 每条连接最多几条命令同时跑（部署时为 8）；
+  cli 侧 `m_pending` 按 runId 存多条在飞命令，与节点上限一起放开后最多 8 条并发；
 - **终端生命周期 = 连接生命周期**：连接断（或被保活判死）就把这条连接名下所有终端销毁
   （析构会 kill 在跑的命令），不做空闲回收 —— 与 shell 的语义一致（终端没了，前台任务跟着死）；
 - **超时双保险**：cli 侧 timer 到点发 `execCancel` 并本地收口；node 侧也用 `timeoutMs` 兜底杀进程树；
@@ -530,7 +530,7 @@ remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/
 | --- | --- |
 | `mode` | `mcp`（默认，单独当 MCP server）/ `link`（**不起 MCP**，只起 `JZNetServer`） |
 | `token` | 仅 `link`：握手口令，**必填**（空 = 拒绝启动） |
-| `maxConcurrent` | 仅 `link`：**预留字段，当前版本不生效**。节点是一台终端串行（同时 1 条），后台命令也占这一条；要并行只能多开 node |
+| `maxConcurrent` | 仅 `link`：这条连接同时能跑几条命令（按 session/终端计，默认 1）。CLI 侧按 `q0..q<N-1>` 轮转分配终端，节点侧按此上限拒绝超出的命令；要并行须同时调大它和 `maxSessions` |
 
 其余字段（区域、命令策略、shell、会话回收、日志）两种模式完全一致。设计上的两条约束：
 
@@ -1314,7 +1314,7 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 
 ### 14.2 行为要点（node / remote_ssh）
 
-- **并发**：每个 node 同时只跑 1 条 exec（`maxConcurrent` 默认 1），忙时 `remote_ssh` 直接回 "节点 X 正忙"；**不排队**（排队会变成任务黑洞）。后台命令也占这个额度。
+- **并发**：每条命令占节点一台终端，CLI 按 `q0..q7` 轮转复用（上限 8，与节点 `maxSessions=8` 对齐）。8 台全占满时 `remote_ssh` 直接回"并发已满"；**不排队**（排队会变成任务黑洞）。后台命令也占一台终端直到节点回结束。
 - **runId**：`<节点名>:r<序号>`（如 `line1:r3`），`query`/`cancel` 靠前缀路由回节点；节点侧维护
   协议 runId → 终端 runId 的映射（上限 1024，超了先淘汰已结束的）。
 - **后台**：`background=true` 时节点调 `runBackground` 并立刻回 `started`；完成时**不再回包**

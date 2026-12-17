@@ -11,24 +11,13 @@
 #include <cstdio>        // snprintf (窗口句柄字符串)
 #include <cctype>        // isdigit (窗口标识解析)
 #include <cmath>         // lround (归一化坐标 -> 桌面像素)
-#include <cstdlib>       // getenv (OCR 模型目录)
+#include <cstdlib>       // std::abs / atoi
 #include <uiautomation.h>   // 无障碍(UI Automation): 外部软件的结构化控件树, 见 layoutTree
 
 // 无障碍要链 uiautomationcore。用 #pragma comment 而不是改 CMake: 这份 .cpp 被**多个 target**
 // 各编一份(见各处的 CMakeLists), 逐个加链接容易漏; pragma 写进 .obj, 谁链进来谁带上。
 // (MSVC 专有, 但本框架只构建 Windows + MSVC。)
 #pragma comment(lib, "uiautomationcore.lib")
-
-// OCR 兜底(JZCv/PP-OCR)是否编入: 构建侧在 HAS_JZCv 时定义 JZ_CU_OCR=1
-// (见 binary/code_agent/runtime/CMakeLists.txt)。没编入时下面几个接口一律返回
-// "空 / 未找到", 绝不假装成功 —— 退化路径必须显式(见 docs/compute-use-design.md §4.1)。
-#ifndef JZ_CU_OCR
-#define JZ_CU_OCR 0
-#endif
-#if JZ_CU_OCR
-#include "JZCv/JZPaddleOCR.h"    // PP-OCR (ONNX Runtime, 本地推理)
-#include <opencv2/core.hpp>
-#endif
 
 // 框架侧(布局通道要用): 语义树 / 活动窗口 / 显示器几何 / 虚拟桌面后端
 #include "JZApplication.h"
@@ -42,16 +31,6 @@
 #include "binary/virtual_device/JZVirtualThread.h"    // jzRunOnThreadSync: 桌面操作要转投主线程
 #include <functional>
 #include <memory>
-
-// OpenCV 只在"像素族匹配"(matchImage/matchColor)里用，而像素族已降级为**兜底**
-// (见 docs/compute-use-design.md §4.1) ⇒ 默认不编，避免为一个兜底能力背整条 OpenCV 依赖。
-// 要启用: CMake 里加 `target_compile_definitions(<target> PRIVATE JZ_CU_OPENCV=1)` 并链 OpenCV。
-#ifndef JZ_CU_OPENCV
-#define JZ_CU_OPENCV 0
-#endif
-#if JZ_CU_OPENCV
-#include <opencv2/opencv.hpp>
-#endif
 
 JZVirtualDevice* JZComputerUse::s_virtualDesk = nullptr;
 
@@ -89,12 +68,12 @@ JZMouseEvent::Button cuVirtualBtn(JZComputerUse::MouseBtn b) {
     return JZMouseEvent::LeftButton;
 }
 
-// 当前后端的**一帧**(JZImage)。screenshot / matchImage / matchColor / ocrTexts 必须都从
-// 这里取 —— 否则坐标会串台(在某个来源上定位, 却按另一个来源的尺寸算)。
+// 当前后端的**一帧**(JZImage)。screenshot / matchColor 必须都从这里取 ——
+// 否则坐标会串台(在某个来源上定位, 却按另一个来源的尺寸算)。
 // 这一帧的像素空间就是本类对外说的"物理像素" (见头注释"坐标口径")。
 //   · 虚拟桌面 => 桌面合成帧(不抓屏, 不受遮挡/z 序/前台/多屏影响);
 //   · 真桌面   => 各屏拼接抓屏(captureVirtualDesktop 指**多显示器虚拟屏**, 不是本框架的虚拟桌面)。
-// ⚠ 曾经 matchImage/matchColor 直接调 captureVirtualDesktop: 虚拟模式下它们抓的是**本机真屏**,
+// ⚠ 曾经 matchColor 直接调 captureVirtualDesktop: 虚拟模式下它抓的是**本机真屏**,
 //   于是桌面上明明摆着目标也永远找不到(2026-09-30 由 test_cu_virtual 的像素族用例暴露)。
 JZImage currentFrame() {
     JZVirtualDevice* d = JZComputerUse::virtualDesktop();
@@ -102,7 +81,7 @@ JZImage currentFrame() {
         return d->screenshot();
     // ⚠ 必须传 deviceScale: 缺省是 1.0f ⇒ captureVirtualDesktop 按**逻辑像素**拼图
     //   (见 JZScreenShot.h: "传 <=0 视为 1 (按逻辑像素拼, 会损失高 DPI 细节)"), 于是帧只有逻辑
-    //   尺寸 —— 而 matchImage/matchColorEx/ocrTexts 返回的框、click 的入参都声明是**物理像素**,
+    //   尺寸 —— 而 matchColor/matchColorEx 返回的框、click 的入参都声明是**物理像素**,
     //   直接从帧里量出来去点就差一个 scale(125% 屏上实测 1536x864 vs 1920x1080)。
     //   帧与坐标同源(见上面"必须都从这里取") ⇒ 帧也必须是物理的。
     return JZScreenShot::captureVirtualDesktop(nullptr, (float)JZComputerUse::desktopScale());
@@ -113,9 +92,6 @@ JZImage currentFrame() {
 // 虚拟窗口没有原生窗口) ⇒ 只能在外面手动补。JZWindow 抽平台后端之后, 坐标换算归后端
 // (虚拟窗口 = 桌面坐标), mapToGlobal 在两个平台都正确 ⇒ 再补一次就是**重复补偿**
 // (表现为 layoutTree 给的 rect 整体偏移一个窗口位置, "能定位却点不中")。故删除。
-
-    // （曾经这里有个 tempDir(): 给"把帧存成 PNG 再 imread 读回来"当落盘目录。
-    //   matchImage 改成零拷贝包装后它没人用了 —— 见 jzCvMatOf 的说明。）
 
     void split(const std::string& s, char d, std::vector<std::string>& out) {
         std::string cur;
@@ -143,9 +119,6 @@ JZImage currentFrame() {
         }
         return 0;
     }
-
-// （曾经这里有个 parseHex(): 把 "#RRGGBB" 转成 OpenCV 的 BGR 标量, 供 matchColor 用。
-//   颜色查找改成纯 C++ 实现后它没人用了 —— 见下面 matchColor 的说明。）
 
     // —— 进程 / 窗口查找与置前（供 JZComputerUse 的进程窗口管理使用）——
     struct FindCtx { const std::string* title = nullptr; DWORD pid = 0; HWND found = nullptr; };
@@ -849,78 +822,15 @@ std::string JZComputerUse::screenshot() {
 }
 
 JZImage JZComputerUse::screenshotImage() {
-    // 同一帧, 但**不编码**: 直接把 JZImage 交出去(给 cv.fromImage 这类"要自己处理像素"的用)。
+    // 同一帧, 但**不编码**: 直接把 JZImage 交出去给"要自己处理像素"的场景。
     // 帧本来就是内存里的一块 RGBA8888 —— 编码成 PNG 再让脚本解回来, 白干两遍。
     return currentFrame();
 }
 
-#if JZ_CU_OPENCV || JZ_CU_OCR
-namespace {
-
-// JZImage(RGBA8888) -> cv::Mat(8UC4) —— **零拷贝**: 直接包住它的像素缓冲。
-// ⚠ 只在 img 活着时有效(cv::Mat 持的是裸指针, 不做引用计数); 要留住就自己 clone 一份。
-//   行距按 4 字节/像素紧密排列(JZImageData 的布局)。
-// 它替掉了原先"把整帧存成 PNG 落盘、再 cv::imread 读回来"的做法 —— 那又慢又脏: 每帧几 MB
-// 写盘 + PNG 编解码, 而帧本来就在内存里。
-cv::Mat jzCvMatOf(const JZImage& img)
-{
-    if (img.isNull() || !img.data())
-        return cv::Mat();
-    const uint8_t* px = img.data()->pixels();
-    if (!px)
-        return cv::Mat();
-    return cv::Mat(img.height(), img.width(), CV_8UC4, (void*)px);
-}
-
-} // namespace
-#endif
-
 CuRect JZComputerUse::matchImage(const std::string& templatePath, const CuRect& region) {
-#if !JZ_CU_OPENCV
+    // 模板匹配依赖已移除。保留声明兼容旧调用, 恒返回空(未找到), 不假装成功。
     (void)templatePath; (void)region;
-    return CuRect();        // OpenCV 未接入(像素族已降级为兜底, 见文件头) ⇒ 视为未找到
-#else
-    JZImage img = currentFrame();
-    // 帧: **零拷贝**包成 cv::Mat(不再落盘 PNG + imread); 模板: 它是输入, 照样从文件读
-    cv::Mat hay = jzCvMatOf(img);
-    cv::Mat needle = cv::imread(templatePath, cv::IMREAD_COLOR);
-    if (hay.empty() || needle.empty()) return CuRect();
-    // 通道对齐: 帧是 RGBA8888 ⇒ 把模板也转成 RGBA 再比(模板小, 转一次很便宜)。
-    // ⚠ 别反过来把**帧**转成 BGR: 那要拷整帧(大头在这儿), 而这里只需要拷模板。
-    cv::cvtColor(needle, needle, cv::COLOR_BGR2RGBA);
-
-    int hw = hay.cols, hh = hay.rows;
-    cv::Rect roi(0, 0, hw, hh);
-    if (region.w > 0 && region.h > 0) {
-        // region 是**物理像素** (与帧同一空间) ⇒ 直接当 roi, 不再乘帧尺寸
-        int x0 = std::max(0, (int)region.x);
-        int y0 = std::max(0, (int)region.y);
-        int ww = std::min(hw - x0, (int)region.w);
-        int hh2 = std::min(hh - y0, (int)region.h);
-        if (ww <= 0 || hh2 <= 0) return CuRect();
-        roi = cv::Rect(x0, y0, ww, hh2);
-    }
-    cv::Mat sub = hay(roi);
-    if (sub.cols < needle.cols || sub.rows < needle.rows) return CuRect();
-
-    cv::Mat result;
-    cv::matchTemplate(sub, needle, result, cv::TM_CCOEFF_NORMED);
-    double minv, maxv; cv::Point minLoc, maxLoc;
-    cv::minMaxLoc(result, &minv, &maxv, &minLoc, &maxLoc);
-    const double kThresh = 0.8;            // 单尺度, 阈值偏高以抑制误命
-    if (maxv < kThresh) return CuRect();
-
-    // 与 matchColor / matchText / ocrTexts / layoutTree 同一口径: x,y = 命中框**左上角**,
-    // w,h = 框尺寸, **单位物理像素** (帧像素就是物理像素)。
-    // ⚠ 这里曾经返回的是"命中**中心** + 模板尺寸" ⇒ 调用方按 `x + w/2` 反算落点就会偏掉半个模板
-    //   ("能定位点不中"), 按 rect 去认领布局节点也会认到错的那个。2026-09-30 由 test_cu_virtual
-    //   的像素族用例(拿 matchImage 与 matchColor 的同一目标互校)暴露。
-    CuRect r;
-    r.x = (double)(roi.x + maxLoc.x);
-    r.y = (double)(roi.y + maxLoc.y);
-    r.w = (double)needle.cols; r.h = (double)needle.rows;
-    return r;
-#endif
+    return CuRect();
 }
 
 namespace {
@@ -954,14 +864,11 @@ bool cuParseHexRgb(const std::string& hex, int* r, int* g, int* b) {
 } // namespace
 
 CuRect JZComputerUse::matchColor(const std::string& hexColor, const CuRect& region) {
-    // ---- 颜色查找: 单一实现, **不依赖 OpenCV**（有没有 OpenCV 都走这条）----
-    // 为什么不用 OpenCV: ① 它就是一次像素扫描, 而那边每次要先把整帧**存成 PNG 落盘**再
-    //   `cv::imread` 读回来(为了拿 cv::Mat), 又慢又脏; ② 取框口径也不同 —— 那边把所有命中点
-    //   并成**一个**外接矩形, 画面上有若干同色目标(红球/图标)时会被连成一片、中心落在目标
-    //   之间, 而"找画面上那个红点、点它"要的正是其中一个 ⇒ 这里取**最大连通块**的框;
-    //   ③ 于是容器版与桌面版行为一致, 不会出现"同名 API 两套结果"。
-    // 容差 60 = 三通道绝对差之和(每通道平均 ~20, 与原 OpenCV 版同一口径);
-    // 返回 (左上角 + 尺寸, 单位**物理像素**) 与 matchImage 同口径。
+    // ---- 颜色查找: 纯 C++ 单次像素扫描, 真桌面与虚拟桌面同一套实现 ----
+    // 取框口径: 取**最大连通块**, 而不是把所有命中点并成一个外接矩形 —— 画面上有若干同色
+    // 目标(红球/图标)时后者会被连成一片、中心落在目标之间, 而"找那个红点、点它"要的正是
+    // 其中一个。容差 60 = 三通道绝对差之和(每通道平均 ~20)。
+    // 返回 (左上角 + 尺寸, 单位**物理像素**)。
     JZImage img = currentFrame();
     std::shared_ptr<JZImageData> data = img.data();
     if (!data || data->width() <= 0 || data->height() <= 0 || !data->pixels())
@@ -983,7 +890,7 @@ CuRect JZComputerUse::matchColor(const std::string& hexColor, const CuRect& regi
             return CuRect();
     }
 
-    const int tol = 60;                        // 与 OpenCV 版同一容差
+    const int tol = 60;                        // 三通道绝对差之和的容差
     std::vector<uint8_t> mask((size_t)hw * (size_t)hh, 0);
     for (int y = y0; y < y1; y++) {
         const uint8_t* row = px + (size_t)y * (size_t)hw * 4;
@@ -1047,7 +954,7 @@ CuRect JZComputerUse::matchColor(const std::string& hexColor, const CuRect& regi
 
 Json::Value JZComputerUse::matchColorEx(const std::string& optsJson)
 {
-    // 与 matchColor 同一套扫描/连通块的做法（**同样不依赖 OpenCV**），区别只有三点:
+    // 与 matchColor 同一套扫描/连通块的做法，区别只有三点:
     //   · 可以给**多个颜色**：一遍遍历同时判（一个像素只算最先命中的那个色）;
     //   · 收**所有**连通块（按面积降序）而不是只留最大的那个 —— 这是"一帧里好几个目标"要的;
     //   · 尺寸下限 / 限量在 C++ 里做，脚本不必再为"丢噪声"多跑一次往返。
@@ -1310,234 +1217,42 @@ Json::Value JZComputerUse::screenInfo()
 }
 
 // ————————————————————————————————————————————————
-// OCR 兜底（像素族里的"文字"那一条；对应 JS 侧 Locator{kind:'ocr', text}）
+// OCR 兼容接口: JZCv/PP-OCR 已移除, 一律显式退化(不假装成功)。
 // ————————————————————————————————————————————————
-// 定位: 本地 PP-OCR(JZCv/JZPaddleOCR) —— 不依赖外部服务; 虚拟桌面下直接读桌面合成帧。
-// 这是**显式退化**路径: 没编入/没模型/没识别到都返回"空/未找到", 不假装成功。
-#if JZ_CU_OCR
-namespace {
-
-JZPaddleOCR* g_ocr = nullptr;   // 进程内共享: 模型加载慢, 别每次重建
-std::string  g_ocrRoot;         // 实际用上的模型目录(给 ocrInfo 看: "到底加载的哪份模型")
-
-bool jzCvFileExists(const std::string& path)
-{
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f)
-        return false;
-    fclose(f);
-    return true;
-}
-
-// JZImage(RGBA8888) -> cv::Mat(8UC4)。JZPaddleOCR 内部会把 RGBA 转成 BGR。
-// ⚠ 这里 **clone 一份**: OCR 的调用方不保证在帧的生存期内用完(见 jzCvMatOf 的说明);
-//   像素布局的换算只写一份, 复用上面那个零拷贝包装。
-cv::Mat jzCvImageToMat(const JZImage& img)
-{
-    return jzCvMatOf(img).clone();
-}
-
-// region(**物理像素**, 相对整屏) -> 像素裁剪矩形, 并夹到图内 (region 为空 => 整屏)
-// 帧像素就是物理像素 ⇒ 直接用, 不再乘帧尺寸。
-cv::Rect jzCvRoiOf(const CuRect& region, int w, int h)
-{
-    if (region.w <= 0 || region.h <= 0)
-        return cv::Rect(0, 0, w, h);
-    int x0 = (int)std::lround(region.x);
-    int y0 = (int)std::lround(region.y);
-    int x1 = (int)std::lround(region.x + region.w);
-    int y1 = (int)std::lround(region.y + region.h);
-    x0 = std::max(0, std::min(x0, w - 1));
-    y0 = std::max(0, std::min(y0, h - 1));
-    x1 = std::max(x0 + 1, std::min(x1, w));
-    y1 = std::max(y0 + 1, std::min(y1, h));
-    return cv::Rect(x0, y0, x1 - x0, y1 - y0);
-}
-
-std::string jzCvLower(std::string s)
-{
-    for (auto& c : s)
-        c = (char)tolower((unsigned char)c);
-    return s;
-}
-
-} // namespace
-#endif   // JZ_CU_OCR
-
 bool JZComputerUse::initOcr(const std::string& modelRoot)
 {
-#if !JZ_CU_OCR
     (void)modelRoot;
-    LOG_FMT_E("[CU] OCR 未编入本构建 (需要 JZCv 模块: OpenCV + ONNX Runtime)");
+    LOG_FMT_E("[CU] OCR 已移除 (JZCv/OpenCV 依赖已删)");
     return false;
-#else
-    if (g_ocr && g_ocr->isInit())
-        return true;
-
-    // 模型目录: 显式传 > 环境变量 JZ_CU_OCR_MODEL > <exe目录>/model/paddle_ocr
-    std::string root = modelRoot;
-    if (root.empty()) {
-        if (const char* env = getenv("JZ_CU_OCR_MODEL"))
-            root = env;
-    }
-    if (root.empty()) {
-        char exe[MAX_PATH] = {};
-        if (::GetModuleFileNameA(nullptr, exe, MAX_PATH) > 0) {
-            std::string p = exe;
-            const size_t cut = p.find_last_of("\\/");
-            if (cut != std::string::npos)
-                root = p.substr(0, cut) + "/model/paddle_ocr";
-        }
-    }
-    if (root.empty()) {
-        LOG_FMT_E("[CU] OCR 模型目录未指定 (传参 / JZ_CU_OCR_MODEL)");
-        return false;
-    }
-    const char last = root[root.size() - 1];
-    const std::string base = root + ((last == '/' || last == '\\') ? "" : "/");
-
-    delete g_ocr;
-    g_ocr = new JZPaddleOCR();
-
-    // 两套布局都认: ① 开发布局(与 work/lib/PaddleOCR/model 一致) ② 平铺布局
-    bool ok = false;
-    if (jzCvFileExists(base + "PP-OCRv6_small_det/inference.onnx"))
-        ok = g_ocr->initFromDir(root);
-    if (!ok)
-        ok = g_ocr->init(base + "det.onnx", base + "rec.onnx", base + "dict.txt");
-    if (!ok) {
-        LOG_FMT_E("[CU] OCR 模型载入失败: %s", base.c_str());
-        return false;
-    }
-    g_ocrRoot = root;                   // 记下实际用上的目录(ocrInfo 会报给外面)
-    LOG_FMT_I("[CU] OCR 就绪 (cls=%d): %s", (int)g_ocr->hasClassifier(), base.c_str());
-    return true;
-#endif
 }
 
-bool JZComputerUse::ocrReady()
-{
-#if !JZ_CU_OCR
-    return false;
-#else
-    return g_ocr && g_ocr->isInit();
-#endif
-}
+bool JZComputerUse::ocrReady() { return false; }
 
-void JZComputerUse::deinitOcr()
-{
-#if JZ_CU_OCR
-    delete g_ocr;
-    g_ocr = nullptr;
-    g_ocrRoot.clear();
-#endif
-}
+void JZComputerUse::deinitOcr() {}
 
-bool JZComputerUse::ocrBuilt()
-{
-#if !JZ_CU_OCR
-    return false;
-#else
-    return true;
-#endif
-}
+bool JZComputerUse::ocrBuilt() { return false; }
 
 Json::Value JZComputerUse::ocrInfo()
 {
     Json::Value v;
-    v["built"] = ocrBuilt();
-#if !JZ_CU_OCR
+    v["built"] = false;
     v["ready"] = false;
     v["cls"] = false;
     v["modelRoot"] = "";
-    v["hint"] = "本构建未编入 OCR(JZ_CU_OCR): 需要 JZCv 模块(OpenCV + ONNX Runtime)";
-#else
-    v["ready"] = ocrReady();
-    v["cls"] = (g_ocr && g_ocr->isInit()) ? g_ocr->hasClassifier() : false;
-    v["modelRoot"] = g_ocrRoot;
-#endif
+    v["hint"] = "OCR 已移除 (JZCv/OpenCV 依赖已删)";
     return v;
 }
 
 Json::Value JZComputerUse::ocrTexts(const CuRect& region, double minScore)
 {
-    Json::Value arr(Json::arrayValue);
-#if !JZ_CU_OCR
     (void)region; (void)minScore;
-    return arr;
-#else
-    if (!ocrReady())
-        return arr;
-
-    // 取一帧 (与 screenshot/match 同源): 虚拟桌面走合成帧, 真桌面走抓屏
-    JZImage img = currentFrame();
-    if (img.isNull())
-        return arr;
-
-    const cv::Mat mat = jzCvImageToMat(img);
-    if (mat.empty())
-        return arr;
-
-    const cv::Rect roi = jzCvRoiOf(region, mat.cols, mat.rows);
-    cv::Mat part = mat(roi);        // 只 OCR 这个小区域: 省时间, 也少误检
-
-    const std::vector<JZOCRResult> res = g_ocr->ocr(part, (float)minScore);
-    for (const auto& r : res) {
-        Json::Value o(Json::objectValue);
-        o["text"]  = r.text;
-        o["score"] = r.score;
-        // ROI 内像素 + ROI 原点 = 整帧**物理像素** (与 layoutTree/click 同口径 => 直接能点)
-        o["x"] = (double)(roi.x + r.rect.x);
-        o["y"] = (double)(roi.y + r.rect.y);
-        o["w"] = (double)r.rect.width;
-        o["h"] = (double)r.rect.height;
-        arr.append(o);
-    }
-    return arr;
-#endif
+    return Json::Value(Json::arrayValue);
 }
 
 CuRect JZComputerUse::matchText(const std::string& text, const CuRect& region, double minScore)
 {
-#if !JZ_CU_OCR
     (void)text; (void)region; (void)minScore;
     return CuRect();
-#else
-    CuRect miss;    // w==0 = 未找到
-    if (text.empty() || !ocrReady())
-        return miss;
-
-    const Json::Value all = ocrTexts(region, minScore);
-    const std::string needle = jzCvLower(text);
-
-    const Json::Value* best = nullptr;
-    double bestScore = -1;
-    bool bestExact = false;
-    for (const auto& o : all) {
-        const std::string got = jzCvLower(o["text"].asString());
-        if (got.empty())
-            continue;
-        const bool exact = (got == needle);
-        if (!exact && got.find(needle) == std::string::npos)
-            continue;
-        const double sc = o["score"].asDouble();
-        // 优先"完全相等", 其次置信度更高 (det 已按阅读顺序给出, 同分保持更早的)
-        if (!best || (exact && !bestExact) || (exact == bestExact && sc > bestScore)) {
-            best = &o;
-            bestScore = sc;
-            bestExact = exact;
-        }
-    }
-    if (!best)
-        return miss;
-
-    CuRect hit;
-    hit.x = (*best)["x"].asDouble();
-    hit.y = (*best)["y"].asDouble();
-    hit.w = (*best)["w"].asDouble();
-    hit.h = (*best)["h"].asDouble();
-    return hit;
-#endif
 }
 
 bool JZComputerUse::waitStable(int settleMs, int timeoutMs) {

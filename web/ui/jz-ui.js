@@ -42,22 +42,40 @@
 
   /* ---- 弹窗: 原生 <dialog> 的一层薄包装 ----
      不自研 modal(焦点陷阱 / Esc / 顶层渲染都由浏览器负责), 这里只管外观与 Promise 化。
-       JzUI.dialog({ title, body, size:'lg', actions:[{text,value,kind}] }) -> Promise<value|null>
-       JzUI.confirm('确定删除?', { danger:true }) -> Promise<boolean>          */
+       JzUI.dialog({ title, body, size:'lg', html:true, role:'alertdialog',
+                     closable:false, dismissible:false,
+                     actions:[{text,value,kind}] }) -> Promise<value|null>
+       JzUI.confirm('确定删除?', { danger:true }) -> Promise<boolean>
+     ⚠ body 是字符串时默认按纯文本(textContent)放, 不解析 HTML —— 任务名/模型输出等
+       不可信文本传进来不会变成标签; 确需 HTML 由调用方显式传 html:true。 */
   function el(tag, cls) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
     return n;
   }
 
+  var dialogSeq = 0;
+
+  function addBodyLock() { document.body.classList.add('jz-dialog-open'); }
+  function releaseBodyLock() {
+    if (!document.querySelector('dialog.jz-dialog[open]')) {
+      document.body.classList.remove('jz-dialog-open');
+    }
+  }
+
   JzUI.dialog = function (opts) {
     opts = opts || {};
 
     var dlg = el('dialog', 'jz-dialog' + (opts.size === 'lg' ? ' jz-dialog--lg' : ''));
+    if (opts.role) dlg.setAttribute('role', opts.role);
 
     var hd = el('div', 'jz-dialog__hd');
     var title = el('h2', 'jz-dialog__title');
     title.textContent = opts.title || '';
+    if (opts.title) {
+      title.id = 'jz-dialog-t-' + (++dialogSeq);
+      dlg.setAttribute('aria-labelledby', title.id);
+    }
     hd.appendChild(title);
     if (opts.closable !== false) {
       var x = el('button', 'jz-dialog__x');
@@ -69,8 +87,16 @@
     }
 
     var bd = el('div', 'jz-dialog__bd');
-    if (typeof opts.body === 'string') bd.innerHTML = opts.body;
-    else if (opts.body) bd.appendChild(opts.body);
+    if (typeof opts.body === 'string') {
+      if (opts.html) {
+        bd.className += ' jz-dialog__bd--html';
+        bd.innerHTML = opts.body;
+      } else {
+        bd.textContent = opts.body;
+      }
+    } else if (opts.body) {
+      bd.appendChild(opts.body);
+    }
 
     var actions = opts.actions || [{ text: '确定', value: 'ok', kind: 'primary' }];
     var ft = el('div', 'jz-dialog__ft');
@@ -91,14 +117,20 @@
     dlg.addEventListener('click', function (e) {
       if (e.target === dlg && opts.dismissible !== false) dlg.close('');
     });
+    // dismissible:false 连 Esc 都不允许关(账号被顶号的告警必须走按钮)
+    dlg.addEventListener('cancel', function (e) {
+      if (opts.dismissible === false) e.preventDefault();
+    });
 
     return new Promise(function (resolve) {
       dlg.addEventListener('close', function () {
         var v = dlg.returnValue;
         dlg.remove();
+        releaseBodyLock();
         resolve(v === '' ? null : v);
       }, { once: true });
       dlg.showModal();
+      addBodyLock();
     });
   };
 
@@ -135,6 +167,8 @@
   }
 
   JzUI.initAutoScroll = initAutoScroll;
+  // 动态插入的日志块(晚于 DOMContentLoaded 才出现)要自动贴底, 插入方调一次 JzUI.watchLog(el)
+  JzUI.watchLog = watch;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () { initAutoScroll(); });

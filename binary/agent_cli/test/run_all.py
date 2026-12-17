@@ -1,4 +1,4 @@
-"""agent_cli 区域统一 CTest 入口: 顺序跑原 7 个 Python 用例。
+"""agent_cli 区域统一 CTest 入口: 顺序跑 Python 用例。
 
 每个子用例仍是独立子进程（各有临时目录/端口/自身退出码），只是 CTest 粒度收成一个。
 子用例返回 77 视为 skip；全 skip 时本入口也返回 77，否则按是否有失败返回 0/1。
@@ -24,7 +24,6 @@ def main():
     a.agent_server = str(Path(a.agent_server).resolve())
 
     cases = [
-        ("icon_find", ["test_icon_find.py"]),
         # 远端节点由 server 下发: 这两个用例都要真 server(不再有 standalone 的 nodes[])
         ("remote_ssh_nodes", ["test_remote_ssh_nodes.py", "--agent-cli", a.agent_cli,
                               "--agent-node", a.agent_node, "--agent-server", a.agent_server]),

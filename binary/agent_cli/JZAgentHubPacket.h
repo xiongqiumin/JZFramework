@@ -45,6 +45,8 @@ enum
     HubPack_nodeConfig,                   // server -> cli: 下发远端节点清单(后台「CLI」页配置)
     HubPack_llmConfig,                    // server -> cli: 下发模型清单(端点/token/窗口), 唯一模型来源
     HubPack_botConfig,                    // server -> cli: 下发这台 cli 上所有 bot 的定义+文件(以这份为准)
+    HubPack_workspace,                    // server -> cli: 控制台当前工作区(空 = 停止监视)
+    HubPack_workspaceFiles,               // cli -> server: 工作区文件变动(合并上报, 尽力而为)
 };
 
 // cli -> server: 上线
@@ -142,6 +144,39 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::vector<jz_hub::BotPackage> bots;
+};
+
+// server -> cli: 某个用户当前打开的工作区目录(不是任务级 rootDir)。
+//   ⚠ 同一台 cli 上可能同时有多个用户各看各的目录, 所以按 userId 区分:
+//     cli 维护 userId -> rootDir 的监视表, 一个用户切换只动他自己的那一项。
+//   rootDir 为空 = 该用户没选工作区, cli 撤掉他那份监视。
+//   ⚠ 这里只影响"看目录/推变动", 不改任何任务的工作目录(任务仍按请求里的 rootDir 跑)。
+class JZHubPackWorkspace : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string userId;   // 网页会话的 userId(真源在 server, 不接受前端自报)
+    std::string rootDir;
+};
+
+// cli -> server: 某个用户的工作区文件变动。JZFileSystemWatcher 是"尽力而为"提示(会丢事件),
+//   这里按 1s 合并一批再发, 不保证完整/有序, 只用于网页刷新文件树 + 提示。
+//   paths/kinds 一一对应: kinds 取 added/removed/modified/renamed。
+//   ⚠ 必须带 userId: server 靠它把这帧只推给该用户的页面, 不串给别的用户。
+class JZHubPackWorkspaceFiles : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string userId;
+    std::string rootDir;
+    std::vector<std::string> paths;
+    std::vector<std::string> kinds;
 };
 
 // server -> cli: 提交任务；body 就是 POST /task 的请求体

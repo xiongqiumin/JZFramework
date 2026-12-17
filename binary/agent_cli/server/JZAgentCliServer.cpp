@@ -284,7 +284,8 @@ static void chatUsageTotals(const JZAgentTaskRecord &rec, long long &prompt, lon
 JZAgentCliServer::JZAgentCliServer(JZObject *parent)
     : JZObject(parent),
       sigHello(this), sigAgentGone(this), sigTaskEvent(this),
-      sigTaskInputMiss(this), sigTaskEnd(this), sigTaskFailed(this), sigFsResult(this),
+      sigTaskInputMiss(this), sigTaskEnd(this), sigTaskFailed(this), sigWorkspaceFiles(this),
+      sigFsResult(this),
       sigGroupInfoReq(this), sigBotCallReq(this),
       m_fileTrans(this),
       m_taskStore(std::string())
@@ -424,6 +425,59 @@ void JZAgentCliServer::pushBotConfig(const std::string &agentId)
     JZHubPackBotConfig pack;
     pack.bots = m_botConfigProvider(agentId);
     sendPack(conn, &pack);
+}
+
+void JZAgentCliServer::pushWorkspace(const string &userId, const string &agentId,
+                                     const string &rootDir)
+{
+    // 只记"这个用户此刻在看哪个目录"; 任务级 rootDir 仍随每条任务下发, 互不影响。
+    // ⚠ 按 (agentId, userId) 存: 同一台 cli 上多人各看各的, 不能互相覆盖。
+    if (userId.empty() || agentId.empty())
+        return;
+    if (rootDir.empty())
+        m_workspaces[agentId].erase(userId);
+    else
+        m_workspaces[agentId][userId] = rootDir;
+
+    const uint64_t conn = connOf(agentId);
+    if (!m_hub || conn == 0)
+        return;   // 离线: 等它下次 hello 时把这份重新推过去
+
+    JZHubPackWorkspace pack;
+    pack.userId = userId;
+    pack.rootDir = rootDir;   // 空 = 该用户没选工作区, cli 撤掉他那份监视
+    sendPack(conn, &pack);
+}
+
+void JZAgentCliServer::clearWorkspacesOfUser(const string &userId)
+{
+    // 人已经离线: 不能让 cli 继续替他扫盘。给每台相关且在线的 cli 发一份空 rootDir,
+    // 语义 = "这个用户不再看任何工作区", cli 会撤掉他的那份监视。
+    if (userId.empty() || m_workspaces.empty())
+        return;
+    vector<string> affected;
+    for (auto it = m_workspaces.begin(); it != m_workspaces.end();)
+    {
+        const string agentId = it->first;
+        if (it->second.erase(userId))
+            affected.push_back(agentId);
+        if (it->second.empty())
+            it = m_workspaces.erase(it);
+        else
+            ++it;
+    }
+    if (!m_hub)
+        return;
+    for (const string &agentId : affected)
+    {
+        const uint64_t conn = connOf(agentId);
+        if (!conn)
+            continue;   // cli 离线时它进程里的监视也一起没了, 不用补发
+        JZHubPackWorkspace pack;
+        pack.userId = userId;
+        // rootDir 留空 = 撤销该用户的监视
+        sendPack(conn, &pack);
+    }
 }
 
 // ---- 在线表 ----
@@ -657,6 +711,13 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         pushLlmConfig(agent->agentId);
         pushNodeConfig(agent->agentId);
         pushBotConfig(agent->agentId);
+        // 控制台工作区(若有): 重连后把每个用户那份都重新推给 cli 挂上文件监视
+        {
+            auto it = m_workspaces.find(agent->agentId);
+            if (it != m_workspaces.end())
+                for (const auto &user : it->second)
+                    pushWorkspace(user.first, agent->agentId, user.second);
+        }
 
         jzInfo().noquote().nospace() << "cli 上线: " << agent->agentId << " (" << agent->name
                                      << " v" << agent->version << ")  conn=" << conn;
@@ -716,6 +777,25 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
     {
         JZHubPackTaskInputMiss *miss = (JZHubPackTaskInputMiss *)pack.get();
         sigTaskInputMiss.emit(miss->taskId, miss->text);
+        return;
+    }
+
+    // 工作区文件变动(cli 的尽力而为提示): 不落任务记录, 转给 http 域按 userId 定向推网页
+    if (type == HubPack_workspaceFiles)
+    {
+        JZHubPackWorkspaceFiles *chg = (JZHubPackWorkspaceFiles *)pack.get();
+        if (chg->userId.empty() || chg->paths.empty() || chg->paths.size() != chg->kinds.size())
+            return;
+        Json::Value arr(Json::arrayValue);
+        const size_t n = std::min(chg->paths.size(), (size_t)50);   // 一帧最多 50 条
+        for (size_t i = 0; i < n; ++i)
+        {
+            Json::Value one(Json::objectValue);
+            one["path"] = chg->paths[i];
+            one["kind"] = chg->kinds[i];
+            arr.append(one);
+        }
+        sigWorkspaceFiles.emit(chg->userId, agent->agentId, chg->rootDir, arr);
         return;
     }
 
@@ -859,8 +939,8 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
     {
         if (m.taskId != r.taskId)
             continue;   // 别的任务的消息(同一条会话的上一轮)
-        if (m.kind == "summary")
-            continue;   // 压缩摘要是内部消息, 不进界面
+        if (m.kind == "summary" || m.kind == "hidden")
+            continue;   // 压缩摘要/内部注入消息不进界面(但仍存档+发模型)
         const Json::Int64 at = m.at, mid = m.id;
 
         if (m.role == "thinking")
@@ -936,7 +1016,7 @@ JZAgentCliServer::LastMessage JZAgentCliServer::lastHistory(const TaskRecord &r)
         const ContextMessage &m = ctx.history[i];
         if (m.taskId != r.taskId)
             continue;
-        if (m.kind == "summary")
+        if (m.kind == "summary" || m.kind == "hidden")
             continue;
         out.role = m.role;
         out.error = m.error;
@@ -1712,9 +1792,47 @@ Json::Value JZAgentCliServer::taskUsageTurn(const TaskRecord &r) const
 }
 
 // 对外只有这一种形状: A2A v1.0 Task。管理所需的额外信息一律放 metadata。
-Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit) const
+// 侧栏标题要会话里第一条用户指令: metadata.prompt 在「接着说」后会被覆成最后一句。
+// history 每行是一条 JSON 消息(role/parts), 取第一条 user 的文本。
+static string firstUserPrompt(const vector<string> &history)
 {
-    ensureTaskDetail(const_cast<TaskRecord &>(r));
+    for (const string &line : history)
+    {
+        Json::Value m;
+        if (!parseJsonText(line, m) || !m.isObject())
+            continue;
+        const string role = m.get("role", "").asString();
+        if (role != "user" && role != "ROLE_USER")
+            continue;
+        string text = m.get("content", "").asString();
+        if (text.empty())
+        {
+            const Json::Value parts = m.get("parts", Json::Value(Json::arrayValue));
+            if (parts.isArray())
+            {
+                for (const auto &p : parts)
+                {
+                    if (p.isObject() && p.isMember("text"))
+                    {
+                        text = p["text"].asString();
+                        break;
+                    }
+                }
+            }
+        }
+        if (!text.empty())
+            return text;
+    }
+    return string();
+}
+
+Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit, bool summaryOnly) const
+{
+    TaskRecord &mut = const_cast<TaskRecord &>(r);
+    if (summaryOnly)
+        m_taskStore.ensureDetail(mut);   // 只解析 payload_json(history/artifacts), 不读 ctx
+    else
+        ensureTaskDetail(mut);
     Json::Value j(Json::objectValue);
     j["id"] = r.taskId;
     j["contextId"] = r.contextId;
@@ -1735,13 +1853,25 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit) const
     }
     st["timestamp"] = isoTime(r.statusMs ? r.statusMs : (r.endMs ? r.endMs : r.startMs));
     j["status"] = st;
-    j["artifacts"] = jsonStringArray(r.artifacts);
-    j["history"] = jsonStringArray(r.history);
+    if (summaryOnly)
+    {
+        // 列表是"最近对话列表": 只要状态/时间/标题, 完整产物和对话由详情接口给。
+        // 单条 artifacts 可达 5KB+, 78 条就是 260KB —— 不回它们列表才能保持轻量。
+        j["artifacts"] = Json::Value(Json::arrayValue);
+        j["history"] = Json::Value(Json::arrayValue);
+    }
+    else
+    {
+        j["artifacts"] = jsonStringArray(r.artifacts);
+        j["history"] = jsonStringArray(r.history);
+    }
 
     Json::Value meta(Json::objectValue);
     meta["agentId"] = r.agentId;
     meta["project"] = r.project;
     meta["prompt"] = r.prompt;
+    // 侧栏标题用首句(续说后 prompt 会变最后一句); 列表/详情都给, 前端优先读它。
+    meta["firstPrompt"] = firstUserPrompt(r.history);
     meta["verifyCmd"] = r.verifyCmd;
     meta["origin"] = r.origin.empty() ? string(kOriginUser) : r.origin;
     meta["parentTaskId"] = r.parentTaskId;
@@ -1756,12 +1886,23 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit) const
     if (r.usageTurn.isObject())
         meta["usage_turn"] = r.usageTurn;
     meta["lastEventType"] = r.lastEventType;
-    const size_t evTotal = r.events.size();
-    const size_t evBegin = evLimit > 0 ? eventPageBegin(r.events, evTotal, (size_t)evLimit) : 0;
-    meta["events"] = jsonStringArrayFrom(r.events, evBegin, evTotal);
-    meta["eventsTotal"] = (int)evTotal;
-    meta["eventsOffset"] = (int)evBegin;
-    if (!r.openKind.empty() && evLimit > 0)
+    if (summaryOnly)
+    {
+        // 列表不回事件: 避免为每条任务重建整份 ctx。前端标题走 history, 用量走 usage_turn,
+        // 过程记录由选中任务时单独拉详情。eventSeq 用存下来的值(不被重建覆盖)。
+        meta["events"] = Json::Value(Json::arrayValue);
+        meta["eventsTotal"] = 0;
+        meta["eventsOffset"] = 0;
+    }
+    else
+    {
+        const size_t evTotal = r.events.size();
+        const size_t evBegin = evLimit > 0 ? eventPageBegin(r.events, evTotal, (size_t)evLimit) : 0;
+        meta["events"] = jsonStringArrayFrom(r.events, evBegin, evTotal);
+        meta["eventsTotal"] = (int)evTotal;
+        meta["eventsOffset"] = (int)evBegin;
+    }
+    if (!summaryOnly && !r.openKind.empty() && evLimit > 0)
     {
         Json::Value op(Json::objectValue);
         op["kind"] = r.openKind;
@@ -1779,7 +1920,8 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit) const
 }
 
 Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &state, int limit,
-                                        const string &contextId, const string &origin) const
+                                        const string &contextId, const string &origin,
+                                        const string &project) const
 {
     Json::Value arr(Json::arrayValue);
     int count = 0;
@@ -1794,6 +1936,9 @@ Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &sta
             continue;
         if (!contextId.empty() && ti->second.contextId != contextId)
             continue;
+        // 控制台按当前工作区筛: 在服务端就过滤掉, 别把几十条完整记录传过去再被前端丢掉。
+        if (!project.empty() && ti->second.project != project)
+            continue;
         if (!origin.empty())
         {
             const string &o = ti->second.origin.empty() ? string(kOriginUser) : ti->second.origin;
@@ -1804,10 +1949,12 @@ Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &sta
                 continue;
         }
         TaskRecord &rec = const_cast<TaskRecord &>(ti->second);
-        ensureTaskDetail(rec);
+        // 列表只要摘要: 解析 payload_json 拿 history/artifacts 即可,
+        // 不再为每条任务读整份 ctx 重建事件(那是列表慢的主因)。
+        m_taskStore.ensureDetail(rec);
         if (rec.history.empty())
             continue;
-        arr.append(taskJson(rec, 30));
+        arr.append(taskJson(rec, 0, true));
         ++count;
     }
     return arr;

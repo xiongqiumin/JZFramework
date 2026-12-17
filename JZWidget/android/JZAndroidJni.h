@@ -20,7 +20,7 @@ class JZWindow;
 //   · 渲染同步在 JZAndroidMainThreadRenderBackend 里做: 业务线程提交 JZLayer 后
 //     阻塞, UI 线程 nativeFrame() 回放完成再唤醒(和 wasm 的 MAIN_THREAD_EM_ASM 同款)。
 //
-// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 namespace JZAndroidJni {
 
 // JNI_OnLoad 里缓存; envOut 为 nullptr 时不取环境(只查是否已加载)。

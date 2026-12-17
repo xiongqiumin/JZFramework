@@ -10,6 +10,7 @@
 
 #include "JZObject.h"
 #include "JZAgent.h"          // JZAgent / JZAgentConfig / ToolCall / ToolCallResult
+#include "JZVerifySubAgent.h" // 验证用的进程内 sub-agent(JZVerifyResult)
 #include "JZCodeTools.h"      // ICodeToolHost / JZVirtualTerminalConfig / TrustedDir
 #include "JZVirtualTerminal.h"
 #include "jz_hub_protocol_pb.h"   // 任务请求/事件/回包的强类型载荷(线上与控制面同一套)
@@ -24,6 +25,7 @@ class JZHttpServerClient;
 class JZProcess;
 class JZNodeLink;
 class JZAgentCli;
+class JZVerifySubAgent;
 
 // ---------------------------------------------------------------------------
 // 公共配置: 宿主(JZAgentCli)读一份, 每个任务(JZAgentCliTask)在 init 时拷一份。
@@ -82,6 +84,14 @@ struct JZCliModelEntry
     int contextWindow = 0;   // 必填正整数, 不提供全局默认值
     std::string thinking;    // auto / on / off; 空 = 用配置里的 llm.thinking
     bool vision = false;     // 支持图片输入(不支持时带图任务直接报错, 不静默丢图)
+};
+
+// 验证方式: 脚本(退出码判定) / 大模型(独立 sub-agent 按提示词评测)。
+// 只影响 cli 内部的 verify 循环, 不改线上协议 —— 由 config 选择, 默认 Script 保持旧行为。
+enum class JZVerifyMode
+{
+    Script,
+    Llm,
 };
 
 // llm.* 里只留模型候选与共用请求参数; 默认模型 = models 第一项。
@@ -157,6 +167,9 @@ struct JZCliConfig
     // 当前任务选中的模型名; 默认 = model.models 第一项, 任务可用 modelName 临时覆盖。
     std::string selectedModel;
     int maxRounds = 100;
+    // maxRounds 用尽时的策略: "error"(默认, 报错终止) / "wrapUp"(禁工具+总结收尾, 群聊超时同款)
+    JZAgentConfig::MaxRoundPolicy maxRoundPolicy = JZAgentConfig::MaxRoundError;
+    std::string maxRoundWrapUpPrompt;
 
     int maxRetries = 10;
     int maxFixRetries = 2;
@@ -175,6 +188,13 @@ struct JZCliConfig
 
     int verifyMaxRounds = 30;
     int verifyTimeoutMs = 60000;
+
+    // verify.mode = script(默认) / llm。llm 模式用下面这些:
+    //   verify.model  = 评测用的模型名(空 = 用 selectedModel); 必须能在 model.models[] 里找到
+    //   verify.prompt = 评测提示词(空 = 用 JZVerifySubAgent 的内置契约)
+    JZVerifyMode verifyMode = JZVerifyMode::Script;
+    std::string verifyModel;
+    std::string verifyPrompt;
 
     bool memoryEnabled = true;
     std::string memoryFile;
@@ -428,6 +448,10 @@ protected:
     void killVerify();
     void finishVerify(int exitCode);
     void onVerifyDone(int exitCode, const std::string &out);
+    // LLM 验证(verify.mode=llm): 用 JZVerifySubAgent 按提示词评测, 结论经 onVerifyDone 复用同一循环。
+    void runLlmVerifyAsync();
+    std::string buildVerifyEvidence() const;
+    void onLlmVerifyDone(bool ok, const JZVerifyResult &r, const std::string &err);
     void onLoopFinished();
 
     // 收尾 / 取消 / 历史
@@ -532,6 +556,8 @@ protected:
     std::string m_verifyOut;
     std::string m_verifyScript;
     std::function<void(int, const std::string &)> m_verifyCb;
+    // LLM 验证: 一个任务一份, 每次验证 evaluate 一次(内部新建 JZAgent, 新鲜上下文)。
+    JZVerifySubAgent *m_verifyAgent = nullptr;
 
     // 状态快照 / 日志
     std::string m_currentPrompt;

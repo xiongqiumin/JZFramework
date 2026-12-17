@@ -3,6 +3,7 @@
 #include "JZPainterPath.h"
 #include "JZFont.h"
 #include "JZFontMetrics.h"
+#include "JZStylePainter.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -273,6 +274,34 @@ void JZChart::computeXRange(double& xMin, double& xMax, bool& numeric) const
     if (xMin == xMax) { xMin -= 0.5; xMax += 0.5; }
 }
 
+JZStyleSet JZChart::uaStyle() const
+{
+    // 默认外观: 白底 + #eeeeee 1px 边框 (与改造前一致)
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor(0xff, 0xff, 0xff));
+    s.setBorder(JZColor(0xee, 0xee, 0xee), 1);
+    return s;
+}
+
+JZStyleSet JZChart::uaStyleFor(const std::string& part) const
+{
+    JZStyleSet s;
+    if (part == "grid")
+        s.borderColor = JZOptional<JZColor>::Some(JZColor(0xee, 0xee, 0xee));   // 网格线
+    else if (part == "axis") {
+        s.borderColor = JZOptional<JZColor>::Some(JZColor(0x88, 0x88, 0x88));   // 轴线
+        s.color = JZOptional<JZColor>::Some(JZColor(0x55, 0x55, 0x55));         // 刻度文字
+    }
+    return s;
+}
+
+std::vector<std::string> JZChart::styleProps() const
+{
+    std::vector<std::string> v = JZWidget::styleProps();
+    v.push_back("color");   // 标题/文字色
+    return v;
+}
+
 void JZChart::paintEvent(JZPainterEvent* event)
 {
     JZPainter p(this);
@@ -280,17 +309,14 @@ void JZChart::paintEvent(JZPainterEvent* event)
     if (w <= 0 || h <= 0)
         return;
 
-    // 背景
-    p.setBrush(JZBrush(JZColor(0xff, 0xff, 0xff)));
-    p.setPen(JZPen(JZColor(0xee, 0xee, 0xee), 1));
-    p.drawRect(0, 0, w, h);
+    // 盒子层: 背景/边框由样式驱动 (UA 默认白底 + #eeeeee 边框)
+    JZStylePainter::drawBox(p, style(), rect());
 
     // 标题
     int titleH = 8;
     if (!m_title.empty()) {
-        JZFont tf(13);
-        tf.setBold(true);
-        p.setPen(JZPen(JZColor(0x22, 0x22, 0x22), 1));
+        JZFont tf = JZStylePainter::font(style(), 13, true);
+        p.setPen(JZPen(style().color.valueOr(JZColor(0x22, 0x22, 0x22)), 1));
         p.setFont(tf);
         p.drawText(10, 6, m_title.c_str());
         titleH = 24;
@@ -339,8 +365,12 @@ void JZChart::paintEvent(JZPainterEvent* event)
     bool numericX;
     computeXRange(xMin, xMax, numericX);
 
+    JZStyleSet gridStyle = styleFor("grid");
+    JZStyleSet axisStyle = styleFor("axis");
+
     if (m_showAxis || m_showGrid)
-        drawAxis(p, plot, yMin, yMax, y2Min, y2Max, rightAxis, xMin, xMax, numericX);
+        drawAxis(p, plot, yMin, yMax, y2Min, y2Max, rightAxis, xMin, xMax, numericX,
+                 gridStyle, axisStyle);
 
     if (m_type == BarChart)
         drawBarChart(p, plot, yMin, yMax);
@@ -355,13 +385,14 @@ void JZChart::paintEvent(JZPainterEvent* event)
 
 void JZChart::drawAxis(JZPainter& p, const JZRect& plot,
                        double yMin, double yMax, double y2Min, double y2Max, bool rightAxis,
-                       double xMin, double xMax, bool numericX) const
+                       double xMin, double xMax, bool numericX,
+                       const JZStyleSet& gridStyle, const JZStyleSet& axisStyle) const
 {
-    JZFont axisFont(10);
+    JZFont axisFont = JZStylePainter::font(style(), 10);
     const int divs = 4;
 
     if (m_showGrid) {
-        p.setPen(JZPen(JZColor(0xee, 0xee, 0xee), 1));
+        p.setPen(JZPen(gridStyle.borderColor.valueOr(JZColor(0xee, 0xee, 0xee)), 1));
         for (int i = 0; i <= divs; i++) {
             double v = yMin + (yMax - yMin) * i / divs;
             int y = yAt(v, yMin, yMax, plot);
@@ -371,14 +402,14 @@ void JZChart::drawAxis(JZPainter& p, const JZRect& plot,
 
     if (m_showAxis) {
         // 轴线 (有右轴时右边界也画一条)
-        p.setPen(JZPen(JZColor(0x88, 0x88, 0x88), 1));
+        p.setPen(JZPen(axisStyle.borderColor.valueOr(JZColor(0x88, 0x88, 0x88)), 1));
         p.drawLine(plot.left(), plot.top(), plot.left(), plot.bottom());
         p.drawLine(plot.left(), plot.bottom(), plot.right(), plot.bottom());
         if (rightAxis)
             p.drawLine(plot.right(), plot.top(), plot.right(), plot.bottom());
 
         // 左 Y 轴刻度标签
-        p.setPen(JZPen(JZColor(0x55, 0x55, 0x55), 1));
+        p.setPen(JZPen(axisStyle.color.valueOr(JZColor(0x55, 0x55, 0x55)), 1));
         p.setFont(axisFont);
         for (int i = 0; i <= divs; i++) {
             double v = yMin + (yMax - yMin) * i / divs;
@@ -432,9 +463,9 @@ void JZChart::drawAxis(JZPainter& p, const JZRect& plot,
         }
 
         // 轴标题 (等价 qcustomplot 的 axis->setLabel): X 在刻度行下面居中, Y 在轴上方
-        JZFont labelFont(11);
+        JZFont labelFont = JZStylePainter::font(style(), 11);
         p.setFont(labelFont);
-        p.setPen(JZPen(JZColor(0x33, 0x33, 0x33), 1));
+        p.setPen(JZPen(style().color.valueOr(JZColor(0x33, 0x33, 0x33)), 1));
         if (!m_xLabel.empty()) {
             int tw = JZFontMetrics::textWidth(m_xLabel, labelFont);
             p.drawText(plot.left() + (plot.width() - tw) / 2, plot.bottom() + 4 + axisFont.size() + 3,
@@ -500,7 +531,7 @@ void JZChart::drawBarChart(JZPainter& p, const JZRect& plot, double yMin, double
     if (maxN <= 0 || sn <= 0)
         return;
 
-    JZFont valFont(9);
+    JZFont valFont = JZStylePainter::font(style(), 9);
     double slotW = (double)plot.width() / maxN;
     double groupW = slotW * 0.7;
     double barW = groupW / sn;
@@ -526,7 +557,7 @@ void JZChart::drawBarChart(JZPainter& p, const JZRect& plot, double yMin, double
                 int tw = JZFontMetrics::textWidth(txt, valFont);
                 int ty = top - valFont.size() - 1;
                 if (ty < plot.top()) ty = top + 1;
-                p.setPen(JZPen(JZColor(0x44, 0x44, 0x44), 1));
+                p.setPen(JZPen(style().color.valueOr(JZColor(0x44, 0x44, 0x44)), 1));
                 p.setFont(valFont);
                 p.drawText(x + bw / 2 - tw / 2, ty, txt.c_str());
             }
@@ -561,7 +592,7 @@ void JZChart::drawPieChart(JZPainter& p, const JZRect& area) const
     if (total <= 0)
         return;
 
-    JZFont legendFont(11);
+    JZFont legendFont = JZStylePainter::font(style(), 11);
     int legendW = m_showLegend ? legendWidthOf(labels, legendFont) : 0;
 
     JZRect pieArea(area.left() + 8, area.top() + 8,
@@ -572,7 +603,7 @@ void JZChart::drawPieChart(JZPainter& p, const JZRect& area) const
     int cx = pieArea.left() + pieArea.width() / 2;
     int cy = pieArea.top() + pieArea.height() / 2;
 
-    JZFont pctFont(10);
+    JZFont pctFont = JZStylePainter::font(style(), 10);
     double start = -90;   // 12 点钟方向起, 顺时针
     for (int i = 0; i < n; i++) {
         if (data[i] <= 0)
@@ -626,7 +657,7 @@ void JZChart::drawLegend(JZPainter& p, const JZRect& area,
     if (names.empty())
         return;
 
-    JZFont font(11);
+    JZFont font = JZStylePainter::font(style(), 11);
     const int swatchW = 14, gap = 6, rowH = 18;
     int x = area.left() + 4;
     int y = area.top() + 4;
@@ -641,7 +672,7 @@ void JZChart::drawLegend(JZPainter& p, const JZRect& area,
         p.setPen(JZPen(c, 2));
         p.drawLine(x, cy, x + swatchW, cy);
 
-        p.setPen(JZPen(JZColor(0x33, 0x33, 0x33), 1));
+        p.setPen(JZPen(style().color.valueOr(JZColor(0x33, 0x33, 0x33)), 1));
         p.setFont(font);
         p.drawText(x + swatchW + gap, rowTop + (rowH - font.size()) / 2, names[i].c_str());
     }

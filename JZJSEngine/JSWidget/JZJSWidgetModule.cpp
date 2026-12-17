@@ -3671,13 +3671,21 @@ void JZJSWidgetModule::registViews()
         if (JZImageLabel* lab = widgetFromThis<JZImageLabel>(l, "setImage"))
             lab->setImage(img);
     });
-    bind_imglab.def("setScale", [this](JZObjectPointer* l, int zoom) {
-        JZImageLabel* lab = widgetFromThis<JZImageLabel>(l, "setScale");
+    bind_imglab.def("setScale", [this](JZObjectPointer* l, double scale) {
+        if (JZImageLabel* lab = widgetFromThis<JZImageLabel>(l, "setScale"))
+            lab->setScale(scale);
+    });
+    bind_imglab.def("setScaleMode", [this](JZObjectPointer* l, int mode) {
+        JZImageLabel* lab = widgetFromThis<JZImageLabel>(l, "setScaleMode");
         if (!lab)
             return;
-        if (zoom < 0 || zoom > 0xFFFF)
-            throw std::runtime_error("JZImageLabel.setScale: 缩放倍数需要在 0~65535 之间");
-        lab->setScale((uint16_t)zoom);
+        if (mode < 0 || mode > 4)
+            throw std::runtime_error("JZImageLabel.setScaleMode: 模式需要在 0~4 之间");
+        lab->setScaleMode((JZImageLabel::ScaleMode)mode);
+    });
+    bind_imglab.def("setAlign", [this](JZObjectPointer* l, int align) {
+        if (JZImageLabel* lab = widgetFromThis<JZImageLabel>(l, "setAlign"))
+            lab->setAlign(align);
     });
     bind_imglab.def("setRotation", [this](JZObjectPointer* l, int angle) {
         if (JZImageLabel* lab = widgetFromThis<JZImageLabel>(l, "setRotation"))

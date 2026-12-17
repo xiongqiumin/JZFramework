@@ -14,33 +14,36 @@
 
   var DEFAULT_ROUTE = '/chat';
 
+  // 静态资源统一不带 ?v= : server 的 webFiles 设了 setCacheMaxAge(0), 每次回源校验
+  // ETag, 改文件刷新即生效 —— 版本号不用手写维护。
+  // jz-ui.js 由 app.html 全局先加载(在 common.js 之前), 各视图不再重复引。
   var VIEWS = {
     '/login': {
       key: 'auth-login', frag: 'auth-login', auth: true, title: '登录',
-      css: ['/views/auth-login.css?v=2'],
-      scripts: ['/login.js?v=2']
+      css: ['/views/auth-login.css'],
+      scripts: ['/login.js']
     },
     '/register': {
       key: 'auth-register', frag: 'auth-register', auth: true, title: '注册',
-      css: ['/views/auth-register.css?v=1'],
-      scripts: ['/register.js?v=1']
+      css: ['/views/auth-register.css'],
+      scripts: ['/register.js']
     },
     '/chat': {
       key: 'chat', frag: 'chat', title: '群聊',
-      css: ['/chat.css?v=5'],
-      scripts: ['/chat.js?v=12']
+      css: ['/chat.css'],
+      scripts: ['/chat.js']
     },
     '/manage': {
       key: 'manage', frag: 'manage', admin: true, title: '管理后台',
-      css: ['/views/manage.css?v=2'],
-      scripts: ['/manage.js?v=15']
+      css: ['/views/manage.css'],
+      scripts: ['/manage.js']
     },
     '/agent': {
       key: 'agent', frag: 'agent', admin: true, title: '控制台',
-      css: ['/app.css?v=61', '/vendor/atom-one-dark.min.css?v=1',
-            '/vendor/katex/katex.min.css?v=1'],
-      scripts: ['/ui/jz-ui.js?v=2', '/vendor/highlight.min.js?v=1',
-                '/vendor/katex/katex.min.js?v=1', '/app.js?v=204']
+      css: ['/app.css', '/vendor/atom-one-dark.min.css',
+            '/vendor/katex/katex.min.css'],
+      scripts: ['/vendor/highlight.min.js',
+                '/vendor/katex/katex.min.js', '/app.js']
     }
   };
 
@@ -48,10 +51,10 @@
   if (document.body.classList.contains('is-mobile')) {
     VIEWS['/agent'] = {
       key: 'agent-mobile', frag: 'agent-mobile', admin: true, title: '控制台',
-      css: ['/app.css?v=61', '/mobile.css?v=6', '/vendor/atom-one-dark.min.css?v=1',
-            '/vendor/katex/katex.min.css?v=1'],
-      scripts: ['/ui/jz-ui.js?v=2', '/vendor/highlight.min.js?v=1',
-                '/vendor/katex/katex.min.js?v=1', '/app.js?v=204']
+      css: ['/app.css', '/mobile.css', '/vendor/atom-one-dark.min.css',
+            '/vendor/katex/katex.min.css'],
+      scripts: ['/vendor/highlight.min.js',
+                '/vendor/katex/katex.min.js', '/app.js']
     };
   }
 
@@ -313,8 +316,18 @@
       }
       return null;
     })
-    .then(function (u) { me = u; render(); })
-    .catch(function () { me = null; render(); });
+    .then(function (u) {
+      me = u;
+      // 页头用户信息/管理员入口由这里统一填: site-header.js 在单页壳里不再自己拉 me,
+      // 整页只请求一次 /api/auth/me。
+      if (window.JZHeader && window.JZHeader.fillUser) window.JZHeader.fillUser(u);
+      render();
+    })
+    .catch(function () {
+      me = null;
+      if (window.JZHeader && window.JZHeader.fillUser) window.JZHeader.fillUser(null);
+      render();
+    });
 
   // 站内链接一律走客户端路由(只拦路由表里认识的路径)
   document.addEventListener('click', function (e) {

@@ -3,7 +3,7 @@
 // 对称 wasm 的 emscripten::val::call: 那里用 val 调 JS 桥, 这里用 JNI 调 Java 桥。
 // 本文件只做"方法代理"; native 方法入口(Java -> C++)在 JZAndroidJniNative.cpp。
 //
-// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 #include "JZAndroidJni.h"
 
 #include <cmath>

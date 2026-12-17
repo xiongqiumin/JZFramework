@@ -78,8 +78,6 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))     # 仓库根
 sys.path.insert(0, HERE)
 import env as E  # noqa: E402
 
-DEFAULT_ROM = os.path.join("E:/work/simulator", "火焰之纹章-圣魔之光石完美修改版.gba")
-
 # ---- 运行时才定下来的路径（main() 里 plan_paths() 赋；helper 函数直接用）----
 TEST_DIR = ""            # 题目（玩法）目录
 WORK_DIR = ""            # 本次运行的工作区
@@ -450,7 +448,7 @@ def agent_bin_path(S):
     """agent_cli.exe 在哪：配置的 `agent.bin` > 默认构建位置（`build/binary/bin/<cfg>/`）。
 
     `agent.bin` 写相对路径时按 **任务目录 → 仓库根** 依次找（老配置写的是"任务目录相对"，
-    新的"仓库根相对"也认）；绝对路径原样。其它路径字段（tsc.path / dllDir / rom…）建议直接写绝对。
+    新的"仓库根相对"也认）；绝对路径原样。其它路径字段（tsc.path…）建议直接写绝对。
     """
     v = ((S.get("agent") or {}).get("bin") or S.get("agentBin") or "")
     cands = []
@@ -699,11 +697,9 @@ def resolve_ctx(play, S):
     cfgname = str(S.get("cfg") or "Debug")
     tsc = str((S.get("tsc") or {}).get("path") or "") or E.tsc_exe(cfgname)
     exe = E.container_exe(cfgname)
-    dll_dir = S.get("dllDir") or E.emulator_dll_dir(cfgname)
-    rom = S.get("rom") or DEFAULT_ROM
     ctx = {
         "play": play["play"], "app": play.get("app") or "", "program": play.get("program") or "",
-        "window": play.get("window") or "", "need_rom": bool(play.get("rom")),
+        "window": play.get("window") or "",
         "desktop": S.get("desktop") or play.get("desktop") or "320x240",
         "native": [int((play.get("native") or [0, 0])[0]), int((play.get("native") or [0, 0])[1])],
         # 节奏：配置显式写了才算覆盖，否则按题目自己 config.json 的
@@ -720,12 +716,11 @@ def resolve_ctx(play, S):
         "game_js": game_js,
         "status_path": status_path,
         "prompt_file": prompt_file if os.path.exists(prompt_file) else "",
-        "rom": rom,
         "container_url": "",
     }
     meta = {"app_ts": app_ts, "app_ts_for_build": app_ts_for_build, "verify": verify_path,
             "prompt_file": prompt_file, "status_path": status_path, "game_js": game_js,
-            "cfgname": cfgname, "tsc": tsc, "exe": exe, "dll_dir": dll_dir, "rom": rom}
+            "cfgname": cfgname, "tsc": tsc, "exe": exe}
     return ctx, meta
 
 
@@ -772,8 +767,7 @@ def main():
     app_ts = meta["app_ts"]
     app_ts_for_build = meta["app_ts_for_build"]
     status_path = meta["status_path"]
-    cfgname, tsc, exe, dll_dir, rom = (meta["cfgname"], meta["tsc"], meta["exe"],
-                                       meta["dll_dir"], meta["rom"])
+    cfgname, tsc, exe = meta["cfgname"], meta["tsc"], meta["exe"]
     rounds_cfg = S.get("rounds") if isinstance(S.get("rounds"), dict) else {}
     max_rounds = int(rounds_cfg.get("max") or S.get("roundsMax") or 10)
     round_timeout = float(rounds_cfg.get("timeoutSec") or 3600)
@@ -790,15 +784,13 @@ def main():
 
     # ---- 依赖 ----
     need = [(exe, "容器 virtual_device.exe"), (tsc, "tsc")]
-    if ctx["need_rom"]:
-        need += [(os.path.join(dll_dir, "mgba_host.dll"), "mgba_host.dll"), (rom, "ROM")]
     for p, why in need:
         if not os.path.exists(p):
             print("FAIL: 找不到 %s: %s" % (why, p))
             return 1
-    print("== 玩法: %s  进程名=%s 窗口=%s 桌面=%s 原生=%dx%d%s"
+    print("== 玩法: %s  进程名=%s 窗口=%s 桌面=%s 原生=%dx%d"
           % (ctx["play"], ctx["program"], ctx["window"], ctx["desktop"],
-             ctx["native"][0], ctx["native"][1], "（要 ROM）" if ctx["need_rom"] else ""))
+             ctx["native"][0], ctx["native"][1]))
     print("== 尺子: %s" % rel_mix(ctx["verify"], ROOT))
     print("== 任务书: %s（%d 字）"
           % (rel_mix(ctx["prompt_file"], ROOT) if ctx["prompt_file"] else "(没找到 —— agent 拿不到)",

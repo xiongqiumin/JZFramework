@@ -7,6 +7,7 @@
 #include "JZFontMetrics.h"
 #include "JZMouseEvent.h"
 #include "JZKeyEvent.h"
+#include "JZStylePainter.h"
 
 #include <algorithm>
 
@@ -556,14 +557,48 @@ void JZTableWidget::updateContentSize()
     setContentSize(m_totalW, hh + m_rowHeight * (int)m_grid.size());
 }
 
+JZStyleSet JZTableWidget::uaStyle() const
+{
+    // 默认表体白底 (与改造前一致)
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor(0xff, 0xff, 0xff));
+    return s;
+}
+
+JZStyleSet JZTableWidget::uaStyleFor(const std::string& part) const
+{
+    JZStyleSet s;
+    if (part == "header") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0xe8, 0xe8, 0xe8));
+        s.color = JZOptional<JZColor>::Some(JZColor::Black);                    // 表头文字
+        s.borderColor = JZOptional<JZColor>::Some(JZColor(0xbb, 0xbb, 0xbb));  // 列分隔线
+    } else if (part == "grid") {
+        s.borderColor = JZOptional<JZColor>::Some(JZColor(0x44, 0x44, 0x44));
+    } else if (part == "cell-selected") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0x33, 0x66, 0xcc));
+        s.color = JZOptional<JZColor>::Some(JZColor::White);                    // 选中行文字
+    }
+    return s;
+}
+
+std::vector<std::string> JZTableWidget::styleProps() const
+{
+    std::vector<std::string> v = JZWidget::styleProps();
+    v.push_back("color");   // 普通单元格文字色
+    return v;
+}
+
 // 内置默认绘图: 背景(选中/普通) + 图标 + 文本 + 列/行分隔线
 void JZTableWidget::defaultPaint(JZPainter& p, const JZRect& rect, JZTableWidgetItem* item, int row, int col)
 {
     // 选中态: SelectItems 看当前格; SelectRows 看当前行(整行同一个选中态, 文字也用白字)
     bool sel = (m_selBehavior == SelectRows) ? (row == m_curRow)
                                              : (row == m_curRow && col == m_curCol);
+    JZStyleSet cellSel = styleFor("cell-selected");
+    JZStyleSet grid = styleFor("grid");
     if (sel && m_selBehavior == SelectItems)
-        p.fillRect(rect.x(), rect.y(), rect.width(), rect.height(), JZColor(0x33, 0x66, 0xcc));
+        p.fillRect(rect.x(), rect.y(), rect.width(), rect.height(),
+                   cellSel.background.valueOr(JZColor(0x33, 0x66, 0xcc)));
     // (SelectRows 的整行选中带由 paintEvent 一次性铺满视口宽, 这里不再逐格填)
     // 未选中: 不填充, 透出白底, 黑字
 
@@ -578,14 +613,17 @@ void JZTableWidget::defaultPaint(JZPainter& p, const JZRect& rect, JZTableWidget
             textX = ix + iconSize + 4;
         }
 
-        JZBrush brush; brush.setColor(sel ? JZColor::White : JZColor::Black); p.setBrush(brush);
-        JZFont font(13); p.setFont(font);
+        JZBrush brush;
+        brush.setColor(sel ? cellSel.color.valueOr(JZColor::White)
+                           : style().color.valueOr(JZColor::Black));
+        p.setBrush(brush);
+        JZFont font = JZStylePainter::font(style(), 13); p.setFont(font);
         int ty = rect.y() + JZFontMetrics::centerY(font, rect.height());
         p.drawText(textX, ty, item->text().c_str());
     }
 
     // 列/行分隔线
-    JZPen pen(JZColor(0x44, 0x44, 0x44), 1); p.setPen(pen);
+    JZPen pen(grid.borderColor.valueOr(JZColor(0x44, 0x44, 0x44)), 1); p.setPen(pen);
     p.drawLine(rect.x(), rect.y(), rect.x() + rect.width(), rect.y());
     p.drawLine(rect.x() + rect.width() - 1, rect.y(),
                rect.x() + rect.width() - 1, rect.y() + rect.height());
@@ -598,10 +636,11 @@ void JZTableWidget::paintHeader(JZPainter& p)
     int viewW = viewportWidth();
     int hh = headerHeight();
 
-    p.fillRect(0, 0, width(), hh, JZColor(0xe8, 0xe8, 0xe8));
+    JZStyleSet hs = styleFor("header");
+    p.fillRect(0, 0, width(), hh, hs.background.valueOr(JZColor(0xe8, 0xe8, 0xe8)));
 
-    JZBrush brush; brush.setColor(JZColor::Black); p.setBrush(brush);
-    JZFont font(13); p.setFont(font);
+    JZBrush brush; brush.setColor(hs.color.valueOr(JZColor::Black)); p.setBrush(brush);
+    JZFont font = JZStylePainter::font(hs, 13); p.setFont(font);
 
     for (int c = 0; c < m_cols; c++) {
         int cx = colX(c) - sx;
@@ -611,7 +650,7 @@ void JZTableWidget::paintHeader(JZPainter& p)
         std::string txt = (c < (int)m_headerLabels.size()) ? m_headerLabels[c] : "";
         p.drawText(cx + 4, JZFontMetrics::centerY(font, hh), txt.c_str());
 
-        JZPen pen(JZColor(0xbb, 0xbb, 0xbb), 1); p.setPen(pen);
+        JZPen pen(hs.borderColor.valueOr(JZColor(0xbb, 0xbb, 0xbb)), 1); p.setPen(pen);
         p.drawLine(cx + cw, 1, cx + cw, hh - 1);
     }
 
@@ -627,6 +666,10 @@ void JZTableWidget::paintEvent(JZPainterEvent* event)
 {
     JZPainter p(this);
 
+    // 盒子层: 表体底色/边框由样式驱动 (UA 默认白), 表头随后覆盖顶部
+    JZStylePainter::drawBox(p, style(), rect());
+    JZStyleSet cellSel = styleFor("cell-selected");
+
     int sx = scrollX();
     int sy = scrollY();
     int viewW = viewportWidth();
@@ -636,10 +679,7 @@ void JZTableWidget::paintEvent(JZPainterEvent* event)
     int rh = m_rowHeight;
     int hh = headerHeight();
 
-    // ---- 可见表体 ----
-    // 表体白底 (表头以下区域, 铺满整宽含滚动条带宽), 未选中单元格透出白底
-    if (cols > 0)
-        p.fillRect(0, hh, width(), std::max(0, height() - hh), JZColor::White);
+    // ---- 可见表体 ---- (底色已由 drawBox 绘出, 未选中单元格透出该底色)
 
     if (cols > 0 && rows > 0) {
         int firstCol = 0;
@@ -663,7 +703,8 @@ void JZTableWidget::paintEvent(JZPainterEvent* event)
                 int cy = hh + r * rh - sy;
                 int y0 = std::max(cy, hh);
                 if (cy + rh > y0)
-                    p.fillRect(0, y0, viewW, cy + rh - y0, JZColor(0x33, 0x66, 0xcc));
+                    p.fillRect(0, y0, viewW, cy + rh - y0,
+                               cellSel.background.valueOr(JZColor(0x33, 0x66, 0xcc)));
             }
             for (int c = firstCol; c <= lastCol; c++) {
                 int cx = m_colOffsets[c] - sx;

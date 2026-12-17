@@ -1,0 +1,11 @@
+{
+  "name": "smoke_max_round_wrapup",
+  "purpose": "maxRounds=10 wrapUp 冒烟: 假 LLM 每轮给一个 get_datetime 调用, 逼到 10 轮; 期望禁工具+注入总结后正常收尾(status=success)而非 maxRound 报错。跑法: 先起 setup_mock.py(18741), test_llm.json 指向该端口, 再跑本用例; 外部查 /health 的 sawWrap/toolCalls。",
+  "prompt": "请反复调用 get_datetime 工具查看当前时间, 直到系统要求你总结为止; 每次调用后简短说明。",
+  "maxAttempts": 1,
+  "timeout": 90,
+  "config": {
+    "maxRounds": 10,
+    "maxRoundPolicy": "wrapUp"
+  }
+}

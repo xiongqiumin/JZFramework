@@ -11,7 +11,7 @@ C++14 + CMake 的跨端基础框架。一套代码里同时有：
 ## 快速开始
 
 前置：**VS2022（MSVC x64）+ CMake ≥ 3.10 + Python3**（构建期有代码生成步骤）。
-UI 与游戏部分（`JZWidget` / `JZGame` / `JZEmulator`）只有 Windows 实现；其余模块在代码里保留了
+UI 与游戏部分（`JZWidget` / `JZGame`）只有 Windows 实现；其余模块在代码里保留了
 Linux/macOS 与 ESP32(FreeRTOS) 分支（`JZ_OS_LINUX` / `JZ_OS_FREE_RTOS`），但本仓库的构建脚本与 CI
 目前都只按 Windows 维护。
 
@@ -78,9 +78,7 @@ exe 只有两个落点：
 | `JZAudio` | 音频采集/播放 |
 | `JZCamera` | 摄像头取帧 |
 | `JZSerialPort` `JZGpio` `JZSensor` | 串口、GPIO、传感器（均带 ESP32 驱动实现） |
-| `JZCv` | 视觉/OCR（OpenCV + ONNX Runtime，PaddleOCR；单例模块，C++17） |
 | `JZComputerUse` | 屏幕/鼠标/键盘操作后端（含虚拟桌面） |
-| `JZEmulator` | GBA 画面控件（mGBA 核心，外部 `mgba_host.dll`） |
 
 **UI 与游戏**
 
@@ -168,9 +166,8 @@ QuickJS-ng（仅 ESM），TS 包按固定 5 步部署（包目录、`builtinModu
 | VS2022 / MSVC x64 | Windows 构建 | — |
 | Python3 | 构建期代码生成 | 缺失直接报错 |
 | OpenSSL | TLS（`MG_TLS_OPENSSL`） | 框架已内置链接 |
-| OpenCV + ONNX Runtime | `JZCv`（OCR） | 找不到就不建该模块 |
+| ONNX Runtime | `__jz.onnx`（脚本跑自己的 .onnx） | 找不到就退化为 available()=false |
 | PDFium（`-DJZ_PDFIUM_DIR=`） | `jzpdf` | 留空则只有 docx/xlsx 可用 |
-| `mgba_host.dll`（`-DJZ_MGBA_DIR=`） | `JZEmulator` | 找不到就不建该模块 |
 
 ## 约定（读代码前值得知道）
 

@@ -392,15 +392,22 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
 
         if (getFileList(remote_path, fileList, fileMd5List, true))
         {
-            //删除无用的                
+            // req->fileList/fileList 都是相对 root 的路径; getFileList 返回的 fileList 是绝对路径。
+            // 只把"用于比对"的那份转成绝对路径, 不要原地改写 req->fileList —— 它后面还要作为
+            // task->fileList 交给 sendFileReq, 那里会再 fullPath() 一次。绝对值再过一次 fullPath
+            // 会去掉盘符/前导斜杠后重新拼到 root 下, 造成双层路径(实测文件落到 root/root/...)且
+            // 删不掉多余文件。
+            vector<string> absReqList;
+            absReqList.reserve(req->fileList.size());
             for (size_t i = 0; i < req->fileList.size(); i++)
-                req->fileList[i] = fullPath(req->fileList[i]);
+                absReqList.push_back(fullPath(req->fileList[i]));
 
+            // 删除远端多余文件(fileList[i] 已是绝对路径, 不能再用 fullPath())
             for (size_t i = 0; i < fileList.size(); i++)
-            {                
-                if (!vec_contains(req->fileList, fileList[i]))
+            {
+                if (!vec_contains(absReqList, fileList[i]))
                 {
-                    string local_path = fullPath(fileList[i]);
+                    const string &local_path = fileList[i];
                     if (!JZFile::exists(local_path))
                         continue;
 
@@ -419,7 +426,8 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
 
             for (size_t remote_idx = 0; remote_idx < req->fileList.size(); remote_idx++)
             {
-                int local_idx = vec_indexOf(fileList, req->fileList[remote_idx]);
+                int local_idx = vec_indexOf(fileList, absReqList[remote_idx]);
+                // task->fileList 保持相对路径, 由 sendFileReq 统一 fullPath 一次
                 task->fileList.push_back(req->fileList[remote_idx]);
                 if (local_idx != -1 && fileMd5List[local_idx] == req->fileMd5List[remote_idx])
                     task->fileMd5List.push_back("pass");

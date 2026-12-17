@@ -268,6 +268,126 @@ bool renamePath(const string &inputRoot, const string &inputPath, const string &
     return true;
 }
 
+// copy/move 共用的目标解析: 源与目标目录都必须在 root 内, 目标名单层, 不允许覆盖。
+static bool resolveCopyTarget(const string &inputRoot, const string &inputPath,
+                              const string &inputDstDir, const string &name,
+                              string &src, string &dst, string &error)
+{
+    error.clear();
+    src.clear();
+    dst.clear();
+
+    const string root = codeNormalizePath(inputRoot);
+    src = codeNormalizePath(inputPath);
+    string dstDir = codeNormalizePath(inputDstDir);
+    if (dstDir.empty())
+        dstDir = root;                 // 粘贴到工作区根
+    const string targetName = name.empty() ? JZFileInfo(src).fileName() : name;
+
+    if (root.empty() || src.empty())
+    {
+        error = "缺少 root / path";
+        return false;
+    }
+    if (!pathInRoot(root, src))
+    {
+        error = "只能操作工作区内的东西\n工作区: " + root;
+        return false;
+    }
+    if (src == root)
+    {
+        error = "不能操作工作区根目录";
+        return false;
+    }
+    if (!pathInRoot(root, dstDir))
+    {
+        error = "目标目录必须在工作区内\n工作区: " + root;
+        return false;
+    }
+    if (!validEntryName(targetName))
+    {
+        error = "名字不能带路径分隔符, 也不能是 . 或 ..";
+        return false;
+    }
+
+    JZFileInfo info(src);
+    if (!info.exists())
+    {
+        error = "不存在: " + src;
+        return false;
+    }
+    JZFileInfo dirInfo(dstDir);
+    if (!dirInfo.exists() || !dirInfo.isDir())
+    {
+        error = "目标目录不存在: " + dstDir;
+        return false;
+    }
+
+    dst = dstDir + "/" + targetName;
+    if (dst == src)
+    {
+        error.clear();
+        return false;                 // 原地粘贴: 调用方当成功, 不重复报错
+    }
+    if (JZFileInfo(dst).exists())
+    {
+        error = "目标已存在: " + dst;
+        return false;
+    }
+    return true;
+}
+
+bool copyTo(const string &inputRoot, const string &inputPath, const string &dstDir,
+            const string &name, string &outPath, string &error)
+{
+    outPath.clear();
+    string src, dst;
+    if (!resolveCopyTarget(inputRoot, inputPath, dstDir, name, src, dst, error))
+    {
+        if (error.empty())
+            outPath = src;            // 原地粘贴: 当作成功
+        return error.empty();
+    }
+
+    JZFileInfo info(src);
+    string copyError;
+    const bool ok = info.isDir()
+        ? JZDir::copyRecursively(src, dst, false, &copyError)
+        : JZFile::copy(src, dst, false, &copyError);
+    if (!ok)
+    {
+        error = "复制失败" + (copyError.empty() ? string() : (": " + copyError));
+        return false;
+    }
+    outPath = dst;
+    return true;
+}
+
+bool moveTo(const string &inputRoot, const string &inputPath, const string &dstDir,
+            const string &name, string &outPath, string &error)
+{
+    outPath.clear();
+    string src, dst;
+    if (!resolveCopyTarget(inputRoot, inputPath, dstDir, name, src, dst, error))
+    {
+        if (error.empty())
+            outPath = src;            // 原地粘贴: 当作成功
+        return error.empty();
+    }
+
+    JZFileInfo info(src);
+    string moveError;
+    const bool ok = info.isDir() ? JZDir::rename(src, dst, &moveError)
+                                 : JZFile::rename(src, dst, &moveError);
+    if (!ok)
+    {
+        error = "移动失败" + (moveError.empty() ? string() : (": " + moveError));
+        return false;
+    }
+    outPath = dst;
+    return true;
+}
+
 bool remove(const string &inputRoot, const string &inputPath, string &error)
 {
     error.clear();

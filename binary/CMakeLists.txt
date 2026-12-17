@@ -2,7 +2,7 @@
 # 发布 exe 的输出目录：统一在 <build>/binary/bin/<CONFIG>
 #
 # 只有**要发布的那些** exe 列在文件末尾那张清单里（它们 + 随附的 js_wrapper / ts_compiler /
-# example / OpenCV 等 DLL 就是发版、拷机器要打包的一整套，见 tools/release/publish.py）。
+# example 等就是发版、拷机器要打包的一整套，见 tools/release/publish.py）。
 # 测试 / 评测 exe（binary/agent_cli/test/agent_cli_test.cpp）**不进这张表**：
 # 它们与 test/ 下的测试、tools/ 里的
 # 开发工具一起，统一输出到 <build>/test/bin/<配置>（根 CMakeLists 的 JZ_TEST_BIN_DIR，
@@ -61,7 +61,7 @@ list(APPEND JZ_JS_DEPS ${JZ_TYPE_FILES})
 file(GLOB JZ_JS_DIST_FILES CONFIGURE_DEPENDS "${JZ_WRAP_SRC}/*/dist/index.js")
 list(APPEND JZ_JS_DEPS ${JZ_JS_DIST_FILES})
 # ⚠ 新建一个包目录(index.ts / types/)之后, 上面的 GLOB **不一定当场生效** ——
-#   实测(cv/onnx/ocr 三个包): 新包没进 DEPENDS ⇒ stamp 不失效 ⇒ exe 边根本没有那个包,
+#   实测(onnx/audio 等包): 新包没进 DEPENDS ⇒ stamp 不失效 ⇒ exe 边根本没有那个包,
 #   而 JS 侧 `import '新包'` 会**静默退出**(code_runtime 连报错都不打, 只给退出码 1, 很难查)。
 #   遇到"新加的包没生效": 先 `cmake -S . -B build` 重新 configure; 还不行就删掉
 #   ${JZ_JS_STAMP} 强制重跑打包。

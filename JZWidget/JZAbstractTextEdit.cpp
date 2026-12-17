@@ -6,6 +6,7 @@
 #include "JZUtf8Iterator.h"
 
 #include "JZPainter.h"
+#include "JZStylePainter.h"
 #include "JZFontMetrics.h"
 #include "JZMouseEvent.h"
 #include "JZKeyEvent.h"
@@ -1489,6 +1490,26 @@ void JZAbstractTextEdit::resizeEvent(JZResizeEvent*)
     ensureCursorVisible();       // 高度变化后光标行可能滚出可视区
 }
 
+// ==================== 样式 ====================
+
+JZStyleSet JZAbstractTextEdit::uaStyle() const
+{
+    // 与改造前硬编码一致: 白底 / #C0C4CC 1px 边框 / 3px 圆角 / #202020 字
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor(0xFF, 0xFF, 0xFF));
+    s.setBorder(JZColor(0xC0, 0xC4, 0xCC), 1);
+    s.radius = 3;
+    s.color = JZOptional<JZColor>::Some(JZColor(0x20, 0x20, 0x20));
+    return s;
+}
+
+std::vector<std::string> JZAbstractTextEdit::styleProps() const
+{
+    std::vector<std::string> v = JZWidget::styleProps();
+    v.push_back("color");   // 文本颜色
+    return v;
+}
+
 // ==================== 绘制 ====================
 
 void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
@@ -1497,15 +1518,16 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
     const int w = width();
     const int h = height();
 
-    // 外框: 聚焦时高亮
+    // 盒子层 (背景/边框/圆角) 由样式驱动; 聚焦时边框高亮 (等价原硬编码 #2A7FFF 2px)
     const bool focused = hasFocus();
-    p.setBrush(JZBrush(JZColor(0xFF, 0xFF, 0xFF)));
-    p.setPen(JZPen(focused ? JZColor(0x2A, 0x7F, 0xFF) : JZColor(0xC0, 0xC4, 0xCC),
-                   focused ? 2 : 1));
-    p.drawRoundRect(0, 0, w, h, 3);
+    JZStyleSet s = style();
+    if (focused && s.borderColor.isSome())
+        s.setBorder(JZColor(0x2A, 0x7F, 0xFF), 2);
+    JZStylePainter::drawBox(p, s, rect());
 
-    JZFont font(kFontPixelSize);
+    JZFont font = JZStylePainter::font(s, kFontPixelSize);
     p.setFont(font);
+    const JZColor textColor = s.color.valueOr(JZColor(0x20, 0x20, 0x20));
 
     const int lead  = JZFontMetrics::internalLeading(font);
     const int visH  = JZFontMetrics::visualHeight(font);   // textHeight - internalLeading
@@ -1619,7 +1641,7 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
                                    JZColor(0xFF, 0xFF, 0xFF));
                 } else if (s.isEmoji()) {
                     // emoji 图集里没有这张图: 退回主字体绘制该 emoji 文本
-                    p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
+                    p.setPen(JZPen(textColor, 1));
                     p.drawText(xs, yText, s.emoji.c_str());
                 }
                 continue;
@@ -1641,12 +1663,12 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
                     if (compX0 > xs) {
                         const int cpCount = cpCountForWidth(u8, font, compX0 - xs);
                         if (cpCount > 0) {
-                            p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
+                            p.setPen(JZPen(textColor, 1));
                             p.drawText(xs, yText, cpSlice(segText, 0, cpCount).c_str());
                         }
                     }
                 } else {
-                    p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
+                    p.setPen(JZPen(textColor, 1));
                     p.drawText(xs, yText, u8.c_str());
                 }
                 continue;
@@ -1658,7 +1680,7 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
             const int a = std::max(ssIn, segA);
             const int b = std::min(seIn, segB);
 
-            p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
+            p.setPen(JZPen(textColor, 1));
             if (a > segA)
                 p.drawText(xs, yText, cpSlice(segText, 0, a - segA).c_str());
 
@@ -1666,7 +1688,7 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
                 p.setPen(JZPen(JZColor(0xFF, 0xFF, 0xFF), 1));
                 p.drawText(xs + JZFontMetrics::textWidth(u8, font, a - segA), yText,
                            cpSlice(segText, a - segA, b - a).c_str());
-                p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
+                p.setPen(JZPen(textColor, 1));
             }
 
             if (b < segB)
@@ -1677,7 +1699,7 @@ void JZAbstractTextEdit::paintEvent(JZPainterEvent*)
         // 组字串画在光标所在行 (密码模式按掩码显示); 起点走 xOfIndex 以兼容图片
         if (i == compLine && compW > 0) {
             drawComposition(p, compX, yText, bTop, visH, dispComp);
-            p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
+            p.setPen(JZPen(textColor, 1));
         }
     }
 

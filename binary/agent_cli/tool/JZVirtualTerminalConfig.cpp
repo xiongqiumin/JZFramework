@@ -8,6 +8,11 @@
 #include <cctype>          // isalpha / toupper
 #include <cstdlib>         // getenv(TEMP / TMP / TMPDIR / ProgramFiles / USERPROFILE)
 #include <cstring>         // strcmp
+#ifdef _WIN32
+#  include <process.h>     // _getpid: /proc/self 的 MSYS 语义
+#else
+#  include <unistd.h>      // getpid
+#endif
 
 using namespace std;
 
@@ -167,6 +172,179 @@ string codeBashPathToWindows(const string &input, const vector<string> &tempDirs
     (void)tempDirs;
 #endif
     return input;                   // /dev/*、/proc/* 这类虚拟路径: 不翻
+}
+
+// ---- 原生程序 argv 的 MSYS/Git-Bash 风格转换 ----
+// 与 codeBashPathToWindows 的区别: 这里是"启动原生 Windows 程序时 MSYS 运行时对 argv 干的事",
+// 不只看盘符挂载。Git Bash 实测(把参数喂给 Windows 版 python 看 sys.argv):
+//   /FI -> <GitRoot>/FI          //FI -> /FI          ///FI -> //FI
+//   /c/x -> C:/x                 //c/x -> 原样(UNC)  /c:/x -> c:/x
+//   /usr/bin/ls -> <GitRoot>/usr/bin/ls
+//   --out=/foo -> --out=<GitRoot>/foo     -I/foo -> -I<GitRoot>/foo
+//   /usr/bin:/bin -> <GitRoot>\usr\bin;<GitRoot>\usr\bin
+//   URL(http://...)、含 ';' 的 Windows 路径表、相对路径、C:/... 一律不动。
+// 实现按 msys2-runtime/winsup/cygwin/msys2_path_conv.cc 的分类顺序, 但只处理
+// **单个 argv**: 词法/引号已由 JZShell 做完, 不会再改引号和空格。
+namespace
+{
+inline bool argIsAsciiAlpha(char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+string argSlashesToForward(const string &s)
+{
+    string out = s;
+    for (char &c : out)
+        if (c == '\\')
+            c = '/';
+    return out;
+}
+
+// 单个 POSIX 根路径: 先走挂载表(/c /tmp /usr...), 没挂上的(/foo)按 Git Bash 落到 Git 安装根。
+string argRootedToWin(const string &s)
+{
+    if (s == "/dev/null")
+        return "nul";
+    // MSYS 把 /proc/self 绑定到自己进程的 PID(实测 Git Bash: /proc/self/status -> /proc/<pid>/status)。
+    if (s.compare(0, 11, "/proc/self/") == 0)
+    {
+#ifdef _WIN32
+        return "/proc/" + to_string(_getpid()) + s.substr(10);
+#else
+        return "/proc/" + to_string(getpid()) + s.substr(10);
+#endif
+    }
+    // /tmp 要用真实临时目录表(不传的话 codeBashPathToWindows 会落到 GitRoot/tmp)。
+    const string conv = codeBashPathToWindows(s, zoneTempDirs());
+    if (conv != s)
+        return conv;
+
+    const string git = codeGitRoot();
+    if (git.empty())
+        return s;
+    if (s == "/")
+        return git + "/";
+    return git + s;
+}
+
+// POSIX 路径表: ":" 分隔, 每段单独转, 用 ";" 拼回。URL 里的 "://" 不算分隔符。
+string argPathListToWin(const string &s)
+{
+    string out;
+    string item;
+    for (size_t i = 0; i < s.size(); i++)
+    {
+        const char c = s[i];
+        const bool isSep = (c == ':' && !(i > 0 && s[i - 1] == ':') &&
+                            !(i + 2 < s.size() && s[i + 1] == '/' && s[i + 2] == '/'));
+        if (!isSep)
+        {
+            item += c;
+            continue;
+        }
+        string part = codeBashArgToWindows(item);   // 声明见头文件
+        for (char &ch : part)
+            if (ch == '/')
+                ch = '\\';
+        out += part + ";";
+        item.clear();
+    }
+    if (!item.empty())
+    {
+        string part = codeBashArgToWindows(item);
+        for (char &ch : part)
+            if (ch == '/')
+                ch = '\\';
+        out += part;
+    }
+    return out;
+}
+} // namespace
+
+string codeBashArgToWindows(const string &arg)
+{
+#ifdef WIN32
+    if (arg.empty())
+        return arg;
+
+    // URL: 原样(只把反斜杠扶正, 与 MSYS url_convert 一致)
+    if (arg.find("://") != string::npos)
+        return argSlashesToForward(arg);
+
+    // Windows 路径表: 含 ';' 就不动
+    if (arg.find(';') != string::npos)
+        return arg;
+
+    // Windows 盘符路径: C:\... / C:/...
+    if (arg.size() >= 2 && argIsAsciiAlpha(arg[0]) && arg[1] == ':' &&
+        (arg.size() == 2 || arg[2] == '/' || arg[2] == '\\'))
+        return arg;
+
+    // MSYS 对"两个前导反斜杠"也当转义开关处理: \\server\share -> \server\share(实测 Git Bash)。
+    // 后面还有 '/' 的才是 UNC, 保持原样。
+    if (arg.size() >= 2 && arg[0] == '\\' && arg[1] == '\\' &&
+        arg.find('/', 2) == string::npos)
+        return arg.substr(1);
+
+    if (arg[0] == '/')
+    {
+        // /C:/... /C:\... 是"转义的 Windows 路径": 去掉最前面的 '/'
+        if (arg.size() >= 3 && argIsAsciiAlpha(arg[1]) && arg[2] == ':')
+            return argSlashesToForward(arg.substr(1));
+        if (arg.size() >= 3 && arg[1] == '.' && arg[2] == '.')
+            return arg;
+
+        // 两个或更多前导 '/': UNC 原样; 否则吃掉一个 '/'(//FI -> /FI)
+        if (arg.size() >= 2 && arg[1] == '/')
+        {
+            // MSYS 顺序: "///" 先判 ESCAPED_PATH(吃掉一个 '/'), 然后才判 UNC。
+            if (arg.size() >= 3 && arg[2] == '/')
+                return argSlashesToForward(arg.substr(1)); // ///FI -> //FI
+            const size_t third = arg.find('/', 2);
+            if (third != string::npos)
+                return argSlashesToForward(arg);       // //server/share(UNC)
+            return argSlashesToForward(arg.substr(1)); // //FI / //
+        }
+
+        // 路径表 /usr/bin:/bin, 或 POSIX 根路径
+        for (size_t i = 1; i < arg.size(); i++)
+        {
+            if (arg[i] != ':')
+                continue;
+            if (i + 1 >= arg.size())
+                break;
+            const char n = arg[i + 1];
+            if (n == '/' || n == ':' || n == '.')
+                return argPathListToWin(arg);
+        }
+        return argRootedToWin(arg);
+    }
+
+    // -I/foo / -D/foo: '-X' 之后的根路径按同样规则转
+    if (arg.size() >= 3 && arg[0] == '-' && argIsAsciiAlpha(arg[1]) && arg[2] == '/')
+    {
+        const size_t comma = arg.find(',', 2);
+        if (comma == string::npos)
+            return arg.substr(0, 2) + codeBashArgToWindows(arg.substr(2));
+    }
+
+    // --out=/foo: '=' 右边按同样规则转
+    const size_t eq = arg.find('=');
+    if (eq != string::npos && eq + 1 < arg.size())
+        return arg.substr(0, eq + 1) + codeBashArgToWindows(arg.substr(eq + 1));
+
+    // 普通 POSIX 路径表 a:/b:/c
+    for (size_t i = 1; i + 1 < arg.size(); i++)
+    {
+        if (arg[i] == ':' && (arg[i + 1] == '/' || arg[i + 1] == ':' || arg[i + 1] == '.'))
+            return argPathListToWin(arg);
+    }
+    return arg;
+#else
+    (void)arg;
+    return arg;
+#endif
 }
 
 bool codeLooksLikeBashPath(const string &input)

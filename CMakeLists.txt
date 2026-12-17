@@ -4,6 +4,15 @@ project(JZFramework C CXX ASM)
 set(CMAKE_CXX_STANDARD 14)
 
 # ---------------------------------------------------------------------------
+# 无 OpenSSL 平台(交叉编译到没有 OpenSSL dev 的目标, 如 aarch64): 命令行传
+#   -DJZ_NO_OPENSSL=ON
+# 打开。JZCore 的 SHA256/ChaCha20-Poly1305 走内置 Portable 实现(JZNet 包协议
+# 两端逐字节一致), 4 个 EVP-only 算法源文件整体排除, mongoose 不启用 OpenSSL TLS。
+# WASM/Android 分支下面直接 return, 由各自 cmake 文件处理, 与本选项无关。
+# ---------------------------------------------------------------------------
+option(JZ_NO_OPENSSL "Build without OpenSSL (use JZCore portable crypto)" OFF)
+
+# ---------------------------------------------------------------------------
 # 非 Windows 平台的独立构建分支: 由命令行 -DBUILD_WASM=ON / -DBUILD_ANDROID=ON 打开。
 # 不声明 option() —— 只在命令行传入, 不进 cmake-gui 的缓存选项列表。
 #
@@ -112,9 +121,6 @@ if (JZ_ENABLE_ASAN)
 endif()
 
 #module list
-# 注: JZCv(视觉/OCR) **不在这个普通模块列表里** —— 它要求 C++17 且依赖 OpenCV/ONNX Runtime,
-#     以**单例模块**形式加入(见文件末尾的 JZ_SINGLE_MODULES)。放进普通模块会把它的源码编进
-#     JZFramework(全局 C++14) 里, 既编不过也污染核心库。
 set(JZ_MODULE_LIST JZCore JZNet JZAgent JZAudio JZCamera JZCoroutine JZCrashReport
         JZFrp JZGpio JZHttpServer JZJson JZDatabase JZMcpServer JZModbus JZNode
         JZOTA JZSensor JZSerialPort JZTest JZCompress JZXml JZDocument JZJSEngine)
@@ -135,30 +141,13 @@ set(JZ_SHARED_MODULES "")
 
 include(JZFramework.cmake)
 
-# JZCv(视觉/OCR) 依赖 OpenCV + ONNX Runtime (在上面的 include 里已探测), 缺任一就不建它。
-# 它以**单例模块**形式加入: 自己一个 target ⇒ 能单独用 C++17(OCR 内核要求), 不污染核心库。
-set(JZ_SINGLE_MODULES "")
-if(JZ_OPENCV_FOUND AND JZ_ONNXRUNTIME_FOUND)
-    list(APPEND JZ_SINGLE_MODULES JZCv)
-endif()
-
 # JZGame: Windows 专属(JZWidget 只有 Windows 实现), 依赖 JZWidget —— 模块自己的 .cmake
 # 还会再检查一次, 缺依赖时只跳过、不建空 DLL。
 if(WIN32)
     list(APPEND JZ_SHARED_MODULES JZGame)
 endif()
 
-# JZEmulator(GBA 画面控件) 要 JZWidget + 外部的宿主 DLL mgba_host.dll(见 JZEmulator/JZEmulator.cmake)。
-# 这里只做"那个 DLL 在不在"的粗判; 精细的探测/接线由 JZEmulator.cmake 与 jz_emulator_enable() 负责。
-# 注: 这里只能判 WIN32 —— HAS_JZWidget 要等进 jzframework_use_modules 之后才导出。
-set(JZ_MGBA_DIR "" CACHE PATH
-    "mgba_host.dll 所在目录(含它的 MinGW 运行库)")
-if(WIN32 AND EXISTS "${JZ_MGBA_DIR}/mgba_host.dll")
-    list(APPEND JZ_SINGLE_MODULES JZEmulator)
-endif()
-
 jzframework_use_modules(${JZ_MODULE_LIST}
-    SINGLE_MODULES ${JZ_SINGLE_MODULES}
     SHARED_MODULES ${JZ_SHARED_MODULES})
 # TLS 后端: 用系统 OpenSSL(mongoose 的 MG_TLS_OPENSSL 分支)而不是内置实现。
 # 内置实现只支持 P-256 与 RSA —— 证书链里出现 P-384 会直接 "reject secp386 for now"
@@ -166,7 +155,9 @@ jzframework_use_modules(${JZ_MODULE_LIST}
 # OpenSSL 已由 cmake/openssl.cmake 链接到 JZFramework(PUBLIC), 改这一行即可切换。
 # ⚠ 影响框架内所有 TLS(HTTPS 服务端 / WSS / MQTTS / TCP+TLS / HTTP 客户端), 改后请跑
 #   test_https / test_net_* 回归; 运行期需要 libssl-3-x64.dll / libcrypto-3-x64.dll(已在 PATH)。
-target_compile_definitions(JZFramework PRIVATE MG_TLS=MG_TLS_OPENSSL)
+if(NOT JZ_NO_OPENSSL)
+    target_compile_definitions(JZFramework PRIVATE MG_TLS=MG_TLS_OPENSSL)
+endif()
 
 
 option(BUILD_TEST "Build the JZFramework test suite" ON)

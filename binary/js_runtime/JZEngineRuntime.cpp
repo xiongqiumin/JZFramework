@@ -10,12 +10,8 @@
 #include "JZJSModbusModule.h"
 #include "JZJSWidgetModule.h"
 #include "JZJSComputerUseModule.h"
-#include "JZJSCvModule.h"
 #include "JZJSOnnxModule.h"
 #include "JZJSAudioModule.h"
-#ifdef JZ_HAS_EMULATOR
-#  include "JZEmulatorViewJs.h"   // 游戏模拟器控件挂到 JS 类层（见该文件头的"依赖方向"说明）
-#endif
 #include "JZJSWorkerModule.h"
 #include "JZPlatform.h"
 #include "JZObject.h"
@@ -201,28 +197,14 @@ bool JZEngineRuntime::initEngine(const string &workDir)
     m_widgetModule = std::make_unique<JZJSWidgetModule>();
     m_widgetModule->initEngine(engine);
 
-#ifdef JZ_HAS_EMULATOR
-    // 游戏模拟器控件(JZEmulatorView)：它在独立模块里（依赖方向 JZEmulator → JZFramework），
-    // 所以"JS 类定义"在框架的 widget 包里、"方法挂载"由这里显式调一次。
-    // ⚠ 必须在上面 initEngine 之后 —— 那时全局类才存在，否则 mountTransparentClass 静默跳过。
-    jzRegisterEmulatorView(engine);
-#endif
-
     // computer use：__jz.computeruse.*（点击/按键/截图/match + 布局通道 layoutTree/waitStable/launch）。
     // 挂在这里而不是 net/core 里：它要用 JZWidget 的语义树(dumpSemanticTree)与 JZScreenShot，
     // 属于"宿主能力"而不是语言运行时能力。⚠ 必须在 worker 之前装(见下面 net 覆盖 __jz 的说明)。
     m_computerUseModule = std::make_unique<JZJSComputerUseModule>();
     m_computerUseModule->initEngine(engine);
 
-    // OpenCV 图像处理：__jz.cv.*（滤波/颜色转换/形态学/阈值/轮廓/绘制...，见 JZJSCvModule.h）。
-    // 和 computeruse 一样是"宿主能力"，挂在同一层；JS 侧适配层在 js_wrapper/cv。
-    // ⚠ 没编 OpenCV 的构建（JZ_CU_OPENCV 未定义）也照样装这个模块 —— 它退化成"一律报未编入"，
-    //   于是脚本能明确问出 available()=false，而不是 import 直接失败（形状不一致更难查）。
-    m_cvModule = std::make_unique<JZJSCvModule>();
-    m_cvModule->initEngine(engine);
-
     // ONNX Runtime 推理：__jz.onnx.*（加载任意 .onnx、看输入输出、喂张量拿张量，见 JZJSOnnxModule.h）。
-    // 与 cv 一样"没编也照样装" —— 退化成一律报未编入, 于是脚本能明确问出 available()=false,
+    // "没编也照样装" —— 退化成一律报未编入, 于是脚本能明确问出 available()=false,
     // 而不是 import 就失败(形状不一致更难查)。
     m_onnxModule = std::make_unique<JZJSOnnxModule>();
     m_onnxModule->initEngine(engine);
@@ -301,11 +283,6 @@ void JZEngineRuntime::shutdownEngine()
     {
         m_computerUseModule->deinitEngine();
         m_computerUseModule.reset();
-    }
-    if (m_cvModule)
-    {
-        m_cvModule->deinitEngine();     // 会清掉句柄表里挂着的所有 cv::Mat
-        m_cvModule.reset();
     }
     if (m_onnxModule)
     {

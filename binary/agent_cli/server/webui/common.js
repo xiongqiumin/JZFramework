@@ -54,59 +54,40 @@ window.JZ = (function () {
     return '/login' + (p ? '?next=' + encodeURIComponent(p) : '');
   }
 
-  function ensureKickedCss() {
-    if (document.getElementById('jz-kicked-css')) return;
-    var st = document.createElement('style');
-    st.id = 'jz-kicked-css';
-    st.textContent = [
-      '.jz-kicked{position:fixed;inset:0;z-index:2147483000;display:flex;',
-      'align-items:center;justify-content:center;padding:24px;',
-      'background:rgba(23,26,31,.55);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}',
-      '.jz-kicked__box{width:min(420px,100%);box-sizing:border-box;padding:26px 24px 20px;',
-      'border-radius:14px;background:var(--jz-panel,#fff);color:var(--jz-text,#1f2328);',
-      'box-shadow:0 20px 52px rgba(0,0,0,.28);',
-      'font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}',
-      '.jz-kicked__ico{display:flex;align-items:center;justify-content:center;width:40px;height:40px;',
-      'border-radius:50%;margin-bottom:12px;font-size:20px;font-weight:700;',
-      'background:var(--jz-warn-weak,#fff4e0);color:var(--jz-warn,#a86400)}',
-      '.jz-kicked__t{margin:0 0 6px;font-size:16px;font-weight:600}',
-      '.jz-kicked__d{margin:0 0 18px;font-size:13px;color:var(--jz-muted,#6b7280)}',
-      '.jz-kicked__btn{display:block;width:100%;padding:10px 14px;border:0;border-radius:8px;',
-      'cursor:pointer;font:inherit;font-weight:600;color:#fff;background:var(--jz-accent,#2f6fed)}',
-      '.jz-kicked__btn:hover{background:var(--jz-accent-2,#1f5bd0)}',
-      '.jz-kicked__btn:focus-visible{outline:2px solid var(--jz-accent,#2f6fed);outline-offset:2px}',
-      'body.jz-kicked-open{overflow:hidden}'
-    ].join('');
-    document.head.appendChild(st);
+  // 关掉当前还开着的弹窗(原生 <dialog> 在 top layer, 新告警会被它盖住)
+  function closeOpenDialogs() {
+    var opened = document.querySelectorAll('dialog[open], .jz-dialog:not([hidden])');
+    for (var i = 0; i < opened.length; i++) {
+      try {
+        if (opened[i].tagName === 'DIALOG' && typeof opened[i].close === 'function') opened[i].close();
+        else opened[i].hidden = true;
+      } catch (_) {}
+    }
   }
 
   // 同一页只弹一次(长连推帧 + 随后某个请求 401 会各来一次)
   function sessionKicked(reason) {
     if (kickedShown) return;
     kickedShown = true;
+    // SSE 建连时服务端发现根本没带 token(会话已过期/被清), 直接去登录页, 不弹"被顶号"遮罩
+    if (reason === 'none') { location.replace(loginUrl()); return; }
     var byPassword = reason === 'password_changed';
-    ensureKickedCss();
-    var box = document.createElement('div');
-    box.className = 'jz-kicked';
-    box.setAttribute('role', 'alertdialog');
-    box.setAttribute('aria-modal', 'true');
-    box.setAttribute('aria-labelledby', 'jz-kicked-t');
-    box.innerHTML =
-      '<div class="jz-kicked__box">' +
-        '<div class="jz-kicked__ico" aria-hidden="true">!</div>' +
-        '<h2 class="jz-kicked__t" id="jz-kicked-t">' +
-          (byPassword ? '密码已修改' : '账号已在别处登录') + '</h2>' +
-        '<p class="jz-kicked__d">' +
-          (byPassword ? '当前设备已退出登录，请使用新密码重新登录。'
-                      : '当前设备已退出登录，页面不再更新。如果不是你本人的操作，请立即修改密码。') +
-        '</p>' +
-        '<button type="button" class="jz-kicked__btn">重新登录</button>' +
-      '</div>';
-    document.body.appendChild(box);
-    document.body.classList.add('jz-kicked-open');
-    var btn = box.querySelector('.jz-kicked__btn');
-    btn.addEventListener('click', function () { location.replace(loginUrl()); });
-    btn.focus();
+    closeOpenDialogs();
+    // 统一走 JzUI.dialog(原生 <dialog>, 样式全在 web/ui/components.css):
+    // closable/dismissible 关掉 -> 没有 ×/点遮罩/Esc 都关不掉, 只能点"重新登录"。
+    if (window.JzUI && JzUI.dialog) {
+      JzUI.dialog({
+        title: byPassword ? '密码已修改' : '账号已在别处登录',
+        role: 'alertdialog',
+        closable: false,
+        dismissible: false,
+        body: byPassword ? '当前设备已退出登录，请使用新密码重新登录。'
+                         : '当前设备已退出登录，页面不再更新。如果不是你本人的操作，请立即修改密码。',
+        actions: [{ text: '重新登录', value: 'login', kind: 'primary' }]
+      }).then(function () { location.replace(loginUrl()); });
+    } else {
+      location.replace(loginUrl());
+    }
   }
 
   // 会话失效统一入口。reason 已知就直接处理; 不知道(调用点只有 HTTP 状态码)就探一次
@@ -143,28 +124,9 @@ window.JZ = (function () {
   }
 
   function toast(text, kind) {
-    // 优先用共享 UI 框架的实现; 群聊/后台页没引 jz-ui.js 时按同一套 DOM 结构兜底,
-    // 否则裸 .jz-toast 是普通块级元素, 会横向铺满整个 body。
-    if (window.JzUI && typeof JzUI.toast === 'function') {
-      JzUI.toast(text, kind, 2600);
-      return;
-    }
-    let host = document.getElementById('jz-toasts');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'jz-toasts';
-      host.setAttribute('role', 'status');
-      host.setAttribute('aria-live', 'polite');
-      document.body.appendChild(host);
-    }
-    while (host.children.length >= 3) host.removeChild(host.firstChild);
-    const item = document.createElement('div');
-    item.className = 'jz-toast' + (kind ? ' jz-toast--' + kind : '');
-    item.textContent = text;
-    host.appendChild(item);
-    setTimeout(function () {
-      if (item.parentNode) item.parentNode.removeChild(item);
-    }, 2600);
+    // jz-ui.js 已在 app.html 里全局先加载(在 common.js 之前), 这里只转发参数 ——
+    // 不再维护第二份 toast 实现; 没加载时静默(不影响主流程)。
+    if (window.JzUI && typeof JzUI.toast === 'function') JzUI.toast(text, kind, 2600);
   }
 
   // 文件行: 控制台文件树(app.js) 和 群文件(chat.js) 共用这一个"控件"。
@@ -436,21 +398,19 @@ window.JZ = (function () {
     return out;
   }
 
-  // Esc 关闭最上层的弹窗:
-  //   · 原生 <dialog> 用 showModal() 打开时浏览器自己会关(还会发 cancel), 这里不冲突;
-  //   · show() / 非模态, 以及 chat.js / manage.js 用 <div class="jz-dialog" hidden> 手写的
-  //     弹窗, 浏览器不会管 —— 统一在这里兜住(看得见的最上面那个关掉)。
+  // Esc 关闭手写的 div 弹窗(chat.js / manage.js 的 <div class="jz-dialog" hidden>):
+  // 原生 <dialog> showModal() 打开时 Esc 由浏览器处理(cancel/close), 这里不能去 close 它们 ——
+  // 否则不可关的告警(dismissible:false, 靠 preventDefault(cancel) 守住)会被这里强关。
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
-    const nodes = document.querySelectorAll('dialog.jz-dialog[open], .jz-dialog:not([hidden])');
+    const nodes = document.querySelectorAll('.jz-dialog:not(dialog):not([hidden])');
     let top = null;
     for (let i = nodes.length - 1; i >= 0; i--) {
       if (nodes[i].getClientRects().length) { top = nodes[i]; break; }
     }
     if (!top) return;
     e.preventDefault();
-    if (top.tagName === 'DIALOG' && typeof top.close === 'function') top.close();
-    else top.hidden = true;
+    top.hidden = true;
   });
 
   return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks,

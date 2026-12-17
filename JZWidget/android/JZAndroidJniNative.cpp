@@ -8,7 +8,7 @@
 //   · UI 线程(Choreographer) -> nativeFrame(): 只回放业务线程产出的 JZLayer;
 //   · 业务线程(JZAndroidThread)自泵 processEvents + dealPaint, render 时同步等 UI 回放。
 //
-// 状态: 已在 Android 构建(NDK)里验证过; 本机 E:\libs\android-min 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
+// 状态: 已在 Android 构建(NDK)里验证过; 本机 鏈満 Android SDK 鐜 只有 SDK(打包/签名/adb), 没有 NDK —— 改这里需在带 NDK 的环境复核。
 #include "JZAndroidJni.h"
 #include "JZAndroidRenderSync.h"
 

@@ -1039,17 +1039,6 @@ void JZWin32WindowBackend::updateCursor(JZWindow* w)
     if (!target)
         target = w;
 
-    // 全屏蒙版期间: 蒙版下方一律用窗口默认箭头, 不露出下层控件的光标
-    // (如滑块的大小光标); 蒙版自身子控件 (取消按钮) 仍按其生效光标显示。
-    if (w->inputGate() && w->inputGate()->isVisible() && target != w->inputGate()) {
-        bool inGate = false;
-        for (JZWidget* p = target; p; p = p->parentWidget()) {
-            if (p == w->inputGate()) { inGate = true; break; }
-        }
-        if (!inGate)
-            target = w;
-    }
-
     SetCursor(jzCursorHandle(target->cursor().shape()));
 }
 

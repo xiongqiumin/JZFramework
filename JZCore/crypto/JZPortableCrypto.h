@@ -7,8 +7,9 @@
 
 // 纯 C++ 的 SHA-256 / ChaCha20-Poly1305(RFC 8439)，不依赖 OpenSSL。
 //
-// 为什么要有它: wasm(Emscripten sysroot) 没有可编译的 OpenSSL, 而 JZNet 的包加密
-// (JZNetPacketProcessor: key=SHA256, 报文=ChaCha20-Poly1305) 必须两端算得一模一样。
+// 为什么要有它: wasm(Emscripten sysroot)/android(NDK) 没有可编译的 OpenSSL,
+// 而 JZNet 的包加密(key=SHA256, 报文=ChaCha20-Poly1305) 必须两端算得一模一样。
+// JZCore/crypto/JZSha256.cpp 与 JZChaCha20Poly1305.cpp 在无 OpenSSL 时走这份实现。
 // 有 OpenSSL 的构建里这份实现也一起编进来, 由 test_net 的 portableCrypto 用它自证
 // "与 OpenSSL 逐字节一致"(见 test/net/test_portable_crypto.cpp) —— 于是 wasm 侧
 // 用的就是被原生验证过的同一份代码, 不再有"浏览器上算出来的密钥对不对"这种盲区。

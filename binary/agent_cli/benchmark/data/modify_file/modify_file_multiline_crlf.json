@@ -6,6 +6,6 @@
   "timeout": 30,
   "input": "multiline_crlf",
   "setup": "modify_file_multiline_crlf_setup.py",
-  "verify": "python ${data}/modify_file/modify_file_multiline_crlf_verify.py --root ${root}",
+  "verify": { "cmd": "python ${data}/modify_file/modify_file_multiline_crlf_verify.py --root ${root}" },
   "retryHint": "上一次未通过。请重新用 read_file 看清 src/config_demo.txt，再调用 modify_file：old_str 必须是连续两行（alpha 那行 + beta 那行），new_str 在两行之间插入 inserted = 9；整段替换，不要写整个文件，也不要用终端命令改文件。"
 }

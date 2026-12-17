@@ -394,7 +394,6 @@ bool JZVirtualWindow::injectMouse(JZMouseEvent::MouseType type, JZMouseEvent::Bu
         return false;
     const JZPoint global = clientToScreen(JZPoint(x, y));
     JZMouseEvent* ev = new JZMouseEvent(type, button, global, JZPoint(), wheelDelta, modifiers);
-    ev->setProgrammatic(true);       // 与 AI 合成点击同义: 不受输入蒙版屏蔽
     return postToClient(c, ev);       // 投递 (== PostMessage; 见头注释)
 }
 

@@ -2,15 +2,30 @@
 #include "JZWindow.h"
 #include "JZListWidget.h"
 #include "JZPainter.h"
+#include "JZStylePainter.h"
 #include "JZFontMetrics.h"
 #include "JZScreen.h"
 #include <algorithm>
+#include <cstdio>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 // 本文件不用任何 Win32 API(尺寸/弹出窗都由框架自己算), 之前顺带引了 windows.h;
 // 现在去掉, 好让 wasm 分支也能直接编(emcc 没有 windows.h)。
+
+namespace {
+// 弹层是独立窗口, 不吃 owner 的 paintEvent: 把 ::part 解析出来的颜色转成 inline style 落上去。
+std::string cssColor(const JZOptional<JZColor>& c)
+{
+    if (!c.isSome())
+        return {};
+    const JZColor v = c.value();
+    char buf[16];
+    snprintf(buf, sizeof(buf), "#%02X%02X%02X", v.red(), v.green(), v.blue());
+    return buf;
+}
+} // namespace
 
 JZ_OBJECT_IMPL(JZComboBox, JZWidget)
 
@@ -97,24 +112,59 @@ JZSize JZComboBox::minimumSizeHint() const
     return JZSize(60, 26);
 }
 
+// ==================== 样式 ====================
+JZStyleSet JZComboBox::uaStyle() const
+{
+    // 与改造前硬编码一致: 白底 / #808080 1px 边框 / 3px 圆角 / #202020 字
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor(0xFF, 0xFF, 0xFF));
+    s.setBorder(JZColor(0x80, 0x80, 0x80), 1);
+    s.radius = 3;
+    s.color = JZOptional<JZColor>::Some(JZColor(0x20, 0x20, 0x20));
+    return s;
+}
+
+JZStyleSet JZComboBox::uaStyleFor(const std::string& part) const
+{
+    JZStyleSet s;
+    if (part == "arrow") {
+        s.color = JZOptional<JZColor>::Some(JZColor(0x55, 0x55, 0x55));   // 箭头色
+    } else if (part == "popup") {
+        // 默认与 JZWindow 一致 (浅灰底, 无边框), 避免改变弹层外观
+        s.background = JZOptional<JZColor>::Some(JZColor(0xF0, 0xF0, 0xF0));
+    } else if (part == "option") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0xFF, 0xFF, 0xFF));
+        s.color = JZOptional<JZColor>::Some(JZColor(0x20, 0x20, 0x20));
+    }
+    return s;
+}
+
+std::vector<std::string> JZComboBox::styleProps() const
+{
+    std::vector<std::string> v = JZWidget::styleProps();
+    v.push_back("color");   // 文本颜色
+    return v;
+}
+
 void JZComboBox::paintEvent(JZPainterEvent* event)
 {
     JZPainter p(this);
     int w = width(), h = height();
 
-    p.setBrush(JZBrush(JZColor(0xff, 0xff, 0xff)));
-    p.setPen(JZPen(JZColor(0x80, 0x80, 0x80), 1));
-    p.drawRoundRect(0, 0, w, h, 3);
+    // 盒子层 (背景/边框/圆角) 由样式驱动; 内容几何保持原坐标, 避免 1px 位移
+    JZStyleSet s = style();
+    JZStylePainter::drawBox(p, s, rect());
 
-    p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
-    JZFont font(14);
+    JZFont font = JZStylePainter::font(s, 14);
     p.setFont(font);
+    p.setPen(JZPen(s.color.valueOr(JZColor(0x20, 0x20, 0x20)), 1));
     if (m_current >= 0 && m_current < (int)m_items.size())
         p.drawText(4, JZFontMetrics::centerY(font, h), m_items[m_current].c_str());
 
-    // 下拉箭头
+    // 下拉箭头 (颜色走 ::part(arrow))
+    JZStyleSet arrow = styleFor("arrow");
     int ax = w - 16, ay = h / 2;
-    p.setPen(JZPen(JZColor(0x55, 0x55, 0x55), 1));
+    p.setPen(JZPen(arrow.color.valueOr(JZColor(0x55, 0x55, 0x55)), 1));
     p.drawLine(ax, ay - 3, ax + 6, ay + 3);
     p.drawLine(ax + 6, ay + 3, ax + 12, ay - 3);
 }
@@ -155,6 +205,20 @@ void JZComboBox::showPopup()
     if (isPopupOpen() || m_items.empty())
         return;
     ensurePopup();
+    setStyleState(JZWidget::Pressed, true);   // 展开态, 供 :active/:pressed 命中
+
+    // ::part(popup/option) 落到独立弹层: popup 用 inline style, option 背景走列表专用接口
+    JZStyleSet pop = styleFor("popup");
+    std::string css;
+    if (pop.background.isSome() && pop.background.value().alpha() > 0)
+        css += "background-color:" + cssColor(pop.background) + ";";
+    if (pop.borderColor.isSome() && pop.borderColor.value().alpha() > 0)
+        css += "border:1px solid " + cssColor(pop.borderColor) + ";";
+    if (!css.empty())
+        m_popup->setStyle(css);
+    JZStyleSet opt = styleFor("option");
+    if (opt.background.isSome() && opt.background.value().alpha() > 0)
+        m_popupList->setBackgroundColor(opt.background.value());
 
     // 同步条目与当前选中 (允许 open 后 combo 条目有变化)
     m_popupList->clear();
@@ -189,6 +253,7 @@ void JZComboBox::hidePopup()
 {
     if (isPopupOpen())
         m_popup->hide();        // -> execModal 退出
+    setStyleState(JZWidget::Pressed, false);
 }
 
 // ==================== 鼠标 / 滚轮 ====================

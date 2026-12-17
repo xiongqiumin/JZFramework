@@ -437,6 +437,7 @@ private:
         case LLMHistory::Message:      return "Message";
         case LLMHistory::ContextStart: return "ContextStart";
         case LLMHistory::Summary:      return "Summary";
+        case LLMHistory::Hidden:       return "Hidden";
         }
         return "?";
     }

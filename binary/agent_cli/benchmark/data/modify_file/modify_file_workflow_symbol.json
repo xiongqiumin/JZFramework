@@ -6,6 +6,6 @@
   "timeout": 30,
   "input": "workflow_symbol",
   "setup": "modify_file_workflow_setup.py",
-  "verify": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_symbol",
+  "verify": { "cmd": "python ${data}/modify_file/modify_file_workflow_verify.py --root ${root} --case workflow_symbol" },
   "retryHint": "上一次未通过。请重新 search_context 找 oldName，read_file 看上下文，再用 modify_file 把所有 oldName 精确替换为 config。"
 }

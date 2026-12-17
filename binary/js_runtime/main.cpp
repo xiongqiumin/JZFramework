@@ -24,9 +24,11 @@
 //
 // 调试模式（--debug / 自身调试开关资源）下额外开两个 HTTP/MCP 服务：
 //   --debug-port   （默认 9222）JZRuntimeDebugger：控制 JS 的调试原语（js_eval/断点…，目前 reserved）
-//   --ui-mcp-port  （默认 调试端口+1）JZUiMcpBridge：控件树语义工具
-//                  get_ui_state / ui_screenshot / ui_invoke（AI 鼠标移动 + 合成交互，
-//                  真实驱动 JS 侧控件回调），根窗口取第一个可见顶层窗口（懒启动）。
+//   --ui-mcp-port  （显式给才开，调试模式不默认开）JZUiMcpBridge：控件树语义工具
+//                  get_ui_state / ui_screenshot / ui_invoke（事件注入 + 控件直调，
+//                  真实驱动 JS 侧控件回调），不固定根窗口，跟随当前活动窗口。
+// 没有命令行接口的程序由 JZDriver 按环境变量启动 UI MCP:
+//   JZ_UI_MCP_PORT (>0 监听) / JZ_UI_MCP_WINDOW (可选固定目标); 命令行优先。
 //
 // JZJSEngine 的初始化/调用/栈翻译都封装在 JZEngineRuntime 里，这里只是命令行
 // 外壳 + 输出。供 code_agent 及其测试以子进程方式"调用运行时"。
@@ -88,17 +90,8 @@ int main(int argc, char *argv[])
     parser.addOption("--debug,-d", &cmdDebug);
     int debugPort = 9222;
     parser.addOption("--debug-port", &debugPort);
-
-    // UI MCP 服务（JZUiMcpBridge: get_ui_state / ui_screenshot / ui_invoke）的监听端口。
-    // 只随调试模式启动；缺省 0 = 用"调试端口 + 1"（9222 -> 9223）。
-    int uiMcpPort = 0;
+    int uiMcpPort = 0;   // UI MCP 端口; 0 = 不开(除非环境变量已让 JZDriver 启动)
     parser.addOption("--ui-mcp-port", &uiMcpPort);
-
-    // ui_invoke 的 AI 光标/蒙版/状态条是否可见。**默认关**：无人值守与截图评测时
-    // 光标与半透明蒙版会污染截图，且要白等移动动画（一次 0.3~1.2s + 0.42s 停留）。
-    // 给人看的演示加 --ui-ai-visual 打开；也可由 ui_invoke 的 visual 参数逐次覆盖。
-    bool uiAiVisual = false;
-    parser.addOption("--ui-ai-visual", &uiAiVisual);
 
     // 入口脚本：--entry <file.js>；缺省即运行根下的 main.js（老用法）。
     string cmdEntry;
@@ -162,6 +155,20 @@ int main(int argc, char *argv[])
         JZExeResource::getDebugFlag(JZPlatform::applicationFilePath(), debugMode, derr);
     }
 
+#ifdef HAS_JZMcpServer
+    // UI MCP: 只有命令行显式给端口才起/重建 (覆盖 JZDriver 按 env 起的实例)。
+    // 调试模式不默认开; 没给端口时保留 env 的选择(可能已由 JZDriver 启动)。
+    if (uiMcpPort > 0)
+    {
+        if (!JZUiMcpBridge::initialize(uiMcpPort))
+            printf("[code_runtime] failed to start ui MCP server (port %d)\n", uiMcpPort);
+        else
+            printf("[code_runtime] ui MCP listening: http://127.0.0.1:%d/mcp (follows active window)\n",
+                   uiMcpPort);
+        fflush(stdout);
+    }
+#endif
+
     // 调试模式下启动 JZRuntimeDebugger（基于 JZMcpServer 的 HTTP 监听，端点 /mcp）。
     // 用堆对象使其生命周期覆盖整个进程（main 在 app.exec() 返回前不析构）。
     JZRuntimeDebugger* debugger = nullptr;
@@ -186,69 +193,6 @@ int main(int argc, char *argv[])
             debugger = nullptr;
         }
     }
-
-#ifdef HAS_JZMcpServer
-    // ---- UI MCP 服务（JZUiMcpBridge）----
-    // 与上面 JZRuntimeDebugger 的分工：那个是"控制 JS 的原语"（js_eval / 断点…，目前 reserved）；
-    // 这个是"操作控件树"的语义工具：
-    //   get_ui_state   —— 导出无障碍语义树（className/viewId/text/boundsInScreen/能力位/children）
-    //   ui_screenshot  —— PrintWindow 抓当前帧存 PNG
-    //   ui_invoke      —— AI 鼠标可见移动到目标后合成交互（click/toggle/setValue/setText/select），
-    //                     于是**真实驱动 JS 侧的控件回调**（button.onClicked / slider.onValueChanged…）
-    // 工具集都以"根窗口"为操作对象，而根窗口是 JS 建出来的 ⇒ 懒启动：窗口一出现就起（见 startUiMcp）。
-    JZUiMcpBridge* uiMcp = nullptr;
-    // 仅记录"启动时绑定的那个窗口"; 当前目标以 bridge->root() 为准（可被 ui_activate_window 换掉）
-    JZWindow* uiMcpRoot = nullptr;
-    const int uiPort = (uiMcpPort > 0) ? uiMcpPort : (debugPort + 1);
-
-    auto startUiMcp = [&]() {
-        if (!debugMode || uiMcp)
-            return;
-
-        // 根控件 = 活跃窗口优先（JS 建的；通常就是工程的 MainWindow），
-        // 没有活跃窗口时退化为第一个可见顶层窗口。之后可用 ui_activate_window 切换。
-        JZWindow* root = jzApp->activeWindow();
-        if (!root)
-        {
-            for (auto* w : jzApp->topLevelWindows())
-            {
-                if (w->isVisible() && w->nativeHandle())
-                {
-                    root = w;
-                    break;
-                }
-            }
-        }
-        if (!root)
-            return;   // JS 还没建窗：下一轮 check_timer 再试
-
-        uiMcp = new JZUiMcpBridge(root);
-        // AI 光标/蒙版默认关(截图干净 + 立即执行); --ui-ai-visual 打开给人看的演示
-        uiMcp->setAiVisual(uiAiVisual);
-        uiMcp->core()->setInstructions(
-            "运行中的 JS 工程的控件树自动化工具。多窗口工程按这个顺序用: "
-            "① ui_windows 看有哪些顶层窗口（active=系统活跃窗口, current=本服务当前目标窗口）; "
-            "② ui_activate_window 切换目标窗口（target: '#viewId' / 标题子串 / 序号）; "
-            "③ get_ui_state 看当前目标窗口的语义树"
-            "（className/viewId/text/contentDesc/boundsInScreen/能力位/children）; "
-            "④ ui_invoke 驱动交互（target: '#viewId' 按对象名, 或 className 如 'button'/'slider'）; "
-            "⑤ ui_screenshot 截图核对。");
-
-        if (uiMcp->listenHttp("127.0.0.1", uiPort))
-        {
-            uiMcpRoot = root;
-            printf("[code_runtime] ui MCP listening: http://127.0.0.1:%d/mcp (root=\"%s\", %dx%d)\n",
-                   uiPort, root->title().c_str(), root->width(), root->height());
-        }
-        else
-        {
-            printf("[code_runtime] failed to start ui MCP server (port %d)\n", uiPort);
-            delete uiMcp;
-            uiMcp = nullptr;
-        }
-        fflush(stdout);
-    };
-#endif
 
     JZEngineRuntime rt;
     // ⚠ 结尾**不要**再加 "\n": 引擎只发内容(console.log 在 node 里是自己补换行的, 到了我们
@@ -357,10 +301,6 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-#ifdef HAS_JZMcpServer
-    startUiMcp();   // 建窗在前（main.js 里同步建窗）时这里就起来了；否则由 check_timer 补
-#endif
-
     // 存在可见顶层窗口（如 JS 建的五子棋画布窗口）时也要留在事件循环里，等用户关窗。
     auto hasVisibleTopWindow = []() -> bool {
         for (auto* w : jzApp->topLevelWindows())
@@ -376,31 +316,6 @@ int main(int argc, char *argv[])
 
     JZTimer check_timer;
     connect(&check_timer.sigTimeout, [&]() {
-#ifdef HAS_JZMcpServer
-        // UI MCP：JS 延迟建窗时，窗口一出现就起服务；根窗口被销毁则关掉（三个工具都指向它）
-        startUiMcp();
-        if (uiMcp)
-        {
-            bool alive = false;
-            for (auto* w : jzApp->topLevelWindows())
-            {
-                if (w == uiMcp->root())   // 以 bridge 为准(可能已被 ui_activate_window 换过); 只比指针, 不碰对象
-                {
-                    alive = true;
-                    break;
-                }
-            }
-            if (!alive)
-            {
-                printf("[code_runtime] ui MCP: root window destroyed -> stop ui MCP\n");
-                fflush(stdout);
-                uiMcp->close();
-                delete uiMcp;
-                uiMcp = nullptr;
-                uiMcpRoot = nullptr;
-            }
-        }
-#endif
         // keepAlive 被异常流程置 true 时（调试器已/将启动）不自动退出
         if (keepAlive)
             return;

@@ -537,31 +537,62 @@
     return html;
   }
 
+  // 消息列表走通用 JZ.lazyList: 首屏由 loadChannel 喂进来, 之后新消息 upsert(局部 patch),
+  // 上滑到顶用 before 游标翻更早的页。不再整栏 innerHTML —— 那会重建所有预览 iframe。
+  const MSG_PAGE = 40;                 // 一屏约 40 条; overscan=1 → 每次取 80 条缓存
+  const msgList = JZ.lazyList && JZ.lazyList.create({
+    mount: thread,
+    keyOf: function (m) { return m.id; },
+    renderRow: msgHtml,
+    pageSize: MSG_PAGE,
+    overscan: 1,
+    emptyHtml: '还没有消息，说点什么吧',
+    onPatch: function (op) {
+      snapWatch();                     // 新行的预览卡片要重新挂 IO
+      if (op === 'append' && S.atBottom) thread.scrollTop = thread.scrollHeight;
+    },
+    fetchPage: function (dir, cursor, size) {
+      if (dir !== 'prev' || !S.channel) return Promise.resolve(null);
+      const cid = S.channel.id;
+      return JZ.api('/api/messages?channelId=' + encodeURIComponent(cid) +
+        '&before=' + encodeURIComponent(cursor) + '&limit=' + size).then(function (j) {
+        const got = j.messages || [];
+        // seq 游标往前翻: 下一页的 before = 这批里最小的 seq
+        let min = cursor;
+        got.forEach(function (m) { if (m.seq && (!min || m.seq < min)) min = m.seq; });
+        return { items: got, cursor: min, hasMore: got.length >= size };
+      });
+    }
+  });
+
   function renderThread() {
-    const frag = [];
-    S.msgs.forEach(function (m) { frag.push(msgHtml(m)); });
-    // 整块重绘: 旧卡片节点马上就被丢掉, 先解绑 IO, 否则它会一直攥着已移除的 iframe
-    if (snapIO) snapIO.disconnect();
-    thread.innerHTML = frag.join('') || '<div class="jz-empty">还没有消息，说点什么吧</div>';
+    if (!msgList) {
+      thread.innerHTML = S.msgs.length ? S.msgs.map(msgHtml).join('')
+        : '<div class="jz-empty">还没有消息，说点什么吧</div>';
+      if (S.atBottom) thread.scrollTop = thread.scrollHeight;
+      return;
+    }
+    msgList.setItems(S.msgs);
+    S.msgs = msgList.items;             // 同一引用: 翻页/追加后 S.msgs 才是完整的
     if (S.atBottom) thread.scrollTop = thread.scrollHeight;
-    snapWatch();
   }
 
   function appendMsg(m) {
-    if (S.msgs.some(function (x) { return x.id === m.id; })) return;
-    // 先看插入前是不是在底部, 再 push —— 顺序反了会把"贴底"判成"不在底部", 新消息就不滚了
+    if (!msgList) {
+      if (S.msgs.some(function (x) { return x.id === m.id; })) return;
+      S.atBottom = (thread.scrollHeight - thread.scrollTop - thread.clientHeight) < 120;
+      S.msgs.push(m);
+      thread.insertAdjacentHTML('beforeend', msgHtml(m));
+      if (S.atBottom) thread.scrollTop = thread.scrollHeight;
+      noteMessage(m); renderSide();
+      return;
+    }
+    // 先看插入前是不是在底部 —— 顺序反了会把"贴底"判成"不在底部", 新消息就不滚了
     S.atBottom = (thread.scrollHeight - thread.scrollTop - thread.clientHeight) < 120;
-    S.msgs.push(m);
-    // 增量追加, 不再整体重绘: 原来一句 renderThread() 会把所有卡片 iframe 一起销毁重建,
-    // 群一长就是"每来一条消息, 十几个预览页全部重新请求 + 重新加载"
-    const empty = thread.querySelector('.jz-empty');
-    if (empty) thread.removeChild(empty);
-    thread.insertAdjacentHTML('beforeend', msgHtml(m));
-    snapWatch();
-    if (S.atBottom) thread.scrollTop = thread.scrollHeight;
-    // 侧栏: 元数据 + 重新排序(有新消息的群浮上去)
-    noteMessage(m);
-    renderSide();
+    if (msgList.upsert(m)) {
+      noteMessage(m);
+      renderSide();
+    }
   }
 
   // ---------------------------------------------------------------- 右栏 tab / 群文件
@@ -817,6 +848,12 @@
       renderThread();
       thread.scrollTop = thread.scrollHeight;
       S.atBottom = true;
+      // 首屏 80 条: before 游标 = 最小 seq; hasMore = 拉满一页说明前面可能还有
+      if (msgList) {
+        const seqs = S.msgs.map(function (m) { return m.seq || 0; }).filter(Boolean);
+        const minSeq = seqs.length ? Math.min.apply(null, seqs) : 0;
+        msgList.setCursor(minSeq || null, null, seqs.length >= MSG_PAGE * 2, false);
+      }
       if (S.tab === 'files') loadSpaceFiles('');   // 右栏正在看群文件, 切群后跟着刷新
       input.focus();
       // 打开即读: 拉到的最新一条就是已读到的地方(服务端会把它夹到真实最大 seq)
@@ -1183,11 +1220,15 @@
     es.addEventListener('chat_delete', function (e) {
       let v;
       try { v = JSON.parse(e.data); } catch (_) { return; }
-      S.msgs = S.msgs.filter(function (m) { return m.id !== v.id; });
-      // 只摘掉这一条, 别为了一次删除把所有预览卡片重载一遍
-      Array.prototype.slice.call(thread.children).forEach(function (el) {
-        if (el.getAttribute('data-id') === String(v.id)) thread.removeChild(el);
-      });
+      // 只摘掉这一条, 别为了一次删除把所有预览卡片重载一遍。
+      // 走 lazyList.remove 连带它的 Map/items 一起清, 否则之后 append 同 id 会被误判重复。
+      if (msgList) msgList.remove(v.id);
+      else {
+        S.msgs = S.msgs.filter(function (m) { return m.id !== v.id; });
+        Array.prototype.slice.call(thread.children).forEach(function (el) {
+          if (el.getAttribute('data-id') === String(v.id)) thread.removeChild(el);
+        });
+      }
     });
 
     es.addEventListener('chat_system', function (e) {
@@ -1251,6 +1292,7 @@
         S.msgs = [];
         S.botState = {};
         S.userState = {};
+        if (msgList) msgList.setItems([]);          // 清掉 lazyList 的索引和旧 DOM
         thread.innerHTML = '<div class="jz-empty">这个群已被解散</div>';
         $('channelName').textContent = '群聊';
         $('channelSub').textContent = '';
@@ -1365,6 +1407,8 @@
 
   thread.addEventListener('scroll', function () {
     S.atBottom = (thread.scrollHeight - thread.scrollTop - thread.clientHeight) < 120;
+    // 上滑到顶自动翻更早的页(lazyList 内部有 hasMore/loading 闸, 不会重复请求)
+    if (msgList && thread.scrollTop < 120) msgList.loadPrev();
   });
 
   thread.addEventListener('click', function (e) {

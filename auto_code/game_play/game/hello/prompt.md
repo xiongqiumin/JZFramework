@@ -35,8 +35,7 @@
 | `key(name)` | 按一下键（**Win32 键名**：`Space` / `Return` / `R` / `Left` …） |
 | `type(text)` | 打字；`wait(ms)` 阻塞等（在脚本自己的线程上睡，游戏照跑） |
 | `layoutTree(json)` | 目标窗口的可访问布局；找不到窗口返回 null（可当"窗口在不在"用） |
-| `match(json)` | 像素/文字兜底：`{"kind":"color","color":"#rrggbb"}` / `{"kind":"image",...}` / `{"kind":"ocr","text":...}`；找不到返回 null（**不假装成功**） |
-| `ocrReady()` / `ocrTexts()` | 本地 OCR（没接后端一律"未找到"） |
+| `match(json)` | 像素兜底只剩颜色：`{"kind":"color","color":"#rrggbb"}`；找不到返回 null（**不假装成功**）。`image` / `ocr` 已移除 |
 
 另外：`fs` / `buffer`（写日志与截图）、`setTimeout/setInterval`、`console`。
 

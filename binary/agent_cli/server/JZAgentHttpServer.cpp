@@ -508,6 +508,7 @@ JZ_CHAT_HANDLER(ApiAdminBillingHandler, onApiAdminBilling)
 JZ_CHAT_HANDLER(ApiAdminChatContextHandler, onApiAdminChatContext)
 JZ_CHAT_HANDLER(ApiAdminChatHealthHandler, onApiAdminChatHealth)
 JZ_CHAT_HANDLER(ApiAdminDebugTaskHandler, onApiAdminDebugTask)
+JZ_CHAT_HANDLER(ApiAdminStatsHandler, onApiAdminStats)
 JZ_CHAT_HANDLER(ApiAdminSchedulesHandler, onApiAdminSchedules)
 JZ_CHAT_HANDLER(ApiChannelsHandler, onApiChannels)
 JZ_CHAT_HANDLER(ApiChannelsReadHandler, onApiChannelsRead)
@@ -633,6 +634,15 @@ private:
     JZAgentHttpServer *m_s;
 };
 
+class ApiFsOpHandler : public JZHttpHandler
+{
+public:
+    explicit ApiFsOpHandler(JZAgentHttpServer *s) : m_s(s) {}
+    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override { m_s->onApiFsOp(c, r); }
+private:
+    JZAgentHttpServer *m_s;
+};
+
 // 主机视图: 一次拿全「每个 agent + 它用过的目录」
 class ApiProjectsHandler : public JZHttpHandler
 {
@@ -649,6 +659,16 @@ class ApiUserSettingsHandler : public JZHttpHandler
 public:
     explicit ApiUserSettingsHandler(JZAgentHttpServer *s) : m_s(s) {}
     void handle(JZHttpServerClient *c, const JZHttpRequest &r) override { m_s->onApiUserSettings(c, r); }
+private:
+    JZAgentHttpServer *m_s;
+};
+
+// 控制台切换工作区: POST {agentId, dir}, dir 为空 = 取消监视
+class ApiWorkspaceHandler : public JZHttpHandler
+{
+public:
+    explicit ApiWorkspaceHandler(JZAgentHttpServer *s) : m_s(s) {}
+    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override { m_s->onApiWorkspace(c, r); }
 private:
     JZAgentHttpServer *m_s;
 };
@@ -1293,6 +1313,18 @@ bool JZAgentHttpServer::start(std::string &error)
     {
         onCliTaskEvent(taskId, type, data, evData);
     });
+    connect(&m_cliLink->sigWorkspaceFiles, this, [this](const std::string &userId,
+                                                        const std::string &agentId,
+                                                        const std::string &rootDir,
+                                                        const Json::Value &changes)
+    {
+        Json::Value v(Json::objectValue);
+        v["agentId"] = agentId;
+        v["dir"] = rootDir;
+        v["changes"] = changes;
+        // 按 userId 定向: 同一台 cli 上别人的工作区变动不会推到我的页面
+        broadcastPageEventToUser(userId, "workspace_files", v);
+    });
     connect(&m_cliLink->sigTaskInputMiss, this, [this](const std::string &taskId, const std::string &text)
     {
         onHubTaskInputMiss(taskId, text);
@@ -1601,8 +1633,27 @@ bool JZAgentHttpServer::fsForward(const string &agentId, const string &op, const
     req.reqId = "fs" + to_string(++m_fsSeq) + "-" + to_string(JZPlatform::getTickCountMs());
     req.op = op;
     {
-        JZJsonStream bs(&body);
+        // jz_hub_protocol_pb 的 JSON operator>> 是按**必填成员**读的: 少一个字段就 makeError,
+        // 后面字段全不读。HTTP 侧每个 op 只带自己要用的字段(如 rename 不带 maxBytes),
+        // 直接喂给生成器会让 root/dir/name 全丢 —— 表现就是远端 rename/create 报"缺少 root/path/name"。
+        // 这里先把 FsReqBody 的全部字段补齐(缺省值), 再走同一份生成代码。
+        Json::Value full(body);
+        if (!full.isObject())
+            full = Json::Value(Json::objectValue);
+        if (!full.isMember("path")) full["path"] = "";
+        if (!full.isMember("defaultDir")) full["defaultDir"] = "";
+        if (!full.isMember("maxBytes")) full["maxBytes"] = (Json::Int64)0;
+        if (!full.isMember("root")) full["root"] = "";
+        if (!full.isMember("dir")) full["dir"] = "";
+        if (!full.isMember("name")) full["name"] = "";
+        if (!full.isMember("kind")) full["kind"] = "";
+        JZJsonStream bs(&full);
         bs >> req.body;
+        if (bs.isError())
+        {
+            error = "文件操作参数序列化失败: " + bs.errorString();
+            return false;
+        }
     }
 
     PendingFs p;
@@ -2641,14 +2692,29 @@ void JZAgentHttpServer::openPageStream(JZHttpServerClient *client, const JZHttpR
     resp.setHeader("Transfer-Encoding", "chunked");
     client->write(resp.toHeadByteArray(0, false), false);
 
+    // /api/events 在 httpAuthGuard 里是白名单(首屏还没拿到 /api/auth/me 时也要能建连),
+    // 所以必须在这里自己复核会话: 被顶号/改密后 EventSource 会拿旧 cookie 自动重连,
+    // 不能让它建一条没身份的常连继续吃 keepalive/hello —— 看起来就是"被踢了还在收消息"。
+    const JZChatSession s = sessionOf(req);
+    const string token = sessionTokenOf(req);
+    if (!s.valid)
+    {
+        Json::Value v(Json::objectValue);
+        v["reason"] = token.empty() ? "none" : "revoked";
+        v["message"] = token.empty() ? "未登录" : "账号在别处登录, 当前会话已失效";
+        const string chunk = sseChunk(makeSseFrame("session_revoked", toJsonLine(v)));
+        client->write(chunk.data(), (int)chunk.size(), false);
+        client->deleteLater();     // 析构里 closeConn, 浏览器侧流结束; 前端收到帧会 close()
+        return;
+    }
+
     // 记下是谁在听: 群聊帧要按"这条消息所在空间的成员"过滤, 不能推给所有人。
     // tokenHash 用于后续复核会话: 单会话模型下, 账号在别处登录会把这条流踢掉。
-    const JZChatSession s = sessionOf(req);
     PageStream ps;
     ps.client = client;
     ps.userId = s.userId;
     ps.role = s.role;
-    ps.tokenHash = jzAuthHashToken(sessionTokenOf(req));
+    ps.tokenHash = jzAuthHashToken(token);
     m_pageStreams.push_back(ps);
     connect(static_cast<JZSignal<JZObject*>*>(&client->sigDestroyed), this,
             [this, client](JZObject *) { removePageStream(client); });
@@ -2754,6 +2820,21 @@ void JZAgentHttpServer::broadcastPageEvent(const string &name, const Json::Value
     }
 }
 
+void JZAgentHttpServer::broadcastPageEventToUser(const string &userId,
+                                                 const string &name, const Json::Value &v)
+{
+    if (m_pageStreams.empty() || userId.empty())
+        return;
+    const string chunk = sseChunk(makeSseFrame(name, toJsonLine(v)));
+    const vector<PageStream> streams = m_pageStreams;   // 拷贝: 写失败可能回收
+    for (const PageStream &ps : streams)
+    {
+        // 只认这条 SSE 建立时的会话用户, 不认请求参数 —— 防串号/越权看别人的工作区。
+        if (ps.userId == userId)
+            ps.client->write(chunk.data(), (int)chunk.size(), false);
+    }
+}
+
 void JZAgentHttpServer::broadcastAgentEvent()
 {
     Json::Value v(Json::objectValue);
@@ -2830,6 +2911,7 @@ void JZAgentHttpServer::onApiTaskList(JZHttpServerClient *client, const JZHttpRe
     const string agentId = req.queryParam("agentId");
     const string state = req.queryParam("state");
     const string contextId = req.queryParam("contextId");
+    const string project = req.queryParam("project");   // 控制台当前工作区; 空 = 不过滤
     // origin 留空 = 全部(脚本/调试的既有行为); 管理台显式传 user 只看人下发的任务
     string origin = req.queryParam("origin");
     if (origin != kOriginUser && origin != kOriginAgent)
@@ -2839,7 +2921,7 @@ void JZAgentHttpServer::onApiTaskList(JZHttpServerClient *client, const JZHttpRe
         limit = 50;
 
     Json::Value j(Json::objectValue);
-    j["tasks"] = m_cliLink->tasksJson(agentId, state, limit, contextId, origin);
+    j["tasks"] = m_cliLink->tasksJson(agentId, state, limit, contextId, origin, project);
     j["nextPageToken"] = "";
     j["pageSize"] = limit;
     j["totalSize"] = (int)m_cliLink->tasks().size();
@@ -2905,6 +2987,54 @@ void JZAgentHttpServer::onApiAdminDebugTask(JZHttpServerClient *client, const JZ
         out["ctx"] = m_cliLink->debugContextJson(contextId, req.queryParam("brief") == "1");
     if (!taskId.empty() && !contextId.empty())
         out["systemPrompt"] = systemPromptToJson(m_cliLink->systemPromptRecord(contextId, taskId));
+    respondJson(client, req, 200, out);
+}
+
+void JZAgentHttpServer::noteApiTiming(const string &uri, long long ms)
+{
+    // query 不能进 key(带 taskId/token 会把同一接口拆成无数条, 还可能泄密)
+    const string path = uri.substr(0, uri.find('?'));
+    if (path.compare(0, 5, "/api/") != 0)
+        return;
+    if (ms < 0)
+        ms = 0;
+    lock_guard<mutex> lock(m_apiTimingMutex);
+    JZApiTimingStat &s = m_apiTiming[path];
+    ++s.count;
+    s.totalMs += ms;
+    s.lastMs = ms;
+    if (ms > s.maxMs)
+        s.maxMs = ms;
+}
+
+// GET /api/admin/stats[?reset=1] —— 各 API 响应时间统计(admin)。
+// 只读内存计数, reset=1 是唯一副作用(清零后重新累计)。
+void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!adminGuard(client, req))
+        return;
+
+    map<string, JZApiTimingStat> snap;
+    {
+        lock_guard<mutex> lock(m_apiTimingMutex);
+        snap = m_apiTiming;
+        if (req.queryParam("reset") == "1")
+            m_apiTiming.clear();
+    }
+    Json::Value arr(Json::arrayValue);
+    for (const auto &kv : snap)
+    {
+        Json::Value one(Json::objectValue);
+        one["api"] = kv.first;
+        one["count"] = kv.second.count;
+        one["totalMs"] = kv.second.totalMs;
+        one["avgMs"] = kv.second.count ? (double)kv.second.totalMs / kv.second.count : 0.0;
+        one["maxMs"] = kv.second.maxMs;
+        one["lastMs"] = kv.second.lastMs;
+        arr.append(one);
+    }
+    Json::Value out(Json::objectValue);
+    out["apis"] = arr;
     respondJson(client, req, 200, out);
 }
 
@@ -3362,6 +3492,61 @@ void JZAgentHttpServer::onApiFsRename(JZHttpServerClient *client, const JZHttpRe
     Json::Value out(Json::objectValue);
     out["ok"] = true;
     out["path"] = outPath;
+    respondJson(client, req, 200, out);
+}
+
+void JZAgentHttpServer::onApiFsOp(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    SlowReqGuard slow("api/fs/op");
+
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
+        return;
+    }
+    const string op = body.get("op", "").asString();
+    if (op != "rename" && op != "delete" && op != "copy" && op != "move")
+    {
+        respondJson(client, req, 400, Json::Value("不支持的文件操作: " + op));
+        return;
+    }
+
+    const string agentId = body.get("agentId", "").asString();
+    if (fsRoute(client, req, agentId, op, body, "json") != 0)
+        return;
+
+    // 本机(内置 cli / 没指定 agentId): 直接落盘; 远端已由 fsRoute 异步转发。
+    const string root = body.get("root", "").asString();
+    const string path = body.get("path", "").asString();
+    const string dir = body.get("dir", "").asString();
+    const string name = body.get("name", "").asString();
+    string outPath, error, kind;
+    bool ok = false;
+    if (op == "rename")
+    {
+        ok = JZFileOps::renamePath(root, path, name, outPath, error);
+        kind = JZFileInfo(outPath).isDir() ? "dir" : "file";
+    }
+    else if (op == "delete")
+    {
+        ok = JZFileOps::remove(root, path, error);
+        outPath = path;
+    }
+    else if (op == "copy")
+        ok = JZFileOps::copyTo(root, path, dir, name, outPath, error);
+    else if (op == "move")
+        ok = JZFileOps::moveTo(root, path, dir, name, outPath, error);
+    if (!ok)
+    {
+        respondJson(client, req, 400, Json::Value(error.empty() ? "文件操作失败" : error));
+        return;
+    }
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    out["path"] = outPath;
+    if (!kind.empty())
+        out["kind"] = kind;
     respondJson(client, req, 200, out);
 }
 
@@ -3886,6 +4071,54 @@ void JZAgentHttpServer::onApiUserSettings(JZHttpServerClient *client, const JZHt
     }
     out["ok"] = true;
     out["settings"] = settings;
+    respondJson(client, req, 200, out);
+}
+
+void JZAgentHttpServer::onApiWorkspace(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    const JZChatSession s = sessionOf(req);
+    if (!s.valid)
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "未登录";
+        v["reason"] = "none";
+        respondJson(client, req, 401, v);
+        return;
+    }
+    if (req.methodString() != "POST" || !m_cliLink)
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "只支持 POST";
+        respondJson(client, req, req.methodString() == "POST" ? 503 : 405, v);
+        return;
+    }
+
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "请求体必须是 JSON 对象";
+        respondJson(client, req, 400, v);
+        return;
+    }
+    const string agentId = body.get("agentId", "").asString();
+    const string dir = body.get("dir", "").asString();
+    if (agentId.empty())
+    {
+        Json::Value v(Json::objectValue);
+        v["error"] = "缺少 agentId";
+        respondJson(client, req, 400, v);
+        return;
+    }
+
+    // userId 只认会话, 不读请求体: 一个用户改不了别人的工作区/监视表。
+    m_cliLink->pushWorkspace(s.userId, agentId, dir);   // 离线也记着, 等 cli 下次 hello 再推
+
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    out["agentId"] = agentId;
+    out["userId"] = s.userId;
+    out["dir"] = dir;
     respondJson(client, req, 200, out);
 }
 
@@ -4459,8 +4692,11 @@ void JZAgentHttpServer::onApiTaskCancel(JZHttpServerClient *client, const JZHttp
         return;
     }
 
-    auto pit = m_taskWaiters.find(taskId);
-    if (pit == m_taskWaiters.end())
+    // ⚠ 不能以 m_taskWaiters 为"任务还在跑"的判据: 网页提交一律 returnImmediately=true
+    // (waiter=nullptr, 根本不登记), 群聊/工具提交也不登记 —— 只按 waiter 找会让网页的
+    // "取消任务"永远 404。真正的判据是任务记录处于 working 且对应 cli 在线。
+    JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId);
+    if (!rec || !isWorkingState(rec->state))
     {
         Json::Value e(Json::objectValue);
         e["error"] = "没有这个在跑的任务: " + taskId;
@@ -4468,18 +4704,22 @@ void JZAgentHttpServer::onApiTaskCancel(JZHttpServerClient *client, const JZHttp
         return;
     }
 
-    const uint64_t conn = m_cliLink->connOf(pit->second.agentId);
-    if (conn != 0 && m_cliLink->hasHub())
+    const uint64_t conn = m_cliLink->connOf(rec->agentId);
+    if (conn == 0 || !m_cliLink->hasHub())
     {
-        JZHubPackTaskCancel cancel;
-        cancel.taskId = taskId;
-        m_cliLink->sendPack(conn, &cancel);
+        Json::Value e(Json::objectValue);
+        e["error"] = "任务对应的 cli 不在线, 无法取消: " + taskId;
+        respondJson(client, req, 409, e);
+        return;
     }
+
+    JZHubPackTaskCancel cancel;
+    cancel.taskId = taskId;
+    m_cliLink->sendPack(conn, &cancel);
 
     // A2A CancelTask: 返回更新后的 Task, 且**不保证真的取消成功**(可能刚好已跑完)。
     // 状态仍是非终态是对的, 前端要继续跟到终态, 不能自己把徽标改成 canceled。
-    JZAgentCliServer::TaskRecord *rec = m_cliLink->findTask(taskId);
-    respondJson(client, req, 202, rec ? m_cliLink->taskJson(*rec) : Json::Value(Json::objectValue));
+    respondJson(client, req, 202, m_cliLink->taskJson(*rec));
 }
 
 // 删除历史任务记录: 只删"已经不在跑"的, 在跑的要先取消(删了取消/收尾都找不到记录)。
@@ -4646,6 +4886,12 @@ bool JZAgentHttpServer::httpAuthGuard(JZHttpServerClient *client, const JZHttpRe
     if (path == "/api/auth/login" || path == "/api/auth/register")
         return true;
 
+    // /api/events 由 openPageStream 自己复核会话: 失效时推一帧 session_revoked 再关流,
+    // EventSource 才能收到事件并 close()。若在这里回 401, EventSource 读不到 body,
+    // 只会不停重连 —— 表现就是"被踢了还在收消息"。CSRF 上面已经查过, 这里可以放行。
+    if (path == "/api/events")
+        return true;
+
     const JZChatSession s = sessionOf(req);
     if (!s.valid)
     {
@@ -4758,6 +5004,10 @@ void JZAgentHttpServer::pruneAuthFails()
 bool JZAgentHttpServer::startHttp(std::string &error)
 {
     m_http = new JZHttpServer(this);
+    // 统一计时: 框架 hook 覆盖所有路由(含鉴权拦截/404), 这里只聚合 /api/*。
+    m_http->setRequestTimingHook([this](const std::string &uri, long long ms) {
+        noteApiTiming(uri, ms);
+    });
 
     // 页面级 server-side JS(体验页动态后端): 只有 site.enabled 时才建运行时;
     // 引擎是**按需**起的(见 JZSiteRuntime), 这里只准备空表 + 限额。
@@ -4861,6 +5111,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/fs/create", new ApiFsCreateHandler(this));
     m_http->addRoute("/api/fs/rename", new ApiFsRenameHandler(this));
     m_http->addRoute("/api/fs/delete", new ApiFsDeleteHandler(this));
+    m_http->addRoute("/api/fs/op", new ApiFsOpHandler(this));
     m_http->addRoute("/api/projects", new ApiProjectsHandler(this));
     m_http->addRoute("/api/agent/forget", new ApiAgentForgetHandler(this));
     m_http->addRoute("/api/agents", new ApiAgentsHandler(this));
@@ -4874,6 +5125,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/auth/logout", new ApiAuthLogoutHandler(this));
     m_http->addRoute("/api/auth/me", new ApiAuthMeHandler(this));
     m_http->addRoute("/api/user/settings", new ApiUserSettingsHandler(this));
+    m_http->addRoute("/api/workspace", new ApiWorkspaceHandler(this));
     m_http->addRoute("/api/auth/password", new ApiAuthPasswordHandler(this));
     m_http->addRoute("/api/auth/register", new ApiAuthRegisterHandler(this));
     m_http->addRoute("/api/admin/users", new ApiAdminUsersHandler(this));
@@ -4888,6 +5140,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/admin/chat/context", new ApiAdminChatContextHandler(this));
     m_http->addRoute("/api/admin/chat/health", new ApiAdminChatHealthHandler(this));
     m_http->addRoute("/api/admin/debug/task", new ApiAdminDebugTaskHandler(this));
+    m_http->addRoute("/api/admin/stats", new ApiAdminStatsHandler(this));
     m_http->addRoute("/api/admin/schedules", new ApiAdminSchedulesHandler(this));
     m_http->addRoute("/api/channels", new ApiChannelsHandler(this));
     m_http->addRoute("/api/channels/read", new ApiChannelsReadHandler(this));
@@ -4933,6 +5186,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/register.js", webFiles);
     m_http->addRoute("/manage.js", webFiles);
     m_http->addRoute("/common.js", webFiles);
+    m_http->addRoute("/lazyList.js", webFiles);   // 通用按需列表(首屏+游标翻页+局部 patch)
     // 单页壳: 外壳样式/路由脚本 + 运行时拉取的视图片段(views/*.frag.html)
     m_http->addRoute("/spa.css", webFiles);
     m_http->addRoute("/spa.js", webFiles);

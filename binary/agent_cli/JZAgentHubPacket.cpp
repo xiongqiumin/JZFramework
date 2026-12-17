@@ -121,6 +121,38 @@ void JZHubPackBotConfig::loadFromStream(JZDataStream &s)
     s >> bots;
 }
 
+// ---- workspace(server -> cli: 控制台当前工作区) ----
+int JZHubPackWorkspace::packetType() const
+{
+    return HubPack_workspace;
+}
+
+void JZHubPackWorkspace::saveToStream(JZDataStream &s) const
+{
+    s << userId << rootDir;
+}
+
+void JZHubPackWorkspace::loadFromStream(JZDataStream &s)
+{
+    s >> userId >> rootDir;
+}
+
+// ---- workspaceFiles(cli -> server: 工作区变动, 合并上报) ----
+int JZHubPackWorkspaceFiles::packetType() const
+{
+    return HubPack_workspaceFiles;
+}
+
+void JZHubPackWorkspaceFiles::saveToStream(JZDataStream &s) const
+{
+    s << userId << rootDir << paths << kinds;
+}
+
+void JZHubPackWorkspaceFiles::loadFromStream(JZDataStream &s)
+{
+    s >> userId >> rootDir >> paths >> kinds;
+}
+
 // ---- taskSubmit ----
 int JZHubPackTaskSubmit::packetType() const
 {
@@ -406,5 +438,7 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackBotCallReq>(HubPack_botCallReq);
         m->registPack<JZHubPackBotCallAck>(HubPack_botCallAck);
         m->registPack<JZHubPackBotConfig>(HubPack_botConfig);
+        m->registPack<JZHubPackWorkspace>(HubPack_workspace);
+        m->registPack<JZHubPackWorkspaceFiles>(HubPack_workspaceFiles);
     });
 }

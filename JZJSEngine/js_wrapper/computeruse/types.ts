@@ -7,7 +7,7 @@
 //
 // ⭐ 两条铁律（见 docs/compute-use-design.md）：
 //   ① 像素只在**建模期**出现 —— 建模时产出"像素 ↔ 布局映射"；运行期只按**布局路径**寻址
-//      （`Locator.kind='layout'`；像素族 ocr/image/color/yolo 只在建模期辅助与无布局兜底时用）。
+//      （`Locator.kind='layout'`；像素兜底只剩 color，ocr/image 已移除、yolo 未接入）。
 //   ② 界面不匹配先**本地分级**（偶发 = 重试后不再复现），稳定复现才升级大模型。
 
 /** **物理像素**矩形（相对整屏/虚拟桌面；x,y = 左上角）。 */
@@ -17,8 +17,8 @@ export interface Rect { x: number; y: number; w: number; h: number; }
 export type Point = { x: number; y: number };
 
 /** 一个 **JZImage**（widget 包的全局类，`screenshotImage()` 给的就是它）。
- *  本包与 cv 包一样刻意**不 import** widget 的类型（自包含），只声明用得上的那几个方法；
- *  运行期由 C++ 侧按真实类型校验。配合 `cv.fromImage(img)` 使用。 */
+ *  本包刻意**不 import** widget 的类型（自包含），只声明用得上的那几个方法；
+ *  运行期由 C++ 侧按真实类型校验。 */
 export interface JZImageLike {
   width(): number;
   height(): number;
@@ -63,13 +63,12 @@ export type LayoutPath = string;
  * 定位策略：建模期决定"这个控件靠什么被找到"。
  *
  *   layout ⭐ 运行期正路：按布局路径问控件**当前**几何（不涉像素）。
- *   ocr    基本文字按钮（OCR 找文字，最省事）
- *   image  图标按钮（模板匹配，单尺度，当前不做多尺度）
- *   color  颜色块（colorFind 按颜色）
- *   yolo   复杂图标（小检测模型，几个样本即可训练）
+ *   color  颜色块（纯 C++ 颜色查找；当前唯一可用的像素兜底）
+ *   ocr / image  已移除（JZCv/OpenCV 依赖已删），保留类型仅为兼容旧脚本，恒不命中。
+ *   yolo   未接入（恒不命中）。
  *
- * ⚠ `ocr / image / color / yolo` 是**像素族**：只用于①建模期把像素认领到布局节点、
- *   ②目标没有可访问布局时的**显式兜底**（此时模型节点带 `degraded: true`）。
+ * ⚠ 像素族只用于①建模期把像素认领到布局节点、②目标没有可访问布局时的**显式兜底**
+ *   （此时模型节点带 `degraded: true`）。
  *
  * region 为可选的小搜索区域（**物理像素**）；不传则搜整屏。
  */
@@ -399,7 +398,7 @@ export interface ComputerUseBackend {
   /**
    * 按定位策略查找，返回命中矩形；找不到返回 null。
    * ⭐ 运行期应**只出现** `kind:'layout'` —— 此时它是"按布局路径问控件当前几何"，不涉像素；
-   *   像素族（ocr/image/color/yolo）只用于建模期与退化兜底。单尺度。
+   *   像素族只剩 color（ocr/image 已移除、yolo 未接入）, 只用于建模期与退化兜底。
    */
   match(locator: Locator): Promise<Rect | null>;
   /** 在 rect 中心注入一次鼠标点击（rect 是**物理像素**）；返回是否成功。 */
@@ -424,9 +423,9 @@ export interface ComputerUseBackend {
   wait(ms: number): Promise<void>;
   /** 截图 → dataURL。尺寸 = 该后端的**物理像素**（与上面那些坐标同一空间）。 */
   screenshot(): Promise<string>;
-  /** 截图 → **原始帧**（JZImage，不编码）。给"要自己处理像素"的用 ——
-   *  例如 `cv.fromImage(img)` 走 OpenCV，省掉 dataURL 那条路的 "PNG 编码 + 再解码" 两遍。
-   *  要给人看 / 送模型的**图片**仍用上面那个 screenshot()；两者尺寸口径完全一致。 */
+  /** 截图 → **原始帧**（JZImage，不编码）。给"要自己处理像素"的用，省掉 dataURL 那条路的
+   *  "PNG 编码 + 再解码" 两遍。要给人看 / 送模型的**图片**仍用上面那个 screenshot()；
+   *  两者尺寸口径完全一致。 */
   screenshotImage(): Promise<JZImageLike>;
   /** 屏幕尺寸/缩放：把"图上的像素"换算成物理坐标的依据（见 ScreenInfo）。后端没实现时缺省。 */
   screenInfo?(): Promise<ScreenInfo>;
@@ -523,7 +522,7 @@ export interface ISlider extends ICuNode {
 
 export interface ILink extends ICuNode { readonly type: 'link'; click(btn?: MouseBtn): Promise<void>; }
 
-// 浏览器/网页元素不单独建模：复用普通节点的 image/ocr/color/yolo 定位即可，
+// 浏览器/网页元素不单独建模：优先 layout；像素兜底只剩 color。
 // 这是附带能力，不需要 Browser/WebElement 这类独立控件。有可访问 DOM/可访问性树时优先 layout。
 export interface IApp extends ICuNode {
   readonly type: 'app';

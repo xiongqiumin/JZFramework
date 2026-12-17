@@ -9,5 +9,5 @@
   "daemon": "python ${data}/net/daemon_net_search.py --base-port ${port} --out ${root}/../net_truth/daemon.json",
   "daemonReadyMs": 3000,
   "webSearchUrl": "http://127.0.0.1:${port}/search?q={q}",
-  "verify": "python ${data}/net/verify_net_search.py --runtime ${runtime} --build ${build} --root ${root} --daemon-file ${root}/../net_truth/daemon.json"
+  "verify": { "cmd": "python ${data}/net/verify_net_search.py --runtime ${runtime} --build ${build} --root ${root} --daemon-file ${root}/../net_truth/daemon.json" }
 }

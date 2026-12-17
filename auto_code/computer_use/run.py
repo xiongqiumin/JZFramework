@@ -340,7 +340,7 @@ def main():
         print("== 屏幕: shot=%dx%d window=%dx%d scale=%.2f =="
               % (sw, sh, win_w, win_h, (float(sw) / win_w) if win_w else 0.0))
     else:
-        # 真窗口路: 常驻 + MCP 取图（窗口一出现 JZUiMcpBridge 才懒启动, 端口=ui-port）
+        # 真窗口路: 常驻 + MCP 取图（--ui-mcp-port 优先; env 主要给没有命令行接口的程序）
         port = args.ui_port or free_port()
         cmd = [runtime, "--debug", "--ui-mcp-port", str(port), "--entry", gen_js]
         print("+ " + " ".join(cmd))
@@ -350,7 +350,7 @@ def main():
             c = McpClient(port)
             c.initialize()
             c.wait_ready(timeout=60)
-            saved = c.screenshot_path()             # 目标窗口 → PNG（工具存在 exe 目录）
+            saved = c.screenshot_path()             # ui_screenshot 回 base64, 客户端落盘为 PNG
             shutil.copy2(saved, shot)
             win_w, win_h = window_size(c.windows())
             sw, sh = png_size(shot)

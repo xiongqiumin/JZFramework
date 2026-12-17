@@ -1,5 +1,6 @@
 #include "JZSpinBox.h"
 #include "JZPainter.h"
+#include "JZStylePainter.h"
 #include "JZFontMetrics.h"
 
 #include <algorithm>
@@ -123,6 +124,35 @@ void JZSpinBox::cancelEdit()
     update();
 }
 
+// ==================== 样式 ====================
+JZStyleSet JZSpinBox::uaStyle() const
+{
+    // 与改造前硬编码一致: 白底 / #C0C4CC 1px 边框 / 3px 圆角 / #202020 字
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor(0xFF, 0xFF, 0xFF));
+    s.setBorder(JZColor(0xC0, 0xC4, 0xCC), 1);
+    s.radius = 3;
+    s.color = JZOptional<JZColor>::Some(JZColor(0x20, 0x20, 0x20));
+    return s;
+}
+
+JZStyleSet JZSpinBox::uaStyleFor(const std::string& part) const
+{
+    JZStyleSet s;
+    if (part == "up-button" || part == "down-button") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0xF2, 0xF2, 0xF2));
+        s.color = JZOptional<JZColor>::Some(JZColor(0x60, 0x60, 0x60));   // 三角色
+    }
+    return s;
+}
+
+std::vector<std::string> JZSpinBox::styleProps() const
+{
+    std::vector<std::string> v = JZWidget::styleProps();
+    v.push_back("color");   // 文本颜色
+    return v;
+}
+
 // ==================== 绘制 ====================
 void JZSpinBox::paintEvent(JZPainterEvent*)
 {
@@ -130,35 +160,45 @@ void JZSpinBox::paintEvent(JZPainterEvent*)
     int w = width(), h = height();
     int btnW = 18;
 
-    // 外框 (聚焦高亮)
-    bool focused = hasFocus();
-    p.setBrush(JZBrush(JZColor(0xff, 0xff, 0xff)));
-    p.setPen(JZPen(focused ? JZColor(0x2A, 0x7F, 0xFF) : JZColor(0xC0, 0xC4, 0xCC),
-                   focused ? 2 : 1));
-    p.drawRoundRect(0, 0, w, h, 3);
+    // 盒子层: 白底 + 边框 + 圆角由样式驱动; 聚焦时边框高亮 (原硬编码 #2A7FFF 2px)
+    JZStyleSet s = style();
+    if (hasFocus() && s.borderColor.isSome())
+        s.setBorder(JZColor(0x2A, 0x7F, 0xFF), 2);
+    JZStylePainter::drawBox(p, s, rect());
 
     // 文本 (编辑时显示缓冲; 否则显示值文本), 右对齐在编辑区
-    JZFont font(14);
+    JZFont font = JZStylePainter::font(s, 14);
     p.setFont(font);
     std::string txt = m_editing ? m_editBuffer : valueText();
     int tw = JZFontMetrics::textWidth(txt, font);
     int textRight = w - btnW - 6;
     int tx = std::max(6, textRight - tw);
-    p.setPen(JZPen(JZColor(0x20, 0x20, 0x20), 1));
+    p.setPen(JZPen(s.color.valueOr(JZColor(0x20, 0x20, 0x20)), 1));
     p.drawText(tx, JZFontMetrics::centerY(font, h), txt.c_str());
 
-    // 上下按钮 (竖线分隔 + 三角)
+    // 上下按钮 (竖线分隔 + 三角), 底色/三角色走各自部件样式
     int upY = 0, upH = h / 2;
     int dnY = upH, dnH = h - upH;
-    // 按钮底色: 上按钮按下时加深
-    p.fillRect(w - btnW, upY, btnW, upH, m_pressUp ? JZColor(0xd8, 0xd8, 0xd8) : JZColor(0xf2, 0xf2, 0xf2));
-    p.fillRect(w - btnW, dnY, btnW, dnH, JZColor(0xf2, 0xf2, 0xf2));
-    p.setPen(JZPen(JZColor(0xC0, 0xC4, 0xCC), 1));
+    JZStyleSet up = styleFor("up-button");
+    JZStyleSet dn = styleFor("down-button");
+    JZColor upBg = (up.background.isSome() && up.background.value().alpha() > 0)
+                       ? up.background.value() : JZColor(0xF2, 0xF2, 0xF2);
+    JZColor dnBg = (dn.background.isSome() && dn.background.value().alpha() > 0)
+                       ? dn.background.value() : JZColor(0xF2, 0xF2, 0xF2);
+    // 按钮底色: 上按钮按下时加深 (默认 #f2f2f2 -> ≈#d8d8d8)
+    if (m_pressUp) {
+        upBg = JZColor((uint8_t)(upBg.red() * 0.8926), (uint8_t)(upBg.green() * 0.8926),
+                       (uint8_t)(upBg.blue() * 0.8926), upBg.alpha());
+    }
+    p.fillRect(w - btnW, upY, btnW, upH, upBg);
+    p.fillRect(w - btnW, dnY, btnW, dnH, dnBg);
+    p.setPen(JZPen(style().borderColor.valueOr(JZColor(0xC0, 0xC4, 0xCC)), 1));
     p.drawLine(w - btnW, 0, w - btnW, h);
     p.drawLine(w - btnW, upH, w, upH);
 
-    p.setPen(JZPen(JZColor(0x60, 0x60, 0x60), 1));
+    p.setPen(JZPen(up.color.valueOr(JZColor(0x60, 0x60, 0x60)), 1));
     drawSpinTri(p, w - btnW / 2, upH / 2, true);
+    p.setPen(JZPen(dn.color.valueOr(JZColor(0x60, 0x60, 0x60)), 1));
     drawSpinTri(p, w - btnW / 2, dnY + dnH / 2, false);
 }
 

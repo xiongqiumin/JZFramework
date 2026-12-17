@@ -46,7 +46,7 @@ void JZJSComputerUseModule::initEngine(JZJSEngine* engine) {
     m_engine->registFunction(ns, "layoutTree",     jsbind::createSelfFunction(this, &JZJSComputerUseModule::jsLayoutTree));
     m_engine->registFunction(ns, "waitStable",     jsbind::createSelfFunction(this, &JZJSComputerUseModule::jsWaitStable));
     m_engine->registFunction(ns, "launch",         jsbind::createSelfFunction(this, &JZJSComputerUseModule::jsLaunch));
-    // OCR 兜底(本地 PP-OCR): match({kind:'ocr',text}) 的后端 + 直接列屏上文字
+    // OCR 兼容绑定: JZCv/PP-OCR 已移除, 这些函数恒返回 false / 空 (显式退化)
     m_engine->registFunction(ns, "initOcr",        jsbind::createSelfFunction(this, &JZJSComputerUseModule::jsInitOcr));
     m_engine->registFunction(ns, "ocrReady",       jsbind::createSelfFunction(this, &JZJSComputerUseModule::jsOcrReady));
     m_engine->registFunction(ns, "ocrTexts",       jsbind::createSelfFunction(this, &JZJSComputerUseModule::jsOcrTexts));
@@ -102,8 +102,7 @@ Json::Value JZJSComputerUseModule::jsMatch(const std::string& locatorJson) {
     else if (kind == "color" && root.isMember("color"))
         hit = JZComputerUse::matchColor(root["color"].asString(), region);
     else if (kind == "ocr" && root.isMember("text"))
-        // 文字定位(本地 PP-OCR)。这是**退化兜底**: 没有可访问布局时才该走到这里,
-        // 且没 initOcr / 没模型 / 没识别到一律返回"未找到"(不假装成功)。
+        // 文字定位已随 JZCv 移除, 恒返回"未找到"(不假装成功)。
         hit = JZComputerUse::matchText(root["text"].asString(), region);
     else
         // yolo 需要检测模型后端, 当前未实现 -> 视为未找到。
@@ -187,10 +186,9 @@ Json::Value JZJSComputerUseModule::jsWindowState(const std::string& optsJson) {
 }
 
 // ————————————————————————————————————————————————
-// OCR 兜底（像素族里的"文字"；match({kind:'ocr',text}) 的后端）
+// OCR 兼容绑定: 底层已移除, 恒显式退化
 // ————————————————————————————————————————————————
 bool JZJSComputerUseModule::jsInitOcr(const std::string& optsJson) {
-    // opts: { modelRoot?: string } —— 不给则按 C++ 侧的默认顺序(环境变量 / exe 旁 model/paddle_ocr)
     std::string modelRoot;
     Json::Value root; Json::Reader reader;
     if (!optsJson.empty() && reader.parse(optsJson, root) && root.isMember("modelRoot"))

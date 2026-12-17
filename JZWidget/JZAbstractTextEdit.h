@@ -209,6 +209,9 @@ public:
     // 最小期望尺寸: 单行/多行文本框的下限, 供布局推导窗口最小尺寸
     JZSize minimumSizeHint() const override;
 
+    // 消费的样式属性: 基类盒子 + 文字色 (能力查询, 故为 public)
+    std::vector<std::string> styleProps() const override;
+
     // ---- AI 语义 ----
     std::string aiRole() const override { return "textbox"; }
     std::string aiText() const override { return m_text; }
@@ -233,6 +236,10 @@ protected:
 
     // ---- 事件入口: 编辑/输入逻辑全在基类, 派生类无需覆写 ----
     void paintEvent(JZPainterEvent* event) override;
+
+    // UA 默认外观 (等价原来的硬编码): 白底 + #C0C4CC 边框 + 3px 圆角 + 深灰字
+    JZStyleSet uaStyle() const override;
+
     void resizeEvent(JZResizeEvent* event) override;
     void mousePressEvent(JZMouseEvent* event) override;
     void mouseReleaseEvent(JZMouseEvent* event) override;

@@ -274,6 +274,15 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         return;
     }
 
+    // 控制台切换工作区(按用户): 宿主只动这一位用户的监视项
+    if (type == HubPack_workspace)
+    {
+        JZHubPackWorkspace *in = (JZHubPackWorkspace *)pack.get();
+        if (m_onWorkspace)
+            m_onWorkspace(in->userId, in->rootDir);
+        return;
+    }
+
     if (type == HubPack_taskSubmit)
     {
         JZHubPackTaskSubmit *in = (JZHubPackTaskSubmit *)pack.get();
@@ -521,6 +530,22 @@ void JZHubLink::setTaskState(bool busy, int round, const string &taskId)
     m_taskId = taskId;
     // 状态变了立刻上报一次, 别等下一个 5s 心跳(管理台看到的忙闲才跟手)
     sendHeartbeat();
+}
+
+void JZHubLink::sendWorkspaceFiles(const string &userId, const string &rootDir,
+                                   const vector<string> &paths,
+                                   const vector<string> &kinds)
+{
+    // 文件变动只是"刷新提示": 离线/没连上就丢, 不排队、不重发。
+    if (!m_client || !m_online || userId.empty() || paths.empty() || paths.size() != kinds.size())
+        return;
+
+    JZHubPackWorkspaceFiles pack;
+    pack.userId = userId;
+    pack.rootDir = rootDir;
+    pack.paths = paths;
+    pack.kinds = kinds;
+    sendPack(&pack);
 }
 
 void JZHubLink::sendTaskEvent(const string &taskId, const string &type,

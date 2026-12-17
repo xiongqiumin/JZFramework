@@ -41,6 +41,14 @@ struct JZFRAMEWORK_API JZStyleSet
     JZOptional<JZColor> color;         // 内容层文本色 (None = 用控件自带默认色)
     int borderWidth = 1;
     int radius = 0;                    // 圆角 (px)
+    bool radiusPercent = false;        // border-radius:50% -> min(w,h)/2 (绘制时求值)
+
+    // 文本属性 (0 / 空串 = 未声明, 用控件自带默认值)
+    int fontSize = 0;
+    int fontWeight = -1;               // -1 未声明; >=600 视为 bold
+    int fontStyle = -1;                // -1 未声明; 1 = italic
+    std::string fontFamily;
+    std::string textAlign;             // left / center / right
 
     int paddingLeft = 0;
     int paddingTop = 0;

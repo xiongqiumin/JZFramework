@@ -30,7 +30,7 @@
   flex: none;
   border-radius: var(--jz-r-2);
   background: var(--jz-accent);
-  color: #fff;
+  color: var(--jz-on-accent);
   font-weight: 700;
   letter-spacing: .5px;
 }
@@ -66,7 +66,7 @@
 .jz-btn--primary {
   background: var(--jz-accent);
   border-color: var(--jz-accent);
-  color: #fff;
+  color: var(--jz-on-accent);
 }
 .jz-btn--ghost {
   background: transparent;
@@ -197,7 +197,7 @@
   .jz-table td::before {
     content: attr(data-label);
     flex: none;
-    width: 76px;
+    min-width: 76px;              /* 长中文标签按内容伸展, 不硬挤 76px 换行 */
     color: var(--jz-muted);
     font-size: var(--jz-fs-1);
   }
@@ -268,7 +268,7 @@
   color: var(--jz-muted);
 }
 .jz-composer__box { position: relative; min-width: 0; }
-.jz-composer__box .jz-textarea { padding-bottom: 40px; }   /* 给右下角按钮让位 */
+.jz-composer__box .jz-textarea { padding-bottom: calc(var(--jz-tap) - var(--jz-sp-1)); }   /* 给右下角按钮让位 */
 .jz-composer__actions {
   position: absolute;
   right: var(--jz-sp-2);
@@ -286,7 +286,7 @@
   .jz-composer { padding: var(--jz-sp-2) var(--jz-sp-3); }
   .jz-composer__label { display: none; }           /* 手机上靠 placeholder 提示 */
   .jz-composer__field .jz-input { height: var(--jz-tap); }
-  .jz-composer__box .jz-textarea { min-height: 64px; padding-bottom: 44px; }
+  .jz-composer__box .jz-textarea { min-height: 64px; padding-bottom: var(--jz-tap); }
 }
 
 /* ===========================================================================
@@ -330,7 +330,7 @@
 .jz-msg--user .jz-bubble {
   background: var(--jz-accent);
   border-color: var(--jz-accent);
-  color: #fff;
+  color: var(--jz-on-accent);
 }
 /* 气泡里的代码/日志: 有自己的滚动窗口, 不要把整页撑长 */
 .jz-bubble pre,
@@ -345,7 +345,7 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
-.jz-msg--user .jz-bubble pre { background: rgba(255, 255, 255, .16); color: #fff; }
+.jz-msg--user .jz-bubble pre { background: rgba(255, 255, 255, .16); color: var(--jz-on-accent); }
 /* 失败/提示行 */
 .jz-msg--error .jz-bubble {
   background: var(--jz-fail-weak);
@@ -460,10 +460,10 @@
   position: fixed; inset: 0; margin: auto;
   width: min(92vw, 460px); height: fit-content;
   max-height: min(84dvh, 720px); overflow: auto;
-  z-index: 50; border: 1px solid var(--jz-border);
+  z-index: var(--jz-z-dialog); border: 1px solid var(--jz-border);
 }
 .jz-dialog--lg { width: min(94vw, 840px); }
-.jz-dialog::backdrop { background: rgba(31, 35, 40, .45); }
+.jz-dialog::backdrop { background: var(--jz-overlay); }
 
 .jz-dialog__hd {
   display: flex;
@@ -501,6 +501,13 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* html:true 传入的 HTML 片段: 不保留源码缩进空白(纯文本 body 仍按 pre-wrap 保留换行) */
+.jz-dialog__bd--html { white-space: normal; }
+.jz-dialog__desc { margin: 0; font-size: var(--jz-fs-1); color: var(--jz-muted); }
+/* 表单行内错误(改密/新建等): 统一颜色与占位, 出错时高度不跳 */
+.jz-form-err { margin: 0; min-height: 18px; font-size: var(--jz-fs-1); color: var(--jz-fail); }
+/* 原生 dialog 打开时锁住底层滚动(由 jz-ui.js / site-header.js 成对加/去) */
+body.jz-dialog-open { overflow: hidden; }
 .jz-dialog__ft {
   display: flex;
   justify-content: flex-end;
@@ -520,79 +527,13 @@
 }
 
 /* ===========================================================================
-   文件行(fs-row)
-   ---------------------------------------------------------------------------
-   控制台文件树(index.html) 和 群文件(chat.html) 共用这一个"控件":
-   DOM 由 common.js::JZ.fileRow() 生成, 视觉只在这里定义一次。
-   想调文件行的样子(行高/图标/字号/hover), 改这一处两边一起变。
-   =========================================================================== */
-.fs-tree { padding: 0 var(--jz-sp-2) var(--jz-sp-2); }
-.fs-row {
-  display: flex; align-items: center; gap: 6px;
-  box-sizing: border-box;
-  width: 100%; padding: 2px 6px;
-  background: none; border: 0; border-radius: 4px;
-  color: var(--jz-text); font: inherit; font-size: var(--jz-fs-1);
-  text-align: left; cursor: pointer;
-}
-.fs-row:hover { background: var(--jz-panel-2); }
-.fs-row.is-on { background: var(--jz-panel-2); color: var(--jz-accent); }
-.fs-row.is-sel { background: var(--jz-accent-weak); }
-.fs-row__ico { flex: none; width: 14px; text-align: center; opacity: .9; }
-.fs-row__name {
-  flex: 1; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.fs-row__meta { flex: none; font-size: 10px; color: var(--jz-muted); }
-/* 行内操作(改名/删除): 只有群文件有, hover / 键盘聚焦时才露出来 */
-.fs-row__ops { flex: none; display: none; gap: 6px; }
-.fs-row:hover .fs-row__ops,
-.fs-row:focus-within .fs-row__ops { display: flex; }
-.fs-row__ops button {
-  border: 0; background: none; padding: 0;
-  font: inherit; font-size: 10px; color: var(--jz-muted); cursor: pointer;
-}
-.fs-row__ops button:hover { color: var(--jz-accent); text-decoration: underline; }
-.fs-empty { padding: 4px 8px; font-size: var(--jz-fs-1); color: var(--jz-muted); }
-
-/* ===========================================================================
-   侧栏标题栏里的小按钮(折叠箭头 + 图标组)
-   ---------------------------------------------------------------------------
-   控制台侧栏(index.html 的 .ag-side__hd) 和 群文件头部(chat.html 的 .files-hd)
-   共用这一套, 图标 SVG 由 common.js::JZ.icon() 给, 想改大小/颜色改这里。
-   =========================================================================== */
-.side-toggle {
-  display: none;
-  width: 20px; height: 20px; flex: none;
-  align-items: center; justify-content: center;
-  background: none; border: 0; border-radius: 4px; padding: 0;
-  color: var(--jz-muted); font-size: 14px; line-height: 1; cursor: pointer;
-  transition: transform .12s ease;
-}
-.side-toggle:hover { background: var(--jz-panel-2); color: var(--jz-text); }
-.side-toggle.is-on { display: inline-flex; }
-.side-toggle.is-collapsed { transform: rotate(-90deg); }
-
-.side-acts { display: none; align-items: center; gap: 1px; flex: none; }
-.side-acts.is-on { display: flex; }
-.side-icon {
-  width: 22px; height: 22px; display: grid; place-items: center;
-  background: none; border: 0; border-radius: 4px; padding: 0;
-  color: var(--jz-muted); cursor: pointer;
-}
-.side-icon:hover { background: var(--jz-panel-2); color: var(--jz-text); }
-.side-icon[disabled] { opacity: .4; cursor: default; }
-.side-icon[disabled]:hover { background: none; color: var(--jz-muted); }
-
-/* ===========================================================================
-   Tabs(控制台 / 管理台共用一套)
+   Tabs(通用: .jz-tabs 容器 + .jz-tab 项; --line 下划线 / --side 侧栏纵排)
    =========================================================================== */
 .jz-tabs { display: flex; gap: 2px; flex: 0 0 auto; }
 .jz-tab {
   border: 0; background: none; cursor: pointer; text-decoration: none;
   font: inherit; font-size: var(--jz-fs-2); color: var(--jz-muted);
 }
-.jz-tab:hover { color: var(--jz-text); }
 .jz-tab.is-active { color: var(--jz-accent); font-weight: 600; }
 
 .jz-tabs--line { border-bottom: 1px solid var(--jz-border); }
@@ -603,15 +544,14 @@
 
 .jz-tabs--side { flex-direction: column; }
 .jz-tabs--side .jz-tab { display: block; padding: 8px 12px; border-radius: 6px; }
-.jz-tabs--side .jz-tab:hover { background: rgba(0, 0, 0, .05); }
 .jz-tabs--side .jz-tab.is-active {
   background: var(--jz-accent-weak); color: var(--jz-text);
 }
 
 /* ===========================================================================
-   可拖的分隔条(调列宽) —— 控制台 / 群聊 / 管理台共用
+   可拖的分隔条(通用: 调列宽; 行为见 common.js::JZ.splitter())
    ---------------------------------------------------------------------------
-   用法见 common.js::JZ.splitter(); 可见宽度 5px, ::after 把命中区左右各放宽 3px。
+   可见宽度 5px, ::after 把命中区左右各放宽 3px。拖拽时 body 加 .is-col-resize。
    =========================================================================== */
 .jz-splitter {
   position: relative; flex: 0 0 5px; width: 5px;
@@ -620,8 +560,17 @@
   touch-action: none;
 }
 .jz-splitter::after { content: ''; position: absolute; top: 0; bottom: 0; left: -3px; right: -3px; }
-.jz-splitter:hover, .jz-splitter.is-drag { opacity: 1; background: var(--jz-accent); }
+.jz-splitter.is-drag { opacity: 1; background: var(--jz-accent); }
 body.is-col-resize { cursor: col-resize; user-select: none; }
+
+@media (hover: hover) {
+  .jz-tab:hover { color: var(--jz-text); }
+  .jz-tabs--side .jz-tab:hover { background: var(--jz-panel-2); }
+  .jz-splitter:hover { opacity: 1; background: var(--jz-accent); }
+}
+
+/* 产品专用控件(文件行 .fs-row / 侧栏小按钮 .side-*)不在这里:
+   只有 agent_cli_server 的页面用, 定义在 binary/agent_cli/server/webui/spa.css。 */
 
 /* ===========================================================================
    Toast(由 jz-ui.js 注入 #jz-toasts)
@@ -642,7 +591,7 @@ body.is-col-resize { cursor: col-resize; user-select: none; }
 .jz-toast {
   padding: var(--jz-sp-2) var(--jz-sp-4);
   background: var(--jz-text);
-  color: #fff;
+  color: var(--jz-on-accent);
   border-radius: 999px;
   box-shadow: var(--jz-shadow-2);
   font-size: var(--jz-fs-2);

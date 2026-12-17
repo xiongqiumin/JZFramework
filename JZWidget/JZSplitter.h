@@ -58,6 +58,9 @@ protected:
     // 容器尺寸变化时重排子控件: 用 resizeEvent(框架钩子), 不重写 resize/setGeometry。
     void resizeEvent(JZResizeEvent* event) override;
     void paintEvent(JZPainterEvent* event) override;
+    // UA 默认外观: 面板底色/边框; 分隔条 (::part(handle)) 默认边框色
+    JZStyleSet uaStyle() const override;
+    JZStyleSet uaStyleFor(const std::string& part) const override;
     void mousePressEvent(JZMouseEvent* event) override;
     void mouseMoveEvent(JZMouseEvent* event) override;
     void mouseReleaseEvent(JZMouseEvent* event) override;

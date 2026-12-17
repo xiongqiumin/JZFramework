@@ -216,6 +216,9 @@ void JZAgent::reset()
     m_loopDetector.reset();
     m_textLoop.reset();
     m_pendingCalls.clear();
+    m_pendingToolTiming.clear();
+    m_toolStats.clear();   // 新任务从空统计开始
+    m_maxRoundWrapFired = false;
 }
 
 const LLMContext* JZAgent::context() const
@@ -316,7 +319,7 @@ bool JZAgent::init(JZAgentConfig config)
     m_loopDetector.setConfig(m_config.loopDetect);
     m_textLoop.setConfig(m_config.loopDetect);
 
-    std::string system_root = readFile(m_config.rootPath + "/system.md");
+    std::string system_root = readFile(m_config.rootPath + "/AGENTS.md");
     if (!system_root.empty())
     {
         m_systemPrompt = system_root;
@@ -330,7 +333,7 @@ bool JZAgent::init(JZAgentConfig config)
 
     // skills 只从 .jzagent 下读: 先项目 `<root>/.jzagent/skills`, 再全局 `<...>/.jzagent/skills`
     // —— 全局**总是加载**, 只补项目没有的。旧的 `<root>/skills` 不再读。
-    // ⚠ 以前这段在 system.md 存在时才跑: 没有 system.md 的项目会连 skill 一起丢掉。
+    // ⚠ 以前这段在 AGENTS.md 存在时才跑: 没有 AGENTS.md 的项目会连 skill 一起丢掉。
     loadSkillsFromDir(m_config.rootPath + "/.jzagent/skills");
     for (const auto &dir : m_config.globalSkillsDirs)
         loadSkillsFromDir(dir);
@@ -849,8 +852,32 @@ void JZAgent::llmRequest()
     m_currentRound++;
     if (m_config.maxRounds != -1 && m_currentRound >= m_config.maxRounds)
     {
-        llmError(MaxRoundError, "执行任务超时");
-        return;
+        if (m_config.maxRoundPolicy == JZAgentConfig::MaxRoundError)
+        {
+            llmError(MaxRoundError,
+                     "LLM 执行轮数已达上限(" + std::to_string(m_config.maxRounds) + " 轮),任务停止");
+            return;
+        }
+        // WrapUp: 与群聊超时收尾同款 —— 禁工具 + 注入"总结状态立刻返回"的 user 消息,
+        // 让模型在这一轮正常收尾, 不报失败。只触发一次; 之后放宽轮次上限让收尾轮跑完
+        // (工具已禁, 模型只会给文本, 不会继续循环)。
+        if (!m_maxRoundWrapFired)
+        {
+            m_maxRoundWrapFired = true;
+            const std::string reason =
+                "已达执行轮数上限(" + std::to_string(m_config.maxRounds) + " 轮)";
+            jzWarning() << "JZAgent: " << reason << ", 转总结收尾";
+            disableToolCall(reason);
+            const std::string prompt = m_config.maxRoundWrapUpPrompt.empty()
+                ? std::string("执行时间过长，已停止调用工具。请简单总结当前任务状态、已完成的步骤与下一步计划，立即返回，不要再调用工具。")
+                : m_config.maxRoundWrapUpPrompt;
+            // 与 addPendingRequest 同样的"下一轮并入"语义, 但这里在 llmRequest 内部,
+            // 直接调 addPendingRequest 会重入 llmLoop 再发一条请求 —— 只入队, 不驱动。
+            // 在途回复回来后的 llmLoop 会把它并入历史, 模型据此收尾。
+            JZAgentRequestPtr wrapReq = makeAgentParam(JZAgentRequest::UserPrompt);
+            wrapReq->userPrompt = prompt;
+            m_requests.push_back(wrapReq);
+        }
     }
 
     // 每次请求重新累积（流式与非流式统一）
@@ -941,6 +968,12 @@ void JZAgent::processToolCall(ToolCall& tool_call)
 {
     sigToolCall.emit(tool_call);
 
+    // 计时必须在调用工具前记: 工具不存在/参数解析失败都会同步回调 onToolCallResult。
+    ToolTiming timing;
+    timing.name = tool_call.function_name;
+    timing.startMs = JZPlatform::getTickCountMs();
+    m_pendingToolTiming[tool_call.id] = timing;
+
     // 先记下"这一步调用了什么" —— 结果要等工具返回才知道, 而工具可能同步回调
     // (工具不存在/参数解析失败都是同步 onToolCallResult), 所以必须在调用之前记。
     {
@@ -1019,6 +1052,7 @@ std::string LLMHistory::kindToString(Kind k)
     case Message:      return "message";
     case ContextStart: return "context_start";
     case Summary:      return "summary";
+    case Hidden:       return "hidden";
     }
     JZ_UNREACHABLE();
     return "";
@@ -1036,6 +1070,8 @@ void LLMHistory::parseKind(const Json::Value& root)
             kind = ContextStart;
         else if (s == "summary")
             kind = Summary;
+        else if (s == "hidden")
+            kind = Hidden;
         else
             kind = Message;
         return;
@@ -1355,7 +1391,10 @@ JZAgentRequest::JZAgentRequest(Type param_type, int param_id)
 
 JZAgentRequestPtr JZAgent::makeAgentParam(JZAgentRequest::Type param_type)
 {
-    return std::make_shared<JZAgentRequest>(param_type, m_paramIdGen++);
+    JZAgentRequestPtr req = std::make_shared<JZAgentRequest>(param_type, m_paramIdGen++);
+    if (param_type == JZAgentRequest::UserPrompt && m_requestHidden)
+        req->kind = LLMHistory::Hidden;
+    return req;
 }
 
 void JZAgent::addTool(JZAgentTool *tool)
@@ -1459,6 +1498,23 @@ const JZAgentTool* JZAgent::tool(const std::string &name) const
 
 void JZAgent::onToolCallResult(const ToolCallResult &response)
 {
+    // 工具耗时按工具名累加: 只算拿到结果的调用(取消/中止没回来的不计),
+    // 结果 id 只会消费一次, 避免同步回调+外部补发重复计数。
+    auto timingIt = m_pendingToolTiming.find(response.id);
+    if (timingIt != m_pendingToolTiming.end())
+    {
+        int64_t ms = JZPlatform::getTickCountMs() - timingIt->second.startMs;
+        if (ms < 0)
+            ms = 0;
+        JZAgentToolStat &stat = m_toolStats[timingIt->second.name];
+        ++stat.count;
+        stat.totalMs += ms;
+        if (ms > stat.maxMs)
+            stat.maxMs = ms;
+        stat.lastMs = ms;
+        m_pendingToolTiming.erase(timingIt);
+    }
+
     auto it = m_pendingTools.find(response.id);
     if(it != m_pendingTools.end())
     {
@@ -1588,6 +1644,7 @@ void JZAgent::llmEnd(bool notify)
     m_currentRound = 0;
     m_isActive = false;
     m_inTransaction = false;
+    m_maxRoundWrapFired = false; // 一次连续工作结束: 下一轮 request 重新判定轮数上限策略
     m_pendingRequests.clear();   // 本轮结束(成功/错误/停止): 未消费的 pending 一并丢弃
 
     // 一次连续工作结束(含被循环检测中止): 循环窗口清零, 下次 request 重新开始统计。
@@ -1596,6 +1653,7 @@ void JZAgent::llmEnd(bool notify)
     m_loopDetector.reset();
     m_textLoop.reset();
     m_pendingCalls.clear();
+    m_pendingToolTiming.clear();   // 没回来的工具不计入耗时
     m_pendingToolRound.reset();
 
     m_state = State::Idle;
@@ -1971,9 +2029,11 @@ void JZAgent::llmLoop()
                 chat->role = LLMHistory::User;
                 chat->content = req->userPrompt;
                 chat->images = req->images;
+                chat->kind = req->kind;
                 if (!hasUser)
                 {
-                    chat->kind = LLMHistory::ContextStart;   // 上下文的第一条 user 消息
+                    if (chat->kind == LLMHistory::Message)
+                        chat->kind = LLMHistory::ContextStart;   // 上下文的第一条 user 消息
                     hasUser = true;
                 }
             }

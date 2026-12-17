@@ -28,7 +28,6 @@
   text-decoration: none;
   flex: none;
 }
-.jz-site-brand:hover { color: var(--jz-accent-2); text-decoration: none; }
 
 .jz-site-nav {
   display: flex;
@@ -46,7 +45,6 @@
   text-decoration: none;
   white-space: nowrap;
 }
-.jz-site-nav a:hover { color: var(--jz-text); text-decoration: none; }
 .jz-site-nav a.is-active { color: var(--jz-accent); font-weight: 600; }
 .jz-site-nav a.is-active::after {
   content: "";
@@ -67,11 +65,18 @@
 }
 .jz-site-header .jz-btn { flex: none; }
 
-/* 控制台是整屏 grid: 给统一页头让出高度 */
-.jz-site-header + .ag-app { height: calc(100dvh - var(--jz-site-header-h)); }
+/* hover 只给真指针设备(触屏点一下不会粘住) */
+@media (hover: hover) {
+  .jz-site-brand:hover { color: var(--jz-accent-2); text-decoration: none; }
+  .jz-site-nav a:hover { color: var(--jz-text); text-decoration: none; }
+}
+
+/* 手机壳(app.html 会给 body 加 is-mobile): 不显示产品抬头,
+   导航(群聊/控制台/管理后台)和退出仍留在页头; 改密入口只在管理台自己那行。 */
+body.is-mobile .jz-site-brand { display: none; }
 
 @media (max-width: 720px) {
-  /* 手机: 页头单行横向滑动 —— 管理员项 + 改密码/退出 全都留着(不做二级菜单),
+  /* 手机: 页头单行横向滑动 —— 管理员项和退出都留着(不做二级菜单),
      挤不下就左右滑, 不要换行或截断 */
   .jz-site-header {
     padding: 0 var(--jz-sp-3);

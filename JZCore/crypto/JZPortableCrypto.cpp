@@ -502,7 +502,8 @@ void sha256(const void *data, size_t len, unsigned char out[32])
     // 尾部: 剩余字节 + 0x80 + 0 填充 + 8 字节长度(bit)
     unsigned char tail[128];
     size_t rem = len % 64;
-    memcpy(tail, p + blocks * 64, rem);
+    if (rem > 0)   // len=0 时 p 可能为空, memcpy(dst, nullptr, 0) 严格说是未定义行为
+        memcpy(tail, p + blocks * 64, rem);
 
     size_t tailLen = (rem + 8 < 64) ? 64 : 128;
     sha256Pad(tail + rem, tailLen - rem, (uint64_t)len * 8);

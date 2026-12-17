@@ -8,11 +8,13 @@
 //   ui_windows          列出所有顶层窗口 (标题/viewId/可见/原生句柄/活跃/当前目标/位置尺寸)
 //   ui_activate_window  切换并激活目标窗口 (target: '#viewId' / 标题子串 / 序号)
 //   get_ui_state        导出当前目标窗口的无障碍语义树
-//   ui_screenshot       抓当前目标窗口的帧 -> PNG
-//   ui_invoke           在当前目标窗口里驱动控件交互 (AI 鼠标可见移动 + 合成点击/改值)
+//   ui_screenshot       抓当前目标窗口的帧 -> PNG base64 (MCP image content)
+//   ui_invoke           在当前目标窗口里驱动控件交互 (经 JZAiDriver 注入事件/直调改值)
+//   ui_key              向当前目标窗口注入键盘事件 (press/release/click)，供游戏快捷键/按键操作
 //
-// 目标窗口由 JZUiMcpBridge 持有 (root()/setRoot()), 各工具每次 run 时取 —— 切换立刻生效,
-// 不必重建服务。多窗口工程 (主窗口 + 对话框/浮层) 先 ui_windows 看清局面再切目标。
+// JZUiMcpBridge 全局唯一, 由 JZDriver 按环境变量启动 (JZ_UI_MCP_PORT / JZ_UI_MCP_WINDOW)。
+// 不固定目标时每次取系统当前活动窗口 (没有则第一个可见顶层窗口); ui_activate_window
+// 可固定目标。多窗口工程先 ui_windows 看清局面再切目标。工具本身无状态。
 
 #include "JZMcpServer.h"
 #include "JZMcpTool.h"
@@ -27,26 +29,24 @@ class JZFRAMEWORK_API JZUiGetStateTool : public JZMcpTool
     JZ_OBJECT_DECLARE(JZUiGetStateTool)
 
 public:
-    explicit JZUiGetStateTool(JZUiMcpBridge* bridge, JZObject* parent = nullptr);
+    explicit JZUiGetStateTool(JZObject* parent = nullptr);
     void run(const Json::Value& id, const Json::Value& args) override;
 
 private:
-    JZUiMcpBridge* m_bridge;
 };
 
-// ui_screenshot: PrintWindow 抓当前目标窗口当前帧 -> PNG, 返回文件路径
+// ui_screenshot: 经 JZAiDriver 离屏重绘当前目标窗口 -> PNG base64 (不落盘)
 class JZFRAMEWORK_API JZUiScreenshotTool : public JZMcpTool
 {
     JZ_OBJECT_DECLARE(JZUiScreenshotTool)
 
 public:
-    explicit JZUiScreenshotTool(JZUiMcpBridge* bridge, JZObject* parent = nullptr);
+    explicit JZUiScreenshotTool(JZObject* parent = nullptr);
     void run(const Json::Value& id, const Json::Value& args) override;
 
 private:
     void screenshot(const Json::Value& id, JZWindow* root);   // UI 线程执行
 
-    JZUiMcpBridge* m_bridge;
 };
 
 // ui_windows: 列出顶层窗口 (含 active=系统活跃窗口 / current=本服务的当前目标窗口)
@@ -55,11 +55,10 @@ class JZFRAMEWORK_API JZUiWindowsTool : public JZMcpTool
     JZ_OBJECT_DECLARE(JZUiWindowsTool)
 
 public:
-    explicit JZUiWindowsTool(JZUiMcpBridge* bridge, JZObject* parent = nullptr);
+    explicit JZUiWindowsTool(JZObject* parent = nullptr);
     void run(const Json::Value& id, const Json::Value& args) override;
 
 private:
-    JZUiMcpBridge* m_bridge;
 };
 
 // ui_activate_window: 切换并激活目标窗口 (之后 get_ui_state/ui_screenshot/ui_invoke 都作用于它)
@@ -68,70 +67,79 @@ class JZFRAMEWORK_API JZUiActivateWindowTool : public JZMcpTool
     JZ_OBJECT_DECLARE(JZUiActivateWindowTool)
 
 public:
-    explicit JZUiActivateWindowTool(JZUiMcpBridge* bridge, JZObject* parent = nullptr);
+    explicit JZUiActivateWindowTool(JZObject* parent = nullptr);
     void run(const Json::Value& id, const Json::Value& args) override;
 
 private:
-    JZUiMcpBridge* m_bridge;
 };
 
-// ui_invoke: 解析目标 (viewId/className) 执行动作。异步:
-//   先由 JZAiDriver 把 AI 鼠标平滑移动到目标 (状态条提示, 可取消),
-//   到达后执行 —— click/toggle 合成真实点击 (带涟漪), 其余直调。
-//   完成或被取消后才通过 sigFinished 回送结果。
+// ui_key: 向当前目标窗口注入 JZKeyEvent (走窗口焦点链)。
+//   key: 键名 (Space/Enter/Escape/Left/Up/R/F1/A...，可带 Key_ 前缀) 或数字键码;
+//   type: press/release/click(默认 = press+release);
+//   modifiers: 可选 "shift"/"ctrl"/"alt" 组合; text: 可选可打印文本。
+class JZFRAMEWORK_API JZUiKeyTool : public JZMcpTool
+{
+    JZ_OBJECT_DECLARE(JZUiKeyTool)
+
+public:
+    explicit JZUiKeyTool(JZObject* parent = nullptr);
+    void run(const Json::Value& id, const Json::Value& args) override;
+
+private:
+    void keyOnUi(const Json::Value& id, const Json::Value& args);   // UI 线程执行
+};
+
+// ui_invoke: 目标解析与动作清单都经 JZAiDriver:
+//   click/toggle -> 构造 JZMouseEvent 经 driver->postEvent() 注入窗口;
+//   setValue/setText/select -> UI 线程直调控件。
+// 无动画/蒙版/异步序列, sigFinished 当场回送。
 class JZFRAMEWORK_API JZUiInvokeTool : public JZMcpTool
 {
     JZ_OBJECT_DECLARE(JZUiInvokeTool)
 
 public:
-    explicit JZUiInvokeTool(JZUiMcpBridge* bridge, JZObject* parent = nullptr);
+    explicit JZUiInvokeTool(JZObject* parent = nullptr);
     void run(const Json::Value& id, const Json::Value& args) override;
-    void cancel(const Json::Value& id) override;
 
 private:
     void invokeOnUi(const Json::Value& id, const Json::Value& args);   // UI 线程执行
-    void onAiDone(int seq, bool ok, const std::string& msg);
 
 private:
-    JZUiMcpBridge* m_bridge;
-    Json::Value m_pendingId;
-    int m_pendingSeq = -1;
-    // 本次调用的 visual 覆盖 (参数带 visual 时临时设, 序列结束恢复)
-    bool m_restoreVisual = false;
-    bool m_prevVisual = false;
 };
 
-// JZUiMcpBridge: JZMcpServer + 上述五个工具。
-// root 只是"起始目标窗口"(一般取活跃窗口), 之后可用 ui_activate_window 切换。
+// JZUiMcpBridge: 全局唯一的 JZMcpServer + 五个无状态 UI 工具。
+// 由 JZDriver 按环境变量启动:
+//   JZ_UI_MCP_PORT    >0 才监听 127.0.0.1:<port>/mcp; 未设或 0 = 不启动
+//   JZ_UI_MCP_WINDOW  可选目标选择器 (#viewId / 序号 / 标题子串);
+//                     缺省不固定, 每次取系统当前活动窗口(没有则第一个可见顶层窗口)
 class JZFRAMEWORK_API JZUiMcpBridge : public JZMcpServer
 {
     JZ_OBJECT_DECLARE(JZUiMcpBridge)
 
 public:
-    explicit JZUiMcpBridge(JZWindow* root, JZObject* parent = nullptr);
-    JZAiDriver* aiDriver() const { return m_driver; }
+    static JZUiMcpBridge* instance();                       // 懒建全局唯一实例 (parent=jzApp)
+    static bool isInitialized();                           // 是否已初始化 (命令行可据此不覆盖环境变量)
+    // 重新初始化会先关掉已有实例 (命令行 --ui-mcp-port 覆盖 JZDriver 按 env 起的实例)
+    static bool initialize(int port, const std::string& windowSelector = std::string());
+    static void shutdown();                                // 与 JZDriver::deinit 对称
 
-    // AI 光标 / 全屏蒙版 / 状态条 / 点击涟漪 是否可见。**默认关**:
-    //   关 = ui_invoke 立即执行(无移动动画), 截图里没有光标与蒙版 ⇒ 无人值守/自动评测用;
-    //   开 = 原来"给人看"的演示行为。ui_invoke 传 visual 可只对本次调用临时覆盖。
-    void setAiVisual(bool on);
-    bool aiVisual() const;
+    // 当前目标: 显式固定目标(ui_activate_window / 环境变量)优先, 否则系统活动窗口,
+    // 再否则第一个可见已建顶层窗口。每次现取, 不缓存可失效的窗口指针。
+    JZWindow* currentWindow() const;
+    JZAiDriver* aiDriver() const;
 
-    // ---- 目标窗口 (工具集的作用对象) ----
-    // 当前目标 (可能已被 JS 关窗销毁, 用 liveRoot() 判定)
-    JZWindow* root() const { return m_root; }
-    // 仍存活的目标窗口: 不在顶层窗口表里(已销毁)时返回 nullptr。
-    // 只比指针, 绝不访问对象 —— 工具拿它之前必须先经这里。
-    JZWindow* liveRoot() const;
-    // 切换目标窗口: 激活它(前置+焦点) + 把 AI 覆盖层迁到新窗口(进行中的序列作废)。
-    // 传 nullptr 只解绑(不激活任何窗口)。
-    void setRoot(JZWindow* root);
+    // 固定目标 (nullptr = 回到"跟随活动窗口"); 不激活窗口
+    void setTarget(JZWindow* w);
+    bool setTargetSelector(const std::string& selector);
+
     // 解析窗口: "#viewId" 按对象名 / 全数字按序号(0 基) / 其余按标题子串(不区分大小写)
     JZWindow* findWindow(const std::string& target) const;
 
 private:
-    JZWindow* m_root;
-    JZAiDriver* m_driver;
+    JZUiMcpBridge(JZObject* parent = nullptr);
+
+    static JZUiMcpBridge* s_instance;
+    JZWindow* m_target = nullptr;   // 裸指针, 只在仍位于顶层窗口表时才认
 };
 
 #endif // JZ_UI_MCP_TOOLS_H_

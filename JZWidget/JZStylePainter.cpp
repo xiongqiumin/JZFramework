@@ -1,5 +1,21 @@
 #include "JZStylePainter.h"
 
+JZFont JZStylePainter::font(const JZStyleSet& style, int defaultSize, bool defaultBold)
+{
+    JZFont f;
+    f.setSize(style.fontSize > 0 ? style.fontSize : defaultSize);
+    int bits = JZFont::Normal;
+    bool bold = style.fontWeight >= 0 ? (style.fontWeight >= 600) : defaultBold;
+    if (bold)
+        bits |= JZFont::Bold;
+    if (style.fontStyle == 1)
+        bits |= JZFont::Italic;
+    if (!style.fontFamily.empty())
+        f.setFamily(style.fontFamily);
+    f.setStyle(bits);
+    return f;
+}
+
 void JZStylePainter::drawBox(JZPainter& p, const JZStyleSet& style, const JZRect& box)
 {
     bool hasBg = style.background.isSome() && style.background.value().alpha() > 0;
@@ -15,10 +31,11 @@ void JZStylePainter::drawBox(JZPainter& p, const JZStyleSet& style, const JZRect
         ? JZPen(style.borderColor.value(), style.borderWidth)
         : JZPen(JZColor(0, 0, 0, 0), 1);
 
-    if (style.radius > 0) {
+    int radius = effectiveRadius(style, box);
+    if (radius > 0) {
         p.setBrush(bgBrush);
         p.setPen(borderPen);
-        p.drawRoundRect(box.x(), box.y(), box.width(), box.height(), style.radius);
+        p.drawRoundRect(box.x(), box.y(), box.width(), box.height(), radius);
         return;
     }
 

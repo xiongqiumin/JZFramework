@@ -1,0 +1,10 @@
+{
+  "name": "smoke_dir_sync",
+  "purpose": "文件工具冒烟: bot 用 write_file 建两个文件, 再 file_sync push_dir_sync 整目录到群空间。setup 先预置一个 stale.txt; verify 断言 a.txt/b.txt 都到、stale.txt 被同步删除、内容正确且未登录下载 302。覆盖 push_dir_sync 与 push_dir 的关键差别(删远端多余文件)。",
+  "prompt": "请在本地工作区建一个目录 smoke_sync，里面写两个文件：a.txt 只含一行 DIR-SYNC-A-OK；b.txt 只含一行 DIR-SYNC-B-OK。然后用 file_sync 工具 method=push_dir_sync、local=smoke_sync、remote=default/smoke_sync、space=group 把这个目录同步到群空间。同步成功后把结果告知用户即可。",
+  "setup": "dir_sync_setup.py",
+  "maxAttempts": 3,
+  "timeout": 180,
+  "verify": "python ${data}/smoke/dir_sync_verify.py --channel ${channel} --server ${server} --token ${token}",
+  "retryHint": "上次同步没通过检查。要求：write_file 写 smoke_sync/a.txt（只含 DIR-SYNC-A-OK）、smoke_sync/b.txt（只含 DIR-SYNC-B-OK），再 file_sync method=push_dir_sync local=smoke_sync remote=default/smoke_sync space=group；同步后群空间该目录只能有 a.txt 和 b.txt。"
+}

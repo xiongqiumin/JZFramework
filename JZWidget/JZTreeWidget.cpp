@@ -7,6 +7,7 @@
 #include "JZPen.h"
 #include "JZFont.h"
 #include "JZFontMetrics.h"
+#include "JZStylePainter.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -400,11 +401,44 @@ void JZTreeWidget::ensureRowVisible(int row)
 // ----------------------------------------------------------------------------
 // 绘制
 // ----------------------------------------------------------------------------
+JZStyleSet JZTreeWidget::uaStyle() const
+{
+    // 默认树底色白 (与改造前一致)
+    JZStyleSet s;
+    s.background = JZOptional<JZColor>::Some(JZColor(0xff, 0xff, 0xff));
+    return s;
+}
+
+JZStyleSet JZTreeWidget::uaStyleFor(const std::string& part) const
+{
+    JZStyleSet s;
+    if (part == "header") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0xe8, 0xe8, 0xe8));
+        s.color = JZOptional<JZColor>::Some(JZColor::Black);                    // 表头文字
+        s.borderColor = JZOptional<JZColor>::Some(JZColor(0x99, 0x99, 0x99));  // 底边分隔线
+    } else if (part == "item-selected") {
+        s.background = JZOptional<JZColor>::Some(JZColor(0x33, 0x66, 0xcc));
+        s.color = JZOptional<JZColor>::Some(JZColor::White);                    // 选中项文字/三角
+    }
+    return s;
+}
+
+std::vector<std::string> JZTreeWidget::styleProps() const
+{
+    std::vector<std::string> v = JZWidget::styleProps();
+    v.push_back("color");   // 普通项文字色
+    return v;
+}
+
 void JZTreeWidget::defaultPaint(JZPainter& p, const JZRect& rect,
                                 JZTreeWidgetItem* item, int depth, bool expanded, bool selected)
 {
+    JZStyleSet itemSel = styleFor("item-selected");
+    JZColor fg = selected ? itemSel.color.valueOr(JZColor::White)
+                          : style().color.valueOr(JZColor::Black);
     if (selected)
-        p.fillRect(rect.x(), rect.y(), rect.width(), rect.height(), JZColor(0x33, 0x66, 0xcc));
+        p.fillRect(rect.x(), rect.y(), rect.width(), rect.height(),
+                   itemSel.background.valueOr(JZColor(0x33, 0x66, 0xcc)));
 
     int x = rect.x() + depth * m_indent;
     int cy = rect.y() + rect.height() / 2;
@@ -414,7 +448,7 @@ void JZTreeWidget::defaultPaint(JZPainter& p, const JZRect& rect,
         int ts = 8;   // 三角边长
         int tx = x + 4;
         int ty = cy;
-        JZBrush brush; brush.setColor(selected ? JZColor::White : JZColor::Black); p.setBrush(brush);
+        JZBrush brush; brush.setColor(fg); p.setBrush(brush);
         if (expanded) {
             // 朝下三角
             p.drawLine(tx, ty - ts / 2, tx + ts, ty - ts / 2);
@@ -436,8 +470,8 @@ void JZTreeWidget::defaultPaint(JZPainter& p, const JZRect& rect,
         textX = x + 2 + iconSize + 4;
     }
 
-    JZBrush brush; brush.setColor(selected ? JZColor::White : JZColor::Black); p.setBrush(brush);
-    JZFont font(14); p.setFont(font);
+    JZBrush brush; brush.setColor(fg); p.setBrush(brush);
+    JZFont font = JZStylePainter::font(style(), 14); p.setFont(font);
     int ty = rect.y() + JZFontMetrics::centerY(font, rect.height());
     p.drawText(textX, ty, item->text().c_str());
 }
@@ -446,11 +480,12 @@ void JZTreeWidget::paintHeader(JZPainter& p)
 {
     int viewW = viewportWidth();
     int hh = m_rowHeight;
-    p.fillRect(0, 0, width(), hh, JZColor(0xe8, 0xe8, 0xe8));
-    JZBrush brush; brush.setColor(JZColor::Black); p.setBrush(brush);
-    JZFont font(13); p.setFont(font);
+    JZStyleSet hs = styleFor("header");
+    p.fillRect(0, 0, width(), hh, hs.background.valueOr(JZColor(0xe8, 0xe8, 0xe8)));
+    JZBrush brush; brush.setColor(hs.color.valueOr(JZColor::Black)); p.setBrush(brush);
+    JZFont font = JZStylePainter::font(hs, 13); p.setFont(font);
     p.drawText(6, JZFontMetrics::centerY(font, hh), m_header.c_str());
-    JZPen hpen(JZColor(0x99, 0x99, 0x99), 1); p.setPen(hpen);
+    JZPen hpen(hs.borderColor.valueOr(JZColor(0x99, 0x99, 0x99)), 1); p.setPen(hpen);
     p.drawLine(0, hh - 1, viewW, hh - 1);
 }
 
@@ -458,14 +493,16 @@ void JZTreeWidget::paintEvent(JZPainterEvent* event)
 {
     JZPainter p(this);
 
+    // 盒子层: 底色/边框由样式驱动 (UA 默认白), 表头随后覆盖顶部
+    JZStylePainter::drawBox(p, style(), rect());
+
     int sx = scrollX();
     int sy = scrollY();
     int viewW = viewportWidth();
     int viewH = viewportHeight();
     int hh = m_header.empty() ? 0 : m_rowHeight;
 
-    // 白底铺满整控件(含滚动条带宽), 防止项与项之间/滚动条后残留旧帧内容
-    p.fillRect(0, hh, width(), std::max(0, height() - hh), JZColor::White);
+    // 底色已由 drawBox 铺满整控件, 防止项与项之间/滚动条后残留旧帧内容
 
     int firstRow = (int)(sy - hh) / m_rowHeight;
     if (firstRow < 0) firstRow = 0;

@@ -200,6 +200,9 @@ const taskById = (id) => (AG.tasks || []).filter(t => taskId(t) === id)[0] || nu
 /* 列表项标题用会话第一条用户指令: metadata.prompt 在续说时会被覆盖成最后一句。
    history[0] 列表接口就带; events 只作旧数据兜底(列表只回最近 30 条)。 */
 function taskListPrompt(t) {
+  // 服务端给的首句(续说不会被覆盖); 老数据没这个字段才退回 history/events。
+  const first = (meta(t) || {}).firstPrompt;
+  if (first) return String(first).trim();
   const history = (t && t.history) || [];
   for (const m of history) {
     if (!m || (m.role !== 'ROLE_USER' && m.role !== 'user')) continue;
@@ -594,7 +597,7 @@ const FULL_LOAD_TRIED = new Set();   // taskId:seq, 自动回拉只试一次, �
 
 const AG = {
   id: '', kind: '', info: null, card: null, sel: '',
-  tasks: [], es: null, watchId: '', poll: 0, sig: null, openMap: {},
+  tasks: [], tasksLoading: true, es: null, watchId: '', poll: 0, sig: null, openMap: {},
   detailLoaded: {},   // taskId -> true/'loading'/false: 聊天区是否已拿到详情事件页
   renderedSeq: {},    // taskId -> 已渲染到的最大 eventSeq
   // 正在生成的那一段(thinking/reply)的实时文本: 服务端把逐 token 的分片攒成一整段才落事件,
@@ -635,7 +638,12 @@ function stepText(e) {
   else if (type === 'verify') s = '第 ' + (pick('round') || 1) + ' 轮 · ' + (pick('cmd') || '验证');
   // 后端 retry 事件里字段名是 retry(不是 attempt); attempt 留着兼容旧记录
   else if (type === 'retry') s = '第 ' + (pick('retry') || pick('attempt') || '?') + ' 次重试 · ' + (pick('reason') || pick('error') || '');
-  else if (type === 'error') s = pick('message') || pick('error') || pick('text') || jsonText(d);
+  // 实时事件的 error 字段是对象({text,code,...}), 直接 String 会变成 [object Object]
+  else if (type === 'error') {
+    const err = pick('error');
+    const errText = err && typeof err === 'object' ? (err.text || err.message || jsonText(err)) : err;
+    s = pick('message') || errText || pick('text') || jsonText(d);
+  }
   else if (type === 'canceled') s = pick('text') || '已取消';
   else s = jsonText(d);
   // ⚠ thinking/reply 是**流式增量**: 这里绝不能 trim/截断, 否则每个分片末尾的空格和换行
@@ -945,7 +953,10 @@ function renderSide() {
     html += `<div class="ag-group">${DAY_BUCKETS[i]} <span class="ag-group__n">${arr.length}</span></div>`
       + arr.map(sideItemHtml).join('');
   });
-  box.innerHTML = html || `<div class="jz-empty">还没有任务。<br>写一句，${IS_MOBILE ? '点「发送」' : 'Enter 发送'}。</div>`;
+  // 首次拉取还没回来时别急着说"还没有任务"——那只是还没拿到, 不是真的空
+  box.innerHTML = html || (AG.tasksLoading
+    ? '<div class="jz-empty">读取中…</div>'
+    : `<div class="jz-empty">还没有任务。<br>写一句，${IS_MOBILE ? '点「发送」' : 'Enter 发送'}。</div>`);
   box.querySelectorAll('[data-task]').forEach(el => {
     el.onclick = () => selectTask(el.dataset.task, true);
   });
@@ -964,9 +975,11 @@ function renderSide() {
   const running = AG.tasks.filter(isRunning).length;
   const sub = $('sideSub');
   if (sub && SIDE.view === 'chats') {          // 文件/主机视图有自己的副标题
-    sub.textContent = AG.tasks.length
-      ? `${AG.tasks.length} 个队列${running ? ' · ' + running + ' 个在跑' : ''}`
-      : '还没有任务';
+    sub.textContent = AG.tasksLoading && !AG.tasks.length
+      ? '读取中…'
+      : (AG.tasks.length
+        ? `${AG.tasks.length} 个队列${running ? ' · ' + running + ' 个在跑' : ''}`
+        : '还没有任务');
   }
 }
 /* URL 与 QS 同步: QS 是启动快照, history.replaceState 后必须手动跟。 */
@@ -1125,8 +1138,11 @@ function renderHead() {
   const sub = $('headSub');
   const acts = $('headActs');
   const online = info.online !== false;
-  title.textContent = AG.id || 'agent';
-  if (IS_MOBILE && MOBILE.dir) title.textContent = AG.id + ' / ' + projName(MOBILE.dir);
+  // 手机没有全站抬头(品牌由 site-header.css 隐藏), 控制台自己要有标题:
+  // 主机列表页显示「控制台」, 进了工作区显示 agent / 工作区名。
+  title.textContent = AG.id || (IS_MOBILE ? '控制台' : 'agent');
+  if (IS_MOBILE && MOBILE.screen !== 'workspace') title.textContent = '控制台';
+  else if (IS_MOBILE && MOBILE.dir) title.textContent = (AG.id || '控制台') + ' / ' + projName(MOBILE.dir);
   // 工作区 = 这条任务要跑的目录(侧栏可切换); 完整路径放 title
   const proj = workdir() || info.rootDir || info.project || '';
   // 模型: 选中了任务就显示**这条任务实际用的模型**(服务端提交时记下的 modelName),
@@ -1193,6 +1209,7 @@ function renderHead() {
       await JzUI.dialog({
         title: '当前会话系统提示词',
         size: 'lg',
+        html: true,             // body 是这里拼的 HTML(内容已 esc); dialog 默认按纯文本放
         body: body,
         actions: [{ text: '关闭', value: 'close' }]
       });
@@ -1246,25 +1263,42 @@ function adoptContext(id) {
   AG.ctx = (t && t.contextId) || '';
   // 历史任务自带工作目录: 接着它就落回它原来那个目录
   const p = (t && (meta(t) || {}).project) || '';
-  if (isAbsPath(p)) { lsSet(WD_KEY + AG.id, p); noteRecentDir(AG.id, p); }
+  if (isAbsPath(p)) { changeWorkdir(p); }
 }
 
 /* ---- 工作目录: 每条任务都带着它(不改进程配置), 每个 agent 各记一份 ---- */
 const WD_KEY = 'jz.workdir.';
 function isAbsPath(p) { return /^([A-Za-z]:[\\/]|\/)/.test(String(p || '')); }
+function normDir(p) { return String(p || '').replace(/\\/g, '/').replace(/\/+$/, ''); }
+// 真正换工作区才关文件 tab; 同一目录换个写法不算。
+function changeWorkdir(p) {
+  const next = p || '';
+  const changed = normDir(workdir()) !== normDir(next);
+  lsSet(WD_KEY + AG.id, next);
+  if (changed) closeFileTabs();
+  noteRecentDir(AG.id, next);
+  notifyWorkspace(AG.id, next);
+}
 function workdir() {
   const saved = lsGet(WD_KEY + AG.id);
   if (saved) return saved;
   return (AG.info && (AG.info.rootDir || AG.info.project)) || '';
 }
 function setWorkdir(p) {
-  lsSet(WD_KEY + AG.id, p || '');
+  changeWorkdir(p);                                  // 真换了工作区就关掉旧文件 tab
   syncComposer();
   renderHead();
-  noteRecentDir(AG.id, p);                          // 当前用户的最近目录同步到 server
   if (SIDE.view === 'files') fsEnter(true);         // 文件树跟着工作区走
   else if (SIDE.view === 'hosts') loadHosts(true);  // 主机列表要更新"当前"
   loadTasks();                                      // 会话列表也跟着工作区走
+}
+
+// 告诉 server「这个 agent 的控制台现在看哪个目录」: server 再经 hub 推给在线 cli。
+// 与任务 rootDir 无关 —— 任务还是每条请求自带目录; 这里只为"cli 该监视哪里"。
+async function notifyWorkspace(agentId, p) {
+  if (!agentId) return;
+  try { await JZ.api('/api/workspace', { method: 'POST', body: { agentId: agentId, dir: p || '' } }); }
+  catch (e) { /* 通知失败不影响切目录本身 */ }
 }
 
 async function noteRecentDir(agentId, p) {
@@ -1578,25 +1612,32 @@ async function loadInfo() {
   const u0 = new URL(location.href);
   const dq = u0.searchParams.get('dir');
   if (dq && isAbsPath(dq)) {
-    lsSet(WD_KEY + AG.id, dq);
+    lsSet(WD_KEY + AG.id,dq);
     noteRecentDir(AG.id, dq);
+    notifyWorkspace(AG.id, dq);
     u0.searchParams.delete('dir');
     history.replaceState(null, '', u0);
     // 打开链接就落在会话页(任务页); 目录只记下来, 不把桌面切到文件 tab
     // (手机本来就只记住工作区, 落地仍是主机页)
   }
-
+  // 打开控制台就把上次选的工作区告诉 cli, 不必等用户再切一次
+  const savedWd = lsGet(WD_KEY + AG.id);
+  if (savedWd) notifyWorkspace(AG.id, savedWd);
 }
 
 async function loadTasks(fresh) {
+  const wasEmpty = !AG.tasks.length;
+  AG.tasksLoading = true;
+  if (wasEmpty) renderSide();     // 从"读取中"开始, 不要先闪一下"还没有任务"
+  // 会话页按**工作区**看: 筛选下推到服务端(前端再兜一次防时序错位)。
+  // 想跨工作区看全部, 去管理后台「任务记录」页(那儿有项目筛选, 也能看到 bot 的工作区)。
+  const wd = workdir();
   const q = ['limit=50', 'origin=user'];
   if (AG.id) q.push('agentId=' + encodeURIComponent(AG.id));
+  if (wd) q.push('project=' + encodeURIComponent(wd));
   try {
     const data = await getJson(api('tasks?' + q.join('&')));
     const keep = AG.sel && AG.detailLoaded[AG.sel] === true ? taskById(AG.sel) : null;
-    // 会话页按**工作区**看: 只列当前工作区(侧栏可切)下的任务。
-    // 想跨工作区看全部, 去管理后台「任务记录」页(那儿有项目筛选, 也能看到 bot 的工作区)。
-    const wd = workdir();
     AG.tasks = (data.tasks || []).filter(t => !wd || (meta(t) || {}).project === wd);
     // 列表接口每任务只回最近 30 条; 已加载详情的选中任务不能被它冲掉。
     if (keep) {
@@ -1604,9 +1645,12 @@ async function loadTasks(fresh) {
       if (i >= 0) AG.tasks[i] = keep;
     }
   } catch (e) {
+    AG.tasksLoading = false;
+    if (wasEmpty) renderSide();     // 失败时也把"读取中"撤掉, 交回"还没有任务"
     $('msg').textContent = '读取任务失败: ' + e;
     return;
   }
+  AG.tasksLoading = false;
   AG.busy = AG.tasks.some(isRunning);
   if (fresh) {
     // 切换工作区 = 新会话: 不把上一条任务捡回来(否则聊天区还是旧目录的对话)
@@ -1623,10 +1667,12 @@ async function loadTasks(fresh) {
     AG.sel = '';
     AG.sig = null;
   } else {
-    const want = QS.get('task');   // 深链: ?id=..&task=..
+    const want = QS.get('task');   // 深链: ?id=..&task=.. (群聊「去控制台继续」)
     if (!AG.sel && want && AG.tasks.some(t => taskId(t) === want)) {
       AG.sel = want;
       AG.sig = null;
+      // 群聊里点过来也算"打开过这个工作区": adoptContext 会 noteRecentDir 落到服务端
+      adoptContext(want);
       scrollMode = 'bottom';
     }
     if (!AG.sel && AG.tasks.length) {
@@ -1939,6 +1985,22 @@ function openEvents() {
     dropTasks([m.taskId]);
     if (m.taskId === AG.sel) { AG.sel = ''; renderTask(true); }
     if (window.JzUI) JzUI.toast('这条任务已被删除', 'warn');
+  });
+  // cli 的 fileWatch 提示: 只在用户正看这台 agent 的工作区时刷新文件树。
+  // 变动是尽力而为的(监视器会丢事件), 所以只做刷新提示, 不据此断言文件状态。
+  EVT.addEventListener('workspace_files', (e) => {
+    evtBeat();
+    let m = null;
+    try { m = JSON.parse(e.data); } catch (_) { m = null; }
+    if (!m || m.agentId !== AG.id) return;
+    // server 已按会话 userId 定向; 这里再按目录过滤, 免得切走后旧目录的迟到帧刷错页面
+    const wd = workdir();
+    if (wd && m.dir && m.dir !== wd) return;
+    if (!(m.changes && m.changes.length)) return;
+    // 已打开的文件 tab: 内容命中变更就重新读一次(否则 tab 里 t.text 一直是旧的)
+    reloadChangedFileTabs(wd, m.changes);
+    // 静默刷新: 不弹 toast, 只把文件树重读一次
+    if (SIDE.view === 'files') fsEnter(true);
   });
   // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
   // 交给 common.js 的遮罩: 说明原因, 用户点「重新登录」再去登录页。
@@ -2257,6 +2319,20 @@ function closeTab(id) {
   if (ED.act === id) activateTab((ED.list[i] || ED.list[i - 1] || ED.list[0]).id);
   else renderTabs();
 }
+/* 工作区/agent 换了: 文件 tab 是全局的, 留着会把上一个工作区的内容继续显示。
+   对话 tab 常驻, 文件 tab 全关并回到会话 —— 和 IDE 切 workspace 的预期一致。 */
+function closeFileTabs() {
+  const had = ED.list.some(t => t.kind === 'file');
+  if (!had) return false;
+  ED.list = ED.list.filter(t => t.kind === 'chat');
+  const pp = $('prevPath'), meta = $('prevMeta'), body = $('prevBody');
+  if (pp) { pp.textContent = ''; pp.title = ''; }
+  if (meta) meta.textContent = '';
+  if (body) body.innerHTML = '';
+  if (ED.act !== 'chat') activateTab('chat');
+  else renderTabs();
+  return true;
+}
 /* 语法高亮: 语言按扩展名给, **不用** hljs 的自动检测 —— 它会把 .h 猜成 C、
    短 Python 猜成 Ruby, 这些文件恰恰是我们天天看的。 */
 const HLJS_LANG = {
@@ -2378,6 +2454,13 @@ async function refreshTreeDir(dir) {
   fsRender();
 }
 
+/* 工作区文件变更统一走 /api/fs/op: rename/delete/copy/move 只换 op 字段。
+   远端 agent 也是同一个 fsReq 包(op 字段), 不为每种动作新增协议。 */
+async function fsChange(op, fields) {
+  const body = Object.assign({ agentId: AG.id, root: workdir(), op: op }, fields || {});
+  return postJson(api('fs/op'), body);
+}
+
 async function submitNew() {
   const inp = $('fNewName');
   const name = (inp.value || '').trim();
@@ -2391,7 +2474,7 @@ async function submitNew() {
   try {
     if (NEW.mode === 'rename') {
       const old = NEW.path;
-      const r = await postJson(api('fs/rename'), { agentId: AG.id, root: workdir(), path: old, name: name });
+      const r = await fsChange('rename', { path: old, name: name });
       if (!r.ok) {
         if (window.JzUI) JzUI.toast((r.json && r.json.error) || '重命名失败', 'fail');
         return;
@@ -2442,7 +2525,7 @@ async function deleteEntry(path, isDir) {
   }
   if (!ok) return;
   try {
-    const r = await postJson(api('fs/delete'), { agentId: AG.id, root: workdir(), path: path });
+    const r = await fsChange('delete', { path: path });
     if (!r.ok) {
       if (window.JzUI) JzUI.toast((r.json && r.json.error) || '删除失败', 'fail');
       return;
@@ -2456,6 +2539,50 @@ async function deleteEntry(path, isDir) {
   }
 }
 
+/* 复制/剪切只记录一个条目(当前没有多选), 粘贴时由服务端按 path+dir 执行 copy/move。
+   剪贴板带 agent/root, 切到别的 agent/工作区就不认, 免得把路径粘到错误的机器上。 */
+function clipEntry(path, mode) {
+  if (!path) { if (window.JzUI) JzUI.toast('先选一个文件或文件夹', 'warn'); return; }
+  FS.clip = { path: path, mode: mode === 'move' ? 'move' : 'copy',
+              agentId: AG.id, root: workdir() };
+  if (window.JzUI) JzUI.toast((mode === 'move' ? '已剪切 ' : '已复制 ') + baseName(path), 'ok');
+}
+
+function clipReady() {
+  const c = FS.clip;
+  return !!(c && c.path && c.agentId === AG.id && c.root === workdir());
+}
+
+async function pasteInto(dir) {
+  const c = FS.clip;
+  if (!clipReady()) { if (window.JzUI) JzUI.toast('剪贴板里没有当前工作区的项目', 'warn'); return; }
+  const dst = dir || workdir();
+  if (!dst) { if (window.JzUI) JzUI.toast('先选一个目标文件夹', 'warn'); return; }
+  const src = c.path;
+  const name = baseName(src);
+  try {
+    const r = await fsChange(c.mode, { path: src, dir: dst, name: name });
+    if (!r.ok) {
+      if (window.JzUI) JzUI.toast((r.json && r.json.error) || '粘贴失败', 'fail');
+      return;
+    }
+    const made = (r.json && r.json.path) || (dst + '/' + name);
+    if (c.mode === 'move') {
+      delete FS.open[src];
+      FS.sel = '';
+      FS.clip = null;
+      delete FS.nodes[dirOf(src)];
+      await fsLoad(dirOf(src));
+    }
+    delete FS.nodes[dst];
+    await fsLoad(dst);
+    fsRender();
+    if (window.JzUI) JzUI.toast((c.mode === 'move' ? '已移动 ' : '已复制 ') + name, 'ok');
+  } catch (e) {
+    if (window.JzUI) JzUI.toast('粘贴失败：' + (e && e.message ? e.message : e), 'fail');
+  }
+}
+
 /* 点文件树里的文件: 已经开着就切过去, 没开过才新建一个 tab */
 async function openFileTab(path) {
   const id = edFileId(path);
@@ -2465,11 +2592,17 @@ async function openFileTab(path) {
   ED.list.push(t);
   activateTab(id);
   if (IS_MOBILE) setWorkspaceView('preview');   // 手机: 切到代码预览, 三段仍高亮「文件」
+  await loadFileTab(t);
+}
 
+/* 真正去服务端读文件内容: 首次打开和 fileWatch 命中后的重读都走这里。
+   重读期间保持旧 t.text 不动, 失败只改 note —— 不闪白屏。 */
+async function loadFileTab(t) {
+  const id = t.id;
   const show = () => { if (ED.act === id) paintFileTab(t); };
   let r = null;
   try {
-    r = await fetchT(api('fs/raw') + '?path=' + encodeURIComponent(path) +
+    r = await fetchT(api('fs/raw') + '?path=' + encodeURIComponent(t.path) +
       (AG.id ? '&agentId=' + encodeURIComponent(AG.id) : ''), null, 15000);
   }
   catch (e) { t.note = '读取失败：' + netReason(e); show(); return; }
@@ -2487,6 +2620,23 @@ async function openFileTab(path) {
   t.note = `${dec.encoding.toUpperCase()} · ${fmtSize(size)}`
     + (truncated ? ' · 已截断（只显示前 1MB）' : '');
   show();
+}
+
+/* cli 报上来的 path 是相对工作区 root 的; 把已打开 tab 也折成相对路径再比对,
+   命中的才重读, 不相关的 tab 不去打扰。只统一分隔符, 大小写原样保留。 */
+function reloadChangedFileTabs(dir, changes) {
+  const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = norm(dir);
+  const relOf = (p) => (base && p.indexOf(base + '/') === 0) ? p.slice(base.length + 1) : p;
+  const changed = {};
+  (changes || []).forEach(c => {
+    const p = norm(c && c.path);
+    if (p) changed[relOf(p)] = true;
+  });
+  ED.list.forEach(t => {
+    if (t.kind !== 'file' || !t.path) return;
+    if (changed[relOf(norm(t.path))]) loadFileTab(t);
+  });
 }
 
 /* 点弹窗背景关闭: 必须"按在背景 + 抬在背景"才算。
@@ -2619,6 +2769,9 @@ function initChatPage() {
         if (act === 'copy') copyPath(CTX.path, '路径');
         else if (act === 'copy-rel') copyPath(relPath(CTX.path), '相对路径');
         else if (act === 'copy-name') copyPath(baseName(CTX.path), '名称');
+        else if (act === 'clip-copy') clipEntry(CTX.path, 'copy');
+        else if (act === 'clip-cut') clipEntry(CTX.path, 'move');
+        else if (act === 'paste') pasteInto(CTX.isDir ? CTX.path : dirOf(CTX.path));
         else if (act === 'new-dir') openNewDlg('dir');
         else if (act === 'new-file') openNewDlg('file');
         else if (act === 'rename') openRenameDlg(CTX.path);
@@ -2751,7 +2904,7 @@ function setSideView(name) {
 }
 
 /* ---- 文件: 当前工作区的只读文件树(懒加载子目录) ---- */
-const FS = { root: '', open: {}, nodes: {}, collapsed: false, sel: '' };
+const FS = { root: '', open: {}, nodes: {}, collapsed: false, sel: '', clip: null };
 
 /* 记"当前选中的那一项": F2 和右键都靠它定位(没有多选, 就是最近点过的那行) */
 function markTreeSel(btn) {
@@ -2828,6 +2981,12 @@ function showCtxMenu(ev, path, isDir) {
     if (CTX.isDir) el.removeAttribute('hidden');
     else el.setAttribute('hidden', '');
   });
+  // 粘贴只在剪贴板有当前工作区项目时可用; 目标 = 右键的目录, 或右键文件的父目录
+  const pasteBtn = m.querySelector('[data-act="paste"]');
+  if (pasteBtn) {
+    if (clipReady()) pasteBtn.removeAttribute('hidden');
+    else pasteBtn.setAttribute('hidden', '');
+  }
   // 先量尺寸再定位: 靠右下角右键时会超出视口, 往回收
   m.classList.remove('hidden');
   m.style.left = '0px'; m.style.top = '0px';
@@ -3002,30 +3161,20 @@ async function loadHosts(force) {
       byId[d.agentId] = { agentId: d.agentId, online: false, rootDir: '' };
   });
 
+  // 最近目录只渲染服务端用户设置里的条目; 当前工作区/rootDir 不再混进来凑行数,
+  // 当前那条由 renderHosts() 用 workdir() 高亮即可。
   HOSTS.list = Object.keys(byId).map(id => {
     const a = byId[id];
-    const cur = AG.id && a.agentId === AG.id ? workdir() : '';
     const seen = Object.create(null);
-    const list = [];
+    const dirs = [];
     recent.filter(d => d.agentId === a.agentId)
       .sort((x, y) => (y.lastMs || 0) - (x.lastMs || 0))
       .forEach(d => {
         if (seen[d.path]) return;
         seen[d.path] = 1;
-        list.push({ path: d.path, lastMs: d.lastMs || 0, count: d.count || 0 });
+        dirs.push({ path: d.path, lastMs: d.lastMs || 0, count: d.count || 0 });
       });
-    // 当前工作区也列进来排最前
-    if (cur && !seen[cur]) {
-      seen[cur] = 1;
-      list.unshift({ path: cur, lastMs: Date.now(), count: 0 });
-    }
-    else if (cur) list.sort((x, y) => (x.path === cur ? -1 : y.path === cur ? 1 : y.lastMs - x.lastMs));
-    const root = a.rootDir || '';
-    if (root && isAbsPath(root) && !seen[root]) {
-      seen[root] = 1;
-      list.push({ path: root, lastMs: 0, count: 0 });
-    }
-    return { agentId: a.agentId, online: a.online, rootDir: root, dirs: list };
+    return { agentId: a.agentId, online: a.online, rootDir: a.rootDir || '', dirs: dirs };
   }).sort((x, y) => (x.agentId === AG.id ? -1 : y.agentId === AG.id ? 1 : x.agentId.localeCompare(y.agentId)));
 
   HOSTS.loaded = true;
@@ -3374,12 +3523,16 @@ function setWorkspaceView(view) {
 // 从主机列表进工作区仍传 false —— 那时用户想看的是这台 agent 最近的任务。
 function enterWorkspace(agentId, dir, fresh) {
   if (!IS_MOBILE) return;
+  const prevAgent = AG.id;
+  const prevDir = workdir();
   MOBILE.screen = 'workspace';
   MOBILE.agentId = agentId || AG.id;
   MOBILE.dir = dir || workdir();
   AG.id = MOBILE.agentId;
   QS.set('id', AG.id);                 // QS 是启动时的快照, 跨 agent 时要同步
-  lsSet(WD_KEY + AG.id, MOBILE.dir);
+  if (prevAgent !== AG.id || normDir(prevDir) !== normDir(MOBILE.dir)) closeFileTabs();
+  lsSet(WD_KEY + AG.id,MOBILE.dir);
+  notifyWorkspace(AG.id, MOBILE.dir);
   const u = new URL(location.href);
   u.searchParams.set('id', AG.id);
   u.searchParams.delete('dir');

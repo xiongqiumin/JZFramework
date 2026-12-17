@@ -1,10 +1,10 @@
 // =============================================================================
 // 纯 C++ 加密(JZCrypto::Portable)与 OpenSSL 版本逐字节比对。
 //
-// 为什么单独测: wasm 构建里 JZCrypto::sha256 / JZChaCha20Poly1305 是由
-// JZCore/crypto/JZWebCrypto.cpp 接到这份 Portable 实现上的(浏览器没有 OpenSSL)。
-// 只有原生侧把"同一份代码"和 OpenSSL 比过一个字节不差, 才能说 wasm 算出来的
-// JZNet 密钥/密文跟服务端一致 —— 否则现象是"连上了但包解不开", 极难排查。
+// 为什么单独测: wasm / android 构建里 JZCrypto::sha256 / JZChaCha20Poly1305
+// 由 JZCore/crypto/JZSha256.cpp / JZChaCha20Poly1305.cpp 在无 OpenSSL 时接到这份
+// Portable 实现上。只有原生侧把"同一份代码"和 OpenSSL 比过一个字节不差, 才能说
+// wasm 算出来的 JZNet 密钥/密文跟服务端一致 —— 否则现象是"连上了但包解不开"。
 // =============================================================================
 #include <string.h>
 #include <stdint.h>

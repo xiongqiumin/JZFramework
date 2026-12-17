@@ -318,7 +318,7 @@ bool JZAgent::init(JZAgentConfig config)
     m_loopDetector.setConfig(m_config.loopDetect);
     m_textLoop.setConfig(m_config.loopDetect);
 
-    std::string system_root = readFile(m_config.rootPath + "/system.md");
+    std::string system_root = readFile(m_config.rootPath + "/AGENTS.md");
     if (!system_root.empty())
     {
         m_systemPrompt = system_root;
@@ -332,7 +332,7 @@ bool JZAgent::init(JZAgentConfig config)
 
     // skills 只从 .jzagent 下读: 先项目 `<root>/.jzagent/skills`, 再全局 `<...>/.jzagent/skills`
     // —— 全局**总是加载**, 只补项目没有的。旧的 `<root>/skills` 不再读。
-    // ⚠ 以前这段在 system.md 存在时才跑: 没有 system.md 的项目会连 skill 一起丢掉。
+    // ⚠ 以前这段在 AGENTS.md 存在时才跑: 没有 AGENTS.md 的项目会连 skill 一起丢掉。
     loadSkillsFromDir(m_config.rootPath + "/.jzagent/skills");
     for (const auto &dir : m_config.globalSkillsDirs)
         loadSkillsFromDir(dir);

@@ -8,8 +8,9 @@
 //   ui_windows          列出所有顶层窗口 (标题/viewId/可见/原生句柄/活跃/当前目标/位置尺寸)
 //   ui_activate_window  切换并激活目标窗口 (target: '#viewId' / 标题子串 / 序号)
 //   get_ui_state        导出当前目标窗口的无障碍语义树
-//   ui_screenshot       抓当前目标窗口的帧 -> PNG
+//   ui_screenshot       抓当前目标窗口的帧 -> PNG base64 (MCP image content)
 //   ui_invoke           在当前目标窗口里驱动控件交互 (经 JZAiDriver 注入事件/直调改值)
+//   ui_key              向当前目标窗口注入键盘事件 (press/release/click)，供游戏快捷键/按键操作
 //
 // JZUiMcpBridge 全局唯一, 由 JZDriver 按环境变量启动 (JZ_UI_MCP_PORT / JZ_UI_MCP_WINDOW)。
 // 不固定目标时每次取系统当前活动窗口 (没有则第一个可见顶层窗口); ui_activate_window
@@ -34,7 +35,7 @@ public:
 private:
 };
 
-// ui_screenshot: 经 JZAiDriver 抓当前目标窗口当前帧 -> PNG, 返回文件路径
+// ui_screenshot: 经 JZAiDriver 离屏重绘当前目标窗口 -> PNG base64 (不落盘)
 class JZFRAMEWORK_API JZUiScreenshotTool : public JZMcpTool
 {
     JZ_OBJECT_DECLARE(JZUiScreenshotTool)
@@ -70,6 +71,22 @@ public:
     void run(const Json::Value& id, const Json::Value& args) override;
 
 private:
+};
+
+// ui_key: 向当前目标窗口注入 JZKeyEvent (走窗口焦点链)。
+//   key: 键名 (Space/Enter/Escape/Left/Up/R/F1/A...，可带 Key_ 前缀) 或数字键码;
+//   type: press/release/click(默认 = press+release);
+//   modifiers: 可选 "shift"/"ctrl"/"alt" 组合; text: 可选可打印文本。
+class JZFRAMEWORK_API JZUiKeyTool : public JZMcpTool
+{
+    JZ_OBJECT_DECLARE(JZUiKeyTool)
+
+public:
+    explicit JZUiKeyTool(JZObject* parent = nullptr);
+    void run(const Json::Value& id, const Json::Value& args) override;
+
+private:
+    void keyOnUi(const Json::Value& id, const Json::Value& args);   // UI 线程执行
 };
 
 // ui_invoke: 目标解析与动作清单都经 JZAiDriver:

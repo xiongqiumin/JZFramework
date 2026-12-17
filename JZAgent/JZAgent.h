@@ -227,8 +227,9 @@ public:
 
     std::string rootPath;
 
-    // 额外的 skills 根目录(每个都是 ".../skills" 这一级), **在项目 skills 之后加载**,
-    // 同名 skill 不覆盖项目里的 —— 用来实现"全局 .jzagent 共用, 总是加载"。
+    // 额外的 skills 目录, 每项要指到 skills 本身这一层(如 <home>/.jzagent/skills), 不是 .jzagent 根。
+    // 加载时枚举该目录的下一级子目录当 skill(读 <子目录>/skill.md), 函数内部不会再拼 /skills。
+    // 排在项目 <rootPath>/.jzagent/skills 之后加载, 同名不覆盖 —— 用于所有项目共用的全局 skills。
     std::vector<std::string> globalSkillsDirs;
     
     std::string modelUrl;

@@ -153,7 +153,8 @@ driver 取树、解析目标、查动作清单、取帧与投递事件，不再�
    - `ui_dump_tree` — 全量/子树语义树;
    - `ui_read(selector)` — 节点详情;
    - `ui_act(selector, action, args)` — 调动作 (带权限检查);
-   - `ui_screenshot` — (后期) GDI+ 位图 → PNG, 给多模态模型;
+   - `ui_screenshot` — 离屏重绘当前窗口 → PNG base64 (逻辑像素/窗口口径, 不落盘), 给多模态模型;
+   - `ui_key` — 向当前窗口注入键盘事件 (press/release/click), 供游戏按键/快捷键自动化;
    - 事件流: WS 传输的 `notifications/ui_changed` (sigSemanticChanged → 推送)。
 2. **MCP 补全** (与主流客户端互通的前提, 独立小任务):
    - initialize/initialized 握手 + capabilities;

@@ -350,7 +350,7 @@ def main():
             c = McpClient(port)
             c.initialize()
             c.wait_ready(timeout=60)
-            saved = c.screenshot_path()             # 目标窗口 → PNG（工具存在 exe 目录）
+            saved = c.screenshot_path()             # ui_screenshot 回 base64, 客户端落盘为 PNG
             shutil.copy2(saved, shot)
             win_w, win_h = window_size(c.windows())
             sw, sh = png_size(shot)

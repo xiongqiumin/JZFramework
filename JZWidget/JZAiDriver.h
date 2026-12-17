@@ -37,8 +37,8 @@ public:
     Json::Value actionsJson(JZWidget* w) const;
 
     // ---- 取帧 ----
-    JZImage grab() const;                  // 最近一次上屏帧 (JZWidget::grab)
-    JZImage render(float scale = 0) const; // 当场重绘帧 (scale<=0 跟随窗口 DPI)
+    JZImage grab() const;                  // 最近一次上屏帧; 后台/无头模式无上屏帧(空或全黑)
+    JZImage render(float scale = 0) const; // 离屏当场重绘; 后台/无头/屏幕外窗口都可用
     bool savePng(const std::string& path, bool forceRender = false) const;
 
     // ---- 事件注入 ----

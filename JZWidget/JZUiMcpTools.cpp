@@ -15,26 +15,23 @@
 #include "JZSpinBox.h"
 #include "JZTabWidget.h"
 #include "JZMouseEvent.h"
+#include "JZKeyEvent.h"
 #include "JZApplication.h"
 #include "JZThread.h"
 #include "JZImage.h"
+#include <cctype>
 #include <cmath>
-#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <vector>
 #include "json/json.h"
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-
-#include <windows.h>
-
 JZ_OBJECT_IMPL(JZUiGetStateTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiScreenshotTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiWindowsTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiActivateWindowTool, JZMcpTool)
+JZ_OBJECT_IMPL(JZUiKeyTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiInvokeTool, JZMcpTool)
 JZ_OBJECT_IMPL(JZUiMcpBridge, JZMcpServer)
 
@@ -50,6 +47,29 @@ static Json::Value makeTextResult(const std::string& text, bool isError = false)
     Json::Value result(Json::objectValue);
     result["content"] = content;
     result["isError"] = isError;
+    return result;
+}
+
+// MCP 标准 image content: PNG 字节的 base64 直接随工具结果回送, 不落盘。
+// 同时附一条 text 摘要, 便于只看 text 的客户端知道尺寸/格式。
+static Json::Value makePngResult(const std::string& base64, int w, int h)
+{
+    Json::Value content(Json::arrayValue);
+    Json::Value img(Json::objectValue);
+    img["type"] = "image";
+    img["mimeType"] = "image/png";
+    img["data"] = base64;
+    content.append(img);
+
+    Json::Value summary(Json::objectValue);
+    summary["type"] = "text";
+    summary["text"] = "screenshot " + std::to_string(w) + "x" + std::to_string(h) +
+                      " (image/png, base64)";
+    content.append(summary);
+
+    Json::Value result(Json::objectValue);
+    result["content"] = content;
+    result["isError"] = false;
     return result;
 }
 
@@ -80,16 +100,64 @@ static std::string lower(std::string s)
     return s;
 }
 
-static std::string wideToUtf8(const std::wstring& ws)
+static std::string upper(std::string s)
 {
-    if (ws.empty())
-        return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(),
-                                nullptr, 0, nullptr, nullptr);
-    std::string out(n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(),
-                        &out[0], n, nullptr, nullptr);
-    return out;
+    for (auto& c : s)
+        c = (char)toupper((unsigned char)c);
+    return s;
+}
+
+// 键名 -> JZKey 数值 (与 Win32 VK_* 一致)。支持 Key_ 前缀、常见别名、单字符与数字码。
+static bool parseKeyCode(const std::string& in, uint32_t& key)
+{
+    std::string s = upper(in);
+    const std::string prefix = "KEY_";
+    if (s.compare(0, prefix.size(), prefix) == 0)
+        s.erase(0, prefix.size());
+
+    struct Pair { const char* name; uint32_t code; };
+    static const Pair table[] = {
+        { "BACKSPACE", Key_Backspace }, { "TAB", Key_Tab }, { "RETURN", Key_Return },
+        { "ENTER", Key_Return }, { "SHIFT", Key_Shift }, { "CONTROL", Key_Control },
+        { "CTRL", Key_Control }, { "ALT", Key_Alt }, { "ESCAPE", Key_Escape },
+        { "ESC", Key_Escape }, { "SPACE", Key_Space }, { "PAGEUP", Key_PageUp },
+        { "PAGEDOWN", Key_PageDown }, { "END", Key_End }, { "HOME", Key_Home },
+        { "LEFT", Key_Left }, { "UP", Key_Up }, { "RIGHT", Key_Right },
+        { "DOWN", Key_Down }, { "INSERT", Key_Insert }, { "DELETE", Key_Delete },
+        { "LWIN", Key_LWin }, { "RWIN", Key_RWin },
+        { "F1", Key_F1 }, { "F2", Key_F2 }, { "F3", Key_F3 }, { "F4", Key_F4 },
+        { "F5", Key_F5 }, { "F6", Key_F6 }, { "F7", Key_F7 }, { "F8", Key_F8 },
+        { "F9", Key_F9 }, { "F10", Key_F10 }, { "F11", Key_F11 }, { "F12", Key_F12 },
+    };
+    for (const auto& p : table) {
+        if (s == p.name) { key = p.code; return true; }
+    }
+    if (s.size() == 1 && isalnum((unsigned char)s[0])) {
+        key = (uint32_t)s[0];
+        return true;
+    }
+    if (!s.empty() && (isdigit((unsigned char)s[0]) ||
+        (s[0] == '0' && s.size() > 1 && (s[1] == 'X' || s[1] == 'x')))) {
+        char* end = nullptr;
+        unsigned long v = strtoul(s.c_str(), &end, 0);
+        if (end && *end == '\0' && v > 0 && v <= 0xFFFFFFFFu) {
+            key = (uint32_t)v;
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint32_t parseKeyModifiers(const std::string& s)
+{
+    const std::string l = lower(s);
+    uint32_t m = 0;
+    if (l.find("shift") != std::string::npos) m |= JZKeyEvent::ShiftModifier;
+    if (l.find("ctrl")  != std::string::npos) m |= JZKeyEvent::CtrlModifier;
+    if (l.find("alt")   != std::string::npos) m |= JZKeyEvent::AltModifier;
+    if (!s.empty() && s.find_first_not_of("0123456789") == std::string::npos)
+        m |= (uint32_t)atoi(s.c_str());
+    return m;
 }
 
 // 窗口位置尺寸: 屏幕逻辑坐标 [x, y, w, h]
@@ -161,8 +229,10 @@ JZUiScreenshotTool::JZUiScreenshotTool(JZObject* parent)
     : JZMcpTool(parent)
 {
     setName("ui_screenshot");
-    setDescription("抓取**当前目标窗口**当前帧保存为 PNG, 返回文件路径 (exe 目录下)。"
-                   "目标窗口用 ui_windows 查看、ui_activate_window 切换。");
+    setDescription(        "把**当前目标窗口**离屏重绘一帧, 以 PNG 的 base64 返回 (MCP image content), "
+                   "不落盘。输出按窗口**逻辑像素** (与 ui_windows 的 bounds 宽高一致, 不含标题栏/桌面), "
+                   "不是物理像素也不是整屏; 后台/无头模式 (JZ_GAME_BACKGROUND=1) 与屏幕外窗口同样有效; "
+                   "不走屏幕抓帧。目标窗口用 ui_windows 查看、ui_activate_window 切换。");
     setInputSchema(makeSchema({}, {}));
 }
 
@@ -183,31 +253,24 @@ void JZUiScreenshotTool::run(const Json::Value& id, const Json::Value& args)
 
 void JZUiScreenshotTool::screenshot(const Json::Value& id, JZWindow* root)
 {
-    // 抓图统一走窗口的 JZAiDriver::grab (JZWidget::grab + DPI 缩放 -> RGBA),
-    // 编码保存交给 JZImage
-    JZImage img = root->aiDriver()->grab();
+    // 走 JZAiDriver::render (JZWidget::render 离屏重绘整棵控件树 -> RGBA):
+    // 不取"最近一次上屏帧", 因此后台模式(JZ_GAME_BACKGROUND=1 丢脏区/不 ShowWindow)
+    // 与屏幕外窗口都能拿到真实内容; grab() 只在确实需要"屏幕上那一帧"时用。
+    // scale=1 => 窗口逻辑像素 (960x600 就是 960x600), 与 ui_windows bounds / 语义树
+    // boundsInScreen 的宽高同口径; 默认 render() 会按 DPI 放大到物理像素, 不适合做坐标判读。
+    JZImage img = root->aiDriver()->render(1.0f);
     if (img.isNull()) {
         sigFinished.emit(id, makeTextResult("截屏失败 (窗口未创建或客户区为空)", true));
         return;
     }
-
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring dir(exe);
-    dir = dir.substr(0, dir.find_last_of(L'\\') + 1);
-
-    static int seq = 0;
-    wchar_t name[64];
-    swprintf(name, 64, L"ui_shot_%03d.png", ++seq);
-    std::wstring full = dir + name;
-
-    if (!img.save(wideToUtf8(full))) {
-        sigFinished.emit(id, makeTextResult("PNG 保存失败", true));
+    JZByteArray png = img.encode(JZImage::Format::Png);
+    if (png.isEmpty()) {
+        sigFinished.emit(id, makeTextResult("PNG 编码失败", true));
         return;
     }
-    sigFinished.emit(id, makeTextResult("screenshot saved: " + wideToUtf8(full) +
-                                        " (" + std::to_string(img.width()) + "x" +
-                                        std::to_string(img.height()) + " px)"));
+    JZByteArray b64 = png.toBase64();
+    sigFinished.emit(id, makePngResult(std::string(b64.constData(), b64.size()),
+                                       img.width(), img.height()));
 }
 
 // ==================== ui_windows / ui_activate_window ====================
@@ -314,6 +377,76 @@ void JZUiActivateWindowTool::run(const Json::Value& id, const Json::Value& args)
         out["bounds"] = windowBounds(w);
         sigFinished.emit(id, makeTextResult(Json::writeString(Json::StreamWriterBuilder(), out)));
     });
+}
+
+// ==================== ui_key ====================
+
+JZUiKeyTool::JZUiKeyTool(JZObject* parent)
+    : JZMcpTool(parent)
+{
+    setName("ui_key");
+    setDescription("向**当前目标窗口**注入键盘事件 (走焦点链, 与真实按键同路径)。"
+                   "key: Space/Enter/Escape/Left/Up/Right/Down/R/A/F1 等键名(可带 Key_ 前缀), "
+                   "或单字符 / 数字键码; type: press|release|click(默认 click=按下+抬起); "
+                   "modifiers: 可选 shift/ctrl/alt; text: 可选可打印文本。"
+                   "适合游戏按键(开火/重开)与快捷键。");
+    setInputSchema(makeSchema({{"key", "string"}, {"type", "string"},
+                               {"modifiers", "string"}, {"text", "string"}},
+                              {"key"}));
+}
+
+void JZUiKeyTool::run(const Json::Value& id, const Json::Value& args)
+{
+    runOnThread(jzApp->mainThread(), [this, id, args]() {
+        keyOnUi(id, args);
+    });
+}
+
+void JZUiKeyTool::keyOnUi(const Json::Value& id, const Json::Value& args)
+{
+    uint32_t key = 0;
+    if (!parseKeyCode(args.get("key", "").asString(), key)) {
+        sigFinished.emit(id, makeTextResult(
+            "无法识别 key: " + args.get("key", "").asString() +
+            "; 可用 Space/Enter/Escape/Left/Up/R/F1/A 等键名、单字符或数字键码", true));
+        return;
+    }
+
+    std::string type = lower(args.get("type", "click").asString());
+    if (type.empty())
+        type = "click";
+    if (type != "press" && type != "release" && type != "click") {
+        sigFinished.emit(id, makeTextResult("type 只能是 press/release/click", true));
+        return;
+    }
+
+    JZUiMcpBridge* bridge = JZUiMcpBridge::instance();
+    JZWindow* root = bridge ? bridge->currentWindow() : nullptr;
+    if (!root) {
+        sigFinished.emit(id, makeTextResult("没有可用的目标窗口", true));
+        return;
+    }
+
+    const uint32_t modifiers = parseKeyModifiers(args.get("modifiers", "").asString());
+    std::string text = args.get("text", "").asString();
+    if (text.empty() && key >= 0x20 && key <= 0x7E)
+        text = std::string(1, (char)key);
+
+    JZAiDriver* driver = root->aiDriver();
+    auto post = [&](bool press) {
+        JZKeyEvent* ev = new JZKeyEvent(key, modifiers, text);
+        ev->setPress(press);
+        driver->postEvent(ev);   // 交给窗口线程按焦点链分发
+    };
+    if (type == "press")
+        post(true);
+    else if (type == "release")
+        post(false);
+    else {
+        post(true);
+        post(false);
+    }
+    sigFinished.emit(id, makeTextResult("ok: " + type + " key=" + std::to_string(key)));
 }
 
 // ==================== ui_invoke ====================
@@ -464,13 +597,14 @@ JZUiMcpBridge::JZUiMcpBridge(JZObject* parent)
         "② ui_activate_window 切换目标窗口（target: '#viewId' / 标题子串 / 序号）; "
         "③ get_ui_state 看当前目标窗口的语义树"
         "（className/viewId/text/contentDesc/boundsInScreen/能力位/children）; "
-        "④ ui_invoke 驱动交互（target: '#viewId' 按对象名, 或 className 如 'button'/'slider'）; "
+        "④ ui_invoke 驱动控件 / ui_key 注入按键（Space/R/方向键等游戏操作）; "
         "⑤ ui_screenshot 截图核对。");
     // 先"看局面"再"动控件": 窗口类工具排在最前
     core()->registerTool(new JZUiWindowsTool(core()));
     core()->registerTool(new JZUiActivateWindowTool(core()));
     core()->registerTool(new JZUiGetStateTool(core()));
     core()->registerTool(new JZUiScreenshotTool(core()));
+    core()->registerTool(new JZUiKeyTool(core()));
     core()->registerTool(new JZUiInvokeTool(core()));
 }
 

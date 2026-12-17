@@ -4,6 +4,15 @@ project(JZFramework C CXX ASM)
 set(CMAKE_CXX_STANDARD 14)
 
 # ---------------------------------------------------------------------------
+# 无 OpenSSL 平台(交叉编译到没有 OpenSSL dev 的目标, 如 aarch64): 命令行传
+#   -DJZ_NO_OPENSSL=ON
+# 打开。JZCore 的 SHA256/ChaCha20-Poly1305 走内置 Portable 实现(JZNet 包协议
+# 两端逐字节一致), 4 个 EVP-only 算法源文件整体排除, mongoose 不启用 OpenSSL TLS。
+# WASM/Android 分支下面直接 return, 由各自 cmake 文件处理, 与本选项无关。
+# ---------------------------------------------------------------------------
+option(JZ_NO_OPENSSL "Build without OpenSSL (use JZCore portable crypto)" OFF)
+
+# ---------------------------------------------------------------------------
 # 非 Windows 平台的独立构建分支: 由命令行 -DBUILD_WASM=ON / -DBUILD_ANDROID=ON 打开。
 # 不声明 option() —— 只在命令行传入, 不进 cmake-gui 的缓存选项列表。
 #
@@ -146,7 +155,9 @@ jzframework_use_modules(${JZ_MODULE_LIST}
 # OpenSSL 已由 cmake/openssl.cmake 链接到 JZFramework(PUBLIC), 改这一行即可切换。
 # ⚠ 影响框架内所有 TLS(HTTPS 服务端 / WSS / MQTTS / TCP+TLS / HTTP 客户端), 改后请跑
 #   test_https / test_net_* 回归; 运行期需要 libssl-3-x64.dll / libcrypto-3-x64.dll(已在 PATH)。
-target_compile_definitions(JZFramework PRIVATE MG_TLS=MG_TLS_OPENSSL)
+if(NOT JZ_NO_OPENSSL)
+    target_compile_definitions(JZFramework PRIVATE MG_TLS=MG_TLS_OPENSSL)
+endif()
 
 
 option(BUILD_TEST "Build the JZFramework test suite" ON)

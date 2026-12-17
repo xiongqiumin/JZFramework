@@ -123,14 +123,14 @@ endif()
 # OpenSSL(EVP) 和内置纯 C++(JZPortableCrypto) 两条路径；无 OpenSSL 的平台
 # (wasm/android) 定义 JZ_NO_OPENSSL 走内置实现, JZNet 包协议两端逐字节一致。
 # 这两个源文件所有平台都编, 不再有 wasm 专用桥接 / Android 缺符号桩。
-if(EMSCRIPTEN OR ANDROID)
+if(EMSCRIPTEN OR ANDROID OR JZ_NO_OPENSSL)
     target_compile_definitions(${JZ_MODULE_TARGET} PRIVATE JZ_NO_OPENSSL)
 endif()
 
 # crypto/ 里这几个只有 EVP 实现、暂无内置兜底: wasm(Emscripten sysroot) 与
 # android(NDK 只有系统 libcrypto.so, 无头文件) 没有可编译的 OpenSSL, 整体排除。
 # 这两个平台目前没有调用方; 将来要用时照 JZSha256.cpp 的办法在各自 cpp 里接 Portable。
-if(EMSCRIPTEN OR ANDROID)
+if(EMSCRIPTEN OR ANDROID OR JZ_NO_OPENSSL)
     list(REMOVE_ITEM JZCORE_SOURCES
         crypto/JZHmac.cpp
         crypto/JZPbkdf2.cpp

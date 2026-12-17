@@ -8,13 +8,16 @@
 # (会直接 FATAL_ERROR); android: NDK 只提供系统 libcrypto.so, 没有公开头文件。
 # 这两个平台由 JZCore.cmake 定义 JZ_NO_OPENSSL: SHA256 / ChaCha20-Poly1305 走 JZCore
 # 内置实现(JZPortableCrypto), 其余 EVP-only 算法源文件一并排除(暂无调用方)。
-if(EMSCRIPTEN OR ANDROID)
+if(EMSCRIPTEN OR ANDROID OR JZ_NO_OPENSSL)
     # 等接入 wasm 版 libcrypto / BoringSSL 后, 再把这里的 return() 与 JZCore.cmake
-    # 里的 JZ_NO_OPENSSL 一起去掉。
+    # 里的 JZ_NO_OPENSSL 一起去掉。JZ_NO_OPENSSL=ON 供无 OpenSSL dev 的交叉目标
+    # (如 aarch64 交叉编译)显式关闭, SHA256/ChaCha20-Poly1305 走内置实现。
     if(EMSCRIPTEN)
         message(STATUS "[openssl] EMSCRIPTEN: 跳过 OpenSSL (wasm 版 libcrypto 尚未接入)")
-    else()
+    elseif(ANDROID)
         message(STATUS "[openssl] ANDROID: 跳过 OpenSSL (NDK 无公开头, 后续接 BoringSSL/内置实现)")
+    else()
+        message(STATUS "[openssl] JZ_NO_OPENSSL=ON: 跳过 OpenSSL (使用 JZCore 内置实现)")
     endif()
     return()
 endif()

@@ -219,7 +219,13 @@ void JZNodeLink::onPacket(JZNetPackPtr pack)
         r.error = in->error;
 
         if (in->started)
-            m_bgRuns[in->runId] = BgRun{ pit->second->owner, pit->second->session }; // 之后靠 query/cancel 收口
+        {
+            // VS2015 不支持带默认成员初始化的聚合初始化(BgRun{...}): 显式赋值
+            BgRun br;
+            br.owner = pit->second->owner;
+            br.session = pit->second->session;
+            m_bgRuns[in->runId] = br;   // 之后靠 query/cancel 收口
+        }
 
         finishPending(in->runId, r, true);
         return;

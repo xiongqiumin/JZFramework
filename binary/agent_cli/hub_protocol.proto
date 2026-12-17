@@ -166,6 +166,13 @@ message TaskSubmitBody
     string verify_cmd;
     optional int32 verify_timeout;
     optional int32 max_verify_rounds;
+    // 本次任务覆盖 verify 配置(Goal 模式复用 verify sub-agent 的 LLM 评测循环):
+    //   verify_mode="llm" 走独立 sub-agent 按 verify_prompt 判定; 空/缺省 = 沿用 cli 配置
+    //   verify_prompt 缺省/空 = 沿用配置(最终落 JZVerifySubAgent 默认评测契约)
+    //   verify_model  缺省/空 = 沿用配置(最终落 selectedModel)
+    optional string verify_mode;
+    optional string verify_prompt;
+    optional string verify_model;
     optional int32 max_fix_retries;
     optional int32 retry_delay_ms;
     optional BotConfig botConfig;

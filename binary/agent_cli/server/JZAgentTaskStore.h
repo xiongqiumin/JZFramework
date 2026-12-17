@@ -19,6 +19,8 @@ struct JZAgentTaskRecord
     std::string error;
     std::string contextId;
     std::string project;
+    // 验证模式(如 "llm" = 走 verify sub-agent; Goal 任务用它): 落 payload meta, 控制台据此识别 Goal 任务
+    std::string verifyMode;
     // 实际使用的模型名: 提交时解析一次(任务 modelName > bot 固定模型 > server 默认),
     // 落进 payload JSON 的 metadata, 控制台/任务记录据此显示"这条跑的是哪个模型"。
     std::string modelName;

@@ -37,6 +37,9 @@ def main():
                          "--agent-node", a.agent_node, "--agent-server", a.agent_server]),
         ("task_event_refresh", ["test_task_event_refresh.py", "--agent-cli", a.agent_cli,
                                 "--agent-server", a.agent_server]),
+        # Goal 模式复用 cli verify(LLM sub-agent) 的验收循环: 未通过喂回建议续跑 / 达上限失败
+        ("goal_verify", ["test_goal_verify.py", "--agent-cli", a.agent_cli,
+                         "--agent-server", a.agent_server]),
     ]
     if not a.skip_loop_primes:
         cases.append(("loop_primes", ["test_loop_primes.py", "--agent-cli", a.agent_cli]))

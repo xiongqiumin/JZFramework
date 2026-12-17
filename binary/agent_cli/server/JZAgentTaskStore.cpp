@@ -226,6 +226,8 @@ void JZAgentTaskStore::ensureDetail(JZAgentTaskRecord &r) const
     r.eventSeq = meta.get("eventSeq", 0).asInt();
     if (r.modelName.empty())
         r.modelName = meta.get("modelName", "").asString();
+    if (r.verifyMode.empty())
+        r.verifyMode = meta.get("verifyMode", "").asString();
     if (r.accountName.empty())
         r.accountName = meta.get("account", "").asString();
     r.payloadJson.clear();

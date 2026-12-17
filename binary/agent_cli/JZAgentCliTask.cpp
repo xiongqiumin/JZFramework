@@ -934,7 +934,7 @@ void JZAgentCliTask::onLoopFinished()
     //    必须判 failed —— 否则终态是"已完成 + error + 无回复", 自相矛盾。
     //    有输出时仍按成功收尾: 中间的错误只当提示(模型答完还在闲聊/轮次用尽很常见)。
     //    LLM 模式没有 verify_cmd, 判定依据是 verify.prompt(配置里给了) —— 不走这条短路。
-    if (m_verifyCmd.empty() && m_config.verifyMode != JZVerifyMode::Llm)
+    if (m_verifyCmd.empty() && m_verifyMode != JZVerifyMode::Llm)
     {
         const bool ok = !m_failed || !m_accumReply.empty();
         // 上下文压缩失败(历史太大, 摘要请求没回来): 群聊 bot 需要管理员干预, 单独上报事件。
@@ -971,11 +971,11 @@ void JZAgentCliTask::onLoopFinished()
                     : m_lastError);
             endLoop();
         };
-        if (m_config.verifyMode == JZVerifyMode::Llm)
+        if (m_verifyMode == JZVerifyMode::Llm)
         {
             // 临时借 runLlmVerifyAsync 的线路, 但把 onVerifyDone 的续跑换成"只看一次"。
             // 直接在这里起 sub-agent, 避免污染正常验证循环。
-            const std::string model = m_config.verifyModel.empty() ? m_config.selectedModel : m_config.verifyModel;
+            const std::string model = m_verifyModel.empty() ? m_config.selectedModel : m_verifyModel;
             const JZCliModelEntry *entry = m_config.model.find(model);
             if (!entry)
             {
@@ -994,7 +994,7 @@ void JZAgentCliTask::onLoopFinished()
             cfg.tokenStrategy = JZAgentConfig::TokenError;
             if (!m_verifyAgent)
                 m_verifyAgent = new JZVerifySubAgent(this);
-            if (!m_verifyAgent->evaluate(m_config.verifyPrompt, buildVerifyEvidence(), cfg,
+            if (!m_verifyAgent->evaluate(m_verifyPrompt, buildVerifyEvidence(), cfg,
                     [this, last](bool ok, const JZVerifyResult &r, const std::string &err)
                     {
                         if (!ok) { last(-1, "LLM 验证请求失败: " + err); return; }
@@ -1011,7 +1011,7 @@ void JZAgentCliTask::onLoopFinished()
 
     // 3) 验证: enum 二选一 —— llm = 独立 sub-agent 按提示词评测; script = 跑命令看退出码。
     //    两者都**异步**, 结果经 onVerifyDone 回到主线程 —— 事件循环照常转。
-    if (m_config.verifyMode == JZVerifyMode::Llm)
+    if (m_verifyMode == JZVerifyMode::Llm)
     {
         runLlmVerifyAsync();
         return;
@@ -1041,7 +1041,7 @@ std::string JZAgentCliTask::buildVerifyEvidence() const
 
 void JZAgentCliTask::runLlmVerifyAsync()
 {
-    const std::string model = m_config.verifyModel.empty() ? m_config.selectedModel : m_config.verifyModel;
+    const std::string model = m_verifyModel.empty() ? m_config.selectedModel : m_verifyModel;
     const JZCliModelEntry *entry = m_config.model.find(model);
     if (!entry || entry->url.empty())
     {
@@ -1064,7 +1064,7 @@ void JZAgentCliTask::runLlmVerifyAsync()
 
     if (!m_verifyAgent)
         m_verifyAgent = new JZVerifySubAgent(this);
-    const bool started = m_verifyAgent->evaluate(m_config.verifyPrompt,
+    const bool started = m_verifyAgent->evaluate(m_verifyPrompt,
         buildVerifyEvidence(), cfg,
         [this](bool ok, const JZVerifyResult &r, const std::string &err)
         { onLlmVerifyDone(ok, r, err); });
@@ -1125,8 +1125,10 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
             m_agent->stop(JZAgent::CustomError,
                           "验证失败: " + logSummary(out, kToolResultBytes));
         m_suppressFinish = false;
-        respondTask("failed", m_loopRound, m_accumReply, out,
-            "验证脚本在达到最大轮次(" + std::to_string(m_maxLoopRounds) + ")后仍失败");
+        const std::string maxMsg = (m_verifyMode == JZVerifyMode::Llm)
+            ? ("验证未通过且已达到最大迭代次数(" + std::to_string(m_maxLoopRounds) + ")")
+            : ("验证脚本在达到最大轮次(" + std::to_string(m_maxLoopRounds) + ")后仍失败");
+        respondTask("failed", m_loopRound, m_accumReply, out, maxMsg);
         endLoop();
         return;
     }
@@ -1143,7 +1145,7 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
     }
 
     std::string feedback;
-    if (m_config.verifyMode == JZVerifyMode::Llm)
+    if (m_verifyMode == JZVerifyMode::Llm)
         feedback = "独立评测未通过。评测结论如下:\n```\n" + clipForModel(out) + "\n```\n"
             "请按其中的「改进建议」修正工作区里的产物, 然后我会重新评测。只做必要的修改。";
     else
@@ -1152,7 +1154,7 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
             "请根据以上输出定位并修复问题, 然后我会重新运行验证脚本。只做必要的修改, 不要做无关改动。";
     // 9009(cmd: 不是内部或外部命令) / 127,126(sh: 命令未找到/不可执行):
     // 这是"验证命令本身跑不起来", 不是"测试没通过" —— 得让模型知道, 否则它会一直去改被测代码。
-    if (m_config.verifyMode == JZVerifyMode::Script &&
+    if (m_verifyMode == JZVerifyMode::Script &&
         (exitCode == 9009 || exitCode == 127 || exitCode == 126))
         feedback += "\n注意: 这个退出码说明**验证命令本身**没找到或不能执行(不是测试没通过)。"
         "请先把这条命令依赖的程序/脚本准备好, 或换成一条确实能跑的命令。";
@@ -1809,6 +1811,32 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     std::string memoryBlock;
     if (req.use_memory.isSome() ? req.use_memory.value() : true)
         memoryBlock = buildMemoryBlock();
+
+    // verify 配置: 默认沿用 cli 配置; 本次请求可覆盖(Goal 模式指定 verify_mode=llm,
+    // 复用 JZVerifySubAgent 的 LLM 评测循环做"持续运行直到验收通过")
+    m_verifyMode = m_config.verifyMode;
+    m_verifyPrompt = m_config.verifyPrompt;
+    m_verifyModel = m_config.verifyModel;
+    if (req.verify_mode.isSome())
+    {
+        const string vm = str_toLower(str_trimmed(req.verify_mode.value()));
+        if (vm == "llm" || vm == "model" || vm == "agent")
+            m_verifyMode = JZVerifyMode::Llm;
+        else if (vm == "script" || vm == "cmd")
+            m_verifyMode = JZVerifyMode::Script;
+        else
+        {
+            jz_hub::TaskEndResult e;
+            e.status = "rejected";
+            e.error = "verify_mode 只能是 script / llm: " + req.verify_mode.value();
+            if (respond) respond(e);
+            return;
+        }
+    }
+    if (req.verify_prompt.isSome())
+        m_verifyPrompt = req.verify_prompt.value();
+    if (req.verify_model.isSome())
+        m_verifyModel = req.verify_model.value();
 
     std::string script = req.verify_script;
     std::string explicitCmd = req.verify_cmd;

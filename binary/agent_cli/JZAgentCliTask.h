@@ -546,6 +546,10 @@ protected:
     int m_maxLoopRounds = 10;
     std::string m_verifyCmd;
     int m_verifyTimeoutMs = 60000;
+    // 本任务生效的 verify 配置: 默认拷贝自 m_config, 任务请求可覆盖(verify_mode/verify_prompt/verify_model)
+    JZVerifyMode m_verifyMode = JZVerifyMode::Script;
+    std::string m_verifyPrompt;
+    std::string m_verifyModel;
     std::string m_accumReply;
     std::string m_lastVerifyOutput;
 

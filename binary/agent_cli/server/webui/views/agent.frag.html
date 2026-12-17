@@ -108,20 +108,13 @@
           <!-- <span class="cs-chip hidden" id="btnVerify" title="点「设置」修改验证命令"></span> -->
           <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnImg" type="button"
             title="添加图片（也可以直接粘贴截图，或把图片拖进来）">🖼</button>
-          <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnSettings" type="button">⚙ 设置</button>
+          <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnSettings" type="button"
+            title="设置 Goal 目标与最大迭代次数">Goal</button>
+          <span class="cs-kbd goal-hint hidden" id="goalHint"
+            title="Goal 输入目标后持续运行：每轮由验证子代理验收，未通过自动继续下一轮">目标持续运行 · verify 验收</span>
           <span class="cs-bar__sp"></span>
         </div>
         <div class="jz-composer__box">
-          <!-- 输入框左下角的模型选择: 类似 IDE 底部的模型胶囊, 点开向上弹候选 -->
-          <div class="model-pick" id="modelPick">
-            <button class="model-chip" id="btnModel" type="button" title="选择本次任务的模型"
-              aria-haspopup="menu" aria-expanded="false">
-              <span class="model-chip__dot" aria-hidden="true"></span>
-              <span class="model-chip__name" id="modelLabel">默认模型</span>
-              <span class="model-chip__caret" aria-hidden="true">▾</span>
-            </button>
-            <div class="model-menu hidden" id="modelMenu" role="menu"></div>
-          </div>
           <div class="cs-imgs hidden" id="imgList"></div>
           <textarea id="fPrompt" class="jz-textarea cs-ta" rows="3"
             placeholder="说一下要它做什么，Enter 发送 / Shift+Enter 换行"></textarea>
@@ -151,19 +144,22 @@
 
 <dialog class="jz-dialog" id="dlgSettings">
   <div class="jz-dialog__hd">
-    <h2 class="jz-dialog__title">设置</h2>
+    <h2 class="jz-dialog__title">Goal</h2>
     <button class="jz-dialog__x" id="btnSetClose" type="button" aria-label="关闭">×</button>
   </div>
   <div class="jz-dialog__bd">
     <div class="jz-field" style="margin-top:12px">
-      <label for="fModel">模型（留空 = 用 agent_cli 配置的默认模型）</label>
-      <input id="fModel" class="jz-input" list="modelChoices"
-        placeholder="输入或选择模型名，例如 Hy4 flash">
-      <datalist id="modelChoices"></datalist>
+      <label for="fGoal">Goal 目标（输入后持续运行：每轮由验证子代理验收，未通过自动继续）</label>
+      <textarea id="fGoal" class="jz-input" rows="4"
+        placeholder="填写目标，例如：修复某功能并让测试全部通过"></textarea>
     </div>
-    <!-- 临时下线网页提交验证链路: 不显示验证说明 -->
-    <!-- <p class="cs-note">退出码 0 视为通过；失败时把输出交回 agent 继续改。
-      设定后只在输入框上方显示一个小标记，不占版面。保存在本机浏览器里。</p> -->
+    <div class="jz-field">
+      <label for="fGoalMaxIter">最大迭代次数</label>
+      <input id="fGoalMaxIter" class="jz-input" type="number" min="1" max="100" step="1" value="10">
+      <p class="cs-note">Goal 复用 cli 的 verify 子代理：每轮结束由独立评测判断目标是否达成，
+        未通过会把改进建议交回 agent 继续改；达到最大迭代次数仍未通过则结束。</p>
+    </div>
+    <p class="cs-note" id="goalMsg" role="alert"></p>
   </div>
   <div class="jz-dialog__ft">
     <button class="jz-btn jz-btn--primary" id="btnSetSave" type="button">保存</button>

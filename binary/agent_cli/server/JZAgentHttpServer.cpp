@@ -61,13 +61,13 @@ static string stripJsonNewline(string s)
     return s;
 }
 
-// HTTP / server 下发不携带任意执行命令(verify)。benchmark 走本地直接 API, 不受影响。
+// HTTP / server 下发不携带任意执行命令(verify 脚本/命令/超时)。benchmark 走本地直接 API, 不受影响。
+// maxVerifyRounds 只是轮次上限(LLM verify / Goal 迭代次数用得上), 不是执行命令, 保留透传。
 static void stripVerifyFields(Json::Value &body)
 {
     static const char *keys[] = {
         "verifyCmd", "verify_cmd", "verify_script",
-        "verifyTimeout", "verify_timeout",
-        "maxVerifyRounds", "max_verify_rounds"
+        "verifyTimeout", "verify_timeout"
     };
     for (const char *k : keys)
         body.removeMember(k);
@@ -183,6 +183,25 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
             v = 0;
             js.readMemberDefault("max_rounds", v, (int32_t)0);
             submit.body.max_rounds = JZOptional<int32_t>::Some(v);
+        }
+        // LLM 验证配置透传(Goal 模式用 verify sub-agent 做验收循环)
+        {
+            string s;
+            js.readMemberDefault("verify_mode", s, string());
+            if (!s.empty())
+                submit.body.verify_mode = JZOptional<string>::Some(s);
+            s.clear();
+            js.readMemberDefault("verify_prompt", s, string());
+            if (!s.empty())
+                submit.body.verify_prompt = JZOptional<string>::Some(s);
+            s.clear();
+            js.readMemberDefault("verify_model", s, string());
+            if (!s.empty())
+                submit.body.verify_model = JZOptional<string>::Some(s);
+            int32_t vr = 0;
+            js.readMemberDefault("max_verify_rounds", vr, (int32_t)0);
+            if (vr > 0)
+                submit.body.max_verify_rounds = JZOptional<int32_t>::Some(vr);
         }
         js.readMemberDefault("rootDir", submit.body.rootDir, string());
         js.readMemberDefault("bot", submit.body.bot, string());
@@ -4414,6 +4433,36 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     cliBody["use_memory"] = false;
     if (body.isMember("maxRetries"))      cliBody["max_retries"] = body["maxRetries"];
     if (body.isMember("maxRounds"))       cliBody["max_rounds"] = body["maxRounds"];
+    // LLM 验证(Goal 模式): 网页可指定 verifyMode=llm / verifyPrompt / maxVerifyRounds。
+    // 脚本/命令类 verify 字段仍由 stripVerifyFields 屏蔽, 不放行任意命令执行。
+    {
+        string verifyMode;
+        if (body.isMember("verifyMode") && body["verifyMode"].isString())
+            verifyMode = str_toLower(str_trimmed(body["verifyMode"].asString()));
+        else if (body.isMember("verify_mode") && body["verify_mode"].isString())
+            verifyMode = str_toLower(str_trimmed(body["verify_mode"].asString()));
+        if (!verifyMode.empty())
+        {
+            if (verifyMode != "llm")
+            {
+                error = "verifyMode 只支持 llm(脚本验证命令不通过 HTTP 下发)";
+                ack["error"] = error;
+                return 400;
+            }
+            cliBody["verify_mode"] = verifyMode;
+        }
+        string verifyPrompt;
+        if (body.isMember("verifyPrompt") && body["verifyPrompt"].isString())
+            verifyPrompt = body["verifyPrompt"].asString();
+        else if (body.isMember("verify_prompt") && body["verify_prompt"].isString())
+            verifyPrompt = body["verify_prompt"].asString();
+        if (!verifyPrompt.empty())
+            cliBody["verify_prompt"] = verifyPrompt;
+        if (body.isMember("maxVerifyRounds") && body["maxVerifyRounds"].isInt())
+            cliBody["max_verify_rounds"] = body["maxVerifyRounds"].asInt();
+        else if (body.isMember("max_verify_rounds") && body["max_verify_rounds"].isInt())
+            cliBody["max_verify_rounds"] = body["max_verify_rounds"].asInt();
+    }
     // 网页上切换目录: 任务自带工作目录, cli 按它选/建任务对象(不改进程配置)
     const string wantRoot = body.get("rootDir", "").asString();
     if (!wantRoot.empty())

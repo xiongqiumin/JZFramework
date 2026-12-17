@@ -8,6 +8,7 @@
 #include "JZJsonStream.h"        // 落盘 JSON 的字段读取统一走它: 类型不符只记错, 不抛异常
 #include "JZHubJson.h"           // 结构 -> JSON(只在 HTTP 出口用)
 #include "JZPlatform.h"          // getTickCountMs
+#include "JZStd.h"               // str_toLower / str_trimmed
 #include "JZNet/JZNetServer.h"
 
 #include <algorithm>
@@ -1412,6 +1413,8 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     r.agentId = agentId;
     r.prompt = messageText(body);
     r.verifyCmd = body.get("verifyCmd", "").asString();
+    r.verifyMode = str_toLower(str_trimmed(body.get("verifyMode",
+                  body.get("verify_mode", "")).asString()));
     r.origin = origin.empty() ? string(kOriginUser) : origin;
     r.parentTaskId = parentTaskId;
     r.state = kStateSubmitted;
@@ -1873,6 +1876,8 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit, bool su
     // 侧栏标题用首句(续说后 prompt 会变最后一句); 列表/详情都给, 前端优先读它。
     meta["firstPrompt"] = firstUserPrompt(r.history);
     meta["verifyCmd"] = r.verifyCmd;
+    if (!r.verifyMode.empty())
+        meta["verifyMode"] = r.verifyMode;   // "llm" = Goal/LLM 验证任务
     meta["origin"] = r.origin.empty() ? string(kOriginUser) : r.origin;
     meta["parentTaskId"] = r.parentTaskId;
     if (!r.modelName.empty())

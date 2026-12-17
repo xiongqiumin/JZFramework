@@ -65,7 +65,10 @@ const WORKING = [S.SUBMITTED, S.WORKING, S.INPUT_REQUIRED, S.AUTH_REQUIRED];
 
 /* ---------------- 基础工具 ---------------- */
 
-const MODEL_KEY = 'jz.http.modelName';    // 本次任务选的模型; 空 = 跟随 agent 配置
+/* Goal 设置(设置弹窗): 只记在本机用于下次回填; 真正执行在下发任务时带 verifyMode=llm */
+const GOAL_KEY = 'jz.http.goal';
+const GOAL_MAX_KEY = 'jz.http.goalMaxIter';
+const GOAL_MAX_DEFAULT = 10;
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
 
@@ -308,9 +311,9 @@ function taskUsageTip(t) {
     + ' tok（命中率 = 缓存命中 / 输入）'
     + (u.context ? ' · 上下文 ' + fmtCount(u.context) + (win ? ' / ' + fmtCount(win) : '') : '');
 }
-/* 这条任务用的模型: 结果里带 modelName 就用它, 否则退回当前选择/默认模型。 */
+/* 这条任务用的模型: 结果里带 modelName 就用它, 否则退回 agent 当前默认。 */
 function taskModel(t) {
-  return (meta(t) || {}).modelName || selectedModel() || (AG.info && AG.info.modelName) || '';
+  return (meta(t) || {}).modelName || (AG.info && AG.info.modelName) || '';
 }
 function taskContextWindow(t) { return modelContextWindow(taskModel(t)); }
 function taskRingTip(t) {
@@ -475,7 +478,7 @@ async function postJson(url, body, timeoutMs) {
   if (!r.ok) authDenied(r.status, j);
   return { ok: r.ok, json: j };
 }
-async function sendMessage({ agentId, prompt, verifyCmd, contextId, taskId, rootDir, images, modelName }) {
+async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images, verifyMode, maxVerifyRounds }) {
   const body = {
     agentId,
     message: { role: 'ROLE_USER', parts: [{ text: prompt }] },
@@ -483,10 +486,9 @@ async function sendMessage({ agentId, prompt, verifyCmd, contextId, taskId, root
   };
   // 图片附件(多模态): data URL 数组, 后端 JZAgentCli::extractImages 直接认这个字段
   if (images && images.length) body.images = images;
-  // 网页提交验证链路临时下线: 不再随任务下发 verifyCmd(后端 /api/tasks 仍支持其它客户端传)
-  // if (verifyCmd) body.verifyCmd = verifyCmd;
-  // 模型选择: 空 = 用 agent 配置里的默认模型; cli/hub 按这一条任务生效
-  if (modelName) body.modelName = modelName;
+  // Goal: 复用 cli 的 verify(LLM sub-agent 模式) 做验收循环; 最大迭代次数 = maxVerifyRounds
+  if (verifyMode) body.verifyMode = verifyMode;
+  if (maxVerifyRounds) body.maxVerifyRounds = maxVerifyRounds;
   if (contextId) body.contextId = contextId;
   // 工作目录(网页上切换): 服务端记成这条任务的 project, cli 按它挑执行环境
   if (rootDir) { body.rootDir = rootDir; body.project = rootDir; }
@@ -635,7 +637,11 @@ function stepText(e) {
   else if (type === 'user_msg') s = pick('text') || (typeof d === 'string' ? d : '');
   else if (type === 'tool_call') s = (pick('name') || 'tool') + (pick('args') ? ' ' + jsonText(pick('args')) : '');
   else if (type === 'tool_result') s = pick('result') != null ? jsonText(pick('result')) : jsonText(d);
-  else if (type === 'verify') s = '第 ' + (pick('round') || 1) + ' 轮 · ' + (pick('cmd') || '验证');
+  else if (type === 'verify') {
+    // TaskEventData 里 verify 在 data.verify({round,exit_code,output,passed,max_rounds})
+    const v = (d && d.verify) || {};
+    s = '第 ' + ((Number(v.round) || 0) + 1) + ' 轮 · ' + (v.passed ? '通过' : '未通过');
+  }
   // 后端 retry 事件里字段名是 retry(不是 attempt); attempt 留着兼容旧记录
   else if (type === 'retry') s = '第 ' + (pick('retry') || pick('attempt') || '?') + ' 次重试 · ' + (pick('reason') || pick('error') || '');
   // 实时事件的 error 字段是对象({text,code,...}), 直接 String 会变成 [object Object]
@@ -751,9 +757,10 @@ function groupEvents(t) {
       continue;
     }
     if (type === 'verify') {
-      out.push({ kind: 'verify', round: (d && d.round) || 0, cmd: (d && d.cmd) || '',
-                 passed: !!(d && d.passed), exit: (d && d.exit_code),
-                 output: (d && d.output) || '', key: key || ('s' + e.seq) });
+      const v = (d && d.verify) || {};
+      out.push({ kind: 'verify', round: Number(v.round) || 0,
+                 passed: v.passed === true, exit: v.exit_code,
+                 output: v.output || '', key: key || ('s' + e.seq) });
       continue;
     }
     // 取消在底层就是一条 error(error 分类 = "cancel"), 显示成"取消"
@@ -832,9 +839,11 @@ function blockHtml(b, key, open) {
   }
   if (b.kind === 'verify') {
     const verdict = b.passed ? '通过' : ('未通过' + (b.exit != null ? '（退出码 ' + esc(String(b.exit)) + '）' : ''));
+    const label = (b.output || '').indexOf('[LLM 验证]') === 0 ? 'LLM 验证' : '验证命令';
+    const round = (Number(b.round) || 0) + 1;
     return `<div class="jz-step cs-step--verify"><span class="jz-step__dot"></span>
-        <span class="jz-step__tag">验证${b.round ? ' ' + b.round : ''}</span>
-        <div class="jz-step__body">${esc((b.cmd || '验证命令') + ' · ' + verdict)}</div>
+        <span class="jz-step__tag">验证 ${round}</span>
+        <div class="jz-step__body">${esc(label + ' · ' + verdict)}</div>
       </div>${b.output ? `<pre class="jz-log cs-verify-out">${esc(b.output)}</pre>` : ''}`;
   }
   const txt = String(b.text == null ? '' : b.text);
@@ -1224,7 +1233,6 @@ function renderHead() {
     document.body.dataset.state = !online ? 'offline'
       : (AG.busy || AG.tasks.some(isRunning)) ? 'busy' : 'idle';
   }
-  renderModel();   // 输入框左下角的胶囊要跟着当前 agent 的默认模型走
 }
 
 function syncComposer() {
@@ -1255,6 +1263,15 @@ function syncComposer() {
   //   chip.classList.toggle('hidden', !v);
   //   chip.textContent = v ? '验证: ' + v : '';
   // }
+  syncGoalHint();
+}
+
+/* Goal 提示只在有 Goal 任务运行时显示(以 server 任务 metadata.verifyMode 为准) */
+function syncGoalHint() {
+  const el = $('goalHint');
+  if (!el) return;
+  const on = AG.tasks.some(t => isRunning(t) && (meta(t) || {}).verifyMode === 'llm');
+  el.classList.toggle('hidden', !on);
 }
 
 /* ---- 会话接续: 选中哪条任务, 下一条就接着它的 contextId 聊(不额外提示) ---- */
@@ -2137,9 +2154,6 @@ async function doSend() {
       agentId: AG.id,
       prompt: text,
       images: imgs,
-      // 网页提交验证链路临时下线: 不再从 localStorage 读验证命令传给 sendMessage
-      // verifyCmd: lsGet(VERIFY_KEY),
-      modelName: selectedModel(),
       // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
       // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
       taskId: AG.sel || '',
@@ -2180,83 +2194,35 @@ async function doSend() {
   ta.focus();
 }
 
-/* ---- 模型选择 ----
-   默认模型来自 /api/agent 的 info.modelName; 候选优先 info.modelList(llm.models)。
-   旧版中枢只下发 info.modelWindows(名字->窗口, 没有 modelList), 这时用它的键兜底,
-   否则下拉只剩默认模型一项。
-   选中的名字只存本机并发在每条任务上, 不改 agent 进程配置, 也不传 token。
-   上下文窗口只给任务卡片圆环用, 不在下拉里显示; 每个模型各自配, 无全局默认。 */
+/* ---- 上下文窗口（任务卡片圆环用） ----
+   默认模型来自 /api/agent 的 info.modelName; info.modelWindows 是 模型名 -> 窗口。 */
 function modelContextWindow(name) {
   const info = AG.info || {};
   return Number((info.modelWindows || {})[name || ''] || 0) || 0;
 }
-function selectedModel() { return lsGet(MODEL_KEY).trim(); }
-function modelOptions() {
-  const info = AG.info || {};
-  const opts = [];
-  if (info.modelName) opts.push(String(info.modelName));
-  let list = Array.isArray(info.modelList) ? info.modelList.slice() : [];
-  if (!list.length && info.modelWindows && typeof info.modelWindows === 'object')
-    list = Object.keys(info.modelWindows);
-  list.forEach((n) => {
-    n = String(n || '').trim();
-    if (n && opts.indexOf(n) < 0) opts.push(n);
-  });
-  const saved = selectedModel();
-  if (saved && opts.indexOf(saved) < 0) opts.push(saved);   // 自定义模型(没配 llm.models 时也能填)
-  return opts;
-}
-function closeModelMenu() {
-  const menu = $('modelMenu');
-  const btn = $('btnModel');
-  if (menu) menu.classList.add('hidden');
-  if (btn) btn.setAttribute('aria-expanded', 'false');
-}
-function renderModel() {
-  const label = $('modelLabel');
-  if (!label) return;
-  const saved = selectedModel();
-  const def = (AG.info && AG.info.modelName) || '';
-  const picked = saved || def;
-  label.textContent = picked || '默认模型';
-  label.title = saved ? ('本次任务: ' + saved) : (def ? ('默认: ' + def) : '未配置模型');
-  const menu = $('modelMenu');
-  if (!menu) return;
-  const item = (name, text) => '<button type="button" class="model-item'
-    + (name === saved ? ' is-on' : '') + '" data-model="' + esc(name) + '" role="menuitem">'
-    + esc(text) + (name === saved ? '<span class="model-item__on">✓</span>' : '') + '</button>';
-  menu.innerHTML = item('', '默认（跟随配置）')
-    + modelOptions().map(n => item(n, n)).join('');
-  menu.querySelectorAll('.model-item').forEach((b) => {
-    b.onclick = () => chooseModel(b.dataset.model || '');
-  });
-}
-function chooseModel(name) {
-  lsSet(MODEL_KEY, (name || '').trim());
-  const f = $('fModel');
-  if (f) f.value = selectedModel();
-  closeModelMenu();
-  renderModel();
-}
-function toggleModelMenu(e) {
-  if (e && e.stopPropagation) e.stopPropagation();
-  const menu = $('modelMenu');
-  const btn = $('btnModel');
-  if (!menu || !btn) return;
-  const open = menu.classList.contains('hidden');
-  menu.classList.toggle('hidden', !open);
-  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-}
 
-/* ---- 设置弹窗 ---- */
+/* ---- 设置弹窗: Goal ----
+   输入目标 + 最大迭代次数, 保存后立刻下发一条任务开始跑。
+   "持续运行"直接复用 cli 的 verify(LLM sub-agent 模式):
+     - verifyMode='llm' 让 cli 每轮结束后用 JZVerifySubAgent 独立验收(默认契约, 不传 verifyPrompt);
+       未通过会把"理由 + 改进建议"喂回 agent 继续改下一轮, 直到 passed=true。
+     - maxVerifyRounds = 最大迭代次数, 达到仍未通过则任务以失败收尾。
+   上次填的内容只记本机 localStorage, 用于下次打开弹窗回填。 */
+function goalMaxIter() {
+  const n = parseInt(lsGet(GOAL_MAX_KEY), 10);
+  return (isFinite(n) && n >= 1) ? Math.min(n, 100) : GOAL_MAX_DEFAULT;
+}
+function setGoalMsg(text) {
+  const el = $('goalMsg') || $('msg');
+  if (el) el.textContent = text || '';
+}
 function openSettings() {
   const dlg = $('dlgSettings');
-  const fModel = $('fModel');
-  if (fModel) {
-    fModel.value = selectedModel();
-    const choices = $('modelChoices');
-    if (choices) choices.innerHTML = modelOptions().map(n => '<option value="' + esc(n) + '"></option>').join('');
-  }
+  const fGoal = $('fGoal');
+  const fMax = $('fGoalMaxIter');
+  if (fGoal) fGoal.value = lsGet(GOAL_KEY);
+  if (fMax) fMax.value = String(goalMaxIter());
+  setGoalMsg('');
   if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
   else dlg.setAttribute('open', '');
 }
@@ -2264,13 +2230,49 @@ function closeSettings() {
   const dlg = $('dlgSettings');
   if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
 }
-function saveSettings() {
-  const fModel = $('fModel');
-  if (fModel) lsSet(MODEL_KEY, fModel.value.trim());
-  closeSettings();
-  syncComposer();
-  renderModel();
-  if (window.JzUI) JzUI.toast('设置已保存', 'ok');
+let GOAL_LOCK = false;
+async function saveSettings() {
+  const fGoal = $('fGoal');
+  const fMax = $('fGoalMaxIter');
+  const goal = fGoal ? fGoal.value.trim() : '';
+  if (!goal) { setGoalMsg('请先填写 Goal 目标'); if (fGoal) fGoal.focus(); return; }
+  if (!AG.id) { setGoalMsg('还没有选中 agent'); return; }
+  const n = fMax ? parseInt(fMax.value, 10) : GOAL_MAX_DEFAULT;
+  if (!isFinite(n) || n < 1) { setGoalMsg('最大迭代次数必须是 >= 1 的整数'); if (fMax) fMax.focus(); return; }
+  const maxIter = Math.min(n, 100);
+  if (GOAL_LOCK) return;
+  GOAL_LOCK = true;
+  const btn = $('btnSetSave');
+  if (btn) btn.disabled = true;
+  lsSet(GOAL_KEY, goal);
+  lsSet(GOAL_MAX_KEY, String(maxIter));
+  try {
+    const r = await sendMessage({
+      agentId: AG.id,
+      prompt: goal,
+      verifyMode: 'llm',
+      maxVerifyRounds: maxIter,
+      rootDir: workdir()
+    });
+    if (!r.ok) {
+      setGoalMsg('启动 Goal 失败：' + (r.error || '下发失败'));
+      if (window.JzUI) JzUI.toast('启动 Goal 失败', 'fail');
+      return;
+    }
+    closeSettings();
+    const msg = $('msg');
+    if (msg) msg.textContent = '';
+    if (window.JzUI) JzUI.toast('Goal 已启动（最多 ' + maxIter + ' 次迭代）', 'ok');
+    AG.sel = r.id;
+    await loadTasks();
+    selectTask(r.id, true);
+  } catch (e) {
+    setGoalMsg('启动 Goal 失败：' + ((e && e.message) || e));
+    if (window.JzUI) JzUI.toast('启动 Goal 失败', 'fail');
+  } finally {
+    GOAL_LOCK = false;
+    if (btn) btn.disabled = false;
+  }
 }
 
 /* ---- 主区 tab ----
@@ -2665,11 +2667,6 @@ function initChatPage() {
   on('btnJumpLatest', jumpToLatest);
   const threadBox = $('thread');
   if (threadBox) threadBox.addEventListener('scroll', updateJumpLatest, { passive: true });
-  on('btnModel', toggleModelMenu);
-  document.addEventListener('click', (e) => {
-    const pick = $('modelPick');
-    if (pick && !pick.contains(e.target)) closeModelMenu();
-  });
   // 被截断的事件(内容过大): 点一行就按 seq 取回那一条完整内容
   document.addEventListener('click', (ev) => {
     const el = ev.target && ev.target.closest ? ev.target.closest('.cs-load') : null;
@@ -2677,7 +2674,6 @@ function initChatPage() {
     const seq = Number(el.getAttribute('data-seq'));
     if (AG.sel && seq) loadFullEvent(AG.sel, seq);
   });
-  renderModel();
   on('btnSettings', openSettings);
   // 网页提交验证链路临时下线: 验证标记已隐藏, 不再绑定点击
   // on('btnVerify', openSettings);

@@ -535,7 +535,7 @@ private:
               "argv 普通根路径 -> <GitRoot>/...");
         check(codeBashArgToWindows("/c/x") == "C:/x", "argv /c/x -> C:/x");
         check(codeBashArgToWindows("//c/x") == "//c/x", "argv //c/x 是 UNC, 原样");
-        check(codeBashArgToWindows("/c:/x") == "c:/x", "argv /c:/x -> c:/x");
+        check(codeBashArgToWindows("/c:/x") == "c:/x", "argv 盘符路径转义");
         check(codeBashArgToWindows("/dev/null") == "nul", "argv /dev/null -> nul");
         const auto &argvTemps = zoneTempDirs();
         if (!argvTemps.empty())

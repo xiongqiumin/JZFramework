@@ -379,6 +379,14 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     cfg.i32("llm.retryDelayMs", config.retryDelayMs);
     // 新配置形态: llm 段整体归 server(模型下发), 循环/重试这些 agent 参数留在 cli 顶层
     cfg.i32("maxRounds", config.maxRounds);
+    // maxRounds 用尽策略: "error"(默认) / "wrapUp"(禁工具+总结收尾), 及自定义收尾提示词
+    {
+        string policy = "error";
+        cfg.str("maxRoundPolicy", policy);
+        config.maxRoundPolicy = (policy == "wrapUp" || policy == "wrapup")
+            ? JZAgentConfig::MaxRoundWrapUp : JZAgentConfig::MaxRoundError;
+        cfg.str("maxRoundWrapUpPrompt", config.maxRoundWrapUpPrompt);
+    }
     cfg.i32("maxRetries", config.maxRetries);
 
     // 思考开关(llm.thinking): "auto"(默认, 不发字段) / "on" / "off"; 也接受 true/false。
@@ -758,6 +766,9 @@ static const char *kDefaultConfigJson = R"json({
         "thinking":         "auto",
         "body":             {}
     },
+
+    "maxRoundPolicy":       "error",
+    "maxRoundWrapUpPrompt": "",
 
     "loop": {
         "enabled":          true,

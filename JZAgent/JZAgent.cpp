@@ -218,6 +218,7 @@ void JZAgent::reset()
     m_pendingCalls.clear();
     m_pendingToolTiming.clear();
     m_toolStats.clear();   // 新任务从空统计开始
+    m_maxRoundWrapFired = false;
 }
 
 const LLMContext* JZAgent::context() const
@@ -851,8 +852,32 @@ void JZAgent::llmRequest()
     m_currentRound++;
     if (m_config.maxRounds != -1 && m_currentRound >= m_config.maxRounds)
     {
-        llmError(MaxRoundError, "执行任务超时");
-        return;
+        if (m_config.maxRoundPolicy == JZAgentConfig::MaxRoundError)
+        {
+            llmError(MaxRoundError,
+                     "LLM 执行轮数已达上限(" + std::to_string(m_config.maxRounds) + " 轮),任务停止");
+            return;
+        }
+        // WrapUp: 与群聊超时收尾同款 —— 禁工具 + 注入"总结状态立刻返回"的 user 消息,
+        // 让模型在这一轮正常收尾, 不报失败。只触发一次; 之后放宽轮次上限让收尾轮跑完
+        // (工具已禁, 模型只会给文本, 不会继续循环)。
+        if (!m_maxRoundWrapFired)
+        {
+            m_maxRoundWrapFired = true;
+            const std::string reason =
+                "已达执行轮数上限(" + std::to_string(m_config.maxRounds) + " 轮)";
+            jzWarning() << "JZAgent: " << reason << ", 转总结收尾";
+            disableToolCall(reason);
+            const std::string prompt = m_config.maxRoundWrapUpPrompt.empty()
+                ? std::string("执行时间过长，已停止调用工具。请简单总结当前任务状态、已完成的步骤与下一步计划，立即返回，不要再调用工具。")
+                : m_config.maxRoundWrapUpPrompt;
+            // 与 addPendingRequest 同样的"下一轮并入"语义, 但这里在 llmRequest 内部,
+            // 直接调 addPendingRequest 会重入 llmLoop 再发一条请求 —— 只入队, 不驱动。
+            // 在途回复回来后的 llmLoop 会把它并入历史, 模型据此收尾。
+            JZAgentRequestPtr wrapReq = makeAgentParam(JZAgentRequest::UserPrompt);
+            wrapReq->userPrompt = prompt;
+            m_requests.push_back(wrapReq);
+        }
     }
 
     // 每次请求重新累积（流式与非流式统一）
@@ -1027,6 +1052,7 @@ std::string LLMHistory::kindToString(Kind k)
     case Message:      return "message";
     case ContextStart: return "context_start";
     case Summary:      return "summary";
+    case Hidden:       return "hidden";
     }
     JZ_UNREACHABLE();
     return "";
@@ -1044,6 +1070,8 @@ void LLMHistory::parseKind(const Json::Value& root)
             kind = ContextStart;
         else if (s == "summary")
             kind = Summary;
+        else if (s == "hidden")
+            kind = Hidden;
         else
             kind = Message;
         return;
@@ -1363,7 +1391,10 @@ JZAgentRequest::JZAgentRequest(Type param_type, int param_id)
 
 JZAgentRequestPtr JZAgent::makeAgentParam(JZAgentRequest::Type param_type)
 {
-    return std::make_shared<JZAgentRequest>(param_type, m_paramIdGen++);
+    JZAgentRequestPtr req = std::make_shared<JZAgentRequest>(param_type, m_paramIdGen++);
+    if (param_type == JZAgentRequest::UserPrompt && m_requestHidden)
+        req->kind = LLMHistory::Hidden;
+    return req;
 }
 
 void JZAgent::addTool(JZAgentTool *tool)
@@ -1613,6 +1644,7 @@ void JZAgent::llmEnd(bool notify)
     m_currentRound = 0;
     m_isActive = false;
     m_inTransaction = false;
+    m_maxRoundWrapFired = false; // 一次连续工作结束: 下一轮 request 重新判定轮数上限策略
     m_pendingRequests.clear();   // 本轮结束(成功/错误/停止): 未消费的 pending 一并丢弃
 
     // 一次连续工作结束(含被循环检测中止): 循环窗口清零, 下次 request 重新开始统计。
@@ -1997,9 +2029,11 @@ void JZAgent::llmLoop()
                 chat->role = LLMHistory::User;
                 chat->content = req->userPrompt;
                 chat->images = req->images;
+                chat->kind = req->kind;
                 if (!hasUser)
                 {
-                    chat->kind = LLMHistory::ContextStart;   // 上下文的第一条 user 消息
+                    if (chat->kind == LLMHistory::Message)
+                        chat->kind = LLMHistory::ContextStart;   // 上下文的第一条 user 消息
                     hasUser = true;
                 }
             }

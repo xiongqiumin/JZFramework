@@ -1309,9 +1309,12 @@ void JZReadImageTool::call(const ToolCall &params)
         b64Text.pop_back();
     const string dataUrl = "data:" + mime + ";base64," + b64Text;
 
-    // 特殊 user 消息: 带图片, 进入历史并在下一轮发给模型; tool result 本身保持纯文本。
+    // 特殊 user 消息: 带图片, 进历史并发模型(下一轮), 但 kind=Hidden 不进界面刷屏;
+    // tool result 本身仍纯文本。开关成对设置/复位, 避免影响后续普通用户消息。
+    agent->setRequestHidden(true);
     agent->addPendingRequest("[图片输入] 请查看随附图片（来源: " + rel + "），并继续完成当前任务。",
                              { dataUrl });
+    agent->setRequestHidden(false);
     finish(params, true, "已把图片加入下一轮 user 消息的图像输入: " + rel +
                              "（" + mime + ", " + to_string(fileSize) + " 字节）；工具结果不含图片数据。");
 }

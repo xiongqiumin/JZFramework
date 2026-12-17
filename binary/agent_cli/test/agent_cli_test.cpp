@@ -67,6 +67,7 @@
 #include "JZStd.h"
 
 #include "JZAgentCli.h"
+#include "JZCliConfigIO.h"   // jzCliParseConfig: 用例 config 顶层 JSON 片段按既有规则合并
 
 // ---------------------------------------------------------------------------
 // 控制台 ANSI 颜色(同 benchmark, 不 include <windows.h>)
@@ -184,6 +185,10 @@ struct BenchmarkCase
     // 本用例自己的 cli 配置(模型端点 / verify.mode+prompt 等从用例下发给 cli)。
     // 不再有 CliTest 全局 cfg —— 每个任务自带一份, 由宿主在装载用例时用基础配置播种。
     JZCliConfig cliConfig;
+
+    // 用例级配置覆盖: config 是与 config.json 同形状的顶层 JSON 片段, 播种基础配置后
+    // 按顶层 key 逐个覆盖(与 test_llm.json 同一套 applyCliConfigJson 规则)。
+    Json::Value configOverride;   // 空 = 无覆盖
 
     // 验证: 对象形式, cmd 非空=脚本模式; mode=llm 时用 prompt/model。
     BenchmarkVerify verify;
@@ -1221,6 +1226,10 @@ static bool parseCaseObject(const Json::Value &root, const std::string &src, Ben
     // 兼容旧的平铺 verifyPort
     if (root.isMember("verifyPort") && root["verifyPort"].isInt())
         c.verify.port = root["verifyPort"].asInt();
+
+    // 用例级配置覆盖: config 是与 config.json 同形状的顶层片段, 原样存下, 播种后逐个 key 合并。
+    if (root.isMember("config") && root["config"].isObject())
+        c.configOverride = root["config"];
     c.setup = (root.isMember("setup") && root["setup"].isString())
                 ? root["setup"].asString() : "";
     c.daemon = (root.isMember("daemon") && root["daemon"].isString())
@@ -1449,31 +1458,11 @@ static std::string llmConfigPath()
     return dir.path() + "/test_llm.json";
 }
 
-static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &found)
+// 把一份 JSON 配置的顶层键逐个读进 cfg (分组优先, 回落顶层)。
+// test_llm.json 与用例级 config 覆盖共用这一套 "按顶层合并" 的规则。
+static void applyCliConfigJson(JZCliConfig &cfg, const Json::Value &root)
 {
-    found = false;
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        return;                                      // 没有这个文件: 交给上层明确报错
-
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string text = ss.str();
-    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF &&
-        (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
-        text.erase(0, 3);                            // 去掉 UTF-8 BOM (记事本另存常见)
-
-    Json::Value root;
-    Json::Reader reader;
-    if (!reader.parse(text, root) || !root.isObject())
-    {
-        jzWarning().nospace() << "[agent_cli_test] test_llm.json 解析失败, 按未配置处理: " << path;
-        return;
-    }
-    found = true;
-
     const Json::Value &g = (root["llm"].isObject() ? root["llm"] : root);
-    // "分组优先, 回落顶层" —— 与 JZAgentCli 读 config.json 的 findConfigMember 同一口味
     auto str = [&g, &root](const char *key) -> std::string {
         if (g[key].isString())
             return g[key].asString();
@@ -1496,7 +1485,7 @@ static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &f
     entry.name = name;
     entry.url = url;
     entry.token = token;
-    entry.contextWindow = num("contextWindow",160000);
+    entry.contextWindow = num("contextWindow", 160000);
     if (!entry.name.empty() || !entry.url.empty())
         cfg.model.models.push_back(entry);
     if (const JZCliModelEntry *first = cfg.model.first())
@@ -1510,6 +1499,31 @@ static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &f
     cfg.verifyModel = str("verifyModel");
     cfg.verifyPrompt = str("verifyPrompt");
     cfg.verifyTimeoutMs = num("verifyTimeoutMs", cfg.verifyTimeoutMs);
+}
+
+static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &found)
+{
+    found = false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return;                                      // 没有这个文件: 交给上层明确报错
+
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string text = ss.str();
+    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF &&
+        (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+        text.erase(0, 3);                            // 去掉 UTF-8 BOM (记事本另存常见)
+
+    Json::Value root;
+    Json::Reader reader;
+    if (!reader.parse(text, root) || !root.isObject())
+    {
+        jzWarning().nospace() << "[agent_cli_test] test_llm.json 解析失败, 按未配置处理: " << path;
+        return;
+    }
+    found = true;
+    applyCliConfigJson(cfg, root);
 }
 
 // ⚠ 命令行选项要写到调用方活着的字符串里, parse() 之后再由 applyCliModelOverrides 落进配置。
@@ -1688,6 +1702,15 @@ int main(int argc, char *argv[])
     for (auto &c : cases)
     {
         c.cliConfig = cfg;
+        if (!c.configOverride.empty())
+        {
+            // 用例 config 是与 config.json 同形状的顶层片段: 走既有的 jzCliParseConfig
+            // "按顶层逐个 key 覆盖, 缺键保持现值" 规则, 不在测试 harness 里另写一份映射。
+            std::string cfgErr;
+            if (!jzCliParseConfig(c.configOverride, c.cliConfig, cfgErr))
+                jzWarning().nospace() << "[评测集] 用例 config 解析失败, 按默认执行: "
+                                      << c.name << ": " << cfgErr;
+        }
         const std::string vm = str_toLower(c.verify.mode);
         if (vm == "llm" || vm == "model" || vm == "agent")
             c.cliConfig.verifyMode = JZVerifyMode::Llm;

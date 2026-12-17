@@ -115,6 +115,7 @@ public:
         Message,      // 普通对话消息
         ContextStart, // 上下文起点: 用户输入的第一条消息(界面照常显示)
         Summary,      // 压缩摘要(内部: 不进界面, 但同样是新的上下文起点)
+        Hidden,       // 内部注入消息: 进历史(存档+发模型), 但不进界面显示
     };
 
     // 自增 id: 由所属 JZAgent 发号(JZAgent::m_historyIdSeed), 按入历史顺序严格递增。
@@ -195,6 +196,7 @@ public:
     std::string userPrompt;
     std::string systemPrompt;
     std::vector<std::string> images;   // 随本条 user 消息一起发送的图片(data URL)
+    LLMHistory::Kind kind = LLMHistory::Message;  // 本条请求入历史时的 kind
 
     ToolCall toolCall;
     ToolCallResult toolCallResult;
@@ -223,6 +225,15 @@ public:
     enum TokenStrategy {
         TokenError,    // 超出预算直接报错终止
         TokenCompress, // 超出则压缩历史（把最旧一段历史发给大模型做摘要替换）
+    };
+
+    // LLM 轮数(maxRounds)用尽时的处理策略(与群聊单轮超时收尾同一套机制):
+    //   MaxRoundError  = 直接报错终止(llmError), 现有行为。
+    //   MaxRoundWrapUp = 禁工具 + addPendingRequest 一条"总结状态立刻返回"的 user 消息,
+    //                    让模型在当前轮正常收尾, 不报失败(群聊超时提示走的就是这条)。
+    enum MaxRoundPolicy {
+        MaxRoundError,   // 轮数用尽报错
+        MaxRoundWrapUp,  // 轮数用尽后总结收尾
     };
 
     std::string rootPath;
@@ -259,6 +270,10 @@ public:
     // llmError(LoopError) 中止本轮(见 JZToolLoopDetector / JZTextLoopDetector)。
     // 关掉它也不会失去保护 —— maxRounds 仍是总闸; 但那样只能等到轮次用尽(或上下文被堆爆)才发现。
     JZLoopConfig loopDetect;
+
+    // maxRounds 用尽时按 maxRoundPolicy 处理; WrapUp 时发 maxRoundWrapUpPrompt(空则用内置文案)。
+    MaxRoundPolicy maxRoundPolicy = MaxRoundError;
+    std::string maxRoundWrapUpPrompt;
 };
 
 class JZMcpClient;
@@ -397,6 +412,11 @@ public:
     // 只要还有 pending 就不算这一轮结束。空闲时没有当前轮可并, 直接拒绝(该用 request())。
     void addPendingRequest(const std::string &user_prompt);
     void addPendingRequest(const std::string &text, const std::vector<std::string> &image_urls);
+
+    // 后续 request()/addPendingRequest() 入历史的 kind: true=Hidden(存档+发模型, 不进界面)。
+    // 调用方成对设置/复位(如工具注入图片消息), 不要长期开着 —— 普通用户消息会一并隐藏。
+    void setRequestHidden(bool hidden) { m_requestHidden = hidden; }
+    bool requestHidden() const { return m_requestHidden; }
 
     void compressHistory();
 
@@ -567,6 +587,7 @@ protected:
     std::vector<JZAgentRequestPtr> m_requests;             // 常规请求队列(提交即发出)
     std::vector<JZAgentRequestPtr> m_transactionRequests;  // 事务期暂存的批次, commit() 时整批搬入 m_requests
     std::vector<JZAgentRequestPtr> m_pendingRequests;      // 运行期 pending: 工具完成/回复完成的提交点并入 m_requests
+    bool m_requestHidden = false;  // setRequestHidden: 新请求的 kind 用 Hidden(调用方负责复位)
     bool m_isActive;
     int m_currentRound;  //单词llm 请求的round
     State m_state;
@@ -605,6 +626,7 @@ protected:
     };
     std::map<std::string, ToolTiming> m_pendingToolTiming;
     ToolStatMap m_toolStats;
+    bool m_maxRoundWrapFired = false;      // MaxRoundWrapUp 只触发一次, 避免重复注入收尾消息
 
     // assistant(tool_calls) 先暂存, 等所有 tool result 到齐再整批入 history ——
     // history 里不允许出现"带未执行工具调用的 assistant"这种中间态。

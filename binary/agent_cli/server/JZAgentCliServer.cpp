@@ -939,8 +939,8 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
     {
         if (m.taskId != r.taskId)
             continue;   // 别的任务的消息(同一条会话的上一轮)
-        if (m.kind == "summary")
-            continue;   // 压缩摘要是内部消息, 不进界面
+        if (m.kind == "summary" || m.kind == "hidden")
+            continue;   // 压缩摘要/内部注入消息不进界面(但仍存档+发模型)
         const Json::Int64 at = m.at, mid = m.id;
 
         if (m.role == "thinking")
@@ -1016,7 +1016,7 @@ JZAgentCliServer::LastMessage JZAgentCliServer::lastHistory(const TaskRecord &r)
         const ContextMessage &m = ctx.history[i];
         if (m.taskId != r.taskId)
             continue;
-        if (m.kind == "summary")
+        if (m.kind == "summary" || m.kind == "hidden")
             continue;
         out.role = m.role;
         out.error = m.error;

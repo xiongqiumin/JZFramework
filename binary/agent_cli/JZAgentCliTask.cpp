@@ -273,6 +273,8 @@ bool JZAgentCliTask::init(const JZCliConfig &config, std::string &error)
     ac.modelToken = m_config.model.tokenFor(m_config.selectedModel);
     ac.netTimeout = m_config.model.netTimeout;
     ac.maxRounds = m_config.maxRounds;
+    ac.maxRoundPolicy = m_config.maxRoundPolicy;
+    ac.maxRoundWrapUpPrompt = m_config.maxRoundWrapUpPrompt;
     ac.maxToken = jzCliContextWindow(m_config, m_config.selectedModel);
     ac.extraBody = m_config.model.extraBody;
     ac.reuseConnection = false;
@@ -2231,6 +2233,7 @@ static string historyKindText(LLMHistory::Kind k)
     {
     case LLMHistory::ContextStart: return "context_start";
     case LLMHistory::Summary:      return "summary";
+    case LLMHistory::Hidden:       return "hidden";
     case LLMHistory::Message:      break;
     }
     return "message";
@@ -2283,6 +2286,7 @@ static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
 
     if (m.kind == "context_start")      h->kind = LLMHistory::ContextStart;
     else if (m.kind == "summary")       h->kind = LLMHistory::Summary;
+    else if (m.kind == "hidden")        h->kind = LLMHistory::Hidden;
     else                                h->kind = LLMHistory::Message;
 
     h->id = m.id;

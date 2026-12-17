@@ -2388,7 +2388,8 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task)
                       "method 决定动作：push_file/pull_file 单文件，push_dir/pull_dir 整目录，"
                       "push_dir_sync/pull_dir_sync 目录同步（自动删除远端/本地多余文件），"
                       "check_md5 校验远端与本地是否一致，mkdir/rmdir/rmfile 建/删远端目录或文件，"
-                      "list_dir 列出远端目录内容。local 是本地相对路径, remote 是空间内相对路径。\n"
+                      "list_dir 列出远端目录内容。local 可传相对路径(相对工作区)或绝对路径\n"
+                      "push_*/pull_*/check_md5 必须给 local, mkdir/rmdir/rmfile/list_dir 不需要。\n"
                       "space: group(默认, 当前群的空间; 群里的人可下载) / public(公共空间, 任何任务都能读写, "
                       "跨群/跨任务中转文件用它)。任务不在群聊里时默认就是 public。";
     auto param = [](const std::string &name, const std::string &desc) {
@@ -2400,7 +2401,7 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task)
     };
     def.parameters.push_back(param("method",
         "push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir"));
-    def.parameters.push_back(param("local", "本地路径"));
+    def.parameters.push_back(param("local", "本地路径(相对工作区或绝对路径均可, 但都必须在工作区内; push/pull/check_md5 必填)"));
     def.parameters.push_back(param("remote","远端路径"));
     def.parameters.push_back(param("space", "group(默认, 当前群) / public(公共空间, 所有任务都能读写)"));
     def.required_parameters.push_back("method");
@@ -2477,16 +2478,32 @@ void JZFileSyncTool::call(const ToolCall &params)
                             method == "check_md5");
     if (needLocal)
     {
+        // 空 local 会被 codeResolvePath 当成"工作区根目录": push_file 会把整个目录当文件推,
+        // push_dir 更会把整个工作区推出去 —— 在解析前就挡掉, 别等 FileTrans 失败再说。
+        if (local.empty())
+        {
+            reject("缺少 local 参数: " + method + " 必须提供工作区内的本地路径");
+            return;
+        }
         string error;
         if (!codeResolvePath(m_task->m_config.rootDir, local, localAbs, error))
         {
             reject("local 解析失败: " + error);
             return;
         }
-        if (method == "push_file" && !JZFileInfo(localAbs).exists())
+        if (method == "push_file")
         {
-            reject("本地文件不存在: " + local);
-            return;
+            JZFileInfo info(localAbs);
+            if (!info.exists())
+            {
+                reject("本地文件不存在: " + local);
+                return;
+            }
+            if (info.isDir())
+            {
+                reject("local 是目录, push_file 需要具体文件: " + local);
+                return;
+            }
         }
         if ((method == "push_dir" || method == "push_dir_sync" ||
              method == "pull_dir" || method == "pull_dir_sync") && !JZDir(localAbs).exists())
@@ -2533,12 +2550,14 @@ void JZFileSyncTool::call(const ToolCall &params)
     // 结果：list_dir 回目录列表；check_md5 回一致与否；push/pull 简单透传回包
     // (都带上空间名: 同一份 remote 在群空间和公共空间是两个不同的地方)
     m_task->m_publishWaits[task->taskId] =
-        [this, params, method, remote, spaceName](bool ok, const std::vector<std::string> &list)
+        [this, params, method, remote, local, spaceName](bool ok, const std::vector<std::string> &list)
         {
             if (!ok)
             {
                 finish(params, false, "文件同步失败（" + spaceName + ", method=" + method +
-                                          ", remote=" + remote + "）");
+                                          ", remote=" + remote +
+                                          (local.empty() ? string() : (", local=" + local)) +
+                                          "）。请检查 local 在工作区内且存在、remote 父目录已创建");
                 return;
             }
             if (method == "list_dir")

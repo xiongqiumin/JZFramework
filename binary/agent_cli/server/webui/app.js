@@ -638,7 +638,12 @@ function stepText(e) {
   else if (type === 'verify') s = '第 ' + (pick('round') || 1) + ' 轮 · ' + (pick('cmd') || '验证');
   // 后端 retry 事件里字段名是 retry(不是 attempt); attempt 留着兼容旧记录
   else if (type === 'retry') s = '第 ' + (pick('retry') || pick('attempt') || '?') + ' 次重试 · ' + (pick('reason') || pick('error') || '');
-  else if (type === 'error') s = pick('message') || pick('error') || pick('text') || jsonText(d);
+  // 实时事件的 error 字段是对象({text,code,...}), 直接 String 会变成 [object Object]
+  else if (type === 'error') {
+    const err = pick('error');
+    const errText = err && typeof err === 'object' ? (err.text || err.message || jsonText(err)) : err;
+    s = pick('message') || errText || pick('text') || jsonText(d);
+  }
   else if (type === 'canceled') s = pick('text') || '已取消';
   else s = jsonText(d);
   // ⚠ thinking/reply 是**流式增量**: 这里绝不能 trim/截断, 否则每个分片末尾的空格和换行

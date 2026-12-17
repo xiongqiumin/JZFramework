@@ -2401,7 +2401,7 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task)
     };
     def.parameters.push_back(param("method",
         "push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir"));
-    def.parameters.push_back(param("local", "本地路径(相对工作区或绝对路径均可, 但都必须在工作区内; push/pull/check_md5 必填)"));
+    def.parameters.push_back(param("local", "本地路径(相对工作区)或绝对路径, push/pull/check_md5 必填)"));
     def.parameters.push_back(param("remote","远端路径"));
     def.parameters.push_back(param("space", "group(默认, 当前群) / public(公共空间, 所有任务都能读写)"));
     def.required_parameters.push_back("method");

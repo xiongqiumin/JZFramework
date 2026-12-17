@@ -1352,6 +1352,12 @@ void JZAgentCliTask::setupAgent()
         // 这些 shell 给不了(sed 不校验唯一匹配), 所以不走终端。
         addTool("read_file", new JZReadFileTool(), cwdNote +
                 "优先用它而不是 cat/type; 局部精确替换用 modify_file(不要 sed)。\n");
+
+        // read_image: 仅当前模型声明支持 vision 时开放。图片经特殊 user 消息进历史,
+        // 不走 tool result(见 JZReadImageTool)。
+        const JZCliModelEntry *selectedModel = m_config.model.find(m_config.selectedModel);
+        if (selectedModel && selectedModel->vision)
+            addTool("read_image", new JZReadImageTool(), cwdNote);
         // 结构化文档: 大纲 -> 按节读 -> 关键词定位。读 .docx/.pdf/.xlsx/.md 优先用它,
         // 别把整篇塞进 read_file(压缩过的 pdf/html 会直接撑爆上下文)。
         addTool("read_document", new JZReadDocumentTool(), cwdNote +

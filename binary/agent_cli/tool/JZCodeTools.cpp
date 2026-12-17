@@ -16,6 +16,7 @@
 #include "JZHtmlText.h"
 #include "JZNetworkAccessManager.h"
 #include "JZNetworkRequest.h"
+#include "JZAgent.h"   // read_image: addPendingRequest 注入多模态 user 消息
 #include "json/json.h"
 
 using namespace std;
@@ -1116,6 +1117,115 @@ void JZReadFileTool::call(const ToolCall &params)
     }
 
     finish(params, true, text);
+}
+
+// ==================== JZReadImageTool ====================
+static std::string imageMimeFromBytes(const char *data, int size)
+{
+    if (size >= 8 && (unsigned char)data[0] == 0x89 && strncmp(data + 1, "PNG", 3) == 0)
+        return "image/png";
+    if (size >= 3 && (unsigned char)data[0] == 0xFF && (unsigned char)data[1] == 0xD8)
+        return "image/jpeg";
+    if (size >= 6 && strncmp(data, "GIF8", 4) == 0)
+        return "image/gif";
+    if (size >= 12 && strncmp(data, "RIFF", 4) == 0 && strncmp(data + 8, "WEBP", 4) == 0)
+        return "image/webp";
+    if (size >= 2 && data[0] == 'B' && data[1] == 'M')
+        return "image/bmp";
+    return std::string();
+}
+
+JZReadImageTool::JZReadImageTool()
+{
+    ToolDefine def;
+    def.name = "read_image";
+    def.description =
+        "读取工作区里的图片文件(png/jpg/jpeg/gif/webp/bmp)，让模型**真的看到这张图**。\n"
+        "图片不作为本工具的回包内容，而是作为一条特殊 user 消息的图片输入加入对话历史，"
+        "模型在下一轮直接看图。工具回包只是一句确认(不含图片字节)。\n"
+        "⚠ 只能用在本模型支持图片输入(vision)时；文件必须在工作区/授信可读目录内，单个文件上限 5MB。";
+    def.parameters.push_back(makeParam("path", ParamType::String, "图片路径，相对工作区或绝对路径"));
+    def.required_parameters.push_back("path");
+    setToolDefine(def);
+}
+
+void JZReadImageTool::call(const ToolCall &params)
+{
+    // addTool() 把工具 parent 设为所属 JZAgent; 直接从 parent 取, 不再单独存 agent 指针。
+    JZAgent *agent = jzobject_cast<JZAgent *>(parent());
+    if (!agent)
+    {
+        finish(params, false, "read_image 的 parent 不是 JZAgent，无法注入图片上下文");
+        return;
+    }
+
+    const string rel = params.params.get("path", "").asString();
+    if (rel.empty())
+    {
+        finish(params, false, "参数 path 不能为空");
+        return;
+    }
+
+    const string abs = fullPath(rel);
+    DenyReason deny = checkPathPermission(ToolOperator::Read, abs);
+    if (deny != DenyReason::None)
+    {
+        finish(params, false, denyReasonText(deny), DenyReason::PathOutside);
+        return;
+    }
+
+    JZFileInfo info(abs);
+    if (!info.exists() || !info.isFile())
+    {
+        finish(params, false, "图片文件不存在: " + rel + bashPathHint(rel), DenyReason::NotFound);
+        return;
+    }
+    static const int64_t kMaxImageBytes = 5 * 1024 * 1024;
+    const int64_t fileSize = info.size();
+    if (fileSize <= 0)
+    {
+        finish(params, false, "图片文件为空: " + rel);
+        return;
+    }
+    if (fileSize > kMaxImageBytes)
+    {
+        finish(params, false, "图片超过 5MB 上限(" + to_string(fileSize) + " 字节): " + rel +
+                                  "；请先压缩或裁剪后再读");
+        return;
+    }
+
+    JZFile file;
+    string readError;
+    if (!file.open(abs, "rb"))
+    {
+        finish(params, false, "打开图片失败: " + rel + bashPathHint(rel));
+        return;
+    }
+    JZByteArray bytes = file.readAll();
+    file.close();
+    if (bytes.size() <= 0)
+    {
+        finish(params, false, "读取图片内容为空: " + rel);
+        return;
+    }
+    const string mime = imageMimeFromBytes(bytes.constData(), bytes.size());
+    if (mime.empty())
+    {
+        finish(params, false, "不是支持的图片格式(png/jpg/jpeg/gif/webp/bmp): " + rel);
+        return;
+    }
+
+    JZByteArray b64 = bytes.toBase64();
+    string b64Text(b64.data(), b64.size());
+    while (!b64Text.empty() && (b64Text.back() == '\0' || b64Text.back() == '\r' || b64Text.back() == '\n'))
+        b64Text.pop_back();
+    const string dataUrl = "data:" + mime + ";base64," + b64Text;
+
+    // 特殊 user 消息: 带图片, 进入历史并在下一轮发给模型; tool result 本身保持纯文本。
+    agent->addPendingRequest("[图片输入] 请查看随附图片（来源: " + rel + "），并继续完成当前任务。",
+                             { dataUrl });
+    finish(params, true, "已把图片加入下一轮 user 消息的图像输入: " + rel +
+                             "（" + mime + ", " + to_string(fileSize) + " 字节）；工具结果不含图片数据。");
 }
 
 // ==================== JZWriteFileTool ====================

@@ -117,6 +117,18 @@ public:
 };
 
 // ------------------------------------------------------------------
+// read_image: 读取工作区图片文件, 作为**下一轮 user 消息的图片输入**注入当前 agent。
+//   工具结果本身只回一句文本确认(不把 base64 塞进 tool result)。
+//   图片内容由 JZAgent::addPendingRequest(text, images) 进历史, 下一轮按多模态消息发给模型。
+// ------------------------------------------------------------------
+class JZReadImageTool : public JZCodeTool
+{
+public:
+    JZReadImageTool();
+    virtual void call(const ToolCall &params) override;
+};
+
+// ------------------------------------------------------------------
 // write_file: 创建或整文件覆盖写入
 //   用 content 整体覆盖一个文件（新建 / 完全重写）。
 //   局部片段修改请用 modify_file —— 它校验唯一匹配且回上下文，sed 给不了这些。

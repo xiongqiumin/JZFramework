@@ -1457,9 +1457,9 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         "  - 根目录: " + memoryDir() + "\n";
 
     auto addTool = [this, &allowedTool, agent, outTools](const std::string &name, JZAgentTool *tool,
-                                        const string &note = string())
+                                        const string &note = string(), bool ignoreWhitelist = false)
     {
-        if (!allowedTool(name))
+        if (!ignoreWhitelist && !allowedTool(name))
         {
             delete tool;
             return;
@@ -1513,11 +1513,19 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         addTool("modify_file", new JZModifyFileTool(), cwdNote);
         // 群文件空间同步: 本地产物同步到 server 群空间, 群里可下载(任意后缀)。
         // 工具在 cli 侧(不走 ICodeToolHost), 借任务的 hub 通道发 FileTrans。
-        addTool("file_sync", new JZFileSyncTool(this), cwdNote +
-                "method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
-                "check_md5/mkdir/rmdir/rmfile/list_dir。\n"
-                "space=group(默认, 当前群的空间, 群里的人能下载) / "
-                "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它)。\n");
+        // bot 任务换成 bot_file: 只够得到当前群, 没有 space/public, 也不碰节点。
+        const string fileSyncNote = cwdNote +
+            "method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
+            "check_md5/mkdir/rmdir/rmfile/list_dir。\n"
+            "space=group(默认, 当前群的空间, 群里的人能下载) / "
+            "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它)。\n";
+        if (m_config.toolGated)
+        {
+            if (allowedTool("bot_file"))
+                addTool("bot_file", new JZFileSyncTool(this, "bot_file", true), cwdNote);
+        }
+        else
+            addTool("file_sync", new JZFileSyncTool(this), fileSyncNote);
         addTool("search_file", new JZSearchFileTool(), cwdNote);      // 按文件名/路径找文件(如 "*.d.ts")
         addTool("search_context", new JZSearchContextTool(), cwdNote); // 搜文本/正则(原 search_file, 已改名)
         addTool("get_datetime", new JZGetDateTimeTool());
@@ -1587,11 +1595,13 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
             [this](const std::string &host) { return m_cli->nodeLink(host); }, list, this);
         addTool("remote_ssh", ssh);
 
-        // 本机 <-> node 的文件传输: 与 remote_ssh 同一条 TCP 上的 FileTrans 通道,
-        // 也按 host 路由(local 相对任务工作区, remote 相对节点工作区)。
-        addTool("node_file", new JZNodeFileTool(
-            [this](const std::string &host) { return m_cli->nodeLink(host); }, list,
-            m_config.rootDir));
+        // 本机 <-> node 的文件传输: 与 remote_ssh 同一条 TCP 上的 FileTrans 通道。
+        // local/remote 各按自己那端的区域权限审, 与 remote_ssh 同口径(见 JZNodeFileTool)。
+        // bot 任务不挂 node_file(白名单误配也不给): bot 的文件面只有群空间的 bot_file。
+        if (!m_config.toolGated)
+            addTool("node_file", new JZNodeFileTool(
+                [this](const std::string &host) { return m_cli->nodeLink(host); }, list,
+                &m_host.toolTerminalConfig()));
     }
 
     // 配置驱动的额外工具: 由宿主(server 等)注册工厂, 只在 internal worker 的配置里出现。
@@ -2555,19 +2565,23 @@ void JZAgentCliTask::onFinished()
 // 用来做文件中转(一边 push, 另一边 pull)。⚠ 与 server 的 kChatPublicSpaceId 必须一致。
 static const char *kCliPublicSpace = "public";
 
-JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task)
+JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName, bool groupOnly)
     : m_task(task)
+    , m_groupOnly(groupOnly)
 {
     ToolDefine def;
-    def.name = "file_sync";
-    def.description = "server 侧文件空间同步(两处: 当前群的空间 / 公共空间)\n"
-                      "method 决定动作：push_file/pull_file 单文件，push_dir/pull_dir 整目录，"
-                      "push_dir_sync/pull_dir_sync 目录同步（自动删除远端/本地多余文件），"
-                      "check_md5 校验远端与本地是否一致，mkdir/rmdir/rmfile 建/删远端目录或文件，"
-                      "list_dir 列出远端目录内容。local 可传相对路径(相对工作区)或绝对路径\n"
-                      "push_*/pull_*/check_md5 必须给 local, mkdir/rmdir/rmfile/list_dir 不需要。\n"
-                      "space: group(默认, 当前群的空间; 群里的人可下载) / public(公共空间, 任何任务都能读写, "
-                      "跨群/跨任务中转文件用它)。任务不在群聊里时默认就是 public。";
+    def.name = toolName;
+    def.description = (groupOnly
+        ? "bot 文件工具: 只作用于当前群空间(群里的人可下载), 没有 space 参数, 够不到公共空间或节点\n"
+        : "server 侧文件空间同步(两处: 当前群的空间 / 公共空间)\n")
+        + string("method 决定动作：push_file/pull_file 单文件，push_dir/pull_dir 整目录，"
+                 "push_dir_sync/pull_dir_sync 目录同步（自动删除远端/本地多余文件），"
+                 "check_md5 校验远端与本地是否一致，mkdir/rmdir/rmfile 建/删远端目录或文件，"
+                 "list_dir 列出远端目录内容。local 可传相对路径(相对工作区)或绝对路径\n"
+                 "push_*/pull_*/check_md5 必须给 local, mkdir/rmdir/rmfile/list_dir 不需要。\n");
+    if (!groupOnly)
+        def.description += "space: group(默认, 当前群的空间; 群里的人可下载) / public(公共空间, 任何任务都能读写, "
+                           "跨群/跨任务中转文件用它)。任务不在群聊里时默认就是 public。";
     auto param = [](const std::string &name, const std::string &desc) {
         ParamSchema p;
         p.name = name;
@@ -2579,7 +2593,8 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task)
         "push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir"));
     def.parameters.push_back(param("local", "本地路径(相对工作区)或绝对路径, push/pull/check_md5 必填)"));
     def.parameters.push_back(param("remote","远端路径"));
-    def.parameters.push_back(param("space", "group(默认, 当前群) / public(公共空间, 所有任务都能读写)"));
+    if (!groupOnly)
+        def.parameters.push_back(param("space", "group(默认, 当前群) / public(公共空间, 所有任务都能读写)"));
     def.required_parameters.push_back("method");
     setToolDefine(def);
 }
@@ -2617,8 +2632,8 @@ void JZFileSyncTool::call(const ToolCall &params)
     };
 
     // 落到哪个空间: group = 当前群(需要任务在群聊里), public = 公共空间(所有任务都能用)。
-    // 非群聊任务(控制台/脚本)不指定 space 时走 public —— 否则连文件中转都做不了。
-    const string space = params.params.get("space", "").asString();
+    // bot_file 固定 group: 没有群就报错, 不回退 public, 也够不到节点。
+    const string space = m_groupOnly ? string("group") : params.params.get("space", "").asString();
     string spaceId;
     if (space.empty() || space == "group" || space == "群")
     {
@@ -2628,12 +2643,18 @@ void JZFileSyncTool::call(const ToolCall &params)
             spaceId = kCliPublicSpace;
         else
         {
-            reject("当前任务不在群聊里(控制台/脚本没有群空间), 改用 space=public");
+            reject(m_groupOnly ? "bot_file 只能在群聊任务里使用(当前任务没有群空间)"
+                               : "当前任务不在群聊里(控制台/脚本没有群空间), 改用 space=public");
             return;
         }
     }
     else if (space == "public" || space == "公共")
     {
+        if (m_groupOnly)
+        {
+            reject("bot_file 只能作用于当前群空间, 不能访问公共空间");
+            return;
+        }
         spaceId = kCliPublicSpace;
     }
     else

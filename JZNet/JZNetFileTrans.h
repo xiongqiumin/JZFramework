@@ -1,5 +1,6 @@
 ﻿#ifndef JZNET_FILE_TRANS_H_
 #define JZNET_FILE_TRANS_H_
+#include <functional>
 #include "JZObject.h"
 #include "JZNetPacket.h"
 #include "JZNetClient.h"
@@ -151,7 +152,14 @@ public:
     // 调用方用信号收尾, **不要用 waitTask 阻塞**。
 	explicit JZNetFileTrans(JZObject *parent = nullptr);
 	~JZNetFileTrans() override;
-	
+
+    // 路径策略: 必须显式配置, 没配就拒绝所有路径(不做 rootDir 兼容回落)。
+    // access 是 PathAccess 位组合; 回调返回 false 或空 resolved 都算拒绝。
+    enum PathAccess { PathRead = 1, PathWrite = 2, PathDelete = 4 };
+    using PathPolicy = std::function<bool(const std::string &path, int access,
+                                          std::string &resolved, std::string &error)>;
+    void setPathPolicy(PathPolicy policy);
+
 	void setClient(JZNetClient *client);
 	void setServer(JZNetServer *server);
 	void setRootDir(std::string path);
@@ -186,6 +194,7 @@ jz_signals:
     JZSignal<int, bool, const std::vector<std::string> &> sigTaskFinished;
 
 protected:
+    std::string resolvePath(const std::string &path, int access, std::string &error);
     std::string fileKey(const std::string &filepath);
     int getLocalTaskId(const JZNetPack* pack);
 	void sendPack(uint64_t net_id, const JZNetPack* pack);	
@@ -204,6 +213,7 @@ protected:
 	JZNetServer* m_server;
 	JZNetClient* m_client;
 	std::string m_path;
+	PathPolicy m_pathPolicy;
 	int m_taskId;
 	int m_eachRoundSize;
 };

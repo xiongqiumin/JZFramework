@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """smoke_publish 用例的 verify（纯 HTTP）。
 
-bot 已用 file_sync 工具把 hello.txt 推到 server 的群空间(default)。本脚本验证整条链路:
+bot 已用 bot_file 工具把 hello.txt 推到 server 的群空间(default)。本脚本验证整条链路:
   1) 管理员带 token GET /space/<channel>/default/hello.txt 返回 200 且内容含 Publish-Smoke-OK
-     —— 证明: file_sync 工具 → FileTrans 推送到 server → 落盘到群空间 → 下载路由可读;
+     —— 证明: bot_file 工具 → FileTrans 推送到 server → 落盘到群空间 → 下载路由可读;
   2) 不带 token 访问同一链接返回 302(跳登录) —— 权限门没失效。
 """
 import argparse

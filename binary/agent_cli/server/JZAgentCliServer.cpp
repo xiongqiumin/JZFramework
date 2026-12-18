@@ -860,6 +860,18 @@ void JZAgentCliServer::loadTaskStore(const std::string &dataDir)
     const std::string spacesDir = dataDir + "/spaces";
     dir.mkpath(spacesDir);
     m_fileTrans.setRootDir(spacesDir);
+    // 群空间就是根沙箱: 显式配策略(读 current rootDir), 不走"没配就回落 rootDir"的兼容路径。
+    m_fileTrans.setPathPolicy([this](const string &input, int,
+                                     string &resolved, string &error)
+    {
+        resolved = m_fileTrans.fullPath(input);
+        if (resolved.empty())
+        {
+            error = "路径越出群空间: " + input;
+            return false;
+        }
+        return true;
+    });
 
     m_taskStore.setDataDir(dataDir);   // 配置在 init() 才有, 必须在 open() 前设
     std::string error;

@@ -330,13 +330,17 @@ private:
 class JZFileSyncTool : public JZAgentTool
 {
 public:
-    explicit JZFileSyncTool(JZAgentCliTask *task);
+    // groupOnly=true 即 bot_file: 工具名/描述换成 bot_file, space 固定当前群,
+    // 没有群的任务直接报错(不回退 public)。local 侧仍按工作区限制, 不放开区外读。
+    explicit JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName = "file_sync",
+                            bool groupOnly = false);
     virtual void call(const ToolCall &params) override;
 
 private:
     void finish(const ToolCall &call, bool ok, const std::string &text);
 
     JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / channelId(不拥有)
+    bool m_groupOnly = false;
 };
 
 // ---------------------------------------------------------------------------

@@ -329,10 +329,36 @@ bool JZAgentNode::startLinkServer(std::string &error)
     m_linkServer = new JZNetServer(this);
     m_linkServer->setToken(m_config.token);
 
-    // 文件传输与执行面共用同一条 TCP: 把 server 交给 FileTrans,
-    // rootDir = 节点工作区(远端路径只能是它下面的相对路径)。
+    // 文件传输与执行面共用同一条 TCP: 把 server 交给 FileTrans。
+    // rootDir 仍是默认沙箱; 配了策略后以节点自己的区域权限为准 ——
+    // 与 remote_ssh 共用 m_host.toolTerminalConfig(): 工作区读写执行, 区外只读(临时目录可写)。
     m_fileTrans.setServer(m_linkServer);
     m_fileTrans.setRootDir(m_config.rootDir);
+    m_fileTrans.setPathPolicy([this](const string &input, int access,
+                                     string &resolved, string &error)
+    {
+        const JZVirtualTerminalConfig &cfg = m_host.toolTerminalConfig();
+        string abs;
+        Zone zone = Zone::Outside;
+        if (!zoneResolvePath(cfg.zone, cfg.zone.workspace, input, abs, zone, error, true))
+            return false;
+
+        int need = 0;
+        if (access & JZNetFileTrans::PathRead)
+            need |= FileAccess::Read;
+        if (access & (JZNetFileTrans::PathWrite | JZNetFileTrans::PathDelete))
+            need |= FileAccess::Write;
+        if (!zoneCheckAccess(cfg, abs, need, error))
+            return false;
+        // 安全底线: 删除工作区外文件与 remote_ssh 的 checkCriticalFloor 一致, 任何档位都拒
+        if ((access & JZNetFileTrans::PathDelete) && zone != Zone::Workspace)
+        {
+            error = "禁止删除工作区外的文件: " + input;
+            return false;
+        }
+        resolved = abs;
+        return true;
+    });
 
     connect(&m_linkServer->sigAccept, this, [this](uint64_t conn)
     {

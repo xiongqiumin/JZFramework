@@ -16,6 +16,7 @@
 class JZNetClient;
 class JZNetPack;
 class JZTimer;
+struct JZVirtualTerminalConfig;
 
 // ---------------------------------------------------------------------------
 // JZNodeLink —— cli 侧到一台 link 模式 agent_node 的连接
@@ -221,21 +222,21 @@ private:
 //   node_file(host, method, local?, remote?) -> 一句结果
 //
 // 走的是和执行面同一条 TCP 上的 JZNetFileTrans 通道(NetPack_file* 那一族),
-// 不新增协议包; 节点侧 rootDir 就是工作区根, 所以 remote 只能是工作区内的相对路径,
-// local 是本机任务工作区内的路径。方法集与 file_sync 完全一致, 便于模型复用经验。
+// 不新增协议包。local/remote 各按自己那一端的区域权限审(与 remote_ssh 同口径):
+// 工作区读写执行, 区外只读, 授信目录按配置。方法集与 file_sync 一致, 便于模型复用经验。
 // ---------------------------------------------------------------------------
 class JZNodeFileTool : public JZAgentTool
 {
 public:
     JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> resolver,
-                   const std::string &nodeList, const std::string &workspace);
+                   const std::string &nodeList, const JZVirtualTerminalConfig *policy);
 
     void call(const ToolCall &params) override;
 
 private:
     std::function<JZNodeLink *(const std::string &)> m_resolver;
     std::string m_nodeList;
-    std::string m_workspace;              // 本机工作区(local 相对路径的基准)
+    const JZVirtualTerminalConfig *m_policy = nullptr;  // 本机区域权限(与 terminal_run 同一份)
     std::set<JZNodeLink *> m_connected;   // 已接过 sigTaskFinished 的节点(每条连接只连一次)
     // (节点, FileTrans taskId) -> done(ok, ListDir 结果); 收尾/超时后移除。
     // ⚠ 每条连接的 FileTrans 各自从 0 计 taskId, 跨节点并发会撞号 —— 必须带上节点作 key。

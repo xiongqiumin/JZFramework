@@ -631,16 +631,17 @@ remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/
 | 侧 | 接线 |
 | --- | --- |
 | cli | `JZNodeLink` 持有 `JZNetFileTrans`：`connectToNode` 里 `setClient(m_client)`（重连会重建 client）、`onPacket` 里 `recvPack(0, pack)`、`onDisconnected` 里 `closeConn(0)`（在途任务判失败） |
-| node | `JZAgentNode` 持有 `JZNetFileTrans`：`startLinkServer` 里 `setServer` + `setRootDir(m_config.rootDir)`、`onLinkPacket` 里 `recvPack(conn, pack)`（net_id = 连接）、`dropLinkClient` 里 `closeConn(conn)` |
+| node | `JZAgentNode` 持有 `JZNetFileTrans`：`startLinkServer` 里 `setServer` + `setRootDir(m_config.rootDir)` + `setPathPolicy(...)`（注入节点自己的 zone 权限，与 `remote_ssh` 共用 `m_host.toolTerminalConfig()`）、`onLinkPacket` 里 `recvPack(conn, pack)`（net_id = 连接）、`dropLinkClient` 里 `closeConn(conn)` |
 
 工具面：`node_file(host, method, local?, remote?)`，`method` 与 `file_sync` 完全一致
 （`push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir`）。
+bot 任务不注册 `node_file`，改用只作用于当前群空间的 `bot_file`（`JZFileSyncTool` 的 `groupOnly` 形态）。
 
-两条边界：
+两条边界（两端各按自己的策略，口径与 `remote_ssh` 一致）：
 
-- `local` 由 cli 按**任务工作区**用 `codeResolvePath` 解析（越界直接拒）；`remote` 交给节点，
-  节点侧 `JZNetFileTrans::fullPath` 按工作区根归一化，跳出 `rootDir` 返回空 ⇒ 回包 `ok=false`，
-  工具回"文件传输失败"，**不会**写到工作区外；
+- `local` 由 cli 按**本机** `JZVirtualTerminalConfig` 判（`zoneResolvePath` + `zoneCheckAccess`）：工作区读写执行，
+  区外只读（临时目录可写），按 method 要 Read/Write；`remote` 交给节点，节点用同一套 zone 工具按自己的
+  `rootDir/trustedDirs` 判。区外可读取系统头/库，但区外写/删工作区外文件被拒；路径策略必须显式配置，没配就拒绝。
 - 单任务兜底超时 10 分钟（`FileTrans` 自己只有"连接断开"一种失败信号，节点卡住时会一直 Running），
   超时只收口这一格工具，提示用 `list_dir`/`check_md5` 复核实际状态。
 
@@ -1178,6 +1179,8 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
   用来做文件中转（一边 push、另一边 pull；控制台/脚本任务也靠它）。
   - cli：`file_sync` 加 `space` 参数（`group` 默认 / `public`）；**无 `channelId` 的任务不指定 space 时自动走 public**
     （以前是直接拒绝，等于"没有群就没法传文件"）。拼出来的 remote 前缀是 `public/<remote>`。
+  - bot 任务用 `bot_file`（`JZFileSyncTool` 的 `groupOnly` 形态）：没有 `space` 参数，固定当前群；
+    非群任务直接报错、不回退 public，也不注册 `node_file`（bot 的文件面只在群空间）。
   - server：群文件那几个接口的鉴权从 `chatCanSeeChannel` 换成 `chatCanSeeSpace` —— `channelId=public`
     时只要求登录（伪空间，不在 `channels` 表里，没有成员概念），其余照旧按群成员判定。
     下载 `/space/public/<space>/<name>` 同理；未登录仍 302/401。

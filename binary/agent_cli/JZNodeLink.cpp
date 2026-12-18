@@ -719,10 +719,10 @@ void JZRemoteSshTool::call(const ToolCall &call)
 static const int kNodeFileTimeoutMs = 10 * 60 * 1000;
 
 JZNodeFileTool::JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> resolver,
-                               const std::string &nodeList, const std::string &workspace)
+                               const std::string &nodeList, const JZVirtualTerminalConfig *policy)
     : m_resolver(std::move(resolver))
     , m_nodeList(nodeList)
-    , m_workspace(workspace)
+    , m_policy(policy)
 {
     ToolDefine def;
     def.name = "node_file";
@@ -732,8 +732,8 @@ JZNodeFileTool::JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> 
         "push_dir_sync/pull_dir_sync 目录同步(自动删除对端多余的文件), "
         "check_md5 校验两端是否一致, mkdir/rmdir/rmfile 建/删远端目录或文件, "
         "list_dir 列出远端目录内容。\n"
-        "local 是本机工作区内的路径(相对路径以工作区为基准); "
-        "remote 是节点工作区内的相对路径, 越界会被节点拒绝。\n"
+        "local/remote 各按自己那一端的区域权限审(与 terminal_run / remote_ssh 同口径): "
+        "工作区可读写, 区外只读(系统临时目录可写), 越界写会被拒。\n"
         "二进制/大文件/整目录只能用它搬, 不要靠命令里拼文本输出。\n"
         "可用节点: host 填下面 host= 后的节点名, 不是括号里的连接地址。\n" + m_nodeList;
     auto param = [](const std::string &name, const std::string &desc) {
@@ -746,11 +746,36 @@ JZNodeFileTool::JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> 
     def.parameters.push_back(param("host", "节点名(必填, 如 nas; 不是 IP:端口)"));
     def.parameters.push_back(param("method",
         "push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir"));
-    def.parameters.push_back(param("local", "本机路径(相对路径以任务工作区为基准)"));
-    def.parameters.push_back(param("remote", "节点工作区内的相对路径"));
+    def.parameters.push_back(param("local", "本机路径(相对路径以任务工作区为基准; 区外只读)"));
+    def.parameters.push_back(param("remote", "节点路径(相对路径以节点工作区为基准; 区外只读)"));
     def.required_parameters.push_back("host");
     def.required_parameters.push_back("method");
     setToolDefine(def);
+}
+
+// 本机侧的 local 路径与 terminal_run 共用一份区域配置: 相对路径按工作区解析,
+// 区外只读(系统临时目录可写), 工作区可读写。与原来的 codeResolvePath 严格工作区沙箱不同。
+static int nodeFileLocalAccess(const string &method)
+{
+    if (method == "pull_file" || method == "pull_dir" || method == "pull_dir_sync")
+        return FileAccess::Write;
+    return FileAccess::Read;   // push_* 读本机, check_md5 也只读
+}
+
+static bool resolveNodeFileLocal(const JZVirtualTerminalConfig *cfg, const string &input,
+                                 int access, string &abs, string &error)
+{
+    if (!cfg)
+    {
+        error = "本机终端策略未就绪";
+        return false;
+    }
+    Zone zone = Zone::Outside;
+    if (!zoneResolvePath(cfg->zone, cfg->zone.workspace, input, abs, zone, error, true))
+        return false;
+    if (!zoneCheckAccess(*cfg, abs, access, error))
+        return false;
+    return true;
 }
 
 void JZNodeFileTool::call(const ToolCall &params)
@@ -789,8 +814,8 @@ void JZNodeFileTool::call(const ToolCall &params)
     const string local = params.params.get("local", "").asString();
     const string remote = params.params.get("remote", "").asString();
 
-    // local 在 push/pull/check_md5 都要(pull 是落盘目标): 解析成本机工作区内的绝对路径。
-    // 远端那一侧由节点自己按工作区根校验(fullPath), 这里原样透传。
+    // local 在 push/pull/check_md5 都要(pull 是落盘目标): 按本机区域权限解析。
+    // 远端那一侧由节点按自己的区域权限审, 这里原样透传。
     string localAbs;
     const bool needLocal = (method == "push_file" || method == "push_dir" ||
                             method == "push_dir_sync" || method == "pull_file" ||
@@ -798,8 +823,13 @@ void JZNodeFileTool::call(const ToolCall &params)
                             method == "check_md5");
     if (needLocal)
     {
+        if (local.empty())
+        {
+            finish(false, "缺少 local 参数: " + method + " 必须提供本机路径");
+            return;
+        }
         string error;
-        if (!codeResolvePath(m_workspace, local, localAbs, error))
+        if (!resolveNodeFileLocal(m_policy, local, nodeFileLocalAccess(method), localAbs, error))
         {
             finish(false, "local 解析失败: " + error);
             return;

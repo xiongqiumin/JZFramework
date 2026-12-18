@@ -245,6 +245,30 @@ string JZNetFileTrans::rootDir() const
     return m_path;
 }
 
+void JZNetFileTrans::setPathPolicy(PathPolicy policy)
+{
+    m_pathPolicy = policy;
+}
+
+string JZNetFileTrans::resolvePath(const string &path, int access, string &error)
+{
+    error.clear();
+    if (!m_pathPolicy)
+    {
+        error = "路径策略未配置";
+        return string();
+    }
+
+    string resolved;
+    if (!m_pathPolicy(path, access, resolved, error) || resolved.empty())
+    {
+        if (error.empty())
+            error = "路径被策略拒绝: " + path;
+        return string();
+    }
+    return resolved;
+}
+
 string JZNetFileTrans::fullPath(string path)
 {
     if (m_path.empty())
@@ -336,6 +360,25 @@ std::string JZNetFileTrans::fileKey(const std::string &filepath)
     return str_fromUtf8(JZByteArray((char*)md5, 16).toHex());
 }
 
+// 远端这次操作需要什么权限: push/建目录 = 写; pull/列目录/校验 = 读;
+// 删除额外还给 Delete 位 —— 宿主的安全底线通常禁止删工作区外的文件。
+static int fileOpAccess(FileTaskType method)
+{
+    using Access = JZNetFileTrans::PathAccess;
+    switch (method)
+    {
+    case Push:       case PushDir:       case PushDirSync: case MkDir:
+        return Access::PathWrite;
+    case RmDir:      case RmFile:
+        return Access::PathWrite | Access::PathDelete;
+    case Pull:       case PullDir:       case PullDirSync:
+    case CheckMd5:   case ListDir:
+        return Access::PathRead;
+    default:
+        return Access::PathRead;
+    }
+}
+
 void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
 {
     JZNetPackFileOperatorRes res;
@@ -344,12 +387,15 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
     task->remoteTaskId = req->taskId;
     task->netId = net_id;
 
-    string remote_path = fullPath(req->remoteUrl);
+    string pathError;
+    string remote_path = resolvePath(req->remoteUrl, fileOpAccess((FileTaskType)req->method), pathError);
     bool ret = false;
-    if(remote_path.empty() || (!str_startsWith(remote_path, m_path + "/") && remote_path != m_path)){
+    if (remote_path.empty())
+    {
+        LOG_FMT_W("FileTrans remote path denied: %s (%s)", req->remoteUrl.c_str(), pathError.c_str());
+        res.error = pathError;
         goto req_end;
     }
-
     if (req->method == FileTaskType::Push)
     {
         task->type = FileTaskType::Pull;
@@ -400,9 +446,19 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
             vector<string> absReqList;
             absReqList.reserve(req->fileList.size());
             for (size_t i = 0; i < req->fileList.size(); i++)
-                absReqList.push_back(fullPath(req->fileList[i]));
+            {
+                string itemError;
+                string abs = resolvePath(req->fileList[i], PathWrite, itemError);
+                if (abs.empty())
+                {
+                    LOG_FMT_W("FileTrans sync path denied: %s (%s)", req->fileList[i].c_str(), itemError.c_str());
+                    ret = false;
+                    goto req_end;
+                }
+                absReqList.push_back(abs);
+            }
 
-            // 删除远端多余文件(fileList[i] 已是绝对路径, 不能再用 fullPath())
+            // 删除远端多余文件(fileList[i] 已是绝对路径, 不再过 fullPath 重拼)
             for (size_t i = 0; i < fileList.size(); i++)
             {
                 if (!vec_contains(absReqList, fileList[i]))
@@ -410,6 +466,16 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
                     const string &local_path = fileList[i];
                     if (!JZFile::exists(local_path))
                         continue;
+
+                    // 按"删除"再审一次: 区外/授信目录即便可写也不许删
+                    string itemError;
+                    string checked = resolvePath(local_path, PathWrite | PathDelete, itemError);
+                    if (checked.empty())
+                    {
+                        LOG_FMT_W("FileTrans delete denied: %s (%s)", local_path.c_str(), itemError.c_str());
+                        ret = false;
+                        goto req_end;
+                    }
 
                     if (fileMd5List[i] == "dir")
                         ret = JZDir(local_path).removeRecursively();
@@ -617,8 +683,9 @@ void JZNetFileTrans::dealPack(uint64_t net_id, JZNetPackPtr pack)
                 assert(!task->file.isOpen());
 
                 string filepath = task->fileList[req->fileIndex];
-                filepath = fullPath(filepath);
-                if (task->file.open(filepath, "rb"))
+                string itemError;
+                filepath = resolvePath(filepath, PathRead, itemError);
+                if (!filepath.empty() && task->file.open(filepath, "rb"))
                 {
                     task->fileIndex = req->fileIndex;
                     task->fileSize = task->file.size();
@@ -976,7 +1043,15 @@ void JZNetFileTrans::sendFileReq(JZNetFileTask* task)
             }
             else if(task->fileMd5List[task->fileIndex] == "dir")
             {
-                string full_path = fullPath(task->fileList[task->fileIndex]);
+                string itemError;
+                string full_path = resolvePath(task->fileList[task->fileIndex], PathWrite, itemError);
+                if (full_path.empty())
+                {
+                    LOG_FMT_W("FileTrans mkdir denied: %s (%s)",
+                              task->fileList[task->fileIndex].c_str(), itemError.c_str());
+                    taskFinish(task->taskId, JZNetFileTask::Error);
+                    return;
+                }
 
                 JZDir dir;
                 if(!dir.mkpath(full_path))   // 递归建目录(父目录可能还没建)
@@ -999,7 +1074,14 @@ void JZNetFileTrans::sendFileReq(JZNetFileTask* task)
         }
 
         string path = task->fileList[task->fileIndex];
-        path = fullPath(path);
+        string itemError;
+        path = resolvePath(path, PathWrite, itemError);
+        if (path.empty())
+        {
+            LOG_FMT_W("FileTrans write denied: %s (%s)", task->fileList[task->fileIndex].c_str(), itemError.c_str());
+            taskFinish(task->taskId, JZNetFileTask::Error);
+            return;
+        }
         // 单文件接收: 先确保父目录存在(群空间目录可能还没建)
         JZFileInfo fi(path);
         const string dir = fi.path();

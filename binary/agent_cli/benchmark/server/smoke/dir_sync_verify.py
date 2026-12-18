@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """smoke_dir_sync 的 verify(纯 HTTP)。
 
-bot 已用 file_sync push_dir_sync 把本地 smoke_sync/ 推到群空间 default/smoke_sync:
+bot 已用 bot_file push_dir_sync 把本地 smoke_sync/ 推到群空间 default/smoke_sync:
   1) 目录列表恰好 a.txt + b.txt —— 两个新文件都到了, setup 预置的 stale.txt 被删掉
      (push_dir 只加不删, push_dir_sync 才会删多余文件);
   2) 两个文件都能下载且内容正确(证明是完整内容, 不是空壳/截断);

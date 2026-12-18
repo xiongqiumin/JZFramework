@@ -50,21 +50,22 @@ static Json::Value makeTextResult(const std::string& text, bool isError = false)
     return result;
 }
 
-// MCP 标准 image content: PNG 字节的 base64 直接随工具结果回送, 不落盘。
+// MCP 标准 image content: 图片字节的 base64 直接随工具结果回送, 不落盘。
 // 同时附一条 text 摘要, 便于只看 text 的客户端知道尺寸/格式。
-static Json::Value makePngResult(const std::string& base64, int w, int h)
+static Json::Value makeImageResult(const std::string& base64, int w, int h,
+                                   const std::string& mimeType)
 {
     Json::Value content(Json::arrayValue);
     Json::Value img(Json::objectValue);
     img["type"] = "image";
-    img["mimeType"] = "image/png";
+    img["mimeType"] = mimeType;
     img["data"] = base64;
     content.append(img);
 
     Json::Value summary(Json::objectValue);
     summary["type"] = "text";
     summary["text"] = "screenshot " + std::to_string(w) + "x" + std::to_string(h) +
-                      " (image/png, base64)";
+                      " (" + mimeType + ", base64)";
     content.append(summary);
 
     Json::Value result(Json::objectValue);
@@ -229,30 +230,53 @@ JZUiScreenshotTool::JZUiScreenshotTool(JZObject* parent)
     : JZMcpTool(parent)
 {
     setName("ui_screenshot");
-    setDescription(        "把**当前目标窗口**离屏重绘一帧, 以 PNG 的 base64 返回 (MCP image content), "
-                   "不落盘。输出按窗口**逻辑像素** (与 ui_windows 的 bounds 宽高一致, 不含标题栏/桌面), "
-                   "不是物理像素也不是整屏; 后台/无头模式 (JZ_GAME_BACKGROUND=1) 与屏幕外窗口同样有效; "
+    setDescription("把**当前目标窗口**离屏重绘一帧, 以 base64 返回 (MCP image content), 不落盘。"
+                   "format=jpeg(默认, 快) / png(无损); jpeg 质量固定 90 且丢 alpha。输出按窗口"
+                   "**逻辑像素** (与 ui_windows 的 bounds 宽高一致, 不含标题栏/桌面), 不是物理像素"
+                   "也不是整屏; 后台/无头模式 (JZ_GAME_BACKGROUND=1) 与屏幕外窗口同样有效; "
                    "不走屏幕抓帧。目标窗口用 ui_windows 查看、ui_activate_window 切换。");
-    setInputSchema(makeSchema({}, {}));
+    Json::Value schema = makeSchema({{"format", "string"}}, {});
+    Json::Value formats(Json::arrayValue);
+    formats.append("jpeg");
+    formats.append("png");
+    schema["properties"]["format"]["enum"] = formats;
+    schema["properties"]["format"]["default"] = "jpeg";
+    schema["properties"]["format"]["description"] = "返回格式: jpeg(默认) 或 png";
+    setInputSchema(schema);
 }
 
 void JZUiScreenshotTool::run(const Json::Value& id, const Json::Value& args)
 {
-    (void)args;
+    // format 为可选参数, 缺省/大小写混合都归一; 不合法的值在 UI 线程报错, 不走到截图。
+    const std::string format = lower(args.get("format", "jpeg").asString());
     // GDI+/窗口操作线程亲和: 投递到 UI 线程执行
-    runOnThread(jzApp->mainThread(), [this, id]() {
+    runOnThread(jzApp->mainThread(), [this, id, format]() {
         JZUiMcpBridge* bridge = JZUiMcpBridge::instance();
         JZWindow* root = bridge ? bridge->currentWindow() : nullptr;
         if (!root) {
             sigFinished.emit(id, makeTextResult("没有可用的目标窗口 (尚未创建或已关闭)", true));
             return;
         }
-        screenshot(id, root);
+        screenshot(id, root, format);
     });
 }
 
-void JZUiScreenshotTool::screenshot(const Json::Value& id, JZWindow* root)
+void JZUiScreenshotTool::screenshot(const Json::Value& id, JZWindow* root,
+                                    const std::string& format)
 {
+    JZImage::Format imageFormat;
+    std::string mimeType;
+    if (format == "png") {
+        imageFormat = JZImage::Format::Png;
+        mimeType = "image/png";
+    } else if (format == "jpeg" || format == "jpg") {
+        imageFormat = JZImage::Format::Jpeg;
+        mimeType = "image/jpeg";
+    } else {
+        sigFinished.emit(id, makeTextResult("format 只支持 jpeg / png", true));
+        return;
+    }
+
     // 走 JZAiDriver::render (JZWidget::render 离屏重绘整棵控件树 -> RGBA):
     // 不取"最近一次上屏帧", 因此后台模式(JZ_GAME_BACKGROUND=1 丢脏区/不 ShowWindow)
     // 与屏幕外窗口都能拿到真实内容; grab() 只在确实需要"屏幕上那一帧"时用。
@@ -263,14 +287,14 @@ void JZUiScreenshotTool::screenshot(const Json::Value& id, JZWindow* root)
         sigFinished.emit(id, makeTextResult("截屏失败 (窗口未创建或客户区为空)", true));
         return;
     }
-    JZByteArray png = img.encode(JZImage::Format::Png);
-    if (png.isEmpty()) {
-        sigFinished.emit(id, makeTextResult("PNG 编码失败", true));
+    JZByteArray data = img.encode(imageFormat);
+    if (data.isEmpty()) {
+        sigFinished.emit(id, makeTextResult("图片编码失败 (" + format + ")", true));
         return;
     }
-    JZByteArray b64 = png.toBase64();
-    sigFinished.emit(id, makePngResult(std::string(b64.constData(), b64.size()),
-                                       img.width(), img.height()));
+    JZByteArray b64 = data.toBase64();
+    sigFinished.emit(id, makeImageResult(std::string(b64.constData(), b64.size()),
+                                         img.width(), img.height(), mimeType));
 }
 
 // ==================== ui_windows / ui_activate_window ====================

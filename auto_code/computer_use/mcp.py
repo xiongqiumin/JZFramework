@@ -6,7 +6,8 @@ computer_use 脚手架 —— 极简 MCP 客户端（Streamable HTTP）
 为什么需要它：`code_runtime --debug --ui-mcp-port N`（命令行优先），或给没有命令行
 接口的程序设 `JZ_UI_MCP_PORT=N`，框架层的全局 JZUiMcpBridge 就会监听
 127.0.0.1:N/mcp，提供 ui_screenshot / ui_invoke / ui_windows ... 脚手架就用它取
-"屏幕"（PNG）与做动作 —— 不用新增 JS 绑定。
+"屏幕"与做动作 —— 不用新增 JS 绑定。ui_screenshot 的 format 默认 jpeg（快），
+也可传 format=png 要无损；本模块的 screenshot_path() 仍显式取 png 以兼容 .png 产物。
 可选 `JZ_UI_MCP_WINDOW` 固定目标窗口；不设则跟随当前活动窗口。
 
 ⚠ 只用 ui_screenshot / ui_invoke / ui_windows / ui_activate_window。
@@ -91,26 +92,32 @@ class McpClient:
         return text
 
     # ---- 便捷封装 ----
-    def screenshot(self):
-        """抓当前目标窗口, 返回工具的文本摘要 (尺寸/格式)。"""
-        return self.call_or_raise("ui_screenshot")
+    def screenshot(self, fmt=None):
+        """抓当前目标窗口, 返回工具的文本摘要 (尺寸/格式)。fmt 省略=服务端默认 jpeg。"""
+        return self.call_or_raise("ui_screenshot", {} if fmt is None else {"format": fmt})
 
-    def screenshot_base64(self):
-        """抓当前目标窗口 -> PNG 的 base64 字符串 (MCP image content)。"""
-        res = self.rpc("tools/call", {"name": "ui_screenshot", "arguments": {}}) or {}
+    def screenshot_base64(self, fmt=None):
+        """抓当前目标窗口 -> 图片 base64 (MCP image content)。fmt 省略=服务端默认 jpeg。"""
+        args = {} if fmt is None else {"format": fmt}
+        res = self.rpc("tools/call", {"name": "ui_screenshot", "arguments": args}) or {}
         if res.get("isError"):
             raise RuntimeError(_text_of(res)[0])
         for item in res.get("content", []) or []:
             if (isinstance(item, dict) and item.get("type") == "image"
-                    and item.get("mimeType") == "image/png" and item.get("data")):
+                    and item.get("mimeType") in ("image/png", "image/jpeg")
+                    and item.get("data")):
                 return item["data"]
-        raise RuntimeError("ui_screenshot 未返回 PNG image content")
+        raise RuntimeError("ui_screenshot 未返回 PNG/JPEG image content")
 
-    def screenshot_path(self, path=None):
-        """抓图并在本地落盘, 返回路径 (服务端只回 base64, 不落盘)。"""
-        data = base64.b64decode(self.screenshot_base64())
+    def screenshot_path(self, path=None, fmt="png"):
+        """抓图并在本地落盘, 返回路径 (服务端只回 base64, 不落盘)。
+
+        默认显式取 png，保持 run.py 的 .png 产物口径不变；要快可传 fmt="jpeg"。
+        """
+        data = base64.b64decode(self.screenshot_base64(fmt))
         if path is None:
-            fd, path = tempfile.mkstemp(prefix="jz_ui_shot_", suffix=".png")
+            suffix = ".jpg" if fmt in ("jpeg", "jpg") else ".png"
+            fd, path = tempfile.mkstemp(prefix="jz_ui_shot_", suffix=suffix)
             os.close(fd)
         with open(path, "wb") as f:
             f.write(data)
@@ -196,7 +203,9 @@ def main():
     ap.add_argument("--list", action="store_true", help="列出工具")
     ap.add_argument("--call", help="调用工具名")
     ap.add_argument("--args", default="{}", help="工具参数 JSON")
-    ap.add_argument("--screenshot", action="store_true", help="抓一次图并打印 PNG 路径")
+    ap.add_argument("--screenshot", action="store_true", help="抓一次图并打印落盘路径 (默认 png)")
+    ap.add_argument("--format", choices=["jpeg", "png"], default=None,
+                    help="--screenshot 的落盘格式; 省略=png (服务端默认 jpeg 不受影响)")
     ap.add_argument("--invoke", nargs=2, metavar=("TARGET", "ACTION"), help="ui_invoke 快捷方式")
     ap.add_argument("--key", help="ui_key 键名快捷方式 (Space/R/Left...，默认 click)")
     ap.add_argument("--visual", choices=["true", "false"], help="ui_invoke 是否显示 AI 光标/蒙版")
@@ -211,7 +220,7 @@ def main():
         print(c.call(args.call, json.loads(args.args)))
         return 0
     if args.screenshot:
-        p = c.screenshot_path()
+        p = c.screenshot_path(fmt=args.format or "png")
         print(p)
         return 0
     if args.invoke:

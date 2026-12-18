@@ -56,8 +56,9 @@ python verify.py --self-test      # 只校尺子（真值当预测应满分）
 - 屏幕（两条路，用 `run.py --container` 切）：
   · **真窗口路**（默认）：场景进程**常驻**拉起（`code_runtime --debug --ui-mcp-port N`；
     没有命令行接口的程序改设 `JZ_UI_MCP_PORT=N`），
-    `mcp.py` 走 `ui_screenshot` 取 PNG（尺寸随宿主 DPI，本机实测 525x400 = 1.25 倍，不是固定倍数；
-    窗口逻辑尺寸从 `ui_windows` 的 bounds 取，真值用它同一坐标系）；
+    `mcp.py` 走 `ui_screenshot` 取图：工具 `format` 默认 jpeg（快），`mcp.py::screenshot_path()`
+    显式传 `format=png` 保持下面尺子的 .png 口径（尺寸随宿主 DPI，本机实测 525x400 = 1.25 倍，
+    不是固定倍数；窗口逻辑尺寸从 `ui_windows` 的 bounds 取，真值用它同一坐标系）；
   · **容器路**（`--container`）：起 `virtual_device.exe --headless --http-port N --desktop WxH`，
     `POST /api/programs` 把场景当 **JS 程序**加载，`GET /api/screen?window=` 取客户区 PNG ——
     无头下 scale 恒 1 ⇒ **PNG 尺寸 == 客户区逻辑尺寸**，且不需要真桌面；

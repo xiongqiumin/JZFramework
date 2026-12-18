@@ -19,10 +19,6 @@
         <span id="channelName">选择一个群聊</span>
         <span class="head-sub" id="channelSub"></span>
       </div>
-      <div class="head-actions">
-        <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnMembers">成员</button>
-        <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnFiles">群文件</button>
-      </div>
     </header>
 
     <div id="thread"></div>
@@ -31,7 +27,8 @@
     <div class="jz-composer cs-composer" id="composer">
       <div id="mentionPop" class="mention-pop" hidden></div>
       <div id="slashPop" class="mention-pop slash-pop" hidden></div>
-      <div class="cs-bar">
+      <div class="jz-composer__panel">
+        <div class="cs-bar">
         <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnUpload" type="button"
           title="上传文件到群空间">📎</button>
         <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnImg" type="button"
@@ -43,9 +40,11 @@
         <textarea id="input" class="jz-textarea cs-ta" rows="3"
           placeholder="输入消息，@ 可提及成员或 bot…（Enter 发送 / Ctrl+Enter 换行）"></textarea>
         <div class="jz-composer__actions">
+          <span class="cs-bar__sp"></span>
           <span class="cs-kbd">Enter 发送 · Ctrl+Enter 换行</span>
           <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnSend" type="button">发送</button>
         </div>
+      </div>
       </div>
       <input type="file" id="fImg" accept="image/*" multiple hidden>
       <input type="file" id="fUp" multiple hidden>
@@ -53,9 +52,13 @@
     </div>
   </main>
 
-  <!-- 右: 成员 / 群文件，由顶栏按钮切换 -->
+  <!-- 右: 成员 / 群文件, tab 与顶栏按钮都走 chat.js::setPane -->
   <div class="jz-splitter" id="spMembers" title="拖动调整宽度，双击复位"></div>
   <aside id="members">
+    <div class="side-tabs">
+      <button class="side-tab is-active" type="button" data-tab="members">成员</button>
+      <button class="side-tab" type="button" data-tab="files">群文件</button>
+    </div>
     <div class="side-pane" id="paneMembers">
       <div id="memberList" class="members-list"></div>
     </div>

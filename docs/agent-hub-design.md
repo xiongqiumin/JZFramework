@@ -635,13 +635,14 @@ remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/
 
 工具面：`node_file(host, method, local?, remote?)`，`method` 与 `file_sync` 完全一致
 （`push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir`）。
+`push_dir_sync` 与 `pull_dir_sync` 双向都支持：服务端回目录清单+md5，发起方删自己多余文件后按需拉差异文件。
 bot 任务不注册 `node_file`，改用只作用于当前群空间的 `bot_file`（`JZFileSyncTool` 的 `groupOnly` 形态）。
 
 两条边界（两端各按自己的策略，口径与 `remote_ssh` 一致）：
 
 - `local` 由 cli 按**本机** `JZVirtualTerminalConfig` 判（`zoneResolvePath` + `zoneCheckAccess`）：工作区读写执行，
   区外只读（临时目录可写），按 method 要 Read/Write；`remote` 交给节点，节点用同一套 zone 工具按自己的
-  `rootDir/trustedDirs` 判。区外可读取系统头/库，但区外写/删工作区外文件被拒；路径策略必须显式配置，没配就拒绝。
+  `rootDir/trustedDirs` 判。区外可读取系统头/库，但区外写/删工作区外文件被拒；服务端角色的路径策略必须显式配置，没配就拒绝（客户端只解析自己的本地路径）。
 - 单任务兜底超时 10 分钟（`FileTrans` 自己只有"连接断开"一种失败信号，节点卡住时会一直 Running），
   超时只收口这一格工具，提示用 `list_dir`/`check_md5` 复核实际状态。
 

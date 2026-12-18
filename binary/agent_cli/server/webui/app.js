@@ -69,6 +69,7 @@ const WORKING = [S.SUBMITTED, S.WORKING, S.INPUT_REQUIRED, S.AUTH_REQUIRED];
 const GOAL_KEY = 'jz.http.goal';
 const GOAL_MAX_KEY = 'jz.http.goalMaxIter';
 const GOAL_MAX_DEFAULT = 10;
+const MODEL_KEY = 'jz.http.modelName';    // 本次任务选的模型; 空 = 跟随 agent 配置
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
 
@@ -311,9 +312,9 @@ function taskUsageTip(t) {
     + ' tok（命中率 = 缓存命中 / 输入）'
     + (u.context ? ' · 上下文 ' + fmtCount(u.context) + (win ? ' / ' + fmtCount(win) : '') : '');
 }
-/* 这条任务用的模型: 结果里带 modelName 就用它, 否则退回 agent 当前默认。 */
+/* 这条任务用的模型: 结果里带 modelName 就用它, 否则退回当前选择/默认模型。 */
 function taskModel(t) {
-  return (meta(t) || {}).modelName || (AG.info && AG.info.modelName) || '';
+  return (meta(t) || {}).modelName || selectedModel() || (AG.info && AG.info.modelName) || '';
 }
 function taskContextWindow(t) { return modelContextWindow(taskModel(t)); }
 function taskRingTip(t) {
@@ -478,7 +479,7 @@ async function postJson(url, body, timeoutMs) {
   if (!r.ok) authDenied(r.status, j);
   return { ok: r.ok, json: j };
 }
-async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images, verifyMode, maxVerifyRounds }) {
+async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images, modelName, verifyMode, maxVerifyRounds }) {
   const body = {
     agentId,
     message: { role: 'ROLE_USER', parts: [{ text: prompt }] },
@@ -486,6 +487,8 @@ async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images
   };
   // 图片附件(多模态): data URL 数组, 后端 JZAgentCli::extractImages 直接认这个字段
   if (images && images.length) body.images = images;
+  // 模型选择: 空 = 用 agent 配置里的默认模型; cli/hub 按这一条任务生效
+  if (modelName) body.modelName = modelName;
   // Goal: 复用 cli 的 verify(LLM sub-agent 模式) 做验收循环; 最大迭代次数 = maxVerifyRounds
   if (verifyMode) body.verifyMode = verifyMode;
   if (maxVerifyRounds) body.maxVerifyRounds = maxVerifyRounds;
@@ -701,8 +704,10 @@ function sealLiveText(tid, anchorSeq) {
   return true;
 }
 function groupEvents(t) {
-  // start/task_start/task_end 不是对话内容; 老记录里还有叫 start 的事件
-  const evs = taskEvents(t).filter(e => e && ['submitted', 'start', 'task_start', 'task_end'].indexOf(e.type) < 0);
+  // 过程事件不是对话内容: 每次"继续"都会追加一条 system_prompt,
+  // 之前没过滤, 直接在历史里铺出几大段系统提示词, 看起来就是历史错乱。
+  const HIDDEN_EVENTS = ['submitted', 'start', 'task_start', 'task_end', 'system_prompt'];
+  const evs = taskEvents(t).filter(e => e && HIDDEN_EVENTS.indexOf(e.type) < 0);
   const out = [];
   for (let i = 0; i < evs.length; i++) {
     const e = evs[i], d = e.data || {}, type = e.type || '';
@@ -1153,12 +1158,9 @@ function renderHead() {
   if (IS_MOBILE && MOBILE.screen !== 'workspace') title.textContent = '控制台';
   else if (IS_MOBILE && MOBILE.dir) title.textContent = (AG.id || '控制台') + ' / ' + projName(MOBILE.dir);
   // 工作区 = 这条任务要跑的目录(侧栏可切换); 完整路径放 title
+  // 模型不放这里: 它是每条任务可换的, 只在输入区底部的模型胶囊里显示/切换。
   const proj = workdir() || info.rootDir || info.project || '';
-  // 模型: 选中了任务就显示**这条任务实际用的模型**(服务端提交时记下的 modelName),
-  // 没选(准备新任务)才显示 agent 当前默认。
-  const curTask = AG.sel ? AG.tasks.filter(x => taskId(x) === AG.sel)[0] : null;
-  const curModel = (curTask && (meta(curTask) || {}).modelName) || info.modelName || '';
-  sub.innerHTML = `${esc(info.name || '')}${proj ? ' · 工作区 <code title="' + esc(proj) + '">' + esc(projName(proj)) + '</code>' : ''}${curModel ? ' · ' + esc(curModel) : ''}`
+  sub.innerHTML = `${esc(info.name || '')}${proj ? ' · 工作区 <code title="' + esc(proj) + '">' + esc(projName(proj)) + '</code>' : ''}`
     + ' · ' + (online ? (AG.busy ? '<span class="jz-badge jz-badge--info">执行中</span>'
                                 : '<span class="jz-badge jz-badge--ok">空闲</span>')
                       : '<span class="jz-badge">离线</span>');
@@ -1263,6 +1265,7 @@ function syncComposer() {
   //   chip.classList.toggle('hidden', !v);
   //   chip.textContent = v ? '验证: ' + v : '';
   // }
+  renderModel();
   syncGoalHint();
 }
 
@@ -1691,6 +1694,10 @@ async function loadTasks(fresh) {
       // 群聊里点过来也算"打开过这个工作区": adoptContext 会 noteRecentDir 落到服务端
       adoptContext(want);
       scrollMode = 'bottom';
+      // 深链直接打开某条任务时, 把更早那页也拉回来 —— 否则历史从中间的"继续"开始, 看着像乱的
+      const deepTask = taskById(want);
+      if (deepTask && olderLeft(deepTask) > 0 && !AG_OLDER[want])
+        loadOlderEvents(want, null);
     }
     if (!AG.sel && AG.tasks.length) {
       // 默认选中: 有在跑的选它, 否则选最新的那条
@@ -2154,6 +2161,7 @@ async function doSend() {
       agentId: AG.id,
       prompt: text,
       images: imgs,
+      modelName: selectedModel(),
       // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
       // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
       taskId: AG.sel || '',
@@ -2199,6 +2207,62 @@ async function doSend() {
 function modelContextWindow(name) {
   const info = AG.info || {};
   return Number((info.modelWindows || {})[name || ''] || 0) || 0;
+}
+
+/* ---- 模型选择 ----
+   默认模型来自 /api/agent 的 info.modelName; 候选来自 info.modelList(llm.models),
+   旧版只下发 modelWindows 时用它的键兜底。选中只存本机并发在每条任务上。 */
+function selectedModel() { return lsGet(MODEL_KEY).trim(); }
+function modelOptions() {
+  const info = AG.info || {};
+  const opts = [];
+  if (info.modelName) opts.push(String(info.modelName));
+  let list = Array.isArray(info.modelList) ? info.modelList.slice() : [];
+  if (!list.length && info.modelWindows && typeof info.modelWindows === 'object')
+    list = Object.keys(info.modelWindows);
+  list.forEach((n) => {
+    n = String(n || '').trim();
+    if (n && opts.indexOf(n) < 0) opts.push(n);
+  });
+  const saved = selectedModel();
+  if (saved && opts.indexOf(saved) < 0) opts.push(saved);
+  return opts;
+}
+function closeModelMenu() {
+  const menu = $('modelMenu'), btn = $('btnModel');
+  if (menu) menu.classList.add('hidden');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+function renderModel() {
+  const label = $('modelLabel');
+  if (!label) return;
+  const saved = selectedModel();
+  const def = (AG.info && AG.info.modelName) || '';
+  const picked = saved || def;
+  label.textContent = picked || '默认模型';
+  label.title = saved ? ('本次任务: ' + saved) : (def ? ('默认: ' + def) : '未配置模型');
+  const menu = $('modelMenu');
+  if (!menu) return;
+  const item = (name, text) => '<button type="button" class="model-item'
+    + (name === saved ? ' is-on' : '') + '" data-model="' + esc(name) + '" role="menuitem">'
+    + esc(text) + (name === saved ? '<span class="model-item__on">✓</span>' : '') + '</button>';
+  menu.innerHTML = item('', '默认（跟随配置）') + modelOptions().map(n => item(n, n)).join('');
+  menu.querySelectorAll('.model-item').forEach((b) => {
+    b.onclick = (ev) => { ev.stopPropagation(); chooseModel(b.dataset.model || ''); };
+  });
+}
+function chooseModel(name) {
+  lsSet(MODEL_KEY, (name || '').trim());
+  closeModelMenu();
+  renderModel();
+}
+function toggleModelMenu(ev) {
+  if (ev && ev.stopPropagation) ev.stopPropagation();
+  const menu = $('modelMenu'), btn = $('btnModel');
+  if (!menu || !btn) return;
+  const open = menu.classList.contains('hidden');
+  menu.classList.toggle('hidden', !open);
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
 /* ---- 设置弹窗: Goal ----
@@ -2396,16 +2460,28 @@ function paintFileTab(t) {
    网页当前切到哪个目录(那是浏览器的 localStorage), 所以 root 由这里带上去。 */
 const NEW = { mode: 'create', dir: '', kind: 'dir', path: '' };
 
-function openNewDlg(kind) {
+// 头部按钮用当前选中项定层级: 没选中 = 顶层; 选中目录 = 该目录; 选中文件 = 它的父目录。
+// 右键菜单仍传 CTX.path(菜单只会对目录显示"新建")。
+function newTargetDir() {
+  const p = FS.sel || '';
+  if (!p) return FS.root || workdir();   // 顶层也要给服务端一个绝对目录, 空串会被当缺参
+  return FS.selIsDir ? p : dirOf(p);
+}
+
+function openNewDlg(kind, dir) {
   const dlg = $('dlgNew');
   if (!dlg) return;
   NEW.mode = 'create';
-  NEW.dir = CTX.path;
+  NEW.dir = (dir === undefined) ? CTX.path : dir;
   NEW.kind = kind;
   const isDir = kind === 'dir';
   $('dlgNewTitle').textContent = isDir ? '新建文件夹' : '新建文件';
   $('lblNewName').textContent = isDir ? '文件夹名' : '文件名';
-  $('newNote').textContent = '在 ' + relPath(NEW.dir) + ' 下创建';
+  // 顶层时 NEW.dir 就是工作区根, relPath 返回 "." —— 别显示"在 . 下创建"
+  const where = NEW.dir ? relPath(NEW.dir) : '';
+  $('newNote').textContent = (!where || where === '.')
+    ? '在工作区根目录创建'
+    : '在 ' + where + ' 下创建';
   const inp = $('fNewName');
   inp.value = '';
   inp.placeholder = isDir ? '例如 components' : '例如 notes.md';
@@ -2498,7 +2574,8 @@ async function submitNew() {
     }
     closeNewDlg();
     const made = (r.json && r.json.path) || (parent + '/' + name);
-    // 父目录缓存作废再重载; 新建的是目录就顺手展开它, 不展开会以为没建成
+    // 父目录缓存作废再重载并展开; 新建的是目录就顺手展开它, 不展开会以为没建成
+    FS.open[parent] = true;
     delete FS.nodes[parent];
     await fsLoad(parent);
     if (kind === 'dir') {
@@ -2740,6 +2817,13 @@ function initChatPage() {
     onDelImg: (i) => { PENDING_IMGS.splice(i, 1); renderImgs(); }
   });
 
+  const btnModel = $('btnModel');
+  if (btnModel) btnModel.onclick = toggleModelMenu;
+  document.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.closest && ev.target.closest('.model-pick')) return;
+    closeModelMenu();
+  });
+
   // 左栏(窄屏是抽屉)
   const btnNew = $('btnNewTask');
   if (btnNew) btnNew.onclick = () => {
@@ -2810,6 +2894,11 @@ function initChatPage() {
     ev.preventDefault();
     openRenameDlg(path);
   });
+
+  // 侧栏头部两个新建图标: 层级按当前选中项(没选中就顶层), 与右键菜单同一套对话框
+  const newFileBtn = $('btnFsNewFile'), newDirBtn = $('btnFsNewDir');
+  if (newFileBtn) newFileBtn.onclick = () => openNewDlg('file', newTargetDir());
+  if (newDirBtn) newDirBtn.onclick = () => openNewDlg('dir', newTargetDir());
 
   // 新建文件夹/文件 的输入框
   const dlgNew = $('dlgNew');
@@ -3096,8 +3185,9 @@ function fsRows(path, depth) {
   // 样式在 web/ui/components.css 的 .fs-row —— 想改文件行的样子只改那份 CSS。
   n.dirs.forEach(d => {
     const open = !!FS.open[d.path];
+    // 选中态由 FS.sel 生成, 不能只靠 markTreeSel 加 class —— 点目录/增删改都会整树重绘
     out += JZ.fileRow({
-      dir: true, path: d.path, indent: ind,
+      dir: true, path: d.path, indent: ind, cls: d.path === FS.sel ? 'is-sel' : '',
       icon: open ? '▾' : '▸', name: '📁 ' + d.name,
       title: d.path + '\n右键复制路径'
     });
@@ -3105,7 +3195,7 @@ function fsRows(path, depth) {
   });
   n.files.forEach(f => {
     out += JZ.fileRow({
-      path: f.path, indent: ind + 14,
+      path: f.path, indent: ind + 14, cls: f.path === FS.sel ? 'is-sel' : '',
       name: f.name, meta: fmtSize(f.size),
       title: f.path + '\n右键复制路径'
     });

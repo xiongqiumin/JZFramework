@@ -55,7 +55,7 @@ public:
         std::string error;
     };
 
-    // terminal_query 的远端版本: 状态与日志(节点侧已按 tail/grep/incremental 过滤)
+    // 查询运行状态与日志(协议保留；节点已不保留运行记录，实际回 found=false)
     struct QueryResult
     {
         std::string runId;         // 节点实际查的那条(省略 run_id 时由节点回填)
@@ -98,7 +98,8 @@ public:
     void connectToNode();
 
     // 跑一条命令。owner 标识发起它的任务队列, 取消时只停该队列的命令。
-    // background=true: 节点立刻回 started(结果待查), 之后用 query()/cancelRun()。
+    // background=true: 协议层后台(节点立刻回 started, 之后用 query()/cancelRun())；
+    // 工具面已不暴露，模型侧靠命令自身 `&`。
     // cwd 空 = 节点工作区根(每条命令都从它开始, 节点侧无状态执行); 工具面不再传 cwd。
     // session 省略 = 从空闲终端里轮转分配一台(工具面不暴露 session); 显式指定则独占那台。
     // 返回 false = 没发起(离线 / 并发已满), error 有原因。
@@ -106,7 +107,7 @@ public:
               const void *owner, const ExecCallback &cb, std::string &error,
               const std::string &session = std::string());
 
-    // 按 runId 查一次状态与日志(等价本地 terminal_query; runId 是 exec 返回的那个)。
+    // 按 runId 查一次状态与日志(协议保留；节点已不保留运行记录，实际回 found=false)。
     // 同一时刻只允许一条查询在飞(查询是毫秒级的 RPC, 没必要排一队)。
     bool query(const std::string &runId, int tail, const std::string &grep, bool incremental,
                const QueryCallback &cb, std::string &error);

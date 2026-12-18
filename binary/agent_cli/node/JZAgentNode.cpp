@@ -201,9 +201,9 @@ void JZAgentNode::init(const JZNodeConfig &config)
     // ---- 终端: 这台机器上唯一的执行面与审核面 ----
     // ls / cat / mkdir / rm / cp / mv / grep 都不再单独做工具 —— 它们是 shell 命令,
     // 由 terminal_run 直接覆盖。
-    // 执行是**无状态**的(每条命令从基线重来, 只有 cwd 保留), 所以一个节点一台终端就够:
-    // 这里建好、随节点存活, terminal_run 直接拿指针 —— 没有会话/懒建/回收这一套。
-    // 空闲时它只是个空壳: 执行线程要到第一次 run 才起(见 ensureWorker)。
+    // 执行是**无状态**的(每条命令从基线重来，cwd 也回到工作区根)；
+    // 池里每次 run 借一台、跑完归还，多条并发各占一台；空闲时只是个空壳，
+    // 执行线程要到第一次 run 才起(见 ensureWorker)。
     if (m_config.allowTerminal)
     {
         // 池: 每次 run 借一台、跑完归还 —— 多条调用并发时各占一台, 不会挤在同一个执行槽里。
@@ -273,15 +273,8 @@ string JZAgentNode::buildInstructions() const
         text += "  ⚠ 本节点没开终端: 文件操作(ls/cat/cp/grep...)都没有了, 只能用上面的文件工具。\n";
     text += "\n";
 
-    if (!m_config.allowTerminal)
-        return text;
-
-    // 终端语义统一走 jzTerminalRunNotes(): 与本地 cli / remote_ssh / code_agent 同一份口径,
-    // 别在这里另写一套(以前这里写死了"不支持后台 &"等旧说法, 和实际行为对不上)。
-    text += jzTerminalRunNotes();
-    // 节点特有: 无状态执行, 每条命令都从工作区根起
-    text += "  - 执行是无状态的: 每条命令都从**工作区根**开始, `cd` 只对那一条有效(下一条又回根),"
-            "`export` / 变量 / 函数 / alias 也过不到下一条。`cd X && <命令>` 里相对路径按 X 解析, 权限也按 X 判。\n";
+    // 终端语义(语法/无状态/并发/后台/超时)统一写在 terminal_run 的工具描述里
+    // (jzTerminalRunNotes())，这里不再重复。
     return text;
 }
 

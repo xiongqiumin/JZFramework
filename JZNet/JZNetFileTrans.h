@@ -153,7 +153,8 @@ public:
 	explicit JZNetFileTrans(JZObject *parent = nullptr);
 	~JZNetFileTrans() override;
 
-    // 路径策略: 必须显式配置, 没配就拒绝所有路径(不做 rootDir 兼容回落)。
+    // 路径策略: 服务端角色(setServer 后)必须显式配置, 没配就拒绝所有路径(不做 rootDir 兼容回落)。
+    // 客户端角色只解析自己的本地路径(fullPath, 通常 m_path 为空 = 原样), 远端由服务端按策略判。
     // access 是 PathAccess 位组合; 回调返回 false 或空 resolved 都算拒绝。
     enum PathAccess { PathRead = 1, PathWrite = 2, PathDelete = 4 };
     using PathPolicy = std::function<bool(const std::string &path, int access,

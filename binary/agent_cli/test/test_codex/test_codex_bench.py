@@ -29,7 +29,7 @@ Codex 走 Responses API 且每轮都发 `role="developer"`; 本机 llama.cpp 的
 2. Codex 自己会跑命令自检(tsc / code_runtime / apply_patch); 这里同样给了它**验证门控重试**:
    第 1 轮用例 prompt, 之后每轮把"上一次验证失败输出 + retryHint"喂回去, 最多 maxAttempts 轮
    —— 与 agent_cli 的 verify 循环一样, 谁都不比谁多一次机会。
-3. 运行期提示词(TS 运行时边界 / 终端用法)是**从 `binary/agent_tool/JZCodeTools.cpp` 现读**的
+3. 运行期提示词(TS 运行时边界 / 终端用法)是**从 `binary/agent_cli/tool/JZCodeTools.cpp` 现读**的
    (jzTsRuntimeNotes / jzTerminalRunNotes), 保证两边看到的是同一份; 读不到时退化成内置精简版并告警。
 4. 用时/用量口径: **token 用 Codex 自己报的**(`TurnResult.usage`: `total` = 本会话累计, 与 agent_cli 的
    "Σ各轮整段 prompt" 对应; `last` = 最后一轮 ≈ agent_cli 的"上下文占用"), 代理侧统计只做交叉核对;
@@ -85,7 +85,7 @@ FALLBACK_RUNTIME_NOTES = (
     "  - 想查某个名字有哪些成员: 读工程里的 js_wrapper/<名字>/types/index.d.ts。\n"
     "  - 退出/保活: 打开的套接字/服务端、ref 着的定时器、跑着的 worker、在途的异步请求都算"
     "「有事要等」, 进程不会退出; 用完记得 close()/terminate(), 想不吊住进程就 unref()。\n"
-    "  - 起服务这类不自己退出的命令用 terminal_run 的 background=true + terminal_query 查日志。\n"
+    "  - 起服务这类不自己退出的命令用 `命令 > run.log 2>&1 & echo $!` 后台运行，另起命令用 tail/cat 查日志。\n"
 )
 
 
@@ -205,7 +205,7 @@ def read_llm_config(explicit: str, agent_cli_exe: str = "") -> dict:
 def extract_cpp_string_func(src_text: str, func: str) -> str:
     """从 C++ 源码里抽"全是字符串常量拼接"的函数体(jzTsRuntimeNotes / jzTerminalRunNotes)。
 
-    这么做的理由: 那两段提示词是 **agent_tool 里的唯一一份**(code_agent / agent_cli / 评测共用),
+    这么做的理由: 那两段提示词是 **JZCodeTools.cpp 里的唯一一份**(本地/远端终端工具描述共用),
     这里再抄一份必然漂移 ⇒ 现读源码, 保证两边喂给模型的边界说明逐字相同。
     只认 `s += "..."` 这种写法; 抽不到返回空串(调用方退化到内置精简版并告警)。
     """
@@ -220,7 +220,7 @@ def extract_cpp_string_func(src_text: str, func: str) -> str:
 
 def runtime_notes(explicit_src: str = "") -> tuple[str, str]:
     """返回 (提示词文本, 来源说明)。"""
-    src = explicit_src or os.path.join(REPO_ROOT, "binary", "agent_tool", "JZCodeTools.cpp")
+    src = explicit_src or os.path.join(REPO_ROOT, "binary", "agent_cli", "tool", "JZCodeTools.cpp")
     text = read_text(src)
     if text:
         a = extract_cpp_string_func(text, "jzTsRuntimeNotes")

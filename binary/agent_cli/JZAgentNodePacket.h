@@ -27,7 +27,7 @@ enum
     NodePack_exec,                       // cli -> node: 跑一条命令
     NodePack_execResult,                 // node -> cli: 结果(输出/退出码/超时/后台已启动)
     NodePack_execCancel,                 // cli -> node: 停一条在跑的命令(任务被重置/超时时)
-    NodePack_termQuery,                  // cli -> node: 按 runId 取状态/日志(等价 terminal_query)
+    NodePack_termQuery,                  // cli -> node: 按 runId 取状态/日志(协议保留；节点已不保留运行记录)
     NodePack_termQueryResult,            // node -> cli: 上面那条的回应
     NodePack_ping,                       // cli -> node: 保活(长命令期间也照发)
     NodePack_pong,                       // node -> cli: ping 的回应
@@ -78,13 +78,13 @@ public:
 
     std::string runId;        // cli 生成, 用于结果匹配与 cancel
     std::string command;      // 整条交给 shell(与 terminal_run 同一套语义)
-    std::string cwd;          // 空 = 节点工作区根; 非空会拼成 `cd <cwd> && <command>`
+    std::string cwd;          // 空 = 节点工作区根; 非空先 changeDir 到该目录(不经 shell)
     int timeoutMs = 120000;
     // 会话名(一条连接可以有多台终端, 各自独立 cwd/进程)。空 = 默认终端。
     // ⚠ 追加字段: 老版本按空串读, 等价于"全都用默认终端", 行为与以前一致。
     std::string session;
-    // 后台执行(等价 terminal_run background=true): 节点立刻回一条 started 结果,
-    // 之后用 NodePack_termQuery 查日志/状态、NodePack_execCancel 停掉。
+    // 协议层后台字段(工具面已不暴露，模型侧靠命令自身 `&`): 节点立刻回一条 started 结果,
+    // 之后用 NodePack_termQuery 查状态(节点已不保留运行记录)、NodePack_execCancel 停掉。
     // ⚠ 追加字段: 老版本按默认 false 读, 不影响以前的"跑完才回包"语义。
     bool background = false;
 };
@@ -107,11 +107,11 @@ public:
     std::string cwd;          // 实际执行时的 cwd(给模型对齐相对路径)
     std::string output;       // 合并的 stdout/stderr(已按包上限裁剪)
     std::string error;        // 被拒/起不来/超时/非零退出的原因
-    // true = 后台运行已**启动**(不是最终结果): 输出/退出码还没定, 用 NodePack_termQuery 查。
+    // true = 后台运行已**启动**(不是最终结果): 输出/退出码还没定(节点不保留运行记录)。
     bool started = false;
 };
 
-// cli -> node: 按 runId 取一次运行的状态与日志(等价本地的 terminal_query)。
+// cli -> node: 按 runId 取一次运行的状态与日志的协议包(保留兼容；节点已不保留运行记录)。
 //   tail        : 只取过滤后的最近 N 行(<=0 = 全部)
 //   grep        : 子串过滤(空 = 不过滤)
 //   incremental : true = 只回上次查询之后新增的行(游标在节点侧推进, 轮询不重复灌上下文)

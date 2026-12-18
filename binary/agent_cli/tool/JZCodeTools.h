@@ -50,8 +50,9 @@ bool codeListDir(const std::string &workspace, const std::string &rel,
 // ------------------------------------------------------------------
 std::string jzTsRuntimeNotes();
 
-// 同上，另一段：终端执行面的统一口径(语法/前台/后台/超时)。
-// terminal_run、remote_ssh、code_agent、评测共用这一份 —— 别在各执行体里再写一套(那是之前漂移的根源)。
+// 同上，另一段：终端执行面的统一工具描述(语法/无状态/并发/后台/超时)。
+// 本地 terminal_run、远端 remote_ssh、节点 MCP terminal_run 共用这一份 ——
+// system prompt 不再重复，别在各执行体里再写一套(那是之前漂移的根源)。
 std::string jzTerminalRunNotes();
 
 enum class ToolOperator

@@ -840,12 +840,25 @@ JZTerminalPool::JZTerminalPool(int maxLive)
 
 JZTerminalPool::~JZTerminalPool()
 {
-    std::lock_guard<std::mutex> lk(m_mu);
-    for (JZVirtualTerminal *t : m_idle)
-        delete t;
-    m_idle.clear();
-    // 借出去的不动: 那边还有回调在等它收尾, 析构顺序由调用方保证
-    m_busy.clear();
+    std::vector<JZVirtualTerminal *> busy;
+    {
+        std::lock_guard<std::mutex> lk(m_mu);
+        for (JZVirtualTerminal *t : m_idle)
+            delete t;
+        m_idle.clear();
+        busy.swap(m_busy);
+    }
+    // 借出去(在跑)的终端也要收: 先取消再析构, 等 worker 停掉。
+    // 不能只 clear 指针 —— 那样终端还活着, 而它的 RunCallback 捕获了调用方(工具/池)的裸 this;
+    // 任务一取消/销毁、工具和池先被 delete, 终端稍后收尾时回调就是 use-after-free
+    // (实测 0xC0000005 崩在 JZTerminalPool::release 里读已释放的 m_busy)。
+    for (JZVirtualTerminal *t : busy)
+    {
+        if (!t)
+            continue;
+        t->cancel();
+        delete t;   // ~JZVirtualTerminal -> stopWorker(): requestCancel + 等解释器删掉 + quit/wait
+    }
 }
 
 void JZTerminalPool::setConfig(const JZVirtualTerminalConfig &cfg)

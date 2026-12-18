@@ -60,24 +60,35 @@
       </details>
 
       <div class="jz-composer cs-composer">
-        <div class="cs-bar">
-          <!-- 临时下线网页提交验证链路: 不显示验证标记, 提交时不带 verifyCmd -->
-          <!-- <span class="cs-chip hidden" id="btnVerify" title="点「⋯」修改验证命令"></span> -->
-          <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnImg" type="button"
-            title="添加图片（也可以直接粘贴截图）">🖼</button>
-          <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnSettings" type="button"
-            title="设置 Goal 目标与最大迭代次数">Goal</button>
-          <span class="cs-kbd goal-hint hidden" id="goalHint"
-            title="Goal 输入目标后持续运行：每轮由验证子代理验收，未通过自动继续下一轮">目标持续运行 · verify 验收</span>
-          <span class="cs-bar__sp"></span>
-        </div>
-        <div class="jz-composer__box">
-          <div class="cs-imgs hidden" id="imgList"></div>
-          <textarea id="fPrompt" class="jz-textarea cs-ta" rows="2" enterkeyhint="send"
-            placeholder="说点什么…"></textarea>
-          <div class="jz-composer__actions">
-            <span class="cs-kbd">点发送按钮</span>
-            <button id="btnSend" class="jz-btn jz-btn--primary jz-btn--sm" type="button">发送</button>
+        <div class="jz-composer__panel">
+          <div class="cs-bar">
+            <!-- 临时下线网页提交验证链路: 不显示验证标记, 提交时不带 verifyCmd -->
+            <!-- <span class="cs-chip hidden" id="btnVerify" title="点「⋯」修改验证命令"></span> -->
+            <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnImg" type="button"
+              title="添加图片（也可以直接粘贴截图）">🖼</button>
+            <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnSettings" type="button"
+              title="设置 Goal 目标与最大迭代次数">Goal</button>
+            <span class="cs-kbd goal-hint hidden" id="goalHint"
+              title="Goal 输入目标后持续运行：每轮由验证子代理验收，未通过自动继续下一轮">目标持续运行 · verify 验收</span>
+            <span class="cs-bar__sp"></span>
+          </div>
+          <div class="jz-composer__box">
+            <div class="cs-imgs hidden" id="imgList"></div>
+            <textarea id="fPrompt" class="jz-textarea cs-ta" rows="2" enterkeyhint="send"
+              placeholder="说点什么…"></textarea>
+            <div class="jz-composer__actions">
+              <div class="model-pick" id="modelPick">
+                <button class="model-chip" id="btnModel" type="button" title="选择本次任务的模型"
+                  aria-haspopup="menu" aria-expanded="false">
+                  <span class="model-chip__dot" aria-hidden="true"></span>
+                  <span class="model-chip__name" id="modelLabel">默认模型</span>
+                  <span class="model-chip__caret" aria-hidden="true">▾</span>
+                </button>
+                <div class="model-menu hidden" id="modelMenu" role="menu"></div>
+              </div>
+              <span class="cs-bar__sp"></span>
+              <button id="btnSend" class="jz-btn jz-btn--primary jz-btn--sm" type="button">发送</button>
+            </div>
           </div>
         </div>
         <input type="file" id="fImg" accept="image/*" multiple hidden>
@@ -128,8 +139,8 @@
         <div class="ag-side__sub" id="sideSub">加载中…</div>
       </div>
       <div class="side-acts" id="sideActs">
-        <button class="side-icon" id="btnFsNewFile" type="button" disabled>＋</button>
-        <button class="side-icon" id="btnFsNewDir" type="button" disabled>📁</button>
+        <button class="side-icon" id="btnFsNewFile" type="button" title="新建文件">＋</button>
+        <button class="side-icon" id="btnFsNewDir" type="button" title="新建文件夹">📁</button>
         <button class="side-icon" id="btnFsCollapse" type="button">⌄</button>
       </div>
       <button class="jz-btn jz-btn--sm jz-btn--ghost ag-side__x" id="btnSideClose" type="button">×</button>

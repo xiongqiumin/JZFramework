@@ -738,6 +738,33 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 .cs-kbd { font-size: var(--jz-fs-1); color: var(--jz-muted); }
 .cs-note { margin-top: var(--jz-sp-3); font-size: var(--jz-fs-1); color: var(--jz-muted); line-height: 1.8; }
 
+/* 底部操作栏里的模型胶囊: 菜单向上弹, 不挡发送按钮 */
+.model-pick { position: relative; min-width: 0; }
+.model-chip {
+  display: flex; align-items: center; gap: 6px; max-width: 210px;
+  padding: 4px 9px; border: 1px solid var(--jz-border); border-radius: 999px;
+  background: var(--jz-panel-2); color: var(--jz-text);
+  font: inherit; font-size: var(--jz-fs-1); cursor: pointer; white-space: nowrap;
+}
+.model-chip:hover, .model-chip[aria-expanded="true"] { border-color: var(--jz-accent); }
+.model-chip__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--jz-accent); }
+.model-chip__name { overflow: hidden; text-overflow: ellipsis; }
+.model-chip__caret { flex: none; color: var(--jz-muted); }
+.model-menu {
+  position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 20;
+  min-width: 210px; max-height: 260px; overflow: auto; padding: 4px;
+  background: var(--jz-panel); border: 1px solid var(--jz-border);
+  border-radius: var(--jz-r-2); box-shadow: 0 8px 24px rgba(0,0,0,.18);
+}
+.model-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 6px 8px; border: 0; border-radius: 6px;
+  background: none; color: var(--jz-text); font: inherit; font-size: var(--jz-fs-1);
+  text-align: left; cursor: pointer;
+}
+.model-item:hover { background: var(--jz-panel-2); }
+.model-item.is-on, .model-item__on { color: var(--jz-accent); }
+
 /* 工作目录 chip(输入区上方) + 选择弹窗 */
 .cs-chip--dir { color: var(--jz-text); background: var(--jz-panel-2); border: 1px solid var(--jz-border); }
 .cs-chip--dir.is-on { color: var(--jz-accent); border-color: var(--jz-accent); }

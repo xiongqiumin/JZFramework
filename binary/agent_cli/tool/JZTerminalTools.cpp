@@ -39,16 +39,9 @@ JZTerminalRunTool::JZTerminalRunTool(JZTerminalPool *pool)
     vector<ParamSchema> params;
     params.push_back(JZCodeTool::makeParam("command", ParamType::String, "要执行的命令"));
     params.push_back(JZCodeTool::makeParam("timeout_ms", ParamType::Number,
-                                           "超时毫秒(默认 120000; 到点强杀)"));
+                                           "超时毫秒(默认 120000，上限 900000；到点强杀)"));
     setToolDefine(makeDef("terminal_run",
-                          "在沙箱终端执行一条 shell 命令(本地单用户终端)。\n"
-                          "⭐ **执行是无状态的**: 每条命令都从工作区根开始, `cd` 只对**这一条**有效"
-                          "(下一条又回根), `export` / 变量 / 函数 / alias 同样过不到下一条。"
-                          "要进子目录就在同一条命令里写 `cd 子目录 && ...`;"
-                          "要带环境变量就写 `VAR=x cmd`。\n"
-                          "⭐ **并发**: 多条命令可以同时跑, 每条各自占一台终端; 到并发上限会直接报忙。\n"
-                          "长任务用 timeout_ms 控制(到点强杀); 命令一旦跑起来就停不了,"
-                          "所以别把不会自己退出的东西放前台(要起服务用 `&`, 但它之后也停不掉)。",
+                          "在本地终端执行一条 shell 命令。\n" + jzTerminalRunNotes(),
                           params, { "command" }));
 }
 

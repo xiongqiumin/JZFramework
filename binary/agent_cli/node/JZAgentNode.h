@@ -178,7 +178,7 @@ protected:
     // 把配置里的路径统一成 "/" 分隔的绝对路径(区域判定是纯字符串前缀比较)
     void normalizeConfig(JZNodeConfig &config);
     // 一条 exec 请求: 审核由终端做, 这里只负责换 cwd 与回包
-    // background=true: 立刻回一条 started, 结束再补一条"结束"通知(不带 output)
+    // background=true(协议层字段，工具面已不暴露): 立刻回一条 started, 结束再补一条"结束"通知(不带 output)
     void runLinkExec(uint64_t conn, const std::string &session, const std::string &runId,
                      const std::string &command, const std::string &cwd, int timeoutMs,
                      bool background);

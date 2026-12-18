@@ -635,9 +635,8 @@ protected:
 3. 需要编译自检时执行：`tsc -p tsconfig.json`；需要跑起来时执行：`code_runtime --entry ./build/main.js`；
 4. 只用 TS 写代码，不要直接写 .js（build/ 下的 js 是编译产物）。)";
         // 运行时的模块/生命周期边界(与 Node 不同, 模型猜不出来): 共用 agent_tool 里那一份
+        // (终端语义已收进 terminal_run 的工具描述，这里不再重复)
         system_prompt += "\n" + jzTsRuntimeNotes();
-        // 起服务类用例怎么跑(terminal_run 的 background / query / cancel): 同上, 只有一份
-        system_prompt += "\n" + jzTerminalRunNotes();
 
         std::string prompt = system_prompt + "\n" + m_case.prompt;
         // setup 脚本已把输入写成文件的用例, 不再注入 fetch 提示(避免与"读本地文件"冲突)

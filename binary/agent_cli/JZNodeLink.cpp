@@ -439,7 +439,7 @@ bool JZNodeLink::query(const std::string &runId, int tail, const std::string &gr
         error = "上一次查询还没回";
         return false;
     }
-    // runId 可以为空 = 该节点最近一次运行(与本地 terminal_query 同口径, 由节点侧解析)
+    // runId 可以为空 = 该节点最近一次运行(由节点侧解析)
 
     m_query.reset(new QueryPending());
     m_query->runId = runId;
@@ -613,16 +613,11 @@ JZRemoteSshTool::JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)
 {
     ToolDefine def;
     def.name = "remote_ssh";
-    // ⚠ 语法/前台/后台/不支持清单**不要在引用一份**: 与本地 terminal_run 共用 jzTerminalRunNotes(),
-    //   否则两边迟早各说一套(以前这里写的"没有 background 参数"就和实际不符)。
+    // ⚠ 语法/无状态/并发/后台/超时说明统一引用 jzTerminalRunNotes()，别在这里另写一套。
     def.description =
-        "在远端节点上执行命令(语法/限制与本地 terminal_run 一致, 只是走网络)。\n"
+        "在远端节点上执行命令(与本地 terminal_run 同一套 shell 语义，只是走网络)。\n"
         + jzTerminalRunNotes() +
-        "  - 执行也是无状态的: 每条命令都从该节点的工作区根开始, `cd` 只对**这一条**有效"
-        "(下一条又回根), `export` 同理; 要进子目录就在同一条命令里写 `cd 子目录 && ...`。\n"
-        "  - 多条命令可同时跑(各占节点一台独立终端); 8 台全占满才直接报并发已满(不排队)。\n"
-        "  - 这里的超时默认 120s(上限 15min), 超时会请求节点停止该命令。\n"
-        "可用节点: host 填下面 host= 后的节点名, 不是括号里的连接地址。\n" + m_nodeList;
+        "可用节点: host 填下面 host= 后的节点名，不是括号里的连接地址。\n" + m_nodeList;
 
     def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 如 nas; 不是 IP:端口)"));
     def.parameters.push_back(makeSshParam("command", ParamType::String, "要执行的完整 shell 命令"));

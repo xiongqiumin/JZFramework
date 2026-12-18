@@ -67,7 +67,10 @@ body {
   text-align: left; cursor: pointer;
 }
 .fs-row.is-on { background: var(--jz-panel-2); color: var(--jz-accent); }
-.fs-row.is-sel { background: var(--jz-accent-weak); }
+.fs-row.is-sel {
+  background: var(--jz-accent-weak); color: var(--jz-accent);
+  box-shadow: inset 2px 0 0 var(--jz-accent);
+}
 .fs-row__ico { flex: none; width: 14px; text-align: center; opacity: .9; }
 .fs-row__name {
   flex: 1; min-width: 0;
@@ -104,7 +107,7 @@ body {
 .side-icon[disabled] { opacity: .4; cursor: default; }
 
 @media (hover: hover) {
-  .fs-row:hover { background: var(--jz-panel-2); }
+  .fs-row:hover:not(.is-sel) { background: var(--jz-panel-2); }
   .fs-row:hover .fs-row__ops { display: flex; }
   .fs-row__ops button:hover { color: var(--jz-accent); text-decoration: underline; }
   .side-toggle:hover { background: var(--jz-panel-2); color: var(--jz-text); }

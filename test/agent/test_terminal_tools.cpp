@@ -172,6 +172,23 @@ private:
         check(contains(m_runRes.text, "[提示]") && contains(m_runRes.text, "120000"),
               "小 timeout: 回包说明已按 120000 ms 处理: " + m_runRes.text);
 
+        stepPipeTimeout();
+    }
+
+    // ---- 2.5 管道超时: 报的必须是真正超时的那个程序(第一段), 不是下游 tail/tee ----
+    void stepPipeTimeout()
+    {
+        m_runRes = LastResult();
+        m_run.call(makeCall("t1", R"({"command":"sleep 5 2>&1 | tail -1","timeout_ms":1000})"));
+        waitResult(&m_runRes, 100, [this]() { stepPipeTimeoutCheck(); });
+    }
+
+    void stepPipeTimeoutCheck()
+    {
+        check(m_runRes.count == 1 && !m_runRes.ok, "管道超时: 失败且只回一次包");
+        check(contains(m_runRes.text, "命令超时"), "管道超时: 回包说明超时: " + m_runRes.text);
+        check(contains(m_runRes.text, "sleep"), "管道超时: 归因到超时的第一段 sleep: " + m_runRes.text);
+        check(!contains(m_runRes.text, "tail"), "管道超时: 不误报下游 tail: " + m_runRes.text);
         stepBackground();
     }
 
@@ -254,6 +271,25 @@ private:
         check(m_runRes.text.size() < 40 * 1024,
               "阀: 回包压到 32KB 上限附近(实际 " + to_string(m_runRes.text.size()) + "B)");
 
+        stepDestroyBusy();
+    }
+
+    // ---- 7. 池析构时还有在跑的命令: 必须安全取消并收掉终端, 不能留悬空回调 ----
+    // 回归: 任务取消/销毁时工具和池先被 delete, 终端稍后收尾调用 cb(m_pool->release)
+    // 就会崩在已释放的池上(0xC0000005)。
+    void stepDestroyBusy()
+    {
+        JZTerminalPool *pool = new JZTerminalPool(2);
+        JZVirtualTerminalConfig cfg;
+        cfg.zone.workspace = m_ws;
+        pool->setConfig(cfg);
+        pool->setKeepIdle(-1);
+        JZTerminalRunTool *tool = new JZTerminalRunTool(pool);
+        tool->call(makeCall("d1", R"({"command":"sleep 5","timeout_ms":20000})"));
+        // 模拟任务销毁: 工具先删, 池随后析构(此时命令还在跑)
+        delete tool;
+        delete pool;
+        check(true, "析构: 带着在跑命令销毁工具+池没有崩溃");
         jzApp->quit();
     }
 

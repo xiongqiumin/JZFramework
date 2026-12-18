@@ -618,6 +618,9 @@
     S.tab = name;
     $('paneMembers').hidden = (name !== 'members');
     $('paneFiles').hidden = (name !== 'files');
+    Array.prototype.forEach.call(VIEW.querySelectorAll('.side-tab'), function (b) {
+      b.classList.toggle('is-active', b.dataset.tab === name);
+    });
     el.classList.add('is-open');
     if (name === 'files') loadSpaceFiles(S.fileDir || '');
   }
@@ -1433,9 +1436,10 @@
       .catch(function (err) { JZ.toast('删除失败: ' + err.message, 'fail'); });
   });
 
-  // 右栏切换走顶栏两个按钮
-  $('btnMembers').addEventListener('click', function () { setPane('members'); });
-  $('btnFiles').addEventListener('click', function () { setPane('files'); });
+  // 右栏切换只走右栏 tab 头(顶栏按钮已删), tab 与顶栏按钮同一套 setPane
+  Array.prototype.forEach.call(VIEW.querySelectorAll('.side-tab'), function (b) {
+    b.addEventListener('click', function () { setPane(b.dataset.tab); });
+  });
 
   // 群文件头部图标组(外观与顺序都和控制台侧栏标题栏一致):
   // 新建文件 / 新建文件夹 / 刷新 / 折叠全部。上传先不放按钮(以后聊天里发文件自动进群文件)。

@@ -267,12 +267,17 @@
   font-size: var(--jz-fs-1);
   color: var(--jz-muted);
 }
-.jz-composer__box { position: relative; min-width: 0; }
-.jz-composer__box .jz-textarea { padding-bottom: calc(var(--jz-tap) - var(--jz-sp-1)); }   /* 给右下角按钮让位 */
+/* 输入卡片: 顶栏图标 + 文本框 + 底部操作栏共用一整块背景 */
+.jz-composer__panel {
+  display: flex; flex-direction: column; gap: var(--jz-sp-2);
+  padding: var(--jz-sp-2);
+  background: var(--jz-field);
+  border: 1px solid var(--jz-border-strong);
+  border-radius: var(--jz-r-2);
+}
+.jz-composer__box { position: relative; min-width: 0; display: flex; flex-direction: column; gap: var(--jz-sp-2); }
+.jz-composer__box .jz-textarea { padding: var(--jz-sp-2) var(--jz-sp-3); }
 .jz-composer__actions {
-  position: absolute;
-  right: var(--jz-sp-2);
-  bottom: var(--jz-sp-2);
   display: flex;
   align-items: center;
   gap: var(--jz-sp-2);
@@ -286,7 +291,7 @@
   .jz-composer { padding: var(--jz-sp-2) var(--jz-sp-3); }
   .jz-composer__label { display: none; }           /* 手机上靠 placeholder 提示 */
   .jz-composer__field .jz-input { height: var(--jz-tap); }
-  .jz-composer__box .jz-textarea { min-height: 64px; padding-bottom: var(--jz-tap); }
+  .jz-composer__box .jz-textarea { min-height: 64px; }
 }
 
 /* ===========================================================================

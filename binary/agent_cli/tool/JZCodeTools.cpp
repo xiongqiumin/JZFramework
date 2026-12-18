@@ -464,20 +464,22 @@ string jzTsRuntimeNotes()
     return s;
 }
 
-// 终端执行面的**唯一一份**口径说明: 本地 terminal_run / 远端 remote_ssh / code_agent / 评测共用。
-// 谁要改终端语义, 只改这里(别在执行体里各写一套, 那是之前漂移的根源)。
+// 终端执行面的**唯一一份**工具描述: 本地 terminal_run / 远端 remote_ssh / 节点 MCP terminal_run 共用。
+// system prompt 不再重复；谁要改终端语义, 只改这里(别在执行体里各写一套, 那是之前漂移的根源)。
 string jzTerminalRunNotes()
 {
     string s;
 #ifdef _WIN32
-    s += "语法：Git Bash 子集，非 cmd/PowerShell，勿用 dir/copy 等命令。\n";
-    s += "路径：shell 可用 /c/tmp、~/x；程序内路径写 C:/...，/c/... 不会自动转盘符。\n";
-    s += "原生程序选项：与 Git Bash/MSYS 一致，`/xxx` 会被当路径转换；要传字面 `/xxx` 写 `//xxx`"
-         "（如 `tasklist //FI \"IMAGENAME eq x.exe\"`）。\n";
+    s += "语法：Windows 下是 Git Bash 子集，非 cmd/PowerShell, 支持管道、重定向、通配、变量、$()、heredoc、if/for/while、函数等。\n";
 #else
-    s += "语法：POSIX bash 子集，支持管道、重定向、通配、变量、$()、heredoc、if/for 等。\n";
+    s += "语法：Linux 下是 bash 子集，支持管道、重定向、通配、变量、$()、heredoc、if/for/while、函数等。\n";
 #endif
     s += "禁止：nohup/screen/tmux、vim/top 等交互程序、嵌套 shell（bash -c 等）。\n";
+    s += "执行是无状态的：每条命令都从工作区根开始，`cd` / `export` / 变量 / 函数 / alias 都只对**这一条**有效"
+         "（下一条又回根）；要进子目录写 `cd 子目录 && ...`，要带环境变量写 `VAR=x cmd`。\n";
+    s += "并发：多条命令可同时跑，每条各占一台独立终端；并发到上限直接报忙。\n";
+    s += "后台：按 bash 语法用 `&` 后台执行（如 `命令 > run.log 2>&1 &`），输出要自己重定向保存。\n";
+    s += "超时：timeout_ms 默认 120000，上限 900000（15 分钟）；超限按上限处理，到点强杀。\n";
     s += "冒烟测试调小 timeout（3000~5000），避免长时间等待和重复执行。\n";
     return s;
 }

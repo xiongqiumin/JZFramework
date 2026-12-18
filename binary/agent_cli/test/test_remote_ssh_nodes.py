@@ -666,7 +666,7 @@ def main(argv=None) -> int:
             log("FAIL: 内容搬对了, 但 Task 不是 COMPLETED")
             return 1
 
-        # ---- background / query / cancel: 两条硬证据 ----
+        # ---- 后台 & / 取消: 两条硬证据 ----
         #  ① 每轮的 tool 结果都对(mock 侧断言, 见 MockLlm.expects);
         #  ② 等过后台命令自己的 sleep 再读文件: 第二行不能出现, 否则说明 cancel 没杀掉进程。
         if MockLlm.failures:

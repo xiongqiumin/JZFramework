@@ -3152,8 +3152,9 @@ JZShell::StageResult JZShell::runExternal(const string &program, const vector<st
             proc.killProcess();
             proc.waitForFinished(2000);
             drainOutput();
+            r.failed = true;
             r.status = 130;
-            r.err = "命令已被取消: " + args[0];
+            r.failReason = "命令已被取消: " + args[0];
             return r;
         }
         if (waited >= timeout)
@@ -3161,8 +3162,9 @@ JZShell::StageResult JZShell::runExternal(const string &program, const vector<st
             proc.killProcess();
             proc.waitForFinished(2000);
             drainOutput();
+            r.failed = true;
             r.status = 124;
-            r.err = "命令超时, 已被终止: " + args[0];
+            r.failReason = "命令超时, 已被终止: " + args[0];
             return r;
         }
     }
@@ -5358,8 +5360,9 @@ bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult
             for (auto &p : procs)
                 p->killProcess();
             drainAll();
+            r.failed = true;
             r.status = 130;
-            r.err = "命令已被取消";
+            r.failReason = "命令已被取消";
             return true;
         }
         if (waited >= timeout)
@@ -5367,8 +5370,9 @@ bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult
             for (auto &p : procs)
                 p->killProcess();
             drainAll();
+            r.failed = true;
             r.status = 124;
-            r.err = "命令超时, 已被终止";
+            r.failReason = "命令超时, 已被终止";
             return true;
         }
     }

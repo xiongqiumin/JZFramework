@@ -1,4 +1,5 @@
 #include "JZTerminalMcpTools.h"
+#include "JZCodeTools.h"      // jzTerminalRunNotes: 终端工具描述唯一一份
 #include "JZVirtualTerminal.h"
 
 #include <memory>
@@ -40,16 +41,9 @@ JZTerminalRunMcpTool::JZTerminalRunMcpTool(JZTerminalPool *pool)
 {
     setName("terminal_run");
     setDescription(
-        "在沙箱终端执行一条 shell 命令(语法由服务器解析: 支持 && || ; 串联、| 管道、"
-        "> >> < 重定向、通配符与变量展开)。\n"
-        "⭐ **执行是无状态的**: 每条命令都从工作区根开始, `cd` 只对**这一条**有效"
-        "(下一条又回根), `export` / 变量 / 函数 / alias 同样过不到下一条。"
-        "要进子目录就在同一条命令里写 `cd 子目录 && ...`; 要带环境变量就写 `VAR=x cmd`。\n"
-        "⭐ **并发**: 同时有多条命令在跑也可以, 每条各自占一台终端、互不影响;"
-        "并发到上限会直接报忙(不排队)。\n"
-        "返回合并输出 + 退出信息(没有 run_id / 后台模式 / 查询工具)。要后台就在命令里写 `&`:\n"
-        "输出跟命令自己的重定向走(`> log 2>&1`), 之后用 cat / read_file 看。\n"
-        "客户端对在跑的请求发取消(notifications/cancelled)只停这一条。");
+        "在沙箱终端执行一条 shell 命令。\n"
+        + jzTerminalRunNotes() +
+        "客户端取消(notifications/cancelled)只停这一条。");
     Json::Value p(Json::objectValue);
     p["type"] = "object";
     Json::Value props(Json::objectValue);
@@ -58,7 +52,7 @@ JZTerminalRunMcpTool::JZTerminalRunMcpTool(JZTerminalPool *pool)
     props["command"]["description"] = "要执行的命令";
     props["timeout_ms"] = Json::objectValue;
     props["timeout_ms"]["type"] = "integer";
-    props["timeout_ms"]["description"] = "超时毫秒(默认 120000)";
+    props["timeout_ms"]["description"] = "超时毫秒(默认 120000，上限 900000)";
     p["properties"] = props;
     p["required"] = Json::arrayValue;
     p["required"].append("command");

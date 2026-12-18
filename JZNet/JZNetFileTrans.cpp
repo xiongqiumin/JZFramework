@@ -253,6 +253,10 @@ void JZNetFileTrans::setPathPolicy(PathPolicy policy)
 string JZNetFileTrans::resolvePath(const string &path, int access, string &error)
 {
     error.clear();
+    // 客户端只解析本机路径(工具侧已审过); 远端路径由服务端角色的策略判。
+    if (!m_server)
+        return fullPath(path);
+
     if (!m_pathPolicy)
     {
         error = "路径策略未配置";
@@ -377,6 +381,31 @@ static int fileOpAccess(FileTaskType method)
     default:
         return Access::PathRead;
     }
+}
+
+// pull_dir_sync 用相对路径对齐两端目录: 统一分隔符、去根目录前缀。
+static string syncNormalizeRel(string rel)
+{
+    for (size_t i = 0; i < rel.size(); i++)
+        if (rel[i] == '\\') rel[i] = '/';
+    while (!rel.empty() && rel[0] == '/')
+        rel.erase(rel.begin());
+    while (rel.size() >= 2 && rel[0] == '.' && rel[1] == '/')
+        rel.erase(0, 2);
+    return rel;
+}
+
+static string syncRelFromAbs(const string &path, const string &root)
+{
+    string p = syncNormalizeRel(path);
+    string r = syncNormalizeRel(root);
+    while (r.size() > 1 && r[r.size() - 1] == '/')
+        r.erase(r.size() - 1);
+    if (p == r)
+        return string();
+    if (str_startsWith(p, r + "/"))
+        return p.substr(r.size() + 1);
+    return string();   // 不在根下, 调用方按"越界"处理
 }
 
 void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
@@ -513,7 +542,27 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
     }
     else if (req->method == FileTaskType::PullDirSync)
     {
-        assert(0);
+        // 对端要把这个目录拉过去: 这里只回清单+md5, 由发起方删本地多余文件并按需请求文件。
+        vector<string> files, md5s;
+        if (!getFileList(remote_path, files, md5s, true))
+        {
+            LOG_FMT_E("FileTrans getFileList %s failed", remote_path.c_str());
+            ret = false;
+            goto req_end;
+        }
+        const size_t pre = remote_path.size();
+        for (size_t i = 0; i < files.size(); i++)
+        {
+            string rel = files[i].substr(pre);
+            res.fileList.push_back(syncNormalizeRel(rel));
+        }
+        res.fileMd5List = md5s;
+        // 本端是数据发送方: 不主动 sendFileReq, 等发起方按清单来取
+        task->type = FileTaskType::PushDirSync;
+        task->fileList = files;
+        task->fileMd5List = md5s;
+        m_tasks[task->taskId] = task;
+        ret = true;
     }
     else if (req->method == FileTaskType::CheckMd5)
     {
@@ -611,9 +660,91 @@ void JZNetFileTrans::dealOpRes(uint64_t net_id, JZNetPackFileOperatorRes *res)
         {
             
         }
-        else if (task->type == FileTaskType::PullDirSync)   
-        {   
-            assert(0);
+        else if (task->type == FileTaskType::PullDirSync)
+        {
+            // startTask 时 task->fileList[0] 存的是本地目录根; 对端回的是它的文件清单+md5。
+            // 先删掉本地多余文件, 再把要拉的文件按远端清单排进 task, 走同一套 sendFileReq。
+            const string localRoot = task->fileList.empty() ? string() : task->fileList[0];
+            if (localRoot.empty())
+            {
+                LOG_FMT_W("FileTrans pull_dir_sync: local root empty");
+                taskFinish(task->taskId, JZNetFileTask::Error);
+                return;
+            }
+            vector<string> localFiles, localMd5s;
+            if (!getFileList(localRoot, localFiles, localMd5s, true))
+            {
+                LOG_FMT_W("FileTrans getFileList %s failed", localRoot.c_str());
+                taskFinish(task->taskId, JZNetFileTask::Error);
+                return;
+            }
+
+            vector<string> remoteRel;
+            remoteRel.reserve(res->fileList.size());
+            for (size_t i = 0; i < res->fileList.size(); i++)
+                remoteRel.push_back(syncNormalizeRel(res->fileList[i]));
+
+            // 本地有、远端没有 => 删掉(根目录本身不删)
+            for (size_t i = 0; i < localFiles.size(); i++)
+            {
+                const string rel = syncRelFromAbs(localFiles[i], localRoot);
+                if (rel.empty() || vec_contains(remoteRel, rel))
+                    continue;
+                if (!JZFile::exists(localFiles[i]))
+                    continue;
+                bool ok = false;
+                if (localMd5s[i] == "dir")
+                    ok = JZDir(localFiles[i]).removeRecursively();
+                else
+                    ok = JZFile::remove(localFiles[i]);
+                if (!ok)
+                {
+                    LOG_FMT_W("FileTrans pull_dir_sync remove %s failed", localFiles[i].c_str());
+                    taskFinish(task->taskId, JZNetFileTask::Error);
+                    return;
+                }
+            }
+
+            // 远端清单 -> 本地目标路径; md5 相同打 pass, 其余交给 sendFileReq 拉
+            vector<string> targets, md5s;
+            targets.reserve(remoteRel.size());
+            md5s.reserve(remoteRel.size());
+            for (size_t i = 0; i < remoteRel.size(); i++)
+            {
+                const string rel = remoteRel[i];
+                const string target = rel.empty() ? localRoot : (localRoot + "/" + rel);
+                targets.push_back(target);
+
+                // 两端同路径但类型不同(文件 vs 目录)时先清掉本地那个, 否则后面 open/mkpath 必失败
+                JZFileInfo existing(target);
+                if (existing.exists())
+                {
+                    const string remoteMd5Type = (i < res->fileMd5List.size()) ? res->fileMd5List[i] : string();
+                    if (remoteMd5Type == "dir" && !existing.isDir())
+                        JZFile::remove(target);
+                    else if (remoteMd5Type != "dir" && existing.isDir())
+                        JZDir(target).removeRecursively();
+                }
+
+                const string remoteMd5 = (i < res->fileMd5List.size()) ? res->fileMd5List[i] : string();
+                if (remoteMd5 == "dir")
+                {
+                    md5s.push_back("dir");
+                    continue;
+                }
+                string localMd5;
+                for (size_t j = 0; j < localFiles.size(); j++)
+                {
+                    if (syncRelFromAbs(localFiles[j], localRoot) == rel)
+                    {
+                        localMd5 = localMd5s[j];
+                        break;
+                    }
+                }
+                md5s.push_back((!remoteMd5.empty() && localMd5 == remoteMd5) ? "pass" : remoteMd5);
+            }
+            task->fileList = targets;
+            task->fileMd5List = md5s;
             sendFileReq(task);
         }
         else if (task->type == FileTaskType::PushDirSync)
@@ -845,6 +976,11 @@ JZNetFileTaskPtr JZNetFileTrans::startTask(uint64_t net_id, FileTaskType task_ty
     }
     else if (task_type == FileTaskType::PullDirSync)
     {
+        // 本地目录必须已存在(与 push_dir_sync 对称)。先借 fileList[0] 记住本地根,
+        // 收到对端清单后在 dealOpRes 里重建为实际拉取目标。
+        if (!JZDir(local_path).exists())
+            return JZNetFileTaskPtr();
+        task->fileList.push_back(local_path);
     }
     else if (task_type == FileTaskType::CheckMd5)
     {

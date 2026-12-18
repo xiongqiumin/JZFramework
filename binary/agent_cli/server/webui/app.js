@@ -2314,6 +2314,7 @@ async function saveSettings() {
     const r = await sendMessage({
       agentId: AG.id,
       prompt: goal,
+      modelName: selectedModel(),
       verifyMode: 'llm',
       maxVerifyRounds: maxIter,
       rootDir: workdir()

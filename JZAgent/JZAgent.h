@@ -31,7 +31,7 @@ struct JZFRAMEWORK_API JZAgentToolStat
     double avgMs() const { return count > 0 ? double(totalMs) / count : 0.0; }
 };
 
-// 单轮(或多轮累计)的 token 用量。
+// 单轮的 token 用量与请求计时(多轮汇总在 JZAgentTokenUsageTotal)。
 // 同时兼容两家写法：
 //   - OpenAI: {prompt_tokens, completion_tokens, total_tokens, prompt_tokens_details.cached_tokens}
 //   - llama.cpp: {prompt_n, predicted_n, cache_n} + 计时对象 timings
@@ -55,7 +55,13 @@ public:
     int draft_tokens = 0;           // 投机采样/MTP 草稿 token 数(llama.cpp draft_n)
     int draft_accepted_tokens = 0;  // 投机采样/MTP 被接受数(llama.cpp draft_n_accepted)
 
+    // ---- 本地打点(仅本轮; 来源与上不同: 上面是 provider 响应体给的)----
+    // 首包 = 本轮第一个有内容的响应增量(content/thinking/tool_calls), 跳过心跳/纯 usage 结尾包。
+    double firstMs = 0;    // 本轮首包延迟(ms), 0 = 本轮没拿到首包
+    double totalMs = 0;    // 本轮整体耗时(ms): 发出请求 → 收到完整响应, 0 = 没记到
+
     Json::Value toJson() const;     // 任务回包/压缩事件的统一形状
+    void fromJson(const Json::Value& u);  // 读回本类 toJson() 的形状(单轮存档用)
     bool hasTimings() const
     {
         return prompt_ms > 0 || predicted_ms > 0 || draft_tokens > 0;
@@ -87,6 +93,19 @@ public:
     {
         return prompt_tokens > 0 ? double(cached_tokens) / double(prompt_tokens) : 0.0;
     }
+};
+
+// 多轮汇总的用量: 单轮结构的全部字段(Σ) + 本地计时的轮数, 均值现算。
+// 继承单轮结构只为沿用同名字段(消费方访问路径不变); 只由 LLMContext 持有。
+struct JZFRAMEWORK_API JZAgentTokenUsageTotal : public JZAgentTokenUsage
+{
+    int firstCount = 0;    // 拿到首包的轮数
+    int totalCount = 0;    // 记到整体耗时的轮数
+
+    void add(const JZAgentTokenUsage& u);   // 累加一轮用量(含本地打点)
+    double avgFirstMs() const { return firstCount > 0 ? firstMs / firstCount : 0.0; }
+    double avgTotalMs() const { return totalCount > 0 ? totalMs / totalCount : 0.0; }
+    void clear() { *this = JZAgentTokenUsageTotal(); }
 };
 
 // 历史消息：承载角色、内容、工具请求/返回等全部负载
@@ -173,7 +192,8 @@ struct JZFRAMEWORK_API LLMContext
     // Σ history[i].usage：压缩前的用量由 JZAgent::sigContextCompress 事件落盘，
     // task_end 里的 usage 只是最后一次压缩之后的快照。两者相加才是整任务用量。
     // 这不是当前上下文大小（用 JZAgent::windowTokens()）。
-    JZAgentTokenUsage usage;
+    // 由 recalcUsage 从各轮 history[i].usage 重算，含本地打点的 Σ 与轮数。
+    JZAgentTokenUsageTotal usage;
 };
 
 // 请求：承载类型、id 与对应负载
@@ -475,7 +495,7 @@ jz_signals:
 protected:
     struct LLMRequstInfo
     {
-        int64_t requestTime;
+        int64_t requestTime = 0;
     };
 
     // 一个 MCP 客户端及其登记进来的代理工具(工具归 client 所有)

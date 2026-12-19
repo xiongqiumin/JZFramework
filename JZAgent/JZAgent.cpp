@@ -769,6 +769,7 @@ Json::Value JZAgent::buildContext() const
         history_msg.removeMember("kind");
         history_msg.removeMember("at");
         history_msg.removeMember("tool_response");
+        history_msg.removeMember("usage");   // 单轮用量只进存档, 不发给模型
         messages.append(history_msg);
         if (toolRound)
         {
@@ -950,6 +951,7 @@ void JZAgent::llmRequest()
     }
 
     m_llmReply->setTimeOut(m_config.netTimeout);
+    m_llmReqInfo = LLMRequstInfo();   // 每轮请求独立打点(出错/中止路径未必走到 onLLMRequest 的清零)
     m_llmReqInfo.requestTime = JZPlatform::getTickCountMs();
 }
 
@@ -1092,7 +1094,46 @@ Json::Value JZAgentTokenUsage::toJson() const
     u["pred_ms"] = predicted_ms;          // 兼容已有的 task_end 字段名
     u["draft_tokens"] = draft_tokens;
     u["draft_accepted_tokens"] = draft_accepted_tokens;
+    // 本地打点的请求计时(本轮)
+    u["first_ms"] = firstMs;
+    u["total_ms"] = totalMs;
     return u;
+}
+
+void JZAgentTokenUsage::fromJson(const Json::Value& u)
+{
+    if (!u.isObject())
+        return;
+    prompt_tokens = u.get("prompt_tokens", 0).asInt();
+    completion_tokens = u.get("completion_tokens", 0).asInt();
+    total_tokens = u.get("total_tokens", 0).asInt();
+    cached_tokens = u.get("cached_tokens", 0).asInt();
+    prompt_ms = u.get("prompt_ms", 0.0).asDouble();
+    predicted_ms = u.isMember("predicted_ms") ? u["predicted_ms"].asDouble()
+                                              : u.get("pred_ms", 0.0).asDouble();
+    draft_tokens = u.get("draft_tokens", 0).asInt();
+    draft_accepted_tokens = u.get("draft_accepted_tokens", 0).asInt();
+    firstMs = u.get("first_ms", 0.0).asDouble();
+    totalMs = u.get("total_ms", 0.0).asDouble();
+}
+
+void JZAgentTokenUsageTotal::add(const JZAgentTokenUsage& u)
+{
+    prompt_tokens += u.prompt_tokens;
+    completion_tokens += u.completion_tokens;
+    total_tokens += u.total_tokens;
+    cached_tokens += u.cached_tokens;
+    prompt_ms += u.prompt_ms;
+    predicted_ms += u.predicted_ms;
+    draft_tokens += u.draft_tokens;
+    draft_accepted_tokens += u.draft_accepted_tokens;
+    // 本地打点: 有值才算一轮(0 = 没拿到首包 / 没记到整体耗时)
+    firstMs += u.firstMs;
+    totalMs += u.totalMs;
+    if (u.firstMs > 0)
+        firstCount++;
+    if (u.totalMs > 0)
+        totalCount++;
 }
 
 Json::Value LLMHistory::toJson() const
@@ -1148,6 +1189,12 @@ Json::Value LLMHistory::toJson() const
     if (role == LLMHistory::Error && !error.empty())
         history_msg["error"] = error;
 
+    // 单轮用量/请求计时: 只进 ctx 存档(让 history 成为用量的真源), 发模型前 buildContext() 剥掉
+    if (usage.prompt_tokens > 0 || usage.completion_tokens > 0 || usage.cached_tokens > 0 ||
+        usage.prompt_ms > 0 || usage.predicted_ms > 0 || usage.draft_tokens > 0 ||
+        usage.firstMs > 0 || usage.totalMs > 0)
+        history_msg["usage"] = usage.toJson();
+
     // 内部标记(消息性质), 发请求前会被移除, 见 buildContext()
     history_msg["kind"] = kindToString(kind);
     history_msg["id"] = (Json::Int64)id;
@@ -1169,6 +1216,7 @@ bool LLMHistory::fromJson(const Json::Value& root)
     images.clear();
     toolRequest.clear();
     toolResponse.clear();
+    usage = JZAgentTokenUsage();
     at = 0;
 
     if (!parseRole(root))
@@ -1217,6 +1265,10 @@ bool LLMHistory::fromJson(const Json::Value& root)
     }
 
     parseKind(root);
+
+    // 单轮用量(见 toJson); 老记录无该字段就是全 0
+    if (root.isMember("usage"))
+        usage.fromJson(root["usage"]);
 
     // 展示用元数据(见 toJson)
     at = (int64_t)root.get("at", (Json::Int64)0).asInt64();
@@ -1274,6 +1326,8 @@ void LLMHistory::mergeUsageJson(const Json::Value &src, JZAgentTokenUsage &usage
     usage.cached_tokens = cached;
 
     // 计时：优先取内嵌 timings，没有就按"当前对象自己就是 timings"处理。
+    // ⚠ 这里只解析 provider 响应体里的字段; firstMs/totalMs 是 JZAgent 本地打点的(单轮),
+    //   流式分片每次都会调本函数 —— 绝不能在这里把它们清掉。
     const Json::Value &t = src["timings"].isObject() ? src["timings"] : src;
     if (t.isObject())
     {
@@ -1306,24 +1360,14 @@ LLMContext::LLMContext()
 void LLMContext::clear()
 {
     history.clear();
-    usage = JZAgentTokenUsage();
+    usage.clear();
 }
 
 void LLMContext::recalcUsage()
 {
-    usage = JZAgentTokenUsage();
+    usage.clear();
     for (const auto& h : history)
-    {
-        usage.prompt_tokens     += h->usage.prompt_tokens;
-        usage.completion_tokens += h->usage.completion_tokens;
-        usage.total_tokens      += h->usage.total_tokens;
-        usage.cached_tokens     += h->usage.cached_tokens;
-        // 计时只累加"原始量"，平均速率由 promptTokensPerSecond / predictedTokensPerSecond 现算
-        usage.prompt_ms              += h->usage.prompt_ms;
-        usage.predicted_ms           += h->usage.predicted_ms;
-        usage.draft_tokens           += h->usage.draft_tokens;
-        usage.draft_accepted_tokens  += h->usage.draft_accepted_tokens;
-    }
+        usage.add(h->usage);
 }
 
 Json::Value LLMContext::toJson() const
@@ -1345,6 +1389,11 @@ Json::Value LLMContext::toJson() const
     u["predicted_ms"] = usage.predicted_ms;
     u["draft_n"] = usage.draft_tokens;
     u["draft_n_accepted"] = usage.draft_accepted_tokens;
+    // 本地打点的汇总(Σ 与轮数, 均值现算)
+    u["first_ms"] = usage.firstMs;
+    u["first_count"] = usage.firstCount;
+    u["total_ms"] = usage.totalMs;
+    u["total_count"] = usage.totalCount;
     root["usage"] = u;
 
     return root;
@@ -1367,6 +1416,10 @@ bool LLMContext::fromJson(const Json::Value& root)
     usage.predicted_ms = u.get("predicted_ms", 0.0).asDouble();
     usage.draft_tokens = u.get("draft_n", 0).asInt();
     usage.draft_accepted_tokens = u.get("draft_n_accepted", 0).asInt();
+    usage.firstMs = u.get("first_ms", 0.0).asDouble();
+    usage.firstCount = u.get("first_count", 0).asInt();
+    usage.totalMs = u.get("total_ms", 0.0).asDouble();
+    usage.totalCount = u.get("total_count", 0).asInt();
 
     // history → 直接复用 fromJson
     auto& hist = root["history"];
@@ -1678,6 +1731,15 @@ void JZAgent::processResponseDelta(const std::string &content,
         m_replyHistory->role = LLMHistory::Assistant;
     }
     LLMHistory& reply = *m_replyHistory;
+
+    // 首包延迟: 本轮第一次拿到"有内容"的增量时打点(心跳/纯 usage 结尾包不算)。
+    // requestTime 在 llmRequest() 发出请求时打点; 0 = 没发过请求, 不记。
+    // firstMs==0 兼作"本轮已记过"的闸门 —— 同一轮后续分片不再覆盖。
+    if (reply.usage.firstMs == 0 && m_llmReqInfo.requestTime > 0 &&
+        (!content.empty() || !thinking.empty() || (tool_calls.isArray() && !tool_calls.empty())))
+    {
+        reply.usage.firstMs = double(JZPlatform::getTickCountMs() - m_llmReqInfo.requestTime);
+    }
 
     // 思考增量先于正式回复上抛：流式按到达顺序自然如此，
     // 非流式单包也借此保证 thinking 排在 content 之前（首个 sigReply 即代表思考结束）。
@@ -2183,7 +2245,9 @@ void JZAgent::onLLMRequest()
         return;
     m_llmReply = nullptr;
 
-    int64_t llm_delay = JZPlatform::getTickCountMs() - m_llmReqInfo.requestTime;
+    // 单次请求整体耗时: 发出请求 → 收到完整响应(网络 sigFinished), 与首包同源本地打点。
+    int64_t llm_delay = m_llmReqInfo.requestTime > 0
+        ? JZPlatform::getTickCountMs() - m_llmReqInfo.requestTime : 0;
     m_llmReqInfo = LLMRequstInfo();
 
     if (net_reply->error() != JZNetworkReply::NoError)
@@ -2233,6 +2297,11 @@ void JZAgent::onLLMRequest()
         }
         return;
     }
+
+    // 成功拿到响应: 挂到本轮 assistant 的 usage 上(finalizeResponse 随即并入历史)。
+    // 错误/无回复的轮次不记 —— 汇总时按该值 > 0 才算一轮。
+    if (m_errorCode == AgentError::None && m_replyHistory && llm_delay > 0)
+        m_replyHistory->usage.totalMs = double(llm_delay);
 
     // 流式模式：增量已通过 sigReadyRead -> processResponseDelta 累积进
     // m_replyHistory；仅在累积为空时（provider 忽略 stream 返回整包）降级按非流式整包解析。

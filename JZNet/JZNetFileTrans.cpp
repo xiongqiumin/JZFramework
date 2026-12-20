@@ -1062,7 +1062,10 @@ JZNetFileTaskPtr JZNetFileTrans::pushDirSync(uint64_t net_id, string localUrl, s
     return startTask(net_id, FileTaskType::PushDirSync, localUrl, remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::pullDirSync(uint64_t net_id, string localUrl, string remoteUrl)
+// 形参顺序与头文件一致(remoteUrl在前): 调用方按"远在前、本在后"传参。
+// startTask 的签名是(localUrl, remoteUrl), 这里必须换回对应位置, 否则远端路径
+// 会被当成 local_path, JZDir(...).exists() 在本地必然失败 → 返回空 task。
+JZNetFileTaskPtr JZNetFileTrans::pullDirSync(uint64_t net_id, string remoteUrl, string localUrl)
 {
     return startTask(net_id, FileTaskType::PullDirSync, localUrl, remoteUrl);
 }

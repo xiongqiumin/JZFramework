@@ -1371,7 +1371,11 @@ async function openDirDlg(agentId) {
     try { await loadHosts(); } catch (e) { /* 拿不到就退回默认目录 */ }
   }
   const inp = $('fDirPath');
-  if (inp) inp.value = dirPickStart();
+  // 默认路径必须是"目录形态"(带尾斜杠): splitDirQuery 把最后一段当名字搜索词,
+  // C:/work 会被拆成 parent='C:/' + frag='work', 列表就变成 C:/ 下按 work 过滤的结果,
+  // 顶部"打开"也落到 C:/ —— 和上面输入框显示的 C:/work 对不上。
+  const start = dirPickStart();
+  if (inp) inp.value = start ? String(start).replace(/[\/\\]+$/, '') + '/' : '';
   if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
   else dlg.setAttribute('open', '');
   if (inp) { inp.focus(); inp.select(); }

@@ -574,6 +574,8 @@ private:
     void broadcastPageEventToUser(const std::string &userId,
                                   const std::string &name, const Json::Value &v);
     void broadcastAgentEvent();
+    Json::Value projectsJson() const;          // /api/projects 与 SSE 共用同一份数据
+    void broadcastProjectsEvent();             // 主机在线/工作目录变了: 推给页面, 不再轮询
 
     // ---- 账号 / 群聊(chat.db) ----
     JZAgentChatStore *m_chat = nullptr;

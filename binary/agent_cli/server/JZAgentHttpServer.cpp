@@ -1393,6 +1393,8 @@ bool JZAgentHttpServer::start(std::string &error)
         flushUserOfflineStates();  // 常连断开宽限期到点: 确认离线并推送
         // 顺便当 SSE 心跳: 网页靠"20s 收不到任何帧"判断下行断了(前端 EVT_LAST)
         broadcastAgentEvent();
+        // 主机在线/工作目录随任务变化: 页面不再 15s 轮询 /api/projects
+        broadcastProjectsEvent();
     });
     m_reapTimer->start(5000);
     if (!startHttp(error))   // 后台网页 + 管理 API
@@ -3946,9 +3948,8 @@ void JZAgentHttpServer::onApiSpaceFileDelete(JZHttpServerClient *client, const J
     respondJson(client, req, 200, out);
 }
 
-void JZAgentHttpServer::onApiProjects(JZHttpServerClient *client, const JZHttpRequest &req)
+Json::Value JZAgentHttpServer::projectsJson() const
 {
-    SlowReqGuard slow("api/projects");
     struct Agg
     {
         std::string rootDir;
@@ -3999,7 +4000,21 @@ void JZAgentHttpServer::onApiProjects(JZHttpServerClient *client, const JZHttpRe
         j["projects"] = ps;
         arr.append(j);
     }
-    respondJson(client, req, 200, arr);
+    return arr;
+}
+
+void JZAgentHttpServer::onApiProjects(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    SlowReqGuard slow("api/projects");
+    respondJson(client, req, 200, projectsJson());
+}
+
+void JZAgentHttpServer::broadcastProjectsEvent()
+{
+    Json::Value v(Json::objectValue);
+    v["kind"] = "projects";
+    v["projects"] = projectsJson();
+    broadcastPageEvent("projects", v);
 }
 
 void JZAgentHttpServer::onApiUserSettings(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -5138,6 +5153,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
             ps.client->write(chunk.data(), (int)chunk.size(), false);
         // agent 状态每 15s 兜一次快照(上线/下线本来有即时推送, 这里防丢帧)
         broadcastAgentEvent();
+        broadcastProjectsEvent();   // 主机列表同样兜底推, 前端不再轮询
         // 顺便复核网页长连的会话(改密/删号/被顶号都会让 token 失效)
         kickStalePageStreams();
     });

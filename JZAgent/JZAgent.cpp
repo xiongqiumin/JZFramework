@@ -1551,6 +1551,15 @@ const JZAgentTool* JZAgent::tool(const std::string &name) const
 
 void JZAgent::onToolCallResult(const ToolCallResult &response)
 {
+    // 晚到/已补发终态的结果: 丢弃。否则入队 + llmLoop 会把已结束的对话重新跑起来。
+    // 同步失败(processToolCall 里 tool 不存在/参数错)还没进 m_pendingTools, 但已登记 timing;
+    // 工具被禁用时的合成结果没调工具, 但 id 已在 m_pendingToolRound 里登记。
+    const bool known = m_pendingTools.find(response.id) != m_pendingTools.end() ||
+                       m_pendingToolTiming.find(response.id) != m_pendingToolTiming.end() ||
+                       (m_pendingToolRound && m_pendingToolRound->indexById.count(response.id) != 0);
+    if (!known)
+        return;
+
     // 工具耗时按工具名累加: 只算拿到结果的调用(取消/中止没回来的不计),
     // 结果 id 只会消费一次, 避免同步回调+外部补发重复计数。
     auto timingIt = m_pendingToolTiming.find(response.id);
@@ -1670,6 +1679,25 @@ void JZAgent::llmError(AgentError error, std::string error_string)
 
 void JZAgent::llmEnd(bool notify)
 {
+    // 工具通知完整性: 结束时尚在途的工具调用, 先补一条终态结果给观察者
+    // (JZAgentCliTask::onToolResult 据此推 tool_result, 网页 tool_call 才不会一直"等待结果")。
+    // ⚠ 只 emit 信号, 不走 onToolCallResult —— 那会入队 ToolCallResultPrompt 并驱动 llmLoop。
+    if (!m_pendingTools.empty())
+    {
+        std::vector<std::string> ids;
+        ids.reserve(m_pendingTools.size());
+        for (const auto &kv : m_pendingTools)
+            ids.push_back(kv.first);
+        for (const auto &id : ids)
+        {
+            ToolCallResult r;
+            r.id = id;
+            r.isOk = false;
+            r.result = "工具调用已取消";
+            sigToolResult.emit(r);
+        }
+    }
+
     auto tool_it = m_pendingTools.begin();
     while(tool_it != m_pendingTools.end())
     {

@@ -602,7 +602,7 @@ const FULL_LOAD_TRIED = new Set();   // taskId:seq, 自动回拉只试一次, �
 
 const AG = {
   id: '', kind: '', info: null, card: null, sel: '',
-  tasks: [], tasksLoading: true, es: null, watchId: '', poll: 0, sig: null, openMap: {},
+  tasks: [], tasksLoading: true, es: null, watchId: '', sig: null, openMap: {},
   detailLoaded: {},   // taskId -> true/'loading'/false: 聊天区是否已拿到详情事件页
   renderedSeq: {},    // taskId -> 已渲染到的最大 eventSeq
   // 正在生成的那一段(thinking/reply)的实时文本: 服务端把逐 token 的分片攒成一整段才落事件,
@@ -1720,8 +1720,6 @@ async function loadTasks(fresh) {
     AG.detailLoaded[AG.sel] = 'loading';
     loadChatDetail(AG.sel);
   }
-  watchRunning();
-  schedulePoll();
 }
 
 async function loadDetail(id) {
@@ -2014,6 +2012,10 @@ function openEvents() {
     if (m.taskId === AG.sel) { AG.sel = ''; renderTask(true); }
     if (window.JzUI) JzUI.toast('这条任务已被删除', 'warn');
   });
+  EVT.addEventListener('projects', (e) => {
+    evtBeat();
+    try { applyHostsProjects(JSON.parse(e.data).projects); } catch (_) { /* 忽略坏帧 */ }
+  });
   // cli 的 fileWatch 提示: 只在用户正看这台 agent 的工作区时刷新文件树。
   // 变动是尽力而为的(监视器会丢事件), 所以只做刷新提示, 不据此断言文件状态。
   EVT.addEventListener('workspace_files', (e) => {
@@ -2045,26 +2047,6 @@ function openEvents() {
 }
 function unwatch() { /* 已改为常连, 保留空实现给老调用点 */ }
 function watchRunning() { /* 同上 */ }
-
-/* 没有在跑的任务时也要能发现断线: 每 15s 探一次 /api/status(可见时才探) */
-let CONN_PROBE = 0;
-function startConnProbe() {
-  clearInterval(CONN_PROBE);
-  CONN_PROBE = setInterval(() => {
-    if (document.hidden) return;
-    getJson(api('status')).catch(() => { /* setConn 已在里面处理 */ });
-  }, 15000);
-}
-function schedulePoll() {
-  clearTimeout(AG.poll);
-  AG.poll = 0;
-  if (document.hidden || !AG.tasks.some(isRunning)) return;
-  AG.poll = setTimeout(() => {
-    // 当前任务已有详情: 只补增量; 否则走列表刷新(它会自动补详情)。
-    if (AG.sel && AG.detailLoaded[AG.sel] === true) refreshNewEvents(AG.sel, null);
-    else loadTasks();
-  }, 5000);
-}
 
 /* ---------------- 附图（多模态） ----------------
    上限与后端 JZAgentCli::extractImages 对齐: 8 张 / 单张 8M 字符(data URL)。
@@ -2920,14 +2902,11 @@ function initChatPage() {
   // 老书签带 #log / #card: 没有对应面板了, 一律回落到对话
   window.addEventListener('hashchange', () => { if (location.hash === '#chat') activateTab('chat'); });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { clearTimeout(AG.poll); AG.poll = 0; }
-    else { loadTasks(); }
+    if (!document.hidden) loadTasks();   // 回到页面拉一次; 之后全靠 SSE 推送
   });
 
   // 一条常连(下行): 任务事件 + agent 快照 + 删除通知, 整页只开一次。
   openEvents();
-  // 兜底心跳: 页面隐藏时常连被浏览器节流, 可见时 15s 探一次
-  startConnProbe();
   window.addEventListener('offline', () => setConn(false, '浏览器已离线'));
   window.addEventListener('online', () => { setConn(true); loadTasks(); });
 
@@ -3219,30 +3198,20 @@ function decodeBytes(bytes) {
 }
 
 /* ---- 主机: 所有 agent + 当前用户最近打开的目录(不显示 node) ---- */
-/* /api/projects 给在线状态和 rootDir; 最近目录读用户设置 recentDirs。 */
-const HOSTS = { list: [], loaded: false, busy: false, collapsed: {}, sel: '' };
+/* 首次/手动刷新拉 /api/projects + 用户设置; 之后在线状态和工作目录由 SSE projects 帧推。 */
+const HOSTS = { list: [], loaded: false, busy: false, collapsed: {}, sel: '', projects: null };
 
-async function loadHosts(force) {
+// 把服务端 projects 数组 + 本地 recentDirs 合成列表; SSE 帧和首次拉取共用。
+function applyHostsProjects(arr) {
+  HOSTS.projects = arr;
+  if (!HOSTS.loaded || !Array.isArray(arr)) return;
   const box = $('hostsList');
   if (!box) return;
-  if (HOSTS.loaded && !force) { renderHosts(); return; }   // 有缓存: 立刻画
-  if (HOSTS.busy) return;
-  HOSTS.busy = true;
-  if (!HOSTS.loaded) box.innerHTML = '<div class="jz-empty">读取中…</div>';
-
-  let arr = null;
-  try { arr = await getJson(api('projects')); } catch (e) { arr = null; }
-  await loadUserSettings();
-  HOSTS.busy = false;
-  if (!arr) {
-    if (!HOSTS.loaded) box.innerHTML = '<div class="jz-empty">读不到主机列表</div>';
-    return;
-  }
 
   const recent = (USER_SETTINGS.data.recentDirs || [])
     .filter(d => d && isAbsPath(d.path));
   const byId = {};
-  (arr || []).forEach(a => {
+  arr.forEach(a => {
     if (!a || !a.agentId) return;
     byId[a.agentId] = { agentId: a.agentId, online: a.online !== false, rootDir: a.rootDir || '' };
   });
@@ -3267,8 +3236,28 @@ async function loadHosts(force) {
     return { agentId: a.agentId, online: a.online, rootDir: a.rootDir || '', dirs: dirs };
   }).sort((x, y) => (x.agentId === AG.id ? -1 : y.agentId === AG.id ? 1 : x.agentId.localeCompare(y.agentId)));
 
-  HOSTS.loaded = true;
   renderHosts();
+}
+
+async function loadHosts(force) {
+  const box = $('hostsList');
+  if (!box) return;
+  if (HOSTS.loaded && !force) { renderHosts(); return; }   // 有缓存: 立刻画
+  if (HOSTS.busy) return;
+  HOSTS.busy = true;
+  if (!HOSTS.loaded) box.innerHTML = '<div class="jz-empty">读取中…</div>';
+
+  let arr = null;
+  try { arr = await getJson(api('projects')); } catch (e) { arr = HOSTS.projects; }
+  await loadUserSettings();
+  HOSTS.busy = false;
+  if (!Array.isArray(arr)) {
+    if (!HOSTS.loaded) box.innerHTML = '<div class="jz-empty">读不到主机列表</div>';
+    return;
+  }
+
+  HOSTS.loaded = true;
+  applyHostsProjects(arr);
 }
 
 function renderHosts() {
@@ -3678,10 +3667,6 @@ function initMobile() {
   });
 
   markSeg('chat');
-  // L1 期间按 15s 刷一次主机在线状态(SSE 主要给工作区用)
-  setInterval(() => {
-    if (MOBILE.screen === 'hosts' && !document.hidden) loadHosts(true);
-  }, 15000);
 
   // 长按 500ms = 右键(位移 >10px 或滚动取消); 复用同一个 showCtxMenu
   const tree = $('fsTree');

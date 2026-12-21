@@ -5199,6 +5199,97 @@ bool isReservedWord(const string &n)
 }
 } // namespace
 
+namespace
+{
+// 真管道能直接交给 JZProcess 的简单重定向。不支持的(heredoc / fd 复制 / 目标带变量等)
+// 返回 false, 让调用方退回原来的字符串管道, 语义不变。
+struct PipeRedir
+{
+    bool stdinNull = false;
+    bool stdoutNull = false;
+    bool stderrNull = false;
+    bool merged = false;            // 2>&1
+    string inFile, outFile, errFile; // 先存原文, 第二遍在 JZShell 成员函数里 absolutePath
+    JZProcess::FileOpenMode outMode = JZProcess::Truncate;
+    JZProcess::FileOpenMode errMode = JZProcess::Truncate;
+};
+
+bool pipeIsNullDev(const string &p)
+{
+    return p == "/dev/null" || p == "nul" || p == "NUL" || p == "Null";
+}
+
+bool pipeRedirectConfig(const vector<Redirect> &rds, bool isLast, PipeRedir &cfg)
+{
+    for (const Redirect &rd : rds)
+    {
+        const string &op = rd.op;
+        if (op == "2>&1")
+        {
+            cfg.merged = true;
+            continue;
+        }
+        // fd 复制 / 合并写同一文件 / heredoc / here-string: 真管道不好表达, 走慢路径
+        if (op == "<&-" || op == ">&-" || op == "&>" || op == ">&" ||
+            op == "<<" || op == "<<-" || op == "<<<" ||
+            (op.size() == 3 && op.compare(0, 2, ">&") == 0))
+            return false;
+        if (op != "<" && op != ">" && op != ">>" && op != "2>" && op != "2>>")
+            return false;
+
+        // 目标只能是字面量: 变量/通配符要展开才有副作用, 交给慢路径按完整语义处理
+        const string &raw = rd.target.raw;
+        if (raw.empty() || raw.find_first_of("$'\"\\*?~`") != string::npos)
+            return false;
+        const string t = unquoteWord(raw);
+        const bool nullDev = pipeIsNullDev(t);
+
+        if (op == "<")
+        {
+            // `< 文件` 与上游管道谁覆盖谁容易出错, 只放行 `</dev/null`
+            if (!nullDev)
+                return false;
+            cfg.stdinNull = true;
+            cfg.inFile.clear();
+            continue;
+        }
+        if (op == ">" || op == ">>")
+        {
+            // 上游 stdout 改道会让下游拿不到数据, 慢路径保语义; 末段可以交给 JZProcess
+            if (!isLast)
+                return false;
+            if (nullDev)
+            {
+                cfg.stdoutNull = true;
+                cfg.outFile.clear();
+            }
+            else
+            {
+                cfg.stdoutNull = false;
+                cfg.outFile = t;
+                cfg.outMode = (op == ">>") ? JZProcess::Append : JZProcess::Truncate;
+            }
+            continue;
+        }
+        // 2> / 2>>
+        if (nullDev)
+        {
+            cfg.stderrNull = true;
+            cfg.errFile.clear();
+        }
+        else
+        {
+            cfg.stderrNull = false;
+            cfg.errFile = t;
+            cfg.errMode = (op == "2>>") ? JZProcess::Append : JZProcess::Truncate;
+        }
+    }
+    if (cfg.merged && (cfg.stderrNull || !cfg.errFile.empty()))
+        return false;   // 2>&1 又单独改 stderr: 语义冲突, 慢路径
+    return true;
+}
+} // namespace
+
 bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult &r)
 {
     // 整条命令行已经超时: 直接按超时收尾(不能退化成字符串管道, 那等于又跑一遍)
@@ -5213,17 +5304,25 @@ bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult
     struct Stage
     {
         string program;
+        string name;           // argv[0] 原名, 报错里给这个(不是解析出的全路径)
         vector<string> args;   // 不含 argv[0]
+        PipeRedir redir;
     };
 
     // ---- 第一遍: 只做"能不能走真管道"的判断, 不做任何展开(展开会执行 $( ), 有副作用) ----
     vector<Stage> plan;
-    for (const NodePtr &n : stages)
+    for (size_t si = 0; si < stages.size(); si++)
     {
+        const NodePtr &n = stages[si];
         if (!n || n->kind != Node::Simple)
             return false;
         const SimpleCmd &c = n->cmd;
-        if (!c.redirects.empty() || !c.assigns.empty() || !c.arrayAssigns.empty() || c.argv.empty())
+        if (!c.assigns.empty() || !c.arrayAssigns.empty() || c.argv.empty())
+            return false;
+
+        // 简单重定向直接交给 JZProcess 的 fd 配置, 不再因此退化成字符串管道
+        PipeRedir redir;
+        if (!pipeRedirectConfig(c.redirects, si + 1 == stages.size(), redir))
             return false;
 
         // 程序名必须是字面量(带 $ / 引号 / ~ 时先不折腾)
@@ -5246,6 +5345,8 @@ bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult
 
         Stage st;
         st.program = prog;
+        st.name = progName;
+        st.redir = redir;
         plan.push_back(st);
     }
     if (plan.size() < 2)
@@ -5263,6 +5364,13 @@ bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult
         if (argv.empty())
             return false;
         plan[i].args.assign(argv.begin() + 1, argv.end());
+        // 重定向目标第一遍只存了字面原文, 这里按当前 cwd 转成绝对路径
+        if (!plan[i].redir.inFile.empty())
+            plan[i].redir.inFile = absolutePath(plan[i].redir.inFile);
+        if (!plan[i].redir.outFile.empty())
+            plan[i].redir.outFile = absolutePath(plan[i].redir.outFile);
+        if (!plan[i].redir.errFile.empty())
+            plan[i].redir.errFile = absolutePath(plan[i].redir.errFile);
         // 真管道直连也是"启动原生程序": 参数里的盘符挂载路径同样要翻(见 driveMountToWin)
         if (pathConvEnabled())
         {
@@ -5297,6 +5405,23 @@ bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult
             if (!childEnv.empty())
                 procs[i]->setEnvironmentVariables(childEnv);
         }
+        // 简单重定向交给 JZProcess 在 fd 层做: 不再把中间输出攒进内存
+        const PipeRedir &rd = plan[i].redir;
+        if (rd.stdinNull)
+            procs[i]->setStandardInputNull();
+        procs[i]->setProcessChannelMode(rd.merged ? JZProcess::MergedChannels
+                                                  : JZProcess::SeparateChannels);
+        if (rd.stdoutNull)
+            procs[i]->setStandardOutputNull();
+        else if (!rd.outFile.empty())
+            procs[i]->setStandardOutputFile(rd.outFile, rd.outMode);
+        if (!rd.merged)
+        {
+            if (rd.stderrNull)
+                procs[i]->setStandardErrorNull();
+            else if (!rd.errFile.empty())
+                procs[i]->setStandardErrorFile(rd.errFile, rd.errMode);
+        }
         if (i + 1 < (int)n)
             procs[i]->setStandardOutputProcess(procs[i + 1].get());
         if (!procs[i]->start(plan[i].program, plan[i].args))
@@ -5317,7 +5442,7 @@ bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult
     // 第一段的 stdin: 用上游留下来的输入 + 立刻关写端, 让它读到 EOF
     string stdinData = m_stageIn;
     m_stageIn.clear();
-    if (!stdinData.empty())
+    if (!stdinData.empty() && !plan[0].redir.stdinNull)
         procs[0]->write(JZByteArray(stdinData.data(), (int)stdinData.size()));
     procs[0]->closeWriteChannel();
 
@@ -5367,12 +5492,23 @@ bool JZShell::tryRunExternalPipe(const std::vector<NodePtr> &stages, StageResult
         }
         if (waited >= timeout)
         {
+            // 归因到最上游还在跑的那一段(通常是它卡住, 下游只是在等 EOF):
+            // `sleep 5 | tail -1` 要说 sleep, 不要把 tail 报出来。
+            string stuck = plan[0].name;
+            for (size_t i = 0; i < n; i++)
+            {
+                if (procs[i]->state() == JZProcess::Running)
+                {
+                    stuck = plan[i].name;
+                    break;
+                }
+            }
             for (auto &p : procs)
                 p->killProcess();
             drainAll();
             r.failed = true;
             r.status = 124;
-            r.failReason = "命令超时, 已被终止";
+            r.failReason = "命令超时, 已被终止: " + stuck;
             return true;
         }
     }

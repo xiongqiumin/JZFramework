@@ -1102,8 +1102,9 @@ int JZAgentCliServer::deleteTasksOfAgent(const std::string &agentId)
 // ---- 会话上下文存档: data/ctx/<contextId>.bin, 一个会话一个文件 ----
 // 二进制记录流(只追加): [4B magic "JZCT"][u32 version]
 //   每条 [u8 type][u32 size][payload = JZDataStream 序列化的结构]
-//   type: 1=ContextMessage, 2=ContextUsage, 3=SystemPrompt, 4=contextHash(string)
-//   hash 单独一条, 取最后一条覆盖(后写的才是"最后一条消息之后"的指纹)。
+//   type: 1=ContextMessage, 2=ContextUsage, 3=SystemPrompt, 4=contextHash(string),
+//         5=contextHashClear(空 payload, 显式清掉指纹)
+//   hash 单独一条, 取最后一条覆盖(后写的才是"最后一条消息之后"的指纹); 5 也是覆盖成空。
 // 崩在写一半只会毁掉尾记录(size 校验失败跳过), 前面的照样能读。
 // v2: ContextMessage 带 images(多模态 data URL)。版本不符按"新会话"处理(不做旧格式兼容)。
 namespace
@@ -1116,6 +1117,7 @@ enum CtxRecordType : uint8_t
     CtxUsage = 2,
     CtxSystem = 3,
     CtxHash = 4,
+    CtxHashClear = 5,
 };
 
 // 一条记录的字节: [u8 type][u32 size][裸 payload]
@@ -1257,6 +1259,10 @@ TaskContext JZAgentCliServer::loadContextFile(const string &contextId) const
             if (s.isError())
                 ++badRecords;
         }
+        else if (type == CtxHashClear)
+        {
+            ctx.contextHash.clear();  // 显式清空: 同样按"后写覆盖"生效
+        }
         else
             ++badRecords;
     }
@@ -1298,6 +1304,22 @@ void JZAgentCliServer::applyContextMessage(const string &taskId, const ContextMe
         appendCtxStruct(path, CtxHash, ctxHash);
     }
     m_contextCache[id] = ctx;
+}
+
+bool JZAgentCliServer::clearContextHash(const string &taskId)
+{
+    TaskRecord *r = findTask(taskId);
+    if (!r || r->contextId.empty())
+        return false;
+
+    const string &id = r->contextId;
+    // 用显式记录类型清指纹(空 payload), 不滥用空字符串; 仍然是只追加, 不动历史。
+    // loadContextFile 按 type 分支清掉 ctx.contextHash; 下一轮 cli 回传新 hash 又写回, 自动恢复。
+    appendCtxRecord(contextFile(id), CtxHashClear, JZByteArray());
+    auto it = m_contextCache.find(id);
+    if (it != m_contextCache.end())
+        it->second.contextHash.clear();
+    return true;
 }
 
 void JZAgentCliServer::applyContextSystemPrompt(const string &taskId, const SystemPromptData &data)

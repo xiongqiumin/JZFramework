@@ -623,7 +623,8 @@ a.kpi { text-decoration: none; color: inherit; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .cs-tool pre { margin: var(--jz-sp-2) 0 0; }
-/* 系统提示词弹窗: 技能 / 工具两张清单(跟在 <pre> 后面) */
+/* 系统提示词弹窗: 唯一滚动条在 .jz-dialog__bd 上, pre 自己不滚 */
+.jz-log.cs-sp__prompt { overflow: visible; max-height: none; }
 .cs-sp__h {
   margin: var(--jz-sp-4) 0 var(--jz-sp-2);
   font-size: var(--jz-fs-1);

@@ -1208,7 +1208,7 @@ function renderHead() {
         }
         return '<li><b>' + esc(name) + '</b>' + (rest ? ' — ' + esc(rest) : '') + '</li>';
       }).join('') + '</ul>';
-      let body = '<pre class="jz-log" style="max-height:50vh;overflow:auto">' + esc(j.systemPrompt || '') + '</pre>';
+      let body = '<pre class="jz-log cs-sp__prompt">' + esc(j.systemPrompt || '') + '</pre>';
       body += '<h4 class="cs-sp__h">技能 (' + skills.length + ')</h4>';
       body += skills.length
         ? spList(skills, ['tips'])
@@ -1217,13 +1217,23 @@ function renderHead() {
       body += tools.length
         ? spList(tools, ['description'])
         : '<p class="muted cs-sp__none">没有记录到工具表(改动前的老任务没有上报)</p>';
-      await JzUI.dialog({
+      const action = await JzUI.dialog({
         title: '当前会话系统提示词',
         size: 'lg',
         html: true,             // body 是这里拼的 HTML(内容已 esc); dialog 默认按纯文本放
         body: body,
-        actions: [{ text: '关闭', value: 'close' }]
+        actions: [
+          { text: '忽略上下文指纹', value: 'ignore' },
+          { text: '关闭', value: 'close' }
+        ]
       });
+      if (action === 'ignore')
+      {
+        const r = await postJson(api('tasks/ignore-context-hash'), { taskId: id });
+        if (window.JzUI) JzUI.toast(r.ok ? '已清理上下文指纹，下次发送跳过校验'
+                                         : ('清理失败：' + (r.json.error || '请求失败')),
+                                    r.ok ? 'ok' : 'fail');
+      }
     } catch (e) {
       if (window.JzUI) JzUI.toast(e.message || '读取失败', 'fail');
     } finally {

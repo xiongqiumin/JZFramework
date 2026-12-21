@@ -168,6 +168,8 @@ public:
     // ctxHash 是"这条之后模型会看到的上下文指纹"(只落 CtxHash 记录, 不进历史)
     void applyContextMessage(const std::string &taskId, const ContextMessage &msg,
                              const std::string &ctxHash);
+    // 清掉该会话存档里的指纹: 追加一条空 CtxHash 记录(不改历史), 下次下发 hash 为空 -> cli 跳过校验
+    bool clearContextHash(const std::string &taskId);
     // 系统提示词(含 skills/tools)也落 ctx: 任务记录会被裁, ctx 是唯一真源,
     // 事后拿 taskId 还能回查"这一轮到底给模型发了什么"。⚠ 纯存档: 只写不读回,
     // 不进 ctx 主体(loadContextFile 跳过该记录), 只有网页/排查经 systemPromptRecord 取。

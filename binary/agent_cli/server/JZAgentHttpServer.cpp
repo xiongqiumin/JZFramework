@@ -447,6 +447,18 @@ private:
     JZAgentHttpServer *m_s;
 };
 
+class ApiTaskIgnoreContextHashHandler : public JZHttpHandler
+{
+public:
+    explicit ApiTaskIgnoreContextHashHandler(JZAgentHttpServer *s) : m_s(s) {}
+    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override
+    {
+        m_s->onApiTaskIgnoreContextHash(c, r);
+    }
+private:
+    JZAgentHttpServer *m_s;
+};
+
 // 往前翻事件页("加载更多")
 class ApiTaskEventsHandler : public JZHttpHandler
 {
@@ -4643,7 +4655,6 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
     // 压缩只影响"发给模型的这一段": ctx 文件保留完整历史(聊天记录要用),
     // 取上下文时从最后一条 summary 开始截 —— 摘要在内, 它前面的都是被压缩掉的旧消息。
     trimHistoryToLastSummary(submitCtx);
-
     // 号池借号: 把这次任务要用的端点/token/能力塞进 cliBody["llm"]。
     // 池没配 = 空操作(沿用 llm 清单的老路径, 兼容测试/独立运行)。
     if (!injectTaskLlm(taskId, cliBody, error))
@@ -4784,6 +4795,39 @@ void JZAgentHttpServer::onApiTaskCancel(JZHttpServerClient *client, const JZHttp
     // A2A CancelTask: 返回更新后的 Task, 且**不保证真的取消成功**(可能刚好已跑完)。
     // 状态仍是非终态是对的, 前端要继续跟到终态, 不能自己把徽标改成 canceled。
     respondJson(client, req, 202, m_cliLink->taskJson(*rec));
+}
+
+// 系统提示词弹窗点“忽略上下文指纹”: 直接清掉这条会话 ctx 存档里的 hash。
+// body {"taskId": "..."} 或 ?taskId=...
+void JZAgentHttpServer::onApiTaskIgnoreContextHash(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!requirePost(client, req))
+        return;
+
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
+        return;
+    }
+    string taskId = body.get("taskId", "").asString();
+    if (taskId.empty())
+        taskId = req.queryParam("taskId");
+    if (taskId.empty())
+    {
+        respondJson(client, req, 400, Json::Value("缺少 taskId"));
+        return;
+    }
+    if (!m_cliLink->clearContextHash(taskId))
+    {
+        respondJson(client, req, 404, Json::Value("任务没有可清理的上下文: " + taskId));
+        return;
+    }
+
+    Json::Value ack(Json::objectValue);
+    ack["ok"] = true;
+    ack["taskId"] = taskId;
+    respondJson(client, req, 200, ack);
 }
 
 // 删除历史任务记录: 只删"已经不在跑"的, 在跑的要先取消(删了取消/收尾都找不到记录)。
@@ -5162,6 +5206,7 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     // 管理 API(精确路由, 优先于兜底)
     m_http->addRoute("/api/status", new ApiStatusHandler(this));
     m_http->addRoute("/api/tasks/cancel", new ApiTaskCancelHandler(this));
+    m_http->addRoute("/api/tasks/ignore-context-hash", new ApiTaskIgnoreContextHashHandler(this));
     m_http->addRoute("/api/tasks/delete", new ApiTaskDeleteHandler(this));
     m_http->addRoute("/api/tasks/detail", new ApiTaskDetailHandler(this));
     m_http->addRoute("/api/tasks/events", new ApiTaskEventsHandler(this));

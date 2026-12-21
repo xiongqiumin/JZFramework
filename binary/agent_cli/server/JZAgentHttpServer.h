@@ -223,6 +223,8 @@ public:
     // 控制面: 提交/取消任务(body = POST /task 的字段 + agentId)
     void onApiTasks(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiTaskCancel(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 系统提示词弹窗点“忽略上下文指纹”: 直接清掉 ctx 存档里的 hash, 下次提交跳过校验
+    void onApiTaskIgnoreContextHash(JZHttpServerClient *client, const JZHttpRequest &req);
     // 删除历史任务记录(只允许已结束的; 在跑的必须先取消)
     void onApiTaskDelete(JZHttpServerClient *client, const JZHttpRequest &req);
     // 任务记录(server 侧历史, 落盘 SQLite tasks.db)

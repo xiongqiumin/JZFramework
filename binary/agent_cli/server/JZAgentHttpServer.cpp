@@ -5310,7 +5310,7 @@ static string resolveAgentConfigPath(const JZCliServerAgentConfig &cfg)
         }
     }
     if (path.empty())
-        path = "config.json";
+        path = "cli.json";
 
     const bool isAbs = path[0] == '/' || path[0] == '\\' ||
                        (path.size() > 1 && path[1] == ':');

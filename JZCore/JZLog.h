@@ -8,6 +8,7 @@
 #include "JZFile.h"
 #include "JZEvent.h"
 #include "JZMutex.h"
+#include "JZObject.h"
 
 enum {
     LOG_DEBUG,
@@ -90,7 +91,7 @@ class JZTimer;
 //   "./logs"           -> "./logs"
 JZFRAMEWORK_API std::string jzLogDirOf(const std::string &logFile, const std::string &defaultDir);
 
-class JZFRAMEWORK_API JZLogManager
+class JZFRAMEWORK_API JZLogManager : public JZObject
 {
 public:
     static JZLogManager *instance();

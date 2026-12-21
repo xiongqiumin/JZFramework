@@ -137,10 +137,15 @@ static int logLevelFromEnv()
     return LOG_DEBUG;
 }
 
+static JZLogManager* g_inst = nullptr;
 JZLogManager *JZLogManager::instance()
 {
-    static JZLogManager inst;
-    return &inst;
+    if (!g_inst)
+    {
+        g_inst = new JZLogManager();
+        g_inst->setParent(jzApp);
+    }
+    return g_inst;
 }
 
 JZLogManager::JZLogManager()
@@ -156,10 +161,7 @@ JZLogManager::JZLogManager()
 
 JZLogManager::~JZLogManager()
 {
-    // ⚠ 单例是函数内 static, 析构在 main 之后 —— 那时 JZApplication 通常已经没了
-    // (jzApp == nullptr), 定时器所在的事件循环也没了, 不能再碰它。漏一个定时器
-    // 在退出阶段无所谓。
-    if (jzApp && m_flushTimer)
+    if (m_flushTimer)
     {
         delete m_flushTimer;
         m_flushTimer = nullptr;
@@ -171,6 +173,7 @@ JZLogManager::~JZLogManager()
     m_modules.clear();
 
     g_logEnabled = false;
+    g_inst = nullptr;
 }
 
 JZLogConfig JZLogManager::config()

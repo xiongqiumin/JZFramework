@@ -2,7 +2,7 @@
 //
 // 不再跑 standalone cli 的 HTTP/网页: 直接以源码引用方式把 JZAgentHttpServer 跑在
 // 本进程的一个线程里, 配置一个 inproc cli 作为唯一 worker, WebView2 打开 server 页面。
-// 模型/工作区从 exe 同目录 config.json 读取(兼容旧 selfAgent 平铺字段与 llm.models)。
+// 模型/工作区从 exe 同目录 cli.json 读取(兼容旧 selfAgent 平铺字段与 llm.models)。
 // 失败时退化打开 test_page.html。
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -146,9 +146,9 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
                                      JZCliServerConfig &config,
                                      std::string &error)
 {
-    std::ifstream ifs(exeDir + "/config.json", std::ios::binary);
+    std::ifstream ifs(exeDir + "/cli.json", std::ios::binary);
     if (!ifs) {
-        error = "cannot open config.json";
+        error = "cannot open cli.json";
         return false;
     }
 

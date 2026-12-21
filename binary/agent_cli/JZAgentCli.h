@@ -65,9 +65,9 @@ public:
     //   只影响"看目录/推提示", 不改本进程配置/任务 rootDir。
     void applyWorkspace(const std::string &userId, const std::string &rootDir);
 
-    // 起控制面(managed 模式): JZNetClient 连 server, 上报 hello/心跳, 收 taskSubmit/taskCancel/reset。
-    // 必须在事件循环起来前调用; 未配置 server.host 时什么都不做(standalone)。
-    // ⚠ 独立 HTTP 入口已删除: 任务只从控制面来, 对外不开 HTTP。
+    // 起控制面: JZNetClient 连 server, 上报 hello/心跳, 收 taskSubmit/taskCancel/reset。
+    // 必须在事件循环起来前调用; 未配置 server.host 时什么都不做。
+    // 任务只从控制面来, 对外不开 HTTP。
     void startServerLink();
     bool hubOnline() const;
     JZHubLink *hub() const { return m_hub; }
@@ -202,7 +202,7 @@ protected:
     // userId -> 相对路径 -> kind; 按用户分开, 上报时才能定向推给本人
     std::map<std::string, std::map<std::string, std::string>> m_pendingFiles;
 
-    // 控制面(managed 模式): 到 server 的连接。standalone 下为空。
+    // 控制面: 到 server 的连接。未配置 server.host 时为空。
     JZHubLink *m_hub = nullptr;
 
     // ---- 任务队列(task.queues) ----

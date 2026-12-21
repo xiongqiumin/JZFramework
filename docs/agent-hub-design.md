@@ -212,7 +212,7 @@ void JZAgentHubPacketInit();   // 两边启动时各调一次（在 JZNetPackIni
 | server→cli | `helloAck` | `ok, error, acceptTasks, serverTimeMs` | `ok=false` 断开重连；`acceptTasks=false` 时只上报不接任务（维护模式） |
 | cli→server | `heartbeat` | `busy, round, taskId, nodes` | 5s 一次；**节点上下线/忙闲靠它刷新**，不额外发包 |
 | server→cli | `nodeConfig` | `nodes[]`（name/host/port/token） | 这台 cli 该连哪些 link node。**定义真源在 server**（管理台「CLI」页，落 `data/agents.json`）；`helloAck` 之后立刻发一次，后台改动再推一次，语义是"以这份为准"（一致的连接复用，变了/没了的断开，新的建连） |
-| server→cli | `llmConfig` | `models[]`（name/url/token/contextWindow/thinking/vision）+ `selected / netTimeoutMs / thinking / body` | **模型清单的唯一真源在 server**（`config.json` 的 `llm` 段；配了 `pool` 时由号池的模型声明生成）；`helloAck` 之后立刻发一次（否则 cli 一个模型都没有）。cli 收下后整体替换模型候选，配置文件里不再有 `llm` 段（独立运行/测试仍可写，会被下发值覆盖） |
+| server→cli | `llmConfig` | `models[]`（name/url/token/contextWindow/thinking/vision）+ `selected / netTimeoutMs / thinking / body` | **模型清单的唯一真源在 server**（`server.json` 的 `llm` 段；配了 `pool` 时由号池的模型声明生成）；`helloAck` 之后立刻发一次（否则 cli 一个模型都没有）。cli 收下后整体替换模型候选，配置文件里不再有 `llm` 段（独立运行/测试仍可写，会被下发值覆盖） |
 | server→cli | `taskSubmit` | `taskId` + `/task` 的全部字段（JSON 字符串），含 `llm`（本次任务的模型端点） | 语义与 `POST /task` **完全一致**，cli 直接复用 `submitTask()` |
 | server→cli | `taskCancel` | `taskId` | 只取消**指定**任务（排队或在跑）；取消全部用 `reset{scope:"task"}` |
 | server→cli | `reset` | `scope`（`task` / `history`） | `task` = 取消全部任务；`history` = 只清对话历史 |
@@ -222,7 +222,7 @@ void JZAgentHubPacketInit();   // 两边启动时各调一次（在 JZNetPackIni
 **不做第二套事件语义**：模型在干什么（think / tool_call / verify）这套词已经在 SSE 里定死了，
 packet 里换名字只会让两套 UI 对不上。
 
-**号池（`config.json` 的 `pool` 段，可选）**：配了 `pool.accounts[]` 就启用，否则走上面的
+**号池（`server.json` 的 `pool` 段，可选）**：配了 `pool.accounts[]` 就启用，否则走上面的
 `llm` 清单（兼容旧配置 / 测试）。启用后：
 
 - 一个"号" = 端点 + token + 额度（日/月，单位元）+ 支持的模型清单；每个模型声明
@@ -651,9 +651,9 @@ bot 任务不注册 `node_file`，改用只作用于当前群空间的 `bot_file
 ## 7. 配置（schema）
 
 > 实际生效的字段以实现为准（`--check` 打印的就是它）：server 侧是 `http.*` + `hub.bind/port/token`，
-> cli 侧是 `server.host/port/token/agentId`（**没有** `server.enabled`，`host` 非空即 managed）。
+> cli 侧是 `server.host/port/token/agentId`（**没有** `server.enabled`，`host` 非空即连控制面）。默认配置文件：server 为 `server.json`，cli 为 `cli.json`（都可 `-c` 覆盖）。
 
-### 7.1 server `config.json`
+### 7.1 server `server.json`
 
 ```json
 {
@@ -702,7 +702,7 @@ openssl x509 -req -in certs/server.csr -CA certs/ca.crt -CAkey certs/ca.key -CAc
 #   -days 3650 -out certs/client.crt
 ```
 
-### 7.2 cli `config.json`（managed）
+### 7.2 cli `cli.json`
 
 ```json
 {
@@ -717,19 +717,19 @@ openssl x509 -req -in certs/server.csr -CA certs/ca.crt -CAkey certs/ca.key -CAc
 }
 ```
 
-`server.host` 非空即 managed：**忽略** `http.*`（受控模式不再对外开 HTTP）。
+`server.host` 非空即连控制面：**忽略** `http.*`（不对外开 HTTP）。
 
 `nodes[]` **不在 cli 配置里**（2026-12-11 起）：远端节点的定义真源是 server —— 管理台
 **「CLI」页**（`GET/POST /api/admin/clis`，落 `data/agents.json`，列表只回 `enabled`、token 从不回明文），
 cli 连上控制面后经 `nodeConfig` 包收下。每项对应一个 `link` 模式的 node（node 侧 `mode:"link"`、
 `host/port/token` 与本处一致）；连接方式是 `host:port` + JZNet，不是 `/mcp`。
 
-### 7.3 cli `config.json`（managed）
+### 7.3 cli `cli.json`
 
 独立 HTTP 入口已删除，这里只列仍生效的分组；`http.*` 不再使用。远端节点（本地执行 + 远端
 执行并存）由 server 下发，任务经 `server.*` 控制面进来。
 
-cli 配置分组（两种模式共用，managed 下忽略 `http.*`）：
+cli 配置分组（`http.*` 忽略）：
 
 | 分组 | 关键项 |
 | --- | --- |

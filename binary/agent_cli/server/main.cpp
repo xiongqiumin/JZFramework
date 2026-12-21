@@ -4,7 +4,7 @@
 //   2) 管理一系列 JZAgentCli 实例: 每个作为一个子进程拉起并监管(启停/重启/状态);
 //   3) 收集各 agent 的 stdout/stderr 日志, 提供后台网页 + 管理 API 查询。
 //
-// 配置放在 config.json(默认 exe 同目录, 可用 -c 指定); 命令行只负责:
+// 配置放在 server.json(默认 exe 同目录, 可用 -c 指定); 命令行只负责:
 //   -c 指定配置文件 / --init 生成默认配置 / --check 校验并打印生效配置 / -h 帮助。
 
 #include <stdio.h>
@@ -490,7 +490,7 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
         for (const auto &ac : config.agents)
             jzConsole("    - %s  %s  [inproc] %s%s\n", ac.name.c_str(),
                     ac.enabled ? "[自启]" : "[手动]",
-                    ac.args.empty() ? "(默认 config.json)" : "",
+                    ac.args.empty() ? "(默认 cli.json)" : "",
                     ac.args.empty() ? "" : joinStrings(ac.args, " ").c_str());
     }
 }
@@ -525,11 +525,11 @@ int main(int argc, char *argv[])
 
     string cmdConfig;
     parser.addOption(JZCommandLineOption("--config", "-c",
-        "配置文件路径(默认 exe 同目录 config.json)"), &cmdConfig);
+        "配置文件路径(默认 exe 同目录 server.json)"), &cmdConfig);
 
     bool cmdInit = false;
     parser.addOption(JZCommandLineOption("--init", "",
-        "生成默认 config.json 后退出(不启动)"), &cmdInit);
+        "生成默认 server.json 后退出(不启动)"), &cmdInit);
 
     bool cmdCheck = false;
     parser.addOption(JZCommandLineOption("--check", "",
@@ -550,7 +550,7 @@ int main(int argc, char *argv[])
     }
 
     string configPath = cmdConfig.empty()
-        ? pathJoin(JZPlatform::applicationDirPath(), "config.json")
+        ? pathJoin(JZPlatform::applicationDirPath(), "server.json")
         : cmdConfig;
 
     if (cmdInit)
@@ -661,7 +661,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    jzDebug("JZAgentHttpServer 就绪: %s=%s:%d  hub=%s:%d  agents=%d",
+    jzConsole("JZAgentHttpServer 就绪: %s=%s:%d  hub=%s:%d  agents=%d",
             config.http.sslEnabled ? "https" : "http", config.http.bind.c_str(), config.http.port,
             config.hub.bind.c_str(), config.hub.port, (int)config.agents.size());
 

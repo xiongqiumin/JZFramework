@@ -26,6 +26,7 @@ class JZProcess;
 class JZNodeLink;
 class JZAgentCli;
 class JZVerifySubAgent;
+struct JZNetFileTaskResult;   // FileTrans 回执(定义在 JZNetFileTrans.h)
 
 // ---------------------------------------------------------------------------
 // 公共配置: 宿主(JZAgentCli)读一份, 每个任务(JZAgentCliTask)在 init 时拷一份。
@@ -495,8 +496,9 @@ protected:
     // 事件出口: 统一交给宿主(控制面 / 日志), 任务自己不持有订阅者。
     void pushEvent(const std::string &type, const jz_hub::TaskEventData &data);
 
-    // FileTrans 完成信号: 触发对应 file_sync 工具的 done 回调(taskId, ok, ListDir 结果)
-    void onPublishFinished(int taskId, bool ok, const std::vector<std::string> &list);
+    // FileTrans 完成信号: 触发对应 file_sync 工具的 done 回调。
+    // 结果用 JZNetFileTaskResult 一次带全; error 目前 file_sync 不区分, 留给 node_file 细化。
+    void onPublishFinished(const JZNetFileTaskResult &r);
 
     JZAgentCli *m_cli = nullptr;      // 宿主(通信出口; 不拥有)
     JZCliConfig m_config;             // 进程配置的副本, 任务自足

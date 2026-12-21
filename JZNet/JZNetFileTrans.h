@@ -135,8 +135,18 @@ public:
     int32_t fileIndex;
     std::vector<std::string> fileList;
     std::vector<std::string> fileMd5List;
+    std::string error;   // 失败原因(对端拒绝 / 连接中断), 成功时为空
 };
 typedef std::shared_ptr<JZNetFileTask> JZNetFileTaskPtr;
+
+// 任务完成回执: 一个参数把结果带全, 免得信号参数越加越多。
+struct JZFRAMEWORK_API JZNetFileTaskResult
+{
+    int32_t taskId = 0;
+    bool ok = false;
+    std::string error;                 // 失败原因(连接中断/对端拒绝), 成功时为空
+    std::vector<std::string> fileList; // list_dir 的结果, 其它操作为空
+};
 
 /*
 先发送 JZNetPackFileOperatorReq 建立通道，通道建立后，总是由数据发送方发送 JZNetPackFileReq
@@ -189,10 +199,10 @@ public:
 	bool recvPack(uint64_t net_id,JZNetPackPtr pack);    
 
 jz_signals:
-    // 任务结束(成功/失败/连接关闭)。taskId 是发起方拿到的 task->taskId;
-    // ok=false 时 task->status == JZNetFileTask::Error, 详细原因看 task/日志。
-    // fileList: ListDir 的列目录结果(相对路径), 其它操作为空。
-    JZSignal<int, bool, const std::vector<std::string> &> sigTaskFinished;
+    // 任务结束(成功/失败/连接关闭), 结果用一个 JZNetFileTaskResult 带全。
+    // taskId 是发起方拿到的 task->taskId; ok=false 时 error 给出失败原因
+    // (连接中断 / 对端拒绝原文), fileList 只有 list_dir 有值。
+    JZSignal<const JZNetFileTaskResult &> sigTaskFinished;
 
 protected:
     std::string resolvePath(const std::string &path, int access, std::string &error);

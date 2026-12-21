@@ -239,9 +239,10 @@ private:
     std::string m_nodeList;
     const JZVirtualTerminalConfig *m_policy = nullptr;  // 本机区域权限(与 terminal_run 同一份)
     std::set<JZNodeLink *> m_connected;   // 已接过 sigTaskFinished 的节点(每条连接只连一次)
-    // (节点, FileTrans taskId) -> done(ok, ListDir 结果); 收尾/超时后移除。
+    // (节点, FileTrans taskId) -> done(ok, ListDir 结果, 失败原因); 收尾/超时后移除。
     // ⚠ 每条连接的 FileTrans 各自从 0 计 taskId, 跨节点并发会撞号 —— 必须带上节点作 key。
-    std::map<std::pair<JZNodeLink *, int>, std::function<void(bool, const std::vector<std::string> &)>> m_waits;
+    std::map<std::pair<JZNodeLink *, int>,
+             std::function<void(bool, const std::vector<std::string> &, const std::string &)>> m_waits;
 };
 
 #endif // !JZ_NODE_LINK_H_

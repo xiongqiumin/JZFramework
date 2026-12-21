@@ -871,22 +871,22 @@ void JZNodeFileTool::call(const ToolCall &params)
     if (m_connected.insert(link).second)
     {
         connect(&ft->sigTaskFinished, this,
-                [this, link](int taskId, bool ok, const std::vector<std::string> &list)
+                [this, link](const JZNetFileTaskResult &r)
                 {
                     // 每条连接的 taskId 都从 0 起, 必须带节点身份才能区分并发的跨节点传输
-                    auto it = m_waits.find(std::make_pair(link, taskId));
+                    auto it = m_waits.find(std::make_pair(link, r.taskId));
                     if (it == m_waits.end())
                         return;
-                    std::function<void(bool, const std::vector<std::string> &)> done = it->second;
+                    std::function<void(bool, const std::vector<std::string> &, const std::string &)> done = it->second;
                     m_waits.erase(it);
                     if (done)
-                        done(ok, list);
+                        done(r.ok, r.fileList, r.error);
                 });
     }
 
     const int taskId = task->taskId;
     m_waits[std::make_pair(link, taskId)] = [finish, host, method, local, remote, needLocal](
-                          bool ok, const std::vector<std::string> &list)
+                          bool ok, const std::vector<std::string> &list, const std::string &error)
     {
         // check_md5 的 ok=false 是"两端不一致"(不是传输失败), 得分开说, 否则模型会去查网络
         if (method == "check_md5")
@@ -900,8 +900,14 @@ void JZNodeFileTool::call(const ToolCall &params)
         }
         if (!ok)
         {
-            finish(false, "文件传输失败(node " + host + ", method=" + method +
-                              ", remote=" + remote + ")：节点侧拒绝(越界/不存在)或连接中断");
+            const string prefix = "文件传输失败(node " + host + ", method=" + method +
+                                  ", remote=" + remote + ")：";
+            if (error == "连接中断")
+                finish(false, prefix + "连接中断, 任务未完成(重连后可重试)");
+            else if (!error.empty())
+                finish(false, prefix + "节点侧拒绝: " + error);
+            else
+                finish(false, prefix + "节点侧拒绝(越界/不存在)");
             return;
         }
         if (method == "list_dir")

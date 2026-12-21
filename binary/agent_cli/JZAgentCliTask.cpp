@@ -319,15 +319,15 @@ void JZAgentCliTask::pushEvent(const std::string &type, const jz_hub::TaskEventD
 }
 
 // FileTrans 任务完成信号: 找到对应的 file_sync 回调并触发(成功带 ListDir 结果, 其余为空)
-void JZAgentCliTask::onPublishFinished(int taskId, bool ok, const std::vector<std::string> &list)
+void JZAgentCliTask::onPublishFinished(const JZNetFileTaskResult &r)
 {
-    auto it = m_publishWaits.find(taskId);
+    auto it = m_publishWaits.find(r.taskId);
     if (it == m_publishWaits.end())
         return;
     std::function<void(bool, const std::vector<std::string> &)> done = it->second;
     m_publishWaits.erase(it);
     if (done)
-        done(ok, list);
+        done(r.ok, r.fileList);
 }
 
 void JZAgentCliTask::endLoop()

@@ -440,6 +440,18 @@ void JZLogManager::logFmt(int module_id, int type, const char *format, ...)
     return log(module_id, type, message);
 }
 
+void JZLogManager::console(const std::string &message)
+{
+    // 刻意不查 g_logEnabled / m_logLevel / 模块配置: jzConsole 的语义就是"总是打印"。
+    JZMutexLocker locker(&m_lock);
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "JZLOG", "%s", message.c_str());
+#else
+    printf("%s\n", toConsoleBytes(message).c_str());
+    fflush(stdout);
+#endif
+}
+
 std::string JZLogManager::fatalError()
 {
     return m_fatalError;

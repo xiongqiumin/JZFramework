@@ -119,6 +119,8 @@ public:
 
     void log(int module, int level, const std::string &format);
     void logFmt(int module, int level, const char *format, ...);
+    // 无条件写控制台: 绕过等级/全局开关/模块配置, 不进文件/观察者, 自动补换行并 flush。
+    void console(const std::string &message);
 
     std::string fatalError();
 

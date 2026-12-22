@@ -149,6 +149,9 @@ protected:
     int m_retryMs = 1000;         // 退避(1/2/4/…/30s)
     int64_t m_nextRetryMs = 0;    // 下一次允许重连的时间(ms since epoch)
     int64_t m_connectAtMs = 0;    // 最近一次 connectToNode 发起时间(判断连接中是否卡死)
+    // 保活诊断: 断线时区分"主线程阻塞"(ping 没按时发)和"网络卡"(ping 准时发但 node 没收到)
+    int64_t m_lastPingSendMs = 0; // 最近一次 sendPing 的本地时间
+    int64_t m_lastPongRecvMs = 0; // 最近一次收到 pong 的本地时间
     // 连接代际: 每次 onConnected 自增。hello 的 3s 超时/日志都要先比对它 ——
     // 否则旧连接的定时器可能在新连接刚建好时触发, 把新连接掐掉。
     int m_connGen = 0;

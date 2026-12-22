@@ -20,6 +20,8 @@
 	JZJSSerialPortModule.cpp
 	JZJSCoreModule.h
 	JZJSCoreModule.cpp
+	JZJSFileScope.h
+	JZJSFileScope.cpp
 	JZJSqliteModule.h
 	JZJSqliteModule.cpp
 	JZJSModbusModule.h

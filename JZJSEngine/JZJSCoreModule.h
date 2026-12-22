@@ -73,6 +73,8 @@ public:
 protected:
     JSValue makeUint8Array(const JZByteArray& data);
     JSValue throwError(const std::string& msg);
+    // 文件范围判定: 权限不足时抛 JS 异常(EACCES)并返回 true
+    bool denyIfNotAllowed(const std::string& path, int need);
 
     JZFile* fileByFd(int fd);   // 无效 fd 返回 nullptr
 

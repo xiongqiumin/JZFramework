@@ -15,6 +15,7 @@
 #include "JZByteArray.h"
 #include "JZMutex.h"
 #include "JZJSType.h"
+#include "JZJSFileScope.h"
 #include "JZObject.h"
 #include "JZMeta.h"   // JZ_DECLARE_METATYPE(见下面的 JZJSValuePtr 注册)
 
@@ -185,6 +186,15 @@ public:
 
     void setWorkDir(const std::string& dir);
     void setLibraryDir(const std::vector<std::string>& dirs);  // 模块加载额外查找目录(优先级低于 workDir)
+
+    // ---- 文件范围(目录边界 + 权限位, 默认不限制) ----
+    // 宿主显式 setFileScope() 打开后, __jz.core 的 file/dir 操作与全局 fs.readString
+    // 在权限不足时抛 JS 异常(EACCES); 引擎内部加载脚本/模块不受此限制。
+    // worker 引擎继承主引擎的范围(见 doSpawnWorker)。
+    void setFileScope(const jzjs::FileScopeConfig& scope) { m_fileScope = scope; }
+    const jzjs::FileScopeConfig& fileScope() const { return m_fileScope; }
+    // 解析相对路径(基于进程当前目录, 与 JZFile::open 一致)后判定权限; 失败回填 error。
+    bool checkFileAccess(const std::string& path, int need, std::string& error) const;
 
     // ---- 启动参数(argv) ----
     // 宿主传给**被跑的脚本**的那一段参数: code_runtime 命令行 `--` 之后的一切、容器
@@ -688,6 +698,7 @@ protected:
     std::string m_workDir;
     std::string m_appFile;    // 入口脚本绝对路径(见 appFilePath); 空 = 没加载过脚本
     std::vector<std::string> m_libraryDirs;   // 模块加载时额外查找的根目录列表
+    jzjs::FileScopeConfig m_fileScope;        // 文件访问范围(默认不限制)
     std::vector<std::string> m_args;          // 宿主给的启动参数 = argv[2..](见 setArgs)
     JSValue m_processArgv;                    // 全局 process.argv 那个数组(就地改, 保 identity)
 

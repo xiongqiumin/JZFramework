@@ -338,6 +338,13 @@ public:
 
         path = engine->fullPath(path);
 
+        std::string accessError;
+        if (!engine->checkFileAccess(path, jzjs::FileAccess::Read, accessError))
+        {
+            JS_ThrowTypeError(ctx, "%s", accessError.c_str());
+            return JS_EXCEPTION;
+        }
+
         JZFile file;
         if (!file.open(path.c_str(), "rb"))
             return engine->makeOpenFileError(path);
@@ -1467,6 +1474,18 @@ std::string JZJSEngine::fullPath(std::string& path)
 {
     JZDir dir(m_workDir);
     return dir.absoluteFilePath(path);
+}
+
+bool JZJSEngine::checkFileAccess(const std::string& path, int need, std::string& error) const
+{
+    error.clear();
+    if (!m_fileScope.enabled || need == jzjs::FileAccess::None)
+        return true;
+
+    std::string abs = jzjs::normalizePath(path);
+    if (abs.empty() || (abs[0] != '/' && !(abs.size() >= 2 && abs[1] == ':')))
+        abs = jzjs::normalizePath(JZDir::currentPath() + "/" + abs);
+    return jzjs::checkFileAccess(m_fileScope, abs, need, error);
 }
 
 int JZJSEngine::status()
@@ -3899,6 +3918,7 @@ int JZJSEngine::doSpawnWorker(const std::string& entry, const JZByteArray& worke
     // 最后一个实参 = 主引擎: worker 线程起来后要拿它 attachWorkerEngine(否则消息投不进来)。
     // doSpawnWorker 一定跑在主引擎上(spawnWorker 已经做过 this/mainEngine 的收敛)。
     t->setup(id, parentId, entry, workerData, workDir, libraryDirs, this);
+    t->setFileScope(m_fileScope);
 
     {
         JZMutexLocker lock(&m_workerMutex);

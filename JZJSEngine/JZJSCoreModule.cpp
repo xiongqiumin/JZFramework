@@ -4,6 +4,7 @@
 #include <random>
 
 #include "JZJSBind.h"
+#include "JZJSFileScope.h"
 #include "JZUuid.h"
 #include "JZCrypto.h"
 
@@ -27,6 +28,17 @@ JSValue JZJSCoreModule::throwError(const std::string& msg)
 {
     JSContext* ctx = m_engine->context();
     return JS_ThrowTypeError(ctx, "%s", msg.c_str());
+}
+
+bool JZJSCoreModule::denyIfNotAllowed(const std::string& path, int need)
+{
+    if (!m_engine)
+        return false;
+    std::string error;
+    if (m_engine->checkFileAccess(path, need, error))
+        return false;
+    throwError(error);
+    return true;
 }
 
 static std::string jsValueToString(JSContext* ctx, JSValue v)
@@ -75,16 +87,23 @@ bool JZJSCoreModule::jsValueToBytes(JSContext* ctx, JSValue v, JZByteArray& out)
 // ======================================================================
 bool JZJSCoreModule::fileExists(const std::string& path)
 {
+    if (denyIfNotAllowed(path, jzjs::FileAccess::Read))
+        return false;
     return JZFileInfo::exists(path);
 }
 
 bool JZJSCoreModule::fileRemove(const std::string& path)
 {
+    if (denyIfNotAllowed(path, jzjs::FileAccess::Write))
+        return false;
     return JZFile::remove(path);
 }
 
 JSValue JZJSCoreModule::fileCopy(const std::string& from, const std::string& to, bool force)
 {
+    if (denyIfNotAllowed(from, jzjs::FileAccess::Read) ||
+        denyIfNotAllowed(to, jzjs::FileAccess::Write))
+        return JS_EXCEPTION;
     std::string error;
     if (!JZFile::copy(from, to, force, &error))
         return throwError(error);
@@ -93,6 +112,9 @@ JSValue JZJSCoreModule::fileCopy(const std::string& from, const std::string& to,
 
 JSValue JZJSCoreModule::fileRename(const std::string& from, const std::string& to)
 {
+    if (denyIfNotAllowed(from, jzjs::FileAccess::Read | jzjs::FileAccess::Write) ||
+        denyIfNotAllowed(to, jzjs::FileAccess::Write))
+        return JS_EXCEPTION;
     std::string error;
     if (!JZFile::rename(from, to, &error))
         return throwError(error);
@@ -101,6 +123,9 @@ JSValue JZJSCoreModule::fileRename(const std::string& from, const std::string& t
 
 JSValue JZJSCoreModule::dirCopy(const std::string& src, const std::string& dst, bool force)
 {
+    if (denyIfNotAllowed(src, jzjs::FileAccess::Read) ||
+        denyIfNotAllowed(dst, jzjs::FileAccess::Write))
+        return JS_EXCEPTION;
     std::string error;
     if (!JZDir::copyRecursively(src, dst, force, &error))
         return throwError(error);
@@ -109,6 +134,8 @@ JSValue JZJSCoreModule::dirCopy(const std::string& src, const std::string& dst, 
 
 JSValue JZJSCoreModule::readFile(const std::string& path)
 {
+    if (denyIfNotAllowed(path, jzjs::FileAccess::Read))
+        return JS_EXCEPTION;
     JZFile f;
     if (!f.open(path, "rb"))
         return throwError("ENOENT: no such file or directory, open '" + path + "'");
@@ -119,6 +146,8 @@ JSValue JZJSCoreModule::readFile(const std::string& path)
 
 JSValue JZJSCoreModule::writeFile(const std::string& path, JSValue data, bool append)
 {
+    if (denyIfNotAllowed(path, jzjs::FileAccess::Write))
+        return JS_EXCEPTION;
     JZByteArray buf;
     if (!jsValueToBytes(m_engine->context(), data, buf))
         return throwError("ERR_INVALID_ARG_TYPE: data must be string, Uint8Array or ArrayBuffer");
@@ -132,6 +161,8 @@ JSValue JZJSCoreModule::writeFile(const std::string& path, JSValue data, bool ap
 
 Json::Value JZJSCoreModule::stat(const std::string& path)
 {
+    if (denyIfNotAllowed(path, jzjs::FileAccess::Read))
+        return Json::Value();
     JZFileInfo fi(path);
     if (!fi.exists())
         return Json::Value();
@@ -145,6 +176,8 @@ Json::Value JZJSCoreModule::stat(const std::string& path)
 
 Json::Value JZJSCoreModule::dirEntryList(const std::string& path)
 {
+    if (denyIfNotAllowed(path, jzjs::FileAccess::Read))
+        return Json::Value();
     JZDir d(path);
     if (!d.exists())
         return Json::Value();
@@ -165,18 +198,24 @@ Json::Value JZJSCoreModule::dirEntryList(const std::string& path)
 
 bool JZJSCoreModule::dirMkdir(const std::string& path, bool recursive)
 {
+    if (denyIfNotAllowed(path, jzjs::FileAccess::Write))
+        return false;
     JZDir d;
     return recursive ? d.mkpath(path) : d.mkdir(path);
 }
 
 bool JZJSCoreModule::dirRmdir(const std::string& path)
 {
+    if (denyIfNotAllowed(path, jzjs::FileAccess::Write))
+        return false;
     JZDir d;
     return d.rmdir(path);
 }
 
 bool JZJSCoreModule::dirRemove(const std::string& path, bool recursive)
 {
+    if (denyIfNotAllowed(path, jzjs::FileAccess::Write))
+        return false;
     JZFileInfo fi(path);
     JZDir d(path);
     if (fi.exists() && fi.isDir())
@@ -199,6 +238,19 @@ JZFile* JZJSCoreModule::fileByFd(int fd)
 
 int JZJSCoreModule::fdOpen(const std::string& path, const std::string& mode)
 {
+    int need = jzjs::FileAccess::None;
+    for (char c : mode)
+    {
+        if (c == 'r')
+            need |= jzjs::FileAccess::Read;
+        else if (c == 'w' || c == 'a' || c == '+' || c == 'x')
+            need |= jzjs::FileAccess::Write;
+    }
+    if (need == jzjs::FileAccess::None)
+        need = jzjs::FileAccess::Read;
+    if (denyIfNotAllowed(path, need))
+        return -1;
+
     std::unique_ptr<JZFile> f(new JZFile());
     if (!f->open(path, mode))
         return -1;

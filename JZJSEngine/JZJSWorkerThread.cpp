@@ -118,6 +118,7 @@ bool JZJSWorkerThread::buildEngine()
     JZJSEngine* engine = new JZJSEngine();
     engine->setWorkDir(m_workDir);
     engine->setLibraryDir(m_libraryDirs);
+    engine->setFileScope(m_fileScope);
     engine->init();
     // 关键: init() 会让"第一个 init 的引擎"把自己当主引擎 —— worker 引擎必须被显式纠正成
     // "主引擎是主线程那个", 否则 worker 里 postTo(0, ...) 会投回自己(spawnWorker/postToWorker

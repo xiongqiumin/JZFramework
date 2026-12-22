@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "JZByteArray.h"
+#include "JZJSFileScope.h"
 #include "JZSemaphore.h"
 #include "JZThread.h"
 
@@ -70,6 +71,9 @@ public:
                const std::string& workDir, const std::vector<std::string>& libraryDirs,
                JZJSEngine* main = nullptr);
 
+    // 继承主引擎的文件范围(在创建线程前调用)
+    void setFileScope(const jzjs::FileScopeConfig& scope) { m_fileScope = scope; }
+
     int workerId() const { return m_id; }
     int parentWorkerId() const { return m_parentId; }
     const std::string& entry() const { return m_entry; }
@@ -110,6 +114,7 @@ private:
     JZByteArray m_workerData;
     std::string m_workDir;
     std::vector<std::string> m_libraryDirs;
+    jzjs::FileScopeConfig m_fileScope;
 
     JZJSEngine* m_main;        // 主引擎(worker 表在那儿; 见 setup 的 main 参数)
     JZJSEngine* m_engine;

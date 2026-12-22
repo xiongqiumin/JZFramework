@@ -350,7 +350,7 @@ void JZHttpStaticFiles::onNetEvent(JZHttpServerClient* client, JZNetResEvent *ev
         s >> write_size;
 
         it->second.pendingSize -= write_size;
-        if (it->second.pendingSize == 0)
+        if (it->second.pendingSize <= 0)
             writeStreamFile(client);
     }
 }
@@ -380,10 +380,20 @@ void JZHttpStaticFiles::writeStreamFile(JZHttpServerClient* client)
     if (it == m_streams.end())
         return;
 
-    int size = it->second.file.read(m_streamBuffer.data(), m_streamBuffer.size());
+    // 只读本次响应剩余字节: fread 会读满缓冲区直到文件尾, Range 响应(remainSize < 缓冲区)
+    // 若不加限制就会多发数据、remainSize 变负, is_last 永远不为 true → 不发 Net_HttpReplyFinish
+    // → mongoose 的 c->is_resp 一直为 1, keep-alive 连接上后续请求全部超时。
+    int toRead = std::min(it->second.remainSize, (int)m_streamBuffer.size());
+    if (toRead <= 0)
+    {
+        client->write("", 0, true);
+        closeStreamFile(client);
+        return;
+    }
+    int size = it->second.file.read(m_streamBuffer.data(), toRead);
     it->second.pendingSize += size;
     it->second.remainSize -= size;
-    bool is_last = (it->second.remainSize == 0);
+    bool is_last = (size <= 0 || it->second.remainSize <= 0);
     client->write(m_streamBuffer.data(), size, is_last);
     if (is_last)
         closeStreamFile(client);   // 流式发送结束，清理该连接状态

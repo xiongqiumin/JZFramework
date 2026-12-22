@@ -1,30 +1,25 @@
 # ---------------------------------------------------------------------------
 # agent_cli 的测试(与 binary/code_agent/test 同套路: 测试放各自的 test/ 子目录, 自己注册 ctest)
 #
-#   test_loop_primes.py —— 无人值守端到端(需要真实模型 + 本机 python, 跑几分钟):
-#       agent_loop.py 拉起 agent_cli(HTTP) 并逐轮 POST /task; 验证程序门控 + 每轮验证通过后
-#       备份(只复制, 不碰 git) + [loop-stop] 收工 + 收工后的外部复验。
-#       用例是质数筛: N 每轮随机取, 参考值由验证程序现场算 ⇒ 判定就是"两个整数相等",
-#       比"算圆周率再比字符串前缀"那种判定硬, 也没法把答案写死。
-#       因为慢且依赖本地模型, 聚合用例挂 llm 标签(不混进快速回归):
-#           ctest -C Debug -R agent_cli.test_agent_cli -L llm --output-on-failure
-#   模型配置**不在代码/脚本里写死**: 读 agent_cli.exe 同目录的 test_llm.json(见同目录的
-#   test_llm.json 模板, 构建时按"缺失才铺"拷到 exe 目录); 临时换端点用同名命令行参数
-#   (--model-url/--model-name/--model-token) 覆盖。
+#   test_loop_primes.py —— 无人值守端到端(需要真实模型写出 solve.py, 假 LLM 固定回
+#   「任务已成功」无法完成质数筛验证), 不进 ctest, 有真模型端点时手动跑:
+#       python test_loop_primes.py --agent-cli <agent_cli.exe>
+#   模型配置读 agent_cli.exe 同目录的 test_llm.json(模板见同目录); 临时换端点用
+#   --model-url/--model-name/--model-token 覆盖。
 #
 #   primes_verify.py —— 上面那个用例的验证程序(也是"验证程序该长什么样"的模板):
 #       由 test_loop_primes.py / agent_loop.py 作为 verify_cmd 传进去, 不作为独立 ctest 条目。
 #
 # ---------------------------------------------------------------------------
-# ---- ctest: 一个区域一条, 由 run_all.py 顺序拉起各子用例 ----
-# 子用例各自独立(临时目录/端口/退出码), 聚合只收 CTest 粒度; LLM 那条仍带 llm 标签。
+# ---- ctest: 一个区域一条, 由 run_all.py 顺序拉起各子用例(全部用内置 mock/fake LLM) ----
+# 子用例各自独立(临时目录/端口/退出码), 聚合只收 CTest 粒度。
 add_test(NAME agent_cli.test_agent_cli
          COMMAND ${JZ_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_all.py
                  --agent-cli $<TARGET_FILE:agent_cli>
                  --agent-node $<TARGET_FILE:agent_node>
                  --agent-server $<TARGET_FILE:agent_cli_server>)
 set_tests_properties(agent_cli.test_agent_cli PROPERTIES
-                     TIMEOUT 4200 LABELS "llm;agent_cli" RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+                     TIMEOUT 600 LABELS "agent_cli" RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 
 # ⛔ 2026-11-13 移除两个 ctest 用例(脚本保留, 可手动跑): 断言停在旧模型, 全量重构后一直红。
 #   test_a2a_flow.py    —— 断言旧 webui 文案("Agent 台账")和已删除的 /new 页;

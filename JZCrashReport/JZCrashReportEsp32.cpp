@@ -24,13 +24,6 @@ struct JZCrashReportEsp32Record
 };
 static RTC_NOINIT_ATTR JZCrashReportEsp32Record s_crashRecord = {0};
 
-// 平台内部实现(与 Windows/Linux 分支对称)
-class JZCrashReportImpl
-{
-public:
-    JZCrashCallback callback = nullptr;
-};
-
 // 自定义 panic 回调。
 // 注意: 此函数在 panic 上下文执行(中断关闭、部分场景 cache 已关闭),
 // 因此只做"轻量、IRAM 安全"的操作: 把崩溃签名写入 RTC_NOINIT 内存,
@@ -120,23 +113,6 @@ JZOptional<JZCrashReport> JZCrashReportManager::takePendingReport()
     // 清除标志, 避免重复上报。
     s_crashRecord.magic = 0;
     return JZOptional<JZCrashReport>::Some(std::move(rpt));
-}
-
-// ==================== 管理类(分平台实现) ====================
-JZCrashReportManager::JZCrashReportManager()
-{
-    d = new JZCrashReportImpl();
-}
-
-JZCrashReportManager::~JZCrashReportManager()
-{
-    delete d;
-}
-
-JZCrashReportManager *JZCrashReportManager::instance()
-{
-    static JZCrashReportManager inst;
-    return &inst;
 }
 
 void JZCrashReportManager::init(JZCrashCallback callback)

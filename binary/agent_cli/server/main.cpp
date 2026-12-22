@@ -583,7 +583,7 @@ int main(int argc, char *argv[])
 
     // 崩溃报告: 符号化堆栈 + minidump 写到 <exe目录>/crash/, 同时打到 stderr。
     // 之前没有它时, 崩溃只能从 WER 里看到 "MSVCP140D.dll + 0x2299c" 这种 dll 偏移, 定位不了。
-    JZCrashReportManager::instance()->init([](JZCrashReport rpt) {
+    JZCrashReportManager::instance()->init([](const JZCrashReport &rpt) {
         fprintf(stderr, "[crash] %s\n%s\n", rpt.msg.c_str(), rpt.stack.c_str());
         fflush(stderr);
     });

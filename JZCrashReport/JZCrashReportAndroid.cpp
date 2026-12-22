@@ -8,9 +8,8 @@
 //   3) crash 目录在 init() 里算好并缓存 —— 信号处理器里只做 async-signal-safe 的
 //      open/write, 不碰 std::string/JZPlatform(那里面有内存分配与 jzApp 依赖)。
 //
-// 栈符号化: 设备上没有 /usr/bin/addr2line, JZCrashReportManager::makeReport()
-// 的 parseCrashReport() 会返回 None, 自动 fallback 到原始 backtrace 文本 ——
-// 需要在开发机上用 ndk-stack 解析, 与 Linux 版的离线符号化流程一致。
+// 栈符号化: 设备侧不做符号化, makeReport() 直接输出原始 backtrace 文本 ——
+// 需要在开发机上用 tools/crash_parser.py 或 ndk-stack 离线解析, 与 Linux 版一致。
 //
 // ⚠ 尚未编译验证(本机无 NDK/android.jar)。
 // =============================================================================
@@ -62,20 +61,17 @@ struct JzAndroidFrameWalker<0>
 
 } // namespace
 
-// 内部实现类(与 Windows/Linux 版同构, d 指针由公共头前置声明)。
-class JZCrashReportImpl
-{
-public:
-    JZCrashCallback callback = nullptr;
-    string crashDir;          // init() 时缓存, 信号处理器里只读
+namespace {
 
-    string getStackTrace()
+string getStackTrace()
     {
 #if defined(__ANDROID_API__) && __ANDROID_API__ >= 33
         const int MAX_STACK = 30;
         void* buffer[MAX_STACK];
         int n = backtrace(buffer, MAX_STACK);
         char** syms = backtrace_symbols(buffer, n);
+        if (!syms)
+            return string();
 
         string stack;
         for (int i = 0; i < n; ++i) {
@@ -90,8 +86,9 @@ public:
         JzAndroidFrameWalker<7>::collect(stack);
         return stack;
 #endif
-    }
-};
+}
+
+} // namespace
 
 // 写文件: 信号处理器里只用 open/write/close(async-signal-safe)。
 static void androidWriteCrashLog(const char* dir, const char* text, int len)
@@ -127,7 +124,7 @@ void JZCrashReportSignalHandler(int sig)
     report.assert = JZLogManager::instance()->fatalError();
     report.signal = sig;
     report.msg = buf;
-    report.stack = impl->getStackTrace();
+    report.stack = getStackTrace();
 
     // 文本报告(与 Windows 版 writeAll 同格式), 落盘到应用数据目录。
     string text = string("=== crash ===\n") + report.msg + "\n" + report.stack + "=============\n";
@@ -143,22 +140,6 @@ void JZCrashReportSignalHandler(int sig)
     sigemptyset(&defaultAction.sa_mask);
     sigaction(sig, &defaultAction, nullptr);
     kill(getpid(), sig);
-}
-
-JZCrashReportManager::JZCrashReportManager()
-{
-    d = new JZCrashReportImpl();
-}
-
-JZCrashReportManager::~JZCrashReportManager()
-{
-    delete d;
-}
-
-JZCrashReportManager* JZCrashReportManager::instance()
-{
-    static JZCrashReportManager inst;
-    return &inst;
 }
 
 void JZCrashReportManager::init(JZCrashCallback callback)

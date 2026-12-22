@@ -14,12 +14,6 @@
 //   - 最后回调上层(可再打日志/上报)。
 // 注意: 这里运行在崩溃上下文里, 尽量只用 Win32 API, 不做可能再次崩溃的重活。
 
-class JZCrashReportImpl
-{
-public:
-    JZCrashCallback callback = nullptr;
-};
-
 // 定义在文件末尾; 异常过滤器要先声明
 void JZCrashReportSignalHandler(int sig);
 
@@ -244,22 +238,6 @@ void JZCrashReportSignalHandler(int sig)
     auto d = JZCrashReportManager::instance()->d;
     if (d && d->callback)
         d->callback(report);
-}
-
-JZCrashReportManager::JZCrashReportManager()
-{
-    d = new JZCrashReportImpl();
-}
-
-JZCrashReportManager::~JZCrashReportManager()
-{
-    delete d;
-}
-
-JZCrashReportManager *JZCrashReportManager::instance()
-{
-    static JZCrashReportManager inst;
-    return &inst;
 }
 
 void JZCrashReportManager::init(JZCrashCallback callback)

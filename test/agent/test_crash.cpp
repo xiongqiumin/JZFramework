@@ -16,7 +16,7 @@ int main(int argc, char **argv)
 
     JZApplication app;
 
-    JZCrashReportManager::instance()->init([](JZCrashReport report) {
+    JZCrashReportManager::instance()->init([](const JZCrashReport &report) {
         fprintf(stderr, "[crash] %s\n%s\n", report.msg.c_str(), report.stack.c_str());
         fflush(stderr);
     });

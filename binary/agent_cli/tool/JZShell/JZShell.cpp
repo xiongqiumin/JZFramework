@@ -1437,8 +1437,10 @@ vector<string> JZShell::expandWord(const Word &w, string *error, bool splitField
             base = pattern.substr(slash + 1);
         }
         string listDir = absolutePath(dir.empty() ? "." : dir);
+        // 按 bash 语义: glob 匹配目录项名字, 不限类型。用 AllEntries 才能匹配到
+        // /dev 下的字符设备(如 pcie-rkep-*)、符号链接、管道 —— Files|Dirs 会漏掉它们。
         vector<JZFileInfo> entries =
-            JZDir(listDir).entryInfoList(JZDir::Files | JZDir::Dirs | JZDir::NoDotAndDotDot, JZDir::SortName);
+            JZDir(listDir).entryInfoList(JZDir::AllEntries | JZDir::NoDotAndDotDot, JZDir::SortName);
         vector<string> hits;
         for (const JZFileInfo &e : entries)
         {

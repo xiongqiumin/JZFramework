@@ -331,6 +331,10 @@ a.kpi { text-decoration: none; color: inherit; }
   user-select: none; -webkit-user-select: none;
   position: sticky; left: 0; background: var(--jz-panel);
 }
+/* 无法预览(二进制/读取失败): 提示在正文区居中显示 */
+.prev-body.is-empty {
+  display: flex; align-items: center; justify-content: center;
+}
 .prev-body {
   flex: 1; min-height: 0;
   margin: var(--jz-sp-2) var(--jz-sp-3) var(--jz-sp-3);
@@ -685,6 +689,7 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 .cs-tool__dot.fail { background: var(--jz-fail); }
 .cs-step--verify .jz-step__tag { color: var(--jz-warn); }
 .cs-step--error .jz-step__tag { color: var(--jz-fail); }
+.cs-verify { display: flex; flex-direction: column; gap: var(--jz-sp-3); }
 .cs-verify-out { margin: var(--jz-sp-1) 0 0 var(--jz-sp-3); }
 
 /* 状态圆点 */

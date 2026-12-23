@@ -864,10 +864,11 @@ function blockHtml(b, key, open) {
     const verdict = b.passed ? '通过' : ('未通过' + (b.exit != null ? '（退出码 ' + esc(String(b.exit)) + '）' : ''));
     const label = (b.output || '').indexOf('[LLM 验证]') === 0 ? 'LLM 验证' : '验证命令';
     const round = (Number(b.round) || 0) + 1;
-    return `<div class="jz-step cs-step--verify"><span class="jz-step__dot"></span>
+    // 单根容器(patchChildren 要求每项单根), 内部 gap 与 .cs-conv 一致, 视觉等价
+    return `<div class="cs-verify"><div class="jz-step cs-step--verify"><span class="jz-step__dot"></span>
         <span class="jz-step__tag">验证 ${round}</span>
         <div class="jz-step__body">${esc(label + ' · ' + verdict)}</div>
-      </div>${b.output ? `<pre class="jz-log cs-verify-out">${esc(b.output)}</pre>` : ''}`;
+      </div>${b.output ? `<pre class="jz-log cs-verify-out">${esc(b.output)}</pre>` : ''}</div>`;
   }
   const txt = String(b.text == null ? '' : b.text);
   return `<div class="jz-step cs-step--${esc(b.type || 'event')}">
@@ -876,41 +877,63 @@ function blockHtml(b, key, open) {
       <div class="jz-step__body">${esc(txt.length > 900 ? txt.slice(0, 900) + ' …' : txt)}</div>
     </div>`;
 }
-function convHtml(t) {
+/* 会话区 = 外壳(.cs-task) + 一组 keyed 块(.cs-conv)。
+   块列表交给 JZ.patchChildren 做单向 diff, 未变块的 DOM 不碰 —— 工具块上的
+   「复制」按钮 hover 态、折叠态、滚动位置都保住, 流式接收时不再整屏闪。
+   TOOL_OUT 只在切换任务时清空, 同任务内由 blockHtml 增量补写。 */
+function convItems(t) {
   const id = taskId(t);
   const running = isRunning(t);
-  TOOL_OUT = {};                 // 整块重画, 输出表跟着重建
   const blocks = groupEvents(t);
   const hasReply = blocks.some(b => b.kind === 'reply');
   const hasVerify = blocks.some(b => b.kind === 'verify');
-  const body = blocks.map((b, i) => {
+  const items = blocks.map((b, i) => {
     const key = id + ':' + (b.key != null ? b.key : i);
-    return blockHtml(b, key, !!AG.openMap[key]);
-  }).join('');
-
-  let inner = body;
-  if (!inner) {
-    inner = running
+    return { key, html: blockHtml(b, key, !!AG.openMap[key]) };
+  });
+  if (!items.length) {
+    const key = id + ':__empty';
+    items.push({ key, html: running
       ? `<div class="jz-bubble cs-live"><span class="cs-dot cs-dot--run"></span>${esc(stateText(t))}…</div>`
-      : `<div class="jz-bubble" style="color:var(--jz-muted)">（没有过程记录）</div>`;
+      : `<div class="jz-bubble" style="color:var(--jz-muted)">（没有过程记录）</div>` });
   }
   // 历史任务(cli 的 recent)没有逐轮事件: 用最终回复/验证输出兜底
   const finalReply = (!running && !hasReply) ? replyText(t) : '';
-  if (finalReply) inner += `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(finalReply)}</div></div>`;
+  if (finalReply) items.push({ key: id + ':__final',
+    html: `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(finalReply)}</div></div>` });
   const vout = (!running && !hasVerify) ? verifyText(t) : '';
-  if (vout) inner += `<details class="cs-tool"><summary>验证输出${TOOL_CHEV}</summary><pre class="jz-log">${esc(vout)}</pre></details>`;
-
-  const err = !running ? statusMessage(t) : '';
+  if (vout) items.push({ key: id + ':__vout',
+    html: `<details class="cs-tool"><summary>验证输出${TOOL_CHEV}</summary><pre class="jz-log">${esc(vout)}</pre></details>` });
+  return items;
+}
+function convTailHtml(t) {
+  const err = !isRunning(t) ? statusMessage(t) : '';
   const metaTxt = taskMetaText(t);
-  return `<div class="cs-task" data-task="${esc(id)}">
-    <div class="cs-conv">${inner}</div>
-    ${err ? `<div class="jz-msg jz-msg--error"><div class="jz-bubble">${esc(err)}</div></div>` : ''}
-    <div class="jz-msg__meta cs-task__meta">
+  return {
+    err: err ? `<div class="jz-msg jz-msg--error"><div class="jz-bubble">${esc(err)}</div></div>` : '',
+    meta: `<div class="jz-msg__meta cs-task__meta">
       <span class="jz-badge ${BADGE[stateOf(t)] || ''}">${esc(stateText(t))}</span>
       ${metaTxt ? `<span title="${esc(taskUsageTip(t))}">${esc(metaTxt)}</span>` : ''}
       ${taskContextRing(t)}
-    </div>
+    </div>`
+  };
+}
+function convShellHtml(t) {
+  const tail = convTailHtml(t);
+  return `<div class="cs-task" data-task="${esc(taskId(t))}">
+    <div class="cs-conv"></div>${tail.err}${tail.meta}
   </div>`;
+}
+/* 外壳尾部(error / meta)不含 hover 复制按钮, 按 html 缓存增量替换即可 */
+function setHtmlMarked(el, html) {
+  if (el && el.__jzHtml === html) return el;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = html;
+  const fresh = wrap.firstElementChild;
+  if (!fresh || !el) return el;
+  fresh.__jzHtml = html;
+  el.parentNode.replaceChild(fresh, el);
+  return fresh;
 }
 function welcomeHtml() {
   return `<div class="jz-empty cs-welcome">
@@ -1095,52 +1118,89 @@ function renderTask(force, scrollMode) {
   AG.sig = sig;
 
   if (!t) { box.innerHTML = welcomeHtml(); updateJumpLatest(); return; }
+  const id = taskId(t);
   const prevTop = box.scrollTop;
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
-  box.innerHTML = convHtml(t);
+
+  // 外壳按任务复用; 只有切换任务时才整块换, 同任务内只 patch 内部块
+  let shell = box.querySelector('.cs-task');
+  if (!shell || shell.dataset.task !== id) {
+    TOOL_OUT = {};
+    box.innerHTML = convShellHtml(t);
+    shell = box.querySelector('.cs-task');
+    ensureThreadDelegates(box);
+  }
+  const conv = shell.querySelector('.cs-conv');
+  const patch = JZ.patchChildren(conv, convItems(t));
+  // 尾部(error / meta)不含 hover 按钮, 缓存增量换
+  const tail = convTailHtml(t);
+  const metaEl = shell.querySelector('.cs-task__meta');
+  if (metaEl) setHtmlMarked(metaEl, tail.meta);
+  let errEl = shell.querySelector('.jz-msg--error');
+  if (tail.err) {
+    if (errEl) setHtmlMarked(errEl, tail.err);
+    else {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = tail.err;
+      const fresh = wrap.firstElementChild;
+      fresh.__jzHtml = tail.err;
+      shell.insertBefore(fresh, metaEl);
+    }
+  } else if (errEl) errEl.remove();
+  if (patch.changed) observeAutoLoad(box);
+
   // 更早的事件还没加载: 顶部给一个"加载更多"(服务端一页 200 条, 起点对齐到 user_msg)
   const left = olderLeft(t);
+  let more = box.querySelector(':scope > .thread-more');
   if (left > 0) {
-    const more = document.createElement('button');
-    more.className = 'thread-more';
-    more.type = 'button';
+    if (!more) {
+      more = document.createElement('button');
+      more.className = 'thread-more';
+      more.type = 'button';
+      box.insertBefore(more, shell);
+    }
     more.textContent = '⋯ 前面还有 ' + left + ' 条更早的记录，点此加载';
-    more.onclick = () => loadOlderEvents(taskId(t), more);
-    box.insertBefore(more, box.firstChild);
-  }
-  box.querySelectorAll('details[data-open]').forEach(d => {
-    d.addEventListener('toggle', () => { AG.openMap[d.dataset.open] = d.open; });
-  });
-  observeAutoLoad(box);
-  // 工具块上的「复制」: 按钮在 <summary> 里, 不 stopPropagation 会顺带把折叠块开/关
-  box.querySelectorAll('.cs-tool__copy').forEach(btn => {
-    btn.onclick = async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const txt = TOOL_OUT[btn.dataset.copy] || '';
-      if (!txt) return;
-      const ok = await copyText(txt);
-      if (!ok) { if (window.JzUI) JzUI.toast('复制失败，浏览器不给写剪贴板', 'fail'); return; }
-      const old = btn.textContent;
-      btn.textContent = '已复制';
-      btn.classList.add('is-done');
-      setTimeout(() => { btn.textContent = old; btn.classList.remove('is-done'); }, 1200);
-    };
-  });
-  // 工具块改成「只有点箭头才展开」: 整行可点容易误触, 也看不出哪里能点。
-  // 拦掉 summary 的默认 toggle, 再自己给箭头翻 open。
-  box.querySelectorAll('details.cs-tool > summary').forEach(sm => {
-    sm.addEventListener('click', (e) => {
-      e.preventDefault();
-      if (!e.target.closest('.cs-tool__chev')) return;
-      const d = sm.parentNode;
-      if (d && d.tagName === 'DETAILS') d.open = !d.open;
-    });
-  });
+    more.onclick = () => loadOlderEvents(id, more);
+  } else if (more) more.remove();
+
   if (scrollMode === 'top') box.scrollTop = 0;
   else if (scrollMode === 'bottom') box.scrollTop = box.scrollHeight;
   else box.scrollTop = atBottom ? box.scrollHeight : prevTop;
   updateJumpLatest();
+}
+
+/* 会话区的交互全部委托到 #thread 上一次绑定: 局部 patch 换块后无需逐个重绑。
+   toggle 不冒泡, 走捕获阶段; 复制按钮在 <summary> 里, 要先拦掉默认折叠。 */
+function ensureThreadDelegates(box) {
+  if (box.__jzDelegated) return;
+  box.__jzDelegated = true;
+  box.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (d && d.tagName === 'DETAILS' && d.dataset.open) AG.openMap[d.dataset.open] = d.open;
+  }, true);
+  box.addEventListener('click', async (e) => {
+    const copy = e.target.closest && e.target.closest('.cs-tool__copy');
+    if (copy) {
+      e.preventDefault(); e.stopPropagation();
+      const txt = TOOL_OUT[copy.dataset.copy] || '';
+      if (!txt) return;
+      const ok = await copyText(txt);
+      if (!ok) { if (window.JzUI) JzUI.toast('复制失败，浏览器不给写剪贴板', 'fail'); return; }
+      const old = copy.textContent;
+      copy.textContent = '已复制';
+      copy.classList.add('is-done');
+      setTimeout(() => { copy.textContent = old; copy.classList.remove('is-done'); }, 1200);
+      return;
+    }
+    // 工具块「只有点箭头才展开」: 拦掉整行 summary 的默认 toggle
+    const sm = e.target.closest && e.target.closest('details.cs-tool > summary');
+    if (sm) {
+      e.preventDefault();
+      if (!e.target.closest('.cs-tool__chev')) return;
+      const d = sm.parentNode;
+      if (d && d.tagName === 'DETAILS') d.open = !d.open;
+    }
+  });
 }
 
 /* 往前翻一页事件, 拼到已加载的前面 */
@@ -2066,8 +2126,8 @@ function openEvents() {
     if (!(m.changes && m.changes.length)) return;
     // 已打开的文件 tab: 内容命中变更就重新读一次(否则 tab 里 t.text 一直是旧的)
     reloadChangedFileTabs(wd, m.changes);
-    // 静默刷新: 不弹 toast, 只把文件树重读一次
-    if (SIDE.view === 'files') fsEnter(true);
+    // 按变更路径精准失效受影响目录, 保留展开态与其余行(不再 fsEnter(true) 全清整树)
+    if (SIDE.view === 'files') applyWorkspaceFileChanges(m);
   });
   // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
   // 交给 common.js 的遮罩: 说明原因, 用户点「重新登录」再去登录页。
@@ -2580,21 +2640,29 @@ function paintFileTab(t) {
   if (pp) { pp.textContent = t.path; pp.title = t.path; }
   if (meta) meta.textContent = t.note || '';
   if (body) {
-    // 行号列宽度 = 最长行号的位数(单位 ch): 800 行就别按 4 位数的宽度留白
-    const whole = String(t.text || '').replace(/\r\n/g, '\n').split('\n').length;
-    body.style.setProperty('--ln-w', Math.max(2, String(whole).length) + 'ch');
-    const lang = HLJS_LANG[fileExt(t.path)];
-    if (window.hljs && lang && t.text && t.text.length <= HLJS_MAX) {
-      // hljs 自己会把 <>& 转义掉, 这里可以直接 innerHTML; 语言名来自白名单
-      body.innerHTML = withLineNumbers(
-        hljs.highlight(t.text, { language: lang, ignoreIllegals: true }).value);
-      body.classList.add('hljs');
-    } else {
-      body.innerHTML = withLineNumbers(esc(t.text || ''));
+    // 无法预览(二进制/读取失败): 提示直接居中显示在预览正文区, 不再挤在顶栏 meta
+    if (t.notice) {
+      body.classList.add('is-empty');
       body.classList.remove('hljs');
+      body.innerHTML = `<div class="jz-empty">${esc(t.notice)}</div>`;
+    } else {
+      body.classList.remove('is-empty');
+      // 行号列宽度 = 最长行号的位数(单位 ch): 800 行就别按 4 位数的宽度留白
+      const whole = String(t.text || '').replace(/\r\n/g, '\n').split('\n').length;
+      body.style.setProperty('--ln-w', Math.max(2, String(whole).length) + 'ch');
+      const lang = HLJS_LANG[fileExt(t.path)];
+      if (window.hljs && lang && t.text && t.text.length <= HLJS_MAX) {
+        // hljs 自己会把 <>& 转义掉, 这里可以直接 innerHTML; 语言名来自白名单
+        body.innerHTML = withLineNumbers(
+          hljs.highlight(t.text, { language: lang, ignoreIllegals: true }).value);
+        body.classList.add('hljs');
+      } else {
+        body.innerHTML = withLineNumbers(esc(t.text || ''));
+        body.classList.remove('hljs');
+      }
     }
   }
-  if (copy) copy.disabled = !t.text;
+  if (copy) copy.disabled = !t.text || !!t.notice;
 }
 /* ---- 新建文件夹 / 新建文件 ----
    边界在服务端判(与 cli 的区域模型一致: 工作区可写、外面只读) —— server 不知道
@@ -2825,16 +2893,20 @@ async function loadFileTab(t) {
     r = await fetchT(api('fs/raw') + '?path=' + encodeURIComponent(t.path) +
       (AG.id ? '&agentId=' + encodeURIComponent(AG.id) : ''), null, 15000);
   }
-  catch (e) { t.note = '读取失败：' + netReason(e); show(); return; }
+  catch (e) { t.notice = '读取失败：' + netReason(e); t.note = ''; show(); return; }
   if (!r || !r.ok) {
     let msg = 'HTTP ' + (r ? r.status : '?');
     try { msg = await r.text(); } catch (e) {}
-    t.note = msg; show(); return;
+    t.notice = msg; t.note = ''; show(); return;
   }
   const size = Number(r.headers.get('X-File-Size') || 0);
   const bytes = new Uint8Array(await r.arrayBuffer());
   const dec = decodeBytes(bytes);
-  if (dec.binary) { t.note = '二进制文件 · ' + fmtSize(size); show(); return; }
+  if (dec.binary) {
+    t.notice = '二进制文件，不支持预览 · ' + fmtSize(size);
+    t.note = ''; show(); return;
+  }
+  t.notice = '';
   t.text = dec.text;
   const truncated = size > bytes.length;
   t.note = `${dec.encoding.toUpperCase()} · ${fmtSize(size)}`
@@ -3288,54 +3360,121 @@ function copyPath(p, label) {
   } catch (e) { done(false); }
 }
 
+/* 文件树 = 扁平的 keyed 行列表(数据来自 FS.nodes / FS.open / FS.sel), 铺平后交给
+   JZ.patchChildren 做单向 diff: 删除/展开一个节点时只动变化的那几行, 不整树重建。
+   交互事件委托到 #fsTree 上一次绑定, patch 后无需逐行重绑。 */
 function fsRender() {
   const box = $('fsTree');
   if (!box) return;
   if (!FS.root) { box.innerHTML = '<div class="jz-empty">还没有工作区</div>'; return; }
-  box.innerHTML = fsRows(FS.root, 0);
-  box.querySelectorAll('button[data-dir]').forEach(b => {
-    b.onclick = async () => {
-      const path = b.dataset.dir;
-      markTreeSel(b);
-      if (FS.open[path]) { delete FS.open[path]; fsRender(); return; }
-      FS.open[path] = true;
-      fsRender();
-      if (!FS.nodes[path]) { await fsLoad(path); fsRender(); }
-    };
-    b.oncontextmenu = (ev) => { markTreeSel(b); showCtxMenu(ev, b.dataset.dir, true); };
+  JZ.patchChildren(box, fsRowItems(FS.root, 0));
+  ensureTreeDelegates(box);
+}
+
+/* 远端文件监视变动: 按变更路径精准失效受影响目录的缓存, 保留展开态与未变行。
+   changes[].path 是相对工作区根的路径(见 JZAgentCli::onWorkspaceFileChanged),
+   而 FS.nodes / FS.open 的 key 是绝对路径 —— 统一归一化到 '/' 再比对。
+   取代原 workspace_files 里的 fsEnter(true)(那会清空整棵树的缓存和展开态)。 */
+async function applyWorkspaceFileChanges(m) {
+  const root = workdir();
+  if (!root) return;
+  const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const nroot = norm(root);
+  // 缓存 key 的 归一化->原始 映射, 保证 delete / fsLoad 用回原来的 key(分隔符可能与归一化不同)
+  const nodeKeys = Object.create(null), openKeys = Object.create(null);
+  Object.keys(FS.nodes).forEach(k => { nodeKeys[norm(k)] = k; });
+  Object.keys(FS.open).forEach(k => { openKeys[norm(k)] = k; });
+
+  const dirty = Object.create(null);      // 需要重读的父目录(归一化路径)
+  (m.changes || []).forEach(c => {
+    const rel = norm(c && c.path);
+    if (!rel) return;
+    const abs = (rel.charAt(0) === '/' ? '' : nroot + '/') + rel;
+    const parent = dirOf(abs);
+    if (parent) dirty[parent] = true;
+    // 删除/改名: 若该路径是已展开过的目录, 清掉它及子树的缓存与展开态
+    if ((c.kind === 'removed' || c.kind === 'renamed') &&
+        (nodeKeys[abs] || openKeys[abs])) {
+      Object.keys(FS.nodes).forEach(k => {
+        const nk = norm(k);
+        if (nk === abs || nk.indexOf(abs + '/') === 0) delete FS.nodes[k];
+      });
+      Object.keys(FS.open).forEach(k => {
+        const nk = norm(k);
+        if (nk === abs || nk.indexOf(abs + '/') === 0) delete FS.open[k];
+      });
+    }
   });
-  box.querySelectorAll('button[data-file]').forEach(b => {
-    b.onclick = () => { markTreeSel(b); openFileTab(b.dataset.file); };
-    // 右键 = 打开菜单(新建/重命名/删除/复制路径), 浏览器自己的菜单挡掉
-    b.oncontextmenu = (ev) => { markTreeSel(b); showCtxMenu(ev, b.dataset.file, false); };
+
+  // 只重读已加载过的父目录(未展开的目录界面上没显示子行, 无需读)
+  const loads = Object.keys(dirty).filter(d => nodeKeys[d]).map(d => {
+    const real = nodeKeys[d];
+    delete FS.nodes[real];
+    return fsLoad(real);
+  });
+  await Promise.all(loads);
+  fsRender();
+}
+
+function ensureTreeDelegates(box) {
+  if (box.__jzDelegated) return;
+  box.__jzDelegated = true;
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('button[data-dir],button[data-file]');
+    if (!b) return;
+    markTreeSel(b);
+    if (b.dataset.dir) {
+      const path = b.dataset.dir;
+      (async () => {
+        if (FS.open[path]) { delete FS.open[path]; fsRender(); return; }
+        FS.open[path] = true;
+        fsRender();
+        if (!FS.nodes[path]) { await fsLoad(path); fsRender(); }
+      })();
+    } else {
+      openFileTab(b.dataset.file);
+    }
+  });
+  // 右键 = 打开菜单(新建/重命名/删除/复制路径), 浏览器自己的菜单挡掉
+  box.addEventListener('contextmenu', (e) => {
+    const b = e.target.closest && e.target.closest('button[data-dir],button[data-file]');
+    if (!b) return;
+    markTreeSel(b);
+    showCtxMenu(e, b.dataset.dir || b.dataset.file, !!b.dataset.dir);
   });
 }
 
-function fsRows(path, depth) {
+function fsRowItems(path, depth) {
   const n = FS.nodes[path];
   const ind = 6 + depth * 12;
-  if (!n) return `<div class="fs-empty" style="padding-left:${ind}px">读取中…</div>`;
-  if (n.error) return `<div class="fs-empty" style="padding-left:${ind}px">${esc(n.error)}</div>`;
+  if (!n) return [{ key: 'e:' + path, html: `<div class="fs-empty" style="padding-left:${ind}px">读取中…</div>` }];
+  if (n.error) return [{ key: 'e:' + path, html: `<div class="fs-empty" style="padding-left:${ind}px">${esc(n.error)}</div>` }];
   if (!n.dirs.length && !n.files.length)
-    return `<div class="fs-empty" style="padding-left:${ind}px">（空）</div>`;
-  let out = '';
+    return [{ key: 'e:' + path, html: `<div class="fs-empty" style="padding-left:${ind}px">（空）</div>` }];
+  const out = [];
   // 行统一由 common.js::JZ.fileRow() 生成(和群文件用同一个控件),
   // 样式在 web/ui/components.css 的 .fs-row —— 想改文件行的样子只改那份 CSS。
   n.dirs.forEach(d => {
     const open = !!FS.open[d.path];
-    // 选中态由 FS.sel 生成, 不能只靠 markTreeSel 加 class —— 点目录/增删改都会整树重绘
-    out += JZ.fileRow({
-      dir: true, path: d.path, indent: ind, cls: d.path === FS.sel ? 'is-sel' : '',
-      icon: open ? '▾' : '▸', name: '📁 ' + d.name,
-      title: d.path + '\n右键复制路径'
+    out.push({
+      key: 'd:' + d.path,
+      // 选中态由 FS.sel 生成, 不能只靠 markTreeSel 加 class —— 点目录/增删改都会重绘行
+      html: JZ.fileRow({
+        dir: true, path: d.path, indent: ind, cls: d.path === FS.sel ? 'is-sel' : '',
+        icon: open ? '▾' : '▸', name: '📁 ' + d.name,
+        title: d.path + '\n右键复制路径'
+      })
     });
-    if (open) out += fsRows(d.path, depth + 1);
+    if (open) out = out.concat(fsRowItems(d.path, depth + 1));
   });
   n.files.forEach(f => {
-    out += JZ.fileRow({
-      path: f.path, indent: ind + 14, cls: f.path === FS.sel ? 'is-sel' : '',
-      name: f.name, meta: fmtSize(f.size),
-      title: f.path + '\n右键复制路径'
+    out.push({
+      key: 'f:' + f.path,
+      html: JZ.fileRow({
+        path: f.path, indent: ind + 14, cls: f.path === FS.sel ? 'is-sel' : '',
+        name: f.name, meta: fmtSize(f.size),
+        title: f.path + '\n右键复制路径'
+      })
     });
   });
   return out;

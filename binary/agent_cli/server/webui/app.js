@@ -2565,6 +2565,17 @@ function renderTabs() {
       activateTab(b.getAttribute('data-tab-id'));
     };
   });
+  ensureTabCtxDelegate(box);
+}
+/* tab 右键菜单: 委托到 #tabs 上一次绑定, renderTabs 重建后无需重绑 */
+function ensureTabCtxDelegate(box) {
+  if (box.__jzCtx) return;
+  box.__jzCtx = true;
+  box.addEventListener('contextmenu', (e) => {
+    const b = e.target.closest && e.target.closest('button[data-tab-id]');
+    if (!b) return;
+    showTabCtxMenu(e, b.getAttribute('data-tab-id'));
+  });
 }
 function activateTab(id) {
   const t = edById(id) || ED.list[0];
@@ -2584,6 +2595,15 @@ function closeTab(id) {
   if (i < 0 || ED.list[i].kind === 'chat') return;      // 对话不给关
   ED.list.splice(i, 1);
   if (ED.act === id) activateTab((ED.list[i] || ED.list[i - 1] || ED.list[0]).id);
+  else renderTabs();
+}
+/* 关掉除 keepId 外的所有文件 tab(会话 tab 常驻); keepId 为空 = 关全部 */
+function closeFileTabsExcept(keepId) {
+  const next = ED.list.filter(t => t.kind === 'chat' || t.id === keepId);
+  if (next.length === ED.list.length) return;
+  ED.list = next;
+  if (ED.act !== 'chat' && !next.some(t => t.id === ED.act))
+    activateTab((next[next.length - 1] || next[0]).id);
   else renderTabs();
 }
 /* 工作区/agent 换了: 文件 tab 是全局的, 留着会把上一个工作区的内容继续显示。
@@ -2637,7 +2657,7 @@ function paintFileTab(t) {
   const meta = $('prevMeta');
   const body = $('prevBody');
   const copy = $('btnPrevCopy');
-  if (pp) { pp.textContent = t.path; pp.title = t.path; }
+  if (pp) { pp.textContent = relPath(t.path); pp.title = t.path; }
   if (meta) meta.textContent = t.note || '';
   if (body) {
     // 无法预览(二进制/读取失败): 提示直接居中显示在预览正文区, 不再挤在顶栏 meta
@@ -2903,8 +2923,9 @@ async function loadFileTab(t) {
   const bytes = new Uint8Array(await r.arrayBuffer());
   const dec = decodeBytes(bytes);
   if (dec.binary) {
-    t.notice = '二进制文件，不支持预览 · ' + fmtSize(size);
-    t.note = ''; show(); return;
+    t.note = fmtSize(size);                 // 和非二进制一样: 大小放标题栏 meta
+    t.notice = '二进制文件，不支持预览';     // 正文只显示不支持
+    show(); return;
   }
   t.notice = '';
   t.text = dec.text;
@@ -3097,6 +3118,29 @@ function initChatPage() {
     document.addEventListener('scroll', hideRecentMenu, true);
   }
 
+  // 主区 tab 右键菜单: 点条目执行, 点别处 / Esc / 滚动都关掉
+  const tabMenu = $('tabCtxMenu');
+  if (tabMenu) {
+    tabMenu.querySelectorAll('button[data-act]').forEach(b => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        const act = b.getAttribute('data-act');
+        const t = edById(TAB_CTX.id);
+        if (act === 'close') closeTab(TAB_CTX.id);
+        else if (act === 'close-others') closeFileTabsExcept(TAB_CTX.id);
+        else if (act === 'close-all') closeFileTabsExcept('');
+        else if (act === 'copy-path' && t && t.path) copyPath(t.path, '路径');
+        hideTabCtxMenu();
+      };
+    });
+    document.addEventListener('click', (ev) => {
+      if (!tabMenu.contains(ev.target)) hideTabCtxMenu();
+    });
+    document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideTabCtxMenu(); });
+    window.addEventListener('resize', hideTabCtxMenu);
+    document.addEventListener('scroll', hideTabCtxMenu, true);
+  }
+
   // F2 = 重命名当前选中的那一项(文件管理器里的通行手势)
   document.addEventListener('keydown', (ev) => {
     if (ev.key !== 'F2') return;
@@ -3267,6 +3311,7 @@ const CTX = { path: '', isDir: false };
 
 function showCtxMenu(ev, path, isDir) {
   ev.preventDefault();
+  hideTabCtxMenu(); hideRecentMenu();
   const m = $('ctxMenu');
   if (!m) return;
   CTX.path = path || '';
@@ -3303,6 +3348,7 @@ function hideCtxMenu() {
 const RECENT_CTX = { agentId: '', path: '' };
 function showRecentMenu(ev, agentId, path) {
   ev.preventDefault();
+  hideTabCtxMenu(); hideCtxMenu();
   const m = $('recentCtxMenu');
   if (!m) return;
   RECENT_CTX.agentId = agentId || '';
@@ -3318,6 +3364,34 @@ function showRecentMenu(ev, agentId, path) {
 }
 function hideRecentMenu() {
   const m = $('recentCtxMenu');
+  if (m) m.classList.add('hidden');
+}
+
+/* 主区 tab 右键菜单: 会话 tab 不可关也无路径, 对应项隐藏 */
+const TAB_CTX = { id: '' };
+function showTabCtxMenu(ev, tabId) {
+  ev.preventDefault();
+  hideCtxMenu(); hideRecentMenu();
+  const m = $('tabCtxMenu');
+  if (!m) return;
+  const t = edById(tabId);
+  if (!t) return;
+  TAB_CTX.id = tabId;
+  const isChat = t.kind === 'chat';
+  m.querySelectorAll('[data-act="close"],[data-act="copy-path"]').forEach(el => {
+    if (isChat) el.setAttribute('hidden', '');
+    else el.removeAttribute('hidden');
+  });
+  m.classList.remove('hidden');
+  m.style.left = '0px'; m.style.top = '0px';
+  const r = m.getBoundingClientRect();
+  const x = Math.min(ev.clientX, window.innerWidth - r.width - 8);
+  const y = Math.min(ev.clientY, window.innerHeight - r.height - 8);
+  m.style.left = Math.max(8, x) + 'px';
+  m.style.top = Math.max(8, y) + 'px';
+}
+function hideTabCtxMenu() {
+  const m = $('tabCtxMenu');
   if (m) m.classList.add('hidden');
 }
 
@@ -3451,7 +3525,7 @@ function fsRowItems(path, depth) {
   if (n.error) return [{ key: 'e:' + path, html: `<div class="fs-empty" style="padding-left:${ind}px">${esc(n.error)}</div>` }];
   if (!n.dirs.length && !n.files.length)
     return [{ key: 'e:' + path, html: `<div class="fs-empty" style="padding-left:${ind}px">（空）</div>` }];
-  const out = [];
+  let out = [];
   // 行统一由 common.js::JZ.fileRow() 生成(和群文件用同一个控件),
   // 样式在 web/ui/components.css 的 .fs-row —— 想改文件行的样子只改那份 CSS。
   n.dirs.forEach(d => {

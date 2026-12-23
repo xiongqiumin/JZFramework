@@ -1035,6 +1035,7 @@ function selectTask(id, scroll) {
   AG.detailLoaded[id] = false;   // 切换任务: 详情事件页重新拉一次
   adoptContext(id);      // 选中哪条, 下一条就接它的会话
   renderSide();
+  renderSendQueue();     // 切换任务: 只显示属于当前任务的待提交队列
   renderTask(true, scroll ? 'bottom' : '');
   loadChatDetail(id);
   if (scroll) activateTab('chat');
@@ -1261,7 +1262,7 @@ function syncComposer() {
   ta.disabled = false;
   send.disabled = !online;
   ta.placeholder = !online ? '该 agent 已离线，只能看历史'
-    : running ? (IS_MOBILE ? '任务执行中，可以先写下一条' : '任务执行中，可以先写下一条（Enter 会排队或被告知正忙）')
+    : running ? (IS_MOBILE ? '任务执行中 · 写下一条进队列' : '任务执行中 · 写下一条进队列，返回后自动提交（Enter 入队）')
     : (IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送 / Shift+Enter 换行');
   if (!online) {
     msg.dataset.blocked = '1';
@@ -1981,6 +1982,15 @@ function openEvents() {
     try { m = JSON.parse(e.data); } catch (_) { m = null; }
     if (!m || !m.taskId) return;
     const t = taskById(m.taskId);
+    // 任务进入终态 → 当前任务结束, 消费网页待提交队列的下一条。
+    // 必须放在所有 return 分支之前: 终态帧若带 type/data 会走下面的完整事件分支提前 return。
+    // TCP 保证帧可靠送达, 不需要轮询兜底。
+    if (m.state && WORKING.indexOf(m.state) < 0) {
+      // 先把终态写进本地任务表(列表/状态同步), 再消费属于这条任务的队列项
+      applyTaskSignal(m);
+      scheduleTasksRefresh();
+      pumpSendQueue(m.taskId);
+    }
     // 流式分片(thinking/reply): 先拼进实时缓冲, 让文字边生成边出现;
     // 服务端把分片攒成一整段才落事件(见服务端 appendTaskEvent)。
     if (m.chunk && m.type) {
@@ -2134,40 +2144,110 @@ async function addImageFiles(files) {
   renderImgs();
 }
 
+/* ---------------- 待提交队列（纯网页缓存，不落服务端） ----------------
+   任务执行中再点发送: 不直接 POST，先存这里；当前任务返回后自动依次提交。
+   每项属于入队时的任务(owner): 切换任务只看当前任务的队列, 别的任务的不显示。
+   每项可上移 / 编辑(撤销提交，文字回输入框) / 删除。 */
+const SEND_QUEUE = [];
+let SEND_QUEUE_SEQ = 0;
 let SUBMIT_LOCK = false;
-async function doSend() {
-  const ta = $('fPrompt');
+// 只看**当前选中任务**: 每个任务状态独立, 别的任务在跑不挡住当前这条的提交。
+// 当前任务完成后, 终态帧把它更新为非 WORKING, 队列消费就能继续。
+function queueRunning() {
+  const cur = AG.sel ? taskById(AG.sel) : null;
+  return !!(cur && isRunning(cur));
+}
+// 当前队列归属: 新建态(没选中任务)用空串, 不会入队(没任务在跑), 只用于过滤显示。
+function queueOwner() { return AG.sel || ''; }
+function visibleQueue() { return SEND_QUEUE.filter(q => q.owner === queueOwner()); }
+
+function renderSendQueue() {
+  const box = $('sendQueue');
+  const list = $('sendQueueList');
+  const count = $('sendQueueCount');
+  if (!box || !list) return;
+  const vis = visibleQueue();
+  if (count) count.textContent = String(vis.length);
+  box.classList.toggle('hidden', vis.length === 0);
+  list.innerHTML = vis.map((q, i) => {
+    const label = q.text || (q.images && q.images.length ? '[图片]' : '(空)');
+    return '<div class="cs-queue__item" data-qi="' + q.id + '">'
+      + '<span class="cs-queue__text" title="' + esc(label) + '">' + esc(label) + '</span>'
+      + '<span class="cs-queue__ops">'
+      + '<button type="button" class="cs-queue__op" data-qop="up" data-qi="' + q.id + '" title="上移" aria-label="上移"'
+      + (i === 0 ? ' disabled' : '') + '>↑</button>'
+      + '<button type="button" class="cs-queue__op" data-qop="edit" data-qi="' + q.id + '" title="撤销提交并编辑" aria-label="编辑">✎</button>'
+      + '<button type="button" class="cs-queue__op" data-qop="del" data-qi="' + q.id + '" title="删除" aria-label="删除">🗑</button>'
+      + '</span></div>';
+  }).join('');
+  list.querySelectorAll('[data-qop]').forEach(btn => {
+    btn.onclick = (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const id = btn.dataset.qi;
+      const op = btn.dataset.qop;
+      const idx = SEND_QUEUE.findIndex(q => q.id === id);
+      if (idx < 0) return;
+      if (op === 'up') {
+        if (idx > 0) { const it = SEND_QUEUE.splice(idx, 1)[0]; SEND_QUEUE.splice(idx - 1, 0, it); }
+      } else if (op === 'del') {
+        SEND_QUEUE.splice(idx, 1);
+      } else if (op === 'edit') {
+        // 撤销提交: 从队列取出, 文字/图片放回输入框
+        const it = SEND_QUEUE.splice(idx, 1)[0];
+        const ta = $('fPrompt');
+        if (ta) { ta.value = it.text || ''; ta.style.height = ''; ta.focus(); }
+        PENDING_IMGS = (it.images || []).map(i => typeof i === 'string'
+          ? { name: 'image', dataUrl: i } : i);
+        renderImgs();
+        syncComposer();
+      }
+      renderSendQueue();
+    };
+  });
+}
+
+function enqueueSend(item, owner) {
+  SEND_QUEUE.push(Object.assign({ id: 'q' + (++SEND_QUEUE_SEQ), owner: owner }, item));
+  renderSendQueue();
+  const box = $('sendQueue');
+  if (box) box.open = true;
+}
+
+/* 某任务结束后调用(owner = 那条任务的 id): 只消费属于它的首项, 不碰别的任务的队列。 */
+async function pumpSendQueue(owner) {
+  const idx = SEND_QUEUE.findIndex(q => q.owner === owner);
+  if (idx < 0 || SUBMIT_LOCK) return;
+  // 若当前跑的不是这个 owner 的任务, 说明它已切走; 终态帧到来时该任务已结束, 直接发它的下一条。
+  const q = SEND_QUEUE.splice(idx, 1)[0];
+  renderSendQueue();
+  await submitOne(q);
+}
+
+/* 真正把一条请求发出去(直接发送 / 队列消费都走这里)。
+   item 是入队时快照的参数, 不用当前 UI 状态 —— 队列里每条保持提交时的模型/目录/会话。 */
+async function submitOne(item) {
   const msg = $('msg');
-  const text = ta.value.trim();
-  const imgs = PENDING_IMGS.map(i => i.dataUrl);
-  // 只发图不发字也允许（后端 extractImages 支持 prompt 为空）
-  if (!text && !imgs.length) { msg.textContent = '先写点要它做的事，或加一张图片'; ta.focus(); return; }
-  if (!AG.id) { msg.textContent = '还没有 agent'; return; }
-  if (SUBMIT_LOCK) return;
+  const ta = $('fPrompt');
+  if (SUBMIT_LOCK) return false;
   SUBMIT_LOCK = true;
   ta.disabled = true; $('btnSend').disabled = true;
   msg.dataset.blocked = ''; msg.textContent = '已排队，等待 agent 接单…';
 
-  const ctxKey = 'jz.ctx.' + AG.id;
-  const wd = workdir();
-  // ⚠ 一定要 try/finally: 以前网络一抖(fetch 抛错), SUBMIT_LOCK 和"发送"按钮就永远回不来
+  const ctxKey = 'jz.ctx.' + item.agentId;
   let r = null, fail = '';
+  // ⚠ 一定要 try/finally: 以前网络一抖(fetch 抛错), SUBMIT_LOCK 和"发送"按钮就永远回不来
   try {
     r = await sendMessage({
-      agentId: AG.id,
-      prompt: text,
-      images: imgs,
-      modelName: selectedModel(),
-      // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
-      // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
-      taskId: AG.sel || '',
-      // 接着说时 contextId 由后端按原任务取, 不用前端传; 新建才用本机记着的上次会话
-      contextId: AG.sel ? '' : lsGet(ctxKey),
-      // 工作目录: 这条任务在哪个目录跑(网页上切换过就带它)
-      rootDir: wd
+      agentId: item.agentId,
+      prompt: item.text,
+      images: (item.images || []).map(i => typeof i === 'string' ? i : i.dataUrl),
+      modelName: item.modelName,
+      taskId: item.taskId || '',
+      contextId: item.contextId || '',
+      rootDir: item.rootDir
     });
     if (!r.ok) fail = r.error || '下发失败';
-    else noteRecentDir(AG.id, wd);
+    else noteRecentDir(item.agentId, item.rootDir);
   } catch (e) {
     if (window.console) console.warn('提交失败', e);
     if (e && e.name === 'AbortError')
@@ -2184,18 +2264,64 @@ async function doSend() {
     syncComposer();
     msg.textContent = '下发失败：' + fail;
     if (window.JzUI) JzUI.toast('下发失败', 'fail');
-    return;
+    return false;
   }
 
   if (r.contextId) lsSet(ctxKey, r.contextId);   // 同一 agent 的后续任务接着这条会话
-  AG.ctx = r.contextId || '';                    // 后面再发就落在这条会话上
-  ta.value = ''; ta.style.height = '';
-  clearImgs();                                   // 附件已经随请求发出去了, 清空待发队列
+  AG.ctx = r.contextId || '';
   msg.textContent = '';
-  AG.sel = r.id;                                 // 新任务: 左栏选中 + 右栏滚到它
+  // 提交后不主动切视图(不改 AG.sel): 队列消费/后台任务/提交期间切走都不抢视图。
+  // 但当前正在看的任务就是这条时(含新建态首次提交), 必须强制刷新详情 ——
+  // 用户消息是提交时落盘的, 只 loadTasks 拉列表不会带回它; 以前 selectTask 会 loadChatDetail(force)。
+  const viewId = AG.sel;
+  if (!item.taskId && r.id) syncTaskUrl(r.id);   // 新建态: 哨兵 __new__ 换成真任务 id(首次选中)
   await loadTasks();
-  selectTask(r.id, true);
-  ta.focus();
+  if (r.id && (!viewId || viewId === r.id)) {
+    await loadChatDetail(r.id, true);            // 强拉详情: 用户消息立刻出现在 chat view
+    if (AG.sel === r.id) renderTask(true, 'bottom');
+  }
+  return true;
+}
+
+async function doSend() {
+  const ta = $('fPrompt');
+  const msg = $('msg');
+  const text = ta.value.trim();
+  const imgs = PENDING_IMGS.slice();
+  // 只发图不发字也允许（后端 extractImages 支持 prompt 为空）
+  if (!text && !imgs.length) { msg.textContent = '先写点要它做的事，或加一张图片'; ta.focus(); return; }
+  if (!AG.id) { msg.textContent = '还没有 agent'; return; }
+
+  const ctxKey = 'jz.ctx.' + AG.id;
+  const item = {
+    agentId: AG.id,
+    text: text,
+    images: imgs,
+    modelName: selectedModel(),
+    // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
+    // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
+    taskId: AG.sel || '',
+    contextId: AG.sel ? '' : lsGet(ctxKey),
+    rootDir: workdir()
+  };
+
+  // 有任务在跑 / 正在发: 只缓存到网页队列, 不直接 POST。当前任务返回后自动依次提交。
+  if (queueRunning() || SUBMIT_LOCK) {
+    enqueueSend(item, queueOwner());
+    ta.value = ''; ta.style.height = '';
+    clearImgs();
+    msg.textContent = '已加入队列，当前任务返回后自动提交';
+    if (window.JzUI) JzUI.toast('已加入队列', 'ok');
+    return;
+  }
+
+  // 立刻发送
+  const ok = await submitOne(item);
+  if (ok) {
+    ta.value = ''; ta.style.height = '';
+    clearImgs();                                 // 附件已经随请求发出去了, 清空待发队列
+    ta.focus();
+  }
 }
 
 /* ---- 上下文窗口（任务卡片圆环用） ----
@@ -2307,12 +2433,16 @@ async function saveSettings() {
   lsSet(GOAL_KEY, goal);
   lsSet(GOAL_MAX_KEY, String(maxIter));
   try {
+    // Goal 继续本任务: 有选中任务就追加到它(不新建), 新建态才开新任务。
+    const ctxKey = 'jz.ctx.' + AG.id;
     const r = await sendMessage({
       agentId: AG.id,
       prompt: goal,
       verifyMode: 'llm',
       maxVerifyRounds: maxIter,
-      rootDir: workdir()
+      rootDir: workdir(),
+      taskId: AG.sel || '',
+      contextId: AG.sel ? '' : lsGet(ctxKey)
     });
     if (!r.ok) {
       setGoalMsg('启动 Goal 失败：' + (r.error || '下发失败'));
@@ -2323,9 +2453,9 @@ async function saveSettings() {
     const msg = $('msg');
     if (msg) msg.textContent = '';
     if (window.JzUI) JzUI.toast('Goal 已启动（最多 ' + maxIter + ' 次迭代）', 'ok');
-    AG.sel = r.id;
+    // 与提交一致: 不主动切视图; 新建态把哨兵换成真任务 id(首次选中)
+    if (!AG.sel && r.id) syncTaskUrl(r.id);
     await loadTasks();
-    selectTask(r.id, true);
   } catch (e) {
     setGoalMsg('启动 Goal 失败：' + ((e && e.message) || e));
     if (window.JzUI) JzUI.toast('启动 Goal 失败', 'fail');

@@ -722,6 +722,44 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 .thread-more:hover { color: var(--jz-text); border-color: var(--jz-accent); }
 .thread-more[disabled] { opacity: .6; cursor: default; }
 
+/* 待提交队列: 任务运行时再提交先缓存这里, 当前任务返回后依次发出 */
+.cs-queue {
+  margin: 0 var(--jz-sp-4) var(--jz-sp-2);
+  border: 1px solid var(--jz-border); border-radius: 10px;
+  background: var(--jz-panel);
+}
+.cs-queue > summary {
+  padding: var(--jz-sp-2) var(--jz-sp-3);
+  font-size: var(--jz-fs-2); color: var(--jz-text); cursor: pointer;
+  list-style: none; user-select: none;
+}
+.cs-queue > summary::-webkit-details-marker { display: none; }
+.cs-queue > summary::before { content: '▸'; display: inline-block; margin-right: 6px; color: var(--jz-muted); }
+.cs-queue[open] > summary::before { content: '▾'; }
+.cs-queue__list { border-top: 1px solid var(--jz-border); }
+.cs-queue__item {
+  display: flex; align-items: center; gap: var(--jz-sp-2);
+  padding: 6px var(--jz-sp-3);
+  border-bottom: 1px solid var(--jz-border);
+}
+.cs-queue__item:last-child { border-bottom: 0; }
+.cs-queue__text {
+  flex: 1; min-width: 0;
+  font-size: var(--jz-fs-2); line-height: 1.5; color: var(--jz-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cs-queue__ops { flex: none; display: flex; gap: 6px; }
+.cs-queue__op {
+  width: 26px; height: 26px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font: inherit; font-size: 13px; line-height: 1;
+  color: var(--jz-muted);
+  background: transparent; border: 1px solid transparent; border-radius: 6px;
+  cursor: pointer;
+}
+.cs-queue__op:hover { color: var(--jz-text); background: var(--jz-panel-2); border-color: var(--jz-border); }
+.cs-queue__op:disabled { opacity: .35; cursor: default; }
+
 /* 输入区 */
 .cs-composer { padding: var(--jz-sp-2) var(--jz-sp-4) var(--jz-sp-3); }
 .cs-bar { display: flex; align-items: center; gap: var(--jz-sp-2); min-width: 0; }

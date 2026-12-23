@@ -102,6 +102,12 @@
         <div class="ag-term__body" id="termList"></div>
       </details>
 
+      <!-- 待提交队列: 任务运行时再提交不直接 POST，先缓存在这里，等当前任务返回再依次发出 -->
+      <details class="cs-queue hidden" id="sendQueue">
+        <summary>Queue (<span id="sendQueueCount">0</span>)</summary>
+        <div class="cs-queue__list" id="sendQueueList"></div>
+      </details>
+
       <div class="jz-composer cs-composer">
         <div class="jz-composer__panel">
           <div class="cs-bar">

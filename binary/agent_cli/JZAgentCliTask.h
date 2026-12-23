@@ -10,7 +10,7 @@
 
 #include "JZObject.h"
 #include "JZAgent.h"          // JZAgent / JZAgentConfig / ToolCall / ToolCallResult
-#include "JZVerifySubAgent.h" // 验证用的进程内 sub-agent(JZVerifyResult)
+#include "JZGoalAgent.h" // 验证用的进程内 sub-agent(JZGoalResult)
 #include "JZCodeTools.h"      // ICodeToolHost / JZVirtualTerminalConfig / TrustedDir
 #include "JZVirtualTerminal.h"
 #include "jz_hub_protocol_pb.h"   // 任务请求/事件/回包的强类型载荷(线上与控制面同一套)
@@ -25,7 +25,7 @@ class JZHttpServerClient;
 class JZProcess;
 class JZNodeLink;
 class JZAgentCli;
-class JZVerifySubAgent;
+class JZGoalAgent;
 struct JZNetFileTaskResult;   // FileTrans 回执(定义在 JZNetFileTrans.h)
 
 // ---------------------------------------------------------------------------
@@ -192,7 +192,7 @@ struct JZCliConfig
 
     // verify.mode = script(默认) / llm。llm 模式用下面这些:
     //   verify.model  = 评测用的模型名(空 = 用 selectedModel); 必须能在 model.models[] 里找到
-    //   verify.prompt = 评测提示词(空 = 用 JZVerifySubAgent 的内置契约)
+    //   verify.prompt = 评测提示词(空 = 用 JZGoalAgent 的内置契约)
     JZVerifyMode verifyMode = JZVerifyMode::Script;
     std::string verifyModel;
     std::string verifyPrompt;
@@ -435,6 +435,10 @@ protected:
     void registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *> *outTools);
     // 给 LLM 评审 sub-agent 装配与主 agent 一致的工具/工作区, 并记录评审自己的工具调用日志
     void prepareVerifyAgent(JZAgent *agent);
+    // 构造 goal agent 的模型配置(验证模型; 未配置则回退主模型)
+    bool buildVerifyAgentConfig(const std::string &model, JZAgentConfig &cfg) const;
+    // 随 task 创建/按任务 verify_model 就绪 goal agent: 工具与信号只装配一次, 模型未变则复用
+    void setupGoalAgent(const std::string &model);
     // 工具白名单(bot 的 tools[]): 非 gated 恒 true; gated 按注册名精确匹配。
     // 注册(setupAgent)与"进群才挂"的群工具(runTask)共用同一套判定。
     bool toolAllowed(const std::string &name) const;
@@ -457,12 +461,12 @@ protected:
     void killVerify();
     void finishVerify(int exitCode);
     void onVerifyDone(int exitCode, const std::string &out);
-    // LLM 验证(verify.mode=llm): 用 JZVerifySubAgent 按提示词评测, 结论经 onVerifyDone 复用同一循环。
+    // LLM 验证(verify.mode=llm): 用 JZGoalAgent 按提示词评测, 结论经 onVerifyDone 复用同一循环。
     void runLlmVerifyAsync();
     std::string buildVerifyEvidence() const;
     // 开始一轮主 agent 执行(首次请求/验证失败喂回后): 记本轮起点并快照工具统计基线
     void beginVerifyRound();
-    void onLlmVerifyDone(bool ok, const JZVerifyResult &r, const std::string &err);
+    void onLlmVerifyDone(bool ok, const JZGoalResult &r, const std::string &err);
     void onLoopFinished();
 
     // 收尾 / 取消 / 历史
@@ -486,6 +490,8 @@ protected:
     void onFinished();
     void onContextCompress(const JZAgentTokenUsage &u);
     void onLLMHistory(std::shared_ptr<LLMHistory> h);
+    // Goal 独立上下文落 ctx(goal_* kind, 不覆盖主 agent 的 contextHash)
+    void pushGoalContext(const std::string &kind, const std::string &text);
 
     // 出错自动重试
     enum RetryMode { RetryNone = 0, RetryTransient = 1, RetryFix = 2 };
@@ -583,8 +589,10 @@ protected:
     std::string m_verifyOut;
     std::string m_verifyScript;
     std::function<void(int, const std::string &)> m_verifyCb;
-    // LLM 验证: 一个任务一份, 每次验证 evaluate 一次(内部新建 JZAgent, 新鲜上下文)。
-    JZVerifySubAgent *m_verifyAgent = nullptr;
+    // Goal/LLM 验证: 随 task 创建, 与主 agent 同生命周期; 工具只装配一次, 跨轮复用保留独立上下文。
+    JZGoalAgent *m_verifyAgent = nullptr;
+    JZAgentConfig m_verifyAgentCfg;   // goal agent 创建时的模型配置(模型未变则复用, 不重建)
+    bool m_goalSeeded = false;   // 首轮已把主 agent 上下文压缩摘要灌进 goal agent
 
     // 状态快照 / 日志
     std::string m_currentPrompt;

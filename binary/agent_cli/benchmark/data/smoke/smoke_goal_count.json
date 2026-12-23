@@ -1,0 +1,14 @@
+{
+  "name": "smoke_goal_count",
+  "purpose": "Goal(verify.mode=llm) 冒烟: 主模型在验证循环里逐轮累计回复 你好x1..你好x10, goal agent 判到 x10 才通过。基于真实 LLM(本机 test_llm.json 端点), 不用 mock。期望 status=success 且最终回复含 你好x10。跑法: agent_cli_test --data benchmark/data --cases smoke_goal_count。",
+  "prompt": "从现在开始做一个累计计数任务: 用户每说一次你好, 就输出「你好xN」",
+  "maxAttempts": 20,
+  "timeout": 120,
+  "verify": {
+    "mode": "llm",
+    "prompt": "你是 Goal 验收评审。根据用例的目标,构造输入, 模型输出 你好x10 就算通过.\n\n"
+  },
+  "expect": {
+    "contains": "你好x10"
+  }
+}

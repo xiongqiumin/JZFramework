@@ -1542,6 +1542,10 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
         r->billing["lastMsgSeq"] = body["lastMsgSeq"];
     }
     r->verifyCmd = body.get("verifyCmd", r->verifyCmd).asString();
+    // Goal 是"单次下发"语义: verifyMode 只属于本轮请求, 续聊不带就清空,
+    // 避免取消/中断 Goal 后在原任务继续说话时 meta.verifyMode 残留, 前端仍亮 Goal 提示。
+    r->verifyMode = str_toLower(str_trimmed(body.get("verifyMode",
+                    body.get("verify_mode", "")).asString()));
     r->state = kStateSubmitted;               // 上一轮已收尾, 重新进入执行态
     r->error.clear();
     r->endMs = 0;

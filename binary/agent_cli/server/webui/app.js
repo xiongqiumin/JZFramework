@@ -72,6 +72,24 @@ const GOAL_MAX_DEFAULT = 10;
 const MODEL_KEY = 'jz.http.modelName';    // 本次任务选的模型; 空 = 跟随 agent 配置
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
+/* 会话级状态(工作目录 / 续聊 contextId / 选中模型): 页面打开时从 localStorage 读一次到内存,
+   之后只认内存 —— 同源多标签页共享 localStorage, 若每次现读会把"切项目/换会话/选模型"
+   串到别的标签页。写时仍落盘, 供下次重新打开页面时回填。 */
+const WD_MEM = Object.create(null);       // agentId -> 工作目录
+const CTX_MEM = Object.create(null);      // agentId -> 续聊 contextId
+let MODEL_MEM = lsGet(MODEL_KEY).trim();  // 本次任务选的模型
+function memGet(map, key, lsKey) {
+  if (!(key in map)) map[key] = lsGet(lsKey);
+  return map[key];
+}
+function memSet(map, key, lsKey, v) {
+  map[key] = v || '';
+  lsSet(lsKey, v || '');
+}
+function workdirMem(agentId) { return memGet(WD_MEM, agentId, 'jz.workdir.' + agentId); }
+function workdirMemSet(agentId, v) { memSet(WD_MEM, agentId, 'jz.workdir.' + agentId, v); }
+function ctxMem(agentId) { return memGet(CTX_MEM, agentId, 'jz.ctx.' + agentId); }
+function ctxMemSet(agentId, v) { memSet(CTX_MEM, agentId, 'jz.ctx.' + agentId, v); }
 
 /* 用户设置: server 只存通用 JSON, 具体字段由前端解释(如 recentDirs) */
 const USER_SETTINGS = { loaded: false, data: {} };
@@ -1298,20 +1316,19 @@ function adoptContext(id) {
 }
 
 /* ---- 工作目录: 每条任务都带着它(不改进程配置), 每个 agent 各记一份 ---- */
-const WD_KEY = 'jz.workdir.';
 function isAbsPath(p) { return /^([A-Za-z]:[\\/]|\/)/.test(String(p || '')); }
 function normDir(p) { return String(p || '').replace(/\\/g, '/').replace(/\/+$/, ''); }
 // 真正换工作区才关文件 tab; 同一目录换个写法不算。
 function changeWorkdir(p) {
   const next = p || '';
   const changed = normDir(workdir()) !== normDir(next);
-  lsSet(WD_KEY + AG.id, next);
+  workdirMemSet(AG.id, next);
   if (changed) closeFileTabs();
   noteRecentDir(AG.id, next);
   notifyWorkspace(AG.id, next);
 }
 function workdir() {
-  const saved = lsGet(WD_KEY + AG.id);
+  const saved = workdirMem(AG.id);
   if (saved) return saved;
   return (AG.info && (AG.info.rootDir || AG.info.project)) || '';
 }
@@ -1647,7 +1664,7 @@ async function loadInfo() {
   const u0 = new URL(location.href);
   const dq = u0.searchParams.get('dir');
   if (dq && isAbsPath(dq)) {
-    lsSet(WD_KEY + AG.id,dq);
+    workdirMemSet(AG.id, dq);
     noteRecentDir(AG.id, dq);
     notifyWorkspace(AG.id, dq);
     u0.searchParams.delete('dir');
@@ -1656,7 +1673,7 @@ async function loadInfo() {
     // (手机本来就只记住工作区, 落地仍是主机页)
   }
   // 打开控制台就把上次选的工作区告诉 cli, 不必等用户再切一次
-  const savedWd = lsGet(WD_KEY + AG.id);
+  const savedWd = workdirMem(AG.id);
   if (savedWd) notifyWorkspace(AG.id, savedWd);
 }
 
@@ -2233,7 +2250,6 @@ async function submitOne(item) {
   ta.disabled = true; $('btnSend').disabled = true;
   msg.dataset.blocked = ''; msg.textContent = '已排队，等待 agent 接单…';
 
-  const ctxKey = 'jz.ctx.' + item.agentId;
   let r = null, fail = '';
   // ⚠ 一定要 try/finally: 以前网络一抖(fetch 抛错), SUBMIT_LOCK 和"发送"按钮就永远回不来
   try {
@@ -2267,7 +2283,7 @@ async function submitOne(item) {
     return false;
   }
 
-  if (r.contextId) lsSet(ctxKey, r.contextId);   // 同一 agent 的后续任务接着这条会话
+  if (r.contextId) ctxMemSet(item.agentId, r.contextId);   // 同一 agent 的后续任务接着这条会话
   AG.ctx = r.contextId || '';
   msg.textContent = '';
   // 提交后不主动切视图(不改 AG.sel): 队列消费/后台任务/提交期间切走都不抢视图。
@@ -2292,7 +2308,6 @@ async function doSend() {
   if (!text && !imgs.length) { msg.textContent = '先写点要它做的事，或加一张图片'; ta.focus(); return; }
   if (!AG.id) { msg.textContent = '还没有 agent'; return; }
 
-  const ctxKey = 'jz.ctx.' + AG.id;
   const item = {
     agentId: AG.id,
     text: text,
@@ -2301,7 +2316,7 @@ async function doSend() {
     // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
     // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
     taskId: AG.sel || '',
-    contextId: AG.sel ? '' : lsGet(ctxKey),
+    contextId: AG.sel ? '' : ctxMem(AG.id),
     rootDir: workdir()
   };
 
@@ -2334,7 +2349,7 @@ function modelContextWindow(name) {
 /* ---- 模型选择 ----
    默认模型来自 /api/agent 的 info.modelName; 候选来自 info.modelList(llm.models),
    旧版只下发 modelWindows 时用它的键兜底。选中只存本机并发在每条任务上。 */
-function selectedModel() { return lsGet(MODEL_KEY).trim(); }
+function selectedModel() { return MODEL_MEM; }
 function modelOptions() {
   const info = AG.info || {};
   const opts = [];
@@ -2374,7 +2389,8 @@ function renderModel() {
   });
 }
 function chooseModel(name) {
-  lsSet(MODEL_KEY, (name || '').trim());
+  MODEL_MEM = (name || '').trim();
+  lsSet(MODEL_KEY, MODEL_MEM);
   closeModelMenu();
   renderModel();
 }
@@ -2434,7 +2450,6 @@ async function saveSettings() {
   lsSet(GOAL_MAX_KEY, String(maxIter));
   try {
     // Goal 继续本任务: 有选中任务就追加到它(不新建), 新建态才开新任务。
-    const ctxKey = 'jz.ctx.' + AG.id;
     const r = await sendMessage({
       agentId: AG.id,
       prompt: goal,
@@ -2442,7 +2457,7 @@ async function saveSettings() {
       maxVerifyRounds: maxIter,
       rootDir: workdir(),
       taskId: AG.sel || '',
-      contextId: AG.sel ? '' : lsGet(ctxKey)
+      contextId: AG.sel ? '' : ctxMem(AG.id)
     });
     if (!r.ok) {
       setGoalMsg('启动 Goal 失败：' + (r.error || '下发失败'));
@@ -2955,7 +2970,7 @@ function initChatPage() {
   if (btnNew) btnNew.onclick = () => {
     activateTab('chat');
     AG.ctx = '';                       // 新建 = 另起会话, 不接上一条
-    lsSet('jz.ctx.' + AG.id, '');
+    ctxMemSet(AG.id, '');
     startNewTask();
   };
   const btnSide = $('btnSide');
@@ -3750,7 +3765,7 @@ function enterWorkspace(agentId, dir, fresh) {
   AG.id = MOBILE.agentId;
   QS.set('id', AG.id);                 // QS 是启动时的快照, 跨 agent 时要同步
   if (prevAgent !== AG.id || normDir(prevDir) !== normDir(MOBILE.dir)) closeFileTabs();
-  lsSet(WD_KEY + AG.id,MOBILE.dir);
+  workdirMemSet(AG.id, MOBILE.dir);
   notifyWorkspace(AG.id, MOBILE.dir);
   const u = new URL(location.href);
   u.searchParams.set('id', AG.id);

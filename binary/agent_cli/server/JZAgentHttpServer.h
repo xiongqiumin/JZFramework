@@ -29,6 +29,11 @@ class JZHttpRequest;
 // 的 kCliPublicSpace, 改要一起改。
 extern const char *kChatPublicSpaceId;
 
+// 任务文件区的保留 channelId 前缀("task/<taskId>" => <dataDir>/spaces/task/<taskId>):
+// 控制台/脚本任务的产物落这里, 归属发起者, 到期整目录删(见 reapTaskFiles)。
+// ⚠ cli 侧同名字符串见 JZAgentCliTask.cpp 的 kCliTaskSpacePrefix, 改要一起改。
+extern const char *kChatTaskSpacePrefix;
+
 // API 耗时统计(按去掉 query 的路径聚合): 框架 hook 每次请求回调一次, 这里只存计数/总量/峰值。
 struct JZApiTimingStat
 {
@@ -92,6 +97,13 @@ struct JZCliServerHttpConfig
     //   两个人之间的临时文件, 而且 dm 会话只增不减(任意两人一聊就建一个), 不清会无限膨胀。
     //   <=0 = 永不清理。
     int chatDmFileTtlDays = 30;
+
+    // 控制台任务文件留存天数: <dataDir>/spaces/task/<taskId>/ 最后一次改动超过这么多天
+    //   就整目录删掉(见 reapTaskFiles)。控制台没有群, 上传的音频/视频与 bot 的产物都落这里;
+    //   它是"这一轮的临时料"(语音 wav、截图、录屏), 比群空间短命, 且任务目录只增不减。
+    //   默认比 dm 更短(7 天): 任务比单聊更碎, 一周内没人再点开就等于用完。
+    //   <=0 = 永不清理。
+    int chatTaskFileTtlDays = 7;
 
     std::string certFile;       // 服务器证书链(PEM); 空 = <配置文件目录>/certs/server.crt
     std::string keyFile;        // 服务器私钥(PEM);   空 = <配置文件目录>/certs/server.key
@@ -467,7 +479,8 @@ private:
     void chatBroadcastChannel(const std::string &channelId, const std::string &event,
                               const Json::Value &v);
     // 空间可见性(群文件接口用): channelId = "public" 是公共空间(登录即可, 不绑群),
-    // 其余等价于 chatCanSeeChannel。见 JZAgentHttpServer.cpp 的 kChatPublicSpaceId。
+    // "task/<taskId>" 是控制台任务文件区(见 kChatTaskSpacePrefix), 其余等价于
+    // chatCanSeeChannel。见 JZAgentHttpServer.cpp 的 kChatPublicSpaceId。
     bool chatCanSeeSpace(const JZChatSession &s, const std::string &channelId,
                          std::string &spaceId) const;
     // bot 查询当前群信息(cli 发 groupInfoReq 到 cli 域, 转发到 http 域查聊天库后回 ack)
@@ -496,6 +509,8 @@ private:
     void chatForgetChannel(const std::string &channelId, const std::string &spaceId);
     // 单聊文件过期清理(5s 巡检里每小时跑一次, 见 reapDmFiles)
     void reapDmFiles();
+    // 控制台任务文件过期清理(同一条巡检, 见 reapTaskFiles)
+    void reapTaskFiles();
     void chatLoadMembers(const std::string &spaceId);
     bool findBot(const std::string &botKey, Json::Value &bot, std::string &agentId,
                  std::string &botId) const;

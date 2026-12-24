@@ -550,7 +550,7 @@ function dropTasks(ids) {
   });
   AG.tasks = AG.tasks.filter(t => !gone[taskId(t)]);
   if (gone[AG.sel]) { AG.sel = ''; AG.sig = ''; syncTaskUrl(NEW_TASK_MARK); }
-  renderSide(); renderHead(); renderTask(true, 'top');
+  renderSide(); renderHead(); renderTask(true, 'top'); renderSendQueue();
   if ($('fPrompt')) syncComposer();   // 删的正是那条在跑的: 输入框要立刻解锁
 }
 
@@ -839,7 +839,14 @@ function blockHtml(b, key, open) {
       <div class="cs-think__body">${richHtml(b.text)}${more}</div></details>`;
   }
   if (b.kind === 'reply') {
-    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(b.text || '…')}${more}</div></div>`;
+    // 回复正文里的 /space/... 媒体链接(agent 用 file_sync 推了图/音频/视频后把链接写进答复)
+    // **原地变成图/播放器**, 与群聊页 chat.js 同一套(JZ.mediaLinks)。不这么做的话它只是
+    // 一行死链文本 —— 用户得复制出来粘到地址栏才听得到。媒体排在正文之后: 正文中间插一张
+    // 大图会把一段连续说明劈开, 反而不如"文字后面跟上媒体"好读。
+    const text = b.text || '…';
+    const medias = (JZ.mediaLinks ? JZ.mediaLinks(text) : []).map(lk =>
+      chatMediaHtml({ kind: lk.kind, url: lk.url, name: lk.name })).join('');
+    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(text)}${medias}${more}</div></div>`;
   }
   if (b.kind === 'user') {
     // 正文里的 [图N] 是发送时由 {{img:N}} 换来的编号(见 JZ.splitImgTokens) —— 渲染回小缩略图,
@@ -1076,6 +1083,7 @@ function startNewTask() {
   AG.sig = null;
   adoptContext('');
   renderSide();
+  renderSendQueue();     // 新建态 owner 是空串: 属于某条任务的队列不再显示(否则切走后还挂着)
   renderTask(true, '');
   syncTaskUrl(NEW_TASK_MARK);
   const box = $('thread');
@@ -1850,7 +1858,7 @@ async function loadTasks(fresh) {
     }
   }
 
-  renderHead(); renderTask(false, scrollMode); renderSide(); syncComposer();
+  renderHead(); renderTask(false, scrollMode); renderSide(); renderSendQueue(); syncComposer();
 }
 
 async function loadDetail(id) {
@@ -2425,13 +2433,34 @@ function readFileBase64(file) {
 /* ---------------- 媒体附件（控制台的音频/视频） ----------------
    与"附图"是**两条不同的路**, 别混:
      图片 → data URL 直接进任务请求的 images 字段, 喂给多模态模型(vision)看图;
-     音视频 → 太大(一条 10MB 视频 base64 后 13MB), 先传到**公共空间**
-              (/api/space/files/upload, channelId=public), 请求里只带**相对路径**(media 字段)。
-   播放时直接指 /space/public/<path> —— 服务端那条接口已支持 Range(拖进度条) + 正确的
-   Content-Type。模型吃不进音视频, 所以 server 只把它"有什么文件、在哪"写进 prompt。 */
+     音视频 → 太大(一条 10MB 视频 base64 后 13MB), 先传到**任务文件区**
+              (/api/space/files/upload, channelId=task/<taskId>), 请求里只带**相对路径**
+              (media 字段)。
+   播放时直接指 /space/task/<taskId>/<path> —— 服务端那条接口已支持 Range(拖进度条) +
+   正确的 Content-Type。模型吃不进音视频, 所以 server 只把它"有什么文件、在哪"写进 prompt。
+
+   为什么是 task/<taskId> 而不是 public: public 是"任何任务都能读写"的中转区, 没有归属
+   也没有 TTL, 语音 wav/截图/录屏堆在里面只增不减。挂到任务上之后: 谁发起的任务谁看得到
+   (chatCanSeeSpace 按 submitterId 判), 且整目录在 chatTaskFileTtlDays(默认 7 天)后自动删。 */
 const MEDIA_MAX = 24 * 1024 * 1024;   // 与 /api/space/files/upload 的单次上限对齐
 const MEDIA_COUNT_MAX = 4;            // 与群聊的 kChatMaxAttachments 同量级
-let PENDING_MEDIA = [];               // [{kind, path, name, size, mime, dur}] (已上传)
+let PENDING_MEDIA = [];               // [{kind, path, name, size, mime, dur, space}] (已上传)
+
+/* 这次上传要落到哪个空间: 选中了任务就落它的文件区(task/<taskId>), 没选(新建任务)
+   就先落 public —— 任务号要等 POST 回来才知道, 而上传发生在发送之前。
+   ⚠ 这是个已知缺口: 新建任务的附件落在 public, 之后不会搬走。要彻底解决得等
+   taskId 定了再传(即"先建任务再传文件"), 目前按简单口径走。 */
+function mediaSpaceId() {
+  return AG.sel ? 'task/' + AG.sel : 'public';
+}
+
+/* 附件的播放/下载地址: 按它自带的 space 拼(/space/<space>/<path>), 老数据没有 space
+   字段时退回 public —— 与上传时的口径一致。 */
+function mediaSrcOf(a) {
+  const space = String((a && a.space) || 'public');
+  return '/space/' + space.split('/').map(encodeURIComponent).join('/') + '/' +
+    String((a && a.path) || '').split('/').map(encodeURIComponent).join('/');
+}
 
 /* 从 File 猜 kind; 认不出返回 '' */
 function mediaKindOf(file) {
@@ -2470,14 +2499,16 @@ function fmtDur(sec) {
   return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(s).padStart(2, '0');
 }
 
-/* 一条附件 -> HTML(播放器 / 文件链接)。a: {kind, path, name, size, dur}
-   源地址 = /space/public/<path>: 服务端那条接口按后缀给 Content-Type,
-   并且**支持 Range**(拖进度条要它)。音视频用浏览器原生 controls —— 不自造按钮;
-   图片直接 <img>; 文档/其他给一个可点的下载链接(点了由浏览器决定打开还是存盘)。 */
+/* 一条附件 -> HTML(播放器 / 文件链接)。a: {kind, path, name, size, dur, space?, url?}
+   源地址: a.url 有就直接用(正文里抽出来的链接, 已含完整路径); 否则 mediaSrcOf(a) =
+   /space/<a.space>/<a.path>。服务端那条接口按后缀给 Content-Type 并且**支持 Range**
+   (拖进度条要它)。音视频用浏览器原生 controls —— 不自造按钮; 图片直接 <img>;
+   文档/其他给一个可点的下载链接(点了由浏览器决定打开还是存盘)。 */
 function chatMediaHtml(a) {
-  if (!a || !a.path) return '';
-  const src = '/space/public/' + String(a.path).split('/').map(encodeURIComponent).join('/');
-  const label = esc(a.name || a.path);
+  if (!a) return '';
+  const src = a.url || (a.path ? mediaSrcOf(a) : '');
+  if (!src) return '';
+  const label = esc(a.name || a.path || src);
   const meta = `${a.dur ? ' · ' + fmtDur(a.dur) : ''}${a.size ? ' · ' + fmtBytes(a.size) : ''}`;
   if (a.kind === 'video') {
     return `<div class="chat-media"><video class="chat-video" controls preload="metadata" src="${src}"></video>`
@@ -2537,14 +2568,14 @@ async function addMediaFiles(files) {
       // 上传要按文件大小给足超时(默认 15s 对 20MB 不够); 这里 60s 起步, 按每 MB 2s 加
       const upTimeout = Math.max(60000, Math.round((f.size / (1024 * 1024)) * 2000) + 30000);
       const r = await postJson(api('space/files/upload'), {
-        channelId: 'public', dir: '', name: storageName, data: b64
+        channelId: mediaSpaceId(), dir: '', name: storageName, data: b64
       }, upTimeout);
       if (!r.ok) { msg.textContent = `「${f.name}」上传失败：${r.json.error || '未知错误'}`; continue; }
       const rel = (r.json && r.json.path) || storageName;
       PENDING_MEDIA.push({
         kind, path: rel, name: f.name || storageName,
         size: (r.json && r.json.size) || f.size || 0,
-        mime: f.type || '', dur: dur || 0
+        mime: f.type || '', dur: dur || 0, space: mediaSpaceId()
       });
       msg.textContent = '';
     } catch (e) {
@@ -2573,14 +2604,14 @@ async function addOtherFiles(files) {
       const b64 = await readFileBase64(f);
       const upTimeout = Math.max(60000, Math.round((f.size / (1024 * 1024)) * 2000) + 30000);
       const r = await postJson(api('space/files/upload'), {
-        channelId: 'public', dir: '', name: storageName, data: b64
+        channelId: mediaSpaceId(), dir: '', name: storageName, data: b64
       }, upTimeout);
       if (!r.ok) { msg.textContent = `「${f.name}」上传失败：${r.json.error || '未知错误'}`; continue; }
       const rel = (r.json && r.json.path) || storageName;
       PENDING_MEDIA.push({
         kind, path: rel, name: f.name || storageName,
         size: (r.json && r.json.size) || f.size || 0,
-        mime: f.type || '', dur: 0
+        mime: f.type || '', dur: 0, space: mediaSpaceId()
       });
       msg.textContent = '';
     } catch (e) {

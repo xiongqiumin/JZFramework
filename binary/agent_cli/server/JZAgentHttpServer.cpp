@@ -1406,6 +1406,7 @@ bool JZAgentHttpServer::start(std::string &error)
             {
                 m_lastDmReapTick = nowTick;
                 reapDmFiles();
+                reapTaskFiles();      // 控制台任务文件: 同一条巡检, 同一套 TTL 判定
             }
         }
         // 顺便当 SSE 心跳: 网页靠"20s 收不到任何帧"判断下行断了(前端 EVT_LAST)
@@ -3634,6 +3635,17 @@ void JZAgentHttpServer::onApiFsDelete(JZHttpServerClient *client, const JZHttpRe
 // ---------------------------------------------------------------------------
 const char *kChatPublicSpaceId = "public";
 
+// ---------------------------------------------------------------------------
+// 控制台任务文件区: channelId 取 "task/<taskId>"(<dataDir>/spaces/task/<taskId>)。
+//   为什么要有它: 控制台没有群, 上传的音频/视频与 bot 的产物以前只能落 public ——
+//   public 是"任何任务都能读写"的中转区, 于是①没有归属(谁传的谁都能删/看),
+//   ②没有 TTL(语音 wav、截图、录屏只增不减), ③名字骗人(它根本不是"公共"的)。
+//   task/<taskId> 让文件挂在**发起它的那条任务**上: 侧栏点开任务就能看到它的文件,
+//   过期清理也按任务目录整棵删(见 reapTaskFiles), 与 dm 同一套语义。
+// ⚠ 前缀同时写在 cli 侧(JZAgentCliTask.cpp 的 kCliTaskSpacePrefix), 改要一起改。
+// ---------------------------------------------------------------------------
+const char *kChatTaskSpacePrefix = "task/";
+
 bool JZAgentHttpServer::chatCanSeeSpace(const JZChatSession &s, const string &channelId,
                                         string &spaceId) const
 {
@@ -3642,6 +3654,27 @@ bool JZAgentHttpServer::chatCanSeeSpace(const JZChatSession &s, const string &ch
         // 伪空间: 不在 channels 表里, 也就没有群成员概念 —— 登录即够
         spaceId = kChatPublicSpaceId;
         return s.valid;
+    }
+    if (channelId.compare(0, strlen(kChatTaskSpacePrefix), kChatTaskSpacePrefix) == 0)
+    {
+        // 任务文件区: 归属由**任务记录**决定(谁发起的任务, 文件就是谁的)。
+        // admin 兜底可见(排障时要能打开任何一条任务的产物)。
+        const string taskId = channelId.substr(strlen(kChatTaskSpacePrefix));
+        if (taskId.empty())
+            return false;
+        const JZAgentCliServer::TaskRecord *rec =
+            m_cliLink ? m_cliLink->findTask(taskId) : nullptr;
+        if (!rec)
+            return s.isAdmin();               // 任务记录已删: admin 仍能下载残留文件
+        if (s.isAdmin())
+        {
+            spaceId = channelId;
+            return true;
+        }
+        const bool ok = (!rec->submitterId.empty() && rec->submitterId == s.userId);
+        if (ok)
+            spaceId = channelId;
+        return ok;
     }
     return chatCanSeeChannel(s, channelId, spaceId);
 }

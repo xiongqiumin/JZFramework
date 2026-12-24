@@ -1569,7 +1569,9 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
             "method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
             "check_md5/mkdir/rmdir/rmfile/list_dir。\n"
             "space=group(默认, 当前群的空间, 群里的人能下载) / "
-            "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它)。\n";
+            "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它) / "
+            "task(本条任务的文件区; 控制台任务的产物落这里)。\n"
+            "push_* 成功后回包里会给下载链接, **照抄它**写进答复(别自己拼域名)。\n";
         if (m_config.toolGated)
         {
             if (allowedTool("bot_file"))
@@ -2637,6 +2639,11 @@ void JZAgentCliTask::onFinished()
 // 公共空间: server 侧 <dataDir>/spaces/public, 是**所有任务**都能读写的空间(不绑群),
 // 用来做文件中转(一边 push, 另一边 pull)。⚠ 与 server 的 kChatPublicSpaceId 必须一致。
 static const char *kCliPublicSpace = "public";
+// 任务文件区: server 侧 <dataDir>/spaces/task/<taskId>, 归属发起它的那条任务
+// (谁发起谁可见), 整目录在 chatTaskFileTtlDays(默认 7 天)后自动删。控制台/脚本任务的
+// 产物落这里 —— 不再挤 public(没归属、没 TTL、名字还骗人)。
+// ⚠ 前缀与 server 的 kChatTaskSpacePrefix 必须一致。
+static const char *kCliTaskSpacePrefix = "task/";
 
 JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName, bool groupOnly)
     : m_task(task)
@@ -2653,8 +2660,10 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName
                  "list_dir 列出远端目录内容。local 可传相对路径(相对工作区)或绝对路径\n"
                  "push_*/pull_*/check_md5 必须给 local, mkdir/rmdir/rmfile/list_dir 不需要。\n");
     if (!groupOnly)
-        def.description += "space: group(默认, 当前群的空间; 群里的人可下载) / public(公共空间, 任何任务都能读写, "
-                           "跨群/跨任务中转文件用它)。任务不在群聊里时默认就是 public。";
+        def.description += "space: group(默认, 当前群的空间; 群里的人可下载) / "
+                           "public(公共空间, 任何任务都能读写, 跨群/跨任务中转文件用它) / "
+                           "task(本条任务的文件区; 控制台任务的产物落这里, 归属发起者且到期自动删)。"
+                           "任务不在群聊里时: 有任务号默认就是 task, 没有才是 public。";
     auto param = [](const std::string &name, const std::string &desc) {
         ParamSchema p;
         p.name = name;
@@ -2667,7 +2676,8 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName
     def.parameters.push_back(param("local", "本地路径(相对工作区)或绝对路径, push/pull/check_md5 必填)"));
     def.parameters.push_back(param("remote","远端路径"));
     if (!groupOnly)
-        def.parameters.push_back(param("space", "group(默认, 当前群) / public(公共空间, 所有任务都能读写)"));
+        def.parameters.push_back(param("space",
+            "group(默认, 当前群) / public(公共空间, 跨任务中转) / task(本条任务的文件区)"));
     def.required_parameters.push_back("method");
     setToolDefine(def);
 }
@@ -2704,7 +2714,8 @@ void JZFileSyncTool::call(const ToolCall &params)
         finish(params, false, why);
     };
 
-    // 落到哪个空间: group = 当前群(需要任务在群聊里), public = 公共空间(所有任务都能用)。
+    // 落到哪个空间: group = 当前群(需要任务在群聊里), public = 公共空间(所有任务都能用),
+    // task = 本条任务的文件区(控制台/脚本任务的归属地, 见 kCliTaskSpacePrefix)。
     // bot_file 固定 group: 没有群就报错, 不回退 public, 也够不到节点。
     const string space = m_groupOnly ? string("group") : params.params.get("space", "").asString();
     string spaceId;
@@ -2713,11 +2724,14 @@ void JZFileSyncTool::call(const ToolCall &params)
         if (!m_task->m_publishChannelId.empty())
             spaceId = m_task->m_publishChannelId;
         else if (space.empty())
-            spaceId = kCliPublicSpace;
+            // 没给 space 也没群: 有任务号就落任务文件区(控制台任务的正常归属),
+            // 没有(纯脚本/HTTP 无任务号)才落公共空间。
+            spaceId = m_task->m_taskId.empty() ? kCliPublicSpace
+                      : (kCliTaskSpacePrefix + m_task->m_taskId);
         else
         {
             reject(m_groupOnly ? "bot_file 只能在群聊任务里使用(当前任务没有群空间)"
-                               : "当前任务不在群聊里(控制台/脚本没有群空间), 改用 space=public");
+                               : "当前任务不在群聊里(控制台/脚本没有群空间), 改用 space=public 或 space=task");
             return;
         }
     }
@@ -2730,13 +2744,29 @@ void JZFileSyncTool::call(const ToolCall &params)
         }
         spaceId = kCliPublicSpace;
     }
+    else if (space == "task" || space == "任务")
+    {
+        if (m_groupOnly)
+        {
+            reject("bot_file 只作用于当前群空间(群产物是群资产, 不落任务文件区)");
+            return;
+        }
+        if (m_task->m_taskId.empty())
+        {
+            reject("space=task 需要任务号, 当前任务没有(纯脚本任务请用 space=public)");
+            return;
+        }
+        spaceId = kCliTaskSpacePrefix + m_task->m_taskId;
+    }
     else
     {
-        reject("space 只能是 group 或 public, 收到: " + space);
+        reject("space 只能是 group / public / task, 收到: " + space);
         return;
     }
     const bool isPublic = (spaceId == kCliPublicSpace);
-    const string spaceName = isPublic ? string("公共空间") : string("群空间");
+    const string spaceName = isPublic ? string("公共空间")
+                            : (spaceId.compare(0, strlen(kCliTaskSpacePrefix), kCliTaskSpacePrefix) == 0
+                                ? string("任务文件区") : string("群空间"));
 
     // remote 直接透传给 FileTrans(拼上当前群的 channelId 前缀), 不做任何校验。
 
@@ -2820,7 +2850,7 @@ void JZFileSyncTool::call(const ToolCall &params)
     // 结果：list_dir 回目录列表；check_md5 回一致与否；push/pull 简单透传回包
     // (都带上空间名: 同一份 remote 在群空间和公共空间是两个不同的地方)
     m_task->m_publishWaits[task->taskId] =
-        [this, params, method, remote, local, spaceName](bool ok, const std::vector<std::string> &list)
+        [this, params, method, remote, local, spaceName, spaceId](bool ok, const std::vector<std::string> &list)
         {
             if (!ok)
             {
@@ -2845,7 +2875,13 @@ void JZFileSyncTool::call(const ToolCall &params)
             else if (method == "rmdir" || method == "rmfile")
                 finish(params, true, spaceName + " 已删除远端目标: " + remote);
             else
-                finish(params, true, spaceName + " 已同步: " + remote);
+                // push/pull 成功: **把可点的链接一起给出来**, 模型照抄进答复即可。
+                // 为什么不由模型自己拼: 域名/挂载点随部署变(反代、端口映射), 拼错了就是
+                // 一条点不开的死链; 而这里手里正好有 spaceId + remote, 拼一次就准。
+                // 站内相对路径就够(前端 mediaLinks 认 /space/ 前缀并原地渲染成播放器);
+                // 要绝对地址的话 group_info 的 fileSpace.downloadBase 那条路仍然有效。
+                finish(params, true, spaceName + " 已同步: " + remote +
+                      "\n下载链接(写进答复就用它): /space/" + spaceId + "/" + remote);
         };
 }
 

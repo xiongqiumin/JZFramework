@@ -725,8 +725,9 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 }
 
 /* 待提交队列: 任务运行时再提交先缓存这里, 当前任务返回后依次发出 */
+/* 横向 padding 与 .cs-thread / .cs-composer 一致, 宽度才和下方输入卡对齐 */
 .cs-queue {
-  margin: 0 var(--jz-sp-4) var(--jz-sp-2);
+  margin: 0 clamp(12px, 4vw, 48px) var(--jz-sp-2);
   border: 1px solid var(--jz-border); border-radius: 10px;
   background: var(--jz-panel);
 }

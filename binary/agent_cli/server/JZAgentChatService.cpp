@@ -2727,6 +2727,62 @@ void JZAgentHttpServer::reapDmFiles()
     }
 }
 
+// ---------------------------------------------------------------------------
+// 控制台任务文件的过期清理
+//   与 reapDmFiles 同一套语义, 只是根目录不同: <dataDir>/spaces/task/ 下面每个
+//   <taskId> 一个目录。判定同样用**文件 mtime**(磁盘事实): 任务里还在上传/合成就留着。
+//   为什么任务目录也要过期: 任务只增不减, 不清的话 spaces/task/ 会无限膨胀; 而控制台
+//   的文件是"这一轮的临时料"(语音 wav、截图、录屏), 一周没人点开就等于用完。
+//   群空间不动(群资产); public 也不动(它是中转区, 由使用方自己清)。
+// ---------------------------------------------------------------------------
+void JZAgentHttpServer::reapTaskFiles()
+{
+    if (!m_cliLink)
+        return;
+    const int ttlDays = m_config.http.chatTaskFileTtlDays;
+    if (ttlDays <= 0)
+        return;                          // <=0 = 永不清理(关掉这个功能)
+
+    const string base = m_cliLink->spaceRootDir() + "/" + kChatTaskSpacePrefix;
+    JZDir baseDir(base);
+    if (!baseDir.exists())
+        return;
+
+    const int64_t nowMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t ttlMs = (int64_t)ttlDays * 24 * 3600 * 1000;
+    vector<JZFileInfo> entries = baseDir.entryInfoList(JZDir::Dirs | JZDir::NoDotAndDotDot);
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        const string root = entries[i].filePath();
+        // 整棵子树里最新的 mtime: 还有人在传/改文件就整个目录留着
+        int64_t newest = 0;
+        vector<string> stack;
+        stack.push_back(root);
+        while (!stack.empty())
+        {
+            const string dir = stack.back();
+            stack.pop_back();
+            vector<JZFileInfo> es = JZDir(dir).entryInfoList(
+                JZDir::Files | JZDir::Dirs | JZDir::NoDotAndDotDot);
+            for (size_t k = 0; k < es.size(); ++k)
+            {
+                if (es[k].isDir())
+                    stack.push_back(es[k].filePath());
+                else if (es[k].lastModified() > newest)
+                    newest = es[k].lastModified();
+            }
+        }
+        if (newest <= 0 || nowMs - newest < ttlMs)
+            continue;                    // 空目录/新文件: 再等等
+        if (JZDir(root).removeRecursively())
+            jzInfo().noquote().nospace() << "任务过期文件已清理: " << entries[i].fileName()
+                                         << " (最后改动 " << (int)((nowMs - newest) / 86400000)
+                                         << " 天前)";
+        else
+            jzWarning().noquote() << "任务过期文件清理失败: " << entries[i].fileName();
+    }
+}
+
 void JZAgentHttpServer::onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     const JZChatSession s = sessionOf(req);
@@ -3796,6 +3852,10 @@ string JZAgentHttpServer::chatGroupPreamble(const string &channelId,
     // 公共空间: 不绑群、任何任务(含控制台/脚本)都能读写, 跨群/跨会话中转文件就靠它
     prompt += "需要跨群/跨会话中转文件时用公共空间: file_sync 加 space=public"
               "（不绑群, 任何任务都能读写; 下载链接同样按 group_info 的口径拼）。\n";
+    // 链接一律照抄工具返回: file_sync push_* 的成功回包末尾就带"下载链接",
+    // 域名/挂载点随部署变, 让模型自己拼就会拼出点不开的死链。
+    prompt += "file_sync push_* 成功后回包里带下载链接, **照抄它**写进答复"
+              "（前端会把它渲染成图片/播放器）。\n";
     return prompt;
 }
 
@@ -5013,28 +5073,49 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
     string rest = req.path();
     if (rest.compare(0, 7, "/space/") == 0)
         rest = rest.substr(7);
-    const size_t p1 = rest.find('/');
-    if (p1 == string::npos)
+    // 任务文件区的 channelId 本身带一个斜杠("task/<taskId>"): 先把它整段取出来,
+    // 否则 "task" 会被当成 channelId、"<taskId>" 被当成 space 名。
+    const size_t taskAt = rest.compare(0, strlen(kChatTaskSpacePrefix), kChatTaskSpacePrefix);
+    string channelId, sub;
+    if (taskAt == 0)
     {
-        respondText(client, req, 404, "路径不完整");
-        return;
+        const size_t p = rest.find('/', strlen(kChatTaskSpacePrefix));
+        if (p == string::npos)
+        {
+            respondText(client, req, 404, "路径不完整");
+            return;
+        }
+        channelId = rest.substr(0, p);            // "task/<taskId>"
+        sub = rest.substr(p + 1);
     }
-    const string channelId = rest.substr(0, p1);
-    const string sub = rest.substr(p1 + 1);
+    else
+    {
+        const size_t p1 = rest.find('/');
+        if (p1 == string::npos)
+        {
+            respondText(client, req, 404, "路径不完整");
+            return;
+        }
+        channelId = rest.substr(0, p1);
+        sub = rest.substr(p1 + 1);
+    }
     if (channelId.empty() || sub.empty())
     {
         respondText(client, req, 404, "路径不完整");
         return;
     }
 
-    // 群成员 / 管理员才能下载(与聊天可见性同一套判定); 公共空间("public")登录即可
+    // 群成员 / 管理员才能下载(与聊天可见性同一套判定); 公共空间("public")登录即可;
+    // 任务文件区("task/<taskId>")只有发起者或 admin(见 chatCanSeeSpace)。
     string spaceId;
     if (!chatCanSeeSpace(s, channelId, spaceId))
     {
         respondText(client, req, 403,
                     channelId == kChatPublicSpaceId
                         ? "没有权限下载公共空间文件(先登录)"
-                        : "没有权限下载该群文件(仅群成员或管理员)");
+                        : (channelId.compare(0, strlen(kChatTaskSpacePrefix), kChatTaskSpacePrefix) == 0
+                            ? "没有权限下载该任务的产物(仅发起者或管理员)"
+                            : "没有权限下载该群文件(仅群成员或管理员)"));
         return;
     }
 

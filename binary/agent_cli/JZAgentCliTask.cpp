@@ -1525,6 +1525,8 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
     // 群相关工具(group_info / call_bot)不在这里挂: 它们只对"群聊派活"的任务有意义,
     // 而群(channelId)要等 runTask 拿到请求才知道 —— 挂在 runTask 里, 见 attachGroupTools()。
 
+
+
     if (m_config.allowTerminal)
     {
         // 终端是这台机器上唯一的执行面: ls/cat/mkdir/rm/cp/mv/grep 都是 shell 命令,

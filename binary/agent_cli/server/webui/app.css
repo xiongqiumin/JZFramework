@@ -712,20 +712,17 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 .cs-welcome__title { font-size: var(--jz-fs-4); font-weight: 600; }
 .cs-welcome__tips { font-size: var(--jz-fs-1); color: var(--jz-muted); line-height: 1.8; }
 
-/* 时间线顶部的"加载更多" */
+/* 时间线顶部的按条数占位: 高度随剩余事件数, 上拉滚进视口自动加载更早一页 */
 .thread-more {
-  align-self: center;
-  margin: 2px auto var(--jz-sp-2);
-  padding: 3px 12px;
-  background: none;
-  border: 1px dashed var(--jz-border);
-  border-radius: 999px;
+  flex: 0 0 auto;
+  align-self: stretch;
+  box-sizing: border-box;
+  padding: 6px 12px;
+  text-align: center;
   color: var(--jz-muted);
   font-size: var(--jz-fs-1);
-  cursor: pointer;
+  border-bottom: 1px dashed var(--jz-border);
 }
-.thread-more:hover { color: var(--jz-text); border-color: var(--jz-accent); }
-.thread-more[disabled] { opacity: .6; cursor: default; }
 
 /* 待提交队列: 任务运行时再提交先缓存这里, 当前任务返回后依次发出 */
 .cs-queue {
@@ -767,6 +764,46 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 
 /* 输入区 */
 .cs-composer { padding: var(--jz-sp-2) var(--jz-sp-4) var(--jz-sp-3); }
+/* 控制台: 输入区两层背景(参考 Trae) —— 外层壳放顶栏图标, 内层卡包住文本 + 下侧操作栏 */
+.pane[data-pane="chat"] { background: var(--jz-panel); }
+.pane[data-pane="chat"] .cs-composer {
+  padding: 0 clamp(12px, 4vw, 48px) var(--jz-sp-3);
+  border-top: 0;
+}
+.pane[data-pane="chat"] .jz-composer__panel {
+  gap: var(--jz-sp-2);
+  padding: var(--jz-sp-2);
+  background: var(--jz-bg);
+  border: 1px solid var(--jz-border);
+  border-radius: var(--jz-r-3);
+}
+/* 内层卡: 文本输入与下侧操作栏同处一块更亮的底, 聚焦高亮这张卡 */
+.pane[data-pane="chat"] .jz-composer__box {
+  padding: var(--jz-sp-1) var(--jz-sp-3) var(--jz-sp-2);
+  background: var(--jz-panel);
+  border: 1px solid var(--jz-border);
+  border-radius: var(--jz-r-2);
+  transition: border-color .12s, box-shadow .12s;
+}
+.pane[data-pane="chat"] .jz-composer__box:focus-within {
+  border-color: var(--jz-accent);
+  box-shadow: 0 0 0 3px var(--jz-accent-weak);
+}
+/* 文本框与下方操作栏共用内层卡: 去掉 textarea 自身的框 */
+.pane[data-pane="chat"] .jz-composer__panel .jz-textarea,
+.pane[data-pane="chat"] .jz-composer__panel .cs-editor {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: var(--jz-sp-2) 0;
+  min-height: 52px;
+  max-height: 26vh;
+}
+.pane[data-pane="chat"] .jz-composer__panel .jz-textarea:focus {
+  border: 0;
+  box-shadow: none;
+}
 .cs-bar { display: flex; align-items: center; gap: var(--jz-sp-2); min-width: 0; }
 .cs-bar__sp { flex: 1; }
 .cs-chip {

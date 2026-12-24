@@ -2346,17 +2346,30 @@ Json::Value JZAgentHttpServer::chatConversationJson(const JZChatChannel &c,
     }
     if (c.isDm())
     {
-        // 单聊: 标题 = 对端名字(存库那个 name 是空的, 别拿它显示); 顺带把对端在线态给前端
+        // 单聊: 标题 = 对端名字(存库那个 name 是空的, 别拿它显示); 顺带把对端在线态给前端。
+        // 对端可能是 bot(联系人里的 bot 点开就能聊): 那时"在线/忙"按 cli 连着算,
+        // 并且要告诉前端它是 bot(显示 BOT 标记、不显示"在线"绿点)。
         const string peerId = chatDmPeerId(c.id, meId);
         JZChatUser u;
-        const string peerName = (m_chat && !peerId.empty() && m_chat->findUser(peerId, u))
+        const bool peerKnown = m_chat && !peerId.empty() && m_chat->findUser(peerId, u);
+        const string peerName = peerKnown
                                     ? u.name
                                     : (peerId.empty() ? string("(已注销用户)") : peerId);
+        const bool peerIsBot = peerKnown && u.role == "bot";
         cj["name"] = peerName;
         Json::Value peer(Json::objectValue);
         peer["userId"] = peerId;
         peer["name"] = peerName;
-        peer["online"] = !peerId.empty() && (onlineUserIds().count(peerId) > 0);
+        peer["isBot"] = peerIsBot;
+        if (peerIsBot)
+        {
+            Json::Value bot;
+            string aid, bid;
+            peer["online"] = findBot(peerId, bot, aid, bid) && m_cliLink &&
+                             m_cliLink->connOf(aid) > 0;
+        }
+        else
+            peer["online"] = !peerId.empty() && (onlineUserIds().count(peerId) > 0);
         cj["peer"] = peer;
     }
     return cj;
@@ -2893,11 +2906,29 @@ void JZAgentHttpServer::onApiMessages(JZHttpServerClient *client, const JZHttpRe
     respondJson(client, req, 200, out);
     chatBroadcastChannel(cid, "chat", mj);
 
-    // @bot 派活在单聊里**暂不支持**(用户明确说 @bot 先不用管, 未来改成前后台系统):
-    // sid 为空就是单聊(单聊没有协作空间), 直接跳过。这也顺带避免 dispatchMentions
-    // 拿着空的 spaceId 去查 space_members / 广播。
+    // 派活:
+    //   群聊(sid 非空) → 按 mentions 里的 bot 派(群里必须 @ 它才知道叫谁);
+    //   单聊(sid 空)   → 对端是 bot 就把每句话派给它(不用 @: 单聊里只有两个人,
+    //                    没有"叫谁"的歧义 —— 这就是"联系人里的 bot 点开就能聊")。
     if (!sid.empty())
+    {
         chatDispatchMentions(msg, mentions, s, cid, sid, chatPublicBase(req));
+    }
+    else if (m_chat)
+    {
+        const string peerId = chatDmPeerId(cid, s.userId);
+        JZChatUser peer;
+        if (!peerId.empty() && m_chat->findUser(peerId, peer) && peer.role == "bot")
+        {
+            Json::Value dmMentions(Json::arrayValue);
+            Json::Value mb(Json::objectValue);
+            mb["kind"] = "bot";
+            mb["id"] = peerId;
+            mb["name"] = peer.name;
+            dmMentions.append(mb);
+            chatDispatchMentions(msg, dmMentions, s, cid, sid, chatPublicBase(req));
+        }
+    }
 }
 
 void JZAgentHttpServer::onApiMessageDelete(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -3231,11 +3262,18 @@ void JZAgentHttpServer::onApiSpaceMembersView(JZHttpServerClient *client, const 
                 if (!m_chat->findUser(ms[i].second, u))
                     continue;
                 Json::Value o(Json::objectValue);
-                o["kind"] = "user";
+                o["kind"] = (u.role == "bot") ? "bot" : "user";
                 o["userId"] = u.id;
                 o["name"] = u.name;
                 o["role"] = u.role;
-                o["online"] = online.count(u.id) > 0;
+                o["online"] = (u.role == "bot")
+                                  ? [&]() {
+                                        Json::Value bot;
+                                        string aid, bid;
+                                        return findBot(u.id, bot, aid, bid) && m_cliLink &&
+                                               m_cliLink->connOf(aid) > 0;
+                                    }()
+                                  : (online.count(u.id) > 0);
                 arr.append(o);
             }
             Json::Value j(Json::objectValue);
@@ -3320,7 +3358,19 @@ void JZAgentHttpServer::onApiContacts(JZHttpServerClient *client, const JZHttpRe
             o["id"] = us[i].id;
             o["name"] = us[i].name;
             o["role"] = us[i].role;
-            o["online"] = online.count(us[i].id) > 0;
+            // 人和 bot 都在这一列里(见 listContacts): 前端按 kind 区分显示(BOT 标记/机器人头像)。
+            // bot 的"在线"就是它那台 cli 连着, 与人的页面常连不是一回事 —— 用同一个字段名,
+            // 值来自各自的判定(见下面 bot 分支)。
+            o["kind"] = (us[i].role == "bot") ? "bot" : "user";
+            if (us[i].role == "bot")
+            {
+                Json::Value bot;
+                string aid, bid;
+                o["online"] = findBot(us[i].id, bot, aid, bid) && m_cliLink &&
+                              m_cliLink->connOf(aid) > 0;
+            }
+            else
+                o["online"] = online.count(us[i].id) > 0;
             // 已经聊过就带上会话 id: 前端点一下直接用, 不再问一次
             JZChatChannel dm;
             if (m_chat->findDmChannel(s.userId, us[i].id, dm))
@@ -3364,11 +3414,8 @@ void JZAgentHttpServer::onApiContacts(JZHttpServerClient *client, const JZHttpRe
         respondJson(client, req, 404, Json::Value("没有这个用户"));
         return;
     }
-    if (u.role == "bot")
-    {
-        respondJson(client, req, 400, Json::Value("不能和 bot 单聊(用群聊 @ 它)"));
-        return;
-    }
+    // bot 也能单聊(用户: "联系人可以添加 bot"): 它也是 users 一行, dm 里发的每句话都归它,
+    // 不用 @(见 onApiMessages 的派活分支)。所以这里不再拦 role == "bot"。
     if (u.status != "active")
     {
         respondJson(client, req, 403, Json::Value("该账号已禁用"));
@@ -3548,10 +3595,16 @@ int JZAgentHttpServer::chatInterruptBot(const string &channelId, const string &b
         return 503;
     }
     const string spaceId = chatSpaceOfChannel(channelId);
+    // 群聊要 space 非空(孤儿频道按不存在处理); 单聊本来就没有 space, 要按"会话还在"判
+    // —— 否则 dm 里对 bot 按「停止执行」会直接 404「群不存在或已删除」。
     if (spaceId.empty())
     {
-        error = "群不存在或已删除";
-        return 404;
+        JZChatChannel chk;
+        if (!m_chat->findChannel(channelId, chk) || !chk.isDm())
+        {
+            error = "群不存在或已删除";
+            return 404;
+        }
     }
     Json::Value bot;
     string agentId, botId;
@@ -3730,7 +3783,9 @@ string JZAgentHttpServer::chatGroupPreamble(const string &channelId,
         prompt += "你的 botUserId=" + botUserId +
                   "(动态网页的链接前缀 = /site-app/" + botUserId + "/<页面目录>/)\n";
     }
-    prompt += "你在群 channelId=" + channelId + " 里干活。\n";
+    prompt += (chatSpaceOfChannel(channelId).empty())
+                  ? ("你在和一个人单聊 (channelId=" + channelId + ") 里干活。\n")
+                  : ("你在群 channelId=" + channelId + " 里干活。\n");
     prompt += "群名/群简介/成员/最近聊天/群空间已有文件(路径与下载链接) 一律用 group_info 现查"
               "(无参数, 群由当前任务决定)。**每轮都重新查**: 群名/简介/文件随时可能被改, "
               "历史里上一次 group_info 的结果已经过期, 不要拿它当现值, 也不要去翻本机文件/数据库猜。\n";
@@ -4076,8 +4131,15 @@ void JZAgentHttpServer::chatFinishRun(const string &taskId)
             return;
         run.channelId = channelId;
         run.spaceId = chatSpaceOfChannel(channelId);
+        // 单聊的 spaceId 是空的(dm 不属于任何协作空间) —— 只有"群不存在了"才该丢掉这条回复。
+        // 所以判据是"会话还在不在", 不是"有没有空间": 否则 dm 里 bot 的回帖在服务重启后
+        // (ChatRun 没了、要走这条恢复路径)会静默丢失。
         if (run.spaceId.empty())
-            return;
+        {
+            JZChatChannel chk;
+            if (!m_chat || !m_chat->findChannel(channelId, chk) || !chk.isDm())
+                return;
+        }
         run.botKey = botKey;   // = bot 的 users.id
         string agentId, botId;
         Json::Value bot;

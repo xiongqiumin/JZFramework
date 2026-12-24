@@ -164,8 +164,10 @@
           ? '<span class="badge" title="' + men + ' 条 @ 你">@' + (men > 99 ? '99+' : men) + '</span>'
           : (unread ? '<span class="dot-badge" title="' + unread + ' 条未读"></span>' : '');
         // 单聊没有 # 那个井号(那是"频道"的记号), 换成头像式的首字 + 在线点
+        const peerBot = isDm(ch) && ch.peer && ch.peer.isBot;
         const lead = isDm(ch)
-          ? '<span class="avatar" title="' + (ch.peer && ch.peer.online ? '在线' : '离线') + '">' +
+          ? '<span class="avatar' + (peerBot ? ' avatar--bot' : '') + '" title="' +
+            (peerBot ? 'BOT' : '') + (ch.peer && ch.peer.online ? '在线' : '离线') + '">' +
             JZ.esc(avatarChar(convName(ch))) + '</span>'
           : '<span class="hash">#</span>';
         el.innerHTML = lead +
@@ -218,12 +220,17 @@
       return;
     }
     cs.forEach(function (c) {
+      const isBot = c.kind === 'bot' || c.role === 'bot';
       const el = document.createElement('div');
-      el.className = 'contact';
+      el.className = 'contact' + (isBot ? ' bot' : '');
       el.dataset.id = c.id;
-      el.title = c.name + (c.online ? '（在线）' : '（离线）') + '\n点一下开单聊';
+      // bot 的"在线"是它那台 cli 连着; 和同事的在线(页面常开)同一个绿点, 语义不同但都叫在线
+      el.title = (isBot ? 'BOT · ' : '') + c.name +
+        (c.online ? (isBot ? '（空闲）' : '（在线）') : (isBot ? '（离线）' : '（离线）')) +
+        '\n点一下开单聊' + (isBot ? '（单聊里每句话都直接给它，不用 @）' : '');
       el.innerHTML = '<span class="dot' + (c.online ? ' is-on' : '') + '"></span>' +
-        '<span class="contact__name">' + JZ.esc(c.name) + '</span>';
+        '<span class="contact__name">' + JZ.esc(c.name) + '</span>' +
+        (isBot ? '<span class="contact__tag">BOT</span>' : '');
       el.addEventListener('click', function () { openDm(c); });
       box.appendChild(el);
     });
@@ -266,7 +273,8 @@
       }
       box.innerHTML = users.map(function (u, i) {
         return '<div class="fr-row" data-i="' + i + '">' +
-          '<span class="fr-row__name">' + JZ.esc(u.name) + '</span>' +
+          '<span class="fr-row__name">' + JZ.esc(u.name) +
+          (u.role === 'bot' ? '<span class="contact__tag">BOT</span>' : '') + '</span>' +
           '<button class="jz-btn jz-btn--sm jz-btn--primary" type="button" data-i="' + i + '">' +
           '发消息</button></div>';
       }).join('');
@@ -892,7 +900,8 @@
     // 单聊的标题就是对人名, 前面没有那个"#" —— 井号是频道/群的记号
     $('channelName').textContent = dm ? convName(ch) : '# ' + convName(ch);
     $('channelSub').textContent = dm
-      ? ((ch.peer && ch.peer.online) ? '在线' : '离线')
+      ? ((ch.peer && ch.peer.isBot ? 'BOT · ' : '') +
+         ((ch.peer && ch.peer.online) ? (ch.peer.isBot ? '空闲' : '在线') : '离线'))
       : '';
     $('composerTip').textContent = '';
     renderSide();

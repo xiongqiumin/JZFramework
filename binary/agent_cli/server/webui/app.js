@@ -206,19 +206,16 @@ const isTerminal = (t) => !!t && !isRunning(t);
 const taskId = (t) => (t && t.id) || '';
 const taskAgent = (t) => meta(t).agentId || '';
 const taskPrompt = (t) => meta(t).prompt || '';
-/* 事件按页拿: 服务端只回最近 1000 条(起点对齐到 user_msg), 更早的点"加载更多"再翻。
-   1000 条够绝大多数任务一次到底 —— 200 条时三四十个块就冒"加载更多", 看着像没显示全。
-   翻过的部分缓存在本机, 轮询/刷新重新拉列表不会把它冲掉。 */
-const AG_OLDER = {};        // taskId -> { events: [...], offset: n }
+/* 详情与预览不再区分: 列表和详情都回末尾 200 条事件 + eventsOffset(更早条数),
+   上拉到顶自动再翻 100 条, 直接 prepend 进同一份 events 数组。
+   顶部按剩余条数占位(占位高度随剩余条数缩小), 让上拉有滚动空间且滚动锚点稳。 */
+const OLDER_PAGE = 100;             // 每次上拉额外加载的条数
+const PLACEHOLDER_PER_EVENT = 48;   // 每条未加载事件占位的估算高度(px)
+const OLDER_LOADING = {};           // taskId -> true: 正在加载更早一页
 /* 工具块的输出文本: key(任务:序号) -> result。只给"复制"按钮用,
    每次都随内容重画, 所以直接当临时表使唤 —— 不要把长文本塞进 data-* 属性。 */
 let TOOL_OUT = {};
-const taskEvents = (t) => {
-  const id = t && taskId(t);
-  const base = ((meta(t) || {}).events || []).filter(e => e && e.type !== 'system_prompt');
-  const older = id ? AG_OLDER[id] : null;
-  return older ? older.events.concat(base) : base;
-};
+const taskEvents = (t) => ((meta(t) || {}).events || []).filter(e => e && e.type !== 'system_prompt');
 const taskById = (id) => (AG.tasks || []).filter(t => taskId(t) === id)[0] || null;
 /* 列表项标题用会话第一条用户指令: metadata.prompt 在续说时会被覆盖成最后一句。
    history[0] 列表接口就带; events 只作旧数据兜底(列表只回最近 30 条)。 */
@@ -240,12 +237,7 @@ function taskListPrompt(t) {
   return taskPrompt(t);
 }
 /* 还有多少条更早的事件没加载(0 = 到头了) */
-function olderLeft(t) {
-  const id = taskId(t);
-  const older = AG_OLDER[id];
-  const off = older ? older.offset : (meta(t) || {}).eventsOffset;
-  return Number(off) || 0;
-}
+function olderLeft(t) { return Number((meta(t) || {}).eventsOffset) || 0; }
 const taskOrigin = (t) => meta(t).origin || 'user';
 const taskRounds = (t) => meta(t).rounds || 0;
 function taskCost(t) {
@@ -552,7 +544,7 @@ function dropTasks(ids) {
   const gone = {};
   ids.forEach(id => {
     gone[id] = 1;
-    delete AG_OLDER[id];
+    delete OLDER_LOADING[id];
     delete AG.detailLoaded[id];
     delete AG.renderedSeq[id];
   });
@@ -1096,12 +1088,10 @@ function startNewTask() {
 function selectTask(id, scroll) {
   AG.sel = id;
   AG.sig = null;
-  AG.detailLoaded[id] = false;   // 切换任务: 详情事件页重新拉一次
   adoptContext(id);      // 选中哪条, 下一条就接它的会话
   renderSide();
   renderSendQueue();     // 切换任务: 只显示属于当前任务的待提交队列
   renderTask(true, scroll ? 'bottom' : '');
-  loadChatDetail(id);
   if (scroll) activateTab('chat');
   syncTaskUrl(id);
   closeNav();
@@ -1172,19 +1162,19 @@ function renderTask(force, scrollMode) {
   } else if (errEl) errEl.remove();
   if (patch.changed) observeAutoLoad(box);
 
-  // 更早的事件还没加载: 顶部给一个"加载更多"(服务端一页 200 条, 起点对齐到 user_msg)
+  // 更早的事件还没加载: 顶部按剩余条数占位, 上拉滚到占位时自动加载下一页
   const left = olderLeft(t);
   let more = box.querySelector(':scope > .thread-more');
   if (left > 0) {
     if (!more) {
-      more = document.createElement('button');
+      more = document.createElement('div');
       more.className = 'thread-more';
-      more.type = 'button';
       box.insertBefore(more, shell);
     }
-    more.textContent = '⋯ 前面还有 ' + left + ' 条更早的记录，点此加载';
-    more.onclick = () => loadOlderEvents(id, more);
+    more.style.height = Math.min(left * PLACEHOLDER_PER_EVENT, 500000) + 'px';
+    more.textContent = '⋯ 前面还有 ' + left + ' 条更早的记录，上拉自动加载';
   } else if (more) more.remove();
+  observeOlder(box);
 
   if (scrollMode === 'top') box.scrollTop = 0;
   else if (scrollMode === 'bottom') box.scrollTop = box.scrollHeight;
@@ -1226,26 +1216,53 @@ function ensureThreadDelegates(box) {
   });
 }
 
-/* 往前翻一页事件, 拼到已加载的前面 */
-async function loadOlderEvents(id, btn) {
-  const t = AG.tasks.filter(x => taskId(x) === id)[0];
-  if (!t) return;
+/* 上拉加载更早一页(OLDER_PAGE 条), prepend 进同一份 events 数组。
+   顶部占位按剩余条数缩高度, 加载前后用 scrollHeight 差做锚定, 视口不跳。 */
+async function loadOlderEvents(id) {
+  const t = taskById(id);
+  if (!t || OLDER_LOADING[id]) return;
   const before = olderLeft(t);
   if (!before) return;
-  if (btn) { btn.disabled = true; btn.textContent = '加载中…'; }
+  OLDER_LOADING[id] = true;
+  const box = $('thread');
+  const h0 = box ? box.scrollHeight : 0;
+  const top0 = box ? box.scrollTop : 0;
   try {
-    const d = await getJson(api('tasks/events?id=' + encodeURIComponent(id) + '&before=' + before + '&limit=1000'));
+    const d = await getJson(api('tasks/events?id=' + encodeURIComponent(id)
+      + '&before=' + before + '&limit=' + OLDER_PAGE));
     const older = d.events || [];
-    const cur = AG_OLDER[id];
-    AG_OLDER[id] = {
-      events: older.concat(cur ? cur.events : []),
-      offset: Number(d.offset) || 0
-    };
+    const u = meta(t);
+    const arr = u.events || (u.events = []);
+    const seen = new Set(arr.map(evKey));
+    const add = older.filter(e => { const k = evKey(e); return k && !seen.has(k); });
+    if (add.length) arr.unshift(...add);
+    u.eventsOffset = Number(d.offset) || 0;
     AG.sig = '';                 // 强制重画
     renderTask(true, '');
+    if (box && id === AG.sel) box.scrollTop = top0 + (box.scrollHeight - h0);
   } catch (e) {
-    if (btn) { btn.disabled = false; btn.textContent = '加载失败，点此重试'; }
+    if (window.JzUI) JzUI.toast('加载更早记录失败', 'warn');
+  } finally {
+    delete OLDER_LOADING[id];
   }
+}
+/* 顶部占位滚进视口即自动翻下一页 */
+let OLDER_OBS = null;
+function observeOlder(box) {
+  if (typeof IntersectionObserver === 'undefined') return;
+  if (!OLDER_OBS) {
+    OLDER_OBS = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting || !AG.sel || OLDER_LOADING[AG.sel]) continue;
+        const t = taskById(AG.sel);
+        if (t && olderLeft(t) > 0) loadOlderEvents(AG.sel);
+      }
+    }, { root: box, rootMargin: '120px 0px', threshold: 0 });
+  } else {
+    OLDER_OBS.disconnect();
+  }
+  const ph = box.querySelector(':scope > .thread-more');
+  if (ph) OLDER_OBS.observe(ph);
 }
 
 function renderHead() {
@@ -1282,7 +1299,6 @@ function renderHead() {
   };
   $('btnRefresh').onclick = () => {
     AG.sig = '';
-    if (AG.sel) AG.detailLoaded[AG.sel] = false;   // 手动刷新: 详情也重拉
     loadTasks();
   };
   $('btnSystemPrompt').onclick = async () => {
@@ -1779,13 +1795,18 @@ async function loadTasks(fresh) {
   if (wd) q.push('project=' + encodeURIComponent(wd));
   try {
     const data = await getJson(api('tasks?' + q.join('&')));
-    const keep = AG.sel && AG.detailLoaded[AG.sel] === true ? taskById(AG.sel) : null;
-    AG.tasks = (data.tasks || []).filter(t => !wd || (meta(t) || {}).project === wd);
-    // 列表接口每任务只回最近 30 条; 已加载详情的选中任务不能被它冲掉。
-    if (keep) {
-      const i = AG.tasks.findIndex(x => taskId(x) === taskId(keep));
-      if (i >= 0) AG.tasks[i] = keep;
-    }
+    const prev = {};
+    AG.tasks.forEach(t => { prev[taskId(t)] = t; });
+    // 列表已带回末尾 200 条事件; 把本机上拉加载过的更早页和本地封存段合回去,
+    // 免得定时刷新把已展开的历史冲掉。
+    AG.tasks = (data.tasks || [])
+      .filter(t => !wd || (meta(t) || {}).project === wd)
+      .map(t => mergeExpanded(t, prev[taskId(t)]));
+    AG.tasks.forEach(t => {
+      const id = taskId(t);
+      AG.detailLoaded[id] = true;
+      AG.renderedSeq[id] = Math.max(Number(AG.renderedSeq[id]) || 0, maxEventSeq(t));
+    });
   } catch (e) {
     AG.tasksLoading = false;
     if (wasEmpty) renderSide();     // 失败时也把"读取中"撤掉, 交回"还没有任务"
@@ -1816,10 +1837,6 @@ async function loadTasks(fresh) {
       // 群聊里点过来也算"打开过这个工作区": adoptContext 会 noteRecentDir 落到服务端
       adoptContext(want);
       scrollMode = 'bottom';
-      // 深链直接打开某条任务时, 把更早那页也拉回来 —— 否则历史从中间的"继续"开始, 看着像乱的
-      const deepTask = taskById(want);
-      if (deepTask && olderLeft(deepTask) > 0 && !AG_OLDER[want])
-        loadOlderEvents(want, null);
     }
     if (!AG.sel && AG.tasks.length) {
       // 默认选中: 有在跑的选它, 否则选最新的那条
@@ -1834,10 +1851,6 @@ async function loadTasks(fresh) {
   }
 
   renderHead(); renderTask(false, scrollMode); renderSide(); syncComposer();
-  if (AG.sel && !AG.detailLoaded[AG.sel]) {
-    AG.detailLoaded[AG.sel] = 'loading';
-    loadChatDetail(AG.sel);
-  }
 }
 
 async function loadDetail(id) {
@@ -1968,6 +1981,39 @@ function maxEventSeq(t) {
   ((meta(t) || {}).events || []).forEach(e => { n = Math.max(n, Number(e && e.seq) || 0); });
   return n;
 }
+/* 把列表/详情新拿到的末尾事件页与本机已上拉展开的更早页、飞行期间推到的新事件合并。
+   服务端 tail 是权威, 只补回它窗口之外的旧页/新段。
+   ⚠ 本地封存段(e.local, sealLiveText 产生)不进合并: 快照里已经有归档后的那一段,
+   补回去会在末尾重复一遍(还会和真实事件 seq 撞号) —— 就是"发送后冒出旧消息"的根因。 */
+function mergeExpanded(fresh, old) {
+  if (!old) return fresh;
+  const nf = meta(fresh), of = meta(old);
+  const fe = nf.events || (nf.events = []);
+  const oe = of.events || [];
+  if (!oe.length) return fresh;
+  const seen = new Set(fe.map(evKey));
+  const seqs = fe.filter(e => e && !e.local && Number(e.seq) > 0).map(e => Number(e.seq));
+  const firstFresh = seqs.length ? Math.min(...seqs) : Infinity;
+  const lastFresh = seqs.length ? Math.max(...seqs) : -Infinity;
+  const older = [], newer = [];
+  oe.forEach(e => {
+    if (!e || e.local) return;                 // 本地封存段一律丢弃
+    const k = evKey(e);
+    if (k && !seen.has(k)) {
+      const sq = Number(e.seq) || 0;
+      if (sq < firstFresh) { older.push(e); seen.add(k); }
+      else if (sq > lastFresh) { newer.push(e); seen.add(k); }
+    }
+  });
+  if (older.length) {
+    older.sort((a, b) => Number(a.seq) - Number(b.seq));
+    fe.unshift(...older);
+    if (Number.isFinite(firstFresh))
+      nf.eventsOffset = Math.max(0, firstFresh - 1 - older.length);
+  }
+  if (newer.length) fe.push(...newer);
+  return fresh;
+}
 async function loadChatDetail(id, force) {
   if (!id) return;
   if (!force && AG.detailLoaded[id] === true) return;
@@ -1975,7 +2021,7 @@ async function loadChatDetail(id, force) {
   try {
     const t = await getJson(api('tasks/detail?id=' + encodeURIComponent(id)));
     const i = AG.tasks.findIndex(x => taskId(x) === id);
-    mergeNewerEvents(t, i >= 0 ? AG.tasks[i] : null);   // 别把响应飞行期间推到的事件盖掉
+    mergeExpanded(t, i >= 0 ? AG.tasks[i] : null);   // 别把已展开的更早页/本地段盖掉
     if (i >= 0) AG.tasks[i] = t; else AG.tasks.push(t);
     const op = meta(t).open;    // 正在流式输出、还没落盘的那一段: 接着显示
     if (op && op.kind && op.text)
@@ -4493,7 +4539,6 @@ function initMobile() {
       if (e.touches[0].clientY - y0 > 60) {
         pulling = false;
         AG.sig = '';
-        if (AG.sel) AG.detailLoaded[AG.sel] = false;
         loadTasks();
       }
     }, { passive: true });

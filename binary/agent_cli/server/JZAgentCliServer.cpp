@@ -208,21 +208,14 @@ static Json::Value jsonStringArrayFrom(const vector<string> &items, size_t begin
     return arr;
 }
 
-// 一页事件的起点: 末尾 limit 条, 再往前对齐到最近的一条 user_msg
-// (最多多带 60 条, 免得"单轮超长"那种任务一次吐全量)。
-static size_t eventPageBegin(const vector<string> &items, size_t end, size_t limit)
+// 一页事件的起点: 末端 limit 条, 不再往前对齐到 user_msg。
+// 对齐会把分页线切在超长单轮的 tool_call/tool_result 中间(页首出现孤立结果块),
+// 现在详情与翻页统一按条数分页: 首屏 200 条, 上拉每次额外 100 条。
+static size_t eventPageBegin(const vector<string> &/*items*/, size_t end, size_t limit)
 {
     if (end <= limit)
         return 0;
-    const size_t begin = end - limit;
-    const size_t guard = begin > 60 ? begin - 60 : 0;
-    static const string kUser = "\"user_msg\"";
-    for (size_t i = begin; i > guard; --i)
-    {
-        if (items[i - 1].find(kUser) != string::npos)
-            return i - 1;
-    }
-    return begin;
+    return end - limit;
 }
 
 static vector<string> stringsFromJson(const Json::Value &arr)
@@ -2050,12 +2043,12 @@ Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &sta
                 continue;
         }
         TaskRecord &rec = const_cast<TaskRecord &>(ti->second);
-        // 列表只要摘要: 解析 payload_json 拿 history/artifacts 即可,
-        // 不再为每条任务读整份 ctx 重建事件(那是列表慢的主因)。
-        m_taskStore.ensureDetail(rec);
+        // 列表与详情不再区分: 都回末尾 200 条事件 + eventsOffset(更早条数),
+        // 前端选中即用、上拉按条数再翻, 不再单独全量拉详情。
+        ensureTaskDetail(rec);
         if (rec.history.empty())
             continue;
-        arr.append(taskJson(rec, 0, true));
+        arr.append(taskJson(rec, 200, false));
         ++count;
     }
     return arr;

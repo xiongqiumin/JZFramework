@@ -271,9 +271,10 @@ public:
     bool findDmChannel(const std::string &uidA, const std::string &uidB,
                        JZChatChannel &out) const;
 
-    // ---- 联系人(企内用户, 无"好友"审批) ----
+    // ---- 联系人(企内用户 + bot, 无"好友"审批) ----
     // 点一下就能开单聊, 不需要对方同意 —— 所以没有 add/remove 关系, 只有"能聊的人"查询。
-    // 排除自己、排除 bot(不是账号)、排除已禁用; 按名字 LIKE 模糊过滤(空 = 全部)后按名字排序。
+    // 账号和 bot 都在里面(bot 也是 users 一行; 点它开单聊 = 直接跟它说话, 不用 @)。
+    // 排除自己、排除已禁用; 按名字 LIKE 模糊过滤(空 = 全部)后排序(人在前、bot 在后)。
     std::vector<JZChatUser> listContacts(const std::string &meId,
                                          const std::string &keyword, int limit) const;
 

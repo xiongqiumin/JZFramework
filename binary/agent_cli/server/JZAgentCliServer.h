@@ -153,7 +153,7 @@ public:
     void recordEvent(const std::string &taskId, const std::string &type, const Json::Value &data);
     // summaryOnly=true: 只回摘要, 不重建 ctx 事件(列表接口用)。history/artifacts 仍从
     // payload_json 解析, 事件留空由详情/events 接口按需加载。
-    Json::Value taskJson(const TaskRecord &r, int evLimit = 1000, bool summaryOnly = false) const;
+    Json::Value taskJson(const TaskRecord &r, int evLimit = 200, bool summaryOnly = false) const;
     Json::Value taskUsageTurn(const TaskRecord &r) const;
     // origin 留空 = 不过滤; "user" = 只要人下发的
     Json::Value tasksJson(const std::string &agentId, const std::string &state, int limit,

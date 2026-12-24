@@ -62,7 +62,7 @@ class ReadSkillTool : public JZAgentTool
 {
 public:    
     // 统一调用接口：agent 在需要执行工具时传入自身与已解析的参数
-    ReadSkillTool()
+    explicit ReadSkillTool(JZAgent *a) : agent(a)
     {
         ParamSchema p;
         p.name = "name";
@@ -175,8 +175,9 @@ JZAgent::JZAgent(JZObject* parent) : JZObject(parent),
     m_net = new JZNetworkAccessManager(this);
     m_llmReply = nullptr;
     m_state = State::Inactive;
-    m_readSkill = new ReadSkillTool();    
+    m_readSkill = new ReadSkillTool(this);
     m_readSkill->setParent(this);
+    connect(&m_readSkill->sigResult, this, &JZAgent::onToolCallResult);
 
     reset();
 }
@@ -390,6 +391,8 @@ std::vector<std::string> JZAgent::skillNames() const
 std::vector<std::string> JZAgent::toolNames() const
 {
     std::vector<std::string> names;
+    if (m_skills.size() > 0)
+        names.push_back(m_readSkill->toolName());
     for (const auto &tool : m_tools)
         names.push_back(tool->toolDefine().name);
     return names;
@@ -891,6 +894,7 @@ void JZAgent::llmRequest()
             // 在途回复回来后的 llmLoop 会把它并入历史, 模型据此收尾。
             JZAgentRequestPtr wrapReq = makeAgentParam(JZAgentRequest::UserPrompt);
             wrapReq->userPrompt = prompt;
+            wrapReq->kind = LLMHistory::Hidden;   // 内部注入的收尾指令: 存档+发模型, 不进界面
             m_requests.push_back(wrapReq);
         }
     }
@@ -971,6 +975,10 @@ void JZAgent::llmRequest()
 
 JZAgentTool* JZAgent::getTool(const std::string &name)
 {
+    // read_skill 不在 m_tools 里: 它有 skill 时才对外声明(buildTools), 这里按同一口径解析调用
+    if (m_skills.size() > 0 && name == m_readSkill->toolName())
+        return m_readSkill;
+
     for (int i = 0; i < m_tools.size(); i++)
     {
         if (m_tools[i]->toolName() == name)
@@ -1555,6 +1563,9 @@ void JZAgent::onMcpDestroyed(JZObject *obj)
 
 const JZAgentTool* JZAgent::tool(const std::string &name) const
 {
+    if (m_skills.size() > 0 && name == m_readSkill->toolName())
+        return m_readSkill;
+
     for (int i = 0; i < m_tools.size(); i++)
     {
         if (m_tools[i]->toolName() == name)
@@ -1885,6 +1896,9 @@ void JZAgent::finalizeResponse()
             else
             {
                 // 工具已禁用(超时总结等): 不执行, 回一条"已禁用"结果, 让模型直接回复/总结。
+                // 仍先把模型实际发出的 tool_call 落进事件流(id/name/args), 否则网页只收到
+                // 一条无名 tool_result, 会显示成空名字的孤立工具块(见 JZAgentCliTask::onToolCall)。
+                sigToolCall.emit(call);
                 ToolCallResult r;
                 r.id = call.id;
                 r.isOk = false;

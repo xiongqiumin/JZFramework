@@ -167,8 +167,9 @@ body.is-mobile .jz-empty { font-size: var(--m-fs-body); }
 body.is-mobile .thread-more { min-height: var(--jz-tap); }
 
 /* ---- 输入区: 16px 防缩放, 贴键盘, 只点按钮发送 ---- */
+body.is-mobile .pane[data-pane="chat"] .cs-composer,
 body.is-mobile .cs-composer {
-  padding: var(--jz-sp-2) var(--jz-sp-3) calc(var(--jz-sp-2) + var(--m-safe));
+  padding: 0 var(--jz-sp-3) calc(var(--jz-sp-2) + var(--m-safe));
 }
 body.is-mobile .cs-bar .jz-btn { min-height: var(--jz-tap); min-width: var(--jz-tap); }
 body.is-mobile .cs-ta { font-size: var(--m-fs-input); min-height: 48px; max-height: 30vh; }

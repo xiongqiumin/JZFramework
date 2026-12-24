@@ -1243,12 +1243,14 @@ vector<JZChatUser> JZAgentChatStore::listContacts(const std::string &meId,
         limit = 200;
     // 名字模糊匹配(不分大小写)。SQLite 的 LIKE 默认只对 ASCII 不分大小写, 中文按原样匹配,
     // 对"按名字找人"够用。keyword 为空 = 全部联系人(侧栏那一列)。
-    // 排除自己(不能和自己聊)、排除 bot(不是账号, 用群聊 @ 它)、排除已禁用。
+    // **bot 也在联系人里**(用户: "联系人可以添加 bot"): bot 也是 users 一行, 和同事并列;
+    // 点它开单聊 = 直接和它说话(dm 里每句话都归它, 不用 @, 见 onApiMessages 的派活分支)。
+    // 排除自己(不能和自己聊)、排除已禁用(disabled = 停用的账号/bot)。
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "SELECT id, name, role, status, created_at, last_login_at, created_by, settings_json"
-                   " FROM users WHERE role<>'bot' AND status='active' AND id<>?"
-                   " AND name LIKE ? ORDER BY name ASC LIMIT ?"))
+                   " FROM users WHERE status='active' AND id<>?"
+                   " AND name LIKE ? ORDER BY (role='bot'), name ASC LIMIT ?"))
         return out;
     q.bind(1, meId);
     q.bind(2, "%" + keyword + "%");

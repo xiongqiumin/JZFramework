@@ -1056,21 +1056,14 @@ static Json::Value jsonStringArrayFrom(const vector<string> &items, size_t begin
     return arr;
 }
 
-// 一页事件的起点: 末尾 limit 条, 再往前对齐到最近的一条 user_msg
-// (最多多带 60 条, 免得"单轮超长"那种任务一次吐全量)。
-static size_t eventPageBegin(const vector<string> &items, size_t end, size_t limit)
+// 一页事件的起点: 末端 limit 条, 不再往前对齐到 user_msg。
+// 对齐会把分页线切在超长单轮的 tool_call/tool_result 中间(页首出现孤立结果块),
+// 现在详情与翻页统一按条数分页: 首屏 200 条, 上拉每次额外 100 条。
+static size_t eventPageBegin(const vector<string> &/*items*/, size_t end, size_t limit)
 {
     if (end <= limit)
         return 0;
-    const size_t begin = end - limit;
-    const size_t guard = begin > 60 ? begin - 60 : 0;
-    static const string kUser = "\"user_msg\"";
-    for (size_t i = begin; i > guard; --i)
-    {
-        if (items[i - 1].find(kUser) != string::npos)
-            return i - 1;
-    }
-    return begin;
+    return end - limit;
 }
 
 static vector<string> stringsFromJson(const Json::Value &arr)
@@ -1936,17 +1929,23 @@ bool JZAgentHttpServer::buildGroupInfo(const std::string &channelId, Json::Value
         return false;
     }
     info["channelId"] = channelId;
-    info["channelName"] = ch.name;
+    info["channelName"] = ch.isDm() ? string("单聊") : ch.name;
     info["description"] = ch.description;   // 群简介: 让 agent 通过 group_info 也能看到群定位
 
     // 群成员: user 用账号名, bot 用上报清单里的名字
     Json::Value members(Json::arrayValue);
     const string spaceId = chatSpaceOfChannel(channelId);
-    if (!spaceId.empty())
+    // 单聊的成员在 channel_members(单聊没有 space): 不补这一段, bot 在单聊里 group_info
+    // 会看到"群里一个人都没有"。
+    const vector<pair<string, string> > dmMembers =
+        ch.isDm() ? m_chat->channelMembers(channelId)
+                  : vector<pair<string, string> >();
+    const vector<pair<string, string> > ms = spaceId.empty() ? dmMembers
+                                                             : m_chat->spaceMembers(spaceId);
     {
-        vector<pair<string, string> > ms = m_chat->spaceMembers(spaceId);
-        for (auto &kv : ms)
+        for (size_t i = 0; i < ms.size(); ++i)
         {
+            const pair<string, string> &kv = ms[i];
             Json::Value o(Json::objectValue);
             o["kind"] = kv.first;
             o["id"] = kv.second;
@@ -3098,7 +3097,7 @@ void JZAgentHttpServer::onApiTaskEvents(JZHttpServerClient *client, const JZHttp
 
     int limit = atoi(req.queryParam("limit").c_str());
     if (limit <= 0 || limit > 2000)
-        limit = 1000;
+        limit = 100;
     const size_t total = r->events.size();
 
     // after=<seq>: 增量拉取, 只回 seq 大于该值的新事件(聊天区选中任务用)。

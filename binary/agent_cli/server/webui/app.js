@@ -69,15 +69,16 @@ const WORKING = [S.SUBMITTED, S.WORKING, S.INPUT_REQUIRED, S.AUTH_REQUIRED];
 const GOAL_KEY = 'jz.http.goal';
 const GOAL_MAX_KEY = 'jz.http.goalMaxIter';
 const GOAL_MAX_DEFAULT = 10;
-const MODEL_KEY = 'jz.http.modelName';    // 本次任务选的模型; 空 = 跟随 agent 配置
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
-/* 会话级状态(工作目录 / 续聊 contextId / 选中模型): 页面打开时从 localStorage 读一次到内存,
-   之后只认内存 —— 同源多标签页共享 localStorage, 若每次现读会把"切项目/换会话/选模型"
+/* 会话级状态(工作目录 / 续聊 contextId): 页面打开时从 localStorage 读一次到内存,
+   之后只认内存 —— 同源多标签页共享 localStorage, 若每次现读会把"切项目/换会话"
    串到别的标签页。写时仍落盘, 供下次重新打开页面时回填。 */
 const WD_MEM = Object.create(null);       // agentId -> 工作目录
 const CTX_MEM = Object.create(null);      // agentId -> 续聊 contextId
-let MODEL_MEM = lsGet(MODEL_KEY).trim();  // 本次任务选的模型
+// 当前聊天框选的模型(纯内存态, 不落盘): 空 = 跟随 agent 配置默认。
+// 初始为空; 切到老任务时自动换成该任务之前用的模型; 点「新建任务」沿用当前选择。
+let MODEL_MEM = '';
 function memGet(map, key, lsKey) {
   if (!(key in map)) map[key] = lsGet(lsKey);
   return map[key];
@@ -497,7 +498,7 @@ async function postJson(url, body, timeoutMs) {
   if (!r.ok) authDenied(r.status, j);
   return { ok: r.ok, json: j };
 }
-async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images, modelName, verifyMode, maxVerifyRounds }) {
+async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images, media, modelName, verifyMode, maxVerifyRounds }) {
   const body = {
     agentId,
     message: { role: 'ROLE_USER', parts: [{ text: prompt }] },
@@ -505,6 +506,8 @@ async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images
   };
   // 图片附件(多模态): data URL 数组, 后端 JZAgentCli::extractImages 直接认这个字段
   if (images && images.length) body.images = images;
+  // 附件: 只带路径(文件已传到公共空间), 后端写进 prompt 让 agent 自己去取
+  if (media && media.length) body.media = media;
   // 模型选择: 空 = 用 agent 配置里的默认模型; cli/hub 按这一条任务生效
   if (modelName) body.modelName = modelName;
   // Goal: 复用 cli 的 verify(LLM sub-agent 模式) 做验收循环; 最大迭代次数 = maxVerifyRounds
@@ -748,8 +751,12 @@ function groupEvents(t) {
       continue;
     }
     if (type === 'user_msg') {
-      // 每一轮用户说了什么(同一条任务里"接着说"会追加多条)
-      out.push({ kind: 'user', text: (d && d.text) || stepText(e) || '', key: key || ('s' + e.seq), seq: e.seq });
+      // 每一轮用户说了什么(同一条任务里"接着说"会追加多条)。
+      // media: 这一轮带的附件(音视频/文档/其他; server 只在有附件时才写这个字段)。
+      // images: 这一轮内联的图片(data URL 数组, 顺序 = 正文里 [图N] 的编号; 没图时不写)。
+      out.push({ kind: 'user', text: (d && d.text) || stepText(e) || '',
+                 media: (d && d.media) || [], images: (d && d.images) || [],
+                 key: key || ('s' + e.seq), seq: e.seq });
       continue;
     }
     if (type === 'tool_call') {
@@ -843,7 +850,21 @@ function blockHtml(b, key, open) {
     return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(b.text || '…')}${more}</div></div>`;
   }
   if (b.kind === 'user') {
-    return `<div class="jz-msg jz-msg--user"><div class="jz-bubble">${esc(b.text || '')}</div></div>`;
+    // 正文里的 [图N] 是发送时由 {{img:N}} 换来的编号(见 JZ.splitImgTokens) —— 渲染回小缩略图,
+    // 让"这句话配哪张图"在会话区也看得出来。b.images 的顺序与编号一一对应。
+    const imgs = b.images || [];
+    let n = 0;
+    const bodyHtml = esc(b.text || '').replace(/\[图(\d+)\]/g, (all, k) => {
+      const src = imgs[Number(k) - 1];
+      if (!src) return all;
+      n++;
+      return `<img class="cs-inline-img" src="${esc(src)}" alt="[图${k}]">`;
+    });
+    // 没被正文引用的图(拖进来但没落位): 排在末尾, 不静默丢掉
+    const rest = imgs.slice(n).map(src => `<img class="cs-inline-img" src="${esc(src)}" alt="">`).join('');
+    // 其余附件(文件在公共空间: 音视频给播放器, 文档/其他给下载链接)
+    const media = (b.media || []).map(a => chatMediaHtml(a)).join('');
+    return `<div class="jz-msg jz-msg--user"><div class="jz-bubble">${bodyHtml}${rest}${media}</div></div>`;
   }
   if (b.kind === 'tool') {
     const dot = b.result === null ? 'run' : (b.ok ? 'ok' : 'fail');
@@ -949,7 +970,9 @@ function welcomeHtml() {
 /* ---- 左栏: 任务队列列表(今天 / 昨天 / 一周内 / 更早) ---- */
 function lastMs(t) {
   const m = meta(t);
-  return m.statusMs || m.endMs || m.startMs || 0;   // 最后一次活动时间
+  // 任务列表排序/分组/侧栏时间只看「用户发请求的时间」(创建或接着说),
+  // 不受 reply/thinking/tool 等回复事件刷新(statusMs)影响; 老记录回退 startMs。
+  return m.lastUserMs || m.startMs || 0;
 }
 function dayBucket(ms) {
   const d = new Date(ms), now = new Date();
@@ -998,7 +1021,7 @@ function sideItemHtml(t) {
 function renderSide() {
   const box = $('taskList');
   if (!box) return;
-  // 每个分组里都按"最后一次会话/活动"倒序; 在跑的任务活动时间最新, 自然排在今天最上面
+  // 每个分组里都按"用户最后一次发请求的时间"倒序; 只看用户请求, 回复不顶帖
   const list = AG.tasks.slice().sort((a, b) => lastMs(b) - lastMs(a));
   const buckets = [[], [], [], []];
   list.forEach(t => buckets[dayBucket(lastMs(t))].push(t));
@@ -1339,9 +1362,10 @@ function syncComposer() {
   // 只能干等)。只有 agent 离线才禁发 —— 离线时点发送会失败, 不如直接按掉。
   ta.disabled = false;
   send.disabled = !online;
-  ta.placeholder = !online ? '该 agent 已离线，只能看历史'
+  const ph = !online ? '该 agent 已离线，只能看历史'
     : running ? (IS_MOBILE ? '任务执行中 · 写下一条进队列' : '任务执行中 · 写下一条进队列，返回后自动提交（Enter 入队）')
     : (IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送 / Shift+Enter 换行');
+  if (COMPOSER) COMPOSER.placeholder(ph); else ta.setAttribute('data-ph', ph);
   if (!online) {
     msg.dataset.blocked = '1';
     msg.textContent = '该 agent 已离线，只能查看历史';
@@ -1373,6 +1397,12 @@ function adoptContext(id) {
   // 历史任务自带工作目录: 接着它就落回它原来那个目录
   const p = (t && (meta(t) || {}).project) || '';
   if (isAbsPath(p)) { changeWorkdir(p); }
+  // 切到老任务: 聊天框模型自动换成这条任务之前用的模型(无则跟随默认)。
+  // 点「新建任务」(adoptContext('')) 时 t 为空, 沿用当前选择不动 MODEL_MEM。
+  if (t) {
+    MODEL_MEM = (meta(t) || {}).modelName || '';
+    renderModel();
+  }
 }
 
 /* ---- 工作目录: 每条任务都带着它(不改进程配置), 每个 agent 各记一份 ---- */
@@ -2159,22 +2189,10 @@ function fmtBytes(n) {
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
 
-/* 输入框内的缩略图条: 图 + 右上角删除 + 悬停详情(文件名/尺寸/大小) */
+/* 输入框内的缩略图条: 图片缩略图 + 音视频图标块, 共用同一条带。
+   实现在下面的 renderMedia() 里(函数声明提升, 所以这里能直接调)。 */
 function renderImgs() {
-  const box = $('imgList');
-  if (!box) return;
-  if (!PENDING_IMGS.length) {
-    box.innerHTML = '';
-    box.classList.add('hidden');
-    return;
-  }
-  box.classList.remove('hidden');
-  box.innerHTML = PENDING_IMGS.map((im, i) => `
-    <div class="cs-img">
-      <img class="cs-img__mx" src="${im.dataUrl}" alt="">
-      <button class="cs-img__x" type="button" data-del="${i}" title="移除">×</button>
-      <div class="cs-img__tip">${esc(im.name)}<br>${im.w || '?'}×${im.h || '?'} · ${fmtBytes(im.bytes)}</div>
-    </div>`).join('');
+  renderMedia();
 }
 
 function clearImgs() {
@@ -2204,6 +2222,7 @@ async function addImageFiles(files) {
   const msg = $('msg');
   const picked = Array.from(files || []).filter(f => f && /^image\//.test(f.type || ''));
   if (!picked.length) { msg.textContent = '只能加图片文件'; return; }
+  const caret = saveEditorCaret();
   for (const f of picked) {
     if (PENDING_IMGS.length >= IMG_MAX) { msg.textContent = `最多 ${IMG_MAX} 张图`; break; }
     try {
@@ -2212,13 +2231,346 @@ async function addImageFiles(files) {
         msg.textContent = `「${im.name}」太大（超过 8MB），压缩后再试`;
         continue;
       }
+      im.name = randomImgName(f);
       PENDING_IMGS.push(im);
+      insertEditorHtml(imgChipHtml(im, PENDING_IMGS.length - 1) + '\u200b', caret);
       msg.textContent = '';
     } catch (e) {
       msg.textContent = '有一张图没读出来：' + (e && e.message ? e.message : e);
     }
   }
   renderImgs();
+}
+
+/* ---- 控制台富文本输入框(contenteditable): 图片是内联 chip ----
+   粘贴/选进来的图片读成 data URL 存进 PENDING_IMGS, 在光标处插一个不可编辑的 chip
+   (图标 + 随机名, 类似剪贴板给的 UUID.png), 发送时按 chip 出现顺序还原成 [图N] + images 数组。
+   群聊(/chat)仍用 textarea + {{img:N}}, 两边互不影响。 */
+const IMG_CHIP_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" '
+  + 'stroke="currentColor" stroke-width="1.3" aria-hidden="true">'
+  + '<rect x="2" y="2.5" width="12" height="11" rx="1.6"/>'
+  + '<circle cx="5.8" cy="6" r="1.1"/>'
+  + '<path d="M2.5 11.5 6 8.4l2.4 2.2 2-1.8L13.5 11"/></svg>';
+
+// 剪贴板图片给的那种随机名(UUID.png), 仅用于 chip 显示与 @image: 标记
+function randomImgName(file) {
+  const m = /\.[a-z0-9]{2,5}$/i.exec((file && file.name) || '');
+  const ext = m ? m[0].toLowerCase() : '.png';
+  let u = '';
+  try { if (window.crypto && crypto.randomUUID) u = crypto.randomUUID().toUpperCase(); } catch (e) {}
+  if (!u) {
+    const hex = '0123456789ABCDEF';
+    u = 'XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX'.replace(/[XY]/g, (c) => {
+      const r = Math.floor(Math.random() * 16);
+      return (c === 'X' ? r : (r & 3 | 8)).toString(16).toUpperCase();
+    });
+  }
+  return u + ext;
+}
+
+function imgChipHtml(im, idx) {
+  return '<span class="cs-img-chip" contenteditable="false" data-img="' + idx + '"'
+    + ' title="' + esc(im.name) + '">' + IMG_CHIP_ICON
+    + '<span class="cs-img-chip__name">' + esc(im.name) + '</span></span>';
+}
+
+function saveEditorCaret() {
+  const sel = window.getSelection();
+  return sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+}
+
+// 在指定光标处(或编辑器末尾)插 HTML 片段, 并把光标移到其后
+function insertEditorHtml(html, range) {
+  const ed = $('fPrompt');
+  if (!ed) return;
+  let r = range;
+  if (!r || !ed.contains(r.startContainer)) {
+    r = document.createRange();
+    r.selectNodeContents(ed);
+    r.collapse(false);
+  }
+  r.deleteContents();
+  const frag = document.createRange().createContextualFragment(html);
+  const last = frag.lastChild;
+  r.insertNode(frag);
+  if (last) {
+    r.setStartAfter(last); r.collapse(true);
+    const sel = window.getSelection();
+    if (sel) { sel.removeAllRanges(); sel.addRange(r); }
+  }
+  if (COMPOSER) COMPOSER.grow();
+}
+
+// 从 contenteditable 按顺序提取正文 + 图片: chip -> @image:<name>, 收集 dataUrl。
+// 与 sendMessage 链路一致: 正文里的 @image: 由 splitImageMarkers 还原成 [图N] + images。
+function richEditorText(ed) {
+  let out = '';
+  const imgs = [];
+  function walk(node) {
+    if (node.nodeType === 3) { out += node.nodeValue.replace(/\u200b/g, ''); return; }
+    if (node.nodeType !== 1) return;
+    if (node.classList && node.classList.contains('cs-img-chip')) {
+      const idx = Number(node.getAttribute('data-img'));
+      const im = PENDING_IMGS[idx];
+      out += '@image:' + (im ? im.name : 'image.png');
+      imgs.push(im ? im : { name: 'image.png', dataUrl: '' });
+      return;
+    }
+    const tag = node.tagName;
+    if (tag === 'BR') { out += '\n'; return; }
+    const block = tag === 'DIV' || tag === 'P';
+    if (block && out && !out.endsWith('\n')) out += '\n';
+    for (const c of node.childNodes) walk(c);
+    if (block && out && !out.endsWith('\n')) out += '\n';
+  }
+  walk(ed);
+  return { text: out.trim(), images: imgs };
+}
+
+// 把正文里的 @image:<name> 按出现顺序还原成 [图N](给模型看的编号) + dataUrl 数组。
+function splitImageMarkers(text, images) {
+  const out = [];
+  let missing = 0;
+  const body = String(text == null ? '' : text).replace(/@image:([^\s@]+)/g, (all, name) => {
+    const idx = images.findIndex(im => im.name === name);
+    if (idx < 0) { missing++; return all; }
+    out.push(images[idx].dataUrl || images[idx]);
+    return '[图' + out.length + ']';
+  });
+  return { text: body, images: out, missing: missing };
+}
+
+// 粘贴的图片内联成 chip: 读成 data URL 存进 PENDING_IMGS, 在光标处插 chip。
+function pasteImageInline(file, done) {
+  const msg = $('msg');
+  const caret = saveEditorCaret();   // 异步读图前先存光标
+  if (PENDING_IMGS.length >= IMG_MAX) { if (msg) msg.textContent = `最多 ${IMG_MAX} 张图`; done(''); return; }
+  readImageFile(file).then((im) => {
+    if (im.dataUrl.length > IMG_MAX_CHARS) {
+      if (msg) msg.textContent = `「${im.name}」太大（超过 8MB），压缩后再试`;
+      done(''); return;
+    }
+    im.name = randomImgName(file);
+    PENDING_IMGS.push(im);
+    insertEditorHtml(imgChipHtml(im, PENDING_IMGS.length - 1) + '\u200b', caret);
+    if (msg) msg.textContent = '';
+    done('');
+  }).catch(() => {
+    if (msg) msg.textContent = '图片没读出来';
+    done('');
+  });
+}
+
+/* 读成 base64(不带 data URL 前缀)。与群聊 chat.js 里那个同名函数同一个写法,
+   只是传文件内容给 /api/space/files/upload —— 那边要的是裸 base64。 */
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('读取失败'));
+    fr.onload = () => {
+      const s = String(fr.result || '');
+      const comma = s.indexOf(',');
+      resolve(comma >= 0 ? s.slice(comma + 1) : s);
+    };
+    fr.readAsDataURL(file);
+  });
+}
+
+/* ---------------- 媒体附件（控制台的音频/视频） ----------------
+   与"附图"是**两条不同的路**, 别混:
+     图片 → data URL 直接进任务请求的 images 字段, 喂给多模态模型(vision)看图;
+     音视频 → 太大(一条 10MB 视频 base64 后 13MB), 先传到**公共空间**
+              (/api/space/files/upload, channelId=public), 请求里只带**相对路径**(media 字段)。
+   播放时直接指 /space/public/<path> —— 服务端那条接口已支持 Range(拖进度条) + 正确的
+   Content-Type。模型吃不进音视频, 所以 server 只把它"有什么文件、在哪"写进 prompt。 */
+const MEDIA_MAX = 24 * 1024 * 1024;   // 与 /api/space/files/upload 的单次上限对齐
+const MEDIA_COUNT_MAX = 4;            // 与群聊的 kChatMaxAttachments 同量级
+let PENDING_MEDIA = [];               // [{kind, path, name, size, mime, dur}] (已上传)
+
+/* 从 File 猜 kind; 认不出返回 '' */
+function mediaKindOf(file) {
+  const t = (file && file.type) || '';
+  if (/^audio\//.test(t)) return 'audio';
+  if (/^video\//.test(t)) return 'video';
+  const n = ((file && file.name) || '').toLowerCase();
+  if (/\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$/.test(n)) return 'audio';
+  if (/\.(mp4|m4v|webm|ogv|mov|mkv)$/.test(n)) return 'video';
+  return '';
+}
+
+/* 附件类型 -> 界面用的图标 + 名字(下拉菜单、待发附件块、会话里的播放器都用这一套) */
+const KIND_META = {
+  image: { ico: '🖼', name: '图片' },
+  audio: { ico: '🎵', name: '音频' },
+  video: { ico: '🎬', name: '视频' },
+  doc:   { ico: '📄', name: '文档' },
+  other: { ico: '📦', name: '文件' }
+};
+function kindMeta(kind) { return KIND_META[kind] || KIND_META.other; }
+
+/* 非音视频/图片的文件归哪一类: 常见办公文档 -> 'doc', 其余 -> 'other'。
+   (下拉菜单里那一档就是按这个口径配的 accept。) */
+const DOC_EXT_RE = /\.(docx?|xlsx?|pptx?|csv|tsv|txt|md|markdown|pdf|rtf|od[tsp]|epub|xml|json|ya?ml|log|ini|conf|cfg)$/i;
+function fileKindOf(file) {
+  const n = String((file && file.name) || '');
+  return DOC_EXT_RE.test(n) ? 'doc' : 'other';
+}
+
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(s).padStart(2, '0');
+}
+
+/* 一条附件 -> HTML(播放器 / 文件链接)。a: {kind, path, name, size, dur}
+   源地址 = /space/public/<path>: 服务端那条接口按后缀给 Content-Type,
+   并且**支持 Range**(拖进度条要它)。音视频用浏览器原生 controls —— 不自造按钮;
+   图片直接 <img>; 文档/其他给一个可点的下载链接(点了由浏览器决定打开还是存盘)。 */
+function chatMediaHtml(a) {
+  if (!a || !a.path) return '';
+  const src = '/space/public/' + String(a.path).split('/').map(encodeURIComponent).join('/');
+  const label = esc(a.name || a.path);
+  const meta = `${a.dur ? ' · ' + fmtDur(a.dur) : ''}${a.size ? ' · ' + fmtBytes(a.size) : ''}`;
+  if (a.kind === 'video') {
+    return `<div class="chat-media"><video class="chat-video" controls preload="metadata" src="${src}"></video>`
+      + `<div class="chat-media__meta">${label}${meta}</div></div>`;
+  }
+  if (a.kind === 'image') {
+    return `<div class="chat-media"><img class="chat-img" src="${src}" alt="${label}" loading="lazy">`
+      + `<div class="chat-media__meta">${label}${meta}</div></div>`;
+  }
+  if (a.kind === 'audio') {
+    return `<div class="chat-media"><audio class="chat-audio" controls preload="metadata" src="${src}"></audio>`
+      + `<div class="chat-media__meta">🎵 ${label}${meta}</div></div>`;
+  }
+  // 文档(doc/csv/xlsx…)/其他(zip、没后缀…): 不自作聪明去渲染, 给一条能点开的链接
+  return `<div class="chat-file"><a href="${src}" target="_blank" rel="noopener">`
+    + `<span class="chat-file__ic">${kindMeta(a.kind || 'other').ico}</span>`
+    + `<span class="chat-file__nm">${label}</span></a>`
+    + `<div class="chat-media__meta">${kindMeta(a.kind || 'other').name}${meta}</div></div>`;
+}
+
+/* 读时长(秒): 元数据一到就 resolve, 拿不到就 0(只是显示用, 不阻塞发送) */
+function probeDuration(file, kind) {
+  return new Promise((resolve) => {
+    let url = '';
+    try { url = URL.createObjectURL(file); } catch (e) { resolve(0); return; }
+    const el = document.createElement(kind === 'audio' ? 'audio' : 'video');
+    let done = false;
+    const finish = (d) => {
+      if (done) return;
+      done = true;
+      try { URL.revokeObjectURL(url); } catch (e) {}
+      resolve(isFinite(d) && d > 0 ? d : 0);
+    };
+    el.preload = 'metadata';
+    el.onloadedmetadata = () => finish(el.duration);
+    el.onerror = () => finish(0);
+    setTimeout(() => finish(0), 5000);     // 读不出来就别等
+    el.src = url;
+  });
+}
+
+async function addMediaFiles(files) {
+  const msg = $('msg');
+  const all = Array.from(files || []).filter(Boolean);
+  const picked = all.filter(f => !!mediaKindOf(f));
+  if (!picked.length) { msg.textContent = '只能加音频或视频文件'; return; }
+  for (const f of picked) {
+    if (PENDING_MEDIA.length >= MEDIA_COUNT_MAX) { msg.textContent = `最多 ${MEDIA_COUNT_MAX} 个附件`; break; }
+    if (f.size > MEDIA_MAX) { msg.textContent = `「${f.name}」超过 24MB，传不了`; continue; }
+    const kind = mediaKindOf(f);
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    const safeName = String(f.name || 'clip').replace(/[\\/:*?"<>|]/g, '_');
+    const storageName = stamp + '-' + safeName;
+    msg.textContent = '上传中：' + f.name;
+    try {
+      const [b64, dur] = await Promise.all([readFileBase64(f), probeDuration(f, kind)]);
+      // 上传要按文件大小给足超时(默认 15s 对 20MB 不够); 这里 60s 起步, 按每 MB 2s 加
+      const upTimeout = Math.max(60000, Math.round((f.size / (1024 * 1024)) * 2000) + 30000);
+      const r = await postJson(api('space/files/upload'), {
+        channelId: 'public', dir: '', name: storageName, data: b64
+      }, upTimeout);
+      if (!r.ok) { msg.textContent = `「${f.name}」上传失败：${r.json.error || '未知错误'}`; continue; }
+      const rel = (r.json && r.json.path) || storageName;
+      PENDING_MEDIA.push({
+        kind, path: rel, name: f.name || storageName,
+        size: (r.json && r.json.size) || f.size || 0,
+        mime: f.type || '', dur: dur || 0
+      });
+      msg.textContent = '';
+    } catch (e) {
+      msg.textContent = `「${f.name}」上传失败：${(e && e.message) || e}`;
+    }
+  }
+  renderMedia();
+}
+
+/* 文档 / 其他类附件(zip、没后缀的…): 与音视频同一条路 —— 先传公共空间,
+   请求里只带相对路径 + kind:'doc'|'other'。模型吃不进它们, server 会把
+   "有什么文件、在哪"写进 prompt, 让 agent 自己去 file_sync pull。 */
+async function addOtherFiles(files) {
+  const msg = $('msg');
+  const all = Array.from(files || []).filter(Boolean);
+  if (!all.length) return;
+  for (const f of all) {
+    if (PENDING_MEDIA.length >= MEDIA_COUNT_MAX) { msg.textContent = `最多 ${MEDIA_COUNT_MAX} 个附件`; break; }
+    if (f.size > MEDIA_MAX) { msg.textContent = `「${f.name}」超过 24MB，传不了`; continue; }
+    const kind = fileKindOf(f);           // 'doc' | 'other'
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    const safeName = String(f.name || 'file').replace(/[\\/:*?"<>|]/g, '_');
+    const storageName = stamp + '-' + safeName;
+    msg.textContent = '上传中：' + f.name;
+    try {
+      const b64 = await readFileBase64(f);
+      const upTimeout = Math.max(60000, Math.round((f.size / (1024 * 1024)) * 2000) + 30000);
+      const r = await postJson(api('space/files/upload'), {
+        channelId: 'public', dir: '', name: storageName, data: b64
+      }, upTimeout);
+      if (!r.ok) { msg.textContent = `「${f.name}」上传失败：${r.json.error || '未知错误'}`; continue; }
+      const rel = (r.json && r.json.path) || storageName;
+      PENDING_MEDIA.push({
+        kind, path: rel, name: f.name || storageName,
+        size: (r.json && r.json.size) || f.size || 0,
+        mime: f.type || '', dur: 0
+      });
+      msg.textContent = '';
+    } catch (e) {
+      msg.textContent = `「${f.name}」上传失败：${(e && e.message) || e}`;
+    }
+  }
+  renderMedia();
+}
+
+function clearMedia() {
+  PENDING_MEDIA = [];
+  renderMedia();
+}
+
+/* 输入框内的附件条: 图片已是正文内联 chip, 这里只放其余文件(音频/视频/文档/其他)的图标块 */
+function renderMedia() {
+  const box = $('imgList');
+  if (!box) return;
+  if (!PENDING_MEDIA.length) {
+    box.innerHTML = '';
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const imgs = '';
+  const medias = PENDING_MEDIA.map((m, i) => {
+    const meta = kindMeta(m.kind);
+    return `
+    <div class="cs-img cs-media">
+      <div class="cs-media__ic">${meta.ico}</div>
+      <button class="cs-img__x" type="button" data-delm="${i}" title="移除">×</button>
+      <div class="cs-img__tip">${esc(m.name)}<br>${meta.name}${
+        m.dur ? ' · ' + fmtDur(m.dur) : ''} · ${fmtBytes(m.size)}</div>
+    </div>`;
+  }).join('');
+  box.innerHTML = imgs + medias;
 }
 
 /* ---------------- 待提交队列（纯网页缓存，不落服务端） ----------------
@@ -2247,7 +2599,8 @@ function renderSendQueue() {
   if (count) count.textContent = String(vis.length);
   box.classList.toggle('hidden', vis.length === 0);
   list.innerHTML = vis.map((q, i) => {
-    const label = q.text || (q.images && q.images.length ? '[图片]' : '(空)');
+    const label = q.text || (q.images && q.images.length ? '[图片]'
+      : (q.media && q.media.length ? '[附件]' : '(空)'));
     return '<div class="cs-queue__item" data-qi="' + q.id + '">'
       + '<span class="cs-queue__text" title="' + esc(label) + '">' + esc(label) + '</span>'
       + '<span class="cs-queue__ops">'
@@ -2269,13 +2622,25 @@ function renderSendQueue() {
       } else if (op === 'del') {
         SEND_QUEUE.splice(idx, 1);
       } else if (op === 'edit') {
-        // 撤销提交: 从队列取出, 文字/图片放回输入框
+        // 撤销提交: 从队列取出, 文字/图片放回富文本输入框。
+        // 队列里存的是已还原过的 item(text 里是 [图N], images 是按序的 dataUrl),
+        // 重建 PENDING_IMGS 并把 [图N] 换回内联 chip。
         const it = SEND_QUEUE.splice(idx, 1)[0];
+        PENDING_IMGS = (it.images || []).map(i => {
+          const dataUrl = typeof i === 'string' ? i : i.dataUrl;
+          return { name: randomImgName(), dataUrl, w: 0, h: 0, bytes: 0 };
+        });
         const ta = $('fPrompt');
-        if (ta) { ta.value = it.text || ''; ta.style.height = ''; ta.focus(); }
-        PENDING_IMGS = (it.images || []).map(i => typeof i === 'string'
-          ? { name: 'image', dataUrl: i } : i);
+        if (ta) {
+          ta.innerHTML = String(it.text || '').replace(/\[图(\d+)\]/g, (all, k) => {
+            const im = PENDING_IMGS[Number(k) - 1];
+            return im ? imgChipHtml(im, Number(k) - 1) : all;
+          });
+          ta.style.height = ''; ta.focus();
+        }
+        PENDING_MEDIA = (it.media || []).slice();     // 媒体文件已在公共空间, 放回待发即可
         renderImgs();
+        if (COMPOSER) COMPOSER.grow();
         syncComposer();
       }
       renderSendQueue();
@@ -2317,6 +2682,7 @@ async function submitOne(item) {
       agentId: item.agentId,
       prompt: item.text,
       images: (item.images || []).map(i => typeof i === 'string' ? i : i.dataUrl),
+      media: item.media || [],
       modelName: item.modelName,
       taskId: item.taskId || '',
       contextId: item.contextId || '',
@@ -2362,16 +2728,25 @@ async function submitOne(item) {
 async function doSend() {
   const ta = $('fPrompt');
   const msg = $('msg');
-  const text = ta.value.trim();
-  const imgs = PENDING_IMGS.slice();
-  // 只发图不发字也允许（后端 extractImages 支持 prompt 为空）
-  if (!text && !imgs.length) { msg.textContent = '先写点要它做的事，或加一张图片'; ta.focus(); return; }
+  // 富文本编辑器里的内联 chip -> 按出现顺序收集 dataUrl, chip 换成 [图N] 给模型看。
+  // (底层 JZAgent::request(text, images) 把文字和图片拆成两个 part, 文字里没编号它就只能猜。)
+  const rich = richEditorText(ta);
+  const split = splitImageMarkers(rich.text, rich.images);
+  const text = split.text;
+  const imgs = split.images;
+  const media = PENDING_MEDIA.slice();
+  // 只发附件不发字也允许（后端 images / media 都单独认）
+  if (!text && !imgs.length && !media.length) {
+    msg.textContent = '先写点要它做的事，或加一个附件';
+    ta.focus(); return;
+  }
   if (!AG.id) { msg.textContent = '还没有 agent'; return; }
 
   const item = {
     agentId: AG.id,
     text: text,
     images: imgs,
+    media: media,
     modelName: selectedModel(),
     // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
     // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
@@ -2383,8 +2758,9 @@ async function doSend() {
   // 有任务在跑 / 正在发: 只缓存到网页队列, 不直接 POST。当前任务返回后自动依次提交。
   if (queueRunning() || SUBMIT_LOCK) {
     enqueueSend(item, queueOwner());
-    ta.value = ''; ta.style.height = '';
+    ta.innerHTML = ''; ta.style.height = '';
     clearImgs();
+    clearMedia();
     msg.textContent = '已加入队列，当前任务返回后自动提交';
     if (window.JzUI) JzUI.toast('已加入队列', 'ok');
     return;
@@ -2393,8 +2769,9 @@ async function doSend() {
   // 立刻发送
   const ok = await submitOne(item);
   if (ok) {
-    ta.value = ''; ta.style.height = '';
+    ta.innerHTML = ''; ta.style.height = '';
     clearImgs();                                 // 附件已经随请求发出去了, 清空待发队列
+    clearMedia();
     ta.focus();
   }
 }
@@ -2450,7 +2827,6 @@ function renderModel() {
 }
 function chooseModel(name) {
   MODEL_MEM = (name || '').trim();
-  lsSet(MODEL_KEY, MODEL_MEM);
   closeModelMenu();
   renderModel();
 }
@@ -2923,7 +3299,7 @@ async function loadFileTab(t) {
   const bytes = new Uint8Array(await r.arrayBuffer());
   const dec = decodeBytes(bytes);
   if (dec.binary) {
-    t.note = fmtSize(size);                 // 和非二进制一样: 大小放标题栏 meta
+    t.note = `BINARY · ${fmtSize(size)}`;    // 和非二进制一样: <标签> · <大小> 放标题栏 meta
     t.notice = '二进制文件，不支持预览';     // 正文只显示不支持
     show(); return;
   }
@@ -3036,20 +3412,54 @@ function initChatPage() {
   });
 
   // 与群聊页共用同一个输入框控件: Enter 发送 / Shift+Enter 换行 /
-  // 输入法组字不误发 / 自动增高 / 附图(按钮、粘贴、拖拽)全在 JZ.composer 里。
+  // 输入法组字不误发 / 自动增高 / 上传文件(下拉按钮、粘贴截图、拖拽)全在 JZ.composer 里。
+  // 类型菜单(图片/音频/视频/文档/其他)的 DOM 由 JZ.fileMenuHtml() 生成, 与群聊页一致。
+  const upPick = $('upPick');
+  if (upPick) upPick.innerHTML = JZ.fileMenuHtml();
   COMPOSER = JZ.composer({
     root: VIEW.querySelector('.jz-composer.cs-composer'),
     input: $('fPrompt'),
     send: $('btnSend'),
-    imgBtn: $('btnImg'),
-    file: $('fImg'),
+    file: $('fUp'),
     imgList: $('imgList'),
+    rich: true,
     placeholder: IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送 / Shift+Enter 换行',
     enterToSend: !IS_MOBILE,          // 手机输入法: Enter 只换行, 点按钮发送
     onSend: doSend,
-    onFiles: addImageFiles,
+    onFiles: (files) => {
+      // 拖进来/粘贴/下拉选进来的可能是任一类文件 —— 按 MIME 分流:
+      //   图片 → data URL(喂多模态模型看图)
+      //   音频/视频 → 先传公共空间, 请求里只带相对路径
+      //   文档 / 其他(zip、没后缀的…) → 认不出类型也照样收下, 不再挑
+      const all = Array.from(files || []);
+      const imgs = all.filter(f => f && /^image\//.test(f.type || ''));
+      const medias = all.filter(f => f && !!mediaKindOf(f));
+      const rest = all.filter(f => f && !/^image\//.test(f.type || '') && !mediaKindOf(f));
+      if (imgs.length) addImageFiles(imgs);
+      if (medias.length) addMediaFiles(medias);
+      if (rest.length) addOtherFiles(rest);
+      if (!imgs.length && !medias.length && !rest.length) {
+        const msg = $('msg');
+        if (msg) msg.textContent = '没有收到文件';
+      }
+    },
+    // 粘贴的图片内联到光标处(不进上方缩略图条) —— 见 pasteImageInline
+    onPasteImg: (file, done) => pasteImageInline(file, done),
     onDelImg: (i) => { PENDING_IMGS.splice(i, 1); renderImgs(); }
   });
+
+  // 附件缩略块上的 × (媒体/文档块与图片的 data-del 分开: data-delm)
+  (function () {
+    const box = $('imgList');
+    if (box) {
+      box.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-delm]') : null;
+        if (!b) return;
+        PENDING_MEDIA.splice(Number(b.dataset.delm), 1);
+        renderMedia();
+      });
+    }
+  })();
 
   const btnModel = $('btnModel');
   if (btnModel) btnModel.onclick = toggleModelMenu;

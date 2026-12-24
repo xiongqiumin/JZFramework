@@ -29,10 +29,9 @@
       <div id="slashPop" class="mention-pop slash-pop" hidden></div>
       <div class="jz-composer__panel">
         <div class="cs-bar">
-        <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnUpload" type="button"
-          title="上传文件到群空间">📎</button>
-        <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnImg" type="button"
-          title="添加图片（也可以粘贴截图，或把图片拖进来）">🖼</button>
+        <!-- 上传文件: 一个按钮 + 类型下拉(图片/音频/视频/文档/其他), DOM 由 JZ.fileMenuHtml() 建。
+             「上传到群文件」那条老路(📎 fUp)已并进这个下拉: 选类型后随消息发出, 文件落在群空间。 -->
+        <span class="cs-uppick" id="upPick"></span>
         <span class="cs-bar__sp"></span>
       </div>
       <div class="jz-composer__box">
@@ -46,7 +45,7 @@
         </div>
       </div>
       </div>
-      <input type="file" id="fImg" accept="image/*" multiple hidden>
+      <!-- accept 由 JZ.composer 按下拉选中的类型动态设置, 这里不写死 -->
       <input type="file" id="fUp" multiple hidden>
       <div class="jz-composer__hint" id="composerTip"></div>
     </div>

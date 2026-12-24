@@ -87,6 +87,12 @@ struct JZCliServerHttpConfig
     // <=0 = 不限。
     int chatTurnTimeoutMs = 0;
 
+    // 单聊文件留存天数: dm 空间目录最后一次改动超过这么多天就整目录删掉(见 reapDmFiles)。
+    //   为什么单聊要过期、群聊不过期: 群空间是"群资产"(bot 产物要长期可下载), dm 里是
+    //   两个人之间的临时文件, 而且 dm 会话只增不减(任意两人一聊就建一个), 不清会无限膨胀。
+    //   <=0 = 永不清理。
+    int chatDmFileTtlDays = 30;
+
     std::string certFile;       // 服务器证书链(PEM); 空 = <配置文件目录>/certs/server.crt
     std::string keyFile;        // 服务器私钥(PEM);   空 = <配置文件目录>/certs/server.key
 };
@@ -327,6 +333,17 @@ public:
     void onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req);        // GET 拉取 / POST 发送
     void onApiMessageDelete(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiSpaceMembersView(JZHttpServerClient *client, const JZHttpRequest &req); // 右侧成员列表
+    // ---- 联系人与单聊(登录用户) ----
+    // 企业内部用户之间**没有"好友关系"**: 同 server 的账号天然互为联系人, 点一下就能开单聊,
+    // 不需要对方同意。所以这里没有"加/删好友"的动作, 只有"列出能聊的人" + "开单聊"。
+    // GET  /api/contacts                  → {contacts:[{id,name,role,online,channelId?}]}
+    // GET  /api/contacts?q=xx             → 按名字过滤(侧栏搜索框/加人弹窗共用同一条)
+    // POST /api/contacts {action:"dm",userId} → {ok, channelId, created}
+    //   dm 打开(或新建)与这个人的单聊会话。幂等: 会话 id 由两端 id 派生, 点几次都是同一个。
+    void onApiContacts(JZHttpServerClient *client, const JZHttpRequest &req);
+    // GET /api/users/search?q=xxx  → {users:[{id,name,role,channelId?}]}
+    // 普通登录用户可访问(找人用), 所以必须在 isMemberApi 白名单里。
+    void onApiUsersSearch(JZHttpServerClient *client, const JZHttpRequest &req);
     // 群聊 bot 打断(POST /api/chat/bots/interrupt)  body { channelId, userId, mode?, text? }
     //   stop  = 停掉这个 bot 在本群这一轮(已产出的正文仍会落成消息), 右栏右键用;
     //   steer = 语义打断(cli 立刻 abortRun + 禁工具 + 跑一个收尾轮), 输入框 `@bot /stop` 用。
@@ -441,6 +458,14 @@ private:
     // 可发言 = 可见 + 必须是 space_members 里的 user 成员。admin 全局可见, 但没入群不能往群里发消息。
     bool chatCanSpeakChannel(const JZChatSession &s, const std::string &channelId,
                              std::string &spaceId) const;
+    // 单聊会话里"我是谁的对端"(另一端的 users.id); 不是单聊/不是成员返回空。
+    // dm 的 channels.name 是空的(同一行对两端看到的是不同的人), 标题必须按"我是谁"现算。
+    std::string chatDmPeerId(const std::string &channelId, const std::string &meId) const;
+    // 一个会话的侧栏条目(群聊/单聊同一形状): 未读数、最后一条摘要、dm 的对端信息。
+    Json::Value chatConversationJson(const JZChatChannel &c, const std::string &meId) const;
+    // 按**会话**广播(群聊/单聊都走这条): dm 只发两端的人, 且 admin 不越权(私聊不可旁观)。
+    void chatBroadcastChannel(const std::string &channelId, const std::string &event,
+                              const Json::Value &v);
     // 空间可见性(群文件接口用): channelId = "public" 是公共空间(登录即可, 不绑群),
     // 其余等价于 chatCanSeeChannel。见 JZAgentHttpServer.cpp 的 kChatPublicSpaceId。
     bool chatCanSeeSpace(const JZChatSession &s, const std::string &channelId,
@@ -469,6 +494,8 @@ private:
     void chatInvalidateMembers(const std::string &spaceId);
     // 群被解散后清掉"按 channelId 分键"的进程内缓存(上下文代/派活游标/任务链/bot 健康态)
     void chatForgetChannel(const std::string &channelId, const std::string &spaceId);
+    // 单聊文件过期清理(5s 巡检里每小时跑一次, 见 reapDmFiles)
+    void reapDmFiles();
     void chatLoadMembers(const std::string &spaceId);
     bool findBot(const std::string &botKey, Json::Value &bot, std::string &agentId,
                  std::string &botId) const;
@@ -644,6 +671,8 @@ private:
     std::map<std::string, BotWakeup> m_botCallWakes;   // childTaskId -> 待重试
     // 空间 -> 用户 id 列表(广播时按它过滤; 成员变更时失效)
     std::map<std::string, std::vector<std::string> > m_spaceUsers;
+    // 上次跑单聊文件过期清理的 tick(ms); 5s 巡检里按小时节流
+    int64_t m_lastDmReapTick = 0;
 
     // ---- 远端文件操作(文件树 / 目录选择器) ----
     // 目标 agent 跑在本进程时直接读盘; 跑在别的机器上时经控制面把 op 转给 cli,

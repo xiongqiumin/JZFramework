@@ -57,13 +57,24 @@ struct JZChatSpace
 struct JZChatChannel
 {
     std::string id;
-    std::string spaceId;
-    std::string name;
+    std::string spaceId;     // 群聊 = 所属空间; 单聊(dm) = "" (单聊不属于任何协作空间)
+    std::string name;        // 群名; dm 的 name 存的是"显示用标题"(对端用户名), 由 server 填
     // 群简介/群信息: 由建群人填写, 会作为背景知识注入该群 bot 的派活提示词
     std::string description;
-    std::string kind;        // default / topic
+    std::string kind;        // group / dm (老库里的 default/topic 一律按 group 看待)
     long long createdAt = 0;
+
+    // 是不是单聊(两人会话)。单聊没有 space, 成员在 channel_members 里。
+    bool isDm() const { return kind == "dm"; }
 };
+
+// 联系人(**不再有"好友关系"**) —— 企业内部用户之间不存在好友/审批这件事:
+// 同一台 server 上的账号天然互为联系人, 点一下就能开单聊(见 getOrCreateDmChannel)。
+// 所以这里没有任何关系表, "联系人列表"就是对 users 表的一次查询。
+//
+// 历史上(本文件上一版)有过 friendships 表 + addFriend/areFriends, 用来模拟"加好友 ->
+// 对方同意 -> 才能聊"。已删除: 那套审批语义与企业内部 IM 的实际需求不符(用户明确说
+// "都是企业内部用户, 不需要对方同意")。老库里若留着这张表, 在 open() 里一次性 DROP。
 
 struct JZChatMessage
 {
@@ -79,6 +90,13 @@ struct JZChatMessage
     std::string mentionsJson;   // [{kind,id,name}]
     std::string linksJson;      // [{url,title}]  html 快照条目
     std::string imagesJson;     // [dataUrl,...]  图片附件(多模态)
+    // 音视频等"大件"附件: [{kind:'audio'|'video', path, name, size, mime, dur}]
+    // ⚠ 与 images 是**两条不同的路**:
+    //   images  = data URL 直接喂给多模态模型(vision), 存库是因为要原样重算 contextHash;
+    //   attachments = 落在群空间的文件, 库里只存相对路径 —— 音视频动辄几十 MB,
+    //     base64 进 chat.db 会撑爆库、也会撞控制面 10MB 单包上限, 所以只存路径,
+    //     播放走 /space/<channelId>/<path>。
+    std::string attachmentsJson;
     // 这条消息是不是"完整的一轮回复":
     //   ''            正常回复(跑到自然结束)
     //   interrupted   被用户「停止执行」打断, 内容是中断前已产出的残段
@@ -230,6 +248,35 @@ public:
     std::vector<JZChatChannel> listChannels(const std::string &spaceId) const;
     bool deleteChannel(const std::string &id);
 
+    // ---- 会话成员(dm 用; 群聊的成员权威在 space_members) ----
+    // 单聊会话 id 由两端 users.id 确定性派生("dm-<较小id>-<较大id>"), 所以同一个两人对
+    // 无论谁发起、发起几次, 都落到同一个会话上, 不会出现重复单聊。
+    std::string dmChannelId(const std::string &uidA, const std::string &uidB) const;
+    // 幂等: 已有就返回它, 没有就建一个 dm 会话 + 两个成员。
+    // 返回 id(空 = 失败), created 标出这次是否新建。
+    std::string getOrCreateDmChannel(const std::string &uidA, const std::string &uidB,
+                                     bool &created);
+    bool addChannelMember(const std::string &channelId, const std::string &kind,
+                          const std::string &userId);
+    bool removeChannelMember(const std::string &channelId, const std::string &userId);
+    std::vector<std::pair<std::string, std::string> > channelMembers(const std::string &channelId) const;
+    bool isChannelMember(const std::string &channelId, const std::string &userId) const;
+    // 我参与的全部会话(群 + 单聊)的 channel id 列表
+    std::vector<std::string> channelIdsOfUser(const std::string &userId) const;
+    // 所有单聊会话(文件过期清理用: dm 的空间目录有 TTL, 群聊没有)
+    std::vector<JZChatChannel> listDmChannels() const;
+    // 所有群聊会话(清理孤儿空间目录用: 目录还在但会话已删)
+    std::vector<std::string> allChannelIds() const;
+    // 确定性 id 的单聊会话(已存在就返回 true, 没有返回 false)
+    bool findDmChannel(const std::string &uidA, const std::string &uidB,
+                       JZChatChannel &out) const;
+
+    // ---- 联系人(企内用户, 无"好友"审批) ----
+    // 点一下就能开单聊, 不需要对方同意 —— 所以没有 add/remove 关系, 只有"能聊的人"查询。
+    // 排除自己、排除 bot(不是账号)、排除已禁用; 按名字 LIKE 模糊过滤(空 = 全部)后按名字排序。
+    std::vector<JZChatUser> listContacts(const std::string &meId,
+                                         const std::string &keyword, int limit) const;
+
     // ---- bot 定义(bot 是 users 一行 + bots 一行) ----
     // createBot 同时建 users(role='bot', 无密码) 与 bots 行
     bool createBot(const JZChatBot &b, std::string &error);
@@ -283,6 +330,9 @@ public:
     bool setChannelReadSeq(const std::string &channelId, const std::string &userId, long long seq);
     // 最后一条(未删)消息的 seq / 时间; 没有消息返回 false(seq/at 保持 0)
     bool lastMessageOf(const std::string &channelId, long long &seq, long long &createdAt) const;
+    // 最后一条(未删)消息的发送者与摘要(会话列表里那行 "张三: 你好"): 没有消息返回 false
+    bool lastMessagePreview(const std::string &channelId, std::string &senderName,
+                            std::string &text) const;
     // sinceSeq 之后的未读数 + 其中 "@我" 的条数(自己发的不算)
     bool unreadOf(const std::string &channelId, long long sinceSeq, const std::string &meId,
                   int &unread, int &mentions) const;
@@ -292,10 +342,11 @@ public:
 
 private:
     std::string nextId(const char *prefix);
-    // 一群一表: 表名 = msg_<channelId>。channelId 只允许 [A-Za-z0-9_-]。
-    bool ensureMessageTable(const std::string &channelId);
+    // 单表 messages: 建表 + 把老库的 msg_<channelId> 表搬进来并删掉(一次性迁移)
+    bool ensureMessagesTable();
+    void migrateLegacyMessageTables();
+    // 旧版"一会话一表"的辅助(只用于迁移/删除)
     std::string msgTable(const std::string &channelId) const;
-    void dropMessageTable(const std::string &channelId);
 
     JZSqlDatabase *m_db = nullptr;
     std::string m_dataDir;

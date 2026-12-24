@@ -95,6 +95,10 @@ static string jsonQuoteUtf8(const string &s)
 // 相邻两条间隔 <= 1 小时算同一段; 超过就另起一段(纯时间空档不给标记, 空档本身没信息)。
 static const long long kChatHistoryGroupGapMs = 60 * 60 * 1000;
 
+// 一条群消息最多挂几个音视频附件。与图片的 8 张同量级但不求一致:
+// 音视频是"大件", 一条消息挂太多既没意义(界面上一堆播放器)也无从一次说完。
+static const int kChatMaxAttachments = 4;
+
 // excludeBotId: 这个 bot 自己发的那几轮回复。它已经在 bot 的 ctx 链里(上一轮的 assistant),
 // 再当"群聊记录"复述一遍就是同一条回复出现两次 —— 模型会以为别人也这么说过,
 // 页面上的提示词里也是肉眼可见的重复。
@@ -429,7 +433,49 @@ static Json::Value messageJson(const JZChatMessage &m, const string &agentId = s
         j["images"] = images;
     else
         j["images"] = Json::Value(Json::arrayValue);
+    // 音视频等附件: 只有相对路径, 没有字节 —— 播放/下载走 /space/<channelId>/<path>。
+    // 老记录是空串, 前端拿到空数组, 不会报错。
+    Json::Value attachments;
+    if (parseJson(m.attachmentsJson, attachments) && attachments.isArray())
+        j["attachments"] = attachments;
+    else
+        j["attachments"] = Json::Value(Json::arrayValue);
     return j;
+}
+
+// 音视频附件 -> 派活提示词里的一段说明。
+// ⚠ 只报"有什么文件、在哪儿", 不假装模型能听/看 —— 模型确实吃不进音视频
+//   (images 那条路是 vision 的 data URL, 只认图片)。需要内容时它得自己用工具去取,
+//   文件已经在群文件空间里, 路径就是 /space/<channelId>/<path>。
+// attachmentsJson 为空/非数组 -> 返回空串(调用方直接拼上, 不产生多余文本)。
+static string attachmentPromptSuffix(const string &attachmentsJson)
+{
+    if (attachmentsJson.empty())
+        return string();
+    Json::Value atts;
+    if (!parseJson(attachmentsJson, atts) || !atts.isArray() || atts.empty())
+        return string();
+    string out = "\n\n[这条消息带了 " + to_string((int)atts.size())
+                 + " 个媒体附件(已存在群文件空间, 我这边看不到画面/听不到声音)]";
+    for (Json::ArrayIndex i = 0; i < atts.size(); ++i)
+    {
+        const Json::Value &a = atts[i];
+        const string kind = a.get("kind", "").asString();
+        const string label = kind == "audio" ? "音频" : "视频";
+        const double dur = a.get("dur", 0.0).asDouble();
+        char durBuf[64] = {0};
+        if (dur > 0)
+            snprintf(durBuf, sizeof(durBuf), ", 时长 %.1f 秒", dur);
+        char sizeBuf[64] = {0};
+        const long long sz = a.get("size", (Json::Int64)0).asInt64();
+        if (sz > 0)
+            snprintf(sizeBuf, sizeof(sizeBuf), ", %.1f MB", (double)sz / (1024.0 * 1024.0));
+        out += "\n  " + to_string((int)i + 1) + ". " + label + ": " + a.get("path", "").asString() +
+               " (" + a.get("mime", "").asString() + durBuf + sizeBuf + ")";
+    }
+    out += "\n需要内容时请自己用工具获取(例如先用 group_info 看下载链接, 把文件拉下来再分析),"
+           " 不要凭空猜测里面有什么。";
+    return out;
 }
 
 // bot 的工作目录 = `bots/<userId>`, 由 userId 派生(server 是唯一真源; 管理台不再让人填)。
@@ -2149,11 +2195,36 @@ string JZAgentHttpServer::chatSpaceOfChannel(const string &channelId) const
     return c.spaceId;
 }
 
+// 单聊会话里"我的对端"是谁(另一端 users.id)。不是单聊 / 我不是成员 → 空。
+// 为什么不在库里存标题: 同一个 dm 行两端看到的是**不同**的人名(我是 A 就显示 B, 反过来显示 A),
+// 存一个 name 必然有一端显示错。所以标题一律按"我是谁"现算。
+string JZAgentHttpServer::chatDmPeerId(const string &channelId, const string &meId) const
+{
+    if (!m_chat || channelId.empty() || meId.empty())
+        return string();
+    vector<pair<string, string> > ms = m_chat->channelMembers(channelId);
+    for (size_t i = 0; i < ms.size(); ++i)
+        if (ms[i].second != meId)
+            return ms[i].second;
+    return string();
+}
+
 bool JZAgentHttpServer::chatCanSeeChannel(const JZChatSession &s, const string &channelId,
                                          string &spaceId) const
 {
-    spaceId = chatSpaceOfChannel(channelId);
-    if (spaceId.empty() || !s.valid)
+    spaceId.clear();
+    if (!m_chat || !s.valid || channelId.empty())
+        return false;
+    JZChatChannel c;
+    if (!m_chat->findChannel(channelId, c))
+        return false;
+    spaceId = c.spaceId;
+    // 单聊: 只有会话两端的人能看。**管理员不越权** —— 私聊是两个人的事, 后台不该旁观
+    // (群聊允许 admin 看是特性: 后台管理要看群里在聊什么; 私聊没有这个理由)。
+    if (c.isDm())
+        return m_chat->isChannelMember(channelId, s.userId);
+    // 群聊: 必须有协作空间(老数据/建群失败留下的孤儿频道按不存在处理)
+    if (spaceId.empty())
         return false;
     if (s.isAdmin())
         return true;
@@ -2167,6 +2238,9 @@ bool JZAgentHttpServer::chatCanSpeakChannel(const JZChatSession &s, const string
     // 普通用户在 chatCanSeeChannel 里已经查过成员, 这里统一再查一次, 让 admin 走同一条门槛。
     if (!chatCanSeeChannel(s, channelId, spaceId))
         return false;
+    // 单聊没有协作空间: 可见本身就已经是"我是会话成员"(见 chatCanSeeChannel), 不用再查一遍。
+    if (spaceId.empty())
+        return true;
     return m_chat && m_chat->isSpaceMember(spaceId, s.userId);
 }
 
@@ -2198,6 +2272,38 @@ void JZAgentHttpServer::chatBroadcast(const string &spaceId, const string &event
     }
 }
 
+// 按**会话**广播 —— IM 之后群聊/单聊都走这一条(不要再直接调 chatBroadcast(spaceId, ...):
+// 单聊没有 space, 传空串会在上面第一行就被丢掉, 消息发出去对方收不到)。
+//   dm  : 只发 channel_members 里的人, **admin 不旁观**(与 chatCanSeeChannel 同一口径);
+//   group: 仍然按 space_members 路由 + admin 全收(群聊是公共场合, 保持原语义不变)。
+void JZAgentHttpServer::chatBroadcastChannel(const string &channelId, const string &event,
+                                             const Json::Value &v)
+{
+    if (m_pageStreams.empty() || channelId.empty() || !m_chat)
+        return;
+    JZChatChannel c;
+    if (!m_chat->findChannel(channelId, c))
+        return;                       // 会话不存在(已解散): 没有收件人
+    if (!c.isDm())
+    {
+        chatBroadcast(c.spaceId, event, v);
+        return;
+    }
+    vector<pair<string, string> > ms = m_chat->channelMembers(channelId);
+    if (ms.empty())
+        return;
+    const string chunk = sseChunk(makeSseFrame(event, jsonLine(v)));
+    const vector<PageStream> streams = m_pageStreams;
+    for (const PageStream &ps : streams)
+    {
+        bool mine = false;
+        for (size_t i = 0; i < ms.size() && !mine; ++i)
+            mine = (ms[i].second == ps.userId);
+        if (mine)
+            ps.client->write(chunk.data(), (int)chunk.size(), false);
+    }
+}
+
 void JZAgentHttpServer::chatTyping(const string &spaceId, const string &channelId,
                                   const string &botKey, const string &botName, bool on)
 {
@@ -2206,7 +2312,54 @@ void JZAgentHttpServer::chatTyping(const string &spaceId, const string &channelI
     v["userId"] = botKey;     // = bot 的 users.id
     v["botName"] = botName;
     v["on"] = on;
-    chatBroadcast(spaceId, "chat_typing", v);
+    // 按会话路由: 单聊的 typing 只有两端能看到(spaceId 那一路对 dm 是空的)。
+    // spaceId 参数留着是为了不动十几处调用点, 路由已经不看它了(见 chatBroadcastChannel)。
+    (void)spaceId;
+    chatBroadcastChannel(channelId, "chat_typing", v);
+}
+
+// 一个会话的侧栏条目 —— 群聊/单聊同一个形状(前端侧栏只有一种行)。
+// 未读数按"我的读游标"算(自己发的不算), @我 的单独给一个数: 前端据此出红点/红字。
+// 单聊额外带 peer: channels.name 对 dm 是空的(同一行两端看到的人不同), 标题必须现算。
+Json::Value JZAgentHttpServer::chatConversationJson(const JZChatChannel &c,
+                                                    const string &meId) const
+{
+    Json::Value cj = channelJson(c);
+    long long lastSeq = 0, lastAt = 0;
+    m_chat->lastMessageOf(c.id, lastSeq, lastAt);
+    const long long readSeq = m_chat->channelReadSeq(c.id, meId);
+    int unread = 0, mentions = 0;
+    m_chat->unreadOf(c.id, readSeq, meId, unread, mentions);
+    const long long sortAt = lastAt > 0 ? lastAt : c.createdAt;
+    cj["messageCount"] = m_chat->messageCount(c.id);
+    cj["lastSeq"] = (Json::Int64)lastSeq;
+    cj["lastAt"] = (Json::Int64)sortAt;
+    cj["readSeq"] = (Json::Int64)readSeq;
+    cj["unread"] = unread;
+    cj["unreadMentions"] = mentions;
+    // 最后一条摘要(侧栏那行 "张三: 你好"); 没有消息就不给这两个字段
+    string lastSender, lastText;
+    if (m_chat->lastMessagePreview(c.id, lastSender, lastText))
+    {
+        cj["lastSender"] = lastSender;
+        cj["lastText"] = lastText.size() > 60 ? str_utf8_truncate(lastText, 60) : lastText;
+    }
+    if (c.isDm())
+    {
+        // 单聊: 标题 = 对端名字(存库那个 name 是空的, 别拿它显示); 顺带把对端在线态给前端
+        const string peerId = chatDmPeerId(c.id, meId);
+        JZChatUser u;
+        const string peerName = (m_chat && !peerId.empty() && m_chat->findUser(peerId, u))
+                                    ? u.name
+                                    : (peerId.empty() ? string("(已注销用户)") : peerId);
+        cj["name"] = peerName;
+        Json::Value peer(Json::objectValue);
+        peer["userId"] = peerId;
+        peer["name"] = peerName;
+        peer["online"] = !peerId.empty() && (onlineUserIds().count(peerId) > 0);
+        cj["peer"] = peer;
+    }
+    return cj;
 }
 
 void JZAgentHttpServer::onApiChannels(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -2220,32 +2373,25 @@ void JZAgentHttpServer::onApiChannels(JZHttpServerClient *client, const JZHttpRe
 
     if (req.methodString() == "GET")
     {
+        // 侧栏顺序 = 最后一条消息倒序(活跃的会话浮上来); 没有消息的按创建时间往后排。
+        vector<pair<long long, Json::Value> > flat;
         Json::Value out(Json::arrayValue);
         vector<JZChatSpace> spaces = s.isAdmin() ? m_chat->listSpaces() : m_chat->spacesOfUser(s.userId);
+        set<string> seen;      // 同一个会话只出一条(单聊不走 spaces 那一路, 这里只是兜底去重)
         for (auto &sp : spaces)
         {
             Json::Value o = spaceJson(sp);
             Json::Value chs(Json::arrayValue);
             vector<JZChatChannel> cs = m_chat->listChannels(sp.id);
-            // 侧栏顺序 = 最后一条消息倒序(活跃的群浮上来); 没有消息的群按建群时间往后排。
-            // 未读数按"我的读游标"算(自己发的不算), @ 我 的单独给一个数: 前端据此出红点/红字。
             vector<pair<long long, Json::Value> > items;
             for (auto &c : cs)
             {
-                Json::Value cj = channelJson(c);
-                long long lastSeq = 0, lastAt = 0;
-                m_chat->lastMessageOf(c.id, lastSeq, lastAt);
-                const long long readSeq = m_chat->channelReadSeq(c.id, s.userId);
-                int unread = 0, mentions = 0;
-                m_chat->unreadOf(c.id, readSeq, s.userId, unread, mentions);
-                const long long sortAt = lastAt > 0 ? lastAt : c.createdAt;
-                cj["messageCount"] = m_chat->messageCount(c.id);
-                cj["lastSeq"] = (Json::Int64)lastSeq;
-                cj["lastAt"] = (Json::Int64)sortAt;
-                cj["readSeq"] = (Json::Int64)readSeq;
-                cj["unread"] = unread;
-                cj["unreadMentions"] = mentions;
-                items.push_back(make_pair(sortAt, cj));
+                if (c.isDm())
+                    continue;      // 单聊不属于空间: 一律从下面那一路出, 免得出现在空间分组里
+                Json::Value cj = chatConversationJson(c, s.userId);
+                items.push_back(make_pair(cj["lastAt"].asInt64(), cj));
+                if (seen.insert(c.id).second)
+                    flat.push_back(make_pair(cj["lastAt"].asInt64(), cj));
             }
             std::stable_sort(items.begin(), items.end(),
                              [](const pair<long long, Json::Value> &a,
@@ -2255,8 +2401,31 @@ void JZAgentHttpServer::onApiChannels(JZHttpServerClient *client, const JZHttpRe
             o["channels"] = chs;
             out.append(o);
         }
+        // 单聊: 我参与的 dm 会话。channelIdsOfUser 同时含群与单聊, 群里那些上面已经出过了
+        // (seen 里), 这里只挑 dm —— 不能再按 space 分组, 单聊没有空间。
+        vector<string> mine = m_chat->channelIdsOfUser(s.userId);
+        for (size_t i = 0; i < mine.size(); ++i)
+        {
+            if (seen.count(mine[i]))
+                continue;
+            JZChatChannel c;
+            if (!m_chat->findChannel(mine[i], c) || !c.isDm())
+                continue;
+            Json::Value cj = chatConversationJson(c, s.userId);
+            flat.push_back(make_pair(cj["lastAt"].asInt64(), cj));
+        }
+        std::stable_sort(flat.begin(), flat.end(),
+                         [](const pair<long long, Json::Value> &a,
+                            const pair<long long, Json::Value> &b) { return a.first > b.first; });
+        Json::Value convs(Json::arrayValue);
+        for (auto &it : flat)
+            convs.append(it.second);
+
         Json::Value j(Json::objectValue);
+        // spaces 保留给管理台(它按"空间 / 群"两级选群建定时任务);
+        // 群聊页用 conversations: 群与单聊混排的一层列表, 不再有空间概念。
         j["spaces"] = out;
+        j["conversations"] = convs;
         respondJson(client, req, 200, j);
         return;
     }
@@ -2491,6 +2660,60 @@ void JZAgentHttpServer::chatForgetChannel(const string &channelId, const string 
     chatInvalidateMembers(spaceId);
 }
 
+// ---------------------------------------------------------------------------
+// 单聊文件的过期清理
+//   dm 的空间目录和群聊是同一套(<dataDir>/spaces/<channelId>), 但两者的留存语义不同:
+//   群空间是"群资产"(bot 的产物要长期可下载), dm 里传的是**两个人之间的临时文件** ——
+//   而且 dm 会话只增不减(任意两人一聊就建一个), 不清理的话 spaces/ 下会堆到无限大。
+//   所以: dm 目录在最后一次改动超过 chatDmFileTtlDays 天后整目录删掉。
+//   判定依据用**文件 mtime**(磁盘事实), 不用会话 created_at: 半年前开的单聊今天还在传文件,
+//   按会话时间算会把还在用的文件删掉。
+//   群聊目录不动(哪怕会话已删 —— 那是群资产, 删了没法追回; 孤儿目录只记一条日志)。
+// ---------------------------------------------------------------------------
+void JZAgentHttpServer::reapDmFiles()
+{
+    if (!m_chat || !m_cliLink)
+        return;
+    const int ttlDays = m_config.http.chatDmFileTtlDays;
+    if (ttlDays <= 0)
+        return;                          // <=0 = 永不清理(关掉这个功能)
+    const int64_t nowMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t ttlMs = (int64_t)ttlDays * 24 * 3600 * 1000;
+    vector<JZChatChannel> dms = m_chat->listDmChannels();
+    for (size_t i = 0; i < dms.size(); ++i)
+    {
+        const string root = chatSpaceRoot(dms[i].id);
+        if (root.empty() || !JZFileInfo(root).exists() || !JZFileInfo(root).isDir())
+            continue;
+        // 整棵子树里最新的 mtime: 还有人在传/改文件就整个目录留着
+        int64_t newest = 0;
+        vector<string> stack;
+        stack.push_back(root);
+        while (!stack.empty())
+        {
+            const string dir = stack.back();
+            stack.pop_back();
+            vector<JZFileInfo> es = JZDir(dir).entryInfoList(
+                JZDir::Files | JZDir::Dirs | JZDir::NoDotAndDotDot);
+            for (size_t k = 0; k < es.size(); ++k)
+            {
+                if (es[k].isDir())
+                    stack.push_back(es[k].filePath());
+                else if (es[k].lastModified() > newest)
+                    newest = es[k].lastModified();
+            }
+        }
+        if (newest <= 0 || nowMs - newest < ttlMs)
+            continue;                    // 空目录/新文件: 再等等
+        // JZDir::removeRecursively 删的是**自己路径下**的整棵树
+        if (JZDir(root).removeRecursively())
+            jzInfo().noquote().nospace() << "单聊过期文件已清理: " << dms[i].id
+                                         << " (最后改动 " << (int)((nowMs - newest) / 86400000) << " 天前)";
+        else
+            jzWarning().noquote() << "单聊过期文件清理失败: " << dms[i].id;
+    }
+}
+
 void JZAgentHttpServer::onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     const JZChatSession s = sessionOf(req);
@@ -2570,9 +2793,75 @@ void JZAgentHttpServer::onApiMessages(JZHttpServerClient *client, const JZHttpRe
             return;
         }
     }
-    if (str_trimmed(text).empty() && images.empty())
+    // 音视频附件: [{kind:'audio'|'video', path, name, size, mime, dur}]
+    //   二进制**不在这里传** —— 前端先把文件上传到群空间(/api/space/files/upload),
+    //   拿到相对路径(如 "default/voice-1734.m4a")再随消息发过来。理由:
+    //     · 音视频动辄几十 MB, base64 进 JSON 会撞控制面 10MB 单包上限;
+    //     · 只存路径, chat.db 不会被几十 MB 的 blob 撑爆, 播放走 /space 直接流式下载。
+    //   校验: kind 必须 image/audio/video, path 必须是**本群空间内已存在的普通文件**
+    //   (不让前端填任意路径, 否则等于给聊天记录塞了个任意文件引用)。
+    Json::Value attachmentsIn = body["attachments"];
+    Json::Value attachments(Json::arrayValue);
+    if (attachmentsIn.isArray())
     {
-        respondJson(client, req, 400, Json::Value("消息不能为空（可以只发图片）"));
+        if (attachmentsIn.size() > kChatMaxAttachments)
+        {
+            respondJson(client, req, 400,
+                        Json::Value("最多 " + to_string(kChatMaxAttachments) + " 个附件"));
+            return;
+        }
+        for (Json::ArrayIndex i = 0; i < attachmentsIn.size(); ++i)
+        {
+            if (!attachmentsIn[i].isObject())
+                continue;
+            const Json::Value &a = attachmentsIn[i];
+            const string kind = str_toLower(a.get("kind", "").asString());
+            const string rel = a.get("path", "").asString();
+            // image 也走这条路径: bot/server 产出的图(截图/图表)本来就在群空间里,
+            // 只有 data URL 那条(images)才是"喂给模型看图"用的, 两者不是一回事。
+            // 同一个字段收三种, 前端统一按 kind 渲染成 <img>/<audio>/<video>。
+            if (kind != "audio" && kind != "video" && kind != "image")
+            {
+                respondJson(client, req, 400, Json::Value("附件 kind 只能是 image / audio / video"));
+                return;
+            }
+            const string abs = chatSpaceAbs(cid, rel);
+            if (abs.empty())
+            {
+                respondJson(client, req, 400, Json::Value("附件路径非法(只能是本群空间内的相对路径): " + rel));
+                return;
+            }
+            JZFileInfo fi(abs);
+            if (!fi.exists() || !fi.isFile())
+            {
+                respondJson(client, req, 400, Json::Value("附件不存在，请先上传: " + rel));
+                return;
+            }
+            Json::Value o(Json::objectValue);
+            o["kind"] = kind;
+            o["path"] = rel;
+            // name 只用于显示(文件名本来就来自上传时校验过的 validEntryName, 这里兜个底)
+            string nm = a.get("name", "").asString();
+            if (nm.empty())
+                nm = rel.substr(rel.find_last_of('/') == string::npos ? 0 : rel.find_last_of('/') + 1);
+            o["name"] = nm;
+            o["size"] = (Json::Int64)fi.size();        // 真实大小以磁盘为准, 不信前端填的
+            string mime = a.get("mime", "").asString();
+            if (mime.empty())
+                mime = (kind == "audio") ? "audio/mpeg"
+                       : (kind == "video" ? "video/mp4" : "image/png");
+            o["mime"] = mime;
+            // dur(秒)是可选信息: 前端播放器能读到时填上来, 没有就 0(界面显示 "—")
+            double dur = a.get("dur", 0.0).asDouble();
+            if (dur < 0 || dur > 24 * 3600)
+                dur = 0;
+            o["dur"] = dur;
+            attachments.append(o);
+        }
+    }
+    if (str_trimmed(text).empty() && images.empty() && attachments.empty())
+    {
+        respondJson(client, req, 400, Json::Value("消息不能为空（可以只发图片/音频/视频）"));
         return;
     }
 
@@ -2589,6 +2878,7 @@ void JZAgentHttpServer::onApiMessages(JZHttpServerClient *client, const JZHttpRe
     msg.text = text;
     msg.mentionsJson = jsonLine(mentions);
     msg.imagesJson = images.empty() ? string() : jsonLine(images);
+    msg.attachmentsJson = attachments.empty() ? string() : jsonLine(attachments);
     string error;
     if (!m_chat->addMessage(msg, error))
     {
@@ -2601,9 +2891,13 @@ void JZAgentHttpServer::onApiMessages(JZHttpServerClient *client, const JZHttpRe
     out["ok"] = true;
     out["message"] = mj;
     respondJson(client, req, 200, out);
-    chatBroadcast(sid, "chat", mj);
+    chatBroadcastChannel(cid, "chat", mj);
 
-    chatDispatchMentions(msg, mentions, s, cid, sid, chatPublicBase(req));
+    // @bot 派活在单聊里**暂不支持**(用户明确说 @bot 先不用管, 未来改成前后台系统):
+    // sid 为空就是单聊(单聊没有协作空间), 直接跳过。这也顺带避免 dispatchMentions
+    // 拿着空的 spaceId 去查 space_members / 广播。
+    if (!sid.empty())
+        chatDispatchMentions(msg, mentions, s, cid, sid, chatPublicBase(req));
 }
 
 void JZAgentHttpServer::onApiMessageDelete(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -2624,26 +2918,33 @@ void JZAgentHttpServer::onApiMessageDelete(JZHttpServerClient *client, const JZH
     bool found = false;
     if (!id.empty() && !cid.empty())
     {
+        // channelId 已经给了: 找到还得确认我能看到这个会话(否则猜 id + channelId 就能删别人的)
         found = m_chat->findMessage(cid, id, m);
     }
     else if (!id.empty())
     {
-        // 老页面只传 id: 逐群找(群数量很少, 不值得为它维护一张全局索引)
-        vector<JZChatSpace> spaces = m_chat->listSpaces();
-        for (size_t i = 0; i < spaces.size() && !found; ++i)
-        {
-            vector<JZChatChannel> chs = m_chat->listChannels(spaces[i].id);
-            for (size_t k = 0; k < chs.size() && !found; ++k)
-                found = m_chat->findMessage(chs[k].id, id, m);
-        }
+        // 老页面只传 id: 逐会话找。以前是"逐空间逐群", IM 之后单聊会话不在空间里 ——
+        // 所以改成按"我参与的会话"找(群 + 单聊), 顺带天然带了权限(我只能删我看得到的)。
+        vector<string> mine = m_chat->channelIdsOfUser(s.userId);
+        for (size_t i = 0; i < mine.size() && !found; ++i)
+            found = m_chat->findMessage(mine[i], id, m);
     }
     if (!found)
     {
         respondJson(client, req, 404, Json::Value("消息不存在"));
         return;
     }
-    // 管理员可以删任何人的; 普通用户只能删自己的
-    if (!s.isAdmin() && m.senderId != s.userId)
+    // 权限: 删消息先得看得到这个会话(单聊里只有两端能看到, 管理员也不越权 —— 见 chatCanSeeChannel)。
+    string spaceId;
+    if (!chatCanSeeChannel(s, m.channelId, spaceId))
+    {
+        respondJson(client, req, 403, Json::Value("无权查看该会话"));
+        return;
+    }
+    // 自己发的才能删。**管理员也不例外**: 群聊里管理员删别人的话是后台管理是特性,
+    // 但单聊里"我删掉对方说的话"等于篡改别人的私聊记录, 没有这个道理。
+    // 所以这里统一成"只能删自己的"(原先那版 admin 可删任何人的, 在 dm 上会是事故)。
+    if (m.senderId != s.userId)
     {
         respondJson(client, req, 403, Json::Value("只能删除自己的消息"));
         return;
@@ -2652,7 +2953,7 @@ void JZAgentHttpServer::onApiMessageDelete(JZHttpServerClient *client, const JZH
     Json::Value v(Json::objectValue);
     v["id"] = id;
     v["channelId"] = m.channelId;
-    chatBroadcast(chatSpaceOfChannel(m.channelId), "chat_delete", v);
+    chatBroadcastChannel(m.channelId, "chat_delete", v);
     respondJson(client, req, 200, Json::Value(""));
 }
 
@@ -2828,6 +3129,31 @@ void JZAgentHttpServer::chatPushUserStateToSpaces(const std::string &userId)
     vector<JZChatSpace> sps = m_chat->spacesOfUser(userId);
     for (size_t i = 0; i < sps.size(); ++i)
         chatPushUserStates(sps[i].id);
+    // 单聊: 对端那个在线圆点也要跟着变 —— 但没有 space 可推, 所以按会话推一份只含两端的表。
+    // 与群聊那份口径一致(同一个 onlineUserIds), 只是成员来源换成 channel_members。
+    // 前端 chat.js 的 chat_user_state 处理同时认 channelId 和 spaceId: 群聊带 spaceId,
+    // 单聊带 channelId, 两边拿到都整体替换成员在线表。
+    vector<string> mine = m_chat->channelIdsOfUser(userId);
+    const std::set<std::string> online = onlineUserIds();
+    for (size_t i = 0; i < mine.size(); ++i)
+    {
+        JZChatChannel c;
+        if (!m_chat->findChannel(mine[i], c) || !c.isDm())
+            continue;
+        Json::Value users(Json::arrayValue);
+        vector<pair<string, string> > ms = m_chat->channelMembers(c.id);
+        for (size_t k = 0; k < ms.size(); ++k)
+        {
+            Json::Value o(Json::objectValue);
+            o["userId"] = ms[k].second;
+            o["online"] = online.count(ms[k].second) > 0;
+            users.append(o);
+        }
+        Json::Value v(Json::objectValue);
+        v["channelId"] = c.id;
+        v["users"] = users;
+        chatBroadcastChannel(c.id, "chat_user_state", v);
+    }
 }
 
 // 5s 巡检调用: 宽限期到了还没重新连上的, 才真正判离线并推给各空间。
@@ -2875,6 +3201,50 @@ void JZAgentHttpServer::onApiSpaceMembersView(JZHttpServerClient *client, const 
         respondJson(client, req, 401, Json::Value("未登录"));
         return;
     }
+    // channelId 优先: 单聊没有协作空间(spaceId 空), 但右侧成员栏也要能列出这一对。
+    // 给 channelId 就走会话维度的成员判定(与 /api/messages 同一套可见性)。
+    const string cid = req.queryParam("channelId");
+    if (!cid.empty())
+    {
+        string spaceId;
+        if (!chatCanSeeChannel(s, cid, spaceId))
+        {
+            respondJson(client, req, 403, Json::Value("无权查看该会话"));
+            return;
+        }
+        JZChatChannel ch;
+        if (!m_chat->findChannel(cid, ch))
+        {
+            respondJson(client, req, 404, Json::Value("会话不存在"));
+            return;
+        }
+        // 群聊的成员权威在 space_members(与以前完全一致, 只是把 spaceId 在这里解出来);
+        // 单聊的成员在 channel_members。
+        if (spaceId.empty())
+        {
+            Json::Value arr(Json::arrayValue);
+            vector<pair<string, string> > ms = m_chat->channelMembers(cid);
+            const set<string> online = onlineUserIds();
+            for (size_t i = 0; i < ms.size(); ++i)
+            {
+                JZChatUser u;
+                if (!m_chat->findUser(ms[i].second, u))
+                    continue;
+                Json::Value o(Json::objectValue);
+                o["kind"] = "user";
+                o["userId"] = u.id;
+                o["name"] = u.name;
+                o["role"] = u.role;
+                o["online"] = online.count(u.id) > 0;
+                arr.append(o);
+            }
+            Json::Value j(Json::objectValue);
+            j["members"] = arr;
+            respondJson(client, req, 200, j);
+            return;
+        }
+    }
+
     const string sid = req.queryParam("spaceId");
     JZChatSpace sp;
     if (sid.empty() || !m_chat->findSpace(sid, sp))
@@ -2916,6 +3286,150 @@ void JZAgentHttpServer::onApiSpaceMembersView(JZHttpServerClient *client, const 
     }
     Json::Value j(Json::objectValue);
     j["members"] = arr;
+    respondJson(client, req, 200, j);
+}
+
+// ---------------------------------------------------------------------------
+// 联系人与单聊
+// ---------------------------------------------------------------------------
+// **没有"好友关系"** —— 企业内部用户之间不存在加好友/等对方同意这件事(用户明确说过:
+// "都是企业内部用户, 不存在好友关系; 他说的好友就是聊天列表里显示的一批人, 点击就能
+// 直接新建对话, 不需要对方同意")。上一版建过 friendships 表 + add/remove 审批语义,
+// 已整块删掉(表在 store::open() 里 DROP)。
+// 现在只有两件事:
+//   GET  /api/contacts               → 能聊的人的列表(企内账号, 带在线态/已有 dm 的 channelId)
+//   POST /api/contacts {action:"dm"} → 点一下开单聊(getOrCreateDmChannel 幂等)
+// 权限边界: 只能开自己的会话 —— userId 由 session 决定, 请求体里没有"以谁的身份"。
+void JZAgentHttpServer::onApiContacts(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    const JZChatSession s = sessionOf(req);
+    if (!s.valid)
+    {
+        respondJson(client, req, 401, Json::Value("未登录"));
+        return;
+    }
+    if (req.methodString() == "GET")
+    {
+        const set<string> online = onlineUserIds();
+        const string q = str_trimmed(req.queryParam("q"));
+        vector<JZChatUser> us = m_chat->listContacts(s.userId, q, 200);
+        Json::Value arr(Json::arrayValue);
+        for (size_t i = 0; i < us.size(); ++i)
+        {
+            Json::Value o(Json::objectValue);
+            o["id"] = us[i].id;
+            o["name"] = us[i].name;
+            o["role"] = us[i].role;
+            o["online"] = online.count(us[i].id) > 0;
+            // 已经聊过就带上会话 id: 前端点一下直接用, 不再问一次
+            JZChatChannel dm;
+            if (m_chat->findDmChannel(s.userId, us[i].id, dm))
+                o["channelId"] = dm.id;
+            arr.append(o);
+        }
+        Json::Value j(Json::objectValue);
+        j["contacts"] = arr;
+        respondJson(client, req, 200, j);
+        return;
+    }
+    if (!requirePost(client, req))
+        return;
+    Json::Value body;
+    if (!parseJson(bodyText(req), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("请求体必须是 JSON"));
+        return;
+    }
+    const string action = str_toLower(body.get("action", "dm").asString());
+    const string uid = str_trimmed(body.get("userId", "").asString());
+    if (action != "dm")
+    {
+        // 没有"加好友/删好友"了: 只认 dm。写错了动作名要报错, 别静默当成成功
+        respondJson(client, req, 400, Json::Value("只支持 action=dm（企业内用户直接聊，没有加好友）"));
+        return;
+    }
+    if (uid.empty())
+    {
+        respondJson(client, req, 400, Json::Value("缺少 userId"));
+        return;
+    }
+    if (uid == s.userId)
+    {
+        respondJson(client, req, 400, Json::Value("不能和自己单聊"));
+        return;
+    }
+    JZChatUser u;
+    if (!m_chat->findUser(uid, u))
+    {
+        respondJson(client, req, 404, Json::Value("没有这个用户"));
+        return;
+    }
+    if (u.role == "bot")
+    {
+        respondJson(client, req, 400, Json::Value("不能和 bot 单聊(用群聊 @ 它)"));
+        return;
+    }
+    if (u.status != "active")
+    {
+        respondJson(client, req, 403, Json::Value("该账号已禁用"));
+        return;
+    }
+    // ✅ 直接开聊, 没有"先加好友"这道门槛(见函数头注释)
+    bool created = false;
+    const string cid = m_chat->getOrCreateDmChannel(s.userId, uid, created);
+    if (cid.empty())
+    {
+        Json::Value j(Json::objectValue);
+        respondJson(client, req, 500, Json::Value("创建单聊失败"));
+        return;
+    }
+    Json::Value j(Json::objectValue);
+    j["ok"] = true;
+    j["channelId"] = cid;
+    j["created"] = created;
+    respondJson(client, req, 200, j);
+    // 新建的会话要出现在双方侧栏里: 让两边的页面重拉一次会话列表
+    if (created)
+    {
+        Json::Value ev(Json::objectValue);
+        ev["channelId"] = cid;
+        chatBroadcastChannel(cid, "channel", ev);
+    }
+}
+
+// GET /api/users/search?q=xxx —— 找人(侧栏"开始新对话"的搜索框)。
+// 普通登录用户可访问, 所以**: 只回该回的** —— 正经账号(排除 bot/禁用/自己), 只给
+// id/name/role/channelId 这几个字段, 不吐 lastLoginAt/settings 这些管理面信息。
+// 与 /api/contacts 同一个数据源(listContacts), 只是强制要 q、条数更少 —— 搜索框用它。
+void JZAgentHttpServer::onApiUsersSearch(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    const JZChatSession s = sessionOf(req);
+    if (!s.valid)
+    {
+        respondJson(client, req, 401, Json::Value("未登录"));
+        return;
+    }
+    const string q = str_trimmed(req.queryParam("q"));
+    if (q.empty())
+    {
+        respondJson(client, req, 200, Json::Value(Json::objectValue));
+        return;
+    }
+    vector<JZChatUser> us = m_chat->listContacts(s.userId, q, 20);
+    Json::Value arr(Json::arrayValue);
+    for (size_t i = 0; i < us.size(); ++i)
+    {
+        Json::Value o(Json::objectValue);
+        o["id"] = us[i].id;
+        o["name"] = us[i].name;
+        o["role"] = us[i].role;
+        JZChatChannel dm;
+        if (m_chat->findDmChannel(s.userId, us[i].id, dm))
+            o["channelId"] = dm.id;
+        arr.append(o);
+    }
+    Json::Value j(Json::objectValue);
+    j["users"] = arr;
     respondJson(client, req, 200, j);
 }
 
@@ -3099,7 +3613,7 @@ int JZAgentHttpServer::chatInterruptBot(const string &channelId, const string &b
             note.text = who + " 打断了「" + botName + "」的执行（已停机，正在收尾）";
             string err2;
             if (m_chat->addMessage(note, err2))
-                chatBroadcast(spaceId, "chat", messageJson(note));
+                chatBroadcastChannel(channelId, "chat", messageJson(note));
             else
                 jzWarning().noquote() << "语义打断留痕写库失败:" << err2.c_str();
         }
@@ -3132,7 +3646,7 @@ int JZAgentHttpServer::chatInterruptBot(const string &channelId, const string &b
         note.text = who + " 停止了「" + botName + "」的执行";
         string err2;
         if (m_chat->addMessage(note, err2))
-            chatBroadcast(spaceId, "chat", messageJson(note));
+            chatBroadcastChannel(channelId, "chat", messageJson(note));
         else
             jzWarning().noquote() << "停止执行留痕写库失败:" << err2.c_str();
     }
@@ -3255,7 +3769,7 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
             Json::Value sys;
             sys["channelId"] = channelId;
             sys["text"] = "「" + bot.get("name", key).asString() + "」所属的 cli 不在线";
-            chatBroadcast(spaceId, "chat_system", sys);
+            chatBroadcastChannel(channelId, "chat_system", sys);
             continue;
         }
 
@@ -3274,7 +3788,7 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
                      "，这个 bot 暂时无法服务，请帮我处理";
             string err;
             if (m_chat->addMessage(m, err))
-                chatBroadcast(spaceId, "chat", messageJson(m, agentId));
+                chatBroadcastChannel(channelId, "chat", messageJson(m, agentId));
             continue;
         }
 
@@ -3292,7 +3806,7 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
                 sys["channelId"] = channelId;
                 sys["text"] = "今日群聊额度已用完(每天 " + std::to_string(quota) +
                               " 次 @bot)，请联系管理员";
-                chatBroadcast(spaceId, "chat_system", sys);
+                chatBroadcastChannel(channelId, "chat_system", sys);
                 continue;
             }
         }
@@ -3337,6 +3851,11 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
             prompt += "以下是群聊里最近的对话:\n" + history + "\n";
         prompt += "现在 " + who.name + " 在群里 @ 了你, 请直接回答(回复会原样显示在群聊里):\n";
         prompt += msg.text;
+        // 音视频附件: 模型本身吃不进音视频(images 那条路是 vision 的 data URL, 只认图片),
+        // 所以**不假装它能看** —— 只把"有这些文件 + 在哪"如实告诉它。
+        // 文件已经在群空间里, 路径就是 /space/<channelId>/<path>,
+        // 下载链接见 group_info 的 fileSpace.downloadBase。
+        prompt += attachmentPromptSuffix(msg.attachmentsJson);
 
         Json::Value body(Json::objectValue);
         body["agentId"] = agentId;
@@ -3398,6 +3917,12 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
                     inputText += "请处理这条消息:\n";
                     inputText += "{\"user\": " + jsonQuoteUtf8(who.name)
                                  + ", \"content\": " + jsonQuoteUtf8(msg.text) + "}";
+                    // 媒体附件: 和空闲路径同一口径(只报路径, 不假装模型能听/看)。
+                    // 走 text 而不是给 HubPack_taskInput 加字段 —— 那个包是跨进程线协议,
+                    // 加字段要和 cli 侧同步改, 而这里的信息量用一段文字就够表达。
+                    inputText += msg.attachmentsJson.empty()
+                        ? string()
+                        : attachmentPromptSuffix(msg.attachmentsJson);
                     JZHubPackTaskInput input;
                     input.taskId = chainTaskId;
                     input.text = inputText;
@@ -3419,7 +3944,7 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
             Json::Value sys;
             sys["channelId"] = channelId;
             sys["text"] = "派活失败: " + error;
-            chatBroadcast(spaceId, "chat_system", sys);
+            chatBroadcastChannel(channelId, "chat_system", sys);
             continue;
         }
         const string taskId = ack.get("id", "").asString();
@@ -3462,7 +3987,7 @@ void JZAgentHttpServer::chatDispatchMentions(const JZChatMessage &msg, const Jso
         Json::Value sys;
         sys["channelId"] = channelId;
         sys["text"] = "已派活给「" + run.botName + "」";
-        chatBroadcast(spaceId, "chat_system", sys);
+        chatBroadcastChannel(channelId, "chat_system", sys);
         jzInfo().noquote().nospace() << "群聊派活: " << taskId << " -> " << key
                                      << " (channel=" << channelId << ")";
     }
@@ -3630,7 +4155,7 @@ void JZAgentHttpServer::chatFinishRun(const string &taskId)
         m.taskId = taskId;
         string err;
         if (m_chat->addMessage(m, err))
-            chatBroadcast(run.spaceId, "chat", messageJson(m, run.agentId));
+            chatBroadcastChannel(run.channelId, "chat", messageJson(m, run.agentId));
         chatTyping(run.spaceId, run.channelId, run.botKey, run.botName, false);
         chatPushBotStates(run.spaceId);      // 失败态刚写进 m_chatBotHealth: 成员列表立刻标红
         return;
@@ -3650,7 +4175,7 @@ void JZAgentHttpServer::chatFinishRun(const string &taskId)
         m.status = interruptStatus;
         string err;
         if (m_chat->addMessage(m, err))
-            chatBroadcast(run.spaceId, "chat", messageJson(m, run.agentId));
+            chatBroadcastChannel(run.channelId, "chat", messageJson(m, run.agentId));
         else
             jzWarning() << "群聊消息落盘失败:" << err.c_str();
     }
@@ -3692,7 +4217,7 @@ void JZAgentHttpServer::chatMirrorConsoleTurn(const string &channelId, const str
         m.imagesJson = jsonLine(images);
     string err;
     if (m_chat && m_chat->addMessage(m, err))
-        chatBroadcast(spaceId, "chat", messageJson(m));
+        chatBroadcastChannel(channelId, "chat", messageJson(m));
     else if (!err.empty())
         jzWarning() << "控制台消息同步到群聊失败:" << err.c_str();
 }
@@ -3922,7 +4447,7 @@ void JZAgentHttpServer::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq
         if (m_chat->addMessage(note, err))
         {
             noteSeq = note.seq;
-            chatBroadcast(spaceId, "chat", messageJson(note));
+            chatBroadcastChannel(channelId, "chat", messageJson(note));
         }
         else
             jzWarning().noquote() << "bot 派活留痕写库失败:" << err.c_str();
@@ -4402,39 +4927,11 @@ void JZAgentHttpServer::onSiteFile(JZHttpServerClient *client, const JZHttpReque
 }
 
 // ---------------------------------------------------------------------------
-// 群聊里的页面预览卡片: iframe 是 sandbox 里的不透明源, 父页面读不到 contentDocument,
-// 所以由页面自己把「整页宽高」postMessage 出去, 前端据此等比缩放(见 webui/chat.js fitSnap)。
-// 只在 HTML 分支注入; 放在 <head>/<body> 之后而不是文档最前 —— 放到 doctype 之前会把
-// 文档打进 quirks mode, 布局会变形。
+// 群聊里的 HTML 预览卡片已经取消(不再向页面注入尺寸探针):
+// 聊天不支持渲染 HTML(用户明确要求)。/space/*.html 仍然能下载/打开,
+// 但它就是一个普通文件链接, 而不是嵌在消息流里的 iframe。
+// 对应地, 这里也不再向 HTML 响应里插任何脚本。
 // ---------------------------------------------------------------------------
-static const char *kSnapProbeScript =
-    "<script>(function(){function p(){try{"
-    "var d=document.documentElement,b=document.body;"
-    "var w=Math.max(d?d.scrollWidth:0,b?b.scrollWidth:0);"
-    "var h=Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0);"
-    "if(w>20&&h>20&&window.parent!==window)"
-    "window.parent.postMessage({jzSnap:1,w:w,h:h},'*');"
-    "}catch(e){}}"
-    "p();window.addEventListener('load',p);"
-    "setTimeout(p,300);setTimeout(p,1200);setTimeout(p,2500);"
-    "window.addEventListener('resize',p);})();</script>";
-
-static string injectSnapProbe(const string &html)
-{
-    static const string probe(kSnapProbeScript);
-    const char *tags[2] = {"<head", "<body"};
-    for (int i = 0; i < 2; ++i)
-    {
-        size_t pos = html.find(tags[i]);
-        if (pos == string::npos)
-            continue;
-        pos = html.find('>', pos);
-        if (pos == string::npos)
-            continue;
-        return html.substr(0, pos + 1) + probe + html.substr(pos + 1);
-    }
-    return probe + html;
-}
 
 // ---------------------------------------------------------------------------
 // 群文件空间: /space/<channelId>/<space>/<name>
@@ -4520,6 +5017,7 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
     stringstream ss;
     ss << ifs.rdbuf();
     const string data = ss.str();
+    ifs.close();
 
     string ctype = "application/octet-stream";
     auto endsWith = [](const string &v, const char *suffix)
@@ -4528,6 +5026,7 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
         return v.size() >= n && v.compare(v.size() - n, n, suffix) == 0;
     };
     const string lower = str_toLower(full);
+    bool isMedia = false;               // 音视频: 走 Range(播放器要拖进度条)
     if (endsWith(lower, ".html") || endsWith(lower, ".htm")) ctype = "text/html; charset=utf-8";
     else if (endsWith(lower, ".js")) ctype = "text/javascript; charset=utf-8";
     else if (endsWith(lower, ".css")) ctype = "text/css; charset=utf-8";
@@ -4540,6 +5039,22 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
     else if (endsWith(lower, ".webp")) ctype = "image/webp";
     else if (endsWith(lower, ".pdf")) ctype = "application/pdf";
     else if (endsWith(lower, ".zip")) ctype = "application/zip";
+    // 音视频: 群聊里的语音/视频消息就是这里的文件, <audio>/<video> 直接指过来播放,
+    // Content-Type 不对浏览器只当附件, 播不了。
+    else if (endsWith(lower, ".mp3")) ctype = "audio/mpeg";
+    else if (endsWith(lower, ".m4a")) ctype = "audio/mp4";
+    else if (endsWith(lower, ".aac")) ctype = "audio/aac";
+    else if (endsWith(lower, ".wav")) ctype = "audio/wav";
+    else if (endsWith(lower, ".ogg") || endsWith(lower, ".oga")) ctype = "audio/ogg";
+    else if (endsWith(lower, ".opus")) ctype = "audio/opus";
+    else if (endsWith(lower, ".flac")) ctype = "audio/flac";
+    else if (endsWith(lower, ".mp4")) ctype = "video/mp4";
+    else if (endsWith(lower, ".m4v")) ctype = "video/mp4";
+    else if (endsWith(lower, ".webm")) ctype = "video/webm";
+    else if (endsWith(lower, ".ogv")) ctype = "video/ogg";
+    else if (endsWith(lower, ".mov")) ctype = "video/quicktime";
+    else if (endsWith(lower, ".mkv")) ctype = "video/x-matroska";
+    isMedia = ctype.compare(0, 6, "audio/") == 0 || ctype.compare(0, 6, "video/") == 0;
 
     JZHttpRespone resp;
     resp.setStatusCode(200);
@@ -4547,6 +5062,12 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
     resp.setBody(data);
     resp.setHeader("Cache-Control", "no-cache");
     resp.setHeader("X-Content-Type-Options", "nosniff");
+    // 音视频: 声明支持按字节分段 + 按 Range 头回 206。
+    // 播放器(<audio>/<video>)要靠这个才能拖进度条 / 边下边播 —— 否则整段一次拉完,
+    // 拖动时要么不生效要么重下整个文件。逻辑与 JZHttpStaticFiles 的 parseRange 同口径
+    // (只支持单范围, 多范围回退成完整 200)。
+    if (isMedia)
+        resp.setHeader("Accept-Ranges", "bytes");
 
     // ⚠ 这里要按 MIME 前缀判, 不能用 endsWith: ctype 是 "text/html; charset=utf-8",
     //   末尾是 "utf-8" 不是 "html", 判出来的 isHtml 恒为 false → 所有 HTML 都被
@@ -4562,8 +5083,8 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
                        "img-src 'self' data: blob: https: http:; "
                        "style-src 'self' data: 'unsafe-inline'; "
                        "font-src 'self' data: https: http:;");
-        // 群聊预览卡片靠页面自己上报尺寸才能整页缩放, 注入一段探针(不影响直接打开的页面)
-        resp.setBody(injectSnapProbe(data));
+        // HTML 不在聊天里预览(已取消卡片), 但直接打开它仍然是一个页面 ——
+        // 所以 sandbox / nosniff 这套硬门保留(命中就不能让它以同源身份跑脚本)。
         client->response(resp, req);
         return;
     }
@@ -4582,9 +5103,12 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
     }
 
     // 非 HTML: 浏览器能直接渲染的类型 inline 预览(图片/PDF/文本/JSON), 其余 attachment 下载。
+    // 音视频也 inline: 直接打开链接时浏览器就地播, 而不是弹下载。
+    // (它们本来的 disposition 是 attachment —— 那会让 <video> 只能整段下完再播)
     const bool previewable = ctype.compare(0, 6, "image/") == 0 ||
                              ctype.compare(0, 5, "text/") == 0 ||
-                             ctype == "application/pdf" || ctype == "application/json";
+                             ctype == "application/pdf" || ctype == "application/json" ||
+                             isMedia;
     if (previewable)
     {
         resp.setHeader("Content-Disposition", "inline");
@@ -4596,6 +5120,73 @@ void JZAgentHttpServer::onSpaceFile(JZHttpServerClient *client, const JZHttpRequ
             if (c == '"' || c == '\r' || c == '\n')
                 c = '_';
         resp.setHeader("Content-Disposition", "attachment; filename=\"" + safeName + "\"");
+    }
+
+    // 按 Range 头切段(只对音视频): 播放器发 "bytes=1000-2000" 就要回 206 + 那段字节。
+    // 与 JZHttpStaticFiles::parseRange 同口径: 只支持单范围, 多范围/格式怪的一律回完整 200
+    // (回 416 会让播放器误判放弃)。
+    if (isMedia)
+    {
+        const string range = req.header("Range");
+        const long long total = (long long)data.size();
+        long long rstart = 0, rend = total - 1;
+        int rc = 0;
+        if (range.size() >= 6 && range.compare(0, 6, "bytes=") == 0)
+        {
+            const string spec = range.substr(6);
+            if (spec.find(',') == string::npos)          // 多范围: 回退完整 200
+            {
+                const size_t dash = spec.find('-');
+                if (dash != string::npos)
+                {
+                    const string sStart = spec.substr(0, dash);
+                    const string sEnd = spec.substr(dash + 1);
+                    if (sStart.empty())
+                    {
+                        // "bytes=-N": 最后 N 字节
+                        const long long last = atoll(sEnd.c_str());
+                        if (last <= 0)
+                        {
+                            rc = 2;
+                        }
+                        else
+                        {
+                            rstart = (long long)max(0LL, total - last);
+                            rend = total - 1;
+                            rc = 1;
+                        }
+                    }
+                    else
+                    {
+                        rstart = atoll(sStart.c_str());
+                        rend = sEnd.empty() ? total - 1 : atoll(sEnd.c_str());
+                        if (rstart < 0 || rend < rstart || rstart >= total)
+                            rc = 2;
+                        else
+                        {
+                            if (rend >= total)
+                                rend = total - 1;
+                            rc = 1;
+                        }
+                    }
+                }
+            }
+        }
+        if (rc == 2)
+        {
+            resp.setStatusCode(416);
+            resp.setHeader("Content-Range", "bytes */" + std::to_string(total));
+            resp.setBody(string());
+            client->response(resp, req);
+            return;
+        }
+        if (rc == 1)
+        {
+            resp.setStatusCode(206);
+            resp.setHeader("Content-Range", "bytes " + std::to_string(rstart) + "-" +
+                                               std::to_string(rend) + "/" + std::to_string(total));
+            resp.setBody(data.substr((size_t)rstart, (size_t)(rend - rstart + 1)));
+        }
     }
     client->response(resp, req);
 }
@@ -4830,7 +5421,7 @@ void JZAgentHttpServer::fireSchedule(JZChatSchedule &sch, long long nowMs)
         note.text = "⏰ 定时任务「" + title + "」触发";
         string err;
         if (m_chat->addMessage(note, err))
-            chatBroadcast(spaceId, "chat", messageJson(note));
+            chatBroadcastChannel(sch.channelId, "chat", messageJson(note));
     }
 
     // 群背景走 groupContext(system prompt), 与 @bot 派活/bot 互派同一口径;
@@ -4878,7 +5469,7 @@ void JZAgentHttpServer::fireSchedule(JZChatSchedule &sch, long long nowMs)
         Json::Value sys;
         sys["channelId"] = sch.channelId;
         sys["text"] = "定时任务「" + title + "」派活失败: " + error;
-        chatBroadcast(spaceId, "chat_system", sys);
+        chatBroadcastChannel(sch.channelId, "chat_system", sys);
         jzWarning().noquote() << "定时任务派活失败: " << sch.id << " " << error.c_str();
         return;
     }

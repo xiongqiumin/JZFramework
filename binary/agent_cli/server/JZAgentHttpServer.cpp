@@ -548,6 +548,8 @@ JZ_CHAT_HANDLER(ApiChannelDeleteHandler, onApiChannelDelete)
 JZ_CHAT_HANDLER(ApiMessagesHandler, onApiMessages)
 JZ_CHAT_HANDLER(ApiMessageDeleteHandler, onApiMessageDelete)
 JZ_CHAT_HANDLER(ApiSpaceMembersViewHandler, onApiSpaceMembersView)
+JZ_CHAT_HANDLER(ApiContactsHandler, onApiContacts)
+JZ_CHAT_HANDLER(ApiUsersSearchHandler, onApiUsersSearch)
 JZ_CHAT_HANDLER(ApiChatBotInterruptHandler, onApiChatBotInterrupt)
 JZ_CHAT_HANDLER(ApiSpaceFilesHandler, onApiSpaceFiles)
 JZ_CHAT_HANDLER(ApiSpaceFileUploadHandler, onApiSpaceFileUpload)
@@ -1403,6 +1405,16 @@ bool JZAgentHttpServer::start(std::string &error)
         reapStuckFs();        // 远端文件操作卡住(agent 掉线/正在跑任务)不能把 HTTP 挂死
         pruneAuthFails();     // 鉴权失败记录(过期就丢, 别被扫描器撑大)
         flushUserOfflineStates();  // 常连断开宽限期到点: 确认离线并推送
+        // 单聊过期文件清理: 要遍历磁盘目录, 不值当 5s 一趟 —— 每小时一次足够
+        // (TTL 是按天算的, 晚删一小时没人看得出)。
+        {
+            const int64_t nowTick = (int64_t)JZPlatform::getTickCountMs();
+            if (nowTick - m_lastDmReapTick >= 3600 * 1000)
+            {
+                m_lastDmReapTick = nowTick;
+                reapDmFiles();
+            }
+        }
         // 顺便当 SSE 心跳: 网页靠"20s 收不到任何帧"判断下行断了(前端 EVT_LAST)
         broadcastAgentEvent();
         // 主机在线/工作目录随任务变化: 页面不再 15s 轮询 /api/projects
@@ -4421,14 +4433,55 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
                                  const string &acceptEncoding)
 {
     // A2A SendMessage 是唯一入口。cli 的 /task 载荷在边界转换一次, 对外不再出现 prompt/verify_cmd。
-    const string prompt = messageText(body);
+    string prompt = messageText(body);
     // 图片附件(多模态): 网页传来的 data URL 数组, 原样透传给 cli(它的 extractImages 认这个字段)。
     // 允许"只发图不写字" —— 与 cli 侧同一口径。
     const Json::Value &images = body["images"];
     const bool hasImages = images.isArray() ? images.size() > 0 : images.isString();
-    if (prompt.empty() && !hasImages)
+    // 控制台的多模态附件(音频/视频): [{kind, path, name, size, mime, dur}], 文件已经由网页
+    // 传到公共空间(<dataDir>/spaces/public/…), 这里只带**相对路径**。
+    // 为什么不和群聊一样传 data URL: 一条 10MB 的视频 base64 后 13MB, 直接撞控制面
+    // 10MB 单包上限(JZNetPackManager), 也会把 tasks.db 的 payload 撑爆。
+    // 模型吃不进音视频 → 不假装它能看/听, 只把"有什么文件、在哪"如实写进 prompt,
+    // 让它自己用工具(file_sync pull / terminal_run)去取。
+    Json::Value media = body["media"];
+    if (!media.isArray())
+        media = Json::Value(Json::arrayValue);
+    // 每条附件必须指向**公共空间里确实存在的文件**: 前端把文件传到
+    // <dataDir>/spaces/public/<path>, 这里用 chatSpaceAbs 校验(与群聊附件同一套口径:
+    // 不解析 `..`、只收相对路径、规范化后必须仍在 root 内)。
+    // 不校验的话, 前端塞一个任意盘符路径进来, 就被原样写进 prompt 让 agent 去读。
     {
-        error = "缺少 message.parts[].text（只发图片时请用 images 字段）";
+        Json::Value clean(Json::arrayValue);
+        for (Json::ArrayIndex i = 0; i < media.size(); ++i)
+        {
+            if (!media[i].isObject())
+                continue;
+            const string rel = media[i].get("path", "").asString();
+            const string abs = chatSpaceAbs(kChatPublicSpaceId, rel);
+            if (abs.empty())
+            {
+                error = "media 路径非法(只能是公共空间内的相对路径): " + rel;
+                ack["error"] = error;
+                return 400;
+            }
+            JZFileInfo fi(abs);
+            if (!fi.exists() || !fi.isFile())
+            {
+                error = std::string("media 文件不存在，请重新上传: ") + rel;
+                ack["error"] = error;
+                return 400;
+            }
+            Json::Value o(media[i]);
+            o["size"] = (Json::Int64)fi.size();       // 大小以磁盘为准
+            clean.append(o);
+        }
+        media = clean;
+    }
+    const bool hasMedia = media.size() > 0;
+    if (prompt.empty() && !hasImages && !hasMedia)
+    {
+        error = "缺少 message.parts[].text（只发图片/音视频时请用 images / media 字段）";
         ack["error"] = error;
         return 400;
     }
@@ -4448,6 +4501,41 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
         wantModel = body["modelName"].asString();
 
     Json::Value cliBody(Json::objectValue);
+    // 媒体附件说明(见下面)。单独留一份: 续聊时 cliBody["prompt"] 会被群聊上下文提示词覆盖,
+    // 覆盖后还得把这段拼回去, 否则第二轮之后模型就看不到"有附件"这件事了。
+    string mediaBlock;
+    // 控制台的多模态附件(音频/视频): 文件已由网页传到公共空间(<dataDir>/spaces/public/…),
+    // 这里只带**相对路径**。模型吃不进音视频, 所以不假装它能看/听 —— 把"有什么文件、
+    // 在哪"如实写进 prompt, 让它自己用工具(file_sync pull / terminal_run)去取。
+    // 放 prompt 而不是新开一个字段: cli 侧的 extractImages 只认图片, 加字段它也不认识;
+    // 写进 prompt 是唯一现在就能生效的路子, 而且信息是"人对模型说的话", 本就该在 prompt 里。
+    if (hasMedia)
+    {
+        mediaBlock = "\n\n[本次带了 " + to_string((int)media.size()) +
+                     " 个媒体附件(在公共空间, 我看不到画面/听不到声音)]";
+        for (Json::ArrayIndex i = 0; i < media.size(); ++i)
+        {
+            if (!media[i].isObject())
+                continue;
+            const Json::Value &a = media[i];
+            const string kind = a.get("kind", "").asString();
+            const string label = kind == "audio" ? "音频" : (kind == "video" ? "视频" : "图片");
+            char durBuf[64] = {0};
+            const double dur = a.get("dur", 0.0).asDouble();
+            if (dur > 0)
+                snprintf(durBuf, sizeof(durBuf), ", 时长 %.1f 秒", dur);
+            char sizeBuf[64] = {0};
+            const long long sz = a.get("size", (Json::Int64)0).asInt64();
+            if (sz > 0)
+                snprintf(sizeBuf, sizeof(sizeBuf), ", %.1f MB", (double)sz / (1024.0 * 1024.0));
+            mediaBlock += "\n  " + to_string((int)i + 1) + ". " + label + ": " +
+                          a.get("path", "").asString() +
+                          " (" + a.get("mime", "").asString() + durBuf + sizeBuf + ")";
+        }
+        mediaBlock += "\n需要内容时请自己用工具获取(公共空间 space=public, 例如 file_sync pull 下来再分析),"
+                      " 不要凭空猜测里面有什么。";
+        prompt += mediaBlock;
+    }
     cliBody["prompt"] = prompt;
     // ⚠ 以前这里只搬了 prompt/verify_cmd 等字段, images 被**静默丢掉** —— 网页传了图、cli 也支持,
     //   但中间这一层没转, 模型只看到文字(2026-11-12 实测: 模型跑去 workspace 里找文件猜内容)。
@@ -4603,7 +4691,8 @@ int JZAgentHttpServer::submitTask(const Json::Value &body, JZHttpServerClient *w
             Json::Value body2(body);
             if (body2["message"]["parts"].isArray() && body2["message"]["parts"].size())
                 body2["message"]["parts"][0]["text"] = ctxPrompt;
-            cliBody["prompt"] = ctxPrompt;
+            // 群聊上下文提示词把 cliBody["prompt"] 整段换掉了 —— 媒体说明得拼回去
+            cliBody["prompt"] = ctxPrompt + mediaBlock;
             m_cliLink->recordContinue(taskId, body2);
         }
         else
@@ -4950,6 +5039,8 @@ static bool isMemberApi(const string &path)
     if (path == "/api/channels") return true;
     if (path == "/api/channels/read") return true;   // 只改自己的读游标, handler 复核群可见性
     if (path == "/api/messages" || path == "/api/messages/delete") return true;
+    // 联系人(能聊的人) / 单聊 / 找人: 普通用户的日常操作(不是后台管理), handler 自己复核权限
+    if (path == "/api/contacts" || path == "/api/users/search") return true;
     if (path == "/api/space/members") return true;
     // 停止群里某个 bot 的执行: 群成员都能按(群里 bot 是公共资源), 群范围由 handler 复核
     if (path == "/api/chat/bots/interrupt") return true;
@@ -5259,6 +5350,9 @@ bool JZAgentHttpServer::startHttp(std::string &error)
     m_http->addRoute("/api/messages", new ApiMessagesHandler(this));
     m_http->addRoute("/api/messages/delete", new ApiMessageDeleteHandler(this));
     m_http->addRoute("/api/space/members", new ApiSpaceMembersViewHandler(this));
+    // 联系人与单聊 / 找人(登录用户可用): 企业内用户直接聊, 没有"加好友"这一步
+    m_http->addRoute("/api/contacts", new ApiContactsHandler(this));
+    m_http->addRoute("/api/users/search", new ApiUsersSearchHandler(this));
     // 群聊 bot 打断: 右栏成员列表右键「停止执行」(mode=stop; mode=steer 语义打断先占位)
     m_http->addRoute("/api/chat/bots/interrupt", new ApiChatBotInterruptHandler(this));
     // 群文件(成员可用): 列表/上传/目录/改名/删除。root 固定在群空间内, 与管理台 /api/fs* 并存。

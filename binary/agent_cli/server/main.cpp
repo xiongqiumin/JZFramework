@@ -273,6 +273,11 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     // 群聊单轮时长限制(毫秒): chat 任务超时仍在进行 → 发超时提示(禁工具+总结); <=0 不限
     readInt(root, "http", "chat.turnTimeoutMs", "httpChatTurnTimeoutMs",
             config.http.chatTurnTimeoutMs);
+    // 单聊文件留存天数: dm 空间目录最后一次改动超过这么多天就整目录删掉; <=0 = 永不清理
+    readInt(root, "http", "chat.dmFileTtlDays", "httpChatDmFileTtlDays",
+            config.http.chatDmFileTtlDays);
+    if (config.http.chatDmFileTtlDays < 0)
+        config.http.chatDmFileTtlDays = 0;
 
     if (config.http.certFile.empty())
         config.http.certFile = "certs/server.crt";

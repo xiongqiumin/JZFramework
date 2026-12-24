@@ -24,6 +24,20 @@ static int64_t jzAgentNowMs()
     return (int64_t)JZDateTime::currentMSecsSinceEpoch();
 }
 
+// 上下文压缩的预留余量: maxToken 填模型真实窗口, 这里按窗口的 5% 预留给"本轮增量 + 生成输出",
+// 下限 2048、上限 16384, 且不超过窗口的 1/4(保证小窗口下阈值仍为正且留有余地)。
+// 触发压缩的判定阈值 = maxToken - contextTokenReserve(maxToken), 调用方无需配置预留值。
+// 例: 262144 -> 预留 13107 -> 阈值 249037 (与原手工 250000 基本持平)。
+static int contextTokenReserve(int maxToken)
+{
+    if (maxToken <= 0)
+        return 0;
+    int reserve = maxToken / 20;                       // 5%
+    reserve = std::max(2048, std::min(16384, reserve));
+    reserve = std::min(reserve, maxToken / 4);
+    return reserve;
+}
+
 // 紧凑 JSON 的 sha256(hex, 64 字符)。用 FastWriter: 同一份 Value 序列化结果稳定(键按字典序),
 // 所以"内容相同 ⇒ hash 相同", 不含缩进/空白差异。
 static std::string hashJsonCompact(const Json::Value &v)
@@ -2000,7 +2014,7 @@ void JZAgent::onCompressFinished()
     m_context.recalcUsage();  // 历史已压缩，重算累计 usage 使其回落
 
     int window_tokens = windowTokens();
-    if (window_tokens > m_config.maxToken)
+    if (window_tokens > m_config.maxToken - contextTokenReserve(m_config.maxToken))
         llmError(MaxTokenError, "上下文压缩失败,还剩余" + std::to_string(window_tokens));
     else
         llmLoop();                // 重新进入循环：若仍超预算会继续压缩，否则走正常请求流程
@@ -2072,10 +2086,11 @@ void JZAgent::llmLoop()
     // windowTokens() = "下一次请求实际会发出的上下文"估算 —— 别再 Σ history[i].usage:
     // 那条数的是每轮的整段 prompt, 累加等于把同一段历史重复计入轮数遍, 预算会被提前顶爆。
     int window_tokens = windowTokens();
+    const int budget = m_config.maxToken - contextTokenReserve(m_config.maxToken);
 
-    if (window_tokens > m_config.maxToken)
+    if (window_tokens > budget)
     {
-        // 超出预算：按配置的策略处理历史
+        // 超出预算(已扣内部预留)：按配置的策略处理历史
         if (m_config.tokenStrategy == JZAgentConfig::TokenCompress)
         {
             // 压缩：把最旧一段历史发给大模型做摘要，异步进行，期间阻塞重入

@@ -276,7 +276,8 @@ public:
 
     int maxRounds = 100;    // -1代表不限制
     // 上下文预算上限：按 JZAgent::windowTokens()（下一次请求实际会发出的上下文估算）判定，
-    // 超出按 tokenStrategy 处理(error / compress)。应与模型的 n_ctx 对齐并留出生成余量。
+    // 超出按 tokenStrategy 处理(error / compress)。应填模型的真实上下文窗口(n_ctx)，
+    // 触发压缩时内部会预留生成余量(见 JZAgent::contextTokenReserve)。
     int maxToken = 100000;
 
     TokenStrategy tokenStrategy = TokenError;

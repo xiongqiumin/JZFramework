@@ -45,6 +45,20 @@ static Json::Int64 jsonIntField(const Json::Value &v, const char *name)
     return out;
 }
 
+// 把请求里的 images 归一成数组写进 user_msg 事件(会话区据此把 [图N] 渲染回缩略图)。
+// 与 submitTask/extractImages 口径一致: 数组或单张字符串都收; 空就不写该字段。
+static void setUserMsgImages(Json::Value &um, const Json::Value &images)
+{
+    if (images.isArray() && images.size() > 0)
+        um["images"] = images;
+    else if (images.isString() && !images.asString().empty())
+    {
+        Json::Value arr(Json::arrayValue);
+        arr.append(images.asString());
+        um["images"] = arr;
+    }
+}
+
 // skills/tools 在存档里按 JSON 数组文本保真(出参时再 parse 回 Json::Value)
 static string jsonArrayText(const Json::Value &v)
 {
@@ -978,6 +992,15 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
         {
             Json::Value d(Json::objectValue);
             d["text"] = m.content;
+            // ctx 存档里 ContextMessage.images 原样存着 data URL, 重建 user_msg 时带回,
+            // 否则进程重启后从 ctx 重建的会话区看不到用户发的图(events 不落盘)。
+            if (!m.images.empty())
+            {
+                Json::Value arr(Json::arrayValue);
+                for (const auto &url : m.images)
+                    arr.append(url);
+                d["images"] = arr;
+            }
             pushEvent("user_msg", d, at, mid);
             continue;
         }
@@ -1482,7 +1505,7 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     if (r.modelName.empty() && m_llmConfigProvider)
         r.modelName = m_llmConfigProvider().selected;
 
-    r.startMs = r.statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r.startMs = r.statusMs = r.lastUserMs = (long long)JZDateTime::currentMSecsSinceEpoch();
 
     // 请求里的 A2A Message 原样进 Task.history(补上 id / role / contextId)
     Json::Value msg = body.get("message", Json::Value(Json::objectValue));
@@ -1492,6 +1515,12 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     msg["role"] = "ROLE_USER";
     msg["taskId"] = taskId;
     msg["contextId"] = r.contextId;
+    // 多模态附件(音频/视频/图片路径): 挂在 message 上给控制台渲染播放器用。
+    // ⚠ 不能塞进 parts: partText(parts) 会把所有 part 的 text 拼成正文, 塞进去就是
+    //   把"媒体说明"混进用户的话里(而且 messageText 也会把它当成 prompt 再读一遍)。
+    // 只读这份 JSON 的地方(partText/messageText)都不认这个字段, 所以互不干扰。
+    if (body["media"].isArray() && body["media"].size())
+        msg["media"] = body["media"];
     if (!msg.isMember("parts"))
     {
         Json::Value parts(Json::arrayValue);
@@ -1504,6 +1533,14 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     {
         Json::Value um(Json::objectValue);
         um["text"] = r.prompt;
+        // 媒体附件跟着 user_msg 事件走: 控制台会话区是按**事件**渲染的(groupEvents),
+        // 光挂在 history 的 message 上, 会话区看不到(它只读 events)。
+        if (body["media"].isArray() && body["media"].size())
+            um["media"] = body["media"];
+        // 多模态图片同理: 正文里的 [图N] 要渲染回缩略图, 会话区就得拿到 data URL。
+        // ⚠ 顺序即编号(第 N 张 = [图N]), 前端按 b.images[N-1] 取 —— 不要排序/去重。
+        // 单张图片允许直接给字符串(与 submitTask/extractImages 口径一致), 归一成数组。
+        setUserMsgImages(um, body["images"]);
         appendTaskEvent(&r, "user_msg", um);
     }
     Json::Value submitted(Json::objectValue);
@@ -1550,6 +1587,7 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
     r->error.clear();
     r->endMs = 0;
     r->statusMs = now;
+    r->lastUserMs = now;                      // 「接着说」也是用户发请求, 刷新列表排序时间
 
     Json::Value msg = body.get("message", Json::Value(Json::objectValue));
     if (!msg.isObject())
@@ -1558,6 +1596,9 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
     msg["role"] = "ROLE_USER";
     msg["taskId"] = taskId;
     msg["contextId"] = r->contextId;
+    // 与 recordCreate 同一口径: 多模态附件挂 message 上(不进 parts, 免得污染正文)
+    if (body["media"].isArray() && body["media"].size())
+        msg["media"] = body["media"];
     if (!msg.isMember("parts"))
     {
         Json::Value parts(Json::arrayValue);
@@ -1570,6 +1611,11 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
 
     Json::Value um(Json::objectValue);
     um["text"] = r->prompt;
+    // 与 recordCreate 同一口径: 媒体附件跟 user_msg 事件走(控制台会话区读事件)
+    if (body["media"].isArray() && body["media"].size())
+        um["media"] = body["media"];
+    // 多模态图片同理(顺序即 [图N] 的编号, 前端按 b.images[N-1] 取)
+    setUserMsgImages(um, body["images"]);
     appendTaskEvent(r, "user_msg", um);
 
     Json::Value submitted(Json::objectValue);
@@ -1596,6 +1642,14 @@ void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result
     r->rounds = result.get("verify_rounds", 0).asInt();
     r->error = result.get("error", "").asString();
     r->usage = result.get("usage", Json::Value());
+    // context_tokens 是 TaskEndResult 顶层字段(= cli 的 windowTokens(), 最后一轮真正会发给
+    // 模型的上下文), 不在 ContextUsage(usage) 内; 并进 usage 供网页上下文圈与群聊上下文页读取。
+    if (result.isMember("context_tokens"))
+    {
+        if (!r->usage.isObject())
+            r->usage = Json::Value(Json::objectValue);
+        r->usage["context_tokens"] = result["context_tokens"];
+    }
     r->usageTurn = taskUsageTurn(*r);
     // 计费: 任务完成算一次 —— token 总量(终态 usage + 历次 context_compress) + 用户请求数 + 成本。
     {
@@ -1829,6 +1883,9 @@ Json::Value JZAgentCliServer::taskUsageTurn(const TaskRecord &r) const
         }
         addUsage(d);
     }
+    // context_tokens 是快照(最后一轮真实上下文), 不做累加, 直接透传给网页的 usage_turn。
+    if (r.usage.isObject() && r.usage.isMember("context_tokens"))
+        out["context_tokens"] = r.usage["context_tokens"];
     return out;
 }
 
@@ -1955,6 +2012,7 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit, bool su
     }
     meta["eventSeq"] = r.eventSeq;
     meta["startMs"] = (Json::Int64)r.startMs;
+    meta["lastUserMs"] = (Json::Int64)(r.lastUserMs ? r.lastUserMs : r.startMs);
     meta["endMs"] = (Json::Int64)r.endMs;
     meta["costMs"] = (Json::Int64)(r.endMs > 0 && r.startMs > 0 ? r.endMs - r.startMs : 0);
     meta["statusMs"] = (Json::Int64)(r.statusMs ? r.statusMs : (r.endMs ? r.endMs : r.startMs));

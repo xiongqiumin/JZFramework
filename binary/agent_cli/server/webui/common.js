@@ -166,22 +166,111 @@ window.JZ = (function () {
     return html + '</' + tag + '>';
   }
 
+  // ---- 上传文件: 下拉里先选"类型", 再按类型给 <input type=file> 配 accept ----
+  // 以前是 🖼 🎵 🎬 三个按钮各开一个只收一类文件的 input; 现在合成一个"上传文件"按钮,
+  // 点开是类型菜单(图片/音频/视频/文档/其他), 选中哪一类就把 accept 换成那一类再打开文件框。
+  // accept 由这里给, 页面里的 <input> 不用写 accept —— 少一份重复, 也不会两边不同步。
+  var FILE_KINDS = [
+    { kind: 'image', ico: '🖼', name: '图片', accept: 'image/*',
+      hint: '也可以直接粘贴截图，或把图片拖进来' },
+    { kind: 'audio', ico: '🎵', name: '音频', accept: 'audio/*',
+      hint: '上传后随消息发出，随时可播放' },
+    { kind: 'video', ico: '🎬', name: '视频', accept: 'video/*',
+      hint: '上传后随消息发出，随时可播放' },
+    { kind: 'doc', ico: '📄', name: '文档', accept: '.doc,.docx,.csv,.xlsx,.xls,.txt,.md,.pdf,.ppt,.pptx,.rtf,.odt,.ods,.ods,.xml,.json,.yml,.yaml,.log,.tsv',
+      hint: 'doc / csv / xlsx / pdf / md 这类文档' },
+    { kind: 'other', ico: '📦', name: '其他', accept: '',
+      hint: '不限类型（zip / 二进制 / 没有后缀的文件…）' }
+  ];
+  // 兜底猜测(拖拽/粘贴进来的文件不走菜单, 没有"选的类型"): 与 fileKindOf 同一套规则。
+  function fileAcceptOf(kind) {
+    for (var i = 0; i < FILE_KINDS.length; i++) {
+      if (FILE_KINDS[i].kind === kind) return FILE_KINDS[i].accept;
+    }
+    return '';
+  }
+  // 类型下拉的菜单 DOM(和模型下拉同款: 按钮 + 绝对定位的菜单)。
+  function fileMenuHtml() {
+    return '<button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" type="button" id="btnUpload" ' +
+      'title="上传文件（先选类型：图片 / 音频 / 视频 / 文档 / 其他）" ' +
+      'aria-haspopup="menu" aria-expanded="false">📎</button>' +
+      '<div class="cs-upmenu hidden" id="upMenu" role="menu">' +
+      FILE_KINDS.map(function (k) {
+        return '<button type="button" class="cs-upitem" data-kind="' + k.kind + '" role="menuitem">' +
+          '<span class="cs-upitem__ic">' + k.ico + '</span>' +
+          '<span class="cs-upitem__nm">' + k.name + '</span>' +
+          '<span class="cs-upitem__hint">' + k.hint + '</span></button>';
+      }).join('') + '</div>';
+  }
+
+  // ---- 输入框里的"内联图片" ----
+  // 粘贴/选进来的图片在 textarea 里占一个位: {{img:0}}。发送时扫这些占位符:
+  //   · images 数组按**占位符出现的顺序**收集(不是上传先后) —— 模型看到的图序 = 打字时的语序;
+  //   · 占位符本身留在 prompt 里, 变成 "[图1]" / "[图2]" —— 底层 JZAgent::request(text, images)
+  //     是把文字和图片拆成两个 part 发给模型的(文字一坨在前、图追加在后), 文字里没有任何
+  //     线索的话模型只能按下标猜; 留个编号它至少知道"这是第几张"。
+  var IMG_TOKEN_RE = /\{\{img:(\d+)\}\}/g;
+
+  // 在光标处插入一个图片占位符(控制台 / 群聊同一个写法)
+  function insertImgToken(input, index) {
+    const tok = '{{img:' + index + '}}';
+    const s = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const e = input.selectionEnd == null ? s : input.selectionEnd;
+    const v = input.value;
+    input.value = v.slice(0, s) + tok + v.slice(e);
+    const at = s + tok.length;
+    try { input.setSelectionRange(at, at); } catch (_) {}
+    return tok;
+  }
+
+  // 扫正文里的 {{img:N}}: 按出现顺序取图, 占位符换成 [图N](给模型看的编号)。
+  // 返回 { text, images: [dataUrl,...], missing: n }
+  //   images 的顺序 = 占位符在文字里的顺序; 正文没引用到的图**丢掉**(用户删了占位符就是不要它)。
+  //   missing = 引用了但图不在的个数(占位符原样留着, 不吞内容, 便于看出哪张没读出来)。
+  function splitImgTokens(text, images) {
+    const out = [];
+    let missing = 0;
+    const body = String(text == null ? '' : text).replace(IMG_TOKEN_RE, function (all, n) {
+      const im = images && images[Number(n)];
+      if (!im) { missing++; return all; }
+      out.push(im.dataUrl || im);
+      return '[图' + out.length + ']';
+    });
+    return { text: body, images: out, missing: missing };
+  }
+
+  // 附件 kind -> 图标 + 中文名(待发附件块 / 会话里的播放器都用这一套, 两个页面必须一致)
+  function kindMeta(kind) {
+    for (var i = 0; i < FILE_KINDS.length; i++) {
+      if (FILE_KINDS[i].kind === kind) return { ico: FILE_KINDS[i].ico, name: FILE_KINDS[i].name };
+    }
+    return { ico: '📦', name: '文件' };
+  }
+
   // 聊天输入框: 控制台(/agent) 和 群聊(/chat) 共用这一个控件。
   // 页面只给 DOM 节点 + 回调, 回车语义/输入法保护/自动增高/附图全在这里, 两边行为必然一致。
   //   o.root      整个输入区(图片拖进来落在这里)
   //   o.input     textarea; o.send 发送按钮(回车与点击走同一个 onSend)
   //   o.onSend()  发送; o.onInput() 文本变化; o.onKey(e) 先过一遍, 返回 true = 已处理(群里的 @/命令弹窗)
-  //   o.imgBtn/o.file/o.imgList + o.onFiles(files)/o.onDelImg(i) 附图三件套(可选)
+  //   o.file      隐藏 <input type=file multiple>(页面里写 <input id="fUp" hidden>)
+  //   o.onFiles(files)  收到文件; 下拉选的 / 拖拽 / 粘贴进来的都走这里(按 MIME 自己分流)
+  //   o.onDelImg(i)     待发附件条上 × 的回调
   //   o.enterToSend=false 时回车只换行(手机靠输入法/按钮发送)
+  //   o.rich=true       input 是 contenteditable 富文本编辑器(控制台用, 图片是内联 chip):
+  //                     改用 innerHTML / data-ph 占位, 粘贴图片由页面侧插 chip, 粘贴纯文本按纯文本插。
   function composer(o) {
     if (!o || !o.root || !o.input || !o.send) return null;
     const root = o.root, input = o.input, send = o.send;
+    const rich = !!o.rich;
     const hint = o.placeholder || 'Enter 发送 / Shift+Enter 换行';
     const enterToSend = o.enterToSend !== false;
     const cap = o.maxHeight || function () { return Math.round((window.innerHeight || 800) * 0.3); };
 
     input.setAttribute('enterkeyhint', enterToSend ? 'send' : 'enter');
-    if (!o.keepPlaceholder) input.placeholder = hint;
+    if (!o.keepPlaceholder) {
+      if (rich) input.setAttribute('data-ph', hint);
+      else input.placeholder = hint;
+    }
 
     function grow() {
       input.style.height = 'auto';
@@ -202,42 +291,107 @@ window.JZ = (function () {
     });
     send.addEventListener('click', function () { if (o.onSend) o.onSend(); });
 
-    if (o.imgBtn && o.file) {
-      o.imgBtn.addEventListener('click', function () { o.file.click(); });
+    if (o.file) {
       o.file.addEventListener('change', function () {
         if (o.onFiles && o.file.files && o.file.files.length) o.onFiles(o.file.files);
-        o.file.value = '';            // 同一张图连选两次也要能触发 change
+        o.file.value = '';            // 同一个文件连选两次也要能触发 change
       });
-      if (o.imgList) {
-        o.imgList.addEventListener('click', function (e) {
-          const b = e.target.closest ? e.target.closest('[data-del]') : null;
-          if (b && o.onDelImg) o.onDelImg(Number(b.dataset.del));
+      // 菜单: 点按钮开合, 点某一项 -> 按那一类配 accept -> 打开文件框。
+      const menu = document.getElementById('upMenu');
+      const btn = document.getElementById('btnUpload');
+      const closeMenu = function () {
+        if (menu) menu.classList.add('hidden');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      };
+      if (btn && menu) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          const open = menu.classList.contains('hidden');
+          menu.classList.toggle('hidden', !open);
+          btn.setAttribute('aria-expanded', open ? 'true' : 'false');
         });
+        menu.addEventListener('click', function (e) {
+          const it = e.target && e.target.closest ? e.target.closest('[data-kind]') : null;
+          if (!it) return;
+          e.stopPropagation();
+          o.file.setAttribute('accept', fileAcceptOf(it.dataset.kind) || '*/*');
+          closeMenu();
+          o.file.click();
+        });
+        // 点菜单外面 / Esc 都关掉(与模型下拉同款交互)
+        document.addEventListener('click', function (e) {
+          if (e.target && e.target.closest && e.target.closest('#upMenu, #btnUpload')) return;
+          closeMenu();
+        });
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeMenu(); });
       }
-      input.addEventListener('paste', function (e) {
-        const items = (e.clipboardData && e.clipboardData.items) || [];
-        const files = [];
-        Array.prototype.forEach.call(items, function (it) {
-          if (it.kind === 'file' && /^image\//.test(it.type)) {
-            const f = it.getAsFile();
-            if (f) files.push(f);
-          }
-        });
-        if (files.length && o.onFiles) { e.preventDefault(); o.onFiles(files); }
-      });
-      root.addEventListener('dragover', function (e) { e.preventDefault(); });
-      root.addEventListener('drop', function (e) {
-        const files = e.dataTransfer && e.dataTransfer.files;
-        if (files && files.length && o.onFiles) { e.preventDefault(); o.onFiles(files); }
+    }
+    if (o.imgList && o.onDelImg) {
+      o.imgList.addEventListener('click', function (e) {
+        const b = e.target.closest ? e.target.closest('[data-del]') : null;
+        if (b) o.onDelImg(Number(b.dataset.del));
       });
     }
+    // 粘贴: 剪贴板里的图片**内联到光标处**, 不再进上方缩略图条 ——
+    // 这样"这段话配哪张图"在输入时就是明确的, 发送时按出现顺序还原(见 splitImgTokens / richEditorText)。
+    //   · 非 rich(textarea): o.onPasteImg(f, done) 自己插 {{img:N}} 占位符, done 只负责 grow。
+    //   · rich(contenteditable): o.onPasteImg(f, done) 自己插内联 chip, done 只负责 grow;
+    //     纯文本粘贴按纯文本插, 避免把外站 HTML 样式带进编辑器。
+    input.addEventListener('paste', function (e) {
+      const items = (e.clipboardData && e.clipboardData.items) || [];
+      const files = [];
+      Array.prototype.forEach.call(items, function (it) {
+        if (it.kind === 'file' && /^image\//.test(it.type)) {
+          const f = it.getAsFile();
+          if (f) files.push(f);
+        }
+      });
+      if (files.length && o.onFiles) {
+        e.preventDefault();
+        files.forEach(function (f) {
+          if (!o.onPasteImg) { o.onFiles([f]); return; }
+          // done 只做 grow: 占位符/chip 由页面侧 onPasteImg 自己插(修掉以前插两次的 bug)
+          o.onPasteImg(f, function () { grow(); });
+        });
+        return;
+      }
+      if (rich && !o.onKey) {
+        // contenteditable 纯文本粘贴: 取 text/plain, 手动插纯文本节点(外站富文本不进 DOM)
+        const txt = (e.clipboardData || window.clipboardData)
+          ? (e.clipboardData || window.clipboardData).getData('text/plain') : '';
+        e.preventDefault();
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount) {
+          const r = sel.getRangeAt(0);
+          r.deleteContents();
+          const node = document.createTextNode(txt);
+          r.insertNode(node);
+          r.setStartAfter(node); r.collapse(true);
+          sel.removeAllRanges(); sel.addRange(r);
+        } else {
+          input.appendChild(document.createTextNode(txt));
+        }
+        grow();
+        if (o.onInput) o.onInput();
+      }
+    });
+    root.addEventListener('dragover', function (e) { e.preventDefault(); });
+    root.addEventListener('drop', function (e) {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length && o.onFiles) { e.preventDefault(); o.onFiles(files); }
+    });
     grow();
     return {
       root: root, input: input, send: send,
       grow: grow,
-      clear: function () { input.value = ''; grow(); },
+      clear: function () {
+        if (rich) input.innerHTML = ''; else input.value = '';
+        grow();
+      },
       focus: function () { input.focus(); },
-      placeholder: function (s) { input.placeholder = s || hint; },
+      placeholder: function (s) {
+        if (rich) input.setAttribute('data-ph', s || hint); else input.placeholder = s || hint;
+      },
       disabled: function (v) { input.disabled = !!v; send.disabled = !!v; }
     };
   }
@@ -398,6 +552,43 @@ window.JZ = (function () {
     return out;
   }
 
+  // 从正文里抽"群空间里的媒体文件"链接(图片/音频/视频), 让 bot 的回复里那些
+  // /space/<channelId>/<name>.png 之类**直接渲染成图/播放器**, 而不是只有一个死链。
+  // 与 pageLinks 同一套取链规则(只认本站、跳过代码块、去句末标点), 区别只是认的扩展名。
+  // 返回 [{ url, kind, name, at, len }]; kind 是 image/audio/video。
+  function mediaLinks(s) {
+    const out = [];
+    const seen = {};
+    const text = String(s == null ? '' : s).replace(/```[\s\S]*?```/g, function (b) {
+      return b.replace(/[^\n]/g, ' ');
+    });
+    const re = /(?:https?:\/\/|\/space\/)[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/g;
+    const kinds = [
+      { kind: 'image', re: /\.(png|jpe?g|gif|webp|bmp|avif)$/i },
+      { kind: 'video', re: /\.(mp4|m4v|webm|ogv|mov|mkv)$/i },
+      { kind: 'audio', re: /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$/i }
+    ];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      let url = m[0].replace(/[?#].*$/, '').replace(/[.,;:!?)\]}]+$/, '');
+      if (/^https?:\/\//i.test(url)) {
+        let u = null;
+        try { u = new URL(url); } catch (e) { continue; }
+        if (u.host !== location.host) continue;
+        url = u.pathname;
+      }
+      if (!/^\/space\//.test(url) || seen[url]) continue;
+      let kind = '';
+      for (let i = 0; i < kinds.length; i++) {
+        if (kinds[i].re.test(url)) { kind = kinds[i].kind; break; }
+      }
+      if (!kind) continue;
+      seen[url] = 1;
+      out.push({ url: url, kind: kind, name: url.slice(url.lastIndexOf('/') + 1), at: m.index, len: m[0].length });
+    }
+    return out;
+  }
+
   // Esc 关闭手写的 div 弹窗(chat.js / manage.js 的 <div class="jz-dialog" hidden>):
   // 原生 <dialog> showModal() 打开时 Esc 由浏览器处理(cancel/close), 这里不能去 close 它们 ——
   // 否则不可关的告警(dismissible:false, 靠 preventDefault(cancel) 守住)会被这里强关。
@@ -414,6 +605,10 @@ window.JZ = (function () {
   });
 
   return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks,
+    mediaLinks: mediaLinks,
+    fileMenuHtml: fileMenuHtml, fileAcceptOf: fileAcceptOf, FILE_KINDS: FILE_KINDS,
+    kindMeta: kindMeta,
+    splitImgTokens: splitImgTokens, insertImgToken: insertImgToken,
     fileRow: fileRow, composer: composer, icon: icon, splitter: splitter,
     sessionKicked: sessionKicked, authFail: authFail, loginUrl: loginUrl };
 })();

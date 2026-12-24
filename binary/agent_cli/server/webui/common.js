@@ -486,38 +486,105 @@ window.JZ = (function () {
     });
   }
 
-  // 极简 markdown: 代码块 / 行内代码 / 粗体 / 链接 / 裸 URL / 换行。
-  // 群聊里没必要上完整解析器, 但链接必须能被点(体验页快照就靠它)。
-  // 裸 URL 也要转: 模型经常直接吐 http://... 而不是 [文字](http://...), 不转就只能看不能点。
-  function md(s) {
-    const blocks = [];
-    const anchors = [];
-    let text = String(s == null ? '' : s);
-    text = text.replace(/```([\s\S]*?)```/g, function (_, code) {
-      blocks.push('<pre class="jz-code">' + esc(code.replace(/^\w*\n/, '')) + '</pre>');
-      return '\u0000' + (blocks.length - 1) + '\u0000';
-    });
-    text = esc(text);
-    text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
-    text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    // markdown 链接先占位: 否则下一步会把 href 里的 URL 再包一层 <a>
-    text = text.replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, function (_, label, href) {
-      const safe = /^(https?:\/\/|\/)/.test(href) ? href : '#';
-      anchors.push('<a href="' + safe + '" target="_blank" rel="noopener">' + label + '</a>');
-      return '\u0000L' + (anchors.length - 1) + '\u0000';
-    });
-    // 裸 URL: 排除中文/全角标点(URL 后面常紧跟"。"或"、"), 结尾的英文句读剥回文本
-    text = text.replace(/\bhttps?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/g, function (url) {
-      const m = url.match(/[.,;:!?)\]}]+$/);
-      const tail = m ? m[0] : '';
-      const href = tail ? url.slice(0, -tail.length) : url;
-      return '<a href="' + href + '" target="_blank" rel="noopener">' + href + '</a>' + tail;
-    });
-    text = text.replace(/\n/g, '<br>');
-    text = text.replace(/\u0000(\d+)\u0000/g, function (_, i) { return blocks[+i]; });
-    text = text.replace(/\u0000L(\d+)\u0000/g, function (_, i) { return anchors[+i]; });
-    return text;
+  // 标准 Markdown 渲染: 本地 vendored markdown-it (CommonMark + GFM 表格/列表/删除线等),
+  // 群聊与控制台共用这一套, 不再各自维护手写正则。模型输出不可信: html:false 转义原始 HTML,
+  // 且 markdown-it 默认拦 javascript:/data: 等危险链接; linkify 让裸 URL 可点。
+  // KaTeX 数学用 markdown-it 插件处理(块级 $$...$$ / 行内 $...$), 避开代码块里的 $ 误判,
+  // trust:false 防注入; 未加载 katex 时原样回落。
+  function mathHtml(tex, display) {
+    if (!window.katex || typeof katex.renderToString !== 'function')
+      return esc(display ? '$$' + tex + '$$' : '$' + tex + '$');
+    try {
+      const html = katex.renderToString(tex, {
+        displayMode: !!display,
+        throwOnError: false,
+        trust: false,
+        strict: 'ignore'
+      });
+      return display ? '<div class="jz-math">' + html + '</div>' : html;
+    } catch (e) {
+      return esc(display ? '$$' + tex + '$$' : '$' + tex + '$');
+    }
   }
+  function mathPlugin(mdEngine) {
+    // 块级 $$ 独占一行
+    mdEngine.block.ruler.before('fence', 'jz_math_block', function (state, startLine, endLine, silent) {
+      const pos = state.bMarks[startLine] + state.tShift[startLine];
+      const line = state.src.slice(pos, state.eMarks[startLine]);
+      if (line.trim() !== '$$') return false;
+      let next = startLine + 1;
+      for (; next < endLine; next++) {
+        const p = state.bMarks[next] + state.tShift[next];
+        if (state.src.slice(p, state.eMarks[next]).trim() === '$$') break;
+      }
+      if (next >= endLine) return false;
+      if (silent) return true;
+      const tok = state.push('jz_math_block', '', 0);
+      tok.content = state.getLines(startLine + 1, next, 0, false);
+      tok.map = [startLine, next + 1];
+      state.line = next + 1;
+      return true;
+    });
+    mdEngine.renderer.rules.jz_math_block = function (tokens, idx) {
+      return mathHtml(tokens[idx].content, true);
+    };
+    // 行内 $...$ (含同行的 $$...$$), 不跨行
+    mdEngine.inline.ruler.before('escape', 'jz_math_inline', function (state, silent) {
+      const pos = state.pos, src = state.src;
+      if (src.charCodeAt(pos) !== 36) return false;
+      const display = src.charCodeAt(pos + 1) === 36;
+      const dollar = display ? 2 : 1, start = pos + dollar;
+      let end = -1;
+      for (let i = start; i < src.length; i++) {
+        const c = src.charCodeAt(i);
+        if (c === 10) break;                       // 不跨行
+        if (c === 92) { i++; continue; }           // 跳过反斜杠转义
+        if (c === 36 && (!display || src.charCodeAt(i + 1) === 36)) { end = i; break; }
+      }
+      if (end <= start) return false;
+      if (!silent) {
+        const tok = state.push('jz_math_inline', '', 0);
+        tok.content = src.slice(start, end);
+        tok.display = display;
+      }
+      state.pos = end + dollar;
+      return true;
+    });
+    mdEngine.renderer.rules.jz_math_inline = function (tokens, idx) {
+      return mathHtml(tokens[idx].content, tokens[idx].display);
+    };
+  }
+  const MD_ENGINES = {};
+  function mdEngine(codeClass) {
+    if (MD_ENGINES[codeClass]) return MD_ENGINES[codeClass];
+    if (typeof window.markdownit !== 'function') return null;
+    const e = window.markdownit({ html: false, linkify: true, breaks: true, typographer: false });
+    // 代码块沿用各自视图的既有 class, 保持高亮/配色样式不变
+    e.renderer.rules.fence = function (tokens, idx) {
+      const t = tokens[idx];
+      const lang = (t.info || '').trim().split(/\s+/)[0];
+      return '<pre class="' + codeClass + '"><code' + (lang ? ' class="language-' + esc(lang) + '"' : '')
+        + '>' + esc(t.content.replace(/\n$/, '')) + '</code></pre>';
+    };
+    // 链接一律新标签页打开: 标准 <a href> 默认当前页, 站内 /space 链接会把 SPA 冲掉
+    const linkOpen = e.renderer.rules.link_open ||
+      function (tokens, idx, options, env, self) { return self.renderToken(tokens, idx, options); };
+    e.renderer.rules.link_open = function (tokens, idx, options, env, self) {
+      const t = tokens[idx];
+      t.attrSet('target', '_blank');
+      t.attrSet('rel', 'noopener noreferrer');
+      return linkOpen(tokens, idx, options, env, self);
+    };
+    mathPlugin(e);
+    MD_ENGINES[codeClass] = e;
+    return e;
+  }
+  function mdHtml(s, codeClass) {
+    const e = mdEngine(codeClass || 'jz-code');
+    if (!e) return esc(String(s == null ? '' : s));
+    return e.render(String(s == null ? '' : s).replace(/\r\n?/g, '\n'));
+  }
+  function md(s) { return mdHtml(s, 'jz-code'); }
 
   // 从正文里抽站内页面链接(/space/*.html), 给群聊渲染 iframe 预览卡片。
   // 纯呈现逻辑: 文件本身就在群空间里(agent 用 file_sync 推上去), 链接由 agent 按提示词
@@ -552,43 +619,6 @@ window.JZ = (function () {
     return out;
   }
 
-  // 从正文里抽"群空间里的媒体文件"链接(图片/音频/视频), 让 bot 的回复里那些
-  // /space/<channelId>/<name>.png 之类**直接渲染成图/播放器**, 而不是只有一个死链。
-  // 与 pageLinks 同一套取链规则(只认本站、跳过代码块、去句末标点), 区别只是认的扩展名。
-  // 返回 [{ url, kind, name, at, len }]; kind 是 image/audio/video。
-  function mediaLinks(s) {
-    const out = [];
-    const seen = {};
-    const text = String(s == null ? '' : s).replace(/```[\s\S]*?```/g, function (b) {
-      return b.replace(/[^\n]/g, ' ');
-    });
-    const re = /(?:https?:\/\/|\/space\/)[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/g;
-    const kinds = [
-      { kind: 'image', re: /\.(png|jpe?g|gif|webp|bmp|avif)$/i },
-      { kind: 'video', re: /\.(mp4|m4v|webm|ogv|mov|mkv)$/i },
-      { kind: 'audio', re: /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$/i }
-    ];
-    let m;
-    while ((m = re.exec(text)) !== null) {
-      let url = m[0].replace(/[?#].*$/, '').replace(/[.,;:!?)\]}]+$/, '');
-      if (/^https?:\/\//i.test(url)) {
-        let u = null;
-        try { u = new URL(url); } catch (e) { continue; }
-        if (u.host !== location.host) continue;
-        url = u.pathname;
-      }
-      if (!/^\/space\//.test(url) || seen[url]) continue;
-      let kind = '';
-      for (let i = 0; i < kinds.length; i++) {
-        if (kinds[i].re.test(url)) { kind = kinds[i].kind; break; }
-      }
-      if (!kind) continue;
-      seen[url] = 1;
-      out.push({ url: url, kind: kind, name: url.slice(url.lastIndexOf('/') + 1), at: m.index, len: m[0].length });
-    }
-    return out;
-  }
-
   // Esc 关闭手写的 div 弹窗(chat.js / manage.js 的 <div class="jz-dialog" hidden>):
   // 原生 <dialog> showModal() 打开时 Esc 由浏览器处理(cancel/close), 这里不能去 close 它们 ——
   // 否则不可关的告警(dismissible:false, 靠 preventDefault(cancel) 守住)会被这里强关。
@@ -604,8 +634,7 @@ window.JZ = (function () {
     top.hidden = true;
   });
 
-  return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks,
-    mediaLinks: mediaLinks,
+  return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, mdHtml: mdHtml, pageLinks: pageLinks,
     fileMenuHtml: fileMenuHtml, fileAcceptOf: fileAcceptOf, FILE_KINDS: FILE_KINDS,
     kindMeta: kindMeta,
     splitImgTokens: splitImgTokens, insertImgToken: insertImgToken,

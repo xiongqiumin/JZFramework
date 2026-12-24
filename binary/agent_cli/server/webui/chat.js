@@ -542,8 +542,7 @@
       inlineImgs(m.text, m.images);
     // 附件渲染: 图片 -> <img>; 音视频 -> 浏览器原生播放器; 文档/其他 -> 可点的下载链接。
     // src 一律指 /space/<channelId>/<path>: 服务端那条接口已支持 Range(拖进度条) + 正确的 Content-Type。
-    const shownMedia = {};      // 已经在 attachments 里渲染过的路径(正文里的同名链接不再重复画)
-    // a: {kind, dur, size, name, path?, url?} —— path 走 spaceUrl 拼, 也可含 url 直接给(正文链接)
+    // a: {kind, dur, size, name, path?} —— path 走 spaceUrl 拼
     function mediaHtml(a) {
       const u = a.url || spaceUrl(a.path);
       const label = a.name || a.path || '';
@@ -575,18 +574,9 @@
     }
     (m.attachments || []).forEach(function (a) {
       if (!a || !a.path) return;
-      shownMedia[spaceUrl(a.path)] = 1;
       html += mediaHtml(a);
     });
-    // bot/server 的回复里**直接写了群空间媒体链接**的情况(最常见: agent 用 file_sync 推了
-    // 一张图/一段录屏, 然后把下载链接写进答复)。以前这些链接只是一行死链文本, 现在原地
-    // 变成图/播放器。媒体统一排在正文之后(与图片附件同处), 不按链接位置插进正文里 ——
-    // 正文中间插一张大图会把一段连续的说明劈开, 反而不如"文字后面跟上媒体"好读。
-    (JZ.mediaLinks ? JZ.mediaLinks(m.text) : []).forEach(function (lk) {
-      if (shownMedia[lk.url]) return;
-      shownMedia[lk.url] = 1;
-      html += mediaHtml({ kind: lk.kind, url: lk.url, name: lk.name });
-    });
+    // 正文里的图片按标准 Markdown 的 ![alt](url) 原地渲染, 不再额外抽 /space 媒体链接排到末尾
     html += '<div class="msg-tools">';
     if (m.taskId && S.me && isAdminRole(S.me.role)) {
       // 任务详情 → 控制台对话: /agent?id=<agent>&task=<taskId>, 管理员可继续说, 回复自动回群

@@ -139,49 +139,10 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
-/* 回复/思考的轻量渲染: 代码块与行内代码先转义占位, $$...$$ / $...$ 走本地 KaTeX,
-   其余文本只做有限 Markdown(粗体/斜体/链接/标题/列表/换行)。模型输出不可信:
-   KaTeX 必须 trust:false, 普通文本必须先 esc(), 工具输出不走这里。 */
-function mathHtml(tex, display) {
-  if (!window.katex || typeof katex.renderToString !== 'function')
-    return esc('$$' + tex + '$$');
-  try {
-    const html = katex.renderToString(tex, {
-      displayMode: !!display,
-      throwOnError: false,
-      trust: false,
-      strict: 'ignore'
-    });
-    return display ? '<div class="jz-math">' + html + '</div>' : html;
-  } catch (e) {
-    return esc('$$' + tex + '$$');
-  }
-}
+/* 回复/思考的标准 Markdown 渲染: 复用 common.js 的 markdown-it 引擎(CommonMark+GFM),
+   代码块用 jz-log class 保持既有配色, KaTeX 数学 trust:false。工具输出不走这里。 */
 function richHtml(s) {
-  let text = String(s == null ? '' : s).replace(/\r\n?/g, '\n');
-  const parts = [];
-  const hold = (html) => {
-    const key = '\u0000JZMD' + parts.length + '\u0000';
-    parts.push(html);
-    return key;
-  };
-  text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (whole, lang, code) =>
-    hold('<pre class="jz-log"><code' + (lang ? ' class="language-' + esc(lang) + '"' : '')
-      + '>' + esc(code.replace(/\n$/, '')) + '</code></pre>'));
-  text = text.replace(/`([^`\n]+)`/g, (whole, code) => hold('<code>' + esc(code) + '</code>'));
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (whole, tex) => hold(mathHtml(tex, true)));
-  text = text.replace(/\$([^$\n]+?)\$/g, (whole, tex) => hold(mathHtml(tex, false)));
-
-  let out = esc(text);
-  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
-  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi, (whole, label, url) =>
-    '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
-  out = out.replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
-  out = out.replace(/^\s*[-*]\s+(.+)$/gm, '• $1');
-  out = out.replace(/\n/g, '<br>');
-  parts.forEach((html, i) => { out = out.split('\u0000JZMD' + i + '\u0000').join(html); });
-  return out;
+  return JZ.mdHtml(s, 'jz-log');
 }
 function fmtTime(ms) {
   if (!ms) return '-';
@@ -839,14 +800,10 @@ function blockHtml(b, key, open) {
       <div class="cs-think__body">${richHtml(b.text)}${more}</div></details>`;
   }
   if (b.kind === 'reply') {
-    // 回复正文里的 /space/... 媒体链接(agent 用 file_sync 推了图/音频/视频后把链接写进答复)
-    // **原地变成图/播放器**, 与群聊页 chat.js 同一套(JZ.mediaLinks)。不这么做的话它只是
-    // 一行死链文本 —— 用户得复制出来粘到地址栏才听得到。媒体排在正文之后: 正文中间插一张
-    // 大图会把一段连续说明劈开, 反而不如"文字后面跟上媒体"好读。
+    // 标准 Markdown 渲染: 图片按 ![alt](url) 原地显示, 链接按 [label](url) 可点,
+    // 不再额外从正文抽 /space 媒体链接拼到末尾。
     const text = b.text || '…';
-    const medias = (JZ.mediaLinks ? JZ.mediaLinks(text) : []).map(lk =>
-      chatMediaHtml({ kind: lk.kind, url: lk.url, name: lk.name })).join('');
-    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(text)}${medias}${more}</div></div>`;
+    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(text)}${more}</div></div>`;
   }
   if (b.kind === 'user') {
     // 正文里的 [图N] 是发送时由 {{img:N}} 换来的编号(见 JZ.splitImgTokens) —— 渲染回小缩略图,

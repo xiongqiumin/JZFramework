@@ -43,6 +43,8 @@
 <main id="viewRoot"></main>
 
 <!-- jz-ui.js 全局先于 common.js: JZ.toast 直接转发 JzUI.toast, 各视图不再单独引 -->
+<!-- markdown-it 本地 vendored 标准 Markdown 解析器(CommonMark+GFM 表格), 先于 common.js/app.js -->
+<script src="/vendor/markdown-it.min.js"></script>
 <script src="/ui/jz-ui.js"></script>
 <script src="/common.js"></script>
 <script src="/lazyList.js"></script>

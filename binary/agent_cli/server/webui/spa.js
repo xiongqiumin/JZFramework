@@ -226,7 +226,7 @@
       '<p style="font-size:12.5px;color:var(--jz-muted);line-height:1.7;margin:0 0 18px">' +
       '这个地址没有对应的页面：<span style="font-family:var(--jz-mono)">' +
       (window.JZ ? JZ.esc(p) : p) + '</span></p>' +
-      '<a class="jz-btn jz-btn--primary" href="/chat">回到群聊</a></div>';
+      '<a class="jz-btn jz-btn--primary" href="/" data-spa-link>回到首页</a></div>';
     var all = root.querySelectorAll('.spa-view');
     for (var i = 0; i < all.length; i++) all[i].hidden = (all[i] !== nfHost);
     header.hidden = false;

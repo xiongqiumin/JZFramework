@@ -291,10 +291,7 @@ static void chatUsageTotals(const JZAgentTaskRecord &rec, long long &prompt, lon
 
 JZAgentCliServer::JZAgentCliServer(JZObject *parent)
     : JZObject(parent),
-      sigHello(this), sigAgentGone(this), sigTaskEvent(this),
-      sigTaskInputMiss(this), sigTaskEnd(this), sigTaskFailed(this), sigWorkspaceFiles(this),
-      sigFsResult(this),
-      sigGroupInfoReq(this), sigBotCallReq(this),
+      sigEvent(this),
       m_fileTrans(this),
       m_taskStore(std::string())
 {
@@ -586,7 +583,7 @@ void JZAgentCliServer::reapDeadConnections()
     {
         const std::string agentId = eraseConnection(conn);
         if (!agentId.empty())
-            sigAgentGone.emit(agentId, "心跳超时(>20s)");   // 业务收尾交给 http
+            { JZCliEvent e; e.kind = JZCliEvent::KindAgentGone; e.agentId = agentId; e.reason = "心跳超时(>20s)"; sigEvent.emit(e); }   // 业务收尾交给 http
         if (m_hub)
             m_hub->closeClient(conn);   // 顺手把死连接关掉, 免得一直占 fd(已断开时是 no-op)
     }
@@ -699,7 +696,7 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         {
             const std::string oldAgentId = eraseConnection(oldConn);
             if (!oldAgentId.empty())
-                sigAgentGone.emit(oldAgentId, "被同 agentId 的新连接替换");
+                { JZCliEvent e; e.kind = JZCliEvent::KindAgentGone; e.agentId = oldAgentId; e.reason = "被同 agentId 的新连接替换"; sigEvent.emit(e); }
             closeConnection(oldConn);
         }
 
@@ -729,7 +726,7 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
 
         jzInfo().noquote().nospace() << "cli 上线: " << agent->agentId << " (" << agent->name
                                      << " v" << agent->version << ")  conn=" << conn;
-        sigHello.emit(conn, *hello);   // http: bot 缓存 / known 档案 / SSE 广播
+        { JZCliEvent e; e.kind = JZCliEvent::KindHello; e.conn = conn; e.pack = pack; sigEvent.emit(e); }   // http: bot 缓存 / known 档案 / SSE 广播
         return;
     }
 
@@ -777,14 +774,17 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         agent->lastEventType = ev->type;
         agent->lastEventData = data;
         recordEvent(ev->taskId, ev->type, evData);   // 落任务记录(JSON: HTTP 数据模型)
-        sigTaskEvent.emit(ev->taskId, ev->type, data, evData);   // http: SSE 推送 + 群聊
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskEvent;
+          e.taskId = ev->taskId; e.type = ev->type;
+          e.data = data; e.evData = evData;
+          sigEvent.emit(e); }   // http: SSE 推送 + 群聊
         return;
     }
 
     if (type == HubPack_taskInputMiss)
     {
         JZHubPackTaskInputMiss *miss = (JZHubPackTaskInputMiss *)pack.get();
-        sigTaskInputMiss.emit(miss->taskId, miss->text);
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskInputMiss; e.taskId = miss->taskId; e.text = miss->text; sigEvent.emit(e); }
         return;
     }
 
@@ -803,7 +803,10 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
             one["kind"] = chg->kinds[i];
             arr.append(one);
         }
-        sigWorkspaceFiles.emit(chg->userId, agent->agentId, chg->rootDir, arr);
+        { JZCliEvent e; e.kind = JZCliEvent::KindWorkspaceFiles;
+          e.userId = chg->userId; e.agentId = agent->agentId;
+          e.rootDir = chg->rootDir; e.changes = arr;
+          sigEvent.emit(e); }
         return;
     }
 
@@ -816,14 +819,14 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         Json::Value result = hubJsonOf(end->result);
         recordEnd(end->taskId, result);   // 落记录 + 计费
         clearTaskRunning(end->taskId);
-        sigTaskEnd.emit(end->taskId, result);   // http: SSE 终态 + 群聊回帖 + 挂起请求回包
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskEnd; e.taskId = end->taskId; e.result = result; sigEvent.emit(e); }   // http: SSE 终态 + 群聊回帖 + 挂起请求回包
         return;
     }
 
     if (type == HubPack_fsRes)
     {
         JZHubPackFsRes *res = (JZHubPackFsRes *)pack.get();
-        sigFsResult.emit(*res);
+        { JZCliEvent e; e.kind = JZCliEvent::KindFsResult; e.pack = pack; sigEvent.emit(e); }
         return;
     }
 
@@ -831,7 +834,9 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
     {
         // 群信息在 http 域(m_chat), cli 域只做转发, 回包也由 http 域组好后 sendPack。
         JZHubPackGroupInfoReq *req = (JZHubPackGroupInfoReq *)pack.get();
-        sigGroupInfoReq.emit(conn, req->reqId, req->channelId);
+        { JZCliEvent e; e.kind = JZCliEvent::KindGroupInfoReq;
+          e.conn = conn; e.reqId = req->reqId; e.channelId = req->channelId;
+          sigEvent.emit(e); }
         return;
     }
 
@@ -839,7 +844,10 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
     {
         // 派活同样在 http 域(聊天库/任务表), cli 域只转发; 受理回 ack, 结果由 server 唤醒父 bot。
         JZHubPackBotCallReq *req = (JZHubPackBotCallReq *)pack.get();
-        sigBotCallReq.emit(conn, req->reqId, req->parentTaskId, req->target, req->text);
+        { JZCliEvent e; e.kind = JZCliEvent::KindBotCallReq;
+          e.conn = conn; e.reqId = req->reqId; e.parentTaskId = req->parentTaskId;
+          e.target = req->target; e.text = req->text;
+          sigEvent.emit(e); }
         return;
     }
 }
@@ -851,7 +859,7 @@ void JZAgentCliServer::handleDisconnected(uint64_t conn)
 
     const std::string agentId = eraseConnection(conn);
     if (!agentId.empty())
-        sigAgentGone.emit(agentId, "连接断开");   // 业务收尾交给 http
+        { JZCliEvent e; e.kind = JZCliEvent::KindAgentGone; e.agentId = agentId; e.reason = "连接断开"; sigEvent.emit(e); }   // 业务收尾交给 http
 }
 
 // ---------------------------------------------------------------------------
@@ -1722,7 +1730,9 @@ void JZAgentCliServer::recordFail(const string &taskId, const string &state, con
     tail["error"] = error;
     appendTaskEvent(r, "task_end", tail);
     saveTaskRecord(*r);
-    sigTaskFailed.emit(taskId, state, error);   // http: SSE 终态 + 插队补录
+    { JZCliEvent e; e.kind = JZCliEvent::KindTaskFailed;
+      e.taskId = taskId; e.state = state; e.reason = error;
+      sigEvent.emit(e); }   // http: SSE 终态 + 插队补录
 }
 
 void JZAgentCliServer::flushOpenSegment(TaskRecord *r)

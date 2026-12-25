@@ -320,8 +320,7 @@ void JZNetClient::onDataArrived(const JZByteArray &data)
         jzWarning().noquote()
             << (m_token.empty() ? "报文解析失败(明文模式)"
                                 : "报文解析/解密失败: 多半是两端 token 不一致");
-        closeConn(true);
-        disconnectFromHost();
+        closeInternal(true);
         return;
     }
 

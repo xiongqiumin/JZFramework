@@ -63,6 +63,71 @@ struct JZCliServerOnlineAgent
     bool acceptTasks = true;
 };
 
+// ---------------------------------------------------------------------------
+// JZCliEvent —— cli 域通知 http 域的**唯一**载体
+//
+// 为什么合并: 原先一个事件一个 JZSignal(10 条), 参数表各不相同 —— hello 是
+// (conn, pack&), 群信息请求是(conn, reqId, channelId), 任务事件是 4 个参数。
+// 于是门面里要写 10 段 lambda 去拆参数、再转给对应子模块, 而其中一半只是原样转发。
+// 合成"一个 kind + 一个载荷"之后:
+//   · 门面只 connect 一次, 按 kind 分发(那才是它该干的事: 接线);
+//   · 加事件只加一个 kind + 一个字段, 不用动接线;
+//   · 参数表不一致的尴尬(有的拆成基本类型、有的传引用)由载荷结构统一。
+//
+// ⚠ 载荷是**值**(JZHubPack 的引用/指针只在 emit 那一刻有效): KindHello / KindFsResult
+//   持的是 JZNetPackPtr(共享指针), 订阅方捕获它也安全 —— 包的生命周期由它管着。
+// ---------------------------------------------------------------------------
+struct JZCliEvent
+{
+    enum Kind
+    {
+        KindNone = 0,
+        // ---- 连接生命周期 ----
+        KindHello,            // cli 已登记(含顶掉旧连接): 载荷 = JZHubPackHello
+        KindAgentGone,        // 连接已清理(断开/心跳超时/被顶替): agentId + reason
+        // ---- 任务 ----
+        KindTaskEvent,        // 事件已记录: taskId/type/data/evData(SSE 推送 + 群聊)
+        KindTaskEnd,          // 正常收尾(已 recordEnd): SSE 终态 + 群聊回帖 + 挂起请求回包
+        KindTaskFailed,       // 判失败(已 recordFail): SSE 终态(不群聊回帖)
+        KindTaskInputMiss,    // cli 插队未命中: 终态后要补 recordContinue
+        // ---- 其它 ----
+        KindWorkspaceFiles,   // 工作区文件变动(cli 的尽力而为提示)
+        KindFsResult,         // 远端文件操作回包: 载荷 = JZHubPackFsRes
+        KindGroupInfoReq,     // cli 要当前群信息: 查聊天库后回 ack
+        KindBotCallReq,       // cli 要派活给同群另一个 bot: 校验 + 建子任务 + 回 ack
+    };
+
+    Kind kind = KindNone;
+
+    // 连接相关的三种(Hello / GroupInfoReq / BotCallReq)要用 conn 回 ack。
+    uint64_t conn = 0;
+
+    // ---- 通用字段 ----
+    std::string agentId;      // KindAgentGone: 掉线的那台
+    std::string reason;       // KindAgentGone: 为什么(断连/心跳超时/被顶替)
+    std::string taskId;       // 任务类事件
+    std::string text;         // KindTaskInputMiss: 要补的文本; KindBotCallReq: 派活正文
+
+    // ---- 任务事件专用 ----
+    std::string type;                 // 事件类型(reply/thinking/tool_call/...)
+    std::string data;                 // 已序列化的 JSON 行(SSE 直接推)
+    Json::Value evData;               // 解好的结构(群聊按字段取值用)
+    Json::Value result;               // KindTaskEnd 的任务结果(A2A Task)
+    std::string state;                // KindTaskFailed 的终态词
+
+    // ---- 工作区文件变动 ----
+    std::string userId;
+    std::string rootDir;
+    Json::Value changes;              // [{path, kind}]
+
+    // ---- cli 请求类(载荷是控制面结构, 直接持共享指针) ----
+    JZNetPackPtr pack;                 // Hello / FsRes: 整个包交出去(订阅方按 kind 向下转型)
+    std::string reqId;                // GroupInfoReq / BotCallReq 的回包关联 id
+    std::string channelId;            // GroupInfoReq
+    std::string parentTaskId;         // BotCallReq
+    std::string target;               // BotCallReq: 目标 bot
+};
+
 class JZAgentCliServer : public JZObject
 {
 public:
@@ -216,30 +281,10 @@ public:
     bool loadBillingRows(std::vector<TaskRecord> &out) const;
 
 jz_signals:
-    // cli 域业务已完成, 通知 http 做 HTTP 域收尾(记录/在线状态已由本类维护好):
-    JZSignal<uint64_t, const JZHubPackHello &> sigHello;       // hello 已登记(含顶掉旧连接)
-    JZSignal<const std::string &, const std::string &> sigAgentGone;   // 连接已清理: agentId, reason
-    // 任务事件已记录(含在线表 lastEvent*): http 做 SSE 推送 + 群聊
-    JZSignal<const std::string &, const std::string &, const std::string &, const Json::Value &>
-        sigTaskEvent;                                          // taskId, type, data, evData
-    JZSignal<const std::string &, const std::string &> sigTaskInputMiss; // taskId, text
-    // 任务已正常收尾(recordEnd 落盘): http 做 SSE 终态 + 群聊回帖 + 挂起请求回包
-    JZSignal<const std::string &, const Json::Value &> sigTaskEnd;       // taskId, result
-    // 任务被判失败(recordFail 落盘): http 做 SSE 终态(不群聊回帖)
-    JZSignal<const std::string &, const std::string &, const std::string &>
-        sigTaskFailed;                                         // taskId, state, error
-    // 工作区文件变动(cli 上报的尽力而为提示): userId, agentId, rootDir, changes=[{path,kind}]
-    JZSignal<const std::string &, const std::string &, const std::string &, const Json::Value &>
-        sigWorkspaceFiles;
-    JZSignal<const JZHubPackFsRes &> sigFsResult;              // 远端文件操作回包
-    // cli 请求当前群信息(群名/成员/最近记录/文件空间): http 域查聊天库后回 ack
-    JZSignal<uint64_t, const std::string &, const std::string &>
-        sigGroupInfoReq;                                       // conn, reqId, channelId
-    // cli 请求派活给同群另一个 bot: http 域校验 + 建子任务 + 回 ack
-    // 参数拆成基本类型: 自定义类做信号参数没有默认构造函数(callReq 是几条字符串, 拆开更省事)
-    JZSignal<uint64_t, const std::string &, const std::string &,
-             const std::string &, const std::string &>
-        sigBotCallReq;                                         // conn, reqId, parentTaskId, target, text
+    // cli 域业务已完成(记录/在线状态/计费都由本类维护好), 通知 http 域做它的收尾:
+    // SSE 推送 / 群聊回帖 / 挂起请求回包 / bot 缓存与档案 / 回 ack。
+    // ⚠ 只有这一条: 载荷 JZCliEvent 带 kind, 订阅方按 kind 分发(见上面为什么合并)。
+    JZSignal<const JZCliEvent &> sigEvent;
 
 private:
     void handlePacket(uint64_t conn, JZNetPackPtr pack);   // 收包统一分发(cli 域业务)

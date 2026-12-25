@@ -65,10 +65,15 @@ const WORKING = [S.SUBMITTED, S.WORKING, S.INPUT_REQUIRED, S.AUTH_REQUIRED];
 
 /* ---------------- 基础工具 ---------------- */
 
-/* Goal 设置(设置弹窗): 只记在本机用于下次回填; 真正执行在下发任务时带 verifyMode=llm */
-const GOAL_KEY = 'jz.http.goal';
-const GOAL_MAX_KEY = 'jz.http.goalMaxIter';
+/* Goal 设置(设置弹窗): 不保存任何"上次填了什么" —— 目标和最大迭代次数都不落盘
+   (本地 localStorage 也记、服务端用户设置也不记), 每次打开弹窗都是干净的默认值。
+   真正执行在下发任务时带 verifyMode=llm; 迭代次数只能填一次用一次。
+   老版本曾把这俩存进 localStorage / 用户设置, 打开弹窗时会顺手清掉(见 purgeGoalSaved)。 */
 const GOAL_MAX_DEFAULT = 10;
+const GOAL_LS_KEY_OLD = 'jz.http.goal';           // 老版本本机键, 只用于清理
+const GOAL_MAX_LS_KEY_OLD = 'jz.http.goalMaxIter'; // 同上
+const GOAL_SETTING_OLD = 'goal';                   // 老版本服务端用户设置 key, 只用于清理
+const GOAL_MAX_SETTING_OLD = 'goalMaxIter';        // 同上
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
 /* 会话级状态(工作目录 / 续聊 contextId): 页面打开时从 localStorage 读一次到内存,
@@ -2879,24 +2884,34 @@ function toggleModelMenu(ev) {
      - verifyMode='llm' 让 cli 每轮结束后用 JZVerifySubAgent 独立验收(默认契约, 不传 verifyPrompt);
        未通过会把"理由 + 改进建议"喂回 agent 继续改下一轮, 直到 passed=true。
      - maxVerifyRounds = 最大迭代次数, 达到仍未通过则任务以失败收尾。
-   上次填的内容只记本机 localStorage, 用于下次打开弹窗回填。 */
-function goalMaxIter() {
-  const n = parseInt(lsGet(GOAL_MAX_KEY), 10);
-  return (isFinite(n) && n >= 1) ? Math.min(n, 100) : GOAL_MAX_DEFAULT;
-}
+   Goal 一律不记忆: 每次打开弹窗目标都是空的, 迭代次数是默认值(10)。
+   老版本曾把上次填的内容存在本机 localStorage 和服务端用户设置里, 打开弹窗时清掉。 */
 function setGoalMsg(text) {
   const el = $('goalMsg') || $('msg');
   if (el) el.textContent = text || '';
 }
-function openSettings() {
+/* 清掉老版本留下的"上次 Goal"记录(本机 + 服务端用户设置), 以后不再记任何东西。
+   清不掉也无所谓: 本弹窗本来就不读这些值。 */
+async function purgeGoalSaved() {
+  lsSet(GOAL_LS_KEY_OLD, ''); lsSet(GOAL_MAX_LS_KEY_OLD, '');
+  try {
+    await loadUserSettings();
+    const d = USER_SETTINGS.data || {};
+    if (GOAL_SETTING_OLD in d) await saveUserSetting(GOAL_SETTING_OLD, null, true);
+    if (GOAL_MAX_SETTING_OLD in d) await saveUserSetting(GOAL_MAX_SETTING_OLD, null, true);
+  } catch (e) { /* 服务端清不掉就算了 */ }
+}
+async function openSettings() {
   const dlg = $('dlgSettings');
   const fGoal = $('fGoal');
   const fMax = $('fGoalMaxIter');
-  if (fGoal) fGoal.value = lsGet(GOAL_KEY);
-  if (fMax) fMax.value = String(goalMaxIter());
   setGoalMsg('');
+  // 每次都从空白开始: 不回填上次的目标, 迭代次数用默认值
+  if (fGoal) fGoal.value = '';
+  if (fMax) fMax.value = String(GOAL_MAX_DEFAULT);
   if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
   else dlg.setAttribute('open', '');
+  purgeGoalSaved();   // 顺手删老版本记录(不阻塞弹窗)
 }
 function closeSettings() {
   const dlg = $('dlgSettings');
@@ -2916,8 +2931,7 @@ async function saveSettings() {
   GOAL_LOCK = true;
   const btn = $('btnSetSave');
   if (btn) btn.disabled = true;
-  lsSet(GOAL_KEY, goal);
-  lsSet(GOAL_MAX_KEY, String(maxIter));
+  // Goal 目标和迭代次数都不保存(一次填一次用), 直接下发任务
   try {
     // Goal 继续本任务: 有选中任务就追加到它(不新建), 新建态才开新任务。
     const r = await sendMessage({

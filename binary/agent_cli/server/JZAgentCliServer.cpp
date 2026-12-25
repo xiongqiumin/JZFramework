@@ -818,7 +818,6 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
 
         Json::Value result = hubJsonOf(end->result);
         recordEnd(end->taskId, result);   // 落记录 + 计费
-        clearTaskRunning(end->taskId);
         { JZCliEvent e; e.kind = JZCliEvent::KindTaskEnd; e.taskId = end->taskId; e.result = result; sigEvent.emit(e); }   // http: SSE 终态 + 群聊回帖 + 挂起请求回包
         return;
     }
@@ -1087,7 +1086,6 @@ int JZAgentCliServer::deleteTask(const std::string &taskId)
         return 0;
     m_tasks.erase(it);
     m_taskOrder.erase(std::remove(m_taskOrder.begin(), m_taskOrder.end(), taskId), m_taskOrder.end());
-    m_runningTasks.erase(taskId);
     pruneTaskStore();   // 追加式文件不重写的话, 重启会把删掉的行"复活"
     return 1;
 }
@@ -1114,7 +1112,6 @@ int JZAgentCliServer::deleteTasksOfAgent(const std::string &agentId)
         }
         const string taskId = it->first;
         m_taskOrder.erase(std::remove(m_taskOrder.begin(), m_taskOrder.end(), taskId), m_taskOrder.end());
-        m_runningTasks.erase(taskId);
         it = m_tasks.erase(it);
         ++removed;
     }
@@ -1805,12 +1802,6 @@ void JZAgentCliServer::recordEvent(const string &taskId, const string &type, con
     if (r->state == kStateSubmitted && type != "submitted")
         r->state = kStateWorking;       // 第一个执行事件: submitted -> working
 
-    // 无响应计时续期: 这条任务还在出事件, 说明它没死 —— 记下时间就行,
-    // 判不判由 5s 巡检(reapStuckTasks)拿 tick 计数去比。
-    auto pit = m_runningTasks.find(taskId);
-    if (pit != m_runningTasks.end())
-        pit->second.lastEventMs = JZPlatform::getTickCountMs();
-
     appendTaskEvent(r, type, v);
     // 每 20 条 + 终态各存一次 SQLite; 中途 crash 只丢尾部过程。
     if (r->eventSeq % 20 == 0)
@@ -2063,62 +2054,4 @@ Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &sta
     }
     return arr;
 }
-
-// ---- 运行中任务执行状态(无响应超时判定) ----
-void JZAgentCliServer::markTaskRunning(const string &taskId, const string &agentId,
-                                       int64_t startMs, int64_t lastEventMs, int timeoutMs)
-{
-    RunningTask rt;
-    rt.agentId = agentId;
-    rt.startMs = startMs;
-    rt.lastEventMs = lastEventMs;
-    rt.timeoutMs = timeoutMs;
-    m_runningTasks[taskId] = rt;
-}
-
-void JZAgentCliServer::clearTaskRunning(const string &taskId)
-{
-    m_runningTasks.erase(taskId);
-}
-
-std::vector<std::string> JZAgentCliServer::reapStuckTasks()
-{
-    std::vector<std::string> timedOut;
-    if (m_runningTasks.empty())
-        return timedOut;
-    const int64_t now = JZPlatform::getTickCountMs();
-
-    vector<string> stuck;
-    for (const auto &kv : m_runningTasks)
-    {
-        const RunningTask &rt = kv.second;
-        if (rt.timeoutMs > 0 && now - rt.lastEventMs > rt.timeoutMs)
-            stuck.push_back(kv.first);
-    }
-
-    for (const auto &taskId : stuck)
-    {
-        auto pit = m_runningTasks.find(taskId);
-        if (pit == m_runningTasks.end())
-            continue;
-        RunningTask rt = pit->second;
-        m_runningTasks.erase(pit);
-
-        const int secs = rt.timeoutMs / 1000;
-        const std::string human =
-            secs >= 60 ? (to_string(secs / 60) + " 分钟") : (to_string(secs) + " 秒");
-        recordFail(taskId, kStateFailed, "任务无响应(" + human + "没有任何事件)");
-
-        const uint64_t conn = connOf(rt.agentId);
-        if (conn != 0 && m_hub)
-        {
-            JZHubPackTaskCancel cancel;
-            cancel.taskId = taskId;
-            sendPack(conn, &cancel);
-        }
-        timedOut.push_back(taskId);
-    }
-    return timedOut;
-}
-
 

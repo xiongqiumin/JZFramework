@@ -7,8 +7,7 @@
 //     远端文件回包), 事件/结果就地解压解析;
 //   · 任务记录(server 是任务历史的主人): m_tasks/m_taskStore/record*/findTask/taskJson/
 //     tasksJson/计费, cli 收的每个事件/终态都落记录;
-//   · 会话上下文存档(data/ctx): context_history 增量、续聊快照;
-//   · 运行中任务执行状态(m_runningTasks, 无响应超时判定)。
+//   · 会话上下文存档(data/ctx): context_history 增量、续聊快照。
 // 与 http server 的交互**只走信号 + 公开方法**:
 //   本类不持有、不依赖 http server; 需要 http 做的 HTTP 域收尾(SSE 推送/群聊/挂起请求
 //   回包)只发信号; http 要下发/查任务只调公开方法(submitTask 入口在 http, 记录由本类做)。
@@ -245,23 +244,6 @@ public:
     Json::Value debugContextJson(const std::string &contextId, bool brief) const;
     void dropContextIfUnused(const std::string &contextId);
 
-    // ---- 运行中任务执行状态(无响应超时判定) ----
-    // 只记"执行状态", 不记 HTTP waiter(挂起请求回包是 http 域, 由 http 自己维护)。
-    struct RunningTask
-    {
-        std::string agentId;
-        int64_t startMs = 0;       // 墙上钟(展示用)
-        int64_t lastEventMs = 0;   // tick 计数(比较用)
-        int timeoutMs = 0;
-    };
-    void markTaskRunning(const std::string &taskId, const std::string &agentId,
-                         int64_t startMs, int64_t lastEventMs, int timeoutMs);
-    void clearTaskRunning(const std::string &taskId);
-    const std::map<std::string, RunningTask> &runningTasks() const { return m_runningTasks; }
-    // 无响应超时巡检(由 http 的 5s 定时器驱动): 距最后一条事件超过 timeoutMs 的判失败。
-    // 返回被判超时的 taskId 列表(http 据此给挂起请求回 504)。
-    std::vector<std::string> reapStuckTasks();
-
     // 记录详情按需解析(读 API 用); 终态纠正后落盘
     void ensureTaskDetail(TaskRecord &r) const;
     void saveTaskRecord(TaskRecord &r);
@@ -319,7 +301,6 @@ private:
     JZAgentTaskStore m_taskStore;                   // 摘要常驻, 详情按需解析
     std::string m_ctxDir;                    // <dataDir>/ctx
     std::map<std::string, TaskContext> m_contextCache;
-    std::map<std::string, RunningTask> m_runningTasks;  // taskId -> 执行状态
 };
 
 #endif // !JZ_AGENT_CLI_SERVER_H_

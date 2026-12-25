@@ -516,7 +516,7 @@ bool JZAgentHttpServer::start(string &error)
 void JZAgentHttpServer::reapTick()
 {
     m_sctx.cliLink->reapDeadConnections();     // 心跳超时的 agent(内部 emit sigAgentGone)
-    m_task->reapStuckTasks();     // 群聊单轮超时提示 + 无响应超时(判失败/取消在 cli 类)
+    m_task->reapStuckTasks();     // 群聊单轮超时提示
     m_chatMod->runDueSchedules(); // 定时任务到点触发(群聊 × bot, origin='schedule')
     m_fs->reapStuckFs();           // 远端文件操作卡住(agent 掉线/正在跑任务)不能把 HTTP 挂死
     m_auth->pruneAuthFails();      // 鉴权失败记录(过期就丢, 别被扫描器撑大)

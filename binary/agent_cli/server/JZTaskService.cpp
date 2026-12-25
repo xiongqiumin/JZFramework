@@ -717,12 +717,6 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
                                   : ("t" + to_string(JZDateTime::currentMSecsSinceEpoch()) + "-"
                                      + to_string(++m_taskSeq));
 
-    // 「无响应」判定: 距**最后一条事件**超过 timeoutMs 才算超时, 由 5s 巡检(reapStuckTasks)
-    // 用 JZPlatform::getTickCountMs() 比较, 不给每个任务单开定时器。
-    int timeoutMs = body.get("taskTimeoutMs", 900000).asInt();
-    if (timeoutMs < 1000) timeoutMs = 1000;
-    if (timeoutMs > 24 * 3600 * 1000) timeoutMs = 24 * 3600 * 1000;
-
     if (waiter)
     {
         // 提交方提前断开: 只丢回包通道, 任务照跑(cli 侧行为与 HTTP /task 一致)
@@ -831,10 +825,6 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
     if (submitCtx.isObject())
         jzInfo() << "续会话: " << taskId << " 带上 " << submitCtx["history"].size() << " 条历史";
 
-    // 执行状态(无响应超时判定)归 cli 通信类; 这里只记 HTTP 挂起回包通道
-    m_ctx->cliLink->markTaskRunning(taskId, agentId,
-                                    JZDateTime::currentMSecsSinceEpoch(),
-                                    JZPlatform::getTickCountMs(), timeoutMs);
     if (waiter)
     {
         JZTaskWaiter pending;
@@ -983,7 +973,7 @@ void JZTaskService::failPendingTasksOf(const std::string &agentId, const std::st
     }
 }
 
-// 5s 巡检: 群聊单轮超时提示(这里做) + 无响应超时(判失败/取消在 cli 通信类)。
+// 5s 巡检: 群聊单轮超时提示(cli 侧各层超时 + 20s 心跳已兜底任务卡死/掉线)。
 void JZTaskService::reapStuckTasks()
 {
     if (m_ctx->config.http.chatTurnTimeoutMs > 0)
@@ -1011,20 +1001,6 @@ void JZTaskService::reapStuckTasks()
                 m_ctx->cliLink->sendPack(conn, &tt);
             }
         }
-    }
-
-    // cli 判超时并 recordFail + 取消; 这里只给挂起请求回 504(与 GetTask 同形状)
-    for (const string &taskId : m_ctx->cliLink->reapStuckTasks())
-    {
-        auto w = m_ctx->taskWaiters.find(taskId);
-        if (w == m_ctx->taskWaiters.end())
-            continue;
-        JZTaskWaiter pt = w->second;
-        m_ctx->taskWaiters.erase(w);
-        JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(taskId);
-        respondJsonAsync(pt.client, 504,
-                         rec ? m_ctx->cliLink->taskJson(*rec) : Json::Value(Json::objectValue),
-                         pt.acceptEncoding);
     }
 
     // bot 互派: 子任务结束时父 bot 还在收尾(常见于秒级子任务)的重试队列

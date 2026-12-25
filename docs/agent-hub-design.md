@@ -870,7 +870,7 @@ cli 配置分组（`http.*` 忽略）：
 | **cli 重启** | 它不认识之前的任务；正在跑的丢了 | server 记录照旧；非终态 Task 在心跳/下线对不上时标 `TASK_STATE_UNSPECIFIED` |
 | **server 重启** | 内存里的在跑任务全丢 | 载入 `tasks.db` 时把非终态一律改 `CANCELED`；对用户不暴露服务端重启原因，`TaskStatus.message` 留空或只给通用“任务未完成” |
 | **cli 掉线 / hello 断开** | 不可能再收到 `taskEnd` | 该 agent 名下非终态 Task 标 `UNSPECIFIED`；提交方（如果在等）回 502 + Task |
-| **超时** | server 侧 `taskTimeoutMs` 到点 | 标 `TASK_STATE_FAILED` + 原因，同时下发 `taskCancel` |
+| **卡死/超时** | cli 侧 terminal 前台 15min 硬上限 / LLM `netTimeout` / hub 回包超时；server 不另设无事件看门狗 | 各层自行收尾；cli 僵死/掉线由 20s 心跳 `reapDeadConnections` 标 `UNSPECIFIED` + 回 502 |
 
 **判定口径**：Task 处于 `SUBMITTED/WORKING/INPUT_REQUIRED/AUTH_REQUIRED` 时以 server 收到的 `taskEnd` 为准；
 `COMPLETED/FAILED/CANCELED/REJECTED/UNSPECIFIED` 一旦形成，迟到的 `taskEnd` 不得覆盖。
@@ -887,7 +887,7 @@ cli 配置分组（`http.*` 忽略）：
 
 | 路径 | 作用 |
 | --- | --- |
-| `POST /api/tasks` | `SendMessage`：`{agentId, message:{role,parts}, contextId?, verifyCmd?, returnImmediately?, taskTimeoutMs?, ...}`。默认阻塞到终态；`returnImmediately:true` 立即回 `202` + 一个 A2A `Task`。cli 的 `/task` 载荷只在 server 边界转换一次 |
+| `POST /api/tasks` | `SendMessage`：`{agentId, message:{role,parts}, contextId?, verifyCmd?, returnImmediately?, ...}`。默认阻塞到终态；`returnImmediately:true` 立即回 `202` + 一个 A2A `Task`。cli 的 `/task` 载荷只在 server 边界转换一次 |
 | `GET /api/tasks` | `ListTasks`：`agentId` / `state` / `contextId` / `limit` → `{tasks[], nextPageToken, pageSize, totalSize}` |
 | `GET /api/tasks/detail?id=` | `GetTask`：一个 A2A `Task`；管理信息在 `metadata` |
 | `GET /api/tasks/subscribe?id=` | `SubscribeToTask`（SSE）：首帧当前 Task，随后 `status_update`/`artifact_update`，终态补完整 Task 后关流，15s 保活 |

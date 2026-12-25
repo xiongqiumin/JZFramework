@@ -1875,7 +1875,6 @@ void JZChatModule::onApiAdminChatContext(JZHttpServerClient *client, const JZHtt
     body2["contextId"] = ctxId;
     body2["compress_only"] = true;
     body2["submitter"] = sess.userId;
-    body2["taskTimeoutMs"] = 900000;
     Json::Value ack;
     string error;
     const int code = m_srv->task()->submitTask(body2, nullptr, ack, error, "maintain");
@@ -3595,7 +3594,7 @@ void JZChatModule::onApiAdminChatHealth(JZHttpServerClient *client, const JZHttp
 //
 // stop(硬停): 给 cli 发 TaskCancel, 群里留一条"谁停的", typing 立刻关掉; ChatRun 不
 //   马上删 —— 终态到达时 chatFinishRun 会把已经产出的正文落成一条消息(不白跑)。
-//   cli 迟迟不回终态(取消被卡死)由 reapStuckTasks 兜底收尾。
+//   cli 迟迟不回终态(进程僵死/掉线)由 20s 心跳(reapDeadConnections → handleAgentGone)兜底收尾。
 // steer(语义打断): 同样**不取消任务/不结束会话**, 但立刻生效 —— HubPack_taskInput
 //   {interrupt=true} → cli 侧 `abortRun`(关在途 LLM、cancel 在跑的工具) + 禁工具 +
 //   request(收尾指令), bot 基于当前上下文回一条"做了什么/还差什么"的总结后任务正常收尾。
@@ -3950,7 +3949,6 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
         body["submitter"] = who.userId;   // 任务表记提交者, 计费/配额都靠它
         body["contextId"] = ctxId;
         body["origin"] = "chat";
-        body["taskTimeoutMs"] = 900000;
         body["botKey"] = key;   // = bot 的 users.id: 计费/上下文聚合用它
         // 游标: 本次已带到 seq, 下次派活从这里开始补
         body["lastMsgSeq"] = (Json::Int64)msg.seq;
@@ -4562,7 +4560,6 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
     body["contextId"] = ctxId;
     body["origin"] = "chat";
     body["botKey"] = targetBotKey;
-    body["taskTimeoutMs"] = 900000;
     body["lastMsgSeq"] = (Json::Int64)noteSeq;
     {
         Json::Value part(Json::objectValue);
@@ -4770,7 +4767,6 @@ void JZChatModule::chatWakeParent(const string &childTaskId)
     body["botKey"] = parentBotKey;
     body["taskId"] = child->parentTaskId;
     body["wakeup"] = true;
-    body["taskTimeoutMs"] = 900000;
     {
         Json::Value part(Json::objectValue);
         part["text"] = prompt;
@@ -4838,7 +4834,7 @@ void JZChatModule::onHubTaskInputMiss(const string &taskId, const string &text)
         return;
     const bool working = (r->state == "TASK_STATE_SUBMITTED" || r->state == "TASK_STATE_WORKING" ||
                           r->state == "TASK_STATE_INPUT_REQUIRED" || r->state == "TASK_STATE_AUTH_REQUIRED");
-    if (working || m_ctx->cliLink->runningTasks().count(taskId) > 0)
+    if (working)
     {
         m_missInputs[taskId].push_back(text);   // 等终态再补
         return;
@@ -4880,7 +4876,6 @@ void JZChatModule::flushTaskMissInputs(const string &taskId, const string &onlyT
         body["taskId"] = taskId;
         body["contextId"] = r->contextId;
         body["submitter"] = r->submitterId;
-        body["taskTimeoutMs"] = 900000;
         Json::Value part(Json::objectValue);
         part["text"] = text;
         body["message"]["parts"].append(part);
@@ -5142,7 +5137,6 @@ void JZChatModule::fireSchedule(JZChatSchedule &sch, long long nowMs)
     // prompt 已经是写给 bot 的完整说明: 不再套"某人正在群里说话"那层背景
     // (chatContextualPrompt 见 wakeup 直接返回空; 复用 bot 互派的同一标志)。
     body["wakeup"] = true;
-    body["taskTimeoutMs"] = 900000;
     if (!chainTaskId.empty())
         body["taskId"] = chainTaskId;       // 空闲: 接着这条群聊任务链走(上下文连续)
     {

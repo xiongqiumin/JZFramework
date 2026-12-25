@@ -228,8 +228,7 @@ struct JZCliServerAgentInstance
     size_t logMax = 200;
 };
 
-// 任务挂起回包表(http 域): 同步提交方的 waiter, 终态/超时/掉线时回包。
-// 执行状态(无响应超时判定)由 cli 通信类维护(m_runningTasks), 这里只记"谁来收这个回包"。
+// 任务挂起回包表(http 域): 同步提交方的 waiter, 终态/掉线时回包。
 struct JZTaskWaiter
 {
     std::string taskId;

@@ -1,10 +1,14 @@
 # JZShell：库接口、agent 调用流程与兼容性基线
 
-> 日期：2026-11-09（原 `jzshell-compat-baseline.md` 已并入本文，作为第二部分）
+> 最后更新：2026-12-26
 > 上半部分（1~9 章）：`JZVirtualTerminal` 的底层从「起 `bash -c` 子进程」换成「进程内
 > JZShell」，让终端变成**真有状态的 shell**（cwd / export / 变量 / 函数跨命令保留），
 > 同时保持 agent 侧「不阻塞、可超时、可取消」的使用体验。只讲接口与流程。
 > 下半部分（10~18 章）：`jz_shell` 对 bash 5.2 官方 `tests/` 的实测兼容性基线（数据）。
+> 第三部分（19~29 章）：后台任务与进程化的决策记录。
+>
+> **能力清单以 `binary/agent_cli/tool/JZShell/JZShell.h` 第 27~63 行的注释为准**，
+> 那里是跟着实现走的；§2 只是摘要。
 
 ---
 
@@ -32,7 +36,7 @@ JZProcess                  ← 进程：fork/exec、管道、退出码、kill
 |---|---|---|
 | cwd | **JZShell** | 唯一真相；终端只镜像一份给展示/审核用 |
 | 环境变量、普通变量、函数、位置参数 | **JZShell** | `export`/`local`/函数定义都留在这里 |
-| 在途运行（run_id、输出、日志、退出码） | JZVirtualTerminal | 供 `terminal_query` 拉增量日志 |
+| 在途的那一条命令（命令原文、累积输出、回调） | JZVirtualTerminal | **单前台任务**：一次只有一条，所以不需要 run_id / 运行记录（见 §29.6） |
 | 白名单、区域、危险参数、安全底线 | **JZShellPolicy**（JZShell 持有） | 2026-11-09 从终端整段搬来；终端的 `checkRead/checkWrite/checkExec/resolvePath` 只剩转发（`shell->policy().xxx`） |
 
 ## 2. JZShell 现在的库接口
@@ -76,11 +80,43 @@ public:
 };
 ```
 
-能力边界（会直接影响 agent 的提示词）：
+能力边界（会直接影响 agent 的提示词）。**这份清单以 `JZShell.h` 第 27~63 行的注释为准**，
+那里是跟着实现走的；本节只是摘要，改实现时记得同步。
 
-- 支持：`$( )`、`$(( ))`、`|`、`&& || !`、重定向、引号、`~`、通配、`if/for/while`、
-  函数（`local`/`return`/`$1..$#`）、子 shell、`#!` 脚本。
-- 不支持：反引号、heredoc、`case`、`[[ ]]`、数组、`&` 后台、作业控制、PTY/交互程序。
+支持：
+
+- 词法/展开：引号 `'...'` `"..."` `$'...'`、反引号、`#` 注释、`$VAR` / `${VAR}` /
+  `${VAR:-默认}` / `$?` / `$1..$9` / `$#` / `$@`、`~`、通配 `* ? [ ]`、
+  `$( )` 命令替换（可嵌套）、`$(( ))` 算术、`(( ))` 算术命令（返回 status）。
+- 控制流：管道 `|`（每段都可为复合命令）、`&& || !`、`;` 串联、
+  `if/elif/else/fi`、`for ... in`、`for ((;;))`、`while`、`until`、`select`、
+  `case ... in 模式) ;; esac`（支持 `|` 与通配）、子 shell `( )`、分组 `{ }`。
+- 重定向：`> >> < 2> 2>> 2>&1 &> <<heredoc <<- <<<here-string`，
+  既可挂简单命令也可挂复合命令（`{ ...; } > f` / `fi 2>&1` / `done >> log`）。
+- 函数：`f() { }` 与 `function f { }`、`$1..$#`、`local`/`typeset`、`return`、`trap ... DEBUG`。
+- 索引数组：`a=(1 2 3)`、`${a[i]}`、`${a[@]}`、`${a[*]}`、`${#a[@]}`、`${a[@]:1:2}`、
+  `a+=(4)`、`"${a[@]}"` 逐元素、`local/declare -a`（与 bash 实测一致）。
+- `[[ ]]`：字符串/数值比较、`==` 通配、`&& || !`、`-n/-z/-f/-d/-e`。
+- 内建：`cd pwd export unset echo printf exit true false test [ : local return set shopt
+  read source . eval exec alias unalias declare typeset readonly shift pushd popd dirs
+  history hash umask wait jobs times ulimit disown kill type which command trap`；
+  另有 `source`/`.`、`exec`、`readonly`、`trap(DEBUG)`、`command(-v/-V)`。
+- 执行 `#!` 脚本文件（用本解释器跑，不交回系统 bash）。
+- `cmd &` 后台：语义按 bash（立即返回、父 shell 不等、不受 timeout 约束、不打印 job 号），
+  输出方向由命令自己的重定向决定。实现见第三部分 §21。
+
+不支持（明确报错，或按"未实现"处理）：
+
+- 进程替换 `<( )` `>( )`；关联数组 `declare -A`；作业控制（`fg`/`bg`/Ctrl-Z）。
+- `getopts`（空实现，直接返回 1）；`set -x` 的 trace 输出（开关能置位，但不打印 `+ cmd`）。
+- 数组边角：`${!a[@]}`（下标列表）、负下标 `${a[-1]}`、`unset 'a[i]'`、动态下标 `a[$i]`、
+  `mapfile`/`readarray`。
+- 参数展开的全局替换 `${var//pat/rep}`（单次 `${var/pat/rep}` 与 `${v#p}`/`${v%%p}` 都支持）；
+  `declare -f` 打印函数定义、`FUNCNAME` 数组的取值也不完整。
+
+> 2026-12-26 修订：本节原来写"不支持反引号 / heredoc / `case` / `[[ ]]` / 数组 / `&` 后台"，
+> 那是早期实现的状态，**六项后来都已实现**（见上面"支持"清单与第三部分 §21）。
+> 判断某个语法到底支不支持，看 `JZShell.h` 的注释最准。
 
 ## 3. 关键决策：exec 的同步/异步怎么摆
 
@@ -122,24 +158,21 @@ JZTerminalRunTool::execute(params)
  │      │      → 安全底线（关机/格式化/删工作区外文件）
  │      │      base 一律取 m_shell->cwd()（不再是终端自己猜的目录）
  │      │
- │      ├─ 2.3 建 run 记录：run_id、command、startTime、status=running
- │      │      日志走 RunRecord，terminal_query 靠它做增量读取
- │      │
- │      ├─ 2.4 m_shell->setCommandTimeoutMs(timeoutMs)
+ │      ├─ 2.3 m_shell->setCommandTimeoutMs(timeoutMs)
  │      │      前台硬上限 15 分钟（<=0 或超限都归到 15 分钟）
  │      │
- │      ├─ 2.5 投递到工作线程：worker->post([=]{ r = m_shell->exec(command); })
+ │      ├─ 2.4 建一份在途 RunTask（命令 + 累积输出 + 回调），投递到工作线程：
+ │      │      worker->post([=]{ r = m_shell->exec(command); })
  │      │      ⚠ 只有这一个线程碰 m_shell，串行是天然的
  │      │
- │      └─ 2.6 立刻返回 run_id（JZResult::Ok）
+ │      └─ 2.5 立刻返回 JZResult<void>（成功 = 已开始；没有 run_id）
  │
  ├─ 3. 工作线程跑完 → 回主线程收尾
  │      ├─ m_cwd = m_shell->cwd()            ← 状态从 JZShell 镜像回来
- │      ├─ 写 RunRecord：status=done、exitCode、timedOut、error
- │      ├─ 日志按行落 RunRecord（terminal_query 的增量读取游标）
+ │      ├─ 把累积输出交给 RunTask
  │      └─ cb(ok, output, error)             ← 工具层在这里 finish(params)
  │
- └─ 4. 回包 = 命令原始输出 + 失败原因一行（不加 [cwd]/[run_id] 之类噪音）
+ └─ 4. 回包 = 命令原始输出 + 失败原因一行（不加 [cwd] 之类噪音）
 ```
 
 失败路径要分清三种，别混成一句"命令失败"：
@@ -150,7 +183,7 @@ JZTerminalRunTool::execute(params)
 | 上一条还在跑 | 2.1 | `这个终端同时只能跑一条命令: <原文> 还在跑` |
 | 语法/不支持 | JZShell::Result.error | 原始报错（如"不支持 heredoc"），exitCode=2 |
 | 命令自己非 0 | exitCode | 输出 + `[错误] 退出码 N` |
-| 超时/取消 | 2.4 / requestCancel | `命令超时, 已被终止` / `命令已被取消`，exitCode=124/130 |
+| 超时/取消 | 2.3 / requestCancel | `命令超时, 已被终止` / `命令已被取消`，exitCode=124/130 |
 
 ## 5. 状态同步规则
 
@@ -167,31 +200,24 @@ JZTerminalRunTool::execute(params)
 > 结果 `std::string` 数据竞争把 Debug 堆踩坏（实测随机点崩）。基准一律由**调用方显式传
 > `base`**（终端就是这么做的）。
 
-## 6. 语义要跟着改的几处（容易漏）
+## 6. 改造波及到的几处（已完成，留作记录）
 
-| 位置 | 现在 | 改造后 |
+| 位置 | 原来 | 现在 |
 |---|---|---|
 | `JZVirtualTerminal::startRun` | 拒绝单独的 `cd`（"每条命令都是新 shell"） | **允许并保留**，这正是真 shell 的意义 |
 | 同上 | 拒绝单独的 `export`/`unset` | 允许 |
-| `JZAgentCli::buildSystemPrompt` | "每条命令都是一个新 shell；cd/export 不跨命令保留；单独的 `cd` 会被拒绝" | 改成"终端有状态：`cd`/`export` 会保留到下一条命令" |
-| 同上 | 告诉模型"是 bash 所以 `[[ ]]`/数组能用" | 改成"内置解释器，POSIX 子集：不支持 `[[ ]]`/数组/heredoc" |
+| `JZAgentCli::buildSystemPrompt` | "每条命令都是一个新 shell；cd/export 不跨命令保留" | "终端有状态：`cd`/`export` 会保留到下一条命令" |
+| 同上 | 告诉模型"是 bash 所以 `[[ ]]`/数组能用" | **整段删掉** —— 提示词里不再解释"内建解释器支持哪些语法"，这类常识交给工具描述与报错反馈 |
 | `runBackground` | 起进程、不设超时 | 明确报错：没有后台任务 |
 | `cancel` | kill 进程 | `m_shell->requestCancel()`（跨线程生效） |
-| `kill` 工具 | 按 `m_ownPids` 判归属 | JZShell 需要暴露外部命令的 pid，否则只能拒绝 |
+| `kill` 工具 | 按 `m_ownPids` 判归属 | JZShell 要暴露外部命令的 pid 才能判，否则只能拒绝 |
 
-> 注（2026-11-11）：第 176/177 两行的文案**已删除**——提示词里不再解释"内建解释器支持哪些语法"，
-> 这类常识交给工具描述与报错反馈，避免把篇幅花在模型本来就会写的东西上。
+## 7. 接口清单
 
-## 7. 接口清单（要动的签名）
+**已落地**：`requestCancel()` / `cancelRequested()`（跨线程取消）、
+`policy()`（审核引擎归 JZShell 持有，见 §29）、终端内建 `m_shell` + 工作线程跑 `exec`。
 
-**JZShell（新增，已部分完成）**
-
-```cpp
-void requestCancel();          // ✅ 已加
-bool cancelRequested() const;  // ✅ 已加
-```
-
-后续建议补：
+**建议补（未做）**：
 
 ```cpp
 // 展开后、执行前的审核钩子（审核下沉到真正的 argv，比文本级准）
@@ -204,32 +230,23 @@ void setVerifier(Verifier v);
 int lastExternalPid() const;
 ```
 
-**JZVirtualTerminal（改实现，不改对外语义以外的部分）**
-
-```cpp
-// 现在：RunTask 里挂 JZProcess + JZTimer
-// 之后：RunTask 只留 run_id/command/output/cb；执行交给 workThread + m_shell
-void finishRun(const std::string &runId, int exitCode, const std::string &out,
-               const std::string &err, bool canceled, const std::string &reason);
-JZShell *m_shell = nullptr;    // 子对象，parent = this
-```
-
 ## 8. 分期落地
 
-| 期 | 内容 | 验收 |
+| 期 | 内容 | 状态 |
 |---|---|---|
-| P1 | 终端内建 `m_shell`；`run()` 在工作线程跑 `exec`；删掉"新 shell"相关拒绝 | 手工 `cd /tmp` → `pwd` 出 `/tmp`；`export A=1` → `echo $A` 出 1 |
-| P2 | 收尾走 `finishRun`；run 记录/增量日志/失败分级对齐 | `terminal_query` 能查已完成运行的日志 |
-| P3 | 提示词与工具描述改写（有状态 + POSIX 子集 + 无后台） | 模型不再写 `cd x && cmd`、不再用 `[[ ]]` |
-| P4 | JZShell `setVerifier`，审核下沉到 argv；暴露 pid | 危险命令在展开后仍被拒；`kill` 恢复归属判定 |
-| P4a（已完成 2026-11-09） | 引擎整段搬到 `JZShellPolicy`（`JZShell` 持有），终端的 `check*` 只转发 | `agent_tool` 编译通过；`JZVirtualTerminal` 里再无 `m_config/m_programs/m_trustedPrograms` |
-| P4b（未做） | `JZShell::runSimple` 执行前调 `policy()`（展开后的 argv），终端不再自己审 | 绕过终端直接用 JZShell 也拦得住危险命令 |
+| P1 | 终端内建 `m_shell`；`run()` 在工作线程跑 `exec`；删掉"新 shell"相关拒绝 | ✅ |
+| P2 | 收尾走 `finishRun`；失败分级对齐 | ✅（run 记录/增量日志后来在 §29.6 删掉了） |
+| P3 | 提示词与工具描述改写（有状态 + POSIX 子集） | ✅ |
+| P4 | JZShell `setVerifier`，审核下沉到 argv；暴露 pid | 未做 |
+| P4a | 引擎整段搬到 `JZShellPolicy`（`JZShell` 持有），终端的 `check*` 只转发 | ✅ 2026-11-09 |
+| P4b | `JZShell::runSimple` 执行前调 `policy()`（展开后的 argv），终端不再自己审 | 未做 |
 
 ## 9. 已知取舍（写下来，免得以后争论）
 
 - **没有并发**：一个终端一条前台命令。要并发就多开终端（`JZTerminalRegistry` 本来就是多终端）。
 - **没有 PTY**：`vim`/`top`/`python -i` 仍然做不了，这是解释器路线的固有代价。
-- **没有 bash 专有语法**：`[[ ]]`、数组、heredoc、进程替换一律不支持，模型提示词必须同步改。
+- **只是 bash 方言的子集**：`[[ ]]`/数组/heredoc/`case` 都已实现（见 §2），但进程替换、
+  关联数组、作业控制、`getopts` 等仍然没有；模型提示词里不逐一解释，靠报错反馈。
 - **超时的粒度变了**：以前是"整条命令一个定时器"，现在是"每条外部命令一个超时"，
   `for i in …; do sleep 1; done` 这种可能整体跑很久但每条都很快 —— 需要在终端层再兜一层
   总时长（工作线程里轮询 `m_shell->cancelRequested()`）。
@@ -242,34 +259,36 @@ JZShell *m_shell = nullptr;    // 子对象，parent = this
 > 参照对象：Git for Windows 自带的 `bash`（`/usr/bin/bash`）
 > 宿主：Windows + Git Bash（MSYS2），无 WSL
 
-## 10. 结论
+## 10. 现状
 
 | 被测 shell | 用例数 | PASS | FAIL | HANG |
 |---|---|---|---|---|
-| `/usr/bin/bash`（参照基线） | 84 | **50** | 14 | 20 |
-| `jz_shell` | 84 | **0** | **83** | 1 |
+| `/usr/bin/bash`（参照基线） | 85 | **53** | 18 | 14 |
+| `jz_shell` | 85 | **13** | 69 | 3 |
 
-两个数字要放在一起读：
+- `jz_shell` 的 13 个 PASS：`run-dbg-support2` `run-dynvar` `run-extglob2` `run-extglob3`
+  `run-ifs` `run-input-test` `run-invert` `run-lastpipe` `run-nquote1` `run-parser`
+  `run-strip` `run-tilde` `run-tilde2`。
+- **`run-ifs` 是 jz 过了而 bash 没过**（bash 那边 HANG）—— 目前唯一一处 jz 优于基线的用例。
+- bash 自己也有 18 FAIL / 14 HANG，绝大多数是 **MSYS2 平台差异**（路径翻译、缺 `rsh`、
+  job control / 信号 / 进程替换、交互式 `read`），不是 bash 的 bug。所以这套用例在本机的
+  上限约 53/85，**不是 85**。
 
-- bash 的 `14 FAIL / 20 HANG` 基本是 **MSYS2 平台差异**（路径翻译、缺 `rsh`、Windows 版多出
-  `shopt completion_strip_exe`、job control/信号/进程替换），不是 bash 的 bug。也就是说，
-  这套用例在本机可用的上限约 50/84。
-- `jz_shell` 的 `0 PASS` 不是"差一点"，而是**第一个语法/能力检查就过不去**——首轮里绝大
-  多数用例在解析阶段就返回了"不支持"。
+bash PASS 而 jz FAIL 的 41 个（按缺的语义归类见 §14）：
+`run-alias` `run-appendop` `run-arith` `run-arith-for` `run-array2` `run-attr` `run-braces`
+`run-case` `run-casemod` `run-complete` `run-comsub` `run-comsub-eof` `run-comsub-posix`
+`run-cprint` `run-dbg-support` `run-dirstack` `run-exportfunc` `run-func` `run-getopts`
+`run-herestr` `run-histexpand` `run-history` `run-iquote` `run-mapfile` `run-nameref`
+`run-nquote` `run-nquote2` `run-nquote3` `run-nquote5` `run-posixexp2` `run-posixpat`
+`run-posixpipe` `run-precedence` `run-printf` `run-quote` `run-quotearray` `run-rhs-exp`
+`run-set-e` `run-set-x` `run-trap` `run-type`
 
-### 10.1 第二轮/第三轮（补齐能力后重跑）
+**演进过程**（保留作记录）：首轮 0 PASS，80/84 个用例在解析阶段就返回"不支持"；
+补了 `$( )`/函数/脚本执行/`!` 取反后拿到第 1 个 PASS（`run-invert`），解析失败降到 10/84；
+再补 `[[ ]]`/`case`/数组/heredoc/`&` 后台等之后涨到现在的 13。
+**"跑不起来"已经解决，"跑得对不对"是当前的主要矛盾。**
 
-补了 5 项能力（见 12.2）、再加 `!` 前缀取反后重跑，**后来拿到第 1 个 PASS**，失败的性质也变了：
-
-| 指标 | 首轮 | 第二轮（+5 项能力） | 第三轮（+`!`） |
-|---|---|---|---|
-| 解析阶段就失败的用例 | 80 / 84 | 10 / 84 | **10 / 84** |
-| 能跑完、只是输出不一致 | 4 / 84 | 74 / 84 | **74 / 84** |
-| PASS | 0 | 0 | **1**（`run-invert`） |
-
-也就是说：**"跑不起来"已经基本解决，"跑得对不对"才刚刚开始。**
-
-### 10.2 为什么 PASS 一直是 0
+### 10.1 为什么 PASS 数天然很低
 
 bash 的 `tests/run-*` 判定方式是**整份输出逐字节比对**：
 
@@ -286,12 +305,13 @@ diff ${BASH_TSTOUT} invert.right    # 返回 0 才算过
 `$'...'`、反引号、`case`、数组、`set -e` 等一整套语义。所以不存在"简单的 hello world 用例"
 —— 最"简单"的 `run-invert` 也要求 `!` + 子 shell + 管道 + 重定向全部正确。
 
-判断进展时，除了 PASS 数，还要看**解析阶段失败的用例数**和 **diff 行数**（见 `rank.sh`）。
+判断进展时，除了 PASS 数，还要看**解析阶段失败的用例数**和 **diff 行数**。
 
 ## 11. 用例集合
 
 来源：bash 5.2 官方源码包的 `tests/`（`mirrors.aliyun.com/gnu/bash/bash-5.2.tar.gz`；
-savannah 走代理连不上）。`tests/` 下有 84 个 `run-*` 驱动脚本，每个形如：
+savannah 走代理连不上）。`tests/` 下有 **85** 个 `run-*` 驱动脚本（其中 84 个形如
+`${THIS_SH} ./xxx.tests` + `diff`，另有 `run-all`/`run-minimal` 这类自成一体的脚本），每个形如：
 
 ```sh
 ${THIS_SH} ./arith.tests > ${BASH_TSTOUT} 2>&1
@@ -315,19 +335,13 @@ diff ${BASH_TSTOUT} arith.right && rm -f ${BASH_TSTOUT}
 
 ### 11.2 jz_shell 的调用约定差异
 
-bash 测试套件用**位置参数**调用被测 shell（`$THIS_SH ./xxx.tests`），而 `jz_shell` 只认
-`-c "..."` 和 `--script <文件>`。因此需要一个适配层：
+bash 测试套件用**位置参数**调用被测 shell（`$THIS_SH ./xxx.tests`），`jz_shell` 也认这个形式
+（`--script <文件>` 与 `-c "..."` 是给它单独用的）。所以 `$THIS_SH` 直接指可执行文件即可，
+不需要包装脚本 —— `run-*` driver 是被 shell 直接执行的、`*.tests` 是被 `$THIS_SH` 执行的，
+两者都不经过 `looksLikeShellScript()` 的 shebang 判定。
 
-```sh
-#!/usr/bin/bash
-JZ=/c/.../build/test/bin/Debug/jz_shell.exe
-if [ "$1" = "-c" ]; then shift; exec "$JZ" -c "$*"; fi
-[ -n "$1" ] && [ -f "$1" ] && exec "$JZ" --script "$1"
-exec "$JZ" "$@"
-```
-
-`$THIS_SH` 指向这个包装脚本即可。（附带发现：最初的 `jz_shell` 不能执行脚本文件，
-见下文错误码 193。）
+> 唯一的例外：`jz_shell` 的 `--script` **不转发位置参数**，所以拿 `--script` 跑 driver 时
+> `$1` 之类会丢。用位置参数形式（`jz_shell ./run-xxx`）就没这个问题。
 
 ## 12. 阻塞点分布与补齐过程
 
@@ -374,135 +388,37 @@ exec "$JZ" "$@"
 
 对应源码：`binary/agent_tool/JZShell/JZShell.cpp`、`JZShell.h`、`JZShellMain.cpp`。
 
-## 13. 最接近通过的用例（按 diff 行数排序）
+## 13. 最接近通过的用例
 
-`sh build/bench/rank.sh` 会按 diff 行数从少到多列出：
+早期按 diff 行数排过一遍，结论是：`run-invert` 之后**没有"再补一处就过"的用例**了，
+最近的几个（`run-posix2` / `run-dynvar` / `run-dbg-support2`）各需要 2~3 个子系统。
+后来 `run-dynvar` 与 `run-dbg-support2` 都过了（§10），剩下的差距都是"一簇语义"级别的。
 
-| diff 行数 | 用例 | 还差什么 |
-|---|---|---|
-| 0 | `run-invert` | **已 PASS** |
-| 2 | `run-ifs-posix` | `((...))` 命令形式；但后面还要 `read` + IFS 的 6856 组语义，短期不可能 |
-| 5 | `run-posix2` | heredoc `<<`、`case`、`eval` |
-| 8 | `run-dynvar` | `case` + `BASHPID`/`SECONDS`/`BASH_ARGV0` 等动态变量 |
-| 9 | `run-dbg-support2` | `trap DEBUG` + `shopt`（调试支持） |
-| 11 | `run-coproc` | `coproc` |
-| 24 | `run-strip` | `echo -n`、反引号 |
-| 27 | `run-extglob3` | `[[ ]]` + 扩展通配 |
-| 28 | `run-precedence` | `$(( ))` 的优先级细节、`+=` |
+## 14. 现在还剩什么
 
-结论：`run-invert` 之后没有"再补一处就过"的用例了，最近的三个（posix2 / dynvar /
-dbg-support2）各需要 2~3 个子系统。
-
-## 14. 现在还剩什么（74 个用例的实际差异来源）
+按语义归类（右列是受影响用例的例子）：
 
 | 缺失 | 影响的用例举例 |
 |---|---|
-| ANSI-C 引用 `$'...'` | `run-nquote4`、`run-nquote5`、`run-quote` |
-| 反引号 `` `...` `` | `run-quote`、`run-strip`、多数 `*.tests` 的 harness 片段 |
-| `[[ ... ]]` 条件表达式 | `run-invert`、`run-cond`、`run-extglob2` |
-| `case ... in pattern)` | `run-posixpat`、`run-case`、`run-casemod` |
-| `(( ... ))` 命令形式（返回 status） | `run-arith-for`、`run-array` |
-| 后台 `&`（函数体内也会用到） | `run-cprint`、`run-jobs`、`run-minimal` |
-| `echo -n` / `set -e` / `set -x` / `set -o` | `run-strip`、`run-set-e`、`run-set-x`、`run-shopt` |
-| 数组 / 关联数组 / `${!var}` | `run-array*`、`run-assoc`、`run-nameref` |
-| heredoc `<<` / here-string `<<<` | `run-heredoc`、`run-herestr` |
-| 作业控制、`trap`、`read`、`mapfile` | `run-jobs`、`run-trap`、`run-read`、`run-mapfile` |
+| printf 的格式符覆盖不全 | `run-printf` |
+| 引号边角（`$'...'` 的多行/转义组合、`iquote`） | `run-nquote` `run-nquote2` `run-nquote3` `run-nquote5` `run-iquote` `run-quote` |
+| `set -e` / `set -x` / `set -o` 的完整语义 | `run-set-e` `run-set-x` `run-shopt` |
+| 算术的优先级细节与 `+=` | `run-arith` `run-arith-for` `run-precedence` `run-appendop` `run-rhs-exp` |
+| `case` 的 fallthrough / 复合模式 | `run-case` `run-casemod` `run-posixpat` |
+| 命令替换的边角（EOF、posix 模式） | `run-comsub` `run-comsub-eof` `run-comsub-posix` |
+| 数组的边角（`${!a[@]}`、负下标、nameref、assoc） | `run-array2` `run-nameref` `run-attr` `run-braces` |
+| `alias` / `type` / `command` 的报错文案与行为 | `run-alias` `run-type` `run-cprint` |
+| 历史与展开（`history`、`histexpand`、`exportfunc`） | `run-history` `run-histexpand` `run-exportfunc` `run-dirstack` |
+| `trap` / `getopts` / `mapfile` / here-string | `run-trap` `run-getopts` `run-mapfile` `run-herestr` |
 
-结论：**接下来不该继续"铺功能"，而应该挑用例逐个攻**。挑一个目标用例（例如 `run-invert`），
-把它需要的语义一次做齐，拿到第一个 PASS，再按用例簇推进 —— 否则一直停在
-"跑得动但都不对"的状态。
+结论：**接下来不该继续"铺功能"，而应该挑用例逐个攻** —— 挑一个目标用例，把它需要的语义
+一次做齐，再按用例簇推进；否则一直停在"跑得动但都不对"的状态。
 
-## 15. 明细（84 个用例）
+## 15. 逐例明细
 
-| 用例 | bash | jz_shell |
-|---|---|---|
-| `run-alias` | PASS | FAIL |
-| `run-appendop` | PASS | FAIL |
-| `run-arith` | PASS | FAIL |
-| `run-arith-for` | PASS | FAIL |
-| `run-array` | HANG | FAIL |
-| `run-array2` | PASS | FAIL |
-| `run-assoc` | FAIL | FAIL |
-| `run-attr` | PASS | FAIL |
-| `run-braces` | PASS | FAIL |
-| `run-builtins` | HANG | FAIL |
-| `run-case` | PASS | FAIL |
-| `run-casemod` | PASS | FAIL |
-| `run-complete` | PASS | FAIL |
-| `run-comsub` | PASS | FAIL |
-| `run-comsub-eof` | PASS | FAIL |
-| `run-comsub-posix` | PASS | FAIL |
-| `run-cond` | FAIL | FAIL |
-| `run-coproc` | FAIL | FAIL |
-| `run-cprint` | PASS | FAIL |
-| `run-dbg-support` | PASS | FAIL |
-| `run-dbg-support2` | PASS | FAIL |
-| `run-dirstack` | PASS | FAIL |
-| `run-dollars` | HANG | FAIL |
-| `run-dynvar` | PASS | FAIL |
-| `run-errors` | FAIL | FAIL |
-| `run-execscript` | HANG | FAIL |
-| `run-exportfunc` | HANG | FAIL |
-| `run-exp-tests` | FAIL | FAIL |
-| `run-extglob` | HANG | FAIL |
-| `run-extglob2` | PASS | FAIL |
-| `run-extglob3` | PASS | FAIL |
-| `run-func` | PASS | FAIL |
-| `run-getopts` | PASS | FAIL |
-| `run-globstar` | HANG | FAIL |
-| `run-glob-test` | HANG | FAIL |
-| `run-heredoc` | HANG | FAIL |
-| `run-herestr` | PASS | FAIL |
-| `run-histexpand` | PASS | FAIL |
-| `run-history` | PASS | FAIL |
-| `run-ifs` | FAIL | FAIL |
-| `run-ifs-posix` | HANG | FAIL |
-| `run-input-test` | PASS | FAIL |
-| `run-intl` | FAIL | FAIL |
-| `run-invert` | PASS | FAIL |
-| `run-iquote` | PASS | FAIL |
-| `run-jobs` | HANG | FAIL |
-| `run-lastpipe` | PASS | FAIL |
-| `run-mapfile` | PASS | FAIL |
-| `run-minimal` | HANG | HANG |
-| `run-more-exp` | FAIL | FAIL |
-| `run-nameref` | PASS | FAIL |
-| `run-new-exp` | HANG | FAIL |
-| `run-nquote` | PASS | FAIL |
-| `run-nquote1` | PASS | FAIL |
-| `run-nquote2` | PASS | FAIL |
-| `run-nquote3` | PASS | FAIL |
-| `run-nquote4` | FAIL | FAIL |
-| `run-nquote5` | PASS | FAIL |
-| `run-parser` | PASS | FAIL |
-| `run-posix2` | FAIL | FAIL |
-| `run-posixexp` | HANG | FAIL |
-| `run-posixexp2` | PASS | FAIL |
-| `run-posixpat` | PASS | FAIL |
-| `run-posixpipe` | PASS | FAIL |
-| `run-precedence` | PASS | FAIL |
-| `run-printf` | PASS | FAIL |
-| `run-procsub` | HANG | FAIL |
-| `run-quote` | PASS | FAIL |
-| `run-quotearray` | PASS | FAIL |
-| `run-read` | HANG | FAIL |
-| `run-redir` | HANG | FAIL |
-| `run-rhs-exp` | PASS | FAIL |
-| `run-rsh` | FAIL | FAIL |
-| `run-set-e` | PASS | FAIL |
-| `run-set-x` | PASS | FAIL |
-| `run-shopt` | FAIL | FAIL |
-| `run-strip` | PASS | FAIL |
-| `run-test` | HANG | FAIL |
-| `run-tilde` | PASS | FAIL |
-| `run-tilde2` | PASS | FAIL |
-| `run-trap` | HANG | FAIL |
-| `run-type` | HANG | FAIL |
-| `run-varenv` | FAIL | FAIL |
-| `run-vredir` | FAIL | FAIL |
+完整 85 例的当前结果在 `build/bench/results/align-align.tsv`（`build/` 被 gitignore）。
+早期（jz_shell 未补任何能力时）的逐例表曾放在这里，用来定位阻塞点，结论已进 §12.1。
 
-> 说明：上表的 `jz_shell` 列是**首轮**（未补任何能力）的数据，用来定位阻塞点；
-> 补齐后的进展见 10.1 与 12.2，逐轮 TSV 在 `build/bench/results/`（`build/` 被 gitignore）。
 
 ## 16. 复现
 
@@ -512,17 +428,20 @@ dbg-support2）各需要 2~3 个子系统。
 #    - tests/ 下放 recho.exe / zecho.exe / printenv.exe（CMake + VS2022 编译）
 #    - tests/bash -> 系统 bash
 
-# 1) 跑 bash 基线
-cd build/bench/bash-5.2/tests
-export THIS_SH=/usr/bin/bash TMPDIR=/tmp BASH_TSTOUT=/tmp/bt PATH=.:$PATH
-timeout 20 ./run-arith            # 单个用例
+# 1) 全量对齐：bash 与 jz_shell 各跑一遍 85 个用例
+cd build/bench
+CAP=20 sh align-bash-vs-jzshell.sh align      # 产物 results/align-<label>.{tsv,log}
 
-# 2) 批量（84 个，结果写 results/<label>.tsv）
-sh build/bench/run-matrix.sh bash /usr/bin/bash $(cat /tmp/list.txt)
-sh build/bench/run-matrix.sh jzshell /c/.../build/bench/jzsh $(cat /tmp/list.txt)
+# 2) 单个用例（手工看输出）
+cd bash-5.2/tests
+export TMPDIR=/tmp PATH=.:$PATH
+THIS_SH=/usr/bin/bash BASH_TSTOUT=/tmp/bt.out timeout 20 ./run-arith
+diff /tmp/bt.out arith.right
 ```
 
-判定：`diff` 返回 0 记 PASS；`timeout` 命中 124 记 HANG；其余记 FAIL。
+判定：**driver 的退出码** —— `diff` 相同则 `rm` 掉输出文件、脚本退出码 0 = PASS；
+`timeout` 命中 124 记 HANG；其余记 FAIL。
+（⚠ 不要拿 `${BASH_TSTOUT}` 文件在不在当判据，PASS 时它已被 driver 自己 `rm` 掉了。）
 
 ## 17. 已知测量误差
 
@@ -533,14 +452,15 @@ sh build/bench/run-matrix.sh jzshell /c/.../build/bench/jzsh $(cat /tmp/list.txt
 
 ## 18. 下一步
 
-1. ~~stdout 二进制模式~~ 已完成（`-q` + `_O_BINARY`）。
-2. ~~`$( )` / 函数 / 脚本执行~~ 已完成，见 12.2。
-3. **改为按用例推进**：选一个目标用例（建议 `run-invert`：只需 `$(( ))` + 字符串比较），
-   把它需要的语义一次做齐，拿到第一个 PASS 之后再按簇推进。
-4. 每轮结束重跑 `run-matrix.sh`，对比 `results/jzshell-vN.tsv` 的 PASS 数。
+已完成：stdout 二进制模式（`-q` + `_O_BINARY`）、`$( )` / 函数 / 脚本执行、
+以及"改为按用例推进"（`run-invert` 是第一个 PASS，之后又拿下 12 个）。
+
+**接下来**：从 §10 那 41 个"bash 过而 jz 不过"里挑一个语义最集中的用例簇做齐
+（例如 `run-printf` 只差 printf 的格式符覆盖、`run-quote`/`run-nquote*` 只差引号边角），
+每轮结束重跑全量对齐，看 PASS 数有没有涨（当前 jz=13，基线 bash=53）。
 
 > 测量提醒：`PASS` 是"整份输出逐字节相同"，补一半语义仍然是 FAIL。
-> 判断是否有进展，除了 PASS 数，还要看 **`解析失败` 的用例数**（首轮 80 → 第二轮 10）。
+> 判断是否有进展，除了 PASS 数，还要看 **`解析失败` 的用例数**。
 
 ---
 
@@ -670,24 +590,19 @@ bash 的标准做法是 `fork()`：子进程是**内存镜像副本**，函数�
 建议：把"审核下沉到执行层"当成**独立事项**，不要和进程化捆在一起——两个变量同时动，
 出问题无法定位。
 
-## 28. 回归基线（2026-11-11 实测）
+## 28. 回归基线（2026-12-26 实测）
 
 | 项 | 结果 | 说明 |
 |---|---|---|
-| bash-5.2 矩阵（48 个 target） | **PASS=12** | 直接以 `jz_shell.exe` 作为 `$THIS_SH`；`results/jzshell-v48.tsv` |
-| 逐例退出码扫描（48 个） | 无 rc≥128、无 FATAL | 唯一异常是 `run-func` 超时（用例自身卡住）|
-| `test_terminal_tools` | fail=32 | **既有失败**（stash 到父提交后对比一致，非本轮引入）|
+| bash-5.2 全量矩阵（85 个 `run-*`） | **bash PASS=53 / HANG=14 / FAIL=18**<br>**jz PASS=13 / HANG=3 / FAIL=69** | `results/align-align.tsv`；跑法见 §16 |
+| `test_terminal_tools` | ALL PASS | |
 | `test_sharedmem` | ALL PASS | 含跨进程 attach |
 
-跑法（**不要把 `jzsh` 包装脚本加回来**：多一层 bash 会改变环境，`run-parser`/`run-lastpipe`
-会因此对不上期望）：
+bash 的 18 FAIL / 14 HANG 基本都是 MSYS2 平台差异（见 §10），所以**这套用例在本机的上限
+约 53/85**，不是 85。jz 与基线的差距集中在 41 个用例上，明细见 §14。
 
-```bash
-cd build/bench
-CAP=20 ./run-targets.sh <label>
-# run-targets.sh 自己读 targets.txt, 内部等价于:
-# ./run-matrix.sh <label> /c/.../build/test/bin/Debug/jz_shell.exe $(cat targets.txt)
-```
+> 跑法（**不要把 `jzsh` 包装脚本加回来**：多一层 bash 会改变环境，`run-parser`/`run-lastpipe`
+> 会因此对不上期望）：`$THIS_SH` 直接指可执行文件。
 
 ## 29. 审核分层：一份 config + 一份 policy（2026-11-11）
 

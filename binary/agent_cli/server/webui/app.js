@@ -1112,8 +1112,8 @@ function renderTask(force, scrollMode) {
   const patch = JZ.patchChildren(conv, convItems(t));
   // 尾部(error / meta)不含 hover 按钮, 缓存增量换
   const tail = convTailHtml(t);
-  const metaEl = shell.querySelector('.cs-task__meta');
-  if (metaEl) setHtmlMarked(metaEl, tail.meta);
+  let metaEl = shell.querySelector('.cs-task__meta');
+  if (metaEl) metaEl = setHtmlMarked(metaEl, tail.meta);
   let errEl = shell.querySelector('.jz-msg--error');
   if (tail.err) {
     if (errEl) setHtmlMarked(errEl, tail.err);

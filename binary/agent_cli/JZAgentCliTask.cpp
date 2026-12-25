@@ -11,6 +11,7 @@
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFileInfo.h"
+#include "JZJson.h"          // 模型级 body(JSON 对象文本) -> extraBody
 #include "JZNetworkAccessManager.h"   // 联网工具共享的访问管理器(+ JZProxyConfig)
 #include "JZPlatform.h"
 #include "JZProcess.h"       // 验证命令的异步执行(超时/进程树收尾)
@@ -278,6 +279,30 @@ bool JZAgentCliTask::init(const JZCliConfig &config, std::string &error)
     ac.maxRoundWrapUpPrompt = m_config.maxRoundWrapUpPrompt;
     ac.maxToken = jzCliContextWindow(m_config, m_config.selectedModel);
     ac.extraBody = m_config.model.extraBody;
+    // 模型级 body(可选)覆盖/增补到全局 extraBody: 各模型可带自己的 chat_template_kwargs /
+    // reasoning_effort 等私有参数, 同名键以模型级为准。
+    if (const JZCliModelEntry *entry = m_config.model.find(m_config.selectedModel))
+    {
+        if (!entry->body.empty())
+        {
+            Json::Value mb;
+            Json::Reader reader;
+            if (reader.parse(entry->body, mb) && mb.isObject())
+            {
+                if (!ac.extraBody.isObject())
+                    ac.extraBody = Json::Value(Json::objectValue);
+                for (const std::string &key : mb.getMemberNames())
+                    ac.extraBody[key] = mb[key];
+            }
+            else
+                jzWarning() << "模型 " << m_config.selectedModel << " 的 body 不是合法 JSON 对象, 已忽略";
+        }
+    }
+    if (ac.extraBody.isObject() && ac.extraBody.size() > 0)
+    {
+        Json::FastWriter fw;
+        agentLog("模型请求体附加字段(extraBody): " + str_trimmed(fw.write(ac.extraBody)));
+    }
     ac.reuseConnection = false;
     ac.tokenStrategy = JZAgentConfig::TokenCompress;
     ac.loopDetect.enabled = m_config.loopDetect;

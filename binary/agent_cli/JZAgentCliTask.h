@@ -85,6 +85,7 @@ struct JZCliModelEntry
     int contextWindow = 0;   // 必填正整数, 不提供全局默认值
     std::string thinking;    // auto / on / off; 空 = 用配置里的 llm.thinking
     bool vision = false;     // 支持图片输入(不支持时带图任务直接报错, 不静默丢图)
+    std::string body;        // 本模型专属请求体附加字段(JSON 对象文本), 合并进全局 extraBody
 };
 
 // 验证方式: 脚本(退出码判定) / 大模型(独立 sub-agent 按提示词评测)。

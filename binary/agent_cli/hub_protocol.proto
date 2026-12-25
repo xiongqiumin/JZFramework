@@ -39,6 +39,7 @@ message LlmModel
     int32 contextWindow;   // 必填正整数
     string thinking;       // auto / on / off; 空 = auto
     bool vision;           // 支持图片输入
+    string body;           // 本模型专属请求体附加字段(JSON 对象文本), 可空; 如 chat_template_kwargs / reasoning_effort
 }
 
 message LlmConfig

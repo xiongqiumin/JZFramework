@@ -344,6 +344,9 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
                     ms.readMemberDefault("url", m.url, string());
                     ms.readMemberDefault("token", m.token, string());
                     ms.readMemberDefault("contextWindow", m.contextWindow, 0);
+                    ms.readMemberDefault("thinking", m.thinking, string());
+                    ms.readMemberDefault("vision", m.vision, false);
+                    ms.readMemberDefault("body", m.body, string());
                     if (m.name.empty() || m.url.empty() || m.contextWindow <= 0)
                     {
                         error = "llm.models[" + to_string((int)i) + "] 必须含 name、url、contextWindow";
@@ -406,6 +409,7 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
                             pm.contextWindow = m.get("contextWindow", 0).asInt();
                             pm.thinking = m.get("thinking", "auto").asString();
                             pm.vision = m.get("vision", false).asBool();
+                            pm.body = m.get("body", "").asString();
                             p.models.push_back(pm);
                         }
                     }

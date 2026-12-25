@@ -303,6 +303,7 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
                 ls.readMemberDefault("vision", v, false);
                 lm.vision = v;
             }
+            ls.readMemberDefault("body", lm.body, string());
             submit.body.llm = JZOptional<jz_hub::LlmModel>::Some(lm);
         }
     }
@@ -457,6 +458,7 @@ bool JZTaskService::injectTaskLlm(const std::string &taskId, Json::Value &cliBod
     llm["contextWindow"] = lease.modelInfo.contextWindow;
     llm["thinking"] = lease.modelInfo.thinking;
     llm["vision"] = lease.modelInfo.vision;
+    llm["body"] = lease.modelInfo.body;
     cliBody["llm"] = llm;
     cliBody["modelName"] = model;          // 让 cli 的 selectedModel 与借到的号一致
     m_taskAccount[taskId] = lease.accountName;

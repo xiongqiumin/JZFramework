@@ -416,6 +416,7 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
         e.contextWindow = llm->contextWindow;
         e.thinking = llm->thinking;
         e.vision = llm->vision;
+        e.body = llm->body;
         bool replaced = false;
         for (auto &m : cfg.model.models)
             if (m.name == e.name)
@@ -940,6 +941,7 @@ void JZAgentCli::applyLlmConfig(const jz_hub::LlmConfig &llm)
         e.contextWindow = m.contextWindow;
         e.thinking = str_trimmed(m.thinking);
         e.vision = m.vision;
+        e.body = m.body;
         if (e.name.empty() || e.url.empty() || e.contextWindow <= 0)
         {
             jzWarning().noquote().nospace() << "模型配置被忽略(缺 name/url/contextWindow): " << e.name;

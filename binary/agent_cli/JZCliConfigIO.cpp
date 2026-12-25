@@ -238,6 +238,9 @@ void operator>>(JZJsonStream &s, JZCliModelEntry &v)
     s.readMemberDefault("url", v.url, std::string());
     s.readMemberDefault("token", v.token, std::string());
     s.readMemberDefault("contextWindow", v.contextWindow, 0);
+    s.readMemberDefault("thinking", v.thinking, std::string());
+    s.readMemberDefault("vision", v.vision, false);
+    s.readMemberDefault("body", v.body, std::string());
 }
 
 void operator>>(JZJsonStream &s, JZCliMcpServer &v)

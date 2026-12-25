@@ -332,6 +332,7 @@ bool JZAgentHttpServer::init(const JZCliServerConfig &config, string &error)
                 lm.contextWindow = pm.contextWindow;
                 lm.thinking = pm.thinking;
                 lm.vision = pm.vision;
+                lm.body = pm.body;
                 m_sctx.llm.models.push_back(lm);
             }
         if (m_sctx.llm.selected.empty() || !m_sctx.pool.hasModel(m_sctx.llm.selected))

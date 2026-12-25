@@ -256,13 +256,14 @@ window.JZ = (function () {
   //   o.onFiles(files)  收到文件; 下拉选的 / 拖拽 / 粘贴进来的都走这里(按 MIME 自己分流)
   //   o.onDelImg(i)     待发附件条上 × 的回调
   //   o.enterToSend=false 时回车只换行(手机靠输入法/按钮发送)
+  //   Enter 发送, Ctrl/Cmd+Enter 换行(两页统一; contenteditable 下浏览器默认行为不统一, 显式插换行)
   //   o.rich=true       input 是 contenteditable 富文本编辑器(控制台用, 图片是内联 chip):
   //                     改用 innerHTML / data-ph 占位, 粘贴图片由页面侧插 chip, 粘贴纯文本按纯文本插。
   function composer(o) {
     if (!o || !o.root || !o.input || !o.send) return null;
     const root = o.root, input = o.input, send = o.send;
     const rich = !!o.rich;
-    const hint = o.placeholder || 'Enter 发送 / Shift+Enter 换行';
+    const hint = o.placeholder || 'Enter 发送';
     const enterToSend = o.enterToSend !== false;
     const cap = o.maxHeight || function () { return Math.round((window.innerHeight || 800) * 0.3); };
 
@@ -281,9 +282,43 @@ window.JZ = (function () {
       grow();
       if (o.onInput) o.onInput();
     });
+    // 在光标处插一个换行, 兼容 textarea(群聊) 与 contenteditable(控制台)。
+    function insertNewline() {
+      if (rich) {
+        // execCommand 会正确处理行尾占位 <br>, 手插单个 <br> 在行尾常被浏览器折叠
+        input.focus();
+        let done = false;
+        try { done = document.execCommand('insertLineBreak'); } catch (e) { /* 退化到手动插 <br> */ }
+        if (!done) {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount) {
+            const r = sel.getRangeAt(0);
+            r.deleteContents();
+            const br = document.createElement('br');
+            r.insertNode(br);
+            r.setStartAfter(br); r.collapse(true);
+            sel.removeAllRanges(); sel.addRange(r);
+          } else {
+            input.appendChild(document.createElement('br'));
+          }
+        }
+      } else {
+        const start = input.selectionStart, end = input.selectionEnd;
+        input.value = input.value.slice(0, start) + '\n' + input.value.slice(end);
+        input.setSelectionRange(start + 1, start + 1);
+      }
+      grow();
+      if (o.onInput) o.onInput();
+    }
     input.addEventListener('keydown', function (e) {
       // 输入法组字时的回车是"确认候选词", 不能当发送
       if (e.isComposing || e.keyCode === 229) return;
+      // Ctrl/Cmd+Enter 统一换行(两页一致, 优先级高于 @/命令弹窗与发送)
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        insertNewline();
+        return;
+      }
       if (o.onKey && o.onKey(e)) return;
       if (!enterToSend || e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
       e.preventDefault();

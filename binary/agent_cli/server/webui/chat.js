@@ -1639,15 +1639,6 @@
   // ---------------------------------------------------------------- 事件绑定
   // @ / 命令弹窗的按键先过这一层; 返回 true = 已消费, 其余(回车发送)交给公共输入框控件。
   function inputKeys(e) {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      const start = input.selectionStart;
-      const end = input.selectionEnd;
-      input.value = input.value.slice(0, start) + '\n' + input.value.slice(end);
-      input.setSelectionRange(start + 1, start + 1);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
-    }
     if (S.slash.open) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1710,7 +1701,7 @@
   COMPOSER = JZ.composer({
     root: $('composer'), input: input, send: $('btnSend'),
     file: $('fUp'), imgList: $('imgList'),
-    placeholder: '输入消息，@ 可提及成员或 bot…（Enter 发送 / Ctrl+Enter 换行）',
+    placeholder: '输入消息，@ 可提及成员或 bot…',
     onSend: send,
     onKey: inputKeys,
     onInput: function () {

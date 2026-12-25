@@ -1350,7 +1350,7 @@ function syncComposer() {
   send.disabled = !online;
   const ph = !online ? '该 agent 已离线，只能看历史'
     : running ? (IS_MOBILE ? '任务执行中 · 写下一条进队列' : '任务执行中 · 写下一条进队列，返回后自动提交（Enter 入队）')
-    : (IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送 / Shift+Enter 换行');
+    : (IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送');
   if (COMPOSER) COMPOSER.placeholder(ph); else ta.setAttribute('data-ph', ph);
   if (!online) {
     msg.dataset.blocked = '1';
@@ -3459,7 +3459,7 @@ function initChatPage() {
       .catch(() => {});
   });
 
-  // 与群聊页共用同一个输入框控件: Enter 发送 / Shift+Enter 换行 /
+  // 与群聊页共用同一个输入框控件: Enter 发送 / Ctrl+Enter 换行 /
   // 输入法组字不误发 / 自动增高 / 上传文件(下拉按钮、粘贴截图、拖拽)全在 JZ.composer 里。
   // 类型菜单(图片/音频/视频/文档/其他)的 DOM 由 JZ.fileMenuHtml() 生成, 与群聊页一致。
   const upPick = $('upPick');
@@ -3471,7 +3471,7 @@ function initChatPage() {
     file: $('fUp'),
     imgList: $('imgList'),
     rich: true,
-    placeholder: IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送 / Shift+Enter 换行',
+    placeholder: IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送',
     enterToSend: !IS_MOBILE,          // 手机输入法: Enter 只换行, 点按钮发送
     onSend: doSend,
     onFiles: (files) => {

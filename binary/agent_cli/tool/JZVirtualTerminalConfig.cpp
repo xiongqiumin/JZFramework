@@ -327,7 +327,8 @@ string codeBashArgToWindows(const string &arg)
             if (i + 1 >= arg.size())
                 break;
             const char n = arg[i + 1];
-            if (n == '/' || n == ':' || n == '.')
+            // ':' 后紧跟 ':' 是 C++ 作用域符(::), 不是路径表分隔符(真实 MSYS 不转)
+            if (n == '/' || n == '.')
                 return argPathListToWin(arg);
         }
         return argRootedToWin(arg);
@@ -346,10 +347,10 @@ string codeBashArgToWindows(const string &arg)
     if (eq != string::npos && eq + 1 < arg.size())
         return arg.substr(0, eq + 1) + codeBashArgToWindows(arg.substr(eq + 1));
 
-    // 普通 POSIX 路径表 a:/b:/c
+    // 普通 POSIX 路径表 a:/b:/c(不含 '::': C++ 作用域符不是路径表分隔符, 真实 MSYS 原样)
     for (size_t i = 1; i + 1 < arg.size(); i++)
     {
-        if (arg[i] == ':' && (arg[i + 1] == '/' || arg[i + 1] == ':' || arg[i + 1] == '.'))
+        if (arg[i] == ':' && (arg[i + 1] == '/' || arg[i + 1] == '.'))
             return argPathListToWin(arg);
     }
     return arg;

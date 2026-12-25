@@ -548,6 +548,11 @@ private:
               "argv /proc/self/status -> /proc/<pid>/status(PID 进程相关,只验形状)");
         check(codeBashArgToWindows("C:/x") == "C:/x", "argv Windows 盘符路径原样");
         check(codeBashArgToWindows("http://host/a") == "http://host/a", "argv URL 原样");
+        check(codeBashArgToWindows("std::string") == "std::string", "argv 含 :: 的 C++ 符号原样(不误判成路径表)");
+        check(codeBashArgToWindows("a::b") == "a::b", "argv a::b 原样");
+        check(codeBashArgToWindows("operator<<(JZDataStream &s, const std::string") ==
+                  "operator<<(JZDataStream &s, const std::string",
+              "argv 含 :: 的 grep pattern 原样(不误判成路径表)");
         check(codeBashArgToWindows("a/b") == "a/b", "argv 相对路径原样");
         check(codeBashArgToWindows("//server/share") == "//server/share", "argv UNC 原样");
         check(codeBashArgToWindows("--out=/foo") ==

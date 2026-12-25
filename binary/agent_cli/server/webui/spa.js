@@ -29,7 +29,7 @@
       scripts: ['/register.js']
     },
     '/chat': {
-      key: 'chat', frag: 'chat', title: '群聊',
+      key: 'chat', frag: 'chat', title: '消息',
       css: ['/chat.css'],
       scripts: ['/chat.js']
     },

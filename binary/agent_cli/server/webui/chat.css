@@ -1,4 +1,4 @@
-/* 群聊页: 三栏(空间/群 · 消息 · 成员) —— 只放布局, 颜色与组件都走 /ui/*(浅色 tokens) */
+/* 消息页: 三栏(对话 · 消息 · 成员) —— 只放布局, 颜色与组件都走 /ui/*(浅色 tokens) */
 html, body { height: 100%; margin: 0; }
 body { overflow: hidden; display: flex; flex-direction: column; }
 
@@ -66,38 +66,24 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 /* 单聊对端是 bot: 头像用另一套底色(和消息里 .msg--bot 的观感对齐), 一眼能看出不是同事 */
 .channel .avatar--bot { border-radius: 6px; }
 
-/* ---------- 联系人区(侧栏会话列表下面) ---------- */
-.side-sep {
+.side-hd {
   display: flex; align-items: center; justify-content: space-between;
-  margin: 10px 0 4px; padding: 6px 8px 0;
-  border-top: 1px solid var(--jz-border);
-  font-size: 11px; color: var(--jz-muted); letter-spacing: .3px;
+  padding: 10px 10px 6px;
+  border-bottom: 1px solid var(--jz-border);
 }
+.side-hd__title { font-size: 13px; font-weight: 600; color: var(--jz-text); }
 .side-add {
   border: 0; background: transparent; cursor: pointer;
-  font-size: 14px; line-height: 1; color: var(--jz-muted);
-  padding: 2px 4px; border-radius: 4px;
+  font-size: 16px; line-height: 1; color: var(--jz-muted);
+  padding: 2px 6px; border-radius: 4px;
 }
 .side-add:hover { background: rgba(0,0,0,.06); color: var(--jz-text); }
-.contact {
-  display: flex; align-items: center; gap: 7px;
-  padding: 6px 9px; border-radius: 6px; cursor: pointer;
-  font-size: 13px; color: var(--jz-text);
-}
-.contact:hover { background: rgba(0,0,0,.04); }
-.contact .dot {
-  width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px;
-  background: var(--jz-border);
-}
-.contact .dot.is-on { background: var(--jz-ok); }
-.contact__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 联系人里的 bot: 名字后面一枚小 BOT 标签(和消息里那个 msg-badge 同一套观感, 但更小) */
+/* 弹窗里联系人搜索结果的 BOT 标签(和消息里 msg-badge 同观感, 更小) */
 .contact__tag {
   flex: 0 0 auto; margin-left: 5px; padding: 0 4px; border-radius: 3px;
   font-size: 9.5px; line-height: 14px; letter-spacing: .3px;
   color: var(--jz-accent); background: var(--jz-accent-weak);
 }
-.contact.bot .contact__name { color: var(--jz-text); }
 .side-empty {
   font-size: 12px; color: var(--jz-muted); padding: 12px 10px; line-height: 1.7;
 }
@@ -481,14 +467,14 @@ body { overflow: hidden; display: flex; flex-direction: column; }
   #members.is-open { transform: translateX(0); }
 }
 /* ---------- 手机(≤720px): 单列 ---------- */
-/* 左栏变抽屉(☰ 打开 / 点遮罩 / 选完群 收起), 成员栏沿用上一条的浮层。
+/* 左栏变抽屉(☰ 打开 / 点遮罩 / 选完对话 收起), 成员栏沿用上一条的浮层。
    桌面三栏 + 两根 splitter 完全不受影响。 */
 @media (max-width: 720px) {
   #layout,
   #layout.is-folded { grid-template-columns: minmax(0, 1fr); }
   #layout .jz-splitter { display: none; }
 
-  /* 群聊列表: 从左侧滑出, 顶到统一页头下沿(不盖导航) */
+  /* 对话列表: 从左侧滑出, 顶到统一页头下沿(不盖导航) */
   #side {
     position: fixed; left: 0; right: 0;
     top: var(--jz-site-header-h, 48px); bottom: 0; z-index: 35;

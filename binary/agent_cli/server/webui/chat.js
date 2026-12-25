@@ -1,4 +1,4 @@
-// 群聊页
+// 消息页
 //
 // 一条常连(/api/events)推所有下行: chat / chat_delete / chat_system / channel。
 // 自己的发言也走同一条通道回显 —— 服务端 POST 返回后立刻本地插入, SSE 那份按 id 去重。
@@ -9,9 +9,9 @@
 
   const S = {
     me: null,
-    spaces: [],                           // 老接口那一层(管理台用); 群聊页不再按它渲染
+    spaces: [],                           // 老接口那一层(管理台用); 消息页不再按它渲染
     convs: [],                            // 会话列表: 群聊 + 单聊混排的一层(侧栏就渲染它)
-    contacts: [],                         // 企业内联系人(侧栏底部那一列, 点一下直接开单聊)
+    contacts: [],                         // 企业内联系人(弹窗里搜人开单聊用)
     channel: null,          // { id, spaceId, name, kind }
     members: [],
     msgs: [],
@@ -109,7 +109,7 @@
   }
 
   // 会话列表 = 服务端 /api/channels 的 conversations(群 + 单聊一层)。
-  // 老接口的 spaces 一层仍然返回(管理台建定时任务要用), 但群聊页不再按它渲染。
+  // 老接口的 spaces 一层仍然返回(管理台建定时任务要用), 但消息页不再按它渲染。
   function allConversations() {
     return S.convs || [];
   }
@@ -144,7 +144,7 @@
     box.innerHTML = '';
     const all = allConversations().slice();
     if (!all.length) {
-      box.innerHTML = '<div class="side-empty">还没有会话<br>在下面联系人里点一个人开聊，或等管理员拉群</div>';
+      box.innerHTML = '<div class="side-empty">还没有对话<br>点上面的 ＋ 添加联系人开聊，或等管理员拉群</div>';
     } else {
       all.sort(function (a, b) {
         const d = sideSortKey(b) - sideSortKey(a);
@@ -181,8 +181,6 @@
         box.appendChild(el);
       });
     }
-    // 联系人区: 会话列表下面一条分隔 + 能聊的人(点一下开单聊) + "找人"入口
-    renderContactBlock(box);
   }
 
   // 标题栏提示: 其它群里有 @ 我 的未读时, 前面挂 "(N)"; 正在看的群不算。
@@ -196,69 +194,14 @@
     document.title = (men ? '(' + (men > 99 ? '99+' : men) + ') ' : '') + '聊天 · JZ Agent';
   }
 
-  // ---------------------------------------------------------------- 联系人
-  // **没有"好友关系"**: 企业内用户之间不用加好友, 侧栏那一列就是"能聊的人"。
-  // 点一下 = 直接开单聊(服务端幂等: 会话 id 由两端 id 派生, 点几次都是同一个会话)。
-  // 顶上那个 ＋ 只是"按名字找人"(/api/users/search) —— 方便人多的企业里定位某一个,
-  // 不是"加好友", 也不改变谁能不能聊(所有人本来就能聊)。
-  function renderContactBlock(box) {
-    const cs = S.contacts || [];
-    const sep = document.createElement('div');
-    sep.className = 'side-sep';
-    sep.innerHTML = '<span>联系人' + (cs.length ? '（' + cs.length + '）' : '') + '</span>' +
-      '<button class="side-add" type="button" title="找人说句话">＋</button>';
-    sep.querySelector('.side-add').addEventListener('click', function (ev) {
-      ev.stopPropagation();
-      openContactDialog();
-    });
-    box.appendChild(sep);
-    if (!cs.length) {
-      const em = document.createElement('div');
-      em.className = 'side-empty side-empty--sm';
-      em.textContent = '企业里还没有其它同事，等管理员开账号';
-      box.appendChild(em);
-      return;
-    }
-    cs.forEach(function (c) {
-      const isBot = c.kind === 'bot' || c.role === 'bot';
-      const el = document.createElement('div');
-      el.className = 'contact' + (isBot ? ' bot' : '');
-      el.dataset.id = c.id;
-      // bot 的"在线"是它那台 cli 连着; 和同事的在线(页面常开)同一个绿点, 语义不同但都叫在线
-      el.title = (isBot ? 'BOT · ' : '') + c.name +
-        (c.online ? (isBot ? '（空闲）' : '（在线）') : (isBot ? '（离线）' : '（离线）')) +
-        '\n点一下开单聊' + (isBot ? '（单聊里每句话都直接给它，不用 @）' : '');
-      el.innerHTML = '<span class="dot' + (c.online ? ' is-on' : '') + '"></span>' +
-        '<span class="contact__name">' + JZ.esc(c.name) + '</span>' +
-        (isBot ? '<span class="contact__tag">BOT</span>' : '');
-      el.addEventListener('click', function () { openDm(c); });
-      box.appendChild(el);
-    });
-  }
+  // ---------------------------------------------------------------- 联系人(弹窗)
+  // **没有"好友关系"**: 企业内用户之间不用加好友, 搜一下就能开单聊。
+  // ＋ 按钮打开弹窗 -> 按名字搜(/api/users/search) -> 点结果直接开聊。
+  const btnAddContact = $('btnAddContact');
+  if (btnAddContact) btnAddContact.addEventListener('click', openContactDialog);
 
-  // 联系人列表: GET /api/contacts(能聊的人 + 在线态 + 已有单聊的 channelId)
-  function loadContacts() {
-    return JZ.api('/api/contacts').then(function (j) {
-      S.contacts = (j && j.contacts) || [];
-      renderSide();
-    }).catch(function () { /* 老服务端没有这条接口: 侧栏就没有联系人区, 不影响聊天 */ });
-  }
-
-  // 点联系人: 开单聊(服务端建/取会话, 幂等) -> 进会话。
-  // 已经有会话的直接用现成 channelId, 省一次请求。
-  function openDm(c) {
-    if (c && c.channelId) { loadChannels(c.channelId); return; }
-    JZ.api('/api/contacts', { method: 'POST', body: { action: 'dm', userId: c.id } })
-      .then(function (j) {
-        if (!j || !j.channelId) { JZ.toast('打开单聊失败', 'fail'); return; }
-        if (c) c.channelId = j.channelId;
-        return loadChannels(j.channelId);      // 新会话要先进列表, 否则 selectChannel 找不到它
-      }).catch(function (e) { JZ.toast('打开单聊失败: ' + e.message, 'fail'); });
-  }
-
-  // 找人弹窗: 按名字搜 -> 点结果直接开聊(不需要加好友/等同意)
   function openContactDialog() {
-    dialog('找人说句话',
+    dialog('添加联系人',
       '<div class="jz-field"><label class="jz-label">按名字找同事</label>' +
       '<input class="jz-input" id="frQuery" placeholder="输入名字片段，回车搜索"></div>' +
       '<div id="frResult" class="fr-result"><div class="jz-empty">输入名字后回车</div></div>',
@@ -297,6 +240,25 @@
     $('frSearch').addEventListener('click', doSearch);
     q.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
     q.focus();
+  }
+
+  // 联系人列表: GET /api/contacts(能聊的人 + 在线态 + 已有单聊的 channelId)
+  function loadContacts() {
+    return JZ.api('/api/contacts').then(function (j) {
+      S.contacts = (j && j.contacts) || [];
+    }).catch(function () { /* 老服务端没有这条接口: 不影响聊天 */ });
+  }
+
+  // 点联系人: 开单聊(服务端建/取会话, 幂等) -> 进会话。
+  // 已经有会话的直接用现成 channelId, 省一次请求。
+  function openDm(c) {
+    if (c && c.channelId) { loadChannels(c.channelId); return; }
+    JZ.api('/api/contacts', { method: 'POST', body: { action: 'dm', userId: c.id } })
+      .then(function (j) {
+        if (!j || !j.channelId) { JZ.toast('打开单聊失败', 'fail'); return; }
+        if (c) c.channelId = j.channelId;
+        return loadChannels(j.channelId);      // 新会话要先进列表, 否则 selectChannel 找不到它
+      }).catch(function (e) { JZ.toast('打开单聊失败: ' + e.message, 'fail'); });
   }
 
   // 标已读: 本地清零 + 上报"我的游标到这"(失败无所谓, 下次打开这个群会再报一次)。
@@ -966,7 +928,7 @@
     });
   }
 
-  // 窗口回到前台且正停在群聊: 后台期间攒的未读当场清掉(人已经看到了)
+  // 窗口回到前台且正停在对话: 后台期间攒的未读当场清掉(人已经看到了)
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) return;
     if (location.pathname !== '/chat' || !S.channel) return;
@@ -1569,13 +1531,8 @@
         if (u && u.userId) S.userState[u.userId] = u;
       });
       renderMembers();
-      // 侧栏那两处也吃同一份在线态: 联系人行的绿点 + 单聊行的头像在线点
-      // (它们的数据来自 /api/contacts 与 /api/channels 的快照, 不跟着推就一直是旧的)。
+      // 单聊行的头像在线点也吃这份在线态(数据来自 /api/channels 的快照, 不跟着推就一直是旧的)。
       let touched = false;
-      (S.contacts || []).forEach(function (c) {
-        const st = S.userState[c.id];
-        if (st) { c.online = !!st.online; touched = true; }
-      });
       allConversations().forEach(function (ch) {
         if (!isDm(ch) || !ch.peer) return;
         const st = S.userState[ch.peer.userId];
@@ -1612,7 +1569,7 @@
         S.userState = {};
         if (msgList) msgList.setItems([]);          // 清掉 lazyList 的索引和旧 DOM
         thread.innerHTML = '<div class="jz-empty">这个群已被解散</div>';
-        $('channelName').textContent = '群聊';
+        $('channelName').textContent = '消息';
         $('channelSub').textContent = '';
         renderMembers();
         renderSide();
@@ -1882,9 +1839,9 @@
   }
   $('dlgX').addEventListener('click', function () { $('dlg').hidden = true; });
 
-  // ---------------------------------------------------------------- 手机: 群聊列表抽屉
+  // ---------------------------------------------------------------- 手机: 对话列表抽屉
   // ≤720px 时 #side 是抽屉(见 chat.css 的窄屏段); 桌面是常驻左栏, 下面这套不生效。
-  // loadChannels 会自动选中第一个群, 所以默认收起: 打开就是消息区, 点 ☰ 才看群列表。
+  // loadChannels 会自动选中第一个对话, 所以默认收起: 打开就是消息区, 点 ☰ 才看对话列表。
   function isNarrow() { return window.matchMedia('(max-width: 720px)').matches; }
 
   function setSideOpen(on) {
@@ -1915,7 +1872,7 @@
   // ---------------------------------------------------------------- 启动
   JZ.api('/api/auth/me').then(function (me) {
     S.me = me;
-    return loadChannels().then(loadContacts);      // 联系人区与侧栏一起出来
+    return loadChannels().then(loadContacts);      // 联系人数据与侧栏一起加载
   }).then(function () {
     openStream();
   }).catch(function (e) {

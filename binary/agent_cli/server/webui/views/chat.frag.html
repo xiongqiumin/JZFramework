@@ -2,8 +2,12 @@
 
 <div id="layout">
 
-  <!-- 左: 群聊列表(新建/邀请统一去管理后台) -->
+  <!-- 左: 对话列表(会话) + 联系人入口 -->
   <aside id="side">
+    <div class="side-hd">
+      <span class="side-hd__title">对话</span>
+      <button class="side-add" id="btnAddContact" type="button" title="添加联系人">＋</button>
+    </div>
     <div class="side-scroll" id="spaceList"></div>
   </aside>
   <!-- 列宽可拖(双击复位), 逻辑在 chat.js::initSplitters() -->
@@ -12,11 +16,11 @@
   <!-- 中: 消息流 -->
   <main id="main">
     <header id="head">
-      <!-- 手机(≤720px)才有: 打开左侧群聊抽屉; 桌面隐藏(chat.css) -->
+      <!-- 手机(≤720px)才有: 打开左侧对话列表抽屉; 桌面隐藏(chat.css) -->
       <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnSpaces" type="button"
-        title="群聊列表" aria-label="群聊列表">☰</button>
+        title="对话列表" aria-label="对话列表">☰</button>
       <div class="head-title">
-        <span id="channelName">选择一个群聊</span>
+        <span id="channelName">选择一个对话</span>
         <span class="head-sub" id="channelSub"></span>
       </div>
     </header>
@@ -55,7 +59,7 @@
   <div class="jz-splitter" id="spMembers" title="拖动调整宽度，双击复位"></div>
   <aside id="members">
     <div class="side-tabs">
-      <button class="side-tab is-active" type="button" data-tab="members">成员</button>
+      <button class="side-tab is-active" type="button" data-tab="members">对话</button>
       <button class="side-tab" type="button" data-tab="files">群文件</button>
     </div>
     <div class="side-pane" id="paneMembers">
@@ -80,7 +84,7 @@
     </div>
   </aside>
 
-  <!-- 手机抽屉的遮罩(点一下收起群聊列表); 宽屏不显示 -->
+  <!-- 手机抽屉的遮罩(点一下收起对话列表); 宽屏不显示 -->
   <div id="spScrim"></div>
 
 </div>

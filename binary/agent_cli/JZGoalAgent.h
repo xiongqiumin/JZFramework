@@ -15,19 +15,45 @@
 //   1) 首次: 把主 agent 当前 history 压缩成摘要, 作为 goal 的第一条上下文(seedContext);
 //   2) goal 输出(计划/结论)交给主 agent 当输入;
 //   3) 主 agent 每轮完成后, 最后一轮回复回流进 goal 上下文(seedContext 追加);
-//   4) goal 基于自己的上下文继续评判, 输出 {passed,reason,advice}。
-//
-// 提示词约定模型回一段 JSON: {"passed":bool,"reason":"...","advice":"..."}。
+//   4) goal 基于自己的上下文继续评判, 用 verdict 工具交结论。
 //
 // 为什么独立上下文: judge 不能被主 agent 自己的解释带偏, 也不能让 goal 消息混进主 agent
 // 的 contextHash(那会破坏指纹校验)。
+//
+// 结论怎么拿: 评审用**工具**交结论(`JZVerdictTool`, 声明在下面、实现在 cpp) —— 一次 tool_call
+//   就是一次判定: {passed, comment}。reason/advice 合并成一个 comment(评审要说的全部话)。
+//   工具是结构化的: 模型不必为了"输出格式"再写一段 JSON, 也不会因为多话一句就把解析打崩。
+//   没调工具就收尾(轮数用尽/模型忘了调) = **这轮评测失败**(err 里说明原因), 不从文字里猜结论,
+//   调用方按错误处理(主 agent 报错); 文字回复只作为排查材料放进 result.comment/raw。
 // ---------------------------------------------------------------------------
 struct JZGoalResult
 {
     bool passed = false;
-    std::string reason;
-    std::string advice;
-    std::string raw;        // 模型原始回复(排查解析失败用)
+    std::string comment;   // 评审意见: 判定理由 + 改进建议(一段话, 由评审自己组织)
+    std::string raw;       // 模型原始回复(排查用)
+};
+
+// ---------------------------------------------------------------------------
+// JZVerdictTool —— 评审交结论的**唯一出口**(只挂在 goal agent 上, 见 JZGoalAgent.cpp)
+// 放在头文件里: JZGoalAgent 要持有它(m_verdictTool)并在每轮 evaluate 前清空。
+// ---------------------------------------------------------------------------
+class JZVerdictTool : public JZAgentTool
+{
+public:
+    JZVerdictTool();
+
+    // 本轮结论是否已经交上来了
+    bool hasVerdict() const { return m_has; }
+    // 取走结论并清空(一轮只取一次)
+    JZGoalResult takeVerdict();
+    // 清空(每轮 evaluate 前调: 上一轮的结论不能冒充这一轮的)
+    void clear();
+
+    void call(const ToolCall &params) override;
+
+private:
+    JZGoalResult m_verdict;
+    bool m_has = false;
 };
 
 class JZGoalAgent : public JZObject
@@ -73,10 +99,10 @@ public:
 
 private:
     void finish(const std::string &err);
-    static JZGoalResult parseResult(const std::string &reply);
 
     JZAgent *m_agent = nullptr;
     std::string m_reply;
+    JZVerdictTool *m_verdictTool = nullptr;   // 交结论的工具(prepare 时挂, 见 cpp)
     std::string m_lastSystemPrompt;   // 上次设给内部 agent 的 system prompt, 避免每轮重复设置
     Done m_done;
     bool m_busy = false;

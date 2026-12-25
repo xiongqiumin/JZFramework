@@ -1011,9 +1011,9 @@ void JZAgentCliTask::onLoopFinished()
             if (!m_verifyAgent->evaluate(buildVerifyEvidence(),
                     [this, last](bool ok, const JZGoalResult &r, const std::string &err)
                     {
-                        if (!ok) { last(-1, "LLM 验证请求失败: " + err); return; }
+                        if (!ok) { last(-1, "LLM 验证未给出结论: " + err); return; }
                         std::string out = "[LLM 验证] passed=" + std::string(r.passed ? "true" : "false")
-                            + "\n理由: " + r.reason + "\n改进建议: " + r.advice;
+                            + "\n意见: " + r.comment;
                         last(r.passed ? 0 : 1, out);
                     }))
             {
@@ -1039,8 +1039,8 @@ void JZAgentCliTask::onLoopFinished()
 
 // ---------------------------------------------------------------------------
 // LLM 验证(verify.mode=llm): 用 JZGoalAgent 评"运行信息 + 任务要求 + 本轮产出"。
-// 评审拿到与主 agent 相同的工具/工作区, 可自行读文件/跑检查核验(仍只输出 JSON 结论);
-// 结论 {passed,reason,advice} 转成与脚本同形: passed -> exit_code 0; 未通过 -> 1, 交给 onVerifyDone 续跑。
+// 评审拿到与主 agent 相同的工具/工作区, 可自行读文件/跑检查核验, 最后调 verdict 工具交结论;
+// 结论 {passed, comment} 转成与脚本同形: passed -> exit_code 0; 未通过 -> 1, 交给 onVerifyDone 续跑。
 // ---------------------------------------------------------------------------
 static std::string fmtLocalTimeMs(int64_t ms)
 {
@@ -1117,8 +1117,15 @@ bool JZAgentCliTask::buildVerifyAgentConfig(const std::string &model, JZAgentCon
     cfg.modelToken = entry->token;
     cfg.netTimeout = m_config.verifyTimeoutMs > 0 ? m_config.verifyTimeoutMs : 60000;
     cfg.maxToken = entry->contextWindow;
-    // 评审挂与主 agent 相同的工具: 允许多轮工具调用后给最终 JSON(llmRequest 在 >= maxRounds 时报错)
-    cfg.maxRounds = 10;
+    // 评审挂与主 agent 相同的工具: 允许多轮工具调用后用 verdict 工具交结论。
+    // 轮数与主 agent 同口径(llm.maxRounds), 用尽时**不报错** —— 走 WrapUp: 禁工具 +
+    // 注入一条"立刻给出评价"的收尾指令, 让评审这一轮就用文字把结论交出来。
+    cfg.maxRounds = m_config.maxRounds;
+    cfg.maxRoundPolicy = JZAgentConfig::MaxRoundWrapUp;
+    cfg.maxRoundWrapUpPrompt =
+        "已到达评审轮数上限, 工具已停用。请立刻用一段文字给出本轮评价: "
+        "先说结论(通过 / 不通过), 再给判定理由(引用你核验到的证据); "
+        "不通过时说清缺什么、下一步该怎么改。证据不足就判不通过。";
     cfg.reuseConnection = false;
     cfg.tokenStrategy = JZAgentConfig::TokenError;
     return true;
@@ -1282,12 +1289,32 @@ void JZAgentCliTask::onLlmVerifyDone(bool ok, const JZGoalResult &r, const std::
         return;
     if (!ok)
     {
-        // 评测请求本身失败: 按"验证没通过"处理, 把错误作为反馈喂回(不静默判 PASS)。
-        onVerifyDone(-1, "LLM 验证请求失败: " + err + (r.raw.empty() ? "" : "\n原始回复: " + r.raw));
+        // 评测没给出结论(请求本身失败 / 评审没调 verdict 工具就收尾): 当**主 agent 的错误**
+        // 处理 —— 与 onError 同一条路: 记 m_lastError + 推一条 error 事件, 任务按 failed 收尾。
+        // 不喂回续跑(评审连结论都没给, 喂回去也不知道该改什么)。
+        // 评审的文字回复只作排查材料附上, 不当判定依据。
+        m_failed = true;
+        m_lastErrorCode = JZAgent::CustomError;
+        m_lastError = "LLM 验证未给出结论: " + err
+            + (r.raw.empty() ? std::string() : "\n评审原始回复: " + r.raw);
+        agentLog("error: " + logSummary(m_lastError, kToolResultBytes));
+
+        jz_hub::EventErrorData ed;
+        ed.text = m_lastError;
+        ed.round = m_loopRound;
+        ed.loop_active = m_loopActive;
+        ed.code = (int)m_lastErrorCode;
+        ed.retryable = false;
+        jz_hub::TaskEventData d;
+        d.error = JZOptional<jz_hub::EventErrorData>::Some(ed);
+        pushEvent("error", d);
+
+        respondTask("failed", m_loopRound, m_accumReply, m_lastError, m_lastError);
+        endLoop();
         return;
     }
     std::string out = "[LLM 验证] passed=" + std::string(r.passed ? "true" : "false")
-        + "\n理由: " + r.reason + "\n改进建议: " + r.advice;
+        + "\n意见: " + (r.comment.empty() ? std::string("(评审没有给出内容)") : r.comment);
     onVerifyDone(r.passed ? 0 : 1, out);
 }
 
@@ -1350,8 +1377,8 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
 
     std::string feedback;
     if (m_verifyMode == JZVerifyMode::Llm)
-        feedback = "独立评测未通过。评测结论如下:\n```\n" + clipForModel(out) + "\n```\n"
-            "请按其中的「改进建议」修正工作区里的产物, 然后我会重新评测。只做必要的修改。";
+        feedback = "独立评测未通过。评审意见如下:\n```\n" + clipForModel(out) + "\n```\n"
+            "请按其中的意见修正工作区里的产物, 然后我会重新评测。只做必要的修改。";
     else
         feedback = "验证脚本执行失败(退出码 " + std::to_string(exitCode) + ")。"
             "其输出如下:\n```\n" + clipForModel(out) + "\n```\n"

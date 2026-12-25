@@ -2,17 +2,16 @@
 #include "JZGoalAgent.h"
 
 #include "JZDateTime.h"
+#include "JZStd.h"            // str_toLower
 #include "json/json.h"
 
 namespace {
 
-// 用户没给提示词时的默认评测契约。要点: 只输出 JSON + passed/reason/advice 三个字段,
-// advice 是"给执行者的下一步改进建议" —— 这是脚本判据给不了的东西。
+// 用户没给提示词时的默认评测契约。要点: 用 verdict 工具交结论, 别写 JSON、别过程复述。
 const char *kDefaultVerifyPrompt =
     "你是任务验收评审。根据下面的【运行信息】【任务要求】和【执行结果】, 判断任务是否完成。\n"
-    "只输出一个 JSON 对象, 不要输出任何其他文字:\n"
-    "{\"passed\":<true|false>,\"reason\":\"<判定理由, 引用执行结果里的证据>\","
-    "\"advice\":\"<未通过时给执行者的具体改进建议; 通过时为空字符串>\"}\n"
+    "核验完之后调用 verdict 工具给出结论: passed(是否通过) + comment(一段话: 判定理由,\n"
+    "未通过时说清缺什么、下一步该怎么改)。comment 就是你唯一要说的话, 不要另起一段复述过程。\n"
     "passed=true 只在你确信任务已完成时给出; 拿不准就判 false 并说明缺什么。";
 
 // 评审拿到与主 agent 相同的工具和工作区时: 允许自行核验, 但只做验收不替主 agent 改产物。
@@ -20,19 +19,92 @@ const char *kDefaultVerifyToolPrompt =
     "你是任务验收评审。根据下面的【运行信息】【任务要求】和【执行结果】, 判断任务是否完成。\n"
     "你可以使用与执行者相同的工具、在同一个工作区里核验: 不要只相信回复文字,"
     "应按需读取文件或运行只读检查/测试来确认声明属实。\n"
-    "你只做验收, 不要替执行者修改工作区产物; 检查结束后只输出一个 JSON 对象, 不要输出任何其他文字:\n"
-    "{\"passed\":<true|false>,\"reason\":\"<判定理由, 引用你实际核验到的证据>\","
-    "\"advice\":\"<未通过时给执行者的具体改进建议; 通过时为空字符串>\"}\n"
+    "你只做验收, 不要替执行者修改工作区产物。核验完调用 verdict 工具给出结论: "
+    "passed(是否通过) + comment(一段话: 引用你实际核验到的证据作为判定理由; "
+    "未通过时说清缺什么、下一步该怎么改)。\n"
     "passed=true 只在你确信任务已完成时给出; 拿不准就判 false 并说明缺什么。";
 
+// 用户给了提示词就用用户的(契约由提示词自己负责写清); 没给则按"评审手上有没有工具"选内置版本。
 std::string buildSystemPrompt(const std::string &userPrompt, bool hasTools)
 {
     if (userPrompt.empty())
         return hasTools ? kDefaultVerifyToolPrompt : kDefaultVerifyPrompt;
-    return userPrompt;   // 用户给了就用用户的(契约由提示词自己负责写清)
+    return userPrompt;
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// JZVerdictTool —— 评审交结论的**唯一出口**(只挂在 goal agent 上)。
+// 一次 tool_call = 一次判定: passed(bool) + comment(string)。
+// 之所以用工具而不是让模型写 JSON: tool_call 的参数是模型本来就要产出的结构,
+// 不需要它再遵守"只输出一个 JSON 对象"这类文字约定(话痨一句就解析不出来)。
+// ---------------------------------------------------------------------------
+JZVerdictTool::JZVerdictTool()
+{
+    ToolDefine def;
+    def.name = "verdict";
+    def.description =
+        "交出本轮验收结论(核验完就调它, 一次评测调一次)。"
+        "comment 写一段话: 判定理由(引用你实际核验到的证据); "
+        "未通过时还要说清缺什么、下一步该怎么改。";
+    ParamSchema p;
+    p.name = "passed";
+    p.description = "任务是否完成(确信完成才 true; 拿不准就 false)";
+    p.type = ParamType::Boolean;
+    def.parameters.push_back(p);
+    ParamSchema c;
+    c.name = "comment";
+    c.description = "评审意见: 判定理由 + 未通过时的改进建议(一段话)";
+    c.type = ParamType::String;
+    def.parameters.push_back(c);
+    def.required_parameters.push_back("passed");
+    def.required_parameters.push_back("comment");
+    setToolDefine(def);
+}
+
+void JZVerdictTool::clear()
+{
+    m_verdict = JZGoalResult();
+    m_has = false;
+}
+
+JZGoalResult JZVerdictTool::takeVerdict()
+{
+    JZGoalResult out = m_verdict;
+    clear();   // 一轮只取一次: 下一次 evaluate 前不会再拿到旧结论
+    return out;
+}
+
+void JZVerdictTool::call(const ToolCall &params)
+{
+    m_verdict = JZGoalResult();
+    m_has = true;
+
+    const Json::Value &v = params.params;
+    if (v.isObject())
+    {
+        if (v.isMember("passed"))
+        {
+            if (v["passed"].isBool())
+                m_verdict.passed = v["passed"].asBool();
+            else if (v["passed"].isString())
+            {
+                const std::string s = str_toLower(v["passed"].asString());
+                m_verdict.passed = (s == "true" || s == "1" || s == "yes");
+            }
+        }
+        if (v["comment"].isString())
+            m_verdict.comment = v["comment"].asString();
+    }
+    // 工具结果只回一句确认: 评审的注意力该回到"还有没有别的要核验", 不必复读自己的话。
+    ToolCallResult r;
+    r.id = params.id;
+    r.isOk = true;
+    r.result = std::string(m_verdict.passed ? "verdict: passed" : "verdict: not passed")
+        + "(结论已收下, 本轮评测结束)";
+    sigResult.emit(r);
+}
 
 JZGoalAgent::JZGoalAgent(JZObject *parent)
     : JZObject(parent)
@@ -50,14 +122,16 @@ void JZGoalAgent::abort()
     Done cb = m_done;
     m_done = Done();
     m_reply.clear();
-    m_lastSystemPrompt.clear();
     if (m_agent)
     {
         // stop() 会触发 sigError/sigFinished; 先摘掉 done, finish() 里看到 m_done 空就不会回调。
         m_agent->stop(JZAgent::CustomError, "verify_abort");
         m_agent->deleteLater();
         m_agent = nullptr;
+        // 工具随 agent 一起销毁(所有权在 agent), 引用必须丢掉, 否则 finish()/reset() 会读到野指针。
+        m_verdictTool = nullptr;
     }
+    m_lastSystemPrompt.clear();
     (void)cb;   // 故意不回调: 取消/重置时调用方不期待结果
 }
 
@@ -67,6 +141,8 @@ void JZGoalAgent::reset()
     Done cb = m_done;
     m_done = Done();
     m_reply.clear();
+    if (m_verdictTool)
+        m_verdictTool->clear();
     if (m_agent)
     {
         // stop() 触发 sigError/sigFinished -> finish(), 但 m_done 已摘空不回调,
@@ -74,6 +150,11 @@ void JZGoalAgent::reset()
         m_agent->stop(JZAgent::CustomError, "verify_reset");
         m_agent->reset();   // 回 Inactive、清 goal 自己的 history/usage, 保留 tools/systemPrompt
     }
+    // 复位后恢复工具调用(上一轮可能因超轮次被禁过), 否则下一轮评测连 verdict 都调不了。
+    if (m_agent)
+        m_agent->enableToolCall();
+    // 注意不清 m_verdictTool: 它的所有权在内部 agent(addTool 时 setParent), reset() 不销毁 agent,
+    // 所以指针一直有效; 清空由 evaluate() 每轮做。只有 abort() 销毁 agent 时才置空它。
     // system prompt 在 reset() 后允许重写, 清掉缓存让下一轮按新任务提示词设置。
     m_lastSystemPrompt.clear();
     (void)cb;
@@ -104,6 +185,11 @@ bool JZGoalAgent::prepare(const JZAgentConfig &cfg, std::string &error)
         return false;
     }
     m_agent = a;
+    // verdict 工具在 prepare 时装(与别的工具同一时机): 之后 addTool 会撞
+    // JZAgent 的 rejectWhileActive —— 评测跑过一轮就不再是 Inactive。
+    // 所有权交给内部 agent(addTool 会 setParent), 这里只留裸指针读结论, 不 delete。
+    m_verdictTool = new JZVerdictTool();
+    a->addTool(m_verdictTool);
     // 信号只连一次(跨轮复用): 之前每轮 evaluate 都 connect, 但 finish 不销毁 agent 后
     // 会累积多份连接, 一轮完成触发多次回调。
     connect(&m_agent->sigReply, this, [this](const std::string &t) { m_reply += t; });
@@ -132,6 +218,7 @@ void JZGoalAgent::setSystemPrompt(const std::string &prompt)
         return;
     // 只在文本变化时设一次: 工具在 prepare 时已装好, 同一任务内提示词不变,
     // 避免每轮 setSystemPrompt 撞 JZAgent"运行期禁止改前缀"而被拒(刷警告且首轮后不生效)。
+    // 有工具时(评审能自己核验)用带核验说明的那版契约。
     const std::string sysPrompt = buildSystemPrompt(prompt, !m_agent->toolNames().empty());
     if (sysPrompt != m_lastSystemPrompt)
     {
@@ -148,61 +235,38 @@ bool JZGoalAgent::evaluate(const std::string &evidence, Done done)
     m_busy = true;
     m_done = done;
     m_reply.clear();
+    // 上一轮的结论必须清掉: 否则这轮评审没调 verdict 工具时, finish() 会拿旧结论当本轮的。
+    if (m_verdictTool)
+        m_verdictTool->clear();
+    // 上一轮可能因超轮次被 disableToolCall 过 —— 不复位的话这轮连 verdict 都调不了。
+    m_agent->enableToolCall();
     m_agent->request(evidence);
     return true;
 }
 
-JZGoalResult JZGoalAgent::parseResult(const std::string &reply)
-{
-    JZGoalResult out;
-    out.raw = reply;
-    // 评审可能经过多轮工具调用, 回复里夹带过程说明; 从后往前找能解析成对象且带 passed 的 JSON。
-    const size_t lastBrace = reply.rfind('}');
-    if (lastBrace == std::string::npos)
-        return out;
-    size_t b = lastBrace;
-    while (b != std::string::npos)
-    {
-        size_t a = reply.rfind('{', b);
-        while (a != std::string::npos)
-        {
-            Json::Value j;
-            Json::Reader reader;
-            if (reader.parse(reply.substr(a, b - a + 1), j) && j.isObject() && j.isMember("passed"))
-            {
-                if (j["passed"].isBool())
-                    out.passed = j["passed"].asBool();
-                else if (j["passed"].isString())
-                {
-                    std::string s = j["passed"].asString();
-                    out.passed = (s == "true" || s == "1" || s == "yes");
-                }
-                if (j["reason"].isString())
-                    out.reason = j["reason"].asString();
-                if (j["advice"].isString())
-                    out.advice = j["advice"].asString();
-                return out;
-            }
-            if (a == 0)
-                break;
-            a = reply.rfind('{', a - 1);
-        }
-        if (b == 0)
-            break;
-        b = reply.rfind('}', b - 1);
-    }
-    return out;
-}
-
 void JZGoalAgent::finish(const std::string &err)
 {
-    JZGoalResult result = parseResult(m_reply);
-    // 没解析出 JSON 就算失败(判据必须明确), 别把"模型说了句我完成了"当成 passed。
-    bool ok = err.empty() && !result.raw.empty()
-        && (result.raw.find("\"passed\"") != std::string::npos);
+    JZGoalResult result;
+    result.raw = m_reply;
     std::string failErr = err;
-    if (ok && result.reason.empty() && result.advice.empty() && !result.passed)
-        failErr = "verify agent 返回缺少 reason/advice";
+
+    if (m_verdictTool && m_verdictTool->hasVerdict())
+    {
+        // 正常路径: 评审调了 verdict 工具, 结论就是它交上来的那份。
+        result = m_verdictTool->takeVerdict();
+    }
+    else
+    {
+        // 没调工具就收尾(轮数用尽 / 模型忘了调): **不猜**结论, 当这轮评测失败 ——
+        // 调用方按错误处理(主 agent 报个错), 文字只当排查材料带过去。
+        if (failErr.empty())
+        {
+            failErr = m_reply.empty()
+                ? std::string("评审没有给出结论(没调 verdict 工具, 也没有文字回复)")
+                : std::string("评审没有调用 verdict 工具交结论(文字回复不作为判定依据)");
+        }
+        result.comment = m_reply;   // 只带过去给人看; passed 保持默认的 false
+    }
 
     Done cb = m_done;
     m_done = Done();
@@ -210,5 +274,5 @@ void JZGoalAgent::finish(const std::string &err)
     // 不再 deleteLater: goal agent 跨轮保留自己的上下文(内部 JZAgent 的 history)。
     // 只在 abort()/析构里销毁。
     if (cb)
-        cb(ok && failErr.empty(), result, failErr);
+        cb(failErr.empty(), result, failErr);
 }

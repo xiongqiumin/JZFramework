@@ -5,6 +5,7 @@
 #include "JZDebug.h"
 
 #include "JZDocApi.h"
+#include "JZCsv.h"
 #include "JZCompress.h"
 #include "JZFile.h"
 
@@ -591,6 +592,109 @@ bool jzdoc_api_outline_search()
     return true;
 }
 
+// CSV: 严格 RFC 4180(跨行字段 / 引号规则 / 列数一致 / 报错而非猜测)
+bool jzcsv_rfc4180()
+{
+    typedef std::vector<std::vector<std::string>> Table;
+
+    // 1) 基本: CRLF + 最后一条记录无结尾换行
+    {
+        JZResult<Table> r = jzParseCsv("a,b,c\r\n1,2,3\r\n");
+        JZ_TEST_TRUE(r.isOk());
+        JZ_TEST_EQ(2, (int)r.value().size());
+        JZ_TEST_EQ(3, (int)r.value()[0].size());
+        JZ_TEST_EQ(std::string("b"), r.value()[0][1]);
+        JZ_TEST_EQ(std::string("3"), r.value()[1][2]);
+
+        JZResult<Table> noEol = jzParseCsv("a,b\r\n1,2");
+        JZ_TEST_TRUE(noEol.isOk());
+        JZ_TEST_EQ(2, (int)noEol.value().size());
+        JZ_TEST_EQ(std::string("2"), noEol.value()[1][1]);
+    }
+
+    // 2) 引号字段: 内含逗号 / 内含 "" / 两端空白原样保留
+    {
+        JZResult<Table> r = jzParseCsv("a,\"b,c\",d\r\nx,\"he said \"\"hi\"\"\",y\r\np,\"  x  \",q\r\n");
+        JZ_TEST_TRUE(r.isOk());
+        JZ_TEST_EQ(std::string("b,c"), r.value()[0][1]);
+        JZ_TEST_EQ(std::string("he said \"hi\""), r.value()[1][1]);
+        JZ_TEST_EQ(std::string("  x  "), r.value()[2][1]);   // 无 trim
+    }
+
+    // 3) 跨行字段(RFC 4180 §2.6): 引号内 CRLF 原样留在字段里, 不影响列数
+    {
+        JZResult<Table> r = jzParseCsv("a,\"x\r\ny\",b\r\nc,d,e\r\n");
+        JZ_TEST_TRUE(r.isOk());
+        JZ_TEST_EQ(2, (int)r.value().size());
+        JZ_TEST_EQ(std::string("x\r\ny"), r.value()[0][1]);
+        JZ_TEST_EQ(std::string("b"), r.value()[0][2]);
+        JZ_TEST_EQ(std::string("c"), r.value()[1][0]);
+    }
+
+    // 4) 空字段 / 全空记录 / 空文件
+    {
+        JZResult<Table> r = jzParseCsv("a,b,\r\n,,\r\n");
+        JZ_TEST_TRUE(r.isOk());
+        JZ_TEST_EQ(2, (int)r.value().size());
+        JZ_TEST_EQ(std::string(""), r.value()[0][2]);
+
+        JZResult<Table> empty = jzParseCsv("");
+        JZ_TEST_TRUE(empty.isOk());
+        JZ_TEST_EQ(0, (int)empty.value().size());
+    }
+
+    // 5) UTF-8 BOM 不粘在第一个字段上
+    {
+        JZResult<Table> r = jzParseCsv("\xEF\xBB\xBF" "id,name\r\n1,a\r\n");
+        JZ_TEST_TRUE(r.isOk());
+        JZ_TEST_EQ(std::string("id"), r.value()[0][0]);
+    }
+
+    // 6) 非法输入必须报错, 而不是静默纠正
+    JZ_TEST_TRUE(jzParseCsv("a,\"unterminated").isError());          // 引号未闭合
+    JZ_TEST_TRUE(jzParseCsv("a,\"x\"y,c").isError());                // 闭合引号后还有字符
+    JZ_TEST_TRUE(jzParseCsv("a,b\"c,d").isError());                  // 未引号字段里出现引号
+    JZ_TEST_TRUE(jzParseCsv("a,b\r\n1,2,3\r\n").isError());          // 列数不一致
+    JZ_TEST_TRUE(jzParseCsv("a,b\r\n1\r\n").isError());              // 列数不一致
+
+    // 错误信息带行列号
+    {
+        JZResult<Table> r = jzParseCsv("a,b\r\n1,2,3\r\n");
+        JZ_TEST_TRUE(r.isError());
+        JZ_TEST_TRUE(r.errorMessage().find("line 2") != std::string::npos);
+    }
+
+    // 7) '#' 不再当注释, 第一列以 # 开头照样是数据
+    {
+        JZResult<Table> r = jzParseCsv("#FF0000,1\r\n#00FF00,2\r\n");
+        JZ_TEST_TRUE(r.isOk());
+        JZ_TEST_EQ(2, (int)r.value().size());
+        JZ_TEST_EQ(std::string("#FF0000"), r.value()[0][0]);
+    }
+
+    // 8) jzReadCsv: 读文件 + 读不到时报错
+    {
+        const std::string path = "jzcsv_test.csv";
+        const char *csvText = "id,name\r\n1,\"hello, world\"\r\n";
+        FILE *f = fopen(path.c_str(), "wb");
+        JZ_TEST_TRUE(f != nullptr);
+        if (!f)
+            return false;
+        fwrite(csvText, 1, strlen(csvText), f);
+        fclose(f);
+
+        JZResult<Table> r = jzReadCsv(path);
+        JZ_TEST_TRUE(r.isOk());
+        JZ_TEST_EQ(2, (int)r.value().size());
+        JZ_TEST_EQ(std::string("hello, world"), r.value()[1][1]);
+
+        remove(path.c_str());
+        JZ_TEST_TRUE(jzReadCsv(path).isError());
+    }
+
+    return true;
+}
+
 int main(int argc, char *argv[])
 {
     JZApplication app;
@@ -605,6 +709,7 @@ int main(int argc, char *argv[])
     suite->addTestCase("pdf_extract", jzdoc_pdf_extract);
     suite->addTestCase("text_markdown", jzdoc_text_markdown);
     suite->addTestCase("api_outline_search", jzdoc_api_outline_search);
+    suite->addTestCase("csv_rfc4180", jzcsv_rfc4180);
     test.addSuite(suite);
 
     return test.run(argc, argv);

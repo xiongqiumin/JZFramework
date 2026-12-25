@@ -183,13 +183,17 @@ void JZSiteModule::onNotFound(JZHttpServerClient *client, const JZHttpRequest &r
         return;
     }
 
-    // 只有 "/" 一个壳入口(路由表里也只有它): 其余深链一律真 404。
-    // ⚠ 别再往这里加别名 —— 加了就得让 spa.js 的 VIEWS 与前端所有 location.replace
-    //   一起认一遍, 少一处就是"服务端说存在、前端说没有"。
-    if (p == "/")
+    // SPA 已知路由回单页壳(app.html, 由 spa.js 按 pathname 渲染), 让用户直接访问/刷新/
+    // 复制链接(如 /login)也能打开; 未知路径仍走下面真 404, 不把写错地址变成静默 200。
+    // 白名单需与 spa.js 的 VIEWS 保持一致。
+    static const char *kPages[] = {"/", "/chat", "/agent", "/manage", "/login", "/register"};
+    for (size_t i = 0; i < sizeof(kPages) / sizeof(kPages[0]); ++i)
     {
-        servePage(client, req, "app.html");
-        return;
+        if (p == kPages[i])
+        {
+            servePage(client, req, "app.html");
+            return;
+        }
     }
 
     const string file = m_ctx->dashboardDir() + "/404.html";

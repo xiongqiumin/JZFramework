@@ -1342,11 +1342,12 @@ bool JZAgentCli::onHubFs(const std::string &op, const jz_hub::FsReqBody &body,
     {
         int64_t maxBytes = body.maxBytes;
         if (maxBytes <= 0)
-            maxBytes = 160 * 1024;      // 网页可用量(调用方一般显式给)
-        if (maxBytes > 200 * 1024)
-            maxBytes = 200 * 1024;      // 包上限的硬顶
+            maxBytes = 160 * 1024;      // 网页预览可用量(调用方一般显式给)
+        if (maxBytes > 8 * 1024 * 1024)
+            maxBytes = 8 * 1024 * 1024; // 控制面单包上限 10MB, 留余量给包头和 path
+        const int64_t offset = body.offset > 0 ? body.offset : 0;
         if (!JZFileOps::readFile(path, maxBytes, out.data, out.size, out.mtime, out.truncated,
-                                 out.error))
+                                 out.error, offset))
             return false;
         out.ok = true;
         return true;

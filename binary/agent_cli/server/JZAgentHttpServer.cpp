@@ -529,7 +529,6 @@ void JZAgentHttpServer::reapTick()
         {
             m_sctx.lastDmReapTick = nowTick;
             m_chatMod->reapDmFiles();
-            m_chatMod->reapTaskFiles();   // 控制台任务文件: 同一条巡检, 同一套 TTL 判定
         }
     }
     // 顺便当 SSE 心跳: 网页靠"20s 收不到任何帧"判断下行断了(前端 EVT_LAST)

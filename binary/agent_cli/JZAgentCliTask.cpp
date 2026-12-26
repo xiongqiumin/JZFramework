@@ -1621,8 +1621,7 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
             "method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
             "check_md5/mkdir/rmdir/rmfile/list_dir。\n"
             "space=group(默认, 当前群的空间, 群里的人能下载) / "
-            "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它) / "
-            "task(本条任务的文件区; 控制台任务的产物落这里)。\n"
+            "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它; 控制台任务也在)。\n"
             "push_* 成功后回包里会给下载链接, **照抄它**写进答复(别自己拼域名)。\n";
         if (m_config.toolGated)
         {
@@ -2691,11 +2690,6 @@ void JZAgentCliTask::onFinished()
 // 公共空间: server 侧 <dataDir>/spaces/public, 是**所有任务**都能读写的空间(不绑群),
 // 用来做文件中转(一边 push, 另一边 pull)。⚠ 与 server 的 kChatPublicSpaceId 必须一致。
 static const char *kCliPublicSpace = "public";
-// 任务文件区: server 侧 <dataDir>/spaces/task/<taskId>, 归属发起它的那条任务
-// (谁发起谁可见), 整目录在 chatTaskFileTtlDays(默认 7 天)后自动删。控制台/脚本任务的
-// 产物落这里 —— 不再挤 public(没归属、没 TTL、名字还骗人)。
-// ⚠ 前缀与 server 的 kChatTaskSpacePrefix 必须一致。
-static const char *kCliTaskSpacePrefix = "task/";
 
 JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName, bool groupOnly)
     : m_task(task)
@@ -2713,9 +2707,8 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName
                  "push_*/pull_*/check_md5 必须给 local, mkdir/rmdir/rmfile/list_dir 不需要。\n");
     if (!groupOnly)
         def.description += "space: group(默认, 当前群的空间; 群里的人可下载) / "
-                           "public(公共空间, 任何任务都能读写, 跨群/跨任务中转文件用它) / "
-                           "task(本条任务的文件区; 控制台任务的产物落这里, 归属发起者且到期自动删)。"
-                           "任务不在群聊里时: 有任务号默认就是 task, 没有才是 public。";
+                           "public(公共空间, 任何任务都能读写, 跨群/跨任务中转文件用它; "
+                           "控制台/脚本任务没有群空间, 默认就是 public)。";
     auto param = [](const std::string &name, const std::string &desc) {
         ParamSchema p;
         p.name = name;
@@ -2729,7 +2722,7 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName
     def.parameters.push_back(param("remote","远端路径"));
     if (!groupOnly)
         def.parameters.push_back(param("space",
-            "group(默认, 当前群) / public(公共空间, 跨任务中转) / task(本条任务的文件区)"));
+            "group(默认, 当前群) / public(公共空间, 跨任务中转; 控制台任务默认)"));
     def.required_parameters.push_back("method");
     setToolDefine(def);
 }
@@ -2766,8 +2759,7 @@ void JZFileSyncTool::call(const ToolCall &params)
         finish(params, false, why);
     };
 
-    // 落到哪个空间: group = 当前群(需要任务在群聊里), public = 公共空间(所有任务都能用),
-    // task = 本条任务的文件区(控制台/脚本任务的归属地, 见 kCliTaskSpacePrefix)。
+    // 落到哪个空间: group = 当前群(需要任务在群聊里), public = 公共空间(所有任务都能用)。
     // bot_file 固定 group: 没有群就报错, 不回退 public, 也够不到节点。
     const string space = m_groupOnly ? string("group") : params.params.get("space", "").asString();
     string spaceId;
@@ -2776,14 +2768,11 @@ void JZFileSyncTool::call(const ToolCall &params)
         if (!m_task->m_publishChannelId.empty())
             spaceId = m_task->m_publishChannelId;
         else if (space.empty())
-            // 没给 space 也没群: 有任务号就落任务文件区(控制台任务的正常归属),
-            // 没有(纯脚本/HTTP 无任务号)才落公共空间。
-            spaceId = m_task->m_taskId.empty() ? kCliPublicSpace
-                      : (kCliTaskSpacePrefix + m_task->m_taskId);
+            spaceId = kCliPublicSpace;   // 没给 space 也没群: 控制台/脚本任务落公共空间
         else
         {
             reject(m_groupOnly ? "bot_file 只能在群聊任务里使用(当前任务没有群空间)"
-                               : "当前任务不在群聊里(控制台/脚本没有群空间), 改用 space=public 或 space=task");
+                               : "当前任务不在群聊里(控制台/脚本没有群空间), 改用 space=public");
             return;
         }
     }
@@ -2796,29 +2785,13 @@ void JZFileSyncTool::call(const ToolCall &params)
         }
         spaceId = kCliPublicSpace;
     }
-    else if (space == "task" || space == "任务")
-    {
-        if (m_groupOnly)
-        {
-            reject("bot_file 只作用于当前群空间(群产物是群资产, 不落任务文件区)");
-            return;
-        }
-        if (m_task->m_taskId.empty())
-        {
-            reject("space=task 需要任务号, 当前任务没有(纯脚本任务请用 space=public)");
-            return;
-        }
-        spaceId = kCliTaskSpacePrefix + m_task->m_taskId;
-    }
     else
     {
-        reject("space 只能是 group / public / task, 收到: " + space);
+        reject("space 只能是 group / public, 收到: " + space);
         return;
     }
     const bool isPublic = (spaceId == kCliPublicSpace);
-    const string spaceName = isPublic ? string("公共空间")
-                            : (spaceId.compare(0, strlen(kCliTaskSpacePrefix), kCliTaskSpacePrefix) == 0
-                                ? string("任务文件区") : string("群空间"));
+    const string spaceName = isPublic ? string("公共空间") : string("群空间");
 
     // remote 直接透传给 FileTrans(拼上当前群的 channelId 前缀), 不做任何校验。
 

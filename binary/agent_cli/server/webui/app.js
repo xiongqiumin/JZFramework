@@ -2398,25 +2398,19 @@ function readFileBase64(file) {
 /* ---------------- 媒体附件（控制台的音频/视频） ----------------
    与"附图"是**两条不同的路**, 别混:
      图片 → data URL 直接进任务请求的 images 字段, 喂给多模态模型(vision)看图;
-     音视频 → 太大(一条 10MB 视频 base64 后 13MB), 先传到**任务文件区**
-              (/api/space/files/upload, channelId=task/<taskId>), 请求里只带**相对路径**
+     音视频 → 太大(一条 10MB 视频 base64 后 13MB), 先传到公共空间
+              (/api/space/files/upload, channelId=public), 请求里只带**相对路径**
               (media 字段)。
-   播放时直接指 /space/task/<taskId>/<path> —— 服务端那条接口已支持 Range(拖进度条) +
-   正确的 Content-Type。模型吃不进音视频, 所以 server 只把它"有什么文件、在哪"写进 prompt。
-
-   为什么是 task/<taskId> 而不是 public: public 是"任何任务都能读写"的中转区, 没有归属
-   也没有 TTL, 语音 wav/截图/录屏堆在里面只增不减。挂到任务上之后: 谁发起的任务谁看得到
-   (chatCanSeeSpace 按 submitterId 判), 且整目录在 chatTaskFileTtlDays(默认 7 天)后自动删。 */
+   播放时直接指 /space/public/<path> —— 服务端那条接口已支持 Range(拖进度条) +
+   正确的 Content-Type。模型吃不进音视频, 所以 server 只把它"有什么文件、在哪"写进 prompt。 */
 const MEDIA_MAX = 24 * 1024 * 1024;   // 与 /api/space/files/upload 的单次上限对齐
 const MEDIA_COUNT_MAX = 4;            // 与群聊的 kChatMaxAttachments 同量级
 let PENDING_MEDIA = [];               // [{kind, path, name, size, mime, dur, space}] (已上传)
 
-/* 这次上传要落到哪个空间: 选中了任务就落它的文件区(task/<taskId>), 没选(新建任务)
-   就先落 public —— 任务号要等 POST 回来才知道, 而上传发生在发送之前。
-   ⚠ 这是个已知缺口: 新建任务的附件落在 public, 之后不会搬走。要彻底解决得等
-   taskId 定了再传(即"先建任务再传文件"), 目前按简单口径走。 */
+/* 媒体附件统一落公共空间(不绑任务/没有任务文件区), 上传发生在任务创建前, 也只有
+   public 这条路不依赖 taskId。 */
 function mediaSpaceId() {
-  return AG.sel ? 'task/' + AG.sel : 'public';
+  return 'public';
 }
 
 /* 附件的播放/下载地址: 按它自带的 space 拼(/space/<space>/<path>), 老数据没有 space
@@ -2904,6 +2898,15 @@ async function purgeGoalSaved() {
     if (GOAL_MAX_SETTING_OLD in d) await saveUserSetting(GOAL_MAX_SETTING_OLD, null, true);
   } catch (e) { /* 服务端清不掉就算了 */ }
 }
+/* Goal 弹窗的模型下拉: 候选与主界面一致, 默认跟随当前所选(不另存, 一次填一次用) */
+function renderGoalModelOptions() {
+  const sel = $('fGoalModel');
+  if (!sel) return;
+  const saved = selectedModel();
+  sel.innerHTML = [''].concat(modelOptions()).map(n =>
+    '<option value="' + esc(n) + '"' + (n === saved ? ' selected' : '') + '>'
+    + (n ? esc(n) : '默认（跟随配置）') + '</option>').join('');
+}
 async function openSettings() {
   const dlg = $('dlgSettings');
   const fGoal = $('fGoal');
@@ -2912,6 +2915,7 @@ async function openSettings() {
   // 每次都从空白开始: 不回填上次的目标, 迭代次数用默认值
   if (fGoal) fGoal.value = '';
   if (fMax) fMax.value = String(GOAL_MAX_DEFAULT);
+  renderGoalModelOptions();
   if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
   else dlg.setAttribute('open', '');
   purgeGoalSaved();   // 顺手删老版本记录(不阻塞弹窗)
@@ -2924,6 +2928,7 @@ let GOAL_LOCK = false;
 async function saveSettings() {
   const fGoal = $('fGoal');
   const fMax = $('fGoalMaxIter');
+  const fModel = $('fGoalModel');
   const goal = fGoal ? fGoal.value.trim() : '';
   if (!goal) { setGoalMsg('请先填写 Goal 目标'); if (fGoal) fGoal.focus(); return; }
   if (!AG.id) { setGoalMsg('还没有选中 agent'); return; }
@@ -2940,6 +2945,7 @@ async function saveSettings() {
     const r = await sendMessage({
       agentId: AG.id,
       prompt: goal,
+      modelName: fModel ? (fModel.value || '').trim() : selectedModel(),
       verifyMode: 'llm',
       maxVerifyRounds: maxIter,
       rootDir: workdir(),
@@ -3570,6 +3576,7 @@ function initChatPage() {
         else if (act === 'new-file') openNewDlg('file');
         else if (act === 'rename') openRenameDlg(CTX.path);
         else if (act === 'delete') deleteEntry(CTX.path, CTX.isDir);
+        else if (act === 'download') downloadWorkspaceFile(CTX.path);
         hideCtxMenu();
       };
     });
@@ -3796,11 +3803,16 @@ function showCtxMenu(ev, path, isDir) {
   if (!m) return;
   CTX.path = path || '';
   CTX.isDir = !!isDir;
-  // "新建"只对目录有意义(在文件上新建是没道理的)
+  // "新建"只对目录有意义(在文件上新建是没道理的); "下载"只对文件有意义
   m.querySelectorAll('[data-act="new-dir"],[data-act="new-file"],[data-sep]').forEach(el => {
     if (CTX.isDir) el.removeAttribute('hidden');
     else el.setAttribute('hidden', '');
   });
+  const dlBtn = m.querySelector('[data-act="download"]');
+  if (dlBtn) {
+    if (CTX.isDir) dlBtn.setAttribute('hidden', '');
+    else dlBtn.removeAttribute('hidden');
+  }
   // 粘贴只在剪贴板有当前工作区项目时可用; 目标 = 右键的目录, 或右键文件的父目录
   const pasteBtn = m.querySelector('[data-act="paste"]');
   if (pasteBtn) {
@@ -3822,6 +3834,22 @@ function showCtxMenu(ev, path, isDir) {
 function hideCtxMenu() {
   const m = $('ctxMenu');
   if (m) m.classList.add('hidden');
+}
+
+/* 工作区文件下载: 把文件绝对路径映射成 /api/fs/raw 的下载链接。
+   服务端按 Range 经控制面发 fsReq read 给 cli 分块取回再下发, 不落中转文件;
+   同一条路也支持 Range/预览(网页直接查看、音视频拖进度条天然可用)。 */
+function downloadWorkspaceFile(path) {
+  if (!path || CTX.isDir) return;
+  const q = ['path=' + encodeURIComponent(path), 'download=1'];
+  if (AG.id) q.push('agentId=' + encodeURIComponent(AG.id));
+  q.push('name=' + encodeURIComponent(baseName(path)));
+  const a = document.createElement('a');
+  a.href = api('fs/raw') + '?' + q.join('&');
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 /* 主机列表「最近目录」右键菜单 */

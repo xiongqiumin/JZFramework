@@ -301,6 +301,7 @@ message FsReqBody
     string path;
     string defaultDir;
     int64 maxBytes;
+    int64 offset;       // read: 从文件第几字节开始读(支持 Range/下载)
     string root;
     string dir;
     string name;

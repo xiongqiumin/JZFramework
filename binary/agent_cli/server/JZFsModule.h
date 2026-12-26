@@ -66,6 +66,20 @@ public:
     std::string chatSpaceAbs(const std::string &channelId, const std::string &rel) const;
 
 private:
+    // Range/下载的分块拉取状态(仅 kind=="raw"): 经 fsReq read offset 续传, 不落中转文件
+    struct RawState
+    {
+        std::string path;
+        std::string name;
+        bool download = false;         // true = 强制 attachment, false = 能预览就 inline
+        int phase = 0;                 // 0=首段探总长, 1=按区间拉数据块
+        int rangeMode = 0;             // 0=无 Range, 1=a-b/a-, 2=后缀 -N
+        int64_t a = 0, b = -1;         // Range 原始解析值
+        int64_t start = 0, end = -1;   // 结合总长算出的绝对区间(含)
+        int64_t total = 0;
+        std::string acc;               // 从 start 起已连续拉取的字节
+        int64_t next() const { return start + (int64_t)acc.size(); }
+    };
     struct PendingFs
     {
         std::string agentId;
@@ -74,24 +88,32 @@ private:
         std::string kind;              // "json" = 结构化结果; "raw" = 文件原始字节
         int64_t deadline = 0;          // tick 计数, 超时回 504
         std::string acceptEncoding;    // 异步回包按提交方的 Accept-Encoding 压缩
+        RawState raw;
     };
     std::map<std::string, PendingFs> m_pendingFs;   // reqId -> 等待中的 HTTP 请求
     int m_fsSeq = 0;
 
     bool fsForward(const std::string &agentId, const std::string &op, const Json::Value &body,
                    JZHttpServerClient *client, const std::string &kind, std::string &error,
-                   const std::string &acceptEncoding = std::string());
+                   const std::string &acceptEncoding = std::string(),
+                   const PendingFs *pending = nullptr);
+    // 拉一块工作区文件: 经 fsRoute(指定 agent 走网络, 否则本机直读), 结果进 onRawChunk
+    void fsRawFetch(PendingFs &p, int64_t offset, int64_t maxBytes, const JZHttpRequest *req);
+    // raw 分块续传: 收到一段后决定继续拉下一段还是回最终 HTTP 响应
+    void onRawChunk(PendingFs &p, bool ok, const std::string &data,
+                    int64_t total, int64_t mtime, const std::string &error);
     // 决定这次文件操作在哪台机器上执行:
-    //   0 = 本机(内置 agent / 没指定 agentId) —— 调用方继续本地执行
-    //   1 = 已转给远端 cli, 等 fsRes 回包(调用方直接 return)
+    //   0 = 本机(没指定 agentId) —— 调用方继续本地执行
+    //   1 = 已转给 cli, 等 fsRes 回包(调用方直接 return)
     //   2 = 已经回过错误(agent 不在线 / cli 太旧), 调用方直接 return
-    int fsRoute(JZHttpServerClient *client, const JZHttpRequest &req, const std::string &agentId,
-                const std::string &op, const Json::Value &body, const std::string &kind);
+    // req 可空(raw 续传时原请求已销毁), 为空时报错走 respondJsonAsync、acceptEncoding 取 pending。
+    int fsRoute(JZHttpServerClient *client, const JZHttpRequest *req, const std::string &agentId,
+                const std::string &op, const Json::Value &body, const std::string &kind,
+                const PendingFs *pending = nullptr);
 
     bool chatAgentInChannel(const std::string &channelId, const std::string &agentId) const;
     bool buildGroupInfo(const std::string &channelId, Json::Value &info, std::string &error) const;
-    // 群文件空间可见性: "public" 是公共空间(登录即可), "task/<taskId>" 是控制台任务文件区,
-    // 其余等价于 chatCanSeeChannel。
+    // 群文件空间可见性: "public" 是公共空间(登录即可), 其余等价于 chatCanSeeChannel。
     bool chatCanSeeSpace(const JZChatSession &s, const std::string &channelId,
                          std::string &spaceId) const;
 };

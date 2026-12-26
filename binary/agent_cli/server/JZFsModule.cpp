@@ -26,7 +26,6 @@
 using namespace std;
 
 const char *kChatPublicSpaceId = "public";
-const char *kChatTaskSpacePrefix = "task/";
 
 // 群空间目录扫描: 递归列出 <dir> 下所有文件, rel 是相对群目录的路径("default/x.html")。
 // left 是剩余条数预算(调用方给的硬上限), 到 0 就停 —— 结果要进提示词, 不能无界。
@@ -83,7 +82,7 @@ JZFsModule::~JZFsModule()
 // ---------------------------------------------------------------------------
 bool JZFsModule::fsForward(const string &agentId, const string &op, const Json::Value &body,
                            JZHttpServerClient *client, const string &kind, string &error,
-                           const string &acceptEncoding)
+                           const string &acceptEncoding, const PendingFs *pending)
 {
     error.clear();
 
@@ -107,6 +106,7 @@ bool JZFsModule::fsForward(const string &agentId, const string &op, const Json::
         if (!full.isMember("path")) full["path"] = "";
         if (!full.isMember("defaultDir")) full["defaultDir"] = "";
         if (!full.isMember("maxBytes")) full["maxBytes"] = (Json::Int64)0;
+        if (!full.isMember("offset")) full["offset"] = (Json::Int64)0;
         if (!full.isMember("root")) full["root"] = "";
         if (!full.isMember("dir")) full["dir"] = "";
         if (!full.isMember("name")) full["name"] = "";
@@ -120,17 +120,19 @@ bool JZFsModule::fsForward(const string &agentId, const string &op, const Json::
         }
     }
 
-    PendingFs p;
+    PendingFs p = pending ? *pending : PendingFs();
     p.op = op;
     p.agentId = agentId;
     p.client = client;
     p.kind = kind;
     p.acceptEncoding = acceptEncoding;
-    p.deadline = JZPlatform::getTickCountMs() + 8000;   // 远端 cli 可能正在跑任务, 给 8s
+    p.deadline = JZPlatform::getTickCountMs() + 15000;  // 远端 cli 可能正在跑任务或分块读, 给 15s
     m_pendingFs[req.reqId] = p;
 
-    // 提交方提前断开: 只丢回包通道, 别把悬空指针留到回包那一刻
-    if (client)
+    // 提交方提前断开: 只丢回包通道, 别把悬空指针留到回包那一刻。
+    // raw 续传沿用首次挂的监视(它遍历整个 m_pendingFs, 覆盖新 reqId), 不重复连。
+    const bool isContinuation = pending && pending->kind == "raw" && pending->raw.phase > 0;
+    if (client && !isContinuation)
     {
         connect(static_cast<JZSignal<JZObject*>*>(&client->sigDestroyed), this, [this](JZObject *obj)
         {
@@ -146,25 +148,40 @@ bool JZFsModule::fsForward(const string &agentId, const string &op, const Json::
     return true;
 }
 
-int JZFsModule::fsRoute(JZHttpServerClient *client, const JZHttpRequest &req,
+int JZFsModule::fsRoute(JZHttpServerClient *client, const JZHttpRequest *req,
                         const string &agentId, const string &op, const Json::Value &body,
-                        const string &kind)
+                        const string &kind, const PendingFs *pending)
 {
+    // 统一的报错出口: 有 req 走同步 JSON, 续传时 req 已销毁走异步 buffer
+    auto fail = [&](int code, const string &msg)
+    {
+        if (req)
+            respondJson(client, *req, code, Json::Value(msg));
+        else
+        {
+            Json::Value e(Json::objectValue);
+            e["error"] = msg;
+            respondJsonAsync(client, code, e, pending ? pending->acceptEncoding : string());
+        }
+    };
     // 没指定 agent: 文件就在 server 本机, 直接读盘
     if (agentId.empty())
         return 0;
 
     // 指定了 agent 就必须在**它那台机器**上执行: 离线不能悄悄回落到 server 本机的同名路径
+    // (内置/外置 cli 都是经 hub 连上来的, 一视同仁走同一条 fsForward)
     if (m_ctx->cliLink->connOf(agentId) == 0)
     {
-        respondJson(client, req, 503, Json::Value("agent 不在线: " + agentId));
+        fail(503, "agent 不在线: " + agentId);
         return 2;
     }
 
+    const string acceptEncoding = req ? req->header("Accept-Encoding")
+                                      : (pending ? pending->acceptEncoding : string());
     string error;
-    if (!fsForward(agentId, op, body, client, kind, error, req.header("Accept-Encoding")))
+    if (!fsForward(agentId, op, body, client, kind, error, acceptEncoding, pending))
     {
-        respondJson(client, req, 503, Json::Value(error));
+        fail(503, error);
         return 2;
     }
     return 1;                        // 已转发, 等 fsRes 回包
@@ -182,28 +199,17 @@ void JZFsModule::onHubFsRes(const JZHubPackFsRes &res)
 
     const string body(res.body.constData(), res.body.size());
 
+    if (p.kind == "raw")
+    {
+        onRawChunk(p, res.ok, body, (int64_t)res.size, (int64_t)res.mtime, res.error);
+        return;
+    }
+
     if (!res.ok)
     {
         Json::Value e(Json::objectValue);
         e["error"] = res.error.empty() ? string("远端文件操作失败") : res.error;
         respondJsonAsync(p.client, 404, e, p.acceptEncoding);
-        return;
-    }
-
-    if (p.kind == "raw")
-    {
-        // 与本地 /api/fs/raw 完全一样的响应形状(前端按 X-File-Size 判断截断)
-        JZHttpRespone resp;
-        resp.setStatusCode(200);
-        resp.setContentType("application/octet-stream");
-        resp.setHeader("Cache-Control", "no-store");
-        resp.setHeader("X-File-Size", to_string((long long)res.size));
-        resp.setHeader("X-File-Mtime", to_string((long long)res.mtime));
-        if (res.truncated)
-            resp.setHeader("X-File-Truncated", "1");
-        resp.setBody(body);
-        resp.applyContentEncoding(p.acceptEncoding);
-        p.client->response(resp.toByteArray());
         return;
     }
 
@@ -279,7 +285,7 @@ void JZFsModule::onApiFs(JZHttpServerClient *client, const JZHttpRequest &req)
         Json::Value body(Json::objectValue);
         body["path"] = path;
         body["defaultDir"] = string();
-        if (fsRoute(client, req, agentId, "list", body, "json") != 0)
+        if (fsRoute(client, &req, agentId, "list", body, "json") != 0)
             return;
     }
 
@@ -325,41 +331,230 @@ void JZFsModule::onApiFs(JZHttpServerClient *client, const JZHttpRequest &req)
     respondJson(client, req, 200, j);
 }
 
+// 工作区文件字节通道常量: 远端每次 fsReq read 一块, 受控制面单包 10MB 约束留足余量。
+static const int64_t kFsRawProbe = 512 * 1024;   // 首段探总长(预览一次给够)
+static const int64_t kFsRawChunk = 4 * 1024 * 1024;  // 下载/Range 续传每块
+
+static string fsRawContentType(const string &path)
+{
+    const string lower = str_toLower(path);
+    auto endsWith = [&lower](const char *suffix)
+    {
+        const size_t n = strlen(suffix);
+        return lower.size() >= n && lower.compare(lower.size() - n, n, suffix) == 0;
+    };
+    if (endsWith(".html") || endsWith(".htm")) return "text/html; charset=utf-8";
+    if (endsWith(".js")) return "text/javascript; charset=utf-8";
+    if (endsWith(".css")) return "text/css; charset=utf-8";
+    if (endsWith(".json")) return "application/json; charset=utf-8";
+    if (endsWith(".txt") || endsWith(".md")) return "text/plain; charset=utf-8";
+    if (endsWith(".csv")) return "text/csv; charset=utf-8";
+    if (endsWith(".png")) return "image/png";
+    if (endsWith(".jpg") || endsWith(".jpeg")) return "image/jpeg";
+    if (endsWith(".svg")) return "image/svg+xml";
+    if (endsWith(".gif")) return "image/gif";
+    if (endsWith(".webp")) return "image/webp";
+    if (endsWith(".pdf")) return "application/pdf";
+    if (endsWith(".zip")) return "application/zip";
+    if (endsWith(".gz") || endsWith(".tar.gz")) return "application/gzip";
+    if (endsWith(".mp3")) return "audio/mpeg";
+    if (endsWith(".m4a")) return "audio/mp4";
+    if (endsWith(".wav")) return "audio/wav";
+    if (endsWith(".mp4")) return "video/mp4";
+    if (endsWith(".webm")) return "video/webm";
+    return "application/octet-stream";
+}
+
+static bool fsRawInlineOk(const string &ctype)
+{
+    return ctype.compare(0, 6, "image/") == 0 || ctype.compare(0, 6, "audio/") == 0 ||
+           ctype.compare(0, 6, "video/") == 0 || ctype.compare(0, 5, "text/") == 0 ||
+           ctype == "application/pdf" || ctype == "application/json";
+}
+
+// 解析 Range 头: 返回 0=无/无效(全量), 1=有效(start-end), 2=后缀 -N
+// 结合 total 后算出真正的 [start, end]; start>=total 时由调用方回 416。
+static int fsRawParseRange(const string &range, int64_t &a, int64_t &b)
+{
+    if (range.size() < 6 || range.compare(0, 6, "bytes=") != 0)
+        return 0;
+    const string spec = range.substr(6);
+    if (spec.find(',') != string::npos)     // 多范围不支持: 回退全量
+        return 0;
+    const size_t dash = spec.find('-');
+    if (dash == string::npos)
+        return 0;
+    const string sStart = spec.substr(0, dash);
+    const string sEnd = spec.substr(dash + 1);
+    if (sStart.empty())
+    {
+        const int64_t n = atoll(sEnd.c_str());
+        if (n <= 0) return 0;
+        a = n; b = -1;
+        return 2;
+    }
+    a = atoll(sStart.c_str());
+    if (a < 0) return 0;
+    b = sEnd.empty() ? -1 : atoll(sEnd.c_str());
+    return 1;
+}
+
+// 结合总长把 Range 原始解析值(mode/a/b)换算成绝对区间 [start, end](含)。
+// 返回 false 表示区间越界(调用方回 416)。
+static bool fsRawResolveRange(int mode, int64_t a, int64_t b, int64_t total,
+                              int64_t &start, int64_t &end)
+{
+    if (mode == 0) { start = 0; end = total - 1; }
+    else if (mode == 1) { start = a; end = b < 0 ? total - 1 : std::min(b, total - 1); }
+    else { start = std::max<int64_t>(0, total - a); end = total - 1; }
+    return total > 0 && start < total && end >= start;
+}
+
+// 拼最终响应(200 全量 / 206 Range): 支持字节续传, 网页既能下载也能直接预览/播放(拖进度条)。
+static void fsRawRespond(JZHttpServerClient *client, const string &data, const string &path,
+                         const string &name, int64_t total, int64_t mtime, int64_t start,
+                         int64_t end, bool isRange, bool download, bool truncated)
+{
+    const string ctype = fsRawContentType(path);
+    JZHttpRespone resp;
+    resp.setStatusCode(isRange ? 206 : 200);
+    resp.setContentType(ctype);
+    resp.setHeader("Cache-Control", "no-store");
+    resp.setHeader("Accept-Ranges", "bytes");
+    resp.setHeader("X-File-Size", to_string(total));
+    resp.setHeader("X-File-Mtime", to_string(mtime));
+    if (truncated)
+        resp.setHeader("X-File-Truncated", "1");
+    if (isRange)
+        resp.setHeader("Content-Range",
+                       "bytes " + to_string(start) + "-" + to_string(end) + "/" + to_string(total));
+    string safeName = name.empty() ? path : name;
+    for (char &c : safeName)
+        if (c == '"' || c == '\r' || c == '\n' || c == '\\') c = '_';
+    resp.setHeader("Content-Disposition",
+                   (download || !fsRawInlineOk(ctype))
+                       ? ("attachment; filename=\"" + safeName + "\"")
+                       : "inline");
+    resp.setBody(data);
+    client->response(resp.toByteArray());
+}
+
+// 拉一块工作区文件: 与其他 fs 接口一样走 fsRoute —— 指定 agent(内置/外置不区分)走网络,
+// 未指定则直读 server 本机盘; 结果统一进 onRawChunk。
+void JZFsModule::fsRawFetch(PendingFs &p, int64_t offset, int64_t maxBytes,
+                            const JZHttpRequest *req)
+{
+    const RawState &r = p.raw;
+    Json::Value body(Json::objectValue);
+    body["path"] = r.path;
+    body["offset"] = (Json::Int64)offset;
+    body["maxBytes"] = (Json::Int64)maxBytes;
+    const int rc = fsRoute(p.client, req, p.agentId, "read", body, "raw", &p);
+    if (rc != 0)
+        return;                     // 已转发等 fsRes, 或已回错误
+
+    // 本机(没指定 agent): 直接读盘, 与远端走同一套 onRawChunk
+    string data, error;
+    int64_t size = 0, mtime = 0;
+    bool truncated = false;
+    const bool ok = JZFileOps::readFile(r.path, maxBytes, data, size, mtime, truncated,
+                                        error, offset);
+    onRawChunk(p, ok, data, size, mtime, error);
+}
+
+void JZFsModule::onRawChunk(PendingFs &p, bool ok, const string &data,
+                            int64_t total, int64_t mtime, const string &error)
+{
+    if (!ok)
+    {
+        Json::Value e(Json::objectValue);
+        e["error"] = error.empty() ? string("工作区文件读取失败") : error;
+        respondJsonAsync(p.client, 404, e, p.acceptEncoding);
+        return;
+    }
+
+    RawState &r = p.raw;
+    const bool isRange = r.rangeMode != 0;
+    if (r.phase == 0)
+    {
+        // 首段拿到文件总长, 结合 Range 算出绝对区间
+        r.total = total;
+        r.phase = 1;
+        if (!fsRawResolveRange(r.rangeMode, r.a, r.b, total, r.start, r.end))
+        {
+            if (total <= 0)
+                fsRawRespond(p.client, "", r.path, r.name, 0, mtime, 0, -1, false,
+                             r.download, false);
+            else
+            {
+                JZHttpRespone resp;
+                resp.setStatusCode(416);
+                resp.setHeader("Content-Range", "bytes */" + to_string(total));
+                p.client->response(resp.toByteArray());
+            }
+            return;
+        }
+        // 预览(无 Range 且非下载): 首段够预览即可, 不把整份大文件拉回来
+        const bool previewOnly = !isRange && !r.download && (int64_t)data.size() < total;
+        if (previewOnly)
+            r.end = r.start + (int64_t)data.size() - 1;
+        // 首段若正好覆盖起点, 直接收下, 省一次往返(按 end 截断, 避免小区间 Range 收超)
+        if (r.start == 0 && !data.empty())
+        {
+            const int64_t take = std::min<int64_t>((int64_t)data.size(), r.end - r.start + 1);
+            r.acc = data.substr(0, (size_t)take);
+        }
+        if (r.next() > r.end)
+        {
+            fsRawRespond(p.client, r.acc, r.path, r.name, total, mtime, r.start, r.end,
+                         isRange, r.download, previewOnly);
+            return;
+        }
+    }
+    else
+    {
+        r.acc += data;
+    }
+
+    if (r.next() <= r.end && !data.empty())
+    {
+        // 还有区间没拉完: 带上同一份 raw 状态再拉一块(续传时原 req 已销毁)
+        fsRawFetch(p, r.next(), std::min<int64_t>(kFsRawChunk, r.end - r.next() + 1), nullptr);
+        return;
+    }
+
+    fsRawRespond(p.client, r.acc, r.path, r.name, r.total, mtime, r.start, r.end,
+                 isRange, r.download, false);
+}
+
 void JZFsModule::onApiFsRaw(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     SlowReqGuard slow("api/fs/raw");
 
     const string agentId = req.queryParam("agentId");
     const string path = req.queryParam("path");
-
+    const string name = req.queryParam("name");
+    if (path.empty())
     {
-        Json::Value body(Json::objectValue);
-        body["path"] = path;
-        body["maxBytes"] = (Json::Int64)(160 * 1024);   // 控制面单包 10MB, 这里按网页能用的量留余量
-        if (fsRoute(client, req, agentId, "read", body, "raw") != 0)
-            return;
-    }
-
-    static const int kMax = 1024 * 1024;      // 本机: 最多给前端 1MB
-    string data, error;
-    int64_t size = 0, mtime = 0;
-    bool truncated = false;
-    if (!JZFileOps::readFile(path, kMax, data, size, mtime, truncated, error))
-    {
-        respondJson(client, req, 404, Json::Value(error));
+        respondJson(client, req, 400, Json::Value("缺少 path"));
         return;
     }
 
-    JZHttpRespone resp;
-    resp.setStatusCode(200);
-    resp.setContentType("application/octet-stream");
-    resp.setHeader("Cache-Control", "no-store");
-    resp.setHeader("X-File-Size", to_string(size));
-    resp.setHeader("X-File-Mtime", to_string(mtime));
-    if (truncated)
-        resp.setHeader("X-File-Truncated", "1");
-    resp.setBody(data);
-    client->response(resp, req);
+    int64_t a = 0, b = -1;
+    PendingFs p;
+    p.agentId = agentId;
+    p.client = client;
+    p.kind = "raw";
+    p.acceptEncoding = req.header("Accept-Encoding");
+    p.raw.path = path;
+    p.raw.name = name;
+    p.raw.download = req.queryParam("download") == "1";
+    p.raw.rangeMode = fsRawParseRange(req.header("Range"), a, b);
+    p.raw.a = a;
+    p.raw.b = b;
+
+    // 首段探总长, 后续 onRawChunk 按 Range/整文件续传, 全程不落中转文件
+    fsRawFetch(p, 0, kFsRawProbe, &req);
 }
 
 // 新建: POST /api/fs/create {agentId?, root, dir, name, kind}
@@ -379,7 +574,7 @@ void JZFsModule::onApiFsCreate(JZHttpServerClient *client, const JZHttpRequest &
     }
 
     const string agentId = body.get("agentId", "").asString();
-    if (fsRoute(client, req, agentId, "create", body, "json") != 0)
+    if (fsRoute(client, &req, agentId, "create", body, "json") != 0)
         return;
 
     const bool isDir = body.get("kind", "dir").asString() != "file";
@@ -409,7 +604,7 @@ void JZFsModule::onApiFsRename(JZHttpServerClient *client, const JZHttpRequest &
     }
 
     const string agentId = body.get("agentId", "").asString();
-    if (fsRoute(client, req, agentId, "rename", body, "json") != 0)
+    if (fsRoute(client, &req, agentId, "rename", body, "json") != 0)
         return;
 
     string outPath, error;
@@ -444,7 +639,7 @@ void JZFsModule::onApiFsOp(JZHttpServerClient *client, const JZHttpRequest &req)
     }
 
     const string agentId = body.get("agentId", "").asString();
-    if (fsRoute(client, req, agentId, op, body, "json") != 0)
+    if (fsRoute(client, &req, agentId, op, body, "json") != 0)
         return;
 
     // 本机(内置 cli / 没指定 agentId): 直接落盘; 远端已由 fsRoute 异步转发。
@@ -493,7 +688,7 @@ void JZFsModule::onApiFsDelete(JZHttpServerClient *client, const JZHttpRequest &
     }
 
     const string agentId = body.get("agentId", "").asString();
-    if (fsRoute(client, req, agentId, "delete", body, "json") != 0)
+    if (fsRoute(client, &req, agentId, "delete", body, "json") != 0)
         return;
 
     string error;
@@ -903,27 +1098,6 @@ bool JZFsModule::chatCanSeeSpace(const JZChatSession &s, const string &channelId
         spaceId = kChatPublicSpaceId;
         return s.valid;
     }
-    if (channelId.compare(0, strlen(kChatTaskSpacePrefix), kChatTaskSpacePrefix) == 0)
-    {
-        // 任务文件区: 归属由**任务记录**决定(谁发起的任务, 文件就是谁的)。
-        // admin 兜底可见(排障时要能打开任何一条任务的产物)。
-        const string taskId = channelId.substr(strlen(kChatTaskSpacePrefix));
-        if (taskId.empty())
-            return false;
-        const JZAgentCliServer::TaskRecord *rec =
-            m_ctx->cliLink ? m_ctx->cliLink->findTask(taskId) : nullptr;
-        if (!rec)
-            return s.isAdmin();               // 任务记录已删: admin 仍能下载残留文件
-        if (s.isAdmin())
-        {
-            spaceId = channelId;
-            return true;
-        }
-        const bool ok = (!rec->submitterId.empty() && rec->submitterId == s.userId);
-        if (ok)
-            spaceId = channelId;
-        return ok;
-    }
     return m_srv->chat()->chatCanSeeChannel(s, channelId, spaceId);
 }
 
@@ -1145,49 +1319,28 @@ void JZFsModule::onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &re
     string rest = req.path();
     if (rest.compare(0, 7, "/space/") == 0)
         rest = rest.substr(7);
-    // 任务文件区的 channelId 本身带一个斜杠("task/<taskId>"): 先把它整段取出来,
-    // 否则 "task" 会被当成 channelId、"<taskId>" 被当成 space 名。
-    const size_t taskAt = rest.compare(0, strlen(kChatTaskSpacePrefix), kChatTaskSpacePrefix);
-    string channelId, sub;
-    if (taskAt == 0)
+    const size_t p1 = rest.find('/');
+    if (p1 == string::npos)
     {
-        const size_t p = rest.find('/', strlen(kChatTaskSpacePrefix));
-        if (p == string::npos)
-        {
-            respondText(client, req, 404, "路径不完整");
-            return;
-        }
-        channelId = rest.substr(0, p);            // "task/<taskId>"
-        sub = rest.substr(p + 1);
+        respondText(client, req, 404, "路径不完整");
+        return;
     }
-    else
-    {
-        const size_t p1 = rest.find('/');
-        if (p1 == string::npos)
-        {
-            respondText(client, req, 404, "路径不完整");
-            return;
-        }
-        channelId = rest.substr(0, p1);
-        sub = rest.substr(p1 + 1);
-    }
+    const string channelId = rest.substr(0, p1);
+    const string sub = rest.substr(p1 + 1);
     if (channelId.empty() || sub.empty())
     {
         respondText(client, req, 404, "路径不完整");
         return;
     }
 
-    // 群成员 / 管理员才能下载(与聊天可见性同一套判定); 公共空间("public")登录即可;
-    // 任务文件区("task/<taskId>")只有发起者或 admin(见 chatCanSeeSpace)。
+    // 群成员 / 管理员才能下载(与聊天可见性同一套判定); 公共空间("public")登录即可。
     string spaceId;
     if (!chatCanSeeSpace(s, channelId, spaceId))
     {
         respondText(client, req, 403,
                     channelId == kChatPublicSpaceId
                         ? "没有权限下载公共空间文件(先登录)"
-                        : (channelId.compare(0, strlen(kChatTaskSpacePrefix), kChatTaskSpacePrefix) == 0
-                            ? "没有权限下载该任务的产物(仅发起者或管理员)"
-                            : "没有权限下载该群文件(仅群成员或管理员)"));
+                        : "没有权限下载该群文件(仅群成员或管理员)");
         return;
     }
 

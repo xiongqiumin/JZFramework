@@ -112,7 +112,7 @@ public:
     // 单聊文件过期清理(5s 巡检里按小时节流)
     void reapDmFiles();
     // 控制台任务文件过期清理(同一条巡检, 同一套 TTL 判定)
-    void reapTaskFiles();
+
     // 常连断开宽限期到点: 确认离线并推送
     void flushUserOfflineStates();
 

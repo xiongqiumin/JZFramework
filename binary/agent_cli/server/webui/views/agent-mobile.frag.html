@@ -172,6 +172,10 @@
         placeholder="填写目标，例如：修复某功能并让测试全部通过"></textarea>
     </div>
     <div class="jz-field">
+      <label for="fGoalModel">本次 Goal 使用的模型</label>
+      <select id="fGoalModel" class="jz-input"></select>
+    </div>
+    <div class="jz-field">
       <label for="fGoalMaxIter">最大迭代次数</label>
       <input id="fGoalMaxIter" class="jz-input" type="number" min="1" max="100" step="1" value="10">
       <p class="cs-note">Goal 复用 cli 的 verify 子代理：每轮结束由独立评测判断目标是否达成，
@@ -203,6 +207,7 @@
   <button type="button" data-act="clip-cut" role="menuitem">剪切</button>
   <button type="button" data-act="paste" role="menuitem" hidden>粘贴</button>
   <button type="button" data-act="delete" class="ctx-menu__danger" role="menuitem">删除</button>
+  <button type="button" data-act="download" role="menuitem" hidden>下载</button>
   <span class="ctx-menu__sep" role="separator"></span>
   <button type="button" data-act="copy" role="menuitem">复制路径</button>
   <button type="button" data-act="copy-rel" role="menuitem">复制相对路径</button>

@@ -2629,62 +2629,6 @@ void JZChatModule::reapDmFiles()
     }
 }
 
-// ---------------------------------------------------------------------------
-// 控制台任务文件的过期清理
-//   与 reapDmFiles 同一套语义, 只是根目录不同: <dataDir>/spaces/task/ 下面每个
-//   <taskId> 一个目录。判定同样用**文件 mtime**(磁盘事实): 任务里还在上传/合成就留着。
-//   为什么任务目录也要过期: 任务只增不减, 不清的话 spaces/task/ 会无限膨胀; 而控制台
-//   的文件是"这一轮的临时料"(语音 wav、截图、录屏), 一周没人点开就等于用完。
-//   群空间不动(群资产); public 也不动(它是中转区, 由使用方自己清)。
-// ---------------------------------------------------------------------------
-void JZChatModule::reapTaskFiles()
-{
-    if (!m_ctx->cliLink)
-        return;
-    const int ttlDays = m_ctx->config.http.chatTaskFileTtlDays;
-    if (ttlDays <= 0)
-        return;                          // <=0 = 永不清理(关掉这个功能)
-
-    const string base = m_ctx->cliLink->spaceRootDir() + "/" + kChatTaskSpacePrefix;
-    JZDir baseDir(base);
-    if (!baseDir.exists())
-        return;
-
-    const int64_t nowMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
-    const int64_t ttlMs = (int64_t)ttlDays * 24 * 3600 * 1000;
-    vector<JZFileInfo> entries = baseDir.entryInfoList(JZDir::Dirs | JZDir::NoDotAndDotDot);
-    for (size_t i = 0; i < entries.size(); ++i)
-    {
-        const string root = entries[i].filePath();
-        // 整棵子树里最新的 mtime: 还有人在传/改文件就整个目录留着
-        int64_t newest = 0;
-        vector<string> stack;
-        stack.push_back(root);
-        while (!stack.empty())
-        {
-            const string dir = stack.back();
-            stack.pop_back();
-            vector<JZFileInfo> es = JZDir(dir).entryInfoList(
-                JZDir::Files | JZDir::Dirs | JZDir::NoDotAndDotDot);
-            for (size_t k = 0; k < es.size(); ++k)
-            {
-                if (es[k].isDir())
-                    stack.push_back(es[k].filePath());
-                else if (es[k].lastModified() > newest)
-                    newest = es[k].lastModified();
-            }
-        }
-        if (newest <= 0 || nowMs - newest < ttlMs)
-            continue;                    // 空目录/新文件: 再等等
-        if (JZDir(root).removeRecursively())
-            jzInfo().noquote().nospace() << "任务过期文件已清理: " << entries[i].fileName()
-                                         << " (最后改动 " << (int)((nowMs - newest) / 86400000)
-                                         << " 天前)";
-        else
-            jzWarning().noquote() << "任务过期文件清理失败: " << entries[i].fileName();
-    }
-}
-
 void JZChatModule::onApiMessages(JZHttpServerClient *client, const JZHttpRequest &req)
 {
     const JZChatSession s = m_srv->auth()->sessionOf(req);

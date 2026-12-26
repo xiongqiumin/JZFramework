@@ -112,7 +112,8 @@ bool list(const string &inputPath, const string &defaultDir, ListResult &out, st
 }
 
 bool readFile(const string &inputPath, int64_t maxBytes, string &data,
-              int64_t &size, int64_t &mtime, bool &truncated, string &error)
+              int64_t &size, int64_t &mtime, bool &truncated, string &error,
+              int64_t offset)
 {
     error.clear();
     data.clear();
@@ -130,6 +131,8 @@ bool readFile(const string &inputPath, int64_t maxBytes, string &data,
 
     if (maxBytes <= 0)
         maxBytes = 1024 * 1024;
+    if (offset < 0)
+        offset = 0;
 
     JZFile file;
     if (!file.open(path, "rb"))
@@ -137,13 +140,19 @@ bool readFile(const string &inputPath, int64_t maxBytes, string &data,
         error = "打不开(权限?): " + path;
         return false;
     }
-    JZByteArray bytes = file.read((int)maxBytes);
-    file.close();
-
-    data.assign(bytes.data(), (size_t)bytes.size());
     size = (int64_t)info.size();
     mtime = (int64_t)info.lastModified();
-    truncated = size > (int64_t)data.size();
+    if (offset < size)
+    {
+        // seek 是 int: 单次只请求一段(受控制面单包上限约束), 不会超过 int 范围
+        file.seek((int)offset);
+        const int64_t want = std::min(maxBytes, size - offset);
+        JZByteArray bytes = file.read((int)want);
+        data.assign(bytes.data(), (size_t)bytes.size());
+    }
+    file.close();
+
+    truncated = offset + (int64_t)data.size() < size;
     return true;
 }
 

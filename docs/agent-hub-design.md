@@ -738,7 +738,7 @@ cli 配置分组（`http.*` 忽略）：
 | `verify` | `maxRounds / timeoutMs` |
 | `memory` | `enabled / file / maxBytes`：`file` 只取末段文件名 = **全局**记忆（落在 `<rootDir>/.jzagent/memory/`，空 = `.agent_memory.md`）；**每日**记忆固定 `<rootDir>/.jzagent/memory/daily/YYYY-MM-DD.md`。`bots[].memory`（布尔，缺省 = 关，**不继承** `memory.enabled`）：关掉后既不注入 `<memory>` 也不注册 `memory` 工具 |
 | `system` | `extra / extraFile`（拼进 system prompt 一次） |
-| `network` | `enabled / searchUrl / proxyHost / proxyPort / proxyUser / proxyPassword` |
+| `network` | `enabled / searchUrl / proxyUrl`（完整代理 URL：`http[s]://` / `socks5://` / `socks5h://[user:pass@]host:port`） |
 | `mcp` | `enabled / servers[]`（仅第三方 MCP server，不用于 node） |
 | `nodes` | **已移出 cli 配置**：定义真源在 server（管理台「CLI」页 / `data/agents.json`），经 `nodeConfig` 下发 |
 | `extraTools` | 按运行时注册表挂载的额外工具名（如 `server_agents` / `server_task_query`）；不存在的名字跳过 |

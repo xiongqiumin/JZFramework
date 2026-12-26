@@ -144,9 +144,7 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
             config.allowNetworkTools ? "开" : "关");
     if (config.allowNetworkTools)
     {
-        string proxy;
-        if (!config.proxyHost.empty())
-            proxy = config.proxyHost + ":" + to_string(config.proxyPort);
+        string proxy = config.proxyUrl;   // 完整代理 URL(http/socks5/socks5h)
         jzStdout("  搜索源    %s\n",
                 config.webSearchUrl.empty() ? "内置(Bing RSS)" : config.webSearchUrl.c_str());
         jzStdout("  网络代理  %s\n", proxy.empty() ? "(不用)" : proxy.c_str());

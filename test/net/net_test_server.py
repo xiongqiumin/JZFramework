@@ -32,6 +32,7 @@ HTTP_TARGET_PORT = 8080
 HTTPS_TARGET_PORT = 8443
 PROXY_HOST = "127.0.0.1"
 PROXY_PORT = 7001
+SOCKS_PORT = 7002
 SSE_HOST = "127.0.0.1"
 SSE_PORT = 8081
 
@@ -301,6 +302,121 @@ def start_proxy():
         threading.Thread(target=handle_proxy_client, args=(conn,), daemon=True).start()
 
 
+def _recv_exact(sock, n):
+    """精确读 n 字节，读不满返回 None。"""
+    buf = b""
+    while len(buf) < n:
+        try:
+            chunk = sock.recv(n - len(buf))
+        except Exception:
+            return None
+        if not chunk:
+            return None
+        buf += chunk
+    return buf
+
+
+def handle_socks5_client(client):
+    """SOCKS5 (RFC1928/1929) 最小服务端: 无认证 + 用户名密码认证 + CONNECT 隧道。"""
+    try:
+        # greeting: VER NMETHODS METHODS...
+        head = _recv_exact(client, 2)
+        if not head or head[0] != 0x05:
+            return
+        methods = _recv_exact(client, head[1]) or b""
+        if 0x02 in methods:
+            client.sendall(b"\x05\x02")
+            auth_head = _recv_exact(client, 2)
+            if not auth_head or auth_head[0] != 0x01:
+                return
+            ulen = auth_head[1]
+            _recv_exact(client, ulen)
+            plen_head = _recv_exact(client, 1)
+            if not plen_head:
+                return
+            _recv_exact(client, plen_head[0])
+            client.sendall(b"\x01\x00")
+        elif 0x00 in methods:
+            client.sendall(b"\x05\x00")
+        else:
+            client.sendall(b"\x05\xff")
+            return
+
+        # request: VER CMD RSV ATYP DST.ADDR DST.PORT(2)
+        req = _recv_exact(client, 4)
+        if not req or req[0] != 0x05 or req[1] != 0x01:
+            return
+        atyp = req[3]
+        if atyp == 0x01:
+            addr = _recv_exact(client, 4)
+            host = socket.inet_ntoa(addr) if addr else ""
+        elif atyp == 0x03:
+            l = _recv_exact(client, 1)
+            if not l:
+                return
+            host = (_recv_exact(client, l[0]) or b"").decode("latin1")
+        elif atyp == 0x04:
+            addr = _recv_exact(client, 16)
+            host = socket.inet_ntop(socket.AF_INET6, addr) if addr else ""
+        else:
+            return
+        port_bytes = _recv_exact(client, 2)
+        if not port_bytes or not host:
+            return
+        port = int.from_bytes(port_bytes, "big")
+
+        # bind reply: VER REP RSV ATYP BND.ADDR(4) BND.PORT(2)
+        try:
+            upstream = socket.create_connection((host, port), timeout=10)
+        except Exception:
+            client.sendall(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
+            return
+        client.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+
+        def pipe(src, dst):
+            try:
+                while True:
+                    buf = src.recv(65536)
+                    if not buf:
+                        break
+                    dst.sendall(buf)
+            except Exception:
+                pass
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except Exception:
+                pass
+
+        t1 = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
+        t2 = threading.Thread(target=pipe, args=(upstream, client), daemon=True)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        try:
+            upstream.close()
+        except Exception:
+            pass
+    except Exception:
+        pass
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def start_socks5_proxy():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((PROXY_HOST, SOCKS_PORT))
+    srv.listen(128)
+    print(f"[socks5] 监听 socks5://{PROXY_HOST}:{SOCKS_PORT} (支持 CONNECT 隧道)")
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=handle_socks5_client, args=(conn,), daemon=True).start()
+
+
 # ---------------------------------------------------------------------------
 # 3b. SSE 测试服务 (原生 socket): 精确控制 chunked 帧与连接关闭行为
 #   用于验证 C++ 客户端 (JZNetworkAccessManager) 对以下三种 SSE 结束方式的处理:
@@ -431,8 +547,9 @@ def main():
     ).start()
     print(f"[https-target] https://{HTTP_TARGET_HOST}:{HTTPS_TARGET_PORT} (自签名证书)")
 
-    # HTTP 代理
+    # HTTP 代理 + SOCKS5 代理
     threading.Thread(target=start_proxy, daemon=True).start()
+    threading.Thread(target=start_socks5_proxy, daemon=True).start()
 
     # SSE 测试服务 (原生 socket, 精确控制 chunked 帧与连接关闭)
     threading.Thread(target=start_sse, daemon=True).start()

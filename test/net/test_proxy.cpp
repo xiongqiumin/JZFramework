@@ -1,13 +1,11 @@
-// 独立测试: 通过 HTTP 代理访问 http / https 目标。
-//  - http  目标: 代理转发(请求行绝对 URI)
-//  - https 目标: CONNECT 隧道 + 隧道上 TLS 握手(本次验证的重点)
+// 独立测试: 通过 HTTP / SOCKS5 代理访问 http / https 目标。
+//  - http  代理 + http  目标: 代理转发(请求行绝对 URI)
+//  - http  代理 + https 目标: CONNECT 隧道 + 隧道上 TLS 握手
+//  - socks5/socks5h 代理: 两种目标都先经 SOCKS5 CONNECT 建隧道, https 再在隧道上做 TLS
 //
-// 用法(在运行前导出环境变量, 与 libcurl 一致):
-//   export http_proxy=http://[user:pass@]host:port
-//   export https_proxy=http://[user:pass@]host:port
-//   ./test_proxy
-// 也可用命令行覆盖:
+// 用法(命令行覆盖):
 //   ./test_proxy --proxy http://[user:pass@]host:port
+//   ./test_proxy --proxy socks5h://127.0.0.1:10880
 //                --http-target  http://example.com
 //                --https-target https://example.com
 //                --timeout 30000
@@ -132,12 +130,24 @@ int main(int argc, char *argv[])
 {
     JZApplication a;
 
-    std::string proxyArg;
     std::string httpTarget = "http://127.0.0.1:8080";
     std::string httpsTarget = "https://127.0.0.1:8443";
     int timeoutMs = 30000;
-
     std::string proxyUrl = "http://127.0.0.1:7001";
+
+    for (int i = 1; i < argc; ++i)
+    {
+        std::string arg = argv[i];
+        auto next = [&](std::string &out) -> bool {
+            if (i + 1 >= argc) return false;
+            out = argv[++i];
+            return true;
+        };
+        if (arg == "--proxy") { if (!next(proxyUrl)) return 2; }
+        else if (arg == "--http-target") { if (!next(httpTarget)) return 2; }
+        else if (arg == "--https-target") { if (!next(httpsTarget)) return 2; }
+        else if (arg == "--timeout") { std::string t; if (!next(t)) return 2; timeoutMs = std::atoi(t.c_str()); }
+    }
 
     JZProxyConfig pc = JZProxyConfig::fromUrl(proxyUrl);
     if (pc.host.empty())
@@ -146,6 +156,9 @@ int main(int argc, char *argv[])
         return 2;
     }
     jzDebug() << "[代理] " << pc.host << ":" << pc.port
+              << (pc.type == JZProxyConfig::Socks5
+                    ? (pc.remoteDns ? " (socks5h, 远端DNS)" : " (socks5, 本地解析)")
+                    : " (http)")
               << (pc.user.empty() ? " (无认证)" : " (带认证 user=" + pc.user + ")");
 
     

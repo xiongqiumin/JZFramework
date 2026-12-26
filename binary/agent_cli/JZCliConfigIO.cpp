@@ -565,10 +565,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         config.hasNetworkTools = true;
     }
     cfg.str("network.searchUrl", config.webSearchUrl);
-    cfg.str("network.proxyHost", config.proxyHost);
-    cfg.i32("network.proxyPort", config.proxyPort);
-    cfg.str("network.proxyUser", config.proxyUser);
-    cfg.str("network.proxyPassword", config.proxyPassword);
+    cfg.str("network.proxyUrl", config.proxyUrl);
 
     // mcp(连外部 MCP 服务器: 远端工具挂进本 agent; 字段说明见 JZAgentCli.h 的 JZCliMcpServer)
     //   格式: {"enabled":true, "servers":[{"name":"fs","transport":"stdio",
@@ -821,10 +818,7 @@ static const char *kDefaultConfigJson = R"json({
     "network": {
         "enabled":          true,
         "searchUrl":        "",
-        "proxyHost":        "",
-        "proxyPort":        0,
-        "proxyUser":        "",
-        "proxyPassword":    ""
+        "proxyUrl":         ""
     },
 
     "mcp": {

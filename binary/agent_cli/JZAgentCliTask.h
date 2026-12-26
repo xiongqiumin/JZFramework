@@ -236,10 +236,7 @@ struct JZCliConfig
     bool allowNetworkTools = true;
     bool hasNetworkTools = false;
     std::string webSearchUrl;
-    std::string proxyHost;
-    int proxyPort = 0;
-    std::string proxyUser;
-    std::string proxyPassword;
+    std::string proxyUrl;      // 完整代理 URL: http[s]:// / socks5:// / socks5h://[user:pass@]host:port
 
     bool mcpEnabled = true;
     std::vector<JZCliMcpServer> mcpServers;

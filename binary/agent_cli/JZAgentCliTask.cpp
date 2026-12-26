@@ -1642,14 +1642,13 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         // 没有宿主也能跑 —— 它们不出工作区, 也不需要 ICodeToolHost, 所以不参与区域审核。
         if (!m_netMan)
             m_netMan = new JZNetworkAccessManager(this);
-        if (!m_config.proxyHost.empty())
+        if (!m_config.proxyUrl.empty())
         {
-            JZProxyConfig pc;
-            pc.host = m_config.proxyHost;
-            pc.port = m_config.proxyPort;
-            pc.user = m_config.proxyUser;
-            pc.password = m_config.proxyPassword;
-            m_netMan->setProxy(pc);
+            // 完整代理 URL: http[s]:// / socks5:// / socks5h://[user:pass@]host:port
+            // 例如 run_proxy.sh env 输出的 socks5h://127.0.0.1:10880
+            JZProxyConfig pc = JZProxyConfig::fromUrl(m_config.proxyUrl);
+            if (!pc.host.empty())
+                m_netMan->setProxy(pc);
         }
 
         // web_search: 默认源是必应 RSS → HTML(直连可用, 无需配置);

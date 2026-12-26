@@ -10,6 +10,7 @@
 #endif
 
 #include <cctype>
+#include <cstdio>
 #include <ctime>
 
 //from mongoose
@@ -139,22 +140,99 @@ void JZNetworkConnect::updateRequestKeepAlive(const JZNetworkRequest &request)
 }
 
 // 构造发给 HTTP 代理的 CONNECT 请求：明文建立到真实目标的 TCP 隧道（代理只搬字节，不解密）
-std::string JZNetworkConnect::buildConnectRequest()
+std::string JZProxyTunnel::buildConnectRequest() const
 {
-    std::string hostport = m_targetHost + ":" + std::to_string(m_targetPort);
+    std::string hostport = targetHost + ":" + std::to_string(targetPort);
     std::string req = "CONNECT " + hostport + " HTTP/1.1\r\n";
     req += "Host: " + hostport + "\r\n";
-    if (!m_proxyAuth.empty())
-        req += "Proxy-Authorization: " + m_proxyAuth + "\r\n";
+    if (!httpAuth.empty())
+        req += "Proxy-Authorization: " + httpAuth + "\r\n";
     req += "\r\n";
+    return req;
+}
+
+// SOCKS5 greeting (RFC1928 §3): 05 <NMETHODS> <METHODS...>
+// 无用户名时只提议 0x00(无认证)，否则提议 0x02(用户名/密码, RFC1929)
+std::string JZProxyTunnel::buildSocks5Greeting() const
+{
+    std::string req;
+    if (user.empty())
+    {
+        req.push_back((char)0x05);
+        req.push_back((char)0x01);
+        req.push_back((char)0x00);
+    }
+    else
+    {
+        req.push_back((char)0x05);
+        req.push_back((char)0x02);
+        req.push_back((char)0x00);
+        req.push_back((char)0x02);
+    }
+    return req;
+}
+
+// RFC1929 用户名/密码子协商: 01 <ULEN> <UNAME> <PLEN> <PASSWD>
+std::string JZProxyTunnel::buildSocks5Auth() const
+{
+    std::string req;
+    req.push_back((char)0x01);
+    req.push_back((char)(user.size() & 0xFF));
+    req += user;
+    req.push_back((char)(password.size() & 0xFF));
+    req += password;
+    return req;
+}
+
+// 从 IPv4 字面量解析出 4 字节；不是字面量返回 false
+static bool jzParseIpv4(const std::string &host, unsigned char out[4])
+{
+    unsigned int a = 0, b = 0, c = 0, d = 0;
+    if (std::sscanf(host.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d) != 4)
+        return false;
+    if (a > 255 || b > 255 || c > 255 || d > 255)
+        return false;
+    // 拒绝 "1.2.3.4garbage" 之类的尾随字符
+    if (host.find_first_not_of("0123456789.") != std::string::npos)
+        return false;
+    out[0] = (unsigned char)a; out[1] = (unsigned char)b;
+    out[2] = (unsigned char)c; out[3] = (unsigned char)d;
+    return true;
+}
+
+// SOCKS5 CONNECT 请求 (RFC1928 §4): 05 01 00 <ATYP> <DST.ADDR> <DST.PORT(2字节大端)>
+//  - socks5h(remoteDns=true) 或目标是域名：ATYP=3，把域名交给代理端解析
+//  - socks5(remoteDns=false) 且目标是 IPv4 字面量：ATYP=1，本地解析
+std::string JZProxyTunnel::buildSocks5Connect() const
+{
+    std::string req;
+    req.push_back((char)0x05);
+    req.push_back((char)0x01);   // CONNECT
+    req.push_back((char)0x00);   // RSV
+
+    unsigned char ip4[4];
+    if (!remoteDns && jzParseIpv4(targetHost, ip4))
+    {
+        req.push_back((char)0x01);
+        req.append((const char*)ip4, 4);
+    }
+    else
+    {
+        req.push_back((char)0x03);
+        req.push_back((char)(targetHost.size() & 0xFF));
+        req += targetHost;
+    }
+    req.push_back((char)((targetPort >> 8) & 0xFF));
+    req.push_back((char)(targetPort & 0xFF));
     return req;
 }
 
 void JZNetworkConnect::open(const std::string& url)
 {
     JZSocketInfo info;
-    if (m_isHttpsProxy)
+    if (m_proxy.type != JZProxyTunnel::None)
     {
+        // 两种隧道代理都只做裸 TCP 连代理，TLS 握手在隧道建好后由上层按需 postReqEvent 触发
         JZUrl url_info(url);
         info.type = JZSocketInfo::HttpClientHttpsProxy;
         info.url = url_info.host() + ":" + std::to_string(url_info.port());
@@ -384,6 +462,77 @@ void JZNetworkConnect::appendChunk(const JZByteArray& data)
     m_chunkBuffer.remove(0, ofs);
 }
 
+// 解析 buffer 中已追加的 SOCKS5 握手响应，按阶段推进状态机（消费字节从 buffer 移除）。
+// 由 JZNetworkConnect 按返回的 Action 执行实际网络 I/O。
+JZProxyTunnel::Action JZProxyTunnel::stepSocks5(JZByteArray &buffer, std::string &outData)
+{
+    const char* p = buffer.data();
+    int len = buffer.size();
+
+    if (phase == PhaseSocks5GreetingSent)
+    {
+        if (len < 2) return ActionWait;
+        unsigned char ver = (unsigned char)p[0];
+        unsigned char method = (unsigned char)p[1];
+        if (ver != 0x05 || method == 0xFF)
+            return ActionFail;
+        buffer.remove(0, 2);
+        if (method == 0x02)
+        {
+            outData = buildSocks5Auth();
+            phase = PhaseSocks5AuthSent;
+            return ActionWrite;
+        }
+        if (method == 0x00)
+        {
+            outData = buildSocks5Connect();
+            phase = PhaseSocks5RequestSent;
+            return ActionWrite;
+        }
+        return ActionFail;
+    }
+
+    if (phase == PhaseSocks5AuthSent)
+    {
+        if (len < 2) return ActionWait;
+        unsigned char ver = (unsigned char)p[0];
+        unsigned char status = (unsigned char)p[1];
+        if (ver != 0x01 || status != 0x00)
+            return ActionFail;
+        buffer.remove(0, 2);
+        outData = buildSocks5Connect();
+        phase = PhaseSocks5RequestSent;
+        return ActionWrite;
+    }
+
+    if (phase == PhaseSocks5RequestSent)
+    {
+        // Reply (RFC1928 §6): VER REP RSV ATYP BND.ADDR BND.PORT(2字节大端)
+        if (len < 4) return ActionWait;
+        unsigned char ver = (unsigned char)p[0];
+        unsigned char rep = (unsigned char)p[1];
+        unsigned char atyp = (unsigned char)p[3];
+        int addrLen = 0;
+        if (atyp == 0x01) addrLen = 4 + 2;
+        else if (atyp == 0x04) addrLen = 16 + 2;
+        else if (atyp == 0x03)
+        {
+            if (len < 5) return ActionWait;
+            addrLen = 1 + (unsigned char)p[4] + 2;
+        }
+        else
+            return ActionFail;
+        int total = 4 + addrLen;
+        if (len < total) return ActionWait;
+        buffer.remove(0, total);
+        if (ver != 0x05 || rep != 0x00)
+            return ActionFail;
+        phase = PhaseTunnelUp;
+        return targetIsHttps ? ActionTlsInit : ActionSendRequest;
+    }
+    return ActionFail;
+}
+
 void JZNetworkConnect::onNetEvent(JZNetResEvent* event)
 {
     JZTX_FUNC_TRACE
@@ -461,10 +610,17 @@ void JZNetworkConnect::onNetEvent(JZNetResEvent* event)
     }
     else if (ev == JZ_NET_EV_CONNECT)
     {
-        if (m_isHttpsProxy && m_proxyPhase == ProxyPhaseConnectSent)
+        if (m_proxy.type == JZProxyTunnel::Socks5)
+        {
+            // 连上 SOCKS5 代理后，先发版本/方法协商，暂不发真实请求
+            std::string greeting = m_proxy.buildSocks5Greeting();
+            writeConn(WriteBin, greeting.data(), (int)greeting.size());
+            m_proxy.phase = JZProxyTunnel::PhaseSocks5GreetingSent;
+        }
+        else if (m_proxy.type == JZProxyTunnel::HttpConnect)
         {
             // 连上代理后，先发送 CONNECT 建立隧道，暂不发真实 https 请求
-            std::string connectReq = buildConnectRequest();
+            std::string connectReq = m_proxy.buildConnectRequest();
             writeConn(WriteBin, connectReq.data(), (int)connectReq.size());
         }
         else
@@ -475,9 +631,10 @@ void JZNetworkConnect::onNetEvent(JZNetResEvent* event)
     else if (ev == JZ_NET_EV_TLS_HS)
     {
         // 隧道 TLS 握手完成：此时才在加密隧道上发送真正的 https 请求
-        if (m_isHttpsProxy)
+        // http 代理 CONNECT 隧道与 SOCKS5 隧道的 https 目标都走这条
+        if (m_proxy.type != JZProxyTunnel::None)
         {
-            m_proxyPhase = ProxyPhaseTunnelUp;
+            m_proxy.phase = JZProxyTunnel::PhaseTunnelUp;
             writeConn(WriteBin, m_reply->m_send.data(), m_reply->m_send.size());
         }
     }
@@ -488,7 +645,41 @@ void JZNetworkConnect::onNetEvent(JZNetResEvent* event)
     else if (ev == JZ_NET_EV_READ)
     {
         m_recvTime = JZPlatform::getTickCountMs();
-        if (m_isHttpsProxy && m_proxyPhase == ProxyPhaseConnectSent)
+        if (m_proxy.type == JZProxyTunnel::Socks5 && m_proxy.phase != JZProxyTunnel::PhaseTunnelUp)
+        {
+            // SOCKS5 握手阶段：数据进 m_buffer，按返回 Action 推进
+            m_buffer.append(event->binData);
+            std::string out;
+            JZProxyTunnel::Action act = m_proxy.stepSocks5(m_buffer, out);
+            if (act == JZProxyTunnel::ActionFail)
+            {
+                emitFinish(JZNetworkReply::ConnectError);
+                closeConn(true);
+                return;
+            }
+            if (act == JZProxyTunnel::ActionWrite)
+            {
+                writeConn(WriteBin, out.data(), (int)out.size());
+                return;   // 等下一阶段响应
+            }
+            // 隧道就绪
+            if (act == JZProxyTunnel::ActionTlsInit)
+            {
+                JZNetReqEvent* tls_event = new JZNetReqEvent();
+                tls_event->netCmd = JZNetReqEvent::Net_HttpClientProxyTlsInit;
+                tls_event->tlsHost = m_proxy.targetHost;
+                tls_event->conn = m_conn;
+                postReqEvent(tls_event);
+                return;
+            }
+            if (act == JZProxyTunnel::ActionSendRequest)
+                writeConn(WriteBin, m_reply->m_send.data(), m_reply->m_send.size());
+            // http 目标若同一包捎带了响应则 m_buffer 非空，继续往下解析；否则等下一次 READ
+            if (m_buffer.isEmpty())
+                return;
+        }
+        if (m_proxy.type == JZProxyTunnel::HttpConnect
+            && m_proxy.phase == JZProxyTunnel::PhaseConnectSent)
         {
             m_buffer.append(event->binData);
 
@@ -507,7 +698,7 @@ void JZNetworkConnect::onNetEvent(JZNetResEvent* event)
                     m_buffer.remove(0, n);   // 丢弃代理 200 响应头，避免污染隧道内后续真实响应
                     JZNetReqEvent* tls_event = new JZNetReqEvent();
                     tls_event->netCmd = JZNetReqEvent::Net_HttpClientProxyTlsInit;
-                    tls_event->tlsHost = m_targetHost;
+                    tls_event->tlsHost = m_proxy.targetHost;
                     tls_event->conn = m_conn;
                     postReqEvent(tls_event);
                 }
@@ -777,14 +968,22 @@ const JZOptional<JZProxyConfig> &JZNetworkAccessManager::proxy() const
     return m_proxyConfig;
 }
 
-// 从代理 URL 解析: http://[user:pass@]host:port（scheme 与 userinfo 均可选）
+// 从代理 URL 解析: http[s]:// / socks5:// / socks5h://[user:pass@]host:port
 JZProxyConfig JZProxyConfig::fromUrl(std::string url)
 {
     JZProxyConfig cfg;
     std::string rest = url;
     size_t p = rest.find("://");
     if (p != std::string::npos)
+    {
+        std::string scheme = str_toLower(rest.substr(0, p));
+        if (scheme == "socks5" || scheme == "socks5h")
+        {
+            cfg.type = JZProxyConfig::Socks5;
+            cfg.remoteDns = (scheme == "socks5h");
+        }
         rest = rest.substr(p + 3);
+    }
 
     std::string auth, hostport;
     size_t at = rest.find('@');
@@ -838,16 +1037,24 @@ static std::string makeProxyAuthHeader(const JZProxyConfig &p)
     return "Basic " + str_fromUtf8(cred.toBase64());
 }
 
-// 是否经由 HTTP 代理转发：仅 http 目标且已配置代理时生效
+// 是否经由 HTTP 代理转发：仅 Http 类型代理 + http 目标时生效（绝对 URI 转发）
 static bool useHttpProxy(const JZOptional<JZProxyConfig> &p, const JZNetworkRequest &request)
 {
-    return p.isSome() && !p->host.empty() && request.url().scheme() == "http";
+    return p.isSome() && !p->host.empty() && p->type == JZProxyConfig::Http
+        && request.url().scheme() == "http";
 }
 
-// 是否经由 HTTP 代理转发 https：配置代理且目标为 https 时，使用 CONNECT 隧道
+// 是否经由 HTTP 代理 CONNECT 隧道：仅 Http 类型代理 + https 目标时生效
 static bool useHttpsProxy(const JZOptional<JZProxyConfig> &p, const JZNetworkRequest &request)
 {
-    return p.isSome() && !p->host.empty() && request.url().scheme() == "https";
+    return p.isSome() && !p->host.empty() && p->type == JZProxyConfig::Http
+        && request.url().scheme() == "https";
+}
+
+// 是否经由 SOCKS5 隧道：Socks5 类型代理对 http / https 目标均生效
+static bool useSocks5Proxy(const JZOptional<JZProxyConfig> &p)
+{
+    return p.isSome() && !p->host.empty() && p->type == JZProxyConfig::Socks5;
 }
 
 void JZNetworkAccessManager::onDisconnected()
@@ -911,7 +1118,17 @@ std::string JZNetworkAccessManager::hostKey(const JZNetworkRequest& request) con
 {
     bool httpProxy  = useHttpProxy(m_proxyConfig, request);
     bool httpsProxy = useHttpsProxy(m_proxyConfig, request);
+    bool socksProxy = useSocks5Proxy(m_proxyConfig);
 
+    if (socksProxy)
+    {
+        // SOCKS5 CONNECT 隧道绑定到具体目标（http / https 皆然，不可跨目标复用），
+        // key 含代理地址 + 真实目标，含 socks5/socks5h 以区分远端 DNS 模式。
+        auto& url = request.url();
+        return "proxy-" + std::string(m_proxyConfig->remoteDns ? "socks5h" : "socks5")
+             + "://" + m_proxyConfig->host + ":" + std::to_string(m_proxyConfig->port)
+             + "/" + url.host() + ":" + std::to_string(url.port());
+    }
     if (httpsProxy)
     {
         // 物理连到代理，CONNECT 隧道绑定到具体 https 目标：key 含代理地址 + 目标主机，
@@ -1011,11 +1228,13 @@ void JZNetworkAccessManager::open(JZNetworkReply *reply, const JZNetworkRequest 
 {
     std::string hostKey = this->hostKey(request);
 
-    // HTTP 代理：http 目标用绝对 URI 转发；https 目标经 CONNECT 隧道。
-    // 两者都连接到代理地址，真实响应经隧道/转发返回。
+    // 代理：http 代理的 http 目标用绝对 URI 转发、https 目标经 CONNECT 隧道；
+    // SOCKS5 代理无论 http/https 目标都先经 SOCKS5 CONNECT 建隧道。
+    // 三者都连接到代理地址，真实响应经隧道/转发返回。
     bool httpsProxy = useHttpsProxy(m_proxyConfig, request);
+    bool socksProxy = useSocks5Proxy(m_proxyConfig);
     std::string connectUrl = request.url().url();
-    if (useHttpProxy(m_proxyConfig, request) || httpsProxy)
+    if (useHttpProxy(m_proxyConfig, request) || httpsProxy || socksProxy)
         connectUrl = "http://" + m_proxyConfig->host + ":" + std::to_string(m_proxyConfig->port);
 
     // 1) 复用空闲连接：hostKey 已区分直连 / 代理转发 / https 代理隧道，
@@ -1041,14 +1260,23 @@ void JZNetworkAccessManager::open(JZNetworkReply *reply, const JZNetworkRequest 
     reply->m_conn = conn;
     conn->m_hostKey = hostKey;
     conn->updateRequestKeepAlive(request);   // 按本次请求意图设置连接复用策略
-    if (httpsProxy)
+    JZProxyTunnel &proxy = conn->m_proxy;
+    proxy.targetHost = request.url().host();
+    proxy.targetPort = request.url().port();
+    proxy.targetIsHttps = (request.url().scheme() == "https");
+    if (socksProxy)
     {
-        // 标记为 https 经代理隧道，并记录真实目标（SNI/CONNECT 用）与代理认证
-        conn->m_isHttpsProxy = true;
-        conn->m_proxyPhase = JZNetworkConnect::ProxyPhaseConnectSent;
-        conn->m_targetHost = request.url().host();
-        conn->m_targetPort = request.url().port();
-        conn->m_proxyAuth = makeProxyAuthHeader(m_proxyConfig.value());
+        proxy.type = JZProxyTunnel::Socks5;
+        proxy.remoteDns = m_proxyConfig->remoteDns;
+        proxy.user = m_proxyConfig->user;
+        proxy.password = m_proxyConfig->password;
+    }
+    else if (httpsProxy)
+    {
+        // https 经 http 代理 CONNECT 隧道，记录代理认证（用于 CONNECT）
+        proxy.type = JZProxyTunnel::HttpConnect;
+        proxy.phase = JZProxyTunnel::PhaseConnectSent;
+        proxy.httpAuth = makeProxyAuthHeader(m_proxyConfig.value());
     }
     conn->open(connectUrl);
     connect(&conn->sigDisconnected, this, &JZNetworkAccessManager::onDisconnected);

@@ -63,9 +63,9 @@ int app_main(int argc, char* argv[])
 
 #ifdef HAS_JZMcpServer
     // AI-Native: 全局唯一 MCP server(读 get_ui_state/ui_screenshot + 写 ui_invoke), 供外部自动化驱动。
+    // 目标窗口不记在服务里: 调用时带 window=id (ui_windows 给出), 省略就是当前活动窗口。
     // ⚠ 端口与 test_widget(9602)错开: 两个示例可能同时开着。
     JZUiMcpBridge* mcp = JZUiMcpBridge::instance();
-    mcp->setTarget(ui.main);   // 固定目标; 不固定则跟随当前活动窗口
     mcp->core()->setInstructions(
         "BTEServer 界面骨架的自动化工具。先 ui_windows/get_ui_state 看控件树(className/viewId/"
         "boundsInScreen/能力位), 再 ui_invoke 驱动交互, ui_screenshot 截图核对。");

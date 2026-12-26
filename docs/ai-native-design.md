@@ -149,14 +149,18 @@ driver 取树、解析目标、查动作清单、取帧与投递事件，不再�
 ### L3 协议层 — 标准出口
 
 1. **MCP tools** (全局唯一的 `JZUiMcpBridge`, 组合 JZMcpServer + 各窗口的 `JZAiDriver`):
-   由 `JZDriver::init()` 按环境变量启动 (`JZ_UI_MCP_PORT` / `JZ_UI_MCP_WINDOW`), 不传窗口 = 跟随当前活动窗口;
-   - `ui_dump_tree` — 全量/子树语义树;
-   - `ui_read(selector)` — 节点详情;
-   - `ui_act(selector, action, args)` — 调动作 (带权限检查);
-   - `ui_screenshot` — 离屏重绘当前窗口 → jpeg/png base64 (逻辑像素/窗口口径, 不落盘;
-     `format` 参数默认 jpeg, `png` 为无损), 给多模态模型;
-   - `ui_key` — 向当前窗口注入键盘事件 (press/release/click), 供游戏按键/快捷键自动化;
-   - 事件流: WS 传输的 `notifications/ui_changed` (sigSemanticChanged → 推送)。
+   由 `JZDriver::init()` 按环境变量启动 (`JZ_UI_MCP_PORT`);
+   **目标窗口无状态**: 每个工具自带可选 `window` 参数 (= `ui_windows` 的 `id`, 窗口对象地址),
+   省略则取系统当前活动窗口 (再退第一个可见已建顶层窗口)。服务端不记"当前窗口";
+   `ui_activate_window(target)` 只做前置+抢焦点, 不改别的工具的目标 (只按 id 认, 认不出再按
+   `#viewId`/index/标题子串兜一次);
+   - `ui_windows` — 顶层窗口表 (`id` / index / viewId / title / visible / native / active / bounds);
+   - `get_ui_state(window?, maxDepth?)` — 无障碍语义树 (AccessibilityNodeInfo 风格);
+   - `ui_invoke(window?, target, action, value?)` — 驱动控件 (target 是**控件**选择器);
+   - `ui_screenshot(window?, format?)` — 离屏重绘 → jpeg/png base64 (逻辑像素/窗口口径, 不落盘),
+     给多模态模型;
+   - `ui_key(window?, key, type, modifiers?, text?)` — 注入键盘事件 (press/release/click);
+   - 事件流: WS 传输的 `notifications/ui_changed` (sigSemanticChanged → 推送) — **尚未实现**。
 2. **MCP 补全** (与主流客户端互通的前提, 独立小任务):
    - initialize/initialized 握手 + capabilities;
    - `resources/`: 语义树作为 `ui://tree` 资源;
@@ -251,7 +255,8 @@ JZAgent 需要的小改造: 流式增量信号 (processResponseDelta 已有, 确
 - **默认只读**: 语义树/取帧只读开放; 写操作经 MCP `ui_invoke` 显式调用;
 - **危险动作确认**: schema 里标 `"confirm": true` 的动作 → 自动弹 JZMessageBox (UI 线程天然能弹);
 - **审计**: 每次 act 落一条日志 (时间/selector/action/args/结果), 复用 JZDebug;
-- **作用域**: 每个 JZAiDriver 绑定一个 JZWindow, 跨窗口由 MCP 的 `ui_activate_window` 切换目标。
+- **作用域**: 每个 JZAiDriver 绑定一个 JZWindow; 跨窗口由各工具自己的 `window` 参数决定
+  (省略 = 当前活动窗口), 服务端不存"当前窗口", 所以并发/多客户端不会互相改目标。
 
 ---
 

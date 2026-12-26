@@ -1007,8 +1007,7 @@ function renderSide() {
       const r = await deleteTaskRecords([id], { running: isRunning(t) });
       if (r.cancelled) return;
       if (!r.ok) { if (window.JzUI) JzUI.toast(r.error || '删除失败', 'fail'); return; }
-      dropTasks([id]);
-      if (window.JzUI) JzUI.toast(isRunning(t) ? '已取消并删除' : '已删除', 'ok');
+      dropTasks([id]);        // 成功不弹: 列表里那条当场消失就是结果
     };
   });
   const running = AG.tasks.filter(isRunning).length;
@@ -2151,9 +2150,13 @@ function openEvents() {
     let m = null;
     try { m = JSON.parse(e.data); } catch (_) { m = null; }
     if (!m || !m.taskId) return;
+    // 只有"本地列表里确实有这条"才提示: 自己点 × 删的会先 dropTasks 把它摘掉,
+    // 等 SSE 的 deleted 帧回来时列表里已经没有它了 —— 不需要额外记"删过什么"。
+    // 反过来, 别处(另一台机器/另一个浏览器)删的这条本地还留着, 就提示一下。
+    const known = AG.tasks.some(t => taskId(t) === m.taskId);
     dropTasks([m.taskId]);
     if (m.taskId === AG.sel) { AG.sel = ''; renderTask(true); }
-    if (window.JzUI) JzUI.toast('这条任务已被删除', 'warn');
+    if (window.JzUI && known) JzUI.toast('这条任务已被删除', 'warn');
   });
   EVT.addEventListener('projects', (e) => {
     evtBeat();
@@ -4256,8 +4259,7 @@ function renderDetail(t) {
       return;
     }
     closeDetail();
-    if (window.JzUI) JzUI.toast('已删除', 'ok');
-    refreshListOnly();
+    refreshListOnly();           // 成功不弹: 详情已关、列表里那条已消失
   };
   $('btnRefreshDetail').onclick = () => loadDetail(taskId(t), true);
   $('btnCloseDetail').onclick = closeDetail;
@@ -4350,8 +4352,7 @@ function bindTaskRows() {
       if (r.cancelled) return;
       if (!r.ok) { if (window.JzUI) JzUI.toast(r.error || '删除失败', 'fail'); return; }
       if (DETAIL_ID === id) closeDetail();
-      if (window.JzUI) JzUI.toast('已删除', 'ok');
-      refreshListOnly();
+      refreshListOnly();           // 成功不弹: 行消失就是结果
     };
   });
 }

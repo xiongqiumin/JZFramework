@@ -331,21 +331,29 @@ window.JZ = (function () {
         if (o.onFiles && o.file.files && o.file.files.length) o.onFiles(o.file.files);
         o.file.value = '';            // 同一个文件连选两次也要能触发 change
       });
-      // 菜单: 点按钮开合, 点某一项 -> 按那一类配 accept -> 打开文件框。
-      const menu = document.getElementById('upMenu');
-      const btn = document.getElementById('btnUpload');
+      // ⚠ 按钮/菜单要从 o.file 往上找, 不能用 document.getElementById:
+      //   单页壳(spa.js)把各视图 keep-alive 在一起, #btnUpload/#upMenu 在 DOM 里有多份
+      //   (群聊一份、控制台一份…), getElementById 永远返回文档里的第一份 —— 于是在控制台
+      //   点 📎, 开合的却是群聊那份菜单(藏在 hidden 视图里), 看起来就是"点了没反应"。
+      //   #fUp 与 #upPick 是兄弟节点(都在 .jz-composer 里), closest('.jz-composer') 即可定位。
+      const host = o.file.closest('.jz-composer') || o.file.parentNode || document;
+      const menu = host.querySelector('#upMenu');
+      const btn = host.querySelector('#btnUpload');
+      // 老页面(整页时代)没有 .jz-composer 包裹时退化到全局查一次, 行为不变。
+      const menuEl = menu || document.getElementById('upMenu');
+      const btnEl = btn || document.getElementById('btnUpload');
       const closeMenu = function () {
-        if (menu) menu.classList.add('hidden');
-        if (btn) btn.setAttribute('aria-expanded', 'false');
+        if (menuEl) menuEl.classList.add('hidden');
+        if (btnEl) btnEl.setAttribute('aria-expanded', 'false');
       };
-      if (btn && menu) {
-        btn.addEventListener('click', function (e) {
+      if (btnEl && menuEl) {
+        btnEl.addEventListener('click', function (e) {
           e.stopPropagation();
-          const open = menu.classList.contains('hidden');
-          menu.classList.toggle('hidden', !open);
-          btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+          const open = menuEl.classList.contains('hidden');
+          menuEl.classList.toggle('hidden', !open);
+          btnEl.setAttribute('aria-expanded', open ? 'true' : 'false');
         });
-        menu.addEventListener('click', function (e) {
+        menuEl.addEventListener('click', function (e) {
           const it = e.target && e.target.closest ? e.target.closest('[data-kind]') : null;
           if (!it) return;
           e.stopPropagation();

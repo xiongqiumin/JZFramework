@@ -47,6 +47,28 @@ body {
 /* .spa-view 自带 display:flex, 会盖掉 UA 的 [hidden]{display:none}, 这里显式压住 */
 [hidden] { display: none !important; }
 
+/* 手机底部主导航(消息 / 控制台): body 的 flex 子项, 占高后 #viewRoot 自动让位。
+   只服务手机壳, 与视图无关, 故放这里(不在 mobile.css —— /chat 不加载 mobile.css)。 */
+.m-tabbar {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  background: var(--jz-panel);
+  border-top: 1px solid var(--jz-border);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  box-sizing: border-box;
+}
+.m-tabbar__item {
+  flex: 1;
+  min-height: 52px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px;
+  color: var(--jz-muted); text-decoration: none;
+  font-size: 11px; line-height: 1.2;
+}
+.m-tabbar__ico { width: 22px; height: 22px; }
+.m-tabbar__item.is-active { color: var(--jz-accent); }
+
 /* ===========================================================================
    产品专用控件(只服务 agent_cli_server 的页面, 不属于通用视觉层 web/ui)
    ---------------------------------------------------------------------------

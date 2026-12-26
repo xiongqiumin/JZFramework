@@ -42,6 +42,18 @@
 <!-- 视图挂载点: 每个视图 mount 一次后常驻(隐藏), 切换不重新加载脚本/DOM -->
 <main id="viewRoot"></main>
 
+<!-- 手机底部主导航: 消息 / 控制台(仅手机端已登录时显示, 由 spa.js 按路由显隐/高亮) -->
+<nav class="m-tabbar" id="mTabbar" aria-label="主导航" hidden>
+  <a class="m-tabbar__item" href="/chat" data-tab="/chat" data-spa-link>
+    <svg class="m-tabbar__ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+    <span>消息</span>
+  </a>
+  <a class="m-tabbar__item" href="/agent" data-tab="/agent" data-admin-only data-spa-link>
+    <svg class="m-tabbar__ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l5 6-5 6M12 18h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span>控制台</span>
+  </a>
+</nav>
+
 <!-- jz-ui.js 全局先于 common.js: JZ.toast 直接转发 JzUI.toast, 各视图不再单独引 -->
 <!-- markdown-it 本地 vendored 标准 Markdown 解析器(CommonMark+GFM 表格), 先于 common.js/app.js -->
 <script src="/vendor/markdown-it.min.js"></script>

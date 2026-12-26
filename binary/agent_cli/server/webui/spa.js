@@ -200,10 +200,22 @@
     host.hidden = false;
     curKey = route.key;
 
-    // 登录/注册不显示全站页头; 手机控制台壳自己带全屏 L1(原来就没有页头)
-    var hideHeader = !!route.auth ||
-      (document.body.classList.contains('is-mobile') && route.key === 'agent-mobile');
+    // 登录/注册不显示页头; 手机端已登录统一隐藏顶部页头, 改由底部 m-tabbar 导航
+    var isMobile = document.body.classList.contains('is-mobile');
+    var hideHeader = !!route.auth || isMobile;
     header.hidden = hideHeader;
+
+    // 手机底部主导航(消息 / 控制台): 仅手机端已登录显示, 按当前路由高亮
+    var tabbar = document.getElementById('mTabbar');
+    if (tabbar) {
+      tabbar.hidden = !!route.auth || !isMobile;
+      var here = pathOf();
+      Array.prototype.forEach.call(tabbar.querySelectorAll('a[data-tab]'), function (a) {
+        var t = a.getAttribute('data-tab');
+        var active = (t === '/agent' && here === '/agent') || (t === here);
+        a.classList.toggle('is-active', active);
+      });
+    }
 
     document.title = route.title + ' · JZ Agent';
     // 页头高亮/用户信息由 site-header.js 提供; 路由切换后重算一次当前项
@@ -230,6 +242,8 @@
     var all = root.querySelectorAll('.spa-view');
     for (var i = 0; i < all.length; i++) all[i].hidden = (all[i] !== nfHost);
     header.hidden = false;
+    var tabbar = document.getElementById('mTabbar');
+    if (tabbar) tabbar.hidden = true;
     curKey = '__404__';
     document.title = '页面不存在 · JZ Agent';
     if (window.JZHeader && window.JZHeader.refresh) window.JZHeader.refresh();

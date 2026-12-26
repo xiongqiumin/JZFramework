@@ -372,7 +372,7 @@ int main(int argc, char *argv[])
     // 只在 out.log 留一句 "terminate called...", 拿不到栈, 定位不了崩溃点。
     // Linux 版 JZCrashReport 已捕获 SIGABRT, terminate 走的就是它。
     JZCrashReportManager::instance()->init([](JZCrashReport rpt) {
-        jzConsole("[crash] signal=%d msg=%s\n%s\n", rpt.signal, rpt.msg.c_str(), rpt.stack.c_str());
+        jzStdout("[crash] signal=%d msg=%s\n%s\n", rpt.signal, rpt.msg.c_str(), rpt.stack.c_str());
         fflush(stderr);
     });
 

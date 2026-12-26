@@ -61,35 +61,35 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
         trusted += config.trustedDirs[i].path + (config.trustedDirs[i].writable ? "(rw)" : "(ro)");
     }
     // 打到 stderr: stdout 是 ACP 通道, 不能污染
-    jzConsole("配置文件: %s\n", configPath.c_str());
-    jzConsole("  代理名    %s v%s\n", config.agentName.c_str(), config.version.c_str());
+    jzStdout("配置文件: %s\n", configPath.c_str());
+    jzStdout("  代理名    %s v%s\n", config.agentName.c_str(), config.version.c_str());
     const string modelUrl = config.model.urlFor(config.selectedModel);
-    jzConsole("  模型      %s @ %s\n",
+    jzStdout("  模型      %s @ %s\n",
             config.selectedModel.empty() ? "(未配置)" : config.selectedModel.c_str(),
             modelUrl.empty() ? "(未配置)" : modelUrl.c_str());
-    jzConsole("  上下文窗口  %d (模型 %s)\n",
+    jzStdout("  上下文窗口  %d (模型 %s)\n",
             jzCliContextWindow(config, config.selectedModel),
             config.selectedModel.empty() ? "默认" : config.selectedModel.c_str());
-    jzConsole("  思考      %s\n",
+    jzStdout("  思考      %s\n",
             config.model.thinkMode == ThinkMode::On ? "on(显式发 enable_thinking=true)" :
             config.model.thinkMode == ThinkMode::Off ? "off(显式发 false)" :
                                                  "auto(不发字段, 端点默认值说了算)");
 
     // 任务由 server 下发: 必须配置 server.host 才能连控制面。
     if (config.managed())
-        jzConsole("  控制面      server=%s:%d  agentId=%s"
+        jzStdout("  控制面      server=%s:%d  agentId=%s"
                         "  hubToken=%s  token=%s\n",
                 config.server.host.c_str(), config.server.port, config.server.agentId.c_str(),
                 config.server.hubToken.empty() ? "(无: 明文传输)" : "(已配置)",
                 config.server.token.empty() ? "(未配置! 先去管理台注册这台 cli)" : "(已配置)");
     else
-        jzConsole("  控制面      未配置 server.host/port (必须配置才能接收任务)\n");
+        jzStdout("  控制面      未配置 server.host/port (必须配置才能接收任务)\n");
 
     // 任务队列: 每个队列一个独立 JZAgent
     if (config.task.queues <= 1)
-        jzConsole("  任务队列  1 个(单任务: 忙时按 max_pending 排队或拒绝)\n");
+        jzStdout("  任务队列  1 个(单任务: 忙时按 max_pending 排队或拒绝)\n");
     else
-        jzConsole("  任务队列  %d 个(每队列一个 JZAgent, 队列内串行/队列间并发; 排队上限 %d)\n",
+        jzStdout("  任务队列  %d 个(每队列一个 JZAgent, 队列内串行/队列间并发; 排队上限 %d)\n",
                 config.task.queues, config.task.maxPending);
 
     if (config.model.extraBody.isObject() && config.model.extraBody.size() > 0)
@@ -105,41 +105,41 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
                 value.erase(value.size() - 1);
             extra += key + "=" + value;
         }
-        jzConsole("  请求体附加 %s\n", extra.c_str());
+        jzStdout("  请求体附加 %s\n", extra.c_str());
     }
     string retry = "关";
     if (config.maxRetries > 0 || config.maxFixRetries > 0)
         retry = "瞬时 " + to_string(config.maxRetries) + " 次 + 修正 " + to_string(config.maxFixRetries)
                 + " 次, 间隔 " + to_string(config.retryDelayMs) + " ms";
-    jzConsole("  出错重试  %s\n", retry.c_str());
+    jzStdout("  出错重试  %s\n", retry.c_str());
     if (!config.loopDetect)
-        jzConsole("  循环检测  关\n");
+        jzStdout("  循环检测  关\n");
     else
-        jzConsole("  循环检测  开 (工具: 窗口 %d 步, 重复 %d 次/结果也相同 %d 次 -> 中止; "
+        jzStdout("  循环检测  开 (工具: 窗口 %d 步, 重复 %d 次/结果也相同 %d 次 -> 中止; "
                         "轮询类工具 %d/%d 次; "
                         "输出: 同行 %d 次/同段 %d 次/周期 %d 字符 %d 次 -> 中止)\n",
                 config.loopWindow, config.loopRepeat, config.loopSameResult,
                 config.loopPollRepeat, config.loopPollSameResult,
                 config.loopLineRepeat, config.loopBlockRepeat,
                 config.loopPeriodMax, config.loopPeriodRepeat);
-    jzConsole("  验证循环  最多 %d 轮, 单次超时 %d ms\n",
+    jzStdout("  验证循环  最多 %d 轮, 单次超时 %d ms\n",
             config.verifyMaxRounds, config.verifyTimeoutMs);
     if (!config.memoryEnabled)
-        jzConsole("  记忆      关\n");
+        jzStdout("  记忆      关\n");
     else
-        jzConsole("  记忆      全局 %s, 每日 %s/daily/YYYY-MM-DD.md  (单份注入上限 %d 字节)\n",
+        jzStdout("  记忆      全局 %s, 每日 %s/daily/YYYY-MM-DD.md  (单份注入上限 %d 字节)\n",
                 jzCliMemoryFilePath(config).c_str(),
                 jzCliMemoryDir(config).c_str(),
                 config.memoryMaxBytes);
     {
         string globalSkills = jzCliGlobalSkillsDir(config);
-        jzConsole("  全局技能  %s\n",
+        jzStdout("  全局技能  %s\n",
                 globalSkills.empty() ? "(无)" : (globalSkills + "/skills").c_str());
     }
-    jzConsole("  工作区    %s\n",
+    jzStdout("  工作区    %s\n",
             (config.rootDir.empty() ? string(JZDir::currentPath() + "  (配置为空, 取进程目录)") : config.rootDir).c_str());
-    jzConsole("  授信目录  %s\n", trusted.empty() ? "(无)" : trusted.c_str());
-    jzConsole("  工具      终端=%s  文件=%s  网络=%s\n",
+    jzStdout("  授信目录  %s\n", trusted.empty() ? "(无)" : trusted.c_str());
+    jzStdout("  工具      终端=%s  文件=%s  网络=%s\n",
             config.allowTerminal ? "开" : "关", config.allowFileTools ? "开" : "关",
             config.allowNetworkTools ? "开" : "关");
     if (config.allowNetworkTools)
@@ -147,15 +147,15 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
         string proxy;
         if (!config.proxyHost.empty())
             proxy = config.proxyHost + ":" + to_string(config.proxyPort);
-        jzConsole("  搜索源    %s\n",
+        jzStdout("  搜索源    %s\n",
                 config.webSearchUrl.empty() ? "内置(Bing RSS)" : config.webSearchUrl.c_str());
-        jzConsole("  网络代理  %s\n", proxy.empty() ? "(不用)" : proxy.c_str());
+        jzStdout("  网络代理  %s\n", proxy.empty() ? "(不用)" : proxy.c_str());
     }
     // MCP(连外部 MCP 服务器: 远端工具在启动时挂进 agent; 任务开跑之后再连上的挂不进去)
     if (!config.mcpEnabled)
-        jzConsole("  MCP       关\n");
+        jzStdout("  MCP       关\n");
     else if (config.mcpServers.empty())
-        jzConsole("  MCP       开(未配置 server; 在 mcp.servers[] 里加一条即挂远端工具)\n");
+        jzStdout("  MCP       开(未配置 server; 在 mcp.servers[] 里加一条即挂远端工具)\n");
     else
     {
         for (const JZCliMcpServer &s : config.mcpServers)
@@ -170,7 +170,7 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
                     target += " " + s.args[i];
             }
             string prefix = s.toolPrefix.empty() ? string() : ("  prefix=" + s.toolPrefix);
-            jzConsole("  MCP       %s (%s) %s%s\n", s.name.c_str(), s.transport.c_str(),
+            jzStdout("  MCP       %s (%s) %s%s\n", s.name.c_str(), s.transport.c_str(),
                     target.c_str(), prefix.c_str());
         }
     }
@@ -184,7 +184,7 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
             policy.allowNetwork = config.allowNetwork;
         if (config.hasAllowUnknownPrograms)
             policy.allowUnknownPrograms = config.allowUnknownPrograms;
-        jzConsole("  权限档位  %s(%s)  包管理=%s  联网命令=%s  未知命令=%s\n",
+        jzStdout("  权限档位  %s(%s)  包管理=%s  联网命令=%s  未知命令=%s\n",
                 permissionProfileText(config.profile),
                 config.profile == PermissionProfile::Strict ? "严格" :
                 config.profile == PermissionProfile::Loose ? "宽松" : "默认",
@@ -194,7 +194,7 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
     }
     // 远端节点(link 模式的 agent_node): 定义真源在 server(管理台「CLI」页), 连上控制面后下发。
     // 配置里不再有 nodes[], 所以 --check 时只能说明"从哪来"。
-    jzConsole("  远端节点  由 server 下发(管理台「CLI」页配置; 连上控制面后生效)\n");
+    jzStdout("  远端节点  由 server 下发(管理台「CLI」页配置; 连上控制面后生效)\n");
     string programs;
     for (const auto &kv : config.programPaths)
     {
@@ -202,13 +202,13 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
             programs += ", ";
         programs += kv.first + "=" + kv.second;
     }
-    jzConsole("  shell     %s\n", config.shellProgram.empty()
+    jzStdout("  shell     %s\n", config.shellProgram.empty()
                                              ? "自动探测(优先 bash, 找不到回退 /bin/sh)"
                                              : config.shellProgram.c_str());
     if (config.logFile.empty())
-        jzConsole("  日志      (不落盘, 只有控制台)\n");
+        jzStdout("  日志      (不落盘, 只有控制台)\n");
     else
-        jzConsole("  日志      %s/Agent%s.log%s\n",
+        jzStdout("  日志      %s/Agent%s.log%s\n",
                 jzLogDirOf(config.logFile, JZPlatform::applicationDirPath() + "/data/logs").c_str(),
                 config.logRotateDaily ? "-yyyyMMdd" : "",
                 config.logRotateDaily ? "  (按天轮转)" : "");
@@ -255,10 +255,10 @@ int main(int argc, char *argv[])
         string err;
         if (!jzCliWriteDefaultConfig(configPath, err))
         {
-            jzConsole("%s\n", err.c_str());
+            jzStdout("%s\n", err.c_str());
             return 1;
         }
-        jzConsole("已生成默认配置文件: %s\n", configPath.c_str());
+        jzStdout("已生成默认配置文件: %s\n", configPath.c_str());
         return 0;
     }
 
@@ -266,7 +266,7 @@ int main(int argc, char *argv[])
     string err;
     if (!jzCliLoadConfig(configPath, config, err))
     {
-        jzConsole("%s\n", err.c_str());
+        jzStdout("%s\n", err.c_str());
         return 1;
     }
 
@@ -313,7 +313,7 @@ int main(int argc, char *argv[])
     JZAgentCli cli;
     if (!cli.init(config, err))
     {
-        jzConsole("%s\n", err.c_str());
+        jzStdout("%s\n", err.c_str());
         return 1;
     }
 
@@ -327,10 +327,10 @@ int main(int argc, char *argv[])
     // 任务只从控制面来: 没配 server.host 就没有任务来源, 直接报错退出。
     if (!config.managed())
     {
-        jzConsole("agent_cli 未配置 server.host, 无法连接 server 接收任务\n");
+        jzStdout("agent_cli 未配置 server.host, 无法连接 server 接收任务\n");
         return 2;
     }
-    jzConsole("agent_cli 就绪: server=%s:%d  agentId=%s\n",
+    jzStdout("agent_cli 就绪: server=%s:%d  agentId=%s\n",
             config.server.host.c_str(), config.server.port, config.server.agentId.c_str());
     cli.startServerLink();
 

@@ -11,6 +11,7 @@ JZDebug::JZDebugData::JZDebugData()
     isQuote = true;
     enabled = false;
     alwaysConsole = false;
+    toStderr = false;
     logLevel = 0;
 }
 
@@ -19,10 +20,10 @@ JZDebug::JZDebugData::~JZDebugData()
     if (!enabled)
         return;
 
-    // jzConsole(): 绕过日志等级/全局开关/模块配置, 只写控制台。
+    // jzStdout()/jzStderr(): 绕过日志等级/全局开关/模块配置, 只写标准流。
     if (alwaysConsole)
     {
-        JZLogManager::instance()->console(message);
+        JZLogManager::instance()->console(message, toStderr);
         return;
     }
 
@@ -33,11 +34,12 @@ JZDebug::JZDebug(int level)
 {
     d = std::make_shared<JZDebugData>();
     d->logLevel = level;
-    if (level == ConsoleOnly)
+    if (level == ConsoleOnly || level == ConsoleErrOnly)
     {
         // 内部档位: logLevel 给个无害值, 真正输出走 JZLogManager::console()。
         d->logLevel = LOG_INFO;
         d->alwaysConsole = true;
+        d->toStderr = (level == ConsoleErrOnly);
         d->enabled = true;
         return;
     }
@@ -219,9 +221,14 @@ JZDebug jzError()
     return JZDebug(LOG_ERROR);
 }
 
-JZDebug jzConsole()
+JZDebug jzStdout()
 {
     return JZDebug(JZDebug::ConsoleOnly);
+}
+
+JZDebug jzStderr()
+{
+    return JZDebug(JZDebug::ConsoleErrOnly);
 }
 
 static string vformat(const char *fmt, va_list ap)
@@ -275,11 +282,20 @@ void jzError(const char *format, ...)
     jzError() << msg.c_str();
 }
 
-void jzConsole(const char *format, ...)
+void jzStdout(const char *format, ...)
 {
     va_list ap;
     va_start(ap, format);
     string msg = vformat(format, ap);
     va_end(ap);
-    jzConsole() << msg.c_str();
+    jzStdout() << msg.c_str();
+}
+
+void jzStderr(const char *format, ...)
+{
+    va_list ap;
+    va_start(ap, format);
+    string msg = vformat(format, ap);
+    va_end(ap);
+    jzStderr() << msg.c_str();
 }

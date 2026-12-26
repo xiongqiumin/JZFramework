@@ -107,12 +107,12 @@ protected:
 
         std::string err;
         if (!server.init(m_config, err)) {
-            jzConsole("[desktop] server init failed: %s\n", err.c_str());
+            jzStdout("[desktop] server init failed: %s\n", err.c_str());
             jzUnregisterServerExtraTools();
             return;
         }
         if (!server.start(err)) {
-            jzConsole("[desktop] server start failed: %s\n", err.c_str());
+            jzStdout("[desktop] server start failed: %s\n", err.c_str());
             jzUnregisterServerExtraTools();
             return;
         }
@@ -251,7 +251,7 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
     worker.tools = {"server_agents", "server_task_query"};
     config.agents.push_back(worker);
 
-    jzConsole("[desktop] server http=%d hub=%d cli_config=%s\n",
+    jzStdout("[desktop] server http=%d hub=%d cli_config=%s\n",
             httpPort, hubPort, cliCfgPath.c_str());
     return true;
 }
@@ -268,23 +268,23 @@ int main(int argc, char *argv[])
     JZCliServerConfig serverConfig;
     std::string err;
     if (!buildDesktopServerConfig(exeDir, serverConfig, err)) {
-        jzConsole("[desktop] build server config failed: %s\n", err.c_str());
+        jzStdout("[desktop] build server config failed: %s\n", err.c_str());
     } else {
         serverThread = new DesktopServerThread(serverConfig);
         serverThread->start();
         serverStarted = true;
         if (!waitForHttpPort(serverConfig.http.port, 30000)) {
-            jzConsole("[desktop] server did not listen on port %d within 30s\n",
+            jzStdout("[desktop] server did not listen on port %d within 30s\n",
                     serverConfig.http.port);
         } else {
-            jzConsole("[desktop] server ready on port %d\n", serverConfig.http.port);
+            jzStdout("[desktop] server ready on port %d\n", serverConfig.http.port);
             url = "http://127.0.0.1:" + std::to_string(serverConfig.http.port) + "/";
-            jzConsole("[desktop] opening server page: %s\n", url.c_str());
+            jzStdout("[desktop] opening server page: %s\n", url.c_str());
         }
     }
 
     if (url.empty()) {
-        jzConsole("[desktop] fallback to local smoke page\n");
+        jzStdout("[desktop] fallback to local smoke page\n");
         url = fileUrlFromPath(exeDir + "/test_page.html");
     }
 
@@ -309,7 +309,7 @@ int main(int argc, char *argv[])
     wv.shutdown();
 
     if (serverStarted && serverThread) {
-        jzConsole("[desktop] stopping in-process server\n");
+        jzStdout("[desktop] stopping in-process server\n");
         serverThread->stopServer();
         delete serverThread;
     }

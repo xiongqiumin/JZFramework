@@ -127,6 +127,12 @@ bool videoInfoOf(const AM_MEDIA_TYPE &mt, int &width, int &height, int &stride, 
 
 // 直接按 bpp 拷贝，不做颜色空间转换。摄像头几乎都支持 RGB24，建图时优先选它；
 // 若协商到 RGB565 / GRAY8 也能原样落到 JZCameraFrame 对应格式。
+//
+// ⚠ MEDIASUBTYPE_RGB24 的"RGB24"是 Windows DIB 命名: 内存布局是 **B,G,R** 字节序
+//   (见 BITMAPINFOHEADER + BI_RGB, 和 OpenCV 的 BGR 一样)。而 JZCameraFrame::RGB888
+//   约定的是 **R,G,B** 字节序(JPEG/PNG 编解码器、ESP32 那路的直觉都是这个)。
+//   所以这里标 RGB888 是"语义换算后的结果": capture() 里会把每像素的首尾字节交换。
+//   不换的话红色物体会出成蓝色(曾在本机 Integrated Camera 上实测复现)。
 JZCameraFrame::Format formatOf(const GUID &subtype, int bpp, bool &supported)
 {
     supported = true;
@@ -434,9 +440,13 @@ bool JZCameraDriverDShow::capture(JZCameraFrame &out)
     {
         // DIB 通常 bottom-up；翻成 top-down 与常见图像/OpenCV 内存布局一致。
         const int sy = d->topDown ? y : (d->height - 1 - y);
-        std::memcpy(out.data() + (size_t)y * lineBytes,
-                    d->scratch.data() + (size_t)sy * d->stride,
-                    lineBytes);
+        char *dstLine = out.data() + (size_t)y * lineBytes;
+        const char *srcLine = d->scratch.data() + (size_t)sy * d->stride;
+        std::memcpy(dstLine, srcLine, lineBytes);
+        // RGB24: DIB 的 "RGB24" 是 B,G,R 字节序, 而 JZCameraFrame::RGB888 的契约是 R,G,B,
+        // 所以每像素换首尾字节(GRAY8 单字节不用动)。不换的话红蓝会互换。
+        if (d->format == JZCameraFrame::RGB888)
+            JZCameraFrame::swapRedBlue(dstLine, d->width);
     }
     return true;
 }

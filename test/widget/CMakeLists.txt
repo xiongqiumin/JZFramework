@@ -12,3 +12,9 @@ add_subdirectory(virtual_cu)
 add_subdirectory(uiloader)
 add_subdirectory(bteserver)
 add_subdirectory(chatview)
+
+# JZCamera 拍照测试: 只在编了 JZCamera 模块的构建里才有(Windows DShow 后端)。
+# 需要真机摄像头, 所以 test/widget/camera 里**不注册 ctest**, 手动跑 exe。
+if(HAS_JZCamera)
+    add_subdirectory(camera)
+endif()

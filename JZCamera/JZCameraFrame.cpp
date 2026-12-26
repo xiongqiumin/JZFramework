@@ -26,3 +26,16 @@ int JZCameraFrame::bytesPerPixel() const
     }
     return 0;
 }
+
+void JZCameraFrame::swapRedBlue(char *line, int width)
+{
+    if (!line || width <= 0)
+        return;
+    for (int x = 0; x < width; ++x)
+    {
+        char *p = line + (size_t)x * 3;
+        const char t = p[0];
+        p[0] = p[2];
+        p[2] = t;
+    }
+}

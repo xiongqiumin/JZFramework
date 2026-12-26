@@ -244,6 +244,9 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    // 早于所有 jzStdout/jzStderr: JZLogManager 继承 JZObject, 首次构造需要 jzApp 已就绪
+    JZApplication app;
+
     string configPath = cmdConfig.empty()
         ? pathJoin(JZPlatform::applicationDirPath(), "cli.json")
         : cmdConfig;
@@ -273,8 +276,6 @@ int main(int argc, char *argv[])
         printConfig(configPath, config);
         return 0;
     }
-
-    JZApplication app;
 
     // 日志: 多模块(JZLog 原生支持, addModule/setModuleConfig 按模块 id 独立配置 type)。
     //  - General: 进程级信息(就绪 / 控制面连接等), 默认开 Console —— agent_cli 的 stdout 被

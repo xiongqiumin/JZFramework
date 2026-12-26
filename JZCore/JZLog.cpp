@@ -149,6 +149,7 @@ JZLogManager *JZLogManager::instance()
 }
 
 JZLogManager::JZLogManager()
+    :JZObject(JZObject::MainThreadInit())   // 可能在 JZApplication 之前被 jzStdout/jzStderr 首次触发, 不能碰 jzApp
 {
     g_logEnabled = true;
     m_logLevel.store(logLevelFromEnv(), std::memory_order_relaxed);

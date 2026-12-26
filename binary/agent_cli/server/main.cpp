@@ -558,6 +558,9 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    // 早于所有 jzStdout/jzStderr: JZLogManager 继承 JZObject, 首次构造需要 jzApp 已就绪
+    JZApplication app;
+
     string configPath = cmdConfig.empty()
         ? pathJoin(JZPlatform::applicationDirPath(), "server.json")
         : cmdConfig;
@@ -587,8 +590,6 @@ int main(int argc, char *argv[])
         printConfig(configPath, config);
         return 0;
     }
-
-    JZApplication app;
 
     // 崩溃报告: 符号化堆栈 + minidump 写到 <exe目录>/crash/, 同时打到 stderr。
     // 之前没有它时, 崩溃只能从 WER 里看到 "MSVCP140D.dll + 0x2299c" 这种 dll 偏移, 定位不了。

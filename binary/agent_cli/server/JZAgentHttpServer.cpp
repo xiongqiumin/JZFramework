@@ -634,11 +634,11 @@ void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttp
     {
         Json::Value one(Json::objectValue);
         one["api"] = kv.first;
-        one["count"] = kv.second.count;
-        one["totalMs"] = kv.second.totalMs;
+        one["count"] = (Json::Int64)kv.second.count;
+        one["totalMs"] = (Json::Int64)kv.second.totalMs;
         one["avgMs"] = kv.second.count ? (double)kv.second.totalMs / kv.second.count : 0.0;
-        one["maxMs"] = kv.second.maxMs;
-        one["lastMs"] = kv.second.lastMs;
+        one["maxMs"] = (Json::Int64)kv.second.maxMs;
+        one["lastMs"] = (Json::Int64)kv.second.lastMs;
         arr.append(one);
     }
     Json::Value out(Json::objectValue);

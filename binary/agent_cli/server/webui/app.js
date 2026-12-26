@@ -3047,6 +3047,24 @@ function closeFileTabs() {
   else renderTabs();
   return true;
 }
+/* 删除文件/目录后, 关掉对应已打开的文件 tab(目录递归关掉其下所有文件 tab)。
+   路径统一分隔符并去尾部斜杠, 大小写不敏感(与 Windows 工作区路径语义一致)。 */
+function closeFileTabsForPath(path, isDir) {
+  const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const target = norm(path);
+  if (!target) return false;
+  const doomed = ED.list.filter(t => {
+    if (t.kind !== 'file' || !t.path) return false;
+    const p = norm(t.path);
+    return p === target || (isDir && p.indexOf(target + '/') === 0);
+  });
+  if (!doomed.length) return false;
+  const ids = new Set(doomed.map(t => t.id));
+  ED.list = ED.list.filter(t => !ids.has(t.id));
+  if (ids.has(ED.act)) activateTab((ED.list[ED.list.length - 1] || ED.list[0]).id);
+  else renderTabs();
+  return true;
+}
 /* 语法高亮: 语言按扩展名给, **不用** hljs 的自动检测 —— 它会把 .h 猜成 C、
    短 Python 猜成 Ruby, 这些文件恰恰是我们天天看的。 */
 const HLJS_LANG = {
@@ -3267,6 +3285,7 @@ async function deleteEntry(path, isDir) {
     }
     FS.sel = '';
     delete FS.open[path];
+    closeFileTabsForPath(path, isDir);
     await refreshTreeDir(dirOf(path));
     if (window.JzUI) JzUI.toast('已删除 ' + name, 'ok');
   } catch (e) {

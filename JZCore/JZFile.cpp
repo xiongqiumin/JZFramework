@@ -14,6 +14,18 @@
 #include <unistd.h>
 #endif
 
+// 64 位文件偏移: Windows 的 fseek/ftell 用 32 位 long, 必须走 _fseeki64/_ftelli64;
+// Linux 64 位下 long 本身就是 64 位, fseeko/ftello 更明确。嵌入式走 JZPlatform(long)。
+#ifdef JZ_OS_NORMAL
+#  if JZ_OS == JZ_OS_WINDOWS
+#    define JZ_FSEEK _fseeki64
+#    define JZ_FTELL _ftelli64
+#  else
+#    define JZ_FSEEK fseeko
+#    define JZ_FTELL ftello
+#  endif
+#endif
+
 bool JZFile::remove(std::string filepath)
 {
 #if JZ_OS == JZ_OS_WINDOWS
@@ -202,7 +214,7 @@ void JZFile::close()
     m_resOffset = 0;
 }
 
-int JZFile::size()
+int64_t JZFile::size()
 {
     if (m_res)
         return m_res->size;
@@ -214,22 +226,22 @@ int JZFile::size()
     }
 
 #ifdef JZ_OS_NORMAL
-    long cur = ftell(m_fp);
+    int64_t cur = JZ_FTELL(m_fp);
     if (cur == -1)
     {
         jzWarning() << "JZFile::size failed: ftell error";
         return 0;
     }
 
-    if (fseek(m_fp, 0, SEEK_END) != 0)
+    if (JZ_FSEEK(m_fp, 0, SEEK_END) != 0)
     {
         jzWarning() << "JZFile::size failed: fseek error";
         return 0;
     }
 
-    long sz = ftell(m_fp);
-    fseek(m_fp, cur, SEEK_SET);
-    return (int)sz;
+    int64_t sz = JZ_FTELL(m_fp);
+    JZ_FSEEK(m_fp, cur, SEEK_SET);
+    return sz;
 #else
     auto *inst = JZPlatform::instance();
     long cur = inst->ftell(m_fp);
@@ -245,7 +257,7 @@ int JZFile::size()
     }
     long sz = inst->ftell(m_fp);
     inst->fseek(m_fp, cur, SEEK_SET);
-    return (int)sz;
+    return (int64_t)sz;
 #endif
 }
 
@@ -265,7 +277,7 @@ bool JZFile::atEnd() const
 #endif
 }
 
-void JZFile::seek(int pos)
+void JZFile::seek(int64_t pos)
 {
     if (m_res)
     {
@@ -277,13 +289,13 @@ void JZFile::seek(int pos)
         return;
     }
 #ifdef JZ_OS_NORMAL
-    fseek(m_fp, pos, SEEK_SET);
+    JZ_FSEEK(m_fp, pos, SEEK_SET);
 #else
-    JZPlatform::instance()->fseek(m_fp, pos, SEEK_SET);
+    JZPlatform::instance()->fseek(m_fp, (long)pos, SEEK_SET);
 #endif
 }
 
-void JZFile::seek(int pos, int origin)
+void JZFile::seek(int64_t pos, int origin)
 {
     if (m_res)
     {
@@ -300,29 +312,29 @@ void JZFile::seek(int pos, int origin)
         return;
     }
 #ifdef JZ_OS_NORMAL
-    fseek(m_fp, pos, origin);
+    JZ_FSEEK(m_fp, pos, origin);
 #else
-    JZPlatform::instance()->fseek(m_fp, pos, origin);
+    JZPlatform::instance()->fseek(m_fp, (long)pos, origin);
 #endif
 }
 
-int JZFile::tell()
+int64_t JZFile::tell()
 {
     if (m_res)
         return m_resOffset;
 #ifdef JZ_OS_NORMAL
-    return ftell(m_fp);
+    return JZ_FTELL(m_fp);
 #else
-    return (int)JZPlatform::instance()->ftell(m_fp);
+    return (int64_t)JZPlatform::instance()->ftell(m_fp);
 #endif
 }
 
-int JZFile::write(const JZByteArray &buffer)
+int64_t JZFile::write(const JZByteArray &buffer)
 {
     return write(buffer.data(), buffer.size());
 }
 
-int JZFile::write(const char *buffer, int size)
+int64_t JZFile::write(const char *buffer, int64_t size)
 {
     if (m_res)
     {
@@ -331,39 +343,37 @@ int JZFile::write(const char *buffer, int size)
     }
 
 #ifdef JZ_OS_NORMAL
-    int ret = (int)fwrite(buffer, 1, size, m_fp);
-    return ret;
+    return (int64_t)fwrite(buffer, 1, (size_t)size, m_fp);
 #else
-    int ret = (int)JZPlatform::instance()->fwrite(buffer, size, m_fp);
-    return ret;
+    return (int64_t)JZPlatform::instance()->fwrite(buffer, (size_t)size, m_fp);
 #endif
 }
 
-JZByteArray JZFile::read(int max_size)
+JZByteArray JZFile::read(int64_t max_size)
 {
     JZByteArray result;
     result.resize(max_size);
 
-    int sz = read(result.data(), max_size);
+    int64_t sz = read(result.data(), max_size);
     result.resize(sz);
     return result;
 }
 
-int JZFile::read(char *buffer, int size)
+int64_t JZFile::read(char *buffer, int64_t size)
 {
     if (m_res)
     {
-        int remain = m_res->size - m_resOffset;
+        int64_t remain = m_res->size - m_resOffset;
         if (remain <= 0) return 0;
-        int to_read = size < remain ? size : remain;
-        memcpy(buffer, m_res->data + m_resOffset, to_read);
+        int64_t to_read = size < remain ? size : remain;
+        memcpy(buffer, m_res->data + m_resOffset, (size_t)to_read);
         m_resOffset += to_read;
         return to_read;
     }
 #ifdef JZ_OS_NORMAL
-    return (int)fread(buffer, 1, size, m_fp);
+    return (int64_t)fread(buffer, 1, (size_t)size, m_fp);
 #else
-    return (int)JZPlatform::instance()->fread(buffer, size, m_fp);
+    return (int64_t)JZPlatform::instance()->fread(buffer, (size_t)size, m_fp);
 #endif
 }
 

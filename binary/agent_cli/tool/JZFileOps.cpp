@@ -144,10 +144,9 @@ bool readFile(const string &inputPath, int64_t maxBytes, string &data,
     mtime = (int64_t)info.lastModified();
     if (offset < size)
     {
-        // seek 是 int: 单次只请求一段(受控制面单包上限约束), 不会超过 int 范围
-        file.seek((int)offset);
+        file.seek(offset);
         const int64_t want = std::min(maxBytes, size - offset);
-        JZByteArray bytes = file.read((int)want);
+        JZByteArray bytes = file.read(want);
         data.assign(bytes.data(), (size_t)bytes.size());
     }
     file.close();

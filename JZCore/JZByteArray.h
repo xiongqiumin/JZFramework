@@ -13,7 +13,7 @@ public:
     static JZByteArray fromBase64(const JZByteArray &base64);
 
     JZByteArray();
-    JZByteArray(const char *buffer, int len);
+    JZByteArray(const char *buffer, int64_t len);
     ~JZByteArray();
 
     // 用户析构会抑制隐式 move, 这里显式默认 move 让 std::move 走指针转移而非深拷贝
@@ -30,14 +30,14 @@ public:
     void swap(JZByteArray& other);
 
     bool isEmpty() const;
-    int size() const;
+    int64_t size() const;
 
-    void resize(int size);
-    void resize(int size, char value);
+    void resize(int64_t size);
+    void resize(int64_t size, char value);
     void fill(char value);
-    void reserve(int size);
+    void reserve(int64_t size);
 
-    void remove(int offset, int size);
+    void remove(int64_t offset, int64_t size);
 
     char *data(); 
     const char *data() const;
@@ -48,15 +48,15 @@ public:
     const char *begin() const;
     const char *end() const;
 
-    char& operator[](int index) { return m_vec[index]; }
-    const char& operator[](int index) const { return m_vec[index]; }
+    char& operator[](int64_t index) { return m_vec[(size_t)index]; }
+    const char& operator[](int64_t index) const { return m_vec[(size_t)index]; }
 
     void push_back(char ch);
-    void append(const char *buffer, int len);
+    void append(const char *buffer, int64_t len);
     void append(const JZByteArray &buffer);
 
-    JZByteArray left(int size) const;
-    JZByteArray mid(int start, int len = -1) const;
+    JZByteArray left(int64_t size) const;
+    JZByteArray mid(int64_t start, int64_t len = -1) const;
     void clear();        
 
 private:

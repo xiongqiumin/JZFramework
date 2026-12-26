@@ -24,6 +24,20 @@ static int64_t jzAgentNowMs()
     return (int64_t)JZDateTime::currentMSecsSinceEpoch();
 }
 
+// 上下文压缩的预留余量: maxToken 填模型真实窗口, 这里按窗口的 5% 预留给"本轮增量 + 生成输出",
+// 下限 2048、上限 16384, 且不超过窗口的 1/4(保证小窗口下阈值仍为正且留有余地)。
+// 触发压缩的判定阈值 = maxToken - contextTokenReserve(maxToken), 调用方无需配置预留值。
+// 例: 262144 -> 预留 13107 -> 阈值 249037 (与原手工 250000 基本持平)。
+static int contextTokenReserve(int maxToken)
+{
+    if (maxToken <= 0)
+        return 0;
+    int reserve = maxToken / 20;                       // 5%
+    reserve = std::max(2048, std::min(16384, reserve));
+    reserve = std::min(reserve, maxToken / 4);
+    return reserve;
+}
+
 // 紧凑 JSON 的 sha256(hex, 64 字符)。用 FastWriter: 同一份 Value 序列化结果稳定(键按字典序),
 // 所以"内容相同 ⇒ hash 相同", 不含缩进/空白差异。
 static std::string hashJsonCompact(const Json::Value &v)
@@ -48,7 +62,7 @@ class ReadSkillTool : public JZAgentTool
 {
 public:    
     // 统一调用接口：agent 在需要执行工具时传入自身与已解析的参数
-    ReadSkillTool()
+    explicit ReadSkillTool(JZAgent *a) : agent(a)
     {
         ParamSchema p;
         p.name = "name";
@@ -161,8 +175,9 @@ JZAgent::JZAgent(JZObject* parent) : JZObject(parent),
     m_net = new JZNetworkAccessManager(this);
     m_llmReply = nullptr;
     m_state = State::Inactive;
-    m_readSkill = new ReadSkillTool();    
+    m_readSkill = new ReadSkillTool(this);
     m_readSkill->setParent(this);
+    connect(&m_readSkill->sigResult, this, &JZAgent::onToolCallResult);
 
     reset();
 }
@@ -376,6 +391,8 @@ std::vector<std::string> JZAgent::skillNames() const
 std::vector<std::string> JZAgent::toolNames() const
 {
     std::vector<std::string> names;
+    if (m_skills.size() > 0)
+        names.push_back(m_readSkill->toolName());
     for (const auto &tool : m_tools)
         names.push_back(tool->toolDefine().name);
     return names;
@@ -877,6 +894,7 @@ void JZAgent::llmRequest()
             // 在途回复回来后的 llmLoop 会把它并入历史, 模型据此收尾。
             JZAgentRequestPtr wrapReq = makeAgentParam(JZAgentRequest::UserPrompt);
             wrapReq->userPrompt = prompt;
+            wrapReq->kind = LLMHistory::Hidden;   // 内部注入的收尾指令: 存档+发模型, 不进界面
             m_requests.push_back(wrapReq);
         }
     }
@@ -957,6 +975,10 @@ void JZAgent::llmRequest()
 
 JZAgentTool* JZAgent::getTool(const std::string &name)
 {
+    // read_skill 不在 m_tools 里: 它有 skill 时才对外声明(buildTools), 这里按同一口径解析调用
+    if (m_skills.size() > 0 && name == m_readSkill->toolName())
+        return m_readSkill;
+
     for (int i = 0; i < m_tools.size(); i++)
     {
         if (m_tools[i]->toolName() == name)
@@ -1541,6 +1563,9 @@ void JZAgent::onMcpDestroyed(JZObject *obj)
 
 const JZAgentTool* JZAgent::tool(const std::string &name) const
 {
+    if (m_skills.size() > 0 && name == m_readSkill->toolName())
+        return m_readSkill;
+
     for (int i = 0; i < m_tools.size(); i++)
     {
         if (m_tools[i]->toolName() == name)
@@ -1551,6 +1576,15 @@ const JZAgentTool* JZAgent::tool(const std::string &name) const
 
 void JZAgent::onToolCallResult(const ToolCallResult &response)
 {
+    // 晚到/已补发终态的结果: 丢弃。否则入队 + llmLoop 会把已结束的对话重新跑起来。
+    // 同步失败(processToolCall 里 tool 不存在/参数错)还没进 m_pendingTools, 但已登记 timing;
+    // 工具被禁用时的合成结果没调工具, 但 id 已在 m_pendingToolRound 里登记。
+    const bool known = m_pendingTools.find(response.id) != m_pendingTools.end() ||
+                       m_pendingToolTiming.find(response.id) != m_pendingToolTiming.end() ||
+                       (m_pendingToolRound && m_pendingToolRound->indexById.count(response.id) != 0);
+    if (!known)
+        return;
+
     // 工具耗时按工具名累加: 只算拿到结果的调用(取消/中止没回来的不计),
     // 结果 id 只会消费一次, 避免同步回调+外部补发重复计数。
     auto timingIt = m_pendingToolTiming.find(response.id);
@@ -1670,6 +1704,25 @@ void JZAgent::llmError(AgentError error, std::string error_string)
 
 void JZAgent::llmEnd(bool notify)
 {
+    // 工具通知完整性: 结束时尚在途的工具调用, 先补一条终态结果给观察者
+    // (JZAgentCliTask::onToolResult 据此推 tool_result, 网页 tool_call 才不会一直"等待结果")。
+    // ⚠ 只 emit 信号, 不走 onToolCallResult —— 那会入队 ToolCallResultPrompt 并驱动 llmLoop。
+    if (!m_pendingTools.empty())
+    {
+        std::vector<std::string> ids;
+        ids.reserve(m_pendingTools.size());
+        for (const auto &kv : m_pendingTools)
+            ids.push_back(kv.first);
+        for (const auto &id : ids)
+        {
+            ToolCallResult r;
+            r.id = id;
+            r.isOk = false;
+            r.result = "工具调用已取消";
+            sigToolResult.emit(r);
+        }
+    }
+
     auto tool_it = m_pendingTools.begin();
     while(tool_it != m_pendingTools.end())
     {
@@ -1843,6 +1896,9 @@ void JZAgent::finalizeResponse()
             else
             {
                 // 工具已禁用(超时总结等): 不执行, 回一条"已禁用"结果, 让模型直接回复/总结。
+                // 仍先把模型实际发出的 tool_call 落进事件流(id/name/args), 否则网页只收到
+                // 一条无名 tool_result, 会显示成空名字的孤立工具块(见 JZAgentCliTask::onToolCall)。
+                sigToolCall.emit(call);
                 ToolCallResult r;
                 r.id = call.id;
                 r.isOk = false;
@@ -1972,7 +2028,7 @@ void JZAgent::onCompressFinished()
     m_context.recalcUsage();  // 历史已压缩，重算累计 usage 使其回落
 
     int window_tokens = windowTokens();
-    if (window_tokens > m_config.maxToken)
+    if (window_tokens > m_config.maxToken - contextTokenReserve(m_config.maxToken))
         llmError(MaxTokenError, "上下文压缩失败,还剩余" + std::to_string(window_tokens));
     else
         llmLoop();                // 重新进入循环：若仍超预算会继续压缩，否则走正常请求流程
@@ -2044,10 +2100,11 @@ void JZAgent::llmLoop()
     // windowTokens() = "下一次请求实际会发出的上下文"估算 —— 别再 Σ history[i].usage:
     // 那条数的是每轮的整段 prompt, 累加等于把同一段历史重复计入轮数遍, 预算会被提前顶爆。
     int window_tokens = windowTokens();
+    const int budget = m_config.maxToken - contextTokenReserve(m_config.maxToken);
 
-    if (window_tokens > m_config.maxToken)
+    if (window_tokens > budget)
     {
-        // 超出预算：按配置的策略处理历史
+        // 超出预算(已扣内部预留)：按配置的策略处理历史
         if (m_config.tokenStrategy == JZAgentConfig::TokenCompress)
         {
             // 压缩：把最旧一段历史发给大模型做摘要，异步进行，期间阻塞重入

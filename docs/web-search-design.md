@@ -22,7 +22,7 @@
 | 结果解析 | `parseSearch()`（JSON / RSS 两条分支）→ `collectJsonResults()` / `collectRssResults()` |
 | 失败判定 | 只认**硬错误**：连接失败 / 非 2xx / 解析不出条目 → 报错。**不做查询词相关性启发式**（误判两头挨骂，见 §7） |
 | 工具注册 | `binary/agent_cli/JZAgentCliTask.cpp`（`allowNetworkTools` 为真时注册） |
-| 配置项 | `network.enabled` / `network.searchUrl` / `network.proxyHost...` |
+| 配置项 | `network.enabled` / `network.searchUrl` / `network.proxyUrl` |
 | 档位联动 | `binary/agent_cli/main.cpp`：未显式配置时 `allowNetworkTools = (profile != Strict)` |
 
 ### 1.2 执行流程

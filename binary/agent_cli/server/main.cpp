@@ -4,7 +4,7 @@
 //   2) 管理一系列 JZAgentCli 实例: 每个作为一个子进程拉起并监管(启停/重启/状态);
 //   3) 收集各 agent 的 stdout/stderr 日志, 提供后台网页 + 管理 API 查询。
 //
-// 配置放在 config.json(默认 exe 同目录, 可用 -c 指定); 命令行只负责:
+// 配置放在 server.json(默认 exe 同目录, 可用 -c 指定); 命令行只负责:
 //   -c 指定配置文件 / --init 生成默认配置 / --check 校验并打印生效配置 / -h 帮助。
 
 #include <stdio.h>
@@ -273,6 +273,11 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     // 群聊单轮时长限制(毫秒): chat 任务超时仍在进行 → 发超时提示(禁工具+总结); <=0 不限
     readInt(root, "http", "chat.turnTimeoutMs", "httpChatTurnTimeoutMs",
             config.http.chatTurnTimeoutMs);
+    // 单聊文件留存天数: dm 空间目录最后一次改动超过这么多天就整目录删掉; <=0 = 永不清理
+    readInt(root, "http", "chat.dmFileTtlDays", "httpChatDmFileTtlDays",
+            config.http.chatDmFileTtlDays);
+    if (config.http.chatDmFileTtlDays < 0)
+        config.http.chatDmFileTtlDays = 0;
 
     if (config.http.certFile.empty())
         config.http.certFile = "certs/server.crt";
@@ -339,6 +344,9 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
                     ms.readMemberDefault("url", m.url, string());
                     ms.readMemberDefault("token", m.token, string());
                     ms.readMemberDefault("contextWindow", m.contextWindow, 0);
+                    ms.readMemberDefault("thinking", m.thinking, string());
+                    ms.readMemberDefault("vision", m.vision, false);
+                    ms.readMemberDefault("body", m.body, string());
                     if (m.name.empty() || m.url.empty() || m.contextWindow <= 0)
                     {
                         error = "llm.models[" + to_string((int)i) + "] 必须含 name、url、contextWindow";
@@ -401,6 +409,7 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
                             pm.contextWindow = m.get("contextWindow", 0).asInt();
                             pm.thinking = m.get("thinking", "auto").asString();
                             pm.vision = m.get("vision", false).asBool();
+                            pm.body = m.get("body", "").asString();
                             p.models.push_back(pm);
                         }
                     }
@@ -438,21 +447,21 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
 static void printConfig(const string &configPath, const JZCliServerConfig &config)
 {
     // 打到 stderr: stdout 留给将来扩展(如 ACP 通道)
-    fprintf(stderr, "配置文件: %s\n", configPath.c_str());
-    fprintf(stderr, "  角色      agent_cli 管理服务器(控制面 + 后台网页 + agent 监管)\n");
+    jzStdout("配置文件: %s\n", configPath.c_str());
+    jzStdout("  角色      agent_cli 管理服务器(控制面 + 后台网页 + agent 监管)\n");
 
     // http 网页 / API(HTTPS 只加密; /api/* 由账号密码 + 会话 token 鉴权)
-    fprintf(stderr, "  网页      %s://%s:%d\n",
+    jzStdout("  网页      %s://%s:%d\n",
             config.http.sslEnabled ? "https" : "http", config.http.bind.c_str(),
             config.http.port);
     if (config.http.sslEnabled)
     {
-        fprintf(stderr, "    TLS     证书=%s[%s]  私钥=%s[%s]  单向(不认证客户端)\n",
+        jzStdout("    TLS     证书=%s[%s]  私钥=%s[%s]  单向(不认证客户端)\n",
                 config.http.certFile.c_str(), JZFileInfo::exists(config.http.certFile) ? "在" : "缺失",
                 config.http.keyFile.c_str(), JZFileInfo::exists(config.http.keyFile) ? "在" : "缺失");
     }
     else
-        fprintf(stderr, "    ⚠ HTTPS 已关闭: 明文 HTTP(仅限完全可信的隔离网络)\n");
+        jzStdout("    ⚠ HTTPS 已关闭: 明文 HTTP(仅限完全可信的隔离网络)\n");
     {
         // ⚠ 先拼成 std::string 再 .c_str(): 三元表达式两支类型不同(const char* / string)
         //   会统一成 std::string, 直接把 string 交给 %s 就是未定义行为(实测打出乱码)。
@@ -460,37 +469,37 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
                             "来源: cookie / X-JZ-Token / Bearer; "
                             "登录失败 5 分钟内 " + std::to_string(config.http.authMaxFails) +
                             " 次封 " + std::to_string(config.http.authBanSeconds) + " 秒)";
-        fprintf(stderr, "    鉴权     %s\n", auth.c_str());
+        jzStdout("    鉴权     %s\n", auth.c_str());
     }
     // 客户端 IP 从哪来: 决定"按 IP 的失败封禁"是否可信
-    fprintf(stderr, "    客户端IP %s\n", config.http.trustProxy
+    jzStdout("    客户端IP %s\n", config.http.trustProxy
             ? "取自 X-Forwarded-For(确认端口只对反向代理可达, 否则可被伪造)"
             : "TCP 对端(不信任 X-Forwarded-For)");
-    fprintf(stderr, "    对外基址 %s\n", config.http.publicBase.empty()
+    jzStdout("    对外基址 %s\n", config.http.publicBase.empty()
             ? "(未配置: 按请求 Host 现拼)"
             : config.http.publicBase.c_str());
 
     // 控制面(agent_cli 出站连这里)
-    fprintf(stderr, "  控制面    hub(JZNet) %s:%d  hub.token=%s  接入凭据=每台 cli 独立 token(管理台注册)\n",
+    jzStdout("  控制面    hub(JZNet) %s:%d  hub.token=%s  接入凭据=每台 cli 独立 token(管理台注册)\n",
             config.hub.bind.c_str(), config.hub.port,
             config.hub.token.empty() ? "(无: 明文传输)" : "(已启用)");
 
     // 日志: 目录 + 固定文件名(Server.log); 按天轮转时是 Server-yyyyMMdd.log
-    fprintf(stderr, "  日志      %s/Server%s.log%s\n",
+    jzStdout("  日志      %s/Server%s.log%s\n",
             jzLogDirOf(config.logFile, JZPlatform::applicationDirPath() + "/data/logs").c_str(),
             config.logRotateDaily ? "-yyyyMMdd" : "",
             config.logRotateDaily ? "  (按天轮转)" : "");
 
     // agents
     if (config.agents.empty())
-        fprintf(stderr, "  Agents    无(不管理任何 agent_cli)\n");
+        jzStdout("  Agents    无(不管理任何 agent_cli)\n");
     else
     {
-        fprintf(stderr, "  Agents    %d 个:\n", (int)config.agents.size());
+        jzStdout("  Agents    %d 个:\n", (int)config.agents.size());
         for (const auto &ac : config.agents)
-            fprintf(stderr, "    - %s  %s  [inproc] %s%s\n", ac.name.c_str(),
+            jzStdout("    - %s  %s  [inproc] %s%s\n", ac.name.c_str(),
                     ac.enabled ? "[自启]" : "[手动]",
-                    ac.args.empty() ? "(默认 config.json)" : "",
+                    ac.args.empty() ? "(默认 cli.json)" : "",
                     ac.args.empty() ? "" : joinStrings(ac.args, " ").c_str());
     }
 }
@@ -525,11 +534,11 @@ int main(int argc, char *argv[])
 
     string cmdConfig;
     parser.addOption(JZCommandLineOption("--config", "-c",
-        "配置文件路径(默认 exe 同目录 config.json)"), &cmdConfig);
+        "配置文件路径(默认 exe 同目录 server.json)"), &cmdConfig);
 
     bool cmdInit = false;
     parser.addOption(JZCommandLineOption("--init", "",
-        "生成默认 config.json 后退出(不启动)"), &cmdInit);
+        "生成默认 server.json 后退出(不启动)"), &cmdInit);
 
     bool cmdCheck = false;
     parser.addOption(JZCommandLineOption("--check", "",
@@ -550,7 +559,7 @@ int main(int argc, char *argv[])
     }
 
     string configPath = cmdConfig.empty()
-        ? pathJoin(JZPlatform::applicationDirPath(), "config.json")
+        ? pathJoin(JZPlatform::applicationDirPath(), "server.json")
         : cmdConfig;
 
     if (cmdInit)
@@ -558,10 +567,10 @@ int main(int argc, char *argv[])
         string err;
         if (!writeDefaultConfig(configPath, err))
         {
-            fprintf(stderr, "%s\n", err.c_str());
+            jzStdout("%s\n", err.c_str());
             return 1;
         }
-        fprintf(stderr, "已生成默认配置文件: %s\n", configPath.c_str());
+        jzStdout("已生成默认配置文件: %s\n", configPath.c_str());
         return 0;
     }
 
@@ -569,7 +578,7 @@ int main(int argc, char *argv[])
     string err;
     if (!loadConfig(configPath, config, err))
     {
-        fprintf(stderr, "%s\n", err.c_str());
+        jzStdout("%s\n", err.c_str());
         return 1;
     }
 
@@ -584,7 +593,7 @@ int main(int argc, char *argv[])
     // 崩溃报告: 符号化堆栈 + minidump 写到 <exe目录>/crash/, 同时打到 stderr。
     // 之前没有它时, 崩溃只能从 WER 里看到 "MSVCP140D.dll + 0x2299c" 这种 dll 偏移, 定位不了。
     JZCrashReportManager::instance()->init([](const JZCrashReport &rpt) {
-        fprintf(stderr, "[crash] %s\n%s\n", rpt.msg.c_str(), rpt.stack.c_str());
+        jzStdout("[crash] %s\n%s\n", rpt.msg.c_str(), rpt.stack.c_str());
         fflush(stderr);
     });
 
@@ -647,7 +656,7 @@ int main(int argc, char *argv[])
     jzRegisterServerExtraTools(&server);
     if (!server.init(config, err))
     {
-        fprintf(stderr, "%s\n", err.c_str());
+        jzStdout("%s\n", err.c_str());
         return 1;
     }
 
@@ -657,11 +666,11 @@ int main(int argc, char *argv[])
     string startError;
     if (!server.start(startError))
     {
-        fprintf(stderr, "%s\n", startError.c_str());
+        jzStdout("%s\n", startError.c_str());
         return 1;
     }
 
-    jzDebug("JZAgentHttpServer 就绪: %s=%s:%d  hub=%s:%d  agents=%d",
+    jzStdout("JZAgentHttpServer 就绪: %s=%s:%d  hub=%s:%d  agents=%d",
             config.http.sslEnabled ? "https" : "http", config.http.bind.c_str(), config.http.port,
             config.hub.bind.c_str(), config.hub.port, (int)config.agents.size());
 

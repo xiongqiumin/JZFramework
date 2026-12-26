@@ -317,7 +317,7 @@ void JZHttpStaticFiles::handle(JZHttpServerClient* client, const JZHttpRequest& 
             resp.setStatusCode(206);
             resp.setHeader("Content-Range",
                 "bytes " + std::to_string(rstart) + "-" + std::to_string(rend) + "/" + std::to_string(fileSize));
-            st.file.seek((int)rstart, SEEK_SET);
+            st.file.seek(rstart, SEEK_SET);
             st.remainSize = (int)(rend - rstart + 1);
         }
     }

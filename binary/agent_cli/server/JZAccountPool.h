@@ -35,6 +35,7 @@ struct JZPoolModel
     int contextWindow = 0;      // 必填正整数
     std::string thinking;       // auto / on / off; 空 = auto
     bool vision = false;        // 支持图片输入
+    std::string body;           // 本模型专属请求体附加字段(JSON 对象文本), 可空
 };
 
 // 池里的一个号。quotaDaily/quotaMonthly 单位 = 元(与任务 billing.cost 同口径);

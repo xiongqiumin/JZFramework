@@ -8,6 +8,7 @@
 #include "JZFile.h"
 #include "JZEvent.h"
 #include "JZMutex.h"
+#include "JZObject.h"
 
 enum {
     LOG_DEBUG,
@@ -90,7 +91,7 @@ class JZTimer;
 //   "./logs"           -> "./logs"
 JZFRAMEWORK_API std::string jzLogDirOf(const std::string &logFile, const std::string &defaultDir);
 
-class JZFRAMEWORK_API JZLogManager
+class JZFRAMEWORK_API JZLogManager : public JZObject
 {
 public:
     static JZLogManager *instance();
@@ -119,6 +120,9 @@ public:
 
     void log(int module, int level, const std::string &format);
     void logFmt(int module, int level, const char *format, ...);
+    // 无条件写标准流: 绕过等级/全局开关/模块配置, 不进文件/观察者, 自动补换行并 flush。
+    // toStderr=false 写 stdout (jzStdout), true 写 stderr (jzStderr)。
+    void console(const std::string &message, bool toStderr = false);
 
     std::string fatalError();
 

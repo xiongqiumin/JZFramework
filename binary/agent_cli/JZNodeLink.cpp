@@ -132,7 +132,20 @@ void JZNodeLink::onDisconnected()
     }
 
     if (wasOnline)
-        jzWarning().noquote().nospace() << "节点断开: " << m_config.name;
+    {
+        // 断线原因三要素: JZNetClient 的底层原因 + 距上次 ping/pong 的时间。
+        // 底层原因有值(如 socket error) => 网络层真的报错;
+        // 距上次 ping 很久 => 主线程/事件循环阻塞, ping 没发出去;
+        // ping 按时发但 pong 没有 => 链路上行/下行不通(中间网络卡)。
+        const std::string reason = m_client ? m_client->lastError() : std::string();
+        const int64_t now = JZDateTime::currentMSecsSinceEpoch();
+        const int64_t pingAge = m_lastPingSendMs ? now - m_lastPingSendMs : -1;
+        const int64_t pongAge = m_lastPongRecvMs ? now - m_lastPongRecvMs : -1;
+        jzWarning().noquote().nospace() << "节点断开: " << m_config.name
+                                        << "  原因=" << (reason.empty() ? "(无)" : reason)
+                                        << "  距上次ping=" << pingAge << "ms"
+                                        << "  距上次pong=" << pongAge << "ms";
+    }
     sigStateChanged.emit();
     scheduleReconnect();
 }
@@ -153,7 +166,10 @@ void JZNodeLink::onPacket(JZNetPackPtr pack)
     }
 
     if (type == NodePack_pong)
+    {
+        m_lastPongRecvMs = JZDateTime::currentMSecsSinceEpoch();
         return;   // 保活回应: 说明 node 还活着(断开仍由 socket 报, 这里不做额外判定)
+    }
 
     if (type == NodePack_helloAck)
     {
@@ -169,6 +185,9 @@ void JZNodeLink::onPacket(JZNetPackPtr pack)
         {
             jzInfo().noquote().nospace() << "节点就绪: " << m_config.name << " (name=" << m_nodeName
                                          << " root=" << m_rootDir << ")";
+            // 重连后重置保活计时: 否则首条 ping 会拿断线前的旧时间算出"间隔异常"误报。
+            m_lastPingSendMs = 0;
+            m_lastPongRecvMs = 0;
             // 保活只在握手成功之后跑: socket 半开时只有定期的 ping 能让 node 发现本端已死,
             // 从而按 shell 的语义 kill 掉在跑的命令(不做断线续跑)。
             if (!m_pingTimer)
@@ -268,6 +287,13 @@ void JZNodeLink::sendPing()
 {
     if (!m_client || !m_online)
         return;
+    const int64_t now = JZDateTime::currentMSecsSinceEpoch();
+    // 正常 5s 一次。间隔明显偏大说明定时器所在的主线程被阻塞过 —— 这正是
+    // "节点 20s 收不到包主动断链"而服务端又看不出原因的场景, 单独打一条警告。
+    if (m_lastPingSendMs && now - m_lastPingSendMs > 7500)
+        jzWarning().noquote().nospace() << "节点 " << m_config.name << " ping 间隔异常: "
+                                        << (now - m_lastPingSendMs) << "ms (主线程可能阻塞)";
+    m_lastPingSendMs = now;
     JZNodePackPing ping;
     ping.clientId = m_clientId;
     m_client->sendPacket(&ping);
@@ -871,22 +897,22 @@ void JZNodeFileTool::call(const ToolCall &params)
     if (m_connected.insert(link).second)
     {
         connect(&ft->sigTaskFinished, this,
-                [this, link](int taskId, bool ok, const std::vector<std::string> &list)
+                [this, link](const JZNetFileTaskResult &r)
                 {
                     // 每条连接的 taskId 都从 0 起, 必须带节点身份才能区分并发的跨节点传输
-                    auto it = m_waits.find(std::make_pair(link, taskId));
+                    auto it = m_waits.find(std::make_pair(link, r.taskId));
                     if (it == m_waits.end())
                         return;
-                    std::function<void(bool, const std::vector<std::string> &)> done = it->second;
+                    std::function<void(bool, const std::vector<std::string> &, const std::string &)> done = it->second;
                     m_waits.erase(it);
                     if (done)
-                        done(ok, list);
+                        done(r.ok, r.fileList, r.error);
                 });
     }
 
     const int taskId = task->taskId;
     m_waits[std::make_pair(link, taskId)] = [finish, host, method, local, remote, needLocal](
-                          bool ok, const std::vector<std::string> &list)
+                          bool ok, const std::vector<std::string> &list, const std::string &error)
     {
         // check_md5 的 ok=false 是"两端不一致"(不是传输失败), 得分开说, 否则模型会去查网络
         if (method == "check_md5")
@@ -900,8 +926,14 @@ void JZNodeFileTool::call(const ToolCall &params)
         }
         if (!ok)
         {
-            finish(false, "文件传输失败(node " + host + ", method=" + method +
-                              ", remote=" + remote + ")：节点侧拒绝(越界/不存在)或连接中断");
+            const string prefix = "文件传输失败(node " + host + ", method=" + method +
+                                  ", remote=" + remote + ")：";
+            if (error == "连接中断")
+                finish(false, prefix + "连接中断, 任务未完成(重连后可重试)");
+            else if (!error.empty())
+                finish(false, prefix + "节点侧拒绝: " + error);
+            else
+                finish(false, prefix + "节点侧拒绝(越界/不存在)");
             return;
         }
         if (method == "list_dir")

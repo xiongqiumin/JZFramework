@@ -39,6 +39,7 @@ message LlmModel
     int32 contextWindow;   // 必填正整数
     string thinking;       // auto / on / off; 空 = auto
     bool vision;           // 支持图片输入
+    string body;           // 本模型专属请求体附加字段(JSON 对象文本), 可空; 如 chat_template_kwargs / reasoning_effort
 }
 
 message LlmConfig
@@ -300,6 +301,7 @@ message FsReqBody
     string path;
     string defaultDir;
     int64 maxBytes;
+    int64 offset;       // read: 从文件第几字节开始读(支持 Range/下载)
     string root;
     string dir;
     string name;

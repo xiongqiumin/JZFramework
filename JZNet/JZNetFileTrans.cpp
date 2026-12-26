@@ -315,10 +315,16 @@ void JZNetFileTrans::closeConn(uint64_t net_id)
             LOG_FMT_I("FileTrans closed task = %d", tid);
 
             it->second->status = JZNetFileTask::Error;
+            it->second->error = "连接中断";
+            const std::string error = it->second->error;
             it = m_tasks.erase(it);
 
-            // 连接断开: 在途任务全部判失败并通知等待方
-            sigTaskFinished.emit(tid, false, std::vector<std::string>());
+            // 连接断开: 在途任务全部判失败并通知等待方(带上原因, 别和路径拒绝混为一谈)
+            JZNetFileTaskResult result;
+            result.taskId = tid;
+            result.ok = false;
+            result.error = error;
+            sigTaskFinished.emit(result);
         }
         else
             it++;
@@ -765,7 +771,10 @@ void JZNetFileTrans::dealOpRes(uint64_t net_id, JZNetPackFileOperatorRes *res)
     }
     else
     {
-        LOG_FMT_W("FileTrans remote task id = %d error", task->remoteTaskId);
+        LOG_FMT_W("FileTrans remote task id = %d error: %s", task->remoteTaskId,
+                  res->error.c_str());
+        // 对端拒绝(越界/找不到文件等)的原文在 res->error, 一路带到工具回包
+        task->error = res->error.empty() ? std::string("节点侧拒绝") : res->error;
         taskFinish(task->taskId, JZNetFileTask::Error, false);
     }
 }
@@ -1130,7 +1139,12 @@ void JZNetFileTrans::taskFinish(int task_id, JZNetFileTask::Status status, bool 
 
     // 完成信号: 异步收尾的调用方靠它(不要用 waitTask 阻塞)。
     // 先移除再发 —— 信号槽里可能再次 startTask, 不能占着 m_tasks 的位。
-    sigTaskFinished.emit(task_id, status == JZNetFileTask::Finish, listResult);
+    JZNetFileTaskResult result;
+    result.taskId = task_id;
+    result.ok = (status == JZNetFileTask::Finish);
+    result.error = task->error;
+    result.fileList = listResult;
+    sigTaskFinished.emit(result);
 }
 
 int JZNetFileTrans::getLocalTaskId(const JZNetPack* pack)

@@ -22,6 +22,7 @@
 #include "JZAgentNode.h"
 #include "JZApplication.h"
 #include "JZCodeTools.h"
+#include "JZCrashReport.h"
 #include "JZDebug.h"
 #include "JZDir.h"
 #include "JZFileInfo.h"
@@ -365,6 +366,15 @@ int main(int argc, char *argv[])
     }
 
     JZApplication app;
+
+    // 崩溃报告: 符号化堆栈 + 平台转储, 同时打到 stderr(部署时 setsid 重定向到 out.log)。
+    // 之前 node 没接, 未捕获异常(如 vector::_M_default_append 的 std::length_error → abort)
+    // 只在 out.log 留一句 "terminate called...", 拿不到栈, 定位不了崩溃点。
+    // Linux 版 JZCrashReport 已捕获 SIGABRT, terminate 走的就是它。
+    JZCrashReportManager::instance()->init([](JZCrashReport rpt) {
+        jzStdout("[crash] signal=%d msg=%s\n%s\n", rpt.signal, rpt.msg.c_str(), rpt.stack.c_str());
+        fflush(stderr);
+    });
 
     // 日志落文件: 直接走 JZLogManager 自带的 File 输出(它有定时器定期 flush,
     // 见 JZLogManager::updateFlushTimer)。⚠ 必须晚于 JZApplication —— 定时器要

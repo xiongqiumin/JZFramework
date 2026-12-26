@@ -1,14 +1,14 @@
-// agent_cli —— 由 server 调度的执行代理(managed)
+// agent_cli —— 由 server 调度的执行代理
 //
 // 与 agent_node 的区别:
 //   agent_node 把本机能力包成 MCP server, 供远端 JZAgent 来调;
 //   agent_cli 自己就跑一个 JZAgent(直接驱动本地 agent_tool 工具), 通过本机 hub
-//   接 server 下发的任务 —— 独立 HTTP 入口已禁用。
+//   接 server 下发的任务 —— 任务只从控制面来。
 //
-// 配置全部放 config.json(默认 exe 同目录, 可用 -c 指定); 命令行只负责:
+// 配置全部放 cli.json(默认 exe 同目录, 可用 -c 指定); 命令行只负责:
 //   -c 指定配置文件 / --init 生成默认配置 / --check 校验并打印生效配置 / -h 帮助。
 //
-// "多轮"由外部驱动: 谁想反复跑就往 POST /task 反复提交(每轮一次), 跑几轮 / 什么时候停由
+// "多轮"由外部驱动: 谁想反复跑就往 server 反复提交任务(每轮一次), 跑几轮 / 什么时候停由
 // 提交方决定 —— 比如验证程序在自己输出里打 [loop-stop], 提交方看见后不再提交即可。
 // 落地见 binary/agent_cli/tools/agent_loop.py(拉起 + 逐轮提交 + 外部复验), 不在 CLI 里另搞
 // 一套循环模式。
@@ -61,35 +61,35 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
         trusted += config.trustedDirs[i].path + (config.trustedDirs[i].writable ? "(rw)" : "(ro)");
     }
     // 打到 stderr: stdout 是 ACP 通道, 不能污染
-    fprintf(stderr, "配置文件: %s\n", configPath.c_str());
-    fprintf(stderr, "  代理名    %s v%s\n", config.agentName.c_str(), config.version.c_str());
+    jzStdout("配置文件: %s\n", configPath.c_str());
+    jzStdout("  代理名    %s v%s\n", config.agentName.c_str(), config.version.c_str());
     const string modelUrl = config.model.urlFor(config.selectedModel);
-    fprintf(stderr, "  模型      %s @ %s\n",
+    jzStdout("  模型      %s @ %s\n",
             config.selectedModel.empty() ? "(未配置)" : config.selectedModel.c_str(),
             modelUrl.empty() ? "(未配置)" : modelUrl.c_str());
-    fprintf(stderr, "  上下文窗口  %d (模型 %s)\n",
+    jzStdout("  上下文窗口  %d (模型 %s)\n",
             jzCliContextWindow(config, config.selectedModel),
             config.selectedModel.empty() ? "默认" : config.selectedModel.c_str());
-    fprintf(stderr, "  思考      %s\n",
+    jzStdout("  思考      %s\n",
             config.model.thinkMode == ThinkMode::On ? "on(显式发 enable_thinking=true)" :
             config.model.thinkMode == ThinkMode::Off ? "off(显式发 false)" :
                                                  "auto(不发字段, 端点默认值说了算)");
 
-    // 运行模式: server.host 非空 = managed。两种模式**互斥**, 不是叠加
+    // 任务由 server 下发: 必须配置 server.host 才能连控制面。
     if (config.managed())
-        fprintf(stderr, "  运行模式  managed(受 server 调度) -> %s:%d  agentId=%s"
-                        "  hubToken=%s  token=%s  [不起 HTTP]\n",
+        jzStdout("  控制面      server=%s:%d  agentId=%s"
+                        "  hubToken=%s  token=%s\n",
                 config.server.host.c_str(), config.server.port, config.server.agentId.c_str(),
                 config.server.hubToken.empty() ? "(无: 明文传输)" : "(已配置)",
                 config.server.token.empty() ? "(未配置! 先去管理台注册这台 cli)" : "(已配置)");
     else
-        fprintf(stderr, "  运行模式  独立 HTTP 入口已禁用(需配 server.host 走 managed)\n");
+        jzStdout("  控制面      未配置 server.host/port (必须配置才能接收任务)\n");
 
     // 任务队列: 每个队列一个独立 JZAgent
     if (config.task.queues <= 1)
-        fprintf(stderr, "  任务队列  1 个(单任务: 忙时按 max_pending 排队或拒绝)\n");
+        jzStdout("  任务队列  1 个(单任务: 忙时按 max_pending 排队或拒绝)\n");
     else
-        fprintf(stderr, "  任务队列  %d 个(每队列一个 JZAgent, 队列内串行/队列间并发; 排队上限 %d)\n",
+        jzStdout("  任务队列  %d 个(每队列一个 JZAgent, 队列内串行/队列间并发; 排队上限 %d)\n",
                 config.task.queues, config.task.maxPending);
 
     if (config.model.extraBody.isObject() && config.model.extraBody.size() > 0)
@@ -105,57 +105,55 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
                 value.erase(value.size() - 1);
             extra += key + "=" + value;
         }
-        fprintf(stderr, "  请求体附加 %s\n", extra.c_str());
+        jzStdout("  请求体附加 %s\n", extra.c_str());
     }
     string retry = "关";
     if (config.maxRetries > 0 || config.maxFixRetries > 0)
         retry = "瞬时 " + to_string(config.maxRetries) + " 次 + 修正 " + to_string(config.maxFixRetries)
                 + " 次, 间隔 " + to_string(config.retryDelayMs) + " ms";
-    fprintf(stderr, "  出错重试  %s\n", retry.c_str());
+    jzStdout("  出错重试  %s\n", retry.c_str());
     if (!config.loopDetect)
-        fprintf(stderr, "  循环检测  关\n");
+        jzStdout("  循环检测  关\n");
     else
-        fprintf(stderr, "  循环检测  开 (工具: 窗口 %d 步, 重复 %d 次/结果也相同 %d 次 -> 中止; "
+        jzStdout("  循环检测  开 (工具: 窗口 %d 步, 重复 %d 次/结果也相同 %d 次 -> 中止; "
                         "轮询类工具 %d/%d 次; "
                         "输出: 同行 %d 次/同段 %d 次/周期 %d 字符 %d 次 -> 中止)\n",
                 config.loopWindow, config.loopRepeat, config.loopSameResult,
                 config.loopPollRepeat, config.loopPollSameResult,
                 config.loopLineRepeat, config.loopBlockRepeat,
                 config.loopPeriodMax, config.loopPeriodRepeat);
-    fprintf(stderr, "  验证循环  最多 %d 轮, 单次超时 %d ms\n",
+    jzStdout("  验证循环  最多 %d 轮, 单次超时 %d ms\n",
             config.verifyMaxRounds, config.verifyTimeoutMs);
     if (!config.memoryEnabled)
-        fprintf(stderr, "  记忆      关\n");
+        jzStdout("  记忆      关\n");
     else
-        fprintf(stderr, "  记忆      全局 %s, 每日 %s/daily/YYYY-MM-DD.md  (单份注入上限 %d 字节)\n",
+        jzStdout("  记忆      全局 %s, 每日 %s/daily/YYYY-MM-DD.md  (单份注入上限 %d 字节)\n",
                 jzCliMemoryFilePath(config).c_str(),
                 jzCliMemoryDir(config).c_str(),
                 config.memoryMaxBytes);
     {
         string globalSkills = jzCliGlobalSkillsDir(config);
-        fprintf(stderr, "  全局技能  %s\n",
+        jzStdout("  全局技能  %s\n",
                 globalSkills.empty() ? "(无)" : (globalSkills + "/skills").c_str());
     }
-    fprintf(stderr, "  工作区    %s\n",
+    jzStdout("  工作区    %s\n",
             (config.rootDir.empty() ? string(JZDir::currentPath() + "  (配置为空, 取进程目录)") : config.rootDir).c_str());
-    fprintf(stderr, "  授信目录  %s\n", trusted.empty() ? "(无)" : trusted.c_str());
-    fprintf(stderr, "  工具      终端=%s  文件=%s  网络=%s\n",
+    jzStdout("  授信目录  %s\n", trusted.empty() ? "(无)" : trusted.c_str());
+    jzStdout("  工具      终端=%s  文件=%s  网络=%s\n",
             config.allowTerminal ? "开" : "关", config.allowFileTools ? "开" : "关",
             config.allowNetworkTools ? "开" : "关");
     if (config.allowNetworkTools)
     {
-        string proxy;
-        if (!config.proxyHost.empty())
-            proxy = config.proxyHost + ":" + to_string(config.proxyPort);
-        fprintf(stderr, "  搜索源    %s\n",
+        string proxy = config.proxyUrl;   // 完整代理 URL(http/socks5/socks5h)
+        jzStdout("  搜索源    %s\n",
                 config.webSearchUrl.empty() ? "内置(Bing RSS)" : config.webSearchUrl.c_str());
-        fprintf(stderr, "  网络代理  %s\n", proxy.empty() ? "(不用)" : proxy.c_str());
+        jzStdout("  网络代理  %s\n", proxy.empty() ? "(不用)" : proxy.c_str());
     }
     // MCP(连外部 MCP 服务器: 远端工具在启动时挂进 agent; 任务开跑之后再连上的挂不进去)
     if (!config.mcpEnabled)
-        fprintf(stderr, "  MCP       关\n");
+        jzStdout("  MCP       关\n");
     else if (config.mcpServers.empty())
-        fprintf(stderr, "  MCP       开(未配置 server; 在 mcp.servers[] 里加一条即挂远端工具)\n");
+        jzStdout("  MCP       开(未配置 server; 在 mcp.servers[] 里加一条即挂远端工具)\n");
     else
     {
         for (const JZCliMcpServer &s : config.mcpServers)
@@ -170,7 +168,7 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
                     target += " " + s.args[i];
             }
             string prefix = s.toolPrefix.empty() ? string() : ("  prefix=" + s.toolPrefix);
-            fprintf(stderr, "  MCP       %s (%s) %s%s\n", s.name.c_str(), s.transport.c_str(),
+            jzStdout("  MCP       %s (%s) %s%s\n", s.name.c_str(), s.transport.c_str(),
                     target.c_str(), prefix.c_str());
         }
     }
@@ -184,7 +182,7 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
             policy.allowNetwork = config.allowNetwork;
         if (config.hasAllowUnknownPrograms)
             policy.allowUnknownPrograms = config.allowUnknownPrograms;
-        fprintf(stderr, "  权限档位  %s(%s)  包管理=%s  联网命令=%s  未知命令=%s\n",
+        jzStdout("  权限档位  %s(%s)  包管理=%s  联网命令=%s  未知命令=%s\n",
                 permissionProfileText(config.profile),
                 config.profile == PermissionProfile::Strict ? "严格" :
                 config.profile == PermissionProfile::Loose ? "宽松" : "默认",
@@ -194,7 +192,7 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
     }
     // 远端节点(link 模式的 agent_node): 定义真源在 server(管理台「CLI」页), 连上控制面后下发。
     // 配置里不再有 nodes[], 所以 --check 时只能说明"从哪来"。
-    fprintf(stderr, "  远端节点  由 server 下发(管理台「CLI」页配置; 连上控制面后生效)\n");
+    jzStdout("  远端节点  由 server 下发(管理台「CLI」页配置; 连上控制面后生效)\n");
     string programs;
     for (const auto &kv : config.programPaths)
     {
@@ -202,13 +200,13 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
             programs += ", ";
         programs += kv.first + "=" + kv.second;
     }
-    fprintf(stderr, "  shell     %s\n", config.shellProgram.empty()
+    jzStdout("  shell     %s\n", config.shellProgram.empty()
                                              ? "自动探测(优先 bash, 找不到回退 /bin/sh)"
                                              : config.shellProgram.c_str());
     if (config.logFile.empty())
-        fprintf(stderr, "  日志      (不落盘, 只有控制台)\n");
+        jzStdout("  日志      (不落盘, 只有控制台)\n");
     else
-        fprintf(stderr, "  日志      %s/Agent%s.log%s\n",
+        jzStdout("  日志      %s/Agent%s.log%s\n",
                 jzLogDirOf(config.logFile, JZPlatform::applicationDirPath() + "/data/logs").c_str(),
                 config.logRotateDaily ? "-yyyyMMdd" : "",
                 config.logRotateDaily ? "  (按天轮转)" : "");
@@ -217,16 +215,16 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
 int main(int argc, char *argv[])
 {
     JZCommandLineParser parser;
-    parser.setDescription("agent_cli - managed agent driven by server hub\n"
+    parser.setDescription("agent_cli - agent driven by server hub\n"
                           "             用 --check 自检生效配置\n");
 
     string cmdConfig;
     parser.addOption(JZCommandLineOption("--config", "-c",
-        "配置文件路径(默认 exe 同目录 config.json)"), &cmdConfig);
+        "配置文件路径(默认 exe 同目录 cli.json)"), &cmdConfig);
 
     bool cmdInit = false;
     parser.addOption(JZCommandLineOption("--init", "",
-        "生成默认 config.json 后退出(不启动)"), &cmdInit);
+        "生成默认 cli.json 后退出(不启动)"), &cmdInit);
 
     bool cmdCheck = false;
     parser.addOption(JZCommandLineOption("--check", "",
@@ -247,7 +245,7 @@ int main(int argc, char *argv[])
     }
 
     string configPath = cmdConfig.empty()
-        ? pathJoin(JZPlatform::applicationDirPath(), "config.json")
+        ? pathJoin(JZPlatform::applicationDirPath(), "cli.json")
         : cmdConfig;
 
     if (cmdInit)
@@ -255,10 +253,10 @@ int main(int argc, char *argv[])
         string err;
         if (!jzCliWriteDefaultConfig(configPath, err))
         {
-            fprintf(stderr, "%s\n", err.c_str());
+            jzStdout("%s\n", err.c_str());
             return 1;
         }
-        fprintf(stderr, "已生成默认配置文件: %s\n", configPath.c_str());
+        jzStdout("已生成默认配置文件: %s\n", configPath.c_str());
         return 0;
     }
 
@@ -266,7 +264,7 @@ int main(int argc, char *argv[])
     string err;
     if (!jzCliLoadConfig(configPath, config, err))
     {
-        fprintf(stderr, "%s\n", err.c_str());
+        jzStdout("%s\n", err.c_str());
         return 1;
     }
 
@@ -313,7 +311,7 @@ int main(int argc, char *argv[])
     JZAgentCli cli;
     if (!cli.init(config, err))
     {
-        fprintf(stderr, "%s\n", err.c_str());
+        jzStdout("%s\n", err.c_str());
         return 1;
     }
 
@@ -324,23 +322,15 @@ int main(int argc, char *argv[])
     // 远端节点(link 模式 agent_node)不在启动时建: 连上控制面后由 server 的 nodeConfig 包下发
     // (定义真源在 server, 见 JZAgentCli::applyNodeConfig)。
 
-    // 两种模式**互斥**(docs/agent-hub-design.md §3.3):
-    //   managed    = 受 server 调度, 任务从控制面来, **不起 HTTP**;
-    //   standalone = 自带 HTTP, 提交方直接 POST /task。
-    if (config.managed())
+    // 任务只从控制面来: 没配 server.host 就没有任务来源, 直接报错退出。
+    if (!config.managed())
     {
-        jzDebug("agent_cli 就绪(managed): server=%s:%d  agentId=%s",
-                config.server.host.c_str(), config.server.port,
-                config.server.agentId.c_str());
-        cli.startServerLink();
-    }
-    else
-    {
-        // 独立 HTTP 入口已下线: 不再对外开 /task /api/tasks /events 等接口。
-        // benchmark 仍可在进程内显式 startHttp() 看 SSE, 但独立 exe 只能走 managed。
-        fprintf(stderr, "agent_cli 独立 HTTP 入口已禁用: 请配置 server.host/port/token 走 managed 模式\n");
+        jzStdout("agent_cli 未配置 server.host, 无法连接 server 接收任务\n");
         return 2;
     }
+    jzStdout("agent_cli 就绪: server=%s:%d  agentId=%s\n",
+            config.server.host.c_str(), config.server.port, config.server.agentId.c_str());
+    cli.startServerLink();
 
     return app.exec();
 }

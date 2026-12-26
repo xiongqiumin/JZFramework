@@ -37,7 +37,7 @@ public:
     ~CliThread() override;
 
     // 解析配置(**在调用线程上做**, 出错同步返回)后起线程。
-    // 配置里的 server.host 为空 = managed 模式不可用, 直接失败(独立 HTTP 入口已下线)。
+    // 配置里的 server.host 为空 = 没有任务来源, 直接失败。
     bool start(const std::string &configPath, std::string &error);
     // 退出事件循环并等线程结束(可重复调用)。会阻塞到手上那轮事件处理完 —— 也就是
     // 界面在"停止"上最多僵住一个事件处理周期(以前是 TerminateProcess + 等 5s)。

@@ -1,4 +1,4 @@
-// 群聊页
+// 消息页
 //
 // 一条常连(/api/events)推所有下行: chat / chat_delete / chat_system / channel。
 // 自己的发言也走同一条通道回显 —— 服务端 POST 返回后立刻本地插入, SSE 那份按 id 去重。
@@ -9,8 +9,10 @@
 
   const S = {
     me: null,
-    spaces: [],
-    channel: null,          // { id, spaceId, name }
+    spaces: [],                           // 老接口那一层(管理台用); 消息页不再按它渲染
+    convs: [],                            // 会话列表: 群聊 + 单聊混排的一层(侧栏就渲染它)
+    contacts: [],                         // 企业内联系人(弹窗里搜人开单聊用)
+    channel: null,          // { id, spaceId, name, kind }
     members: [],
     msgs: [],
     es: null,
@@ -99,19 +101,21 @@
     return !!S.me.name && String(m.text || '').indexOf('@' + S.me.name) >= 0;
   }
 
-  // 左侧 = 扁平群聊列表: 所有空间下的群平铺成一个列表, 不显示空间分组。
-  // 排序 = 最后一条消息倒序(有新消息的群浮到上面), 没有消息的群按建群时间排在后面。
-  // 右侧状态: 有 @ 我 → 红色 "@N" 药丸 + 群名加粗; 只有未读 → 一个小红点。
+  // 左侧 = 扁平会话列表: 群聊与单聊混排成一层, 不显示空间分组、也不区分"群/单聊"两大块
+  // (IM 的会话列表就是一层)。排序 = 最后一条消息倒序(有新消息的浮上来), 没有消息的按创建时间。
+  // 右侧状态: 有 @ 我 → 红色 "@N" 药丸 + 名字加粗; 只有未读 → 一个小红点。
   function sideSortKey(ch) {
     return (ch.lastAt || ch.createdAt || 0);
   }
 
+  // 会话列表 = 服务端 /api/channels 的 conversations(群 + 单聊一层)。
+  // 老接口的 spaces 一层仍然返回(管理台建定时任务要用), 但消息页不再按它渲染。
+  function allConversations() {
+    return S.convs || [];
+  }
+
   function channelById(cid) {
-    for (let i = 0; i < S.spaces.length; i++) {
-      const hit = (S.spaces[i].channels || []).find(function (c) { return c.id === cid; });
-      if (hit) return hit;
-    }
-    return null;
+    return allConversations().find(function (c) { return c.id === cid; }) || null;
   }
 
   function mentionsMe(m) {
@@ -119,55 +123,142 @@
       m.mentions.some(function (x) { return x && x.kind === 'user' && x.id === S.me.id; }));
   }
 
+  function isDm(ch) {
+    return !!(ch && ch.kind === 'dm');
+  }
+
+  // 会话显示名: 单聊用对端名字(服务端按"我是谁"算好放在 name 里), 群聊用群名
+  function convName(ch) {
+    return (ch && ch.name) || '未命名会话';
+  }
+
+  // 侧栏那行"最后一条消息摘要": 只给一行、能看懂是谁说的
+  function convPreview(ch) {
+    if (!ch.lastText) return '';
+    const who = isDm(ch) ? '' : (ch.lastSender ? ch.lastSender + ': ' : '');
+    return who + ch.lastText;
+  }
+
   function renderSide() {
     const box = $('spaceList');
     box.innerHTML = '';
-    const all = [];
-    S.spaces.forEach(function (sp) {
-      (sp.channels || []).forEach(function (ch) { all.push({ sp: sp, ch: ch }); });
-    });
+    const all = allConversations().slice();
     if (!all.length) {
-      box.innerHTML = '<div class="space-name">还没有加入任何群聊<br>请联系管理员邀请</div>';
-      return;
-    }
-    all.sort(function (a, b) {
-      const d = sideSortKey(b.ch) - sideSortKey(a.ch);
-      return d !== 0 ? d : (b.ch.createdAt || 0) - (a.ch.createdAt || 0);
-    });
-    all.forEach(function (item) {
-      const ch = item.ch;
-      const unread = ch.unread | 0, men = ch.unreadMentions | 0;
-      const el = document.createElement('div');
-      el.className = 'channel' + (S.channel && S.channel.id === ch.id ? ' is-active' : '') +
-        (men ? ' has-mention' : '');
-      el.dataset.id = ch.id;
-      el.title = '群聊 #' + ch.name + '（' + item.sp.name + '）' +
-        (ch.description ? '\n' + ch.description : '') +
-        '\n共 ' + (ch.messageCount || 0) + ' 条消息' +
-        (unread ? '\n未读 ' + unread + (men ? '，其中 ' + men + ' 条 @ 你' : '') : '');
-      const badge = men
-        ? '<span class="badge" title="' + men + ' 条 @ 你">@' + (men > 99 ? '99+' : men) + '</span>'
-        : (unread ? '<span class="dot-badge" title="' + unread + ' 条未读"></span>' : '');
-      el.innerHTML = '<span class="hash">#</span>' +
-        '<span class="channel__name">' + JZ.esc(ch.name) + '</span>' + badge;
-      el.addEventListener('click', function () {
-        selectChannel(ch.id, item.sp.id, ch.name);
+      box.innerHTML = '<div class="side-empty">还没有对话<br>点上面的 ＋ 添加联系人开聊，或等管理员拉群</div>';
+    } else {
+      all.sort(function (a, b) {
+        const d = sideSortKey(b) - sideSortKey(a);
+        return d !== 0 ? d : (b.createdAt || 0) - (a.createdAt || 0);
       });
-      box.appendChild(el);
-    });
+      all.forEach(function (ch) {
+        const unread = ch.unread | 0, men = ch.unreadMentions | 0;
+        const el = document.createElement('div');
+        el.className = 'channel' + (S.channel && S.channel.id === ch.id ? ' is-active' : '') +
+          (men ? ' has-mention' : '');
+        el.dataset.id = ch.id;
+        el.title = (isDm(ch) ? '单聊 · ' + convName(ch) : '群聊 #' + ch.name) +
+          (ch.description ? '\n' + ch.description : '') +
+          '\n共 ' + (ch.messageCount || 0) + ' 条消息' +
+          (unread ? '\n未读 ' + unread + (men ? '，其中 ' + men + ' 条 @ 你' : '') : '');
+        const badge = men
+          ? '<span class="badge" title="' + men + ' 条 @ 你">@' + (men > 99 ? '99+' : men) + '</span>'
+          : (unread ? '<span class="dot-badge" title="' + unread + ' 条未读"></span>' : '');
+        // 单聊没有 # 那个井号(那是"频道"的记号), 换成头像式的首字 + 在线点
+        const peerBot = isDm(ch) && ch.peer && ch.peer.isBot;
+        const lead = isDm(ch)
+          ? '<span class="avatar' + (peerBot ? ' avatar--bot' : '') + '" title="' +
+            (peerBot ? 'BOT' : '') + (ch.peer && ch.peer.online ? '在线' : '离线') + '">' +
+            JZ.esc(avatarChar(convName(ch))) + '</span>'
+          : '<span class="hash">#</span>';
+        el.innerHTML = lead +
+          '<span class="channel__txt">' +
+          '<span class="channel__name">' + JZ.esc(convName(ch)) + '</span>' +
+          '<span class="channel__last">' + JZ.esc(convPreview(ch)) + '</span>' +
+          '</span>' + badge;
+        el.addEventListener('click', function () {
+          selectChannel(ch.id);
+        });
+        box.appendChild(el);
+      });
+    }
   }
 
   // 标题栏提示: 其它群里有 @ 我 的未读时, 前面挂 "(N)"; 正在看的群不算。
   function updateTitle() {
     if (location.pathname !== '/chat') return;      // 切到别的视图时别抢标题
     let men = 0;
-    S.spaces.forEach(function (sp) {
-      (sp.channels || []).forEach(function (ch) {
-        if (S.channel && ch.id === S.channel.id) return;
-        men += (ch.unreadMentions | 0);
-      });
+    allConversations().forEach(function (ch) {
+      if (S.channel && ch.id === S.channel.id) return;
+      men += (ch.unreadMentions | 0);
     });
-    document.title = (men ? '(' + (men > 99 ? '99+' : men) + ') ' : '') + '群聊 · JZ Agent';
+    document.title = (men ? '(' + (men > 99 ? '99+' : men) + ') ' : '') + '聊天 · JZ Agent';
+  }
+
+  // ---------------------------------------------------------------- 联系人(弹窗)
+  // **没有"好友关系"**: 企业内用户之间不用加好友, 搜一下就能开单聊。
+  // ＋ 按钮打开弹窗 -> 按名字搜(/api/users/search) -> 点结果直接开聊。
+  const btnAddContact = $('btnAddContact');
+  if (btnAddContact) btnAddContact.addEventListener('click', openContactDialog);
+
+  function openContactDialog() {
+    dialog('添加联系人',
+      '<div class="jz-field"><label class="jz-label">按名字找同事</label>' +
+      '<input class="jz-input" id="frQuery" placeholder="输入名字片段，回车搜索"></div>' +
+      '<div id="frResult" class="fr-result"><div class="jz-empty">输入名字后回车</div></div>',
+      '<button class="jz-btn jz-btn--primary" id="frSearch" type="button">搜索</button>' +
+      '<button class="jz-btn jz-btn--ghost" type="button" data-close="1">关闭</button>');
+    const q = $('frQuery');
+    const box = $('frResult');
+    const paint = function (users) {
+      if (!users.length) {
+        box.innerHTML = '<div class="jz-empty">没找到这个人</div>';
+        return;
+      }
+      box.innerHTML = users.map(function (u, i) {
+        return '<div class="fr-row" data-i="' + i + '">' +
+          '<span class="fr-row__name">' + JZ.esc(u.name) +
+          (u.role === 'bot' ? '<span class="contact__tag">BOT</span>' : '') + '</span>' +
+          '<button class="jz-btn jz-btn--sm jz-btn--primary" type="button" data-i="' + i + '">' +
+          '发消息</button></div>';
+      }).join('');
+      Array.prototype.forEach.call(box.querySelectorAll('button[data-i]'), function (b) {
+        b.addEventListener('click', function () {
+          const u = users[Number(b.dataset.i)];
+          $('dlg').hidden = true;
+          openDm({ id: u.id, name: u.name, channelId: u.channelId });
+        });
+      });
+    };
+    const doSearch = function () {
+      const kw = q.value.trim();
+      if (!kw) return;
+      box.innerHTML = '<div class="jz-empty">搜索中…</div>';
+      JZ.api('/api/users/search?q=' + encodeURIComponent(kw))
+        .then(function (j) { paint((j && j.users) || []); })
+        .catch(function (e) { box.innerHTML = '<div class="jz-empty">' + JZ.esc(e.message) + '</div>'; });
+    };
+    $('frSearch').addEventListener('click', doSearch);
+    q.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
+    q.focus();
+  }
+
+  // 联系人列表: GET /api/contacts(能聊的人 + 在线态 + 已有单聊的 channelId)
+  function loadContacts() {
+    return JZ.api('/api/contacts').then(function (j) {
+      S.contacts = (j && j.contacts) || [];
+    }).catch(function () { /* 老服务端没有这条接口: 不影响聊天 */ });
+  }
+
+  // 点联系人: 开单聊(服务端建/取会话, 幂等) -> 进会话。
+  // 已经有会话的直接用现成 channelId, 省一次请求。
+  function openDm(c) {
+    if (c && c.channelId) { loadChannels(c.channelId); return; }
+    JZ.api('/api/contacts', { method: 'POST', body: { action: 'dm', userId: c.id } })
+      .then(function (j) {
+        if (!j || !j.channelId) { JZ.toast('打开单聊失败', 'fail'); return; }
+        if (c) c.channelId = j.channelId;
+        return loadChannels(j.channelId);      // 新会话要先进列表, 否则 selectChannel 找不到它
+      }).catch(function (e) { JZ.toast('打开单聊失败: ' + e.message, 'fail'); });
   }
 
   // 标已读: 本地清零 + 上报"我的游标到这"(失败无所谓, 下次打开这个群会再报一次)。
@@ -187,14 +278,22 @@
       .catch(function () { /* 离线/失败: 下次进来再报 */ });
   }
 
-  // 收到一条消息: 更新侧栏元数据(最后消息时间/序号/总数), 让群按活跃度排上去。
-  // 未读不在这里加 —— 由调用方按"是不是当前群/窗口在不在前台"决定。
+  // 收到一条消息: 更新侧栏元数据(最后消息时间/序号/总数/摘要), 让会话按活跃度排上去。
+  // 未读不在这里加 —— 由调用方按"是不是当前会话/窗口在不在前台"决定。
   function noteMessage(m) {
     const ch = channelById(m.channelId);
     if (!ch) return false;
     ch.messageCount = (ch.messageCount || 0) + 1;
     ch.lastSeq = Math.max(ch.lastSeq || 0, m.seq || 0);
     ch.lastAt = m.createdAt || Date.now();
+    // 侧栏那行摘要跟着刷新(只有文字/图片/媒体 → 与 server::lastMessagePreview 同一套说法)
+    let last = String(m.text || '').trim();
+    if (!last) {
+      last = (m.images && m.images.length) ? '[图片]'
+        : ((m.attachments && m.attachments.length) ? '[媒体]' : '');
+    }
+    if (last) ch.lastText = last.length > 60 ? last.slice(0, 60) + '…' : last;
+    ch.lastSender = m.userName || '';
     return true;
   }
 
@@ -345,148 +444,40 @@
     }).then(function () {
       $('dlg').hidden = true;
       JZ.toast(resetContext ? '已恢复，并重置了上下文' : '已恢复，bot 可继续服务', 'ok');
-      if (S.channel) selectChannel(S.channel.id, S.channel.spaceId, S.channel.name);
+      if (S.channel) selectChannel(S.channel.id);
     }).catch(function (e) { JZ.toast('恢复失败: ' + e.message, 'fail'); });
   }
 
-  // 预览只做站内: 绝对地址的 host 必须与当前页面一致(m.links 是服务端给的历史数据, 也过一遍)
-  function isLocalUrl(url) {
-    if (!url) return false;
-    if (url.charAt(0) === '/') return url.charAt(1) !== '/';
-    if (/^https?:\/\//i.test(url)) {
-      try { return new URL(url).host === location.host; } catch (e) { return false; }
-    }
-    return false;
-  }
-
-  function snapHtml(link) {
-    return '<div class="snap">' +
-      '<div class="snap-hd"><span class="snap-title">' + JZ.esc(link.title || '页面预览') + '</span>' +
-      '<span class="snap-tip snap-more" role="button" hidden>展开整页</span></div>' +
-      // sandbox 不给 allow-same-origin: 页面落进不透明源, 读不到 cookie / 调不了 /api/*
-      // scrolling=no + 下面的等比缩放: 缩略图里不该出现内滚动条
-      // src 先放 data-src: 滚到可视区附近才由 snapWatch 挂上(见下)
-      '<div class="snap-body"><iframe data-src="' + JZ.esc(link.url) + '" ' +
-      'sandbox="allow-scripts allow-forms" scrolling="no"></iframe></div>' +
-      '</div>';
-  }
-
-  // 卡片 iframe 按需挂载 + 闲置释放:
-  //  · 滚进(含 400px 预读)才设 src —— 没滚到的卡片不请求、不执行 JS;
-  //  · 滚出去超过 SNAP_IDLE 就摘回 about:blank, 子文档 / JS 堆 / 定时器一起回收。
-  // 判定按"最近一次可见时间"(_seen), 而不是引用计数: 可见时每秒续期, 离开后开始倒计时。
-  // 15s 的窗口足够宽, 上下滚两三屏来回不会把刚看过的卡片卸掉, 只有真的走远才释放。
-  // 不用 loading=lazy 的原因: 那张牌由浏览器自己排期, 且加载过一次就永不释放。
-  const SNAP_IDLE = 15000;
-  let snapIO = null, snapTimer = null;
-  function snapMount(f) {
-    if (f.dataset.on === '1') return;
-    f.dataset.on = '1';
-    f.src = f.dataset.src;
-  }
-  function snapRelease(f) {
-    if (f.dataset.on !== '1') return;
-    f.dataset.on = '';
-    f.src = 'about:blank';        // 导航到空文档: 原子文档被丢弃; 卡片高度留着, 布局不跳
-  }
-  function snapSweep() {
-    const now = Date.now();
-    const list = thread.querySelectorAll('.snap-body iframe');
-    for (let i = 0; i < list.length; i++) {
-      const f = list[i];
-      if (f._vis) { f._seen = now; continue; }               // 还看得见 → 续期
-      if (now - (f._seen || now) > SNAP_IDLE) snapRelease(f);
-    }
-  }
-  function snapWatch() {
-    const list = thread.querySelectorAll('.snap-body iframe[data-src]');
-    if (!snapIO) {
-      if (!('IntersectionObserver' in window)) {          // 老浏览器: 直接全挂, 不释放
-        Array.prototype.forEach.call(list, snapMount);
-        return;
-      }
-      snapIO = new IntersectionObserver(function (ents) {
-        // IO 只报变化, 所以在视口里的卡片靠 snapSweep 每秒续期, 这里只管跨越边界
-        ents.forEach(function (en) {
-          const f = en.target;
-          f._vis = en.isIntersecting;
-          f._seen = Date.now();
-          if (en.isIntersecting) snapMount(f);              // 重新进入 → 立刻重挂
-        });
-      }, { root: thread, rootMargin: '400px 0px' });
-      snapTimer = setInterval(snapSweep, 1000);
-    }
-    // 重复 observe 同一节点是幂等的, 全量重绘后直接重扫一遍即可
-    Array.prototype.forEach.call(list, function (f) {
-      snapIO.observe(f);
-      if (f._vis) snapMount(f);
-    });
-  }
-
-  // 页面尺寸由 /space 响应里注入的小脚本 postMessage 上来(iframe 是不透明源, 父页面读不到 document),
-  // 这里按「宽度铺满卡片」等比缩放: 横向不留白、比例跟真实页面一致; 纵向从首屏开始, 超出的裁掉
-  // (不再用 min(宽,高) 取小 —— 那样长页面会整体缩小, 左右各剩一条白边, 和真页面对不上)。
-  const SNAP_H = 420;      // 卡片默认露多高(按宽度缩放后的像素), 超出可点"展开整页"
-  function fitSnap(f, w, h) {
-    const body = f.parentNode;
-    if (!body || !w || !h || w < 20 || h < 20) return;
-    const bw = body.clientWidth || 640;
-    // 窄页面最多放大 2 倍, 再大就糊了; 放大后仍然两边贴边
-    const k = Math.min(bw / w, 2);
-    f.style.width = w + 'px';
-    f.style.height = h + 'px';
-    f.style.transform = 'scale(' + k + ')';
-    f.style.left = '0px';
-    f.style.top = '0px';   // 顶部对齐: 露出的是页面首屏, 不是纵向居中后的中段
-    f.dataset.fit = '1';
-    // 整页缩放后的真实高度: 默认收到 SNAP_H, 矮页面就按实际高度收紧(下面不留大块白)
-    const full = Math.max(80, Math.round(h * k));
-    body.dataset.full = full;
-    if (body.dataset.open !== '1') body.style.height = Math.min(full, SNAP_H) + 'px';
-    const more = body.parentNode && body.parentNode.querySelector('.snap-more');
-    if (more) more.hidden = full <= SNAP_H + 12;   // 一屏装得下就别给"展开"
-  }
-
-  window.addEventListener('message', function (e) {
-    const d = e.data;
-    if (!d || d.jzSnap !== 1) return;
-    const list = VIEW.querySelectorAll('.snap-body iframe');
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].contentWindow === e.source) { fitSnap(list[i], +d.w || 0, +d.h || 0); return; }
-    }
-  });
-
-  // 图文混排: 预览卡片压到"链接所在那一行"的上面, 其余文本按段照常渲染。
-  // 卡片位置用 pageLinks 给的 at(原文下标); 历史 m.links 没有下标, 退化为正文末尾。
-  function bodyHtml(text, cards) {
+  // 消息正文: 只渲染 markdown + @ 高亮。
+  // 历史上有过"正文里的 /space/*.html 链接 -> iframe 预览卡片"(约 150 行: snapHtml /
+  // snapWatch / fitSnap / bodyHtml + 服务端注入的尺寸探针)。**已移除**: 聊天里嵌别人写的
+  // HTML 页面, 安全上要一直维护 CSP sandbox, 体验上也要考虑 iframe 挂载/回收 —— 而聊天
+  // 只需要"图能显示、视频能播、文件能下载"。要看页面就点链接在新标签页打开(/site/ 有沙箱)。
+  function bodyHtml(text) {
     const src = String(text == null ? '' : text);
-    const placed = [];
-    const tail = [];
-    cards.forEach(function (c) {
-      if (typeof c.at === 'number' && c.at >= 0 && c.at <= src.length) placed.push(c);
-      else tail.push(c);
-    });
-    placed.sort(function (a, b) { return a.at - b.at; });
+    if (!src.trim()) return '';
+    return '<div class="msg-text">' + highlightAt(JZ.md(src)) + '</div>';
+  }
 
-    let out = '';
-    let cur = 0;
-    placed.forEach(function (c) {
-      // 切在行首: 卡片在这行文字上方, 不会把一行从中间劈开
-      let start = src.lastIndexOf('\n', c.at - 1) + 1;
-      if (start < cur) start = cur;
-      const seg = src.slice(cur, start);
-      if (seg.trim()) out += '<div class="msg-text">' + highlightAt(JZ.md(seg)) + '</div>';
-      out += snapHtml(c);
-      cur = start;
+  // 正文里的 [图N] -> 内联小缩略图。N 是发送时由 {{img:N}} 换来的编号(JZ.splitImgTokens),
+  // m.images 的顺序与编号一一对应(第 N 张 = images[N-1]), 所以"这句话配哪张图"看得出来了。
+  // @提及的高亮与 bodyHtml 同一条路(highlightAt), 别把那个弄丢。
+  function inlineImgs(text, images) {
+    const imgs = images || [];
+    let n = 0;
+    const html = JZ.md(String(text == null ? '' : text)).replace(/\[图(\d+)\]/g, function (all, k) {
+      const src = imgs[Number(k) - 1];
+      if (!src) return all;
+      n++;
+      return '<img class="chat-img chat-img--inline" src="' + JZ.esc(src) +
+        '" alt="[图' + k + ']">';
     });
-    const rest = src.slice(cur);
-    if (rest.trim() || !out) out += '<div class="msg-text">' + highlightAt(JZ.md(rest)) + '</div>';
-    if (tail.length) {
-      out += '<div class="snaps">';
-      tail.forEach(function (c) { out += snapHtml(c); });
-      out += '</div>';
-    }
-    return out;
+    // 没被正文引用的图(拖进来但没落位): 排在后面, 不静默丢掉
+    const rest = imgs.slice(n).map(function (src) {
+      return '<img class="chat-img" src="' + JZ.esc(src) + '" alt="图片">';
+    }).join('');
+    const out = html + rest;
+    return out.trim() ? '<div class="msg-text">' + highlightAt(out) + '</div>' : '';
   }
 
   function msgHtml(m) {
@@ -496,15 +487,6 @@
     }
     const isBot = m.kind === 'bot';
     const atMe = mentionedMe(m);
-    // 卡片: 正文里抽到的 /space 页面 + 历史消息自带的 links(早期 /site 快照, 只读兼容)
-    // 只收本站链接, 外部域名一律不预览
-    const cards = [];
-    const seenCard = {};
-    (m.links || []).concat(JZ.pageLinks(m.text)).forEach(function (l) {
-      if (!l || !l.url || seenCard[l.url] || !isLocalUrl(l.url)) return;
-      seenCard[l.url] = 1;
-      cards.push(l);
-    });
     // 打断产生的内容不是完整答复: 停止执行 -> 中断前的残段, 超时 -> 被强制收尾的总结轮
     const cut = m.status === 'interrupted' ? '已打断'
       : (m.status === 'timeout' ? '超时总结' : '');
@@ -518,10 +500,45 @@
       (atMe ? '<span class="msg-badge msg-badge--at">提到了我</span>' : '') +
       (cut ? '<span class="msg-badge msg-badge--cut">' + cut + '</span>' : '') +
       '<span class="msg-time">' + JZ.fmtTime(m.createdAt) + '</span></div>' +
-      bodyHtml(m.text, cards);
-    (m.images || []).forEach(function (src) {
-      html += '<img class="chat-img" src="' + JZ.esc(src) + '" alt="图片">';
+      // 正文里的 [图N] 渲染成内联小缩略图(与 m.images 一一对应); 没被引用的图排在后面
+      inlineImgs(m.text, m.images);
+    // 附件渲染: 图片 -> <img>; 音视频 -> 浏览器原生播放器; 文档/其他 -> 可点的下载链接。
+    // src 一律指 /space/<channelId>/<path>: 服务端那条接口已支持 Range(拖进度条) + 正确的 Content-Type。
+    // a: {kind, dur, size, name, path?} —— path 走 spaceUrl 拼
+    function mediaHtml(a) {
+      const u = a.url || spaceUrl(a.path);
+      const label = a.name || a.path || '';
+      if (a.kind === 'image') {
+        return '<img class="chat-img" src="' + JZ.esc(u) + '" alt="' + JZ.esc(label) +
+          '" loading="lazy">';
+      }
+      if (a.kind === 'video') {
+        return '<div class="chat-media"><video class="chat-video" controls preload="metadata" src="' +
+          JZ.esc(u) + '"></video>' +
+          '<div class="chat-media__meta">' + JZ.esc(label) +
+          (a.dur ? ' · ' + fmtDur(a.dur) : '') +
+          (a.size ? ' · ' + fmtBytes(a.size) : '') + '</div></div>';
+      }
+      if (a.kind === 'audio') {
+        return '<div class="chat-media"><audio class="chat-audio" controls preload="metadata" src="' +
+          JZ.esc(u) + '"></audio>' +
+          '<div class="chat-media__meta">🎵 ' + JZ.esc(label) +
+          (a.dur ? ' · ' + fmtDur(a.dur) : '') +
+          (a.size ? ' · ' + fmtBytes(a.size) : '') + '</div></div>';
+      }
+      // 文档(doc/csv/xlsx…)/其他(zip、没后缀…): 不自作聪明去渲染, 给一条能点开的链接
+      const meta = JZ.kindMeta ? JZ.kindMeta(a.kind || 'other') : { ico: '📦', name: '文件' };
+      return '<div class="chat-file"><a href="' + JZ.esc(u) + '" target="_blank" rel="noopener">' +
+        '<span class="chat-file__ic">' + meta.ico + '</span>' +
+        '<span class="chat-file__nm">' + JZ.esc(label) + '</span></a>' +
+        '<div class="chat-media__meta">' + meta.name +
+        (a.size ? ' · ' + fmtBytes(a.size) : '') + '</div></div>';
+    }
+    (m.attachments || []).forEach(function (a) {
+      if (!a || !a.path) return;
+      html += mediaHtml(a);
     });
+    // 正文里的图片按标准 Markdown 的 ![alt](url) 原地渲染, 不再额外抽 /space 媒体链接排到末尾
     html += '<div class="msg-tools">';
     if (m.taskId && S.me && isAdminRole(S.me.role)) {
       // 任务详情 → 控制台对话: /agent?id=<agent>&task=<taskId>, 管理员可继续说, 回复自动回群
@@ -538,7 +555,7 @@
   }
 
   // 消息列表走通用 JZ.lazyList: 首屏由 loadChannel 喂进来, 之后新消息 upsert(局部 patch),
-  // 上滑到顶用 before 游标翻更早的页。不再整栏 innerHTML —— 那会重建所有预览 iframe。
+  // 上滑到顶用 before 游标翻更早的页。不再整栏 innerHTML —— 那会重建所有节点(播放器会重载)。
   const MSG_PAGE = 40;                 // 一屏约 40 条; overscan=1 → 每次取 80 条缓存
   const msgList = JZ.lazyList && JZ.lazyList.create({
     mount: thread,
@@ -548,7 +565,6 @@
     overscan: 1,
     emptyHtml: '还没有消息，说点什么吧',
     onPatch: function (op) {
-      snapWatch();                     // 新行的预览卡片要重新挂 IO
       if (op === 'append' && S.atBottom) thread.scrollTop = thread.scrollHeight;
     },
     fetchPage: function (dir, cursor, size) {
@@ -703,6 +719,8 @@
     });
   }
 
+  // uploadFiles(): 上传到群文件(只传不发) —— 老 📎 按钮那条路, 按钮并进上传下拉后
+  // 暂时没有调用点; 留着是因为"只归档不发出去"和"随消息发出"是两件事, 以后可能再给个入口。
   function uploadFiles(list) {
     if (!S.channel || !list || !list.length) return;
     const all = Array.prototype.slice.call(list);
@@ -799,12 +817,8 @@
   // 地址栏跟随当前群: 只 pushState/replaceState 改 url, 不整页刷新(切群无白屏、不重连 SSE),
   // 但复制地址给别人时能直接落到同一个群(?channel= 深链, 刷新也还原)
   function findChannel(id) {
-    for (let i = 0; i < S.spaces.length; i++) {
-      const chs = S.spaces[i].channels || [];
-      const hit = chs.find(function (c) { return c.id === id; });
-      if (hit) return { ch: hit, sp: S.spaces[i] };
-    }
-    return null;
+    const hit = channelById(id);
+    return hit ? { ch: hit } : null;
   }
 
   // 一律 replaceState: 切群只是同一页里的局部导航, 不能算一次"页面跳转"。
@@ -817,36 +831,54 @@
     history.replaceState({ channel: id }, '', url);
   }
 
-  function selectChannel(id, spaceId, name) {
+  // 选中一个会话(群聊或单聊)。meta 从会话列表快照里取 —— 名字/对端/简介都在里面,
+  // 不用为了显示标题再问一次服务端。
+  function selectChannel(id) {
     syncUrl(id);
-    // 群信息(建群人填写): 建群时就定了, 从 channels 快照里取, 不用额外请求
-    const meta = findChannel(id);
-    const desc = meta ? (meta.ch.description || '') : '';
-    S.channel = { id: id, spaceId: spaceId, name: name, description: desc };
+    const meta = channelById(id);
+    const ch = meta || { id: id, name: id, kind: 'group' };
+    const dm = isDm(ch);
+    S.channel = {
+      id: id, spaceId: ch.spaceId || '', name: convName(ch),
+      description: ch.description || '', kind: ch.kind || 'group',
+      peer: ch.peer || null
+    };
     S.msgs = [];
-    S.botState = {};     // 换群: 上一群的推送状态不能带过来
+    S.botState = {};     // 换会话: 上一个的推送状态不能带过来
     S.userState = {};    // 同理: 人的在线表按空间推, 换群先清空(快照里会带一份准确的)
     S.fileDir = '';
     S.files = { dirs: [], files: [] };
     thread.innerHTML = '<div class="jz-empty">加载中…</div>';
-    $('channelName').textContent = '# ' + name;
-    $('channelSub').textContent = '';
+    // 单聊的标题就是对人名, 前面没有那个"#" —— 井号是频道/群的记号
+    $('channelName').textContent = dm ? convName(ch) : '# ' + convName(ch);
+    $('channelSub').textContent = dm
+      ? ((ch.peer && ch.peer.isBot ? 'BOT · ' : '') +
+         ((ch.peer && ch.peer.online) ? (ch.peer.isBot ? '空闲' : '在线') : '离线'))
+      : '';
     $('composerTip').textContent = '';
     renderSide();
-    if (isNarrow()) setSideOpen(false);      // 手机: 选完群就收起抽屉回到消息区
+    if (isNarrow()) setSideOpen(false);      // 手机: 选完就收起抽屉回到消息区
 
+    // 成员列表: 群聊问空间成员(老接口), 单聊问会话成员(同一个接口的 channelId 分支)。
+    // 单聊没有协作空间, spaceId 是空的 —— 所以这里按 kind 分流, 不能一律传 spaceId。
+    const memUrl = dm
+      ? '/api/space/members?channelId=' + encodeURIComponent(id)
+      : '/api/space/members?spaceId=' + encodeURIComponent(ch.spaceId || '');
     Promise.all([
       JZ.api('/api/messages?channelId=' + encodeURIComponent(id) + '&limit=80'),
-      JZ.api('/api/space/members?spaceId=' + encodeURIComponent(spaceId))
+      JZ.api(memUrl)
     ]).then(function (r) {
       S.msgs = r[0].messages || [];
       S.members = r[1].members || [];
-      // 副标题: 成员数 + 群信息(过长截断, 全文放 title)
-      const sub = S.members.length + ' 位成员';
-      $('channelSub').textContent = desc
-        ? sub + ' · ' + (desc.length > 40 ? desc.slice(0, 40) + '…' : desc)
-        : sub;
-      $('channelSub').title = desc;
+      // 副标题: 成员数 + 群信息(过长截断, 全文放 title); 单聊只显示在线态, 不显示人数
+      const desc = ch.description || '';
+      if (!dm) {
+        const sub = S.members.length + ' 位成员';
+        $('channelSub').textContent = desc
+          ? sub + ' · ' + (desc.length > 40 ? desc.slice(0, 40) + '…' : desc)
+          : sub;
+        $('channelSub').title = desc;
+      }
       renderMembers();
       renderThread();
       thread.scrollTop = thread.scrollHeight;
@@ -867,26 +899,36 @@
     });
   }
 
-  function loadChannels() {
+  // wantId 非空 = 拉完列表后**落到这个会话**(点好友开单聊时用: 新会话要先进列表才找得到)。
+  // 落点优先级: wantId > 地址栏 ?channel= > 当前正在看的会话 > 列表第一个。
+  // 为什么要带"当前会话"这一级: 服务端广播 `channel` 帧(新会话/改名)时前端会重拉列表,
+  // 那一帧不知道我在看哪个会话 —— 不带这一级就会被拽回第一个会话。
+  function loadChannels(wantId) {
     return JZ.api('/api/channels').then(function (j) {
       S.spaces = j.spaces || [];
+      // 会话列表优先用 conversations(群 + 单聊一层); 老服务端没有这个字段就退回 spaces 摊平
+      if (Array.isArray(j.conversations)) {
+        S.convs = j.conversations;
+      } else {
+        const flat = [];
+        S.spaces.forEach(function (sp) {
+          (sp.channels || []).forEach(function (c) { flat.push(c); });
+        });
+        S.convs = flat;
+      }
       renderSide();
       updateTitle();
-      // ?channel=<id> 深链: 从管理后台「群聊管理」点进入直达指定群; 找不到就进第一个群。
-      const want = new URLSearchParams(location.search).get('channel');
-      let first = null;
-      for (let i = 0; i < S.spaces.length && !first; i++) {
-        const chs = S.spaces[i].channels || [];
-        if (chs.length) first = { ch: chs[0], sp: S.spaces[i] };
-      }
-      if (!first) return;                   // 一个群都没有: 保持空态
-      const hit = (want && findChannel(want)) || first;
-      // url 里的群无效时顺手 replaceState 纠正成实际进的那个群
-      selectChannel(hit.ch.id, hit.sp.id, hit.ch.name);
+      const urlWant = new URLSearchParams(location.search).get('channel');
+      const keep = (S.channel && channelById(S.channel.id)) ? S.channel.id : '';
+      const want = wantId || urlWant || keep;
+      const hit = want ? channelById(want) : null;
+      const first = S.convs[0] || null;
+      if (!hit && !first) return;           // 一个会话都没有: 保持空态
+      selectChannel((hit || first).id);
     });
   }
 
-  // 窗口回到前台且正停在群聊: 后台期间攒的未读当场清掉(人已经看到了)
+  // 窗口回到前台且正停在对话: 后台期间攒的未读当场清掉(人已经看到了)
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) return;
     if (location.pathname !== '/chat' || !S.channel) return;
@@ -900,7 +942,7 @@
     const want = new URLSearchParams(location.search).get('channel');
     if (!want || (S.channel && want === S.channel.id)) return;
     const hit = findChannel(want);
-    if (hit) selectChannel(hit.ch.id, hit.sp.id, hit.ch.name);
+    if (hit) selectChannel(hit.ch.id);
   });
 
   // ---------------------------------------------------------------- 附图(多模态): 与控制台同款
@@ -917,22 +959,7 @@
   }
 
   function renderImgs() {
-    const box = $('imgList');
-    if (!box) return;
-    if (!PENDING_IMGS.length) {
-      box.innerHTML = '';
-      box.classList.add('hidden');
-      return;
-    }
-    box.classList.remove('hidden');
-    box.innerHTML = PENDING_IMGS.map(function (im, i) {
-      return '<div class="cs-img">' +
-        '<img class="cs-img__mx" src="' + JZ.esc(im.dataUrl) + '" alt="">' +
-        '<button class="cs-img__x" type="button" data-del="' + i + '" title="移除">×</button>' +
-        '<div class="cs-img__tip">' + JZ.esc(im.name) + '<br>' + (im.w || '?') + '×' +
-        (im.h || '?') + ' · ' + fmtBytes(im.bytes) + '</div>' +
-        '</div>';
-    }).join('');
+    renderMedia();      // 图片与媒体共用同一条缩略图带(定义在下面, 函数声明会提升)
   }
 
   function readImageFile(file) {
@@ -969,6 +996,217 @@
         PENDING_IMGS.push(im);
         renderImgs();
       }).catch(function () { JZ.toast('图片读取失败', 'fail'); });
+    });
+  }
+
+  // 粘贴的图片**内联进输入框**: 读成 data URL 存进 PENDING_IMGS, 再把 {{img:N}} 插到光标处。
+  // (与控制台 app.js::pasteImageInline 同一个做法 —— "这段话配哪张图"在输入时就是明确的。)
+  function pasteImageInline(file, done) {
+    if (PENDING_IMGS.length >= IMG_MAX) { JZ.toast('最多 ' + IMG_MAX + ' 张图', 'warn'); done(''); return; }
+    readImageFile(file).then(function (im) {
+      if (im.dataUrl.length > IMG_MAX_CHARS) {
+        JZ.toast('「' + im.name + '」太大（超过 8MB），压缩后再试', 'warn');
+        done(''); return;
+      }
+      PENDING_IMGS.push(im);
+      done(JZ.insertImgToken(input, PENDING_IMGS.length - 1));
+    }).catch(function () { JZ.toast('图片读取失败', 'fail'); done(''); });
+  }
+
+  // ---------------------------------------------------------------- 媒体(音频/视频)
+  // 与"附图"是**两条不同的路**, 别混:
+  //   图片 → data URL 存进消息(images 字段), 直接喂给多模态模型(vision)看图;
+  //   音视频 → 太大, 先传到群文件空间, 消息里只带**相对路径**(attachments 字段),
+  //            播放时 <audio>/<video> 直接指 /space/<channelId>/<path>,
+  //            服务端 /space 那条接口已支持 Range(拖进度条) + 正确的 Content-Type。
+  const MEDIA_MAX = 24 * 1024 * 1024;   // 与 /api/space/files/upload 的单次上限对齐
+  const MEDIA_COUNT_MAX = 4;            // 与 server 的 kChatMaxAttachments 对齐
+  let PENDING_MEDIA = [];               // [{kind, path, name, size, mime, dur}] (已上传)
+
+  // 从 <input type=file> 的 File 猜 kind; 认不出返回 ''(不是媒体)
+  function mediaKindOf(file) {
+    const t = (file && file.type) || '';
+    if (/^audio\//.test(t)) return 'audio';
+    if (/^video\//.test(t)) return 'video';
+    // 有些系统对 .m4a/.opus 给不出 type, 退回看后缀
+    const n = ((file && file.name) || '').toLowerCase();
+    if (/\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$/.test(n)) return 'audio';
+    if (/\.(mp4|m4v|webm|ogv|mov|mkv)$/.test(n)) return 'video';
+    return '';
+  }
+
+  // 非音视频/图片的文件归哪一类: 常见办公文档 -> 'doc', 其余 -> 'other'
+  const DOC_EXT_RE = /\.(docx?|xlsx?|pptx?|csv|tsv|txt|md|markdown|pdf|rtf|od[tsp]|epub|xml|json|ya?ml|log|ini|conf|cfg)$/i;
+  function fileKindOf(file) {
+    const n = String((file && file.name) || '');
+    return DOC_EXT_RE.test(n) ? 'doc' : 'other';
+  }
+
+  function renderMedia() {
+    const box = $('imgList');
+    if (!box) return;
+    // 与图片共用同一条缩略图带: 先图后附件, 都是"待发送的附件"
+    if (!PENDING_IMGS.length && !PENDING_MEDIA.length) {
+      box.innerHTML = '';
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    const imgs = PENDING_IMGS.map(function (im, i) {
+      return '<div class="cs-img">' +
+        '<img class="cs-img__mx" src="' + JZ.esc(im.dataUrl) + '" alt="">' +
+        '<button class="cs-img__x" type="button" data-del="' + i + '" title="移除">×</button>' +
+        '<div class="cs-img__tip">' + JZ.esc(im.name) + '<br>' + (im.w || '?') + '×' +
+        (im.h || '?') + ' · ' + fmtBytes(im.bytes) + '</div>' +
+        '</div>';
+    }).join('');
+    const medias = PENDING_MEDIA.map(function (m, i) {
+      const meta = JZ.kindMeta ? JZ.kindMeta(m.kind) : { ico: '📦', name: '文件' };
+      return '<div class="cs-img cs-media">' +
+        '<div class="cs-media__ic">' + meta.ico + '</div>' +
+        '<button class="cs-img__x" type="button" data-delm="' + i + '" title="移除">×</button>' +
+        '<div class="cs-img__tip">' + JZ.esc(m.name) + '<br>' +
+        meta.name +
+        (m.dur ? ' · ' + fmtDur(m.dur) : '') +
+        ' · ' + fmtBytes(m.size) + '</div>' +
+        '</div>';
+    }).join('');
+    box.innerHTML = imgs + medias;
+  }
+
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(sec || 0));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const mm = (h ? String(m).padStart(2, '0') : String(m));
+    return (h ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
+  }
+
+  // 读时长(秒): 元数据一到就 resolve, 拿不到就 0 —— 只是给界面显示, 不阻塞发送。
+  function probeDuration(file, kind) {
+    return new Promise(function (resolve) {
+      let url = '';
+      try { url = URL.createObjectURL(file); } catch (e) { resolve(0); return; }
+      const el = document.createElement(kind === 'audio' ? 'audio' : 'video');
+      let done = false;
+      const finish = function (d) {
+        if (done) return;
+        done = true;
+        try { URL.revokeObjectURL(url); } catch (e) {}
+        resolve(isFinite(d) && d > 0 ? d : 0);
+      };
+      el.preload = 'metadata';
+      el.onloadedmetadata = function () { finish(el.duration); };
+      el.onerror = function () { finish(0); };
+      // 兜底: 5s 还读不出来就别等它了
+      setTimeout(function () { finish(0); }, 5000);
+      el.src = url;
+    });
+  }
+
+  // 媒体文件 -> 上传群空间 -> 记进 PENDING_MEDIA(只有路径, 不带字节)
+  function addMediaFiles(files) {
+    if (!S.channel) { JZ.toast('先选择一个群', 'warn'); return; }
+    const all = Array.prototype.slice.call(files || []).filter(Boolean);
+    const picked = all.filter(function (f) { return !!mediaKindOf(f); });
+    if (!picked.length) { JZ.toast('只能加音频或视频文件', 'warn'); return; }
+    const cid = S.channel.id;
+    const dir = S.fileDir || '';
+    const tipEl = $('composerTip');
+    picked.forEach(function (f) {
+      if (PENDING_MEDIA.length >= MEDIA_COUNT_MAX) {
+        JZ.toast('最多 ' + MEDIA_COUNT_MAX + ' 个附件', 'warn');
+        return;
+      }
+      if (f.size > MEDIA_MAX) {
+        JZ.toast('「' + f.name + '」超过 24MB，传不了', 'warn');
+        return;
+      }
+      const kind = mediaKindOf(f);
+      // 文件名: 保留原名(后缀决定服务端按什么 MIME 回), 前面加时间去撞不会同名的前缀
+      const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+      const safeName = (function (n) {
+        // 去掉路径分隔符等危险字符(server 侧 validEntryName 也会再挡一次)
+        return String(n || 'clip').replace(/[\\/:*?"<>|]/g, '_');
+      })(f.name || (kind === 'audio' ? 'audio' : 'video'));
+      const storageName = stamp + '-' + safeName;
+
+      if (tipEl) tipEl.textContent = '上传中：' + f.name;
+      Promise.all([
+        readFileBase64(f),
+        probeDuration(f, kind)
+      ]).then(function (out) {
+        return JZ.api('/api/space/files/upload', {
+          method: 'POST',
+          body: { channelId: cid, dir: dir, name: storageName, data: out[0] }
+        }).then(function (j) {
+          const rel = (j && j.path) || (dir ? dir + '/' + storageName : storageName);
+          PENDING_MEDIA.push({
+            kind: kind,
+            path: rel,
+            name: f.name || storageName,
+            size: (j && j.size) || f.size || 0,
+            mime: f.type || '',
+            dur: out[1] || 0
+          });
+          renderMedia();
+        });
+      }).then(function () {
+        if (tipEl && tipEl.textContent.indexOf('上传中') === 0) tipEl.textContent = '';
+      }).catch(function (e) {
+        JZ.toast('「' + f.name + '」上传失败: ' + e.message, 'fail');
+        if (tipEl && tipEl.textContent.indexOf('上传中') === 0) tipEl.textContent = '';
+      });
+    });
+  }
+
+  // 文档 / 其他类附件(doc/csv/xlsx/zip/没后缀的…): 与音视频同一条路 —— 上传群空间,
+  // 消息里只带相对路径 + kind:'doc'|'other'。服务端按 kind 校验/渲染(文档给下载链接)。
+  function addOtherFiles(files) {
+    if (!S.channel) { JZ.toast('先选择一个群', 'warn'); return; }
+    const all = Array.prototype.slice.call(files || []).filter(Boolean);
+    if (!all.length) return;
+    const cid = S.channel.id;
+    const dir = S.fileDir || '';
+    const tipEl = $('composerTip');
+    all.forEach(function (f) {
+      if (PENDING_MEDIA.length >= MEDIA_COUNT_MAX) {
+        JZ.toast('最多 ' + MEDIA_COUNT_MAX + ' 个附件', 'warn');
+        return;
+      }
+      if (f.size > MEDIA_MAX) {
+        JZ.toast('「' + f.name + '」超过 24MB，传不了', 'warn');
+        return;
+      }
+      const kind = fileKindOf(f);
+      const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+      const safeName = String(f.name || 'file').replace(/[\\/:*?"<>|]/g, '_');
+      const storageName = stamp + '-' + safeName;
+
+      if (tipEl) tipEl.textContent = '上传中：' + f.name;
+      readFileBase64(f).then(function (b64) {
+        return JZ.api('/api/space/files/upload', {
+          method: 'POST',
+          body: { channelId: cid, dir: dir, name: storageName, data: b64 }
+        }).then(function (j) {
+          const rel = (j && j.path) || (dir ? dir + '/' + storageName : storageName);
+          PENDING_MEDIA.push({
+            kind: kind,
+            path: rel,
+            name: f.name || storageName,
+            size: (j && j.size) || f.size || 0,
+            mime: f.type || '',
+            dur: 0
+          });
+          renderMedia();
+        });
+      }).then(function () {
+        if (tipEl && tipEl.textContent.indexOf('上传中') === 0) tipEl.textContent = '';
+      }).catch(function (e) {
+        JZ.toast('「' + f.name + '」上传失败: ' + e.message, 'fail');
+        if (tipEl && tipEl.textContent.indexOf('上传中') === 0) tipEl.textContent = '';
+      });
     });
   }
 
@@ -1028,9 +1266,16 @@
   }
 
   function send() {
-    const text = input.value.trim();
-    const imgs = PENDING_IMGS.map(function (i) { return i.dataUrl; });
-    if ((!text && !imgs.length) || !S.channel) return;
+    // 正文里的 {{img:N}} -> 按出现顺序收集 dataUrl, 占位符换成 [图N](给模型/其他成员看的编号)。
+    const split = JZ.splitImgTokens(input.value.trim(), PENDING_IMGS);
+    const text = split.text;
+    const imgs = split.images;
+    // 媒体附件: 只带路径 + 元信息(文件早在选中的那一刻就传到群空间了,
+    // 服务端会核对"路径在本群空间内确实存在")。
+    const atts = PENDING_MEDIA.map(function (m) {
+      return { kind: m.kind, path: m.path, name: m.name, mime: m.mime, dur: m.dur || 0 };
+    });
+    if ((!text && !imgs.length && !atts.length) || !S.channel) return;
     // 只拦**已知**命令; 不认识的 /xxx 照常当普通消息发出去(别把正常内容吞了)
     const cmd = parseCommand(text);
     if (cmd && cmd.known) { runCommand(cmd); return; }
@@ -1039,12 +1284,16 @@
     autoGrow();
     closeMention();
     PENDING_IMGS = [];
-    renderImgs();
+    PENDING_MEDIA = [];
+    renderMedia();
     S.atBottom = true;
 
     JZ.api('/api/messages', {
       method: 'POST',
-      body: { channelId: S.channel.id, text: text, mentions: mentions, images: imgs, clientId: String(Date.now()) }
+      body: {
+        channelId: S.channel.id, text: text, mentions: mentions, images: imgs,
+        attachments: atts, clientId: String(Date.now())
+      }
     }).then(function (j) {
       if (j.message) appendMsg(j.message);
       // 「已派活给『x』」由服务端派活成功后推 chat_system(和「…所属的 cli 不在线」同处显示),
@@ -1059,7 +1308,16 @@
       }
     }).catch(function (e) {
       JZ.toast('发送失败: ' + e.message, 'fail');
-      input.value = text;
+      // 放回输入框: 正文是**已还原过占位符**的(text 里是 [图N]), 而 PENDING_IMGS 也只剩
+      // 被引用过的那几张 —— 下标正好对得上, 所以这里把 [图N] 换回 {{img:N-1}} 即可复原。
+      input.value = text.replace(/\[图(\d+)\]/g, function (all, k) {
+        return '{{img:' + (Number(k) - 1) + '}}';
+      });
+      autoGrow();
+      // 附件也放回去: 媒体已经传到群空间了(重发时不用再传一次), 图片则还在内存里
+      PENDING_IMGS = imgs.map(function (d) { return { name: '图片', dataUrl: d, w: 0, h: 0, bytes: 0 }; });
+      PENDING_MEDIA = atts;
+      renderMedia();
     });
   }
 
@@ -1257,16 +1515,30 @@
       renderMembers();
     });
 
-    // 人的在线状态(有没有页面常连): 有人打开/关闭页面时服务端推一份该空间的全量表, 整体替换。
+    // 人的在线状态(有没有页面常连): 有人打开/关闭页面时服务端推一份该会话成员的在线表,
+    // 整体替换。**两种帧都收**: 群聊带 spaceId(按空间切片), 单聊带 channelId(单聊没有
+    // space, 服务端按 channel_members 推只含两端的表) —— 只认其中一种的话, 单聊里对端
+    // 那个在线圆点就永远不会实时变(群聊帧进不来, 单聊帧被当成别的会话丢掉)。
     es.addEventListener('chat_user_state', function (e) {
       let v;
       try { v = JSON.parse(e.data); } catch (_) { return; }
-      if (!S.channel || v.spaceId !== S.channel.spaceId) return;
+      if (!S.channel) return;
+      const mine = v.channelId ? (v.channelId === S.channel.id)
+                               : (v.spaceId === S.channel.spaceId);
+      if (!mine) return;
       S.userState = {};
       (v.users || []).forEach(function (u) {
         if (u && u.userId) S.userState[u.userId] = u;
       });
       renderMembers();
+      // 单聊行的头像在线点也吃这份在线态(数据来自 /api/channels 的快照, 不跟着推就一直是旧的)。
+      let touched = false;
+      allConversations().forEach(function (ch) {
+        if (!isDm(ch) || !ch.peer) return;
+        const st = S.userState[ch.peer.userId];
+        if (st) { ch.peer.online = !!st.online; touched = true; }
+      });
+      if (touched) renderSide();
     });
 
     // 兜底: typing 心跳(干活期间每 2~3s 一次)本身也证明"它正在干活"。
@@ -1297,7 +1569,7 @@
         S.userState = {};
         if (msgList) msgList.setItems([]);          // 清掉 lazyList 的索引和旧 DOM
         thread.innerHTML = '<div class="jz-empty">这个群已被解散</div>';
-        $('channelName').textContent = '群聊';
+        $('channelName').textContent = '消息';
         $('channelSub').textContent = '';
         renderMembers();
         renderSide();
@@ -1324,15 +1596,6 @@
   // ---------------------------------------------------------------- 事件绑定
   // @ / 命令弹窗的按键先过这一层; 返回 true = 已消费, 其余(回车发送)交给公共输入框控件。
   function inputKeys(e) {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      const start = input.selectionStart;
-      const end = input.selectionEnd;
-      input.value = input.value.slice(0, start) + '\n' + input.value.slice(end);
-      input.setSelectionRange(start + 1, start + 1);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
-    }
     if (S.slash.open) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1389,10 +1652,13 @@
   }
 
   // 与控制台同一个控件: Enter 发送 / Ctrl+Enter 换行 / 输入法组字不误发。
+  // 「上传文件」= 一个按钮 + 类型下拉(图片/音频/视频/文档/其他), DOM 由 JZ.fileMenuHtml() 建。
+  const upPick = $('upPick');
+  if (upPick) upPick.innerHTML = JZ.fileMenuHtml();
   COMPOSER = JZ.composer({
     root: $('composer'), input: input, send: $('btnSend'),
-    imgBtn: $('btnImg'), file: $('fImg'), imgList: $('imgList'),
-    placeholder: '输入消息，@ 可提及成员或 bot…（Enter 发送 / Ctrl+Enter 换行）',
+    file: $('fUp'), imgList: $('imgList'),
+    placeholder: '输入消息，@ 可提及成员或 bot…',
     onSend: send,
     onKey: inputKeys,
     onInput: function () {
@@ -1404,9 +1670,39 @@
       if (q) renderMention(q.query);
       else closeMention();
     },
-    onFiles: addImageFiles,
+    onFiles: function (files) {
+      // 下拉选的 / 粘贴的 / 拖进来的都汇到这里 —— 按 MIME 分流:
+      //   图片 → data URL(喂多模态模型看图)
+      //   音频/视频 → 先上传群空间, 消息里只带相对路径
+      //   文档 / 其他 → 同样上传群空间, kind 记成 doc / other
+      const all = Array.prototype.slice.call(files || []);
+      const imgs = all.filter(function (f) { return f && /^image\//.test(f.type || ''); });
+      const medias = all.filter(function (f) { return f && !!mediaKindOf(f); });
+      const rest = all.filter(function (f) {
+        return f && !/^image\//.test(f.type || '') && !mediaKindOf(f);
+      });
+      if (imgs.length) addImageFiles(imgs);
+      if (medias.length) addMediaFiles(medias);
+      if (rest.length) addOtherFiles(rest);
+      if (!imgs.length && !medias.length && !rest.length) JZ.toast('没有收到文件', 'warn');
+    },
+    // 粘贴的图片内联到光标处(不进上方缩略图条) —— 见 pasteImageInline
+    onPasteImg: function (file, done) { pasteImageInline(file, done); },
     onDelImg: function (i) { PENDING_IMGS.splice(i, 1); renderImgs(); }
   });
+
+  // 附件缩略块上的 × 走同一条 imgList 代理(和图片的 data-del 分开: data-delm)
+  (function () {
+    const box = $('imgList');
+    if (box) {
+      box.addEventListener('click', function (e) {
+        const b = e.target.closest ? e.target.closest('[data-delm]') : null;
+        if (!b) return;
+        PENDING_MEDIA.splice(Number(b.dataset.delm), 1);
+        renderMedia();
+      });
+    }
+  })();
 
   thread.addEventListener('scroll', function () {
     S.atBottom = (thread.scrollHeight - thread.scrollTop - thread.clientHeight) < 120;
@@ -1415,17 +1711,6 @@
   });
 
   thread.addEventListener('click', function (e) {
-    // 预览卡片: 展开整页 / 收起(卡内改高度, 不开新窗口、不出现内滚动条)
-    const more = e.target.closest && e.target.closest('.snap-more');
-    if (more) {
-      const body = more.closest('.snap').querySelector('.snap-body');
-      const full = +body.dataset.full || 0;
-      const open = body.dataset.open === '1';
-      body.style.height = (open ? Math.min(full, SNAP_H) : full) + 'px';
-      body.dataset.open = open ? '0' : '1';
-      more.textContent = open ? '展开整页' : '收起';
-      return;
-    }
     const id = e.target.getAttribute && e.target.getAttribute('data-del');
     if (!id) return;
     if (!confirm('删除这条消息?')) return;
@@ -1490,15 +1775,8 @@
     loadSpaceFiles('');
   });
 
-  const fUp = $('fUp');
-  const pickUpload = function () { if (fUp) fUp.click(); };
-  $('btnUpload').addEventListener('click', pickUpload);
-  if (fUp) {
-    fUp.addEventListener('change', function () {
-      uploadFiles(fUp.files);
-      fUp.value = '';          // 同一个文件连传两次也要能触发 change
-    });
-  }
+  // 📎「上传到群文件」那条老路并进上传下拉了(见上面的 JZ.composer + fileMenuHtml),
+  // 这里只剩 uploadFiles() —— 它没有别的调用点了, 留着不影响, 也方便以后再加个入口。
 
   $('fileList').addEventListener('click', function (e) {
     const row = e.target.closest('.fs-row');
@@ -1561,9 +1839,9 @@
   }
   $('dlgX').addEventListener('click', function () { $('dlg').hidden = true; });
 
-  // ---------------------------------------------------------------- 手机: 群聊列表抽屉
+  // ---------------------------------------------------------------- 手机: 对话列表抽屉
   // ≤720px 时 #side 是抽屉(见 chat.css 的窄屏段); 桌面是常驻左栏, 下面这套不生效。
-  // loadChannels 会自动选中第一个群, 所以默认收起: 打开就是消息区, 点 ☰ 才看群列表。
+  // loadChannels 会自动选中第一个对话, 所以默认收起: 打开就是消息区, 点 ☰ 才看对话列表。
   function isNarrow() { return window.matchMedia('(max-width: 720px)').matches; }
 
   function setSideOpen(on) {
@@ -1594,7 +1872,7 @@
   // ---------------------------------------------------------------- 启动
   JZ.api('/api/auth/me').then(function (me) {
     S.me = me;
-    return loadChannels();
+    return loadChannels().then(loadContacts);      // 联系人数据与侧栏一起加载
   }).then(function () {
     openStream();
   }).catch(function (e) {

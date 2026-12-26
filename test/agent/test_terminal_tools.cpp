@@ -189,6 +189,28 @@ private:
         check(contains(m_runRes.text, "命令超时"), "管道超时: 回包说明超时: " + m_runRes.text);
         check(contains(m_runRes.text, "sleep"), "管道超时: 归因到超时的第一段 sleep: " + m_runRes.text);
         check(!contains(m_runRes.text, "tail"), "管道超时: 不误报下游 tail: " + m_runRes.text);
+        stepPipeRedirect();
+    }
+
+    // ---- 2.6 管道里的简单重定向仍走真管道: 不再把上游 stdout 攒进内存 ----
+    // 回归(2026-12-21 docker 节点崩溃): `cmp -l ... 2>/dev/null | wc -l` 因重定向
+    // 退化成字符串管道, 输出超 2GB 时 JZByteArray(int) 溢出 abort。这里用小输出验证
+    // `2>/dev/null` 已在 fd 层接好, 不污染回包也不影响下游。
+    void stepPipeRedirect()
+    {
+        m_runRes = LastResult();
+        m_run.call(makeCall("t2", R"({"command":"cat /definitely_not_here_2d 2>/dev/null | wc -l","timeout_ms":20000})"));
+        waitResult(&m_runRes, 100, [this]() { stepPipeRedirectCheck(); });
+    }
+
+    void stepPipeRedirectCheck()
+    {
+        check(m_runRes.count == 1 && m_runRes.ok,
+              "管道 2>/dev/null: 成功且只回一次包: " + m_runRes.text);
+        check(contains(m_runRes.text, "0"),
+              "管道 2>/dev/null: 下游拿到上游空输出(wc -l = 0): " + m_runRes.text);
+        check(!contains(m_runRes.text, "No such file") && !contains(m_runRes.text, "cannot open"),
+              "管道 2>/dev/null: stderr 被重定向到空设备, 不混进回包: " + m_runRes.text);
         stepBackground();
     }
 

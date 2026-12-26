@@ -11,10 +11,11 @@
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFileInfo.h"
+#include "JZJson.h"          // 模型级 body(JSON 对象文本) -> extraBody
 #include "JZNetworkAccessManager.h"   // 联网工具共享的访问管理器(+ JZProxyConfig)
 #include "JZPlatform.h"
 #include "JZProcess.h"       // 验证命令的异步执行(超时/进程树收尾)
-#include "JZVerifySubAgent.h" // LLM 验证: 进程内 sub-agent
+#include "JZGoalAgent.h" // LLM 验证: 进程内 sub-agent
 #include "JZVirtualTerminal.h"
 #include "JZLog.h"              // JZLogManager / LogModule_Agent / LOG_INFO
 #include "JZUtf8Iterator.h"     // 验证输出按字符(码点)截断, 不切坏多字节字符
@@ -278,6 +279,30 @@ bool JZAgentCliTask::init(const JZCliConfig &config, std::string &error)
     ac.maxRoundWrapUpPrompt = m_config.maxRoundWrapUpPrompt;
     ac.maxToken = jzCliContextWindow(m_config, m_config.selectedModel);
     ac.extraBody = m_config.model.extraBody;
+    // 模型级 body(可选)覆盖/增补到全局 extraBody: 各模型可带自己的 chat_template_kwargs /
+    // reasoning_effort 等私有参数, 同名键以模型级为准。
+    if (const JZCliModelEntry *entry = m_config.model.find(m_config.selectedModel))
+    {
+        if (!entry->body.empty())
+        {
+            Json::Value mb;
+            Json::Reader reader;
+            if (reader.parse(entry->body, mb) && mb.isObject())
+            {
+                if (!ac.extraBody.isObject())
+                    ac.extraBody = Json::Value(Json::objectValue);
+                for (const std::string &key : mb.getMemberNames())
+                    ac.extraBody[key] = mb[key];
+            }
+            else
+                jzWarning() << "模型 " << m_config.selectedModel << " 的 body 不是合法 JSON 对象, 已忽略";
+        }
+    }
+    if (ac.extraBody.isObject() && ac.extraBody.size() > 0)
+    {
+        Json::FastWriter fw;
+        agentLog("模型请求体附加字段(extraBody): " + str_trimmed(fw.write(ac.extraBody)));
+    }
     ac.reuseConnection = false;
     ac.tokenStrategy = JZAgentConfig::TokenCompress;
     ac.loopDetect.enabled = m_config.loopDetect;
@@ -306,6 +331,9 @@ bool JZAgentCliTask::init(const JZCliConfig &config, std::string &error)
     const std::string sysPrompt = buildSystemPrompt();
     m_agent->setSystemPrompt(sysPrompt);
     m_systemPromptBytes = (int)sysPrompt.size();
+    // Goal agent 随 task 一起创建: 工具/信号在 setupGoalAgent 里只装配一次,
+    // 与主 agent 同生命周期, 跨轮验证只 evaluate, 不再每轮 addTool/setSystemPrompt。
+    setupGoalAgent(m_config.verifyModel.empty() ? m_config.selectedModel : m_config.verifyModel);
     error.clear();
     return true;
 }
@@ -319,15 +347,15 @@ void JZAgentCliTask::pushEvent(const std::string &type, const jz_hub::TaskEventD
 }
 
 // FileTrans 任务完成信号: 找到对应的 file_sync 回调并触发(成功带 ListDir 结果, 其余为空)
-void JZAgentCliTask::onPublishFinished(int taskId, bool ok, const std::vector<std::string> &list)
+void JZAgentCliTask::onPublishFinished(const JZNetFileTaskResult &r)
 {
-    auto it = m_publishWaits.find(taskId);
+    auto it = m_publishWaits.find(r.taskId);
     if (it == m_publishWaits.end())
         return;
     std::function<void(bool, const std::vector<std::string> &)> done = it->second;
     m_publishWaits.erase(it);
     if (done)
-        done(ok, list);
+        done(r.ok, r.fileList);
 }
 
 void JZAgentCliTask::endLoop()
@@ -830,13 +858,11 @@ void JZAgentCliTask::runVerifyAsync(const std::string& cmd, int timeoutMs, const
 
 void JZAgentCliTask::killVerify()
 {
-    // LLM 验证的 sub-agent: 无结果可收时直接 abort(它会摘掉回调, 不会触发 onLlmVerifyDone)。
+    // Goal agent 随 task 生命周期保留(工具只装配一次): 只复位在途评测与上下文,
+    // 不销毁对象 —— 对象随 JZAgentCliTask 析构由 parent 自动 delete。
     if (m_verifyAgent)
-    {
-        m_verifyAgent->abort();
-        m_verifyAgent->deleteLater();
-        m_verifyAgent = nullptr;
-    }
+        m_verifyAgent->reset();
+    m_goalSeeded = false;
     if (!m_verifyRunning)
         return;
     // 主动停: 结果已经没人要了(任务被重置/收尾), 所以先把分发清掉再杀
@@ -976,43 +1002,22 @@ void JZAgentCliTask::onLoopFinished()
         if (m_verifyMode == JZVerifyMode::Llm)
         {
             // 临时借 runLlmVerifyAsync 的线路, 但把 onVerifyDone 的续跑换成"只看一次"。
-            // 直接在这里起 sub-agent, 避免污染正常验证循环。
-            const std::string model = m_verifyModel.empty() ? m_config.selectedModel : m_verifyModel;
-            const JZCliModelEntry *entry = m_config.model.find(model);
-            if (!entry)
-            {
-                last(-1, "LLM 验证模型未配置: " + model);
-                return;
-            }
-            JZAgentConfig cfg;
-            cfg.rootPath = m_config.rootDir;
-            cfg.modelUrl = entry->url;
-            cfg.modelName = entry->name;
-            cfg.modelToken = entry->token;
-            cfg.netTimeout = m_config.verifyTimeoutMs > 0 ? m_config.verifyTimeoutMs : 60000;
-            cfg.maxToken = entry->contextWindow;
-            cfg.maxRounds = 10;   // 评审挂工具后允许多轮工具调用再给结论
-            cfg.reuseConnection = false;
-            cfg.tokenStrategy = JZAgentConfig::TokenError;
+            // goal agent 随 task 已就绪, 这里只求值, 不再每轮 new/prepare/addTool。
             if (!m_verifyAgent)
-                m_verifyAgent = new JZVerifySubAgent(this);
-            std::string prepErr;
-            if (!m_verifyAgent->prepare(cfg, prepErr))
             {
-                last(-1, "LLM 验证启动失败: " + prepErr);
+                last(-1, "LLM 验证模型未配置或启动失败: " + m_verifyModel);
                 return;
             }
-            prepareVerifyAgent(m_verifyAgent->agent());
-            if (!m_verifyAgent->evaluate(m_verifyPrompt, buildVerifyEvidence(), cfg,
-                    [this, last](bool ok, const JZVerifyResult &r, const std::string &err)
+            if (!m_verifyAgent->evaluate(buildVerifyEvidence(),
+                    [this, last](bool ok, const JZGoalResult &r, const std::string &err)
                     {
-                        if (!ok) { last(-1, "LLM 验证请求失败: " + err); return; }
+                        if (!ok) { last(-1, "LLM 验证未给出结论: " + err); return; }
                         std::string out = "[LLM 验证] passed=" + std::string(r.passed ? "true" : "false")
-                            + "\n理由: " + r.reason + "\n改进建议: " + r.advice;
+                            + "\n意见: " + r.comment;
                         last(r.passed ? 0 : 1, out);
                     }))
             {
-                m_verifyAgent->abort();
+                m_verifyAgent->reset();
                 last(-1, "LLM 验证启动失败");
             }
             return;
@@ -1033,9 +1038,9 @@ void JZAgentCliTask::onLoopFinished()
 }
 
 // ---------------------------------------------------------------------------
-// LLM 验证(verify.mode=llm): 用 JZVerifySubAgent 评"运行信息 + 任务要求 + 本轮产出"。
-// 评审拿到与主 agent 相同的工具/工作区, 可自行读文件/跑检查核验(仍只输出 JSON 结论);
-// 结论 {passed,reason,advice} 转成与脚本同形: passed -> exit_code 0; 未通过 -> 1, 交给 onVerifyDone 续跑。
+// LLM 验证(verify.mode=llm): 用 JZGoalAgent 评"运行信息 + 任务要求 + 本轮产出"。
+// 评审拿到与主 agent 相同的工具/工作区, 可自行读文件/跑检查核验, 最后调 verdict 工具交结论;
+// 结论 {passed, comment} 转成与脚本同形: passed -> exit_code 0; 未通过 -> 1, 交给 onVerifyDone 续跑。
 // ---------------------------------------------------------------------------
 static std::string fmtLocalTimeMs(int64_t ms)
 {
@@ -1101,6 +1106,58 @@ void JZAgentCliTask::prepareVerifyAgent(JZAgent *agent)
     });
 }
 
+bool JZAgentCliTask::buildVerifyAgentConfig(const std::string &model, JZAgentConfig &cfg) const
+{
+    const JZCliModelEntry *entry = m_config.model.find(model);
+    if (!entry || entry->url.empty())
+        return false;
+    cfg.rootPath = m_config.rootDir;
+    cfg.modelUrl = entry->url;
+    cfg.modelName = entry->name;
+    cfg.modelToken = entry->token;
+    cfg.netTimeout = m_config.verifyTimeoutMs > 0 ? m_config.verifyTimeoutMs : 60000;
+    cfg.maxToken = entry->contextWindow;
+    // 评审挂与主 agent 相同的工具: 允许多轮工具调用后用 verdict 工具交结论。
+    // 轮数与主 agent 同口径(llm.maxRounds), 用尽时**不报错** —— 走 WrapUp: 禁工具 +
+    // 注入一条"立刻给出评价"的收尾指令, 让评审这一轮就用文字把结论交出来。
+    cfg.maxRounds = m_config.maxRounds;
+    cfg.maxRoundPolicy = JZAgentConfig::MaxRoundWrapUp;
+    cfg.maxRoundWrapUpPrompt =
+        "已到达评审轮数上限, 工具已停用。请立刻用一段文字给出本轮评价: "
+        "先说结论(通过 / 不通过), 再给判定理由(引用你核验到的证据); "
+        "不通过时说清缺什么、下一步该怎么改。证据不足就判不通过。";
+    cfg.reuseConnection = false;
+    cfg.tokenStrategy = JZAgentConfig::TokenError;
+    return true;
+}
+
+void JZAgentCliTask::setupGoalAgent(const std::string &model)
+{
+    JZAgentConfig cfg;
+    if (!buildVerifyAgentConfig(model, cfg))
+        return;   // 模型未配置: 留到 runLlmVerifyAsync 报"模型未配置", 不创建空 agent
+    // 模型未变则复用已建好的 goal agent(工具/信号不重复装配)
+    if (m_verifyAgent && m_verifyAgentCfg.modelUrl == cfg.modelUrl
+                      && m_verifyAgentCfg.modelName == cfg.modelName)
+        return;
+    if (m_verifyAgent)
+    {
+        m_verifyAgent->abort();
+        m_verifyAgent->deleteLater();
+        m_verifyAgent = nullptr;
+    }
+    m_verifyAgent = new JZGoalAgent(this);
+    std::string prepErr;
+    if (!m_verifyAgent->prepare(cfg, prepErr))
+    {
+        m_verifyAgent->deleteLater();
+        m_verifyAgent = nullptr;
+        return;
+    }
+    m_verifyAgentCfg = cfg;
+    prepareVerifyAgent(m_verifyAgent->agent());
+}
+
 std::string JZAgentCliTask::buildVerifyEvidence() const
 {
     const int64_t now = nowMs();
@@ -1160,60 +1217,104 @@ std::string JZAgentCliTask::buildVerifyEvidence() const
     return ev;
 }
 
+// 把主 agent 当前上下文压成 goal agent 的初始摘要(纯文本, 不额外加提示词)。
+// goal 自己负责进一步压缩/理解; 这里只做无损转写 + 长度裁剪, 不注入任何"评测契约"。
+static std::string buildGoalSeedFromContext(const JZAgent *agent)
+{
+    if (!agent || !agent->context())
+        return std::string();
+    const LLMContext &ctx = *agent->context();
+    std::string out;
+    for (const auto &h : ctx.history)
+    {
+        if (!h) continue;
+        const char *role = "user";
+        if (h->role == LLMHistory::Assistant) role = "assistant";
+        else if (h->role == LLMHistory::System) role = "system";
+        else if (h->role == LLMHistory::Thinking) role = "thinking";
+        else if (h->role == LLMHistory::Error) role = "error";
+        out += "[";
+        out += role;
+        out += "] ";
+        out += h->content;
+        out += "\n";
+    }
+    // 与 buildVerifyEvidence 同口径: 别把 goal 的上下文撑爆
+    const size_t kMaxSeedBytes = 16000;
+    if (out.size() > kMaxSeedBytes)
+        out = utf8CutAtByteLimit(out, kMaxSeedBytes) + "\n...(上下文已截断)";
+    return out;
+}
+
 void JZAgentCliTask::runLlmVerifyAsync()
 {
+    // goal agent 随 task 创建(init)/按任务 verify_model 就绪(runTask), 工具只装配一次;
+    // 这里只做复用与求值, 不再每轮 new/prepare/addTool。
     const std::string model = m_verifyModel.empty() ? m_config.selectedModel : m_verifyModel;
-    const JZCliModelEntry *entry = m_config.model.find(model);
-    if (!entry || entry->url.empty())
-    {
-        onVerifyDone(-1, "LLM 验证模型未配置: " + model);
-        return;
-    }
-
-    JZAgentConfig cfg;
-    cfg.rootPath = m_config.rootDir;
-    cfg.modelUrl = entry->url;
-    cfg.modelName = entry->name;
-    cfg.modelToken = entry->token;
-    cfg.netTimeout = m_config.verifyTimeoutMs > 0 ? m_config.verifyTimeoutMs : 60000;
-    cfg.maxToken = entry->contextWindow;
-    // 评审挂与主 agent 相同的工具: 允许多轮工具调用后给最终 JSON(llmRequest 在 >= maxRounds 时报错)
-    cfg.maxRounds = 10;
-    cfg.reuseConnection = false;
-    cfg.tokenStrategy = JZAgentConfig::TokenError;
-
     if (!m_verifyAgent)
-        m_verifyAgent = new JZVerifySubAgent(this);
-    std::string prepErr;
-    if (!m_verifyAgent->prepare(cfg, prepErr))
     {
-        onVerifyDone(-1, "LLM 验证启动失败: " + prepErr);
+        onVerifyDone(-1, "LLM 验证模型未配置或启动失败: " + model);
         return;
     }
-    prepareVerifyAgent(m_verifyAgent->agent());
-    const bool started = m_verifyAgent->evaluate(m_verifyPrompt,
-        buildVerifyEvidence(), cfg,
-        [this](bool ok, const JZVerifyResult &r, const std::string &err)
+    // Goal 独立上下文: 首轮把主 agent 当前上下文压缩摘要灌进去(goal 的第一个上下文),
+    // 之后每轮把主 agent 的回复回流进去 —— 让 goal 跨轮保留自己的判断依据。
+    if (!m_goalSeeded)
+    {
+        const std::string seed = buildGoalSeedFromContext(m_agent);
+        if (!seed.empty())
+        {
+            m_verifyAgent->appendContext(seed);
+            pushGoalContext("goal_summary", seed);   // 第一个 goal 上下文(压缩后)落 ctx
+        }
+        m_goalSeeded = true;
+    }
+    else if (!m_accumReply.empty())
+    {
+        m_verifyAgent->appendContext(m_accumReply);
+        pushGoalContext("goal_reply", m_accumReply); // 主 agent 每轮回复回流进 goal 上下文并落 ctx
+    }
+    const bool started = m_verifyAgent->evaluate(buildVerifyEvidence(),
+        [this](bool ok, const JZGoalResult &r, const std::string &err)
         { onLlmVerifyDone(ok, r, err); });
     if (!started)
     {
-        m_verifyAgent->abort();
+        m_verifyAgent->reset();
         onVerifyDone(-1, "LLM 验证启动失败(sub-agent 忙 / 材料为空)");
     }
 }
 
-void JZAgentCliTask::onLlmVerifyDone(bool ok, const JZVerifyResult &r, const std::string &err)
+void JZAgentCliTask::onLlmVerifyDone(bool ok, const JZGoalResult &r, const std::string &err)
 {
     if (!m_loopActive)
         return;
     if (!ok)
     {
-        // 评测请求本身失败: 按"验证没通过"处理, 把错误作为反馈喂回(不静默判 PASS)。
-        onVerifyDone(-1, "LLM 验证请求失败: " + err + (r.raw.empty() ? "" : "\n原始回复: " + r.raw));
+        // 评测没给出结论(请求本身失败 / 评审没调 verdict 工具就收尾): 当**主 agent 的错误**
+        // 处理 —— 与 onError 同一条路: 记 m_lastError + 推一条 error 事件, 任务按 failed 收尾。
+        // 不喂回续跑(评审连结论都没给, 喂回去也不知道该改什么)。
+        // 评审的文字回复只作排查材料附上, 不当判定依据。
+        m_failed = true;
+        m_lastErrorCode = JZAgent::CustomError;
+        m_lastError = "LLM 验证未给出结论: " + err
+            + (r.raw.empty() ? std::string() : "\n评审原始回复: " + r.raw);
+        agentLog("error: " + logSummary(m_lastError, kToolResultBytes));
+
+        jz_hub::EventErrorData ed;
+        ed.text = m_lastError;
+        ed.round = m_loopRound;
+        ed.loop_active = m_loopActive;
+        ed.code = (int)m_lastErrorCode;
+        ed.retryable = false;
+        jz_hub::TaskEventData d;
+        d.error = JZOptional<jz_hub::EventErrorData>::Some(ed);
+        pushEvent("error", d);
+
+        respondTask("failed", m_loopRound, m_accumReply, m_lastError, m_lastError);
+        endLoop();
         return;
     }
     std::string out = "[LLM 验证] passed=" + std::string(r.passed ? "true" : "false")
-        + "\n理由: " + r.reason + "\n改进建议: " + r.advice;
+        + "\n意见: " + (r.comment.empty() ? std::string("(评审没有给出内容)") : r.comment);
     onVerifyDone(r.passed ? 0 : 1, out);
 }
 
@@ -1276,8 +1377,8 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
 
     std::string feedback;
     if (m_verifyMode == JZVerifyMode::Llm)
-        feedback = "独立评测未通过。评测结论如下:\n```\n" + clipForModel(out) + "\n```\n"
-            "请按其中的「改进建议」修正工作区里的产物, 然后我会重新评测。只做必要的修改。";
+        feedback = "独立评测未通过。评审意见如下:\n```\n" + clipForModel(out) + "\n```\n"
+            "请按其中的意见修正工作区里的产物, 然后我会重新评测。只做必要的修改。";
     else
         feedback = "验证脚本执行失败(退出码 " + std::to_string(exitCode) + ")。"
             "其输出如下:\n```\n" + clipForModel(out) + "\n```\n"
@@ -1476,6 +1577,8 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
     // 群相关工具(group_info / call_bot)不在这里挂: 它们只对"群聊派活"的任务有意义,
     // 而群(channelId)要等 runTask 拿到请求才知道 —— 挂在 runTask 里, 见 attachGroupTools()。
 
+
+
     if (m_config.allowTerminal)
     {
         // 终端是这台机器上唯一的执行面: ls/cat/mkdir/rm/cp/mv/grep 都是 shell 命令,
@@ -1518,7 +1621,8 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
             "method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
             "check_md5/mkdir/rmdir/rmfile/list_dir。\n"
             "space=group(默认, 当前群的空间, 群里的人能下载) / "
-            "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它)。\n";
+            "public(公共空间, 任何任务都能读写, 跨任务/跨群中转文件用它; 控制台任务也在)。\n"
+            "push_* 成功后回包里会给下载链接, **照抄它**写进答复(别自己拼域名)。\n";
         if (m_config.toolGated)
         {
             if (allowedTool("bot_file"))
@@ -1538,14 +1642,13 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         // 没有宿主也能跑 —— 它们不出工作区, 也不需要 ICodeToolHost, 所以不参与区域审核。
         if (!m_netMan)
             m_netMan = new JZNetworkAccessManager(this);
-        if (!m_config.proxyHost.empty())
+        if (!m_config.proxyUrl.empty())
         {
-            JZProxyConfig pc;
-            pc.host = m_config.proxyHost;
-            pc.port = m_config.proxyPort;
-            pc.user = m_config.proxyUser;
-            pc.password = m_config.proxyPassword;
-            m_netMan->setProxy(pc);
+            // 完整代理 URL: http[s]:// / socks5:// / socks5h://[user:pass@]host:port
+            // 例如 run_proxy.sh env 输出的 socks5h://127.0.0.1:10880
+            JZProxyConfig pc = JZProxyConfig::fromUrl(m_config.proxyUrl);
+            if (!pc.host.empty())
+                m_netMan->setProxy(pc);
         }
 
         // web_search: 默认源是必应 RSS → HTML(直连可用, 无需配置);
@@ -1921,6 +2024,10 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
             ctx.usage.cached_tokens = (int)src.usage.cached_tokens;
             for (const auto &m : src.history)
             {
+                // goal 独立上下文(goal_* kind)不灌进主 agent —— 否则破坏主 agent 的
+                // contextHash 校验, 且 goal 消息会污染主 agent 的判断。
+                if (str_startsWith(m.kind, "goal_"))
+                    continue;
                 std::shared_ptr<LLMHistory> h;
                 if (historyFromContextMessage(m, h))
                     ctx.history.push_back(h);
@@ -1961,7 +2068,7 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
         memoryBlock = buildMemoryBlock();
 
     // verify 配置: 默认沿用 cli 配置; 本次请求可覆盖(Goal 模式指定 verify_mode=llm,
-    // 复用 JZVerifySubAgent 的 LLM 评测循环做"持续运行直到验收通过")
+    // 复用 JZGoalAgent 的 LLM 评测循环做"持续运行直到验收通过")
     m_verifyMode = m_config.verifyMode;
     m_verifyPrompt = m_config.verifyPrompt;
     m_verifyModel = m_config.verifyModel;
@@ -1985,6 +2092,14 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
         m_verifyPrompt = req.verify_prompt.value();
     if (req.verify_model.isSome())
         m_verifyModel = req.verify_model.value();
+    // 任务请求可覆盖 verify_model: 仅在模型变化时重建 goal agent(工具/信号仍只装配一次)。
+    // 评测契约 system prompt 在这里(m_verifyPrompt 已定、agent 仍 Inactive)设一次即可。
+    if (m_verifyMode == JZVerifyMode::Llm)
+    {
+        setupGoalAgent(m_verifyModel.empty() ? m_config.selectedModel : m_verifyModel);
+        if (m_verifyAgent)
+            m_verifyAgent->setSystemPrompt(m_verifyPrompt);
+    }
 
     std::string script = req.verify_script;
     std::string explicitCmd = req.verify_cmd;
@@ -2496,6 +2611,23 @@ static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
     return true;
 }
 
+// Goal 独立上下文落 ctx: 用 goal_* kind 的 ContextMessage, 不进主 agent 的 contextHash 校验。
+// server 收到 context_hash 为空时不写 hash 记录(只追加这条消息), 所以不会影响主 agent 指纹。
+void JZAgentCliTask::pushGoalContext(const std::string &kind, const std::string &text)
+{
+    if (kind.empty() || text.empty())
+        return;
+    jz_hub::ContextMessage m;
+    m.kind = kind;                 // goal_summary / goal_reply
+    m.role = "assistant";
+    m.at = nowMs();
+    m.content = text;
+    jz_hub::TaskEventData d;
+    d.context_history = JZOptional<jz_hub::ContextMessage>::Some(m);
+    // d.contextHash 留空: 不覆盖主 agent 的指纹
+    pushEvent("context_history", d);
+}
+
 void JZAgentCliTask::onLLMHistory(std::shared_ptr<LLMHistory> h)
 {
     if (!h)
@@ -2573,8 +2705,9 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName
                  "list_dir 列出远端目录内容。local 可传相对路径(相对工作区)或绝对路径\n"
                  "push_*/pull_*/check_md5 必须给 local, mkdir/rmdir/rmfile/list_dir 不需要。\n");
     if (!groupOnly)
-        def.description += "space: group(默认, 当前群的空间; 群里的人可下载) / public(公共空间, 任何任务都能读写, "
-                           "跨群/跨任务中转文件用它)。任务不在群聊里时默认就是 public。";
+        def.description += "space: group(默认, 当前群的空间; 群里的人可下载) / "
+                           "public(公共空间, 任何任务都能读写, 跨群/跨任务中转文件用它; "
+                           "控制台/脚本任务没有群空间, 默认就是 public)。";
     auto param = [](const std::string &name, const std::string &desc) {
         ParamSchema p;
         p.name = name;
@@ -2587,7 +2720,8 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName
     def.parameters.push_back(param("local", "本地路径(相对工作区)或绝对路径, push/pull/check_md5 必填)"));
     def.parameters.push_back(param("remote","远端路径"));
     if (!groupOnly)
-        def.parameters.push_back(param("space", "group(默认, 当前群) / public(公共空间, 所有任务都能读写)"));
+        def.parameters.push_back(param("space",
+            "group(默认, 当前群) / public(公共空间, 跨任务中转; 控制台任务默认)"));
     def.required_parameters.push_back("method");
     setToolDefine(def);
 }
@@ -2633,7 +2767,7 @@ void JZFileSyncTool::call(const ToolCall &params)
         if (!m_task->m_publishChannelId.empty())
             spaceId = m_task->m_publishChannelId;
         else if (space.empty())
-            spaceId = kCliPublicSpace;
+            spaceId = kCliPublicSpace;   // 没给 space 也没群: 控制台/脚本任务落公共空间
         else
         {
             reject(m_groupOnly ? "bot_file 只能在群聊任务里使用(当前任务没有群空间)"
@@ -2652,7 +2786,7 @@ void JZFileSyncTool::call(const ToolCall &params)
     }
     else
     {
-        reject("space 只能是 group 或 public, 收到: " + space);
+        reject("space 只能是 group / public, 收到: " + space);
         return;
     }
     const bool isPublic = (spaceId == kCliPublicSpace);
@@ -2740,7 +2874,7 @@ void JZFileSyncTool::call(const ToolCall &params)
     // 结果：list_dir 回目录列表；check_md5 回一致与否；push/pull 简单透传回包
     // (都带上空间名: 同一份 remote 在群空间和公共空间是两个不同的地方)
     m_task->m_publishWaits[task->taskId] =
-        [this, params, method, remote, local, spaceName](bool ok, const std::vector<std::string> &list)
+        [this, params, method, remote, local, spaceName, spaceId](bool ok, const std::vector<std::string> &list)
         {
             if (!ok)
             {
@@ -2765,7 +2899,13 @@ void JZFileSyncTool::call(const ToolCall &params)
             else if (method == "rmdir" || method == "rmfile")
                 finish(params, true, spaceName + " 已删除远端目标: " + remote);
             else
-                finish(params, true, spaceName + " 已同步: " + remote);
+                // push/pull 成功: **把可点的链接一起给出来**, 模型照抄进答复即可。
+                // 为什么不由模型自己拼: 域名/挂载点随部署变(反代、端口映射), 拼错了就是
+                // 一条点不开的死链; 而这里手里正好有 spaceId + remote, 拼一次就准。
+                // 站内相对路径就够(前端 mediaLinks 认 /space/ 前缀并原地渲染成播放器);
+                // 要绝对地址的话 group_info 的 fileSpace.downloadBase 那条路仍然有效。
+                finish(params, true, spaceName + " 已同步: " + remote +
+                      "\n下载链接(写进答复就用它): /space/" + spaceId + "/" + remote);
         };
 }
 

@@ -28,7 +28,7 @@
 //                  get_ui_state / ui_screenshot / ui_invoke（事件注入 + 控件直调，
 //                  真实驱动 JS 侧控件回调），不固定根窗口，跟随当前活动窗口。
 // 没有命令行接口的程序由 JZDriver 按环境变量启动 UI MCP:
-//   JZ_UI_MCP_PORT (>0 监听) / JZ_UI_MCP_WINDOW (可选固定目标); 命令行优先。
+//   JZ_UI_MCP_PORT (>0 监听); 命令行优先。
 //
 // JZJSEngine 的初始化/调用/栈翻译都封装在 JZEngineRuntime 里，这里只是命令行
 // 外壳 + 输出。供 code_agent 及其测试以子进程方式"调用运行时"。

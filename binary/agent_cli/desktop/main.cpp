@@ -2,7 +2,7 @@
 //
 // 不再跑 standalone cli 的 HTTP/网页: 直接以源码引用方式把 JZAgentHttpServer 跑在
 // 本进程的一个线程里, 配置一个 inproc cli 作为唯一 worker, WebView2 打开 server 页面。
-// 模型/工作区从 exe 同目录 config.json 读取(兼容旧 selfAgent 平铺字段与 llm.models)。
+// 模型/工作区从 exe 同目录 cli.json 读取(兼容旧 selfAgent 平铺字段与 llm.models)。
 // 失败时退化打开 test_page.html。
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -107,12 +107,12 @@ protected:
 
         std::string err;
         if (!server.init(m_config, err)) {
-            fprintf(stderr, "[desktop] server init failed: %s\n", err.c_str());
+            jzStdout("[desktop] server init failed: %s\n", err.c_str());
             jzUnregisterServerExtraTools();
             return;
         }
         if (!server.start(err)) {
-            fprintf(stderr, "[desktop] server start failed: %s\n", err.c_str());
+            jzStdout("[desktop] server start failed: %s\n", err.c_str());
             jzUnregisterServerExtraTools();
             return;
         }
@@ -146,9 +146,9 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
                                      JZCliServerConfig &config,
                                      std::string &error)
 {
-    std::ifstream ifs(exeDir + "/config.json", std::ios::binary);
+    std::ifstream ifs(exeDir + "/cli.json", std::ios::binary);
     if (!ifs) {
-        error = "cannot open config.json";
+        error = "cannot open cli.json";
         return false;
     }
 
@@ -251,7 +251,7 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
     worker.tools = {"server_agents", "server_task_query"};
     config.agents.push_back(worker);
 
-    fprintf(stderr, "[desktop] server http=%d hub=%d cli_config=%s\n",
+    jzStdout("[desktop] server http=%d hub=%d cli_config=%s\n",
             httpPort, hubPort, cliCfgPath.c_str());
     return true;
 }
@@ -268,23 +268,23 @@ int main(int argc, char *argv[])
     JZCliServerConfig serverConfig;
     std::string err;
     if (!buildDesktopServerConfig(exeDir, serverConfig, err)) {
-        fprintf(stderr, "[desktop] build server config failed: %s\n", err.c_str());
+        jzStdout("[desktop] build server config failed: %s\n", err.c_str());
     } else {
         serverThread = new DesktopServerThread(serverConfig);
         serverThread->start();
         serverStarted = true;
         if (!waitForHttpPort(serverConfig.http.port, 30000)) {
-            fprintf(stderr, "[desktop] server did not listen on port %d within 30s\n",
+            jzStdout("[desktop] server did not listen on port %d within 30s\n",
                     serverConfig.http.port);
         } else {
-            fprintf(stderr, "[desktop] server ready on port %d\n", serverConfig.http.port);
+            jzStdout("[desktop] server ready on port %d\n", serverConfig.http.port);
             url = "http://127.0.0.1:" + std::to_string(serverConfig.http.port) + "/";
-            fprintf(stderr, "[desktop] opening server page: %s\n", url.c_str());
+            jzStdout("[desktop] opening server page: %s\n", url.c_str());
         }
     }
 
     if (url.empty()) {
-        fprintf(stderr, "[desktop] fallback to local smoke page\n");
+        jzStdout("[desktop] fallback to local smoke page\n");
         url = fileUrlFromPath(exeDir + "/test_page.html");
     }
 
@@ -309,7 +309,7 @@ int main(int argc, char *argv[])
     wv.shutdown();
 
     if (serverStarted && serverThread) {
-        fprintf(stderr, "[desktop] stopping in-process server\n");
+        jzStdout("[desktop] stopping in-process server\n");
         serverThread->stopServer();
         delete serverThread;
     }

@@ -47,6 +47,28 @@ body {
 /* .spa-view 自带 display:flex, 会盖掉 UA 的 [hidden]{display:none}, 这里显式压住 */
 [hidden] { display: none !important; }
 
+/* 手机底部主导航(消息 / 控制台): body 的 flex 子项, 占高后 #viewRoot 自动让位。
+   只服务手机壳, 与视图无关, 故放这里(不在 mobile.css —— /chat 不加载 mobile.css)。 */
+.m-tabbar {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  background: var(--jz-panel);
+  border-top: 1px solid var(--jz-border);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  box-sizing: border-box;
+}
+.m-tabbar__item {
+  flex: 1;
+  min-height: 52px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px;
+  color: var(--jz-muted); text-decoration: none;
+  font-size: 11px; line-height: 1.2;
+}
+.m-tabbar__ico { width: 22px; height: 22px; }
+.m-tabbar__item.is-active { color: var(--jz-accent); }
+
 /* ===========================================================================
    产品专用控件(只服务 agent_cli_server 的页面, 不属于通用视觉层 web/ui)
    ---------------------------------------------------------------------------
@@ -114,3 +136,29 @@ body {
   .side-icon:hover { background: var(--jz-panel-2); color: var(--jz-text); }
   .side-icon[disabled]:hover { background: none; color: var(--jz-muted); }
 }
+
+/* 标准 Markdown(markdown-it) 在聊天气泡里的块级元素样式: 群聊 .msg-text 与控制台 .jz-bubble 共用 */
+.jz-bubble p, .msg-text p { margin: 0 0 .5em; }
+.jz-bubble p:last-child, .msg-text p:last-child { margin-bottom: 0; }
+.jz-bubble h1, .jz-bubble h2, .jz-bubble h3, .jz-bubble h4, .jz-bubble h5, .jz-bubble h6,
+.msg-text h1, .msg-text h2, .msg-text h3, .msg-text h4, .msg-text h5, .msg-text h6 {
+  font-size: 1em; font-weight: 600; margin: .5em 0 .3em; line-height: 1.4;
+}
+.jz-bubble ul, .jz-bubble ol, .msg-text ul, .msg-text ol { margin: .4em 0; padding-left: 1.5em; }
+.jz-bubble li, .msg-text li { margin: .15em 0; }
+.jz-bubble blockquote, .msg-text blockquote {
+  margin: .4em 0; padding: 2px 10px; border-left: 3px solid var(--jz-border-strong); color: var(--jz-muted);
+}
+.jz-bubble hr, .msg-text hr { border: none; border-top: 1px solid var(--jz-border); margin: .6em 0; }
+.jz-bubble table, .msg-text table {
+  border-collapse: collapse; margin: .5em 0; max-width: 100%; font-size: .95em;
+}
+.jz-bubble th, .jz-bubble td, .msg-text th, .msg-text td {
+  border: 1px solid var(--jz-border); padding: 4px 8px; text-align: left; vertical-align: top;
+}
+.jz-bubble th, .msg-text th { background: var(--jz-panel-2); font-weight: 600; }
+.jz-bubble a, .msg-text a { color: var(--jz-accent); }
+.jz-bubble img, .msg-text img {
+  max-width: 100%; max-height: 320px; border-radius: 8px; vertical-align: middle;
+}
+.jz-bubble pre.jz-log, .msg-text pre.jz-code { margin: .5em 0; }

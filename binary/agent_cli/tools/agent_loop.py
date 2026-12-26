@@ -314,7 +314,7 @@ def read_cli_http(agent_argv) -> dict:
             path = tok.split("=", 1)[1]
     if not path and agent_argv:
         exe_dir = os.path.dirname(os.path.abspath(agent_argv[0]))
-        path = os.path.join(exe_dir, "config.json")
+        path = os.path.join(exe_dir, "cli.json")
     try:
         with open(path, "r", encoding="utf-8") as f:
             cfg = json.load(f)

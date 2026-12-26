@@ -2,8 +2,12 @@
 
 <div id="layout">
 
-  <!-- 左: 群聊列表(新建/邀请统一去管理后台) -->
+  <!-- 左: 对话列表(会话) + 联系人入口 -->
   <aside id="side">
+    <div class="side-hd">
+      <span class="side-hd__title">对话</span>
+      <button class="side-add" id="btnAddContact" type="button" title="添加联系人">＋</button>
+    </div>
     <div class="side-scroll" id="spaceList"></div>
   </aside>
   <!-- 列宽可拖(双击复位), 逻辑在 chat.js::initSplitters() -->
@@ -12,11 +16,11 @@
   <!-- 中: 消息流 -->
   <main id="main">
     <header id="head">
-      <!-- 手机(≤720px)才有: 打开左侧群聊抽屉; 桌面隐藏(chat.css) -->
+      <!-- 手机(≤720px)才有: 打开左侧对话列表抽屉; 桌面隐藏(chat.css) -->
       <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnSpaces" type="button"
-        title="群聊列表" aria-label="群聊列表">☰</button>
+        title="对话列表" aria-label="对话列表">☰</button>
       <div class="head-title">
-        <span id="channelName">选择一个群聊</span>
+        <span id="channelName">选择一个对话</span>
         <span class="head-sub" id="channelSub"></span>
       </div>
     </header>
@@ -29,24 +33,23 @@
       <div id="slashPop" class="mention-pop slash-pop" hidden></div>
       <div class="jz-composer__panel">
         <div class="cs-bar">
-        <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnUpload" type="button"
-          title="上传文件到群空间">📎</button>
-        <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnImg" type="button"
-          title="添加图片（也可以粘贴截图，或把图片拖进来）">🖼</button>
+        <!-- 上传文件: 一个按钮 + 类型下拉(图片/音频/视频/文档/其他), DOM 由 JZ.fileMenuHtml() 建。
+             「上传到群文件」那条老路(📎 fUp)已并进这个下拉: 选类型后随消息发出, 文件落在群空间。 -->
+        <span class="cs-uppick" id="upPick"></span>
         <span class="cs-bar__sp"></span>
       </div>
       <div class="jz-composer__box">
         <div class="cs-imgs hidden" id="imgList"></div>
         <textarea id="input" class="jz-textarea cs-ta" rows="3"
-          placeholder="输入消息，@ 可提及成员或 bot…（Enter 发送 / Ctrl+Enter 换行）"></textarea>
+          placeholder="输入消息，@ 可提及成员或 bot…"></textarea>
         <div class="jz-composer__actions">
           <span class="cs-bar__sp"></span>
-          <span class="cs-kbd">Enter 发送 · Ctrl+Enter 换行</span>
+          <span class="cs-kbd">Enter 发送</span>
           <button class="jz-btn jz-btn--primary jz-btn--sm" id="btnSend" type="button">发送</button>
         </div>
       </div>
       </div>
-      <input type="file" id="fImg" accept="image/*" multiple hidden>
+      <!-- accept 由 JZ.composer 按下拉选中的类型动态设置, 这里不写死 -->
       <input type="file" id="fUp" multiple hidden>
       <div class="jz-composer__hint" id="composerTip"></div>
     </div>
@@ -56,7 +59,7 @@
   <div class="jz-splitter" id="spMembers" title="拖动调整宽度，双击复位"></div>
   <aside id="members">
     <div class="side-tabs">
-      <button class="side-tab is-active" type="button" data-tab="members">成员</button>
+      <button class="side-tab is-active" type="button" data-tab="members">对话</button>
       <button class="side-tab" type="button" data-tab="files">群文件</button>
     </div>
     <div class="side-pane" id="paneMembers">
@@ -81,7 +84,7 @@
     </div>
   </aside>
 
-  <!-- 手机抽屉的遮罩(点一下收起群聊列表); 宽屏不显示 -->
+  <!-- 手机抽屉的遮罩(点一下收起对话列表); 宽屏不显示 -->
   <div id="spScrim"></div>
 
 </div>

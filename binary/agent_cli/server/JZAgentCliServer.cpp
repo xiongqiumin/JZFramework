@@ -45,6 +45,20 @@ static Json::Int64 jsonIntField(const Json::Value &v, const char *name)
     return out;
 }
 
+// 把请求里的 images 归一成数组写进 user_msg 事件(会话区据此把 [图N] 渲染回缩略图)。
+// 与 submitTask/extractImages 口径一致: 数组或单张字符串都收; 空就不写该字段。
+static void setUserMsgImages(Json::Value &um, const Json::Value &images)
+{
+    if (images.isArray() && images.size() > 0)
+        um["images"] = images;
+    else if (images.isString() && !images.asString().empty())
+    {
+        Json::Value arr(Json::arrayValue);
+        arr.append(images.asString());
+        um["images"] = arr;
+    }
+}
+
 // skills/tools 在存档里按 JSON 数组文本保真(出参时再 parse 回 Json::Value)
 static string jsonArrayText(const Json::Value &v)
 {
@@ -194,21 +208,14 @@ static Json::Value jsonStringArrayFrom(const vector<string> &items, size_t begin
     return arr;
 }
 
-// 一页事件的起点: 末尾 limit 条, 再往前对齐到最近的一条 user_msg
-// (最多多带 60 条, 免得"单轮超长"那种任务一次吐全量)。
-static size_t eventPageBegin(const vector<string> &items, size_t end, size_t limit)
+// 一页事件的起点: 末端 limit 条, 不再往前对齐到 user_msg。
+// 对齐会把分页线切在超长单轮的 tool_call/tool_result 中间(页首出现孤立结果块),
+// 现在详情与翻页统一按条数分页: 首屏 200 条, 上拉每次额外 100 条。
+static size_t eventPageBegin(const vector<string> &/*items*/, size_t end, size_t limit)
 {
     if (end <= limit)
         return 0;
-    const size_t begin = end - limit;
-    const size_t guard = begin > 60 ? begin - 60 : 0;
-    static const string kUser = "\"user_msg\"";
-    for (size_t i = begin; i > guard; --i)
-    {
-        if (items[i - 1].find(kUser) != string::npos)
-            return i - 1;
-    }
-    return begin;
+    return end - limit;
 }
 
 static vector<string> stringsFromJson(const Json::Value &arr)
@@ -284,10 +291,7 @@ static void chatUsageTotals(const JZAgentTaskRecord &rec, long long &prompt, lon
 
 JZAgentCliServer::JZAgentCliServer(JZObject *parent)
     : JZObject(parent),
-      sigHello(this), sigAgentGone(this), sigTaskEvent(this),
-      sigTaskInputMiss(this), sigTaskEnd(this), sigTaskFailed(this), sigWorkspaceFiles(this),
-      sigFsResult(this),
-      sigGroupInfoReq(this), sigBotCallReq(this),
+      sigEvent(this),
       m_fileTrans(this),
       m_taskStore(std::string())
 {
@@ -579,7 +583,7 @@ void JZAgentCliServer::reapDeadConnections()
     {
         const std::string agentId = eraseConnection(conn);
         if (!agentId.empty())
-            sigAgentGone.emit(agentId, "心跳超时(>20s)");   // 业务收尾交给 http
+            { JZCliEvent e; e.kind = JZCliEvent::KindAgentGone; e.agentId = agentId; e.reason = "心跳超时(>20s)"; sigEvent.emit(e); }   // 业务收尾交给 http
         if (m_hub)
             m_hub->closeClient(conn);   // 顺手把死连接关掉, 免得一直占 fd(已断开时是 no-op)
     }
@@ -692,7 +696,7 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         {
             const std::string oldAgentId = eraseConnection(oldConn);
             if (!oldAgentId.empty())
-                sigAgentGone.emit(oldAgentId, "被同 agentId 的新连接替换");
+                { JZCliEvent e; e.kind = JZCliEvent::KindAgentGone; e.agentId = oldAgentId; e.reason = "被同 agentId 的新连接替换"; sigEvent.emit(e); }
             closeConnection(oldConn);
         }
 
@@ -722,7 +726,7 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
 
         jzInfo().noquote().nospace() << "cli 上线: " << agent->agentId << " (" << agent->name
                                      << " v" << agent->version << ")  conn=" << conn;
-        sigHello.emit(conn, *hello);   // http: bot 缓存 / known 档案 / SSE 广播
+        { JZCliEvent e; e.kind = JZCliEvent::KindHello; e.conn = conn; e.pack = pack; sigEvent.emit(e); }   // http: bot 缓存 / known 档案 / SSE 广播
         return;
     }
 
@@ -770,14 +774,17 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         agent->lastEventType = ev->type;
         agent->lastEventData = data;
         recordEvent(ev->taskId, ev->type, evData);   // 落任务记录(JSON: HTTP 数据模型)
-        sigTaskEvent.emit(ev->taskId, ev->type, data, evData);   // http: SSE 推送 + 群聊
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskEvent;
+          e.taskId = ev->taskId; e.type = ev->type;
+          e.data = data; e.evData = evData;
+          sigEvent.emit(e); }   // http: SSE 推送 + 群聊
         return;
     }
 
     if (type == HubPack_taskInputMiss)
     {
         JZHubPackTaskInputMiss *miss = (JZHubPackTaskInputMiss *)pack.get();
-        sigTaskInputMiss.emit(miss->taskId, miss->text);
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskInputMiss; e.taskId = miss->taskId; e.text = miss->text; sigEvent.emit(e); }
         return;
     }
 
@@ -796,7 +803,10 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
             one["kind"] = chg->kinds[i];
             arr.append(one);
         }
-        sigWorkspaceFiles.emit(chg->userId, agent->agentId, chg->rootDir, arr);
+        { JZCliEvent e; e.kind = JZCliEvent::KindWorkspaceFiles;
+          e.userId = chg->userId; e.agentId = agent->agentId;
+          e.rootDir = chg->rootDir; e.changes = arr;
+          sigEvent.emit(e); }
         return;
     }
 
@@ -808,15 +818,14 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
 
         Json::Value result = hubJsonOf(end->result);
         recordEnd(end->taskId, result);   // 落记录 + 计费
-        clearTaskRunning(end->taskId);
-        sigTaskEnd.emit(end->taskId, result);   // http: SSE 终态 + 群聊回帖 + 挂起请求回包
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskEnd; e.taskId = end->taskId; e.result = result; sigEvent.emit(e); }   // http: SSE 终态 + 群聊回帖 + 挂起请求回包
         return;
     }
 
     if (type == HubPack_fsRes)
     {
         JZHubPackFsRes *res = (JZHubPackFsRes *)pack.get();
-        sigFsResult.emit(*res);
+        { JZCliEvent e; e.kind = JZCliEvent::KindFsResult; e.pack = pack; sigEvent.emit(e); }
         return;
     }
 
@@ -824,7 +833,9 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
     {
         // 群信息在 http 域(m_chat), cli 域只做转发, 回包也由 http 域组好后 sendPack。
         JZHubPackGroupInfoReq *req = (JZHubPackGroupInfoReq *)pack.get();
-        sigGroupInfoReq.emit(conn, req->reqId, req->channelId);
+        { JZCliEvent e; e.kind = JZCliEvent::KindGroupInfoReq;
+          e.conn = conn; e.reqId = req->reqId; e.channelId = req->channelId;
+          sigEvent.emit(e); }
         return;
     }
 
@@ -832,7 +843,10 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
     {
         // 派活同样在 http 域(聊天库/任务表), cli 域只转发; 受理回 ack, 结果由 server 唤醒父 bot。
         JZHubPackBotCallReq *req = (JZHubPackBotCallReq *)pack.get();
-        sigBotCallReq.emit(conn, req->reqId, req->parentTaskId, req->target, req->text);
+        { JZCliEvent e; e.kind = JZCliEvent::KindBotCallReq;
+          e.conn = conn; e.reqId = req->reqId; e.parentTaskId = req->parentTaskId;
+          e.target = req->target; e.text = req->text;
+          sigEvent.emit(e); }
         return;
     }
 }
@@ -844,7 +858,7 @@ void JZAgentCliServer::handleDisconnected(uint64_t conn)
 
     const std::string agentId = eraseConnection(conn);
     if (!agentId.empty())
-        sigAgentGone.emit(agentId, "连接断开");   // 业务收尾交给 http
+        { JZCliEvent e; e.kind = JZCliEvent::KindAgentGone; e.agentId = agentId; e.reason = "连接断开"; sigEvent.emit(e); }   // 业务收尾交给 http
 }
 
 // ---------------------------------------------------------------------------
@@ -978,6 +992,15 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
         {
             Json::Value d(Json::objectValue);
             d["text"] = m.content;
+            // ctx 存档里 ContextMessage.images 原样存着 data URL, 重建 user_msg 时带回,
+            // 否则进程重启后从 ctx 重建的会话区看不到用户发的图(events 不落盘)。
+            if (!m.images.empty())
+            {
+                Json::Value arr(Json::arrayValue);
+                for (const auto &url : m.images)
+                    arr.append(url);
+                d["images"] = arr;
+            }
             pushEvent("user_msg", d, at, mid);
             continue;
         }
@@ -1063,7 +1086,6 @@ int JZAgentCliServer::deleteTask(const std::string &taskId)
         return 0;
     m_tasks.erase(it);
     m_taskOrder.erase(std::remove(m_taskOrder.begin(), m_taskOrder.end(), taskId), m_taskOrder.end());
-    m_runningTasks.erase(taskId);
     pruneTaskStore();   // 追加式文件不重写的话, 重启会把删掉的行"复活"
     return 1;
 }
@@ -1090,7 +1112,6 @@ int JZAgentCliServer::deleteTasksOfAgent(const std::string &agentId)
         }
         const string taskId = it->first;
         m_taskOrder.erase(std::remove(m_taskOrder.begin(), m_taskOrder.end(), taskId), m_taskOrder.end());
-        m_runningTasks.erase(taskId);
         it = m_tasks.erase(it);
         ++removed;
     }
@@ -1102,8 +1123,9 @@ int JZAgentCliServer::deleteTasksOfAgent(const std::string &agentId)
 // ---- 会话上下文存档: data/ctx/<contextId>.bin, 一个会话一个文件 ----
 // 二进制记录流(只追加): [4B magic "JZCT"][u32 version]
 //   每条 [u8 type][u32 size][payload = JZDataStream 序列化的结构]
-//   type: 1=ContextMessage, 2=ContextUsage, 3=SystemPrompt, 4=contextHash(string)
-//   hash 单独一条, 取最后一条覆盖(后写的才是"最后一条消息之后"的指纹)。
+//   type: 1=ContextMessage, 2=ContextUsage, 3=SystemPrompt, 4=contextHash(string),
+//         5=contextHashClear(空 payload, 显式清掉指纹)
+//   hash 单独一条, 取最后一条覆盖(后写的才是"最后一条消息之后"的指纹); 5 也是覆盖成空。
 // 崩在写一半只会毁掉尾记录(size 校验失败跳过), 前面的照样能读。
 // v2: ContextMessage 带 images(多模态 data URL)。版本不符按"新会话"处理(不做旧格式兼容)。
 namespace
@@ -1116,6 +1138,7 @@ enum CtxRecordType : uint8_t
     CtxUsage = 2,
     CtxSystem = 3,
     CtxHash = 4,
+    CtxHashClear = 5,
 };
 
 // 一条记录的字节: [u8 type][u32 size][裸 payload]
@@ -1257,6 +1280,10 @@ TaskContext JZAgentCliServer::loadContextFile(const string &contextId) const
             if (s.isError())
                 ++badRecords;
         }
+        else if (type == CtxHashClear)
+        {
+            ctx.contextHash.clear();  // 显式清空: 同样按"后写覆盖"生效
+        }
         else
             ++badRecords;
     }
@@ -1298,6 +1325,22 @@ void JZAgentCliServer::applyContextMessage(const string &taskId, const ContextMe
         appendCtxStruct(path, CtxHash, ctxHash);
     }
     m_contextCache[id] = ctx;
+}
+
+bool JZAgentCliServer::clearContextHash(const string &taskId)
+{
+    TaskRecord *r = findTask(taskId);
+    if (!r || r->contextId.empty())
+        return false;
+
+    const string &id = r->contextId;
+    // 用显式记录类型清指纹(空 payload), 不滥用空字符串; 仍然是只追加, 不动历史。
+    // loadContextFile 按 type 分支清掉 ctx.contextHash; 下一轮 cli 回传新 hash 又写回, 自动恢复。
+    appendCtxRecord(contextFile(id), CtxHashClear, JZByteArray());
+    auto it = m_contextCache.find(id);
+    if (it != m_contextCache.end())
+        it->second.contextHash.clear();
+    return true;
 }
 
 void JZAgentCliServer::applyContextSystemPrompt(const string &taskId, const SystemPromptData &data)
@@ -1460,7 +1503,7 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     if (r.modelName.empty() && m_llmConfigProvider)
         r.modelName = m_llmConfigProvider().selected;
 
-    r.startMs = r.statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r.startMs = r.statusMs = r.lastUserMs = (long long)JZDateTime::currentMSecsSinceEpoch();
 
     // 请求里的 A2A Message 原样进 Task.history(补上 id / role / contextId)
     Json::Value msg = body.get("message", Json::Value(Json::objectValue));
@@ -1470,6 +1513,12 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     msg["role"] = "ROLE_USER";
     msg["taskId"] = taskId;
     msg["contextId"] = r.contextId;
+    // 多模态附件(音频/视频/图片路径): 挂在 message 上给控制台渲染播放器用。
+    // ⚠ 不能塞进 parts: partText(parts) 会把所有 part 的 text 拼成正文, 塞进去就是
+    //   把"媒体说明"混进用户的话里(而且 messageText 也会把它当成 prompt 再读一遍)。
+    // 只读这份 JSON 的地方(partText/messageText)都不认这个字段, 所以互不干扰。
+    if (body["media"].isArray() && body["media"].size())
+        msg["media"] = body["media"];
     if (!msg.isMember("parts"))
     {
         Json::Value parts(Json::arrayValue);
@@ -1482,6 +1531,14 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     {
         Json::Value um(Json::objectValue);
         um["text"] = r.prompt;
+        // 媒体附件跟着 user_msg 事件走: 控制台会话区是按**事件**渲染的(groupEvents),
+        // 光挂在 history 的 message 上, 会话区看不到(它只读 events)。
+        if (body["media"].isArray() && body["media"].size())
+            um["media"] = body["media"];
+        // 多模态图片同理: 正文里的 [图N] 要渲染回缩略图, 会话区就得拿到 data URL。
+        // ⚠ 顺序即编号(第 N 张 = [图N]), 前端按 b.images[N-1] 取 —— 不要排序/去重。
+        // 单张图片允许直接给字符串(与 submitTask/extractImages 口径一致), 归一成数组。
+        setUserMsgImages(um, body["images"]);
         appendTaskEvent(&r, "user_msg", um);
     }
     Json::Value submitted(Json::objectValue);
@@ -1520,10 +1577,15 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
         r->billing["lastMsgSeq"] = body["lastMsgSeq"];
     }
     r->verifyCmd = body.get("verifyCmd", r->verifyCmd).asString();
+    // Goal 是"单次下发"语义: verifyMode 只属于本轮请求, 续聊不带就清空,
+    // 避免取消/中断 Goal 后在原任务继续说话时 meta.verifyMode 残留, 前端仍亮 Goal 提示。
+    r->verifyMode = str_toLower(str_trimmed(body.get("verifyMode",
+                    body.get("verify_mode", "")).asString()));
     r->state = kStateSubmitted;               // 上一轮已收尾, 重新进入执行态
     r->error.clear();
     r->endMs = 0;
     r->statusMs = now;
+    r->lastUserMs = now;                      // 「接着说」也是用户发请求, 刷新列表排序时间
 
     Json::Value msg = body.get("message", Json::Value(Json::objectValue));
     if (!msg.isObject())
@@ -1532,6 +1594,9 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
     msg["role"] = "ROLE_USER";
     msg["taskId"] = taskId;
     msg["contextId"] = r->contextId;
+    // 与 recordCreate 同一口径: 多模态附件挂 message 上(不进 parts, 免得污染正文)
+    if (body["media"].isArray() && body["media"].size())
+        msg["media"] = body["media"];
     if (!msg.isMember("parts"))
     {
         Json::Value parts(Json::arrayValue);
@@ -1544,6 +1609,11 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
 
     Json::Value um(Json::objectValue);
     um["text"] = r->prompt;
+    // 与 recordCreate 同一口径: 媒体附件跟 user_msg 事件走(控制台会话区读事件)
+    if (body["media"].isArray() && body["media"].size())
+        um["media"] = body["media"];
+    // 多模态图片同理(顺序即 [图N] 的编号, 前端按 b.images[N-1] 取)
+    setUserMsgImages(um, body["images"]);
     appendTaskEvent(r, "user_msg", um);
 
     Json::Value submitted(Json::objectValue);
@@ -1570,6 +1640,14 @@ void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result
     r->rounds = result.get("verify_rounds", 0).asInt();
     r->error = result.get("error", "").asString();
     r->usage = result.get("usage", Json::Value());
+    // context_tokens 是 TaskEndResult 顶层字段(= cli 的 windowTokens(), 最后一轮真正会发给
+    // 模型的上下文), 不在 ContextUsage(usage) 内; 并进 usage 供网页上下文圈与群聊上下文页读取。
+    if (result.isMember("context_tokens"))
+    {
+        if (!r->usage.isObject())
+            r->usage = Json::Value(Json::objectValue);
+        r->usage["context_tokens"] = result["context_tokens"];
+    }
     r->usageTurn = taskUsageTurn(*r);
     // 计费: 任务完成算一次 —— token 总量(终态 usage + 历次 context_compress) + 用户请求数 + 成本。
     {
@@ -1649,7 +1727,9 @@ void JZAgentCliServer::recordFail(const string &taskId, const string &state, con
     tail["error"] = error;
     appendTaskEvent(r, "task_end", tail);
     saveTaskRecord(*r);
-    sigTaskFailed.emit(taskId, state, error);   // http: SSE 终态 + 插队补录
+    { JZCliEvent e; e.kind = JZCliEvent::KindTaskFailed;
+      e.taskId = taskId; e.state = state; e.reason = error;
+      sigEvent.emit(e); }   // http: SSE 终态 + 插队补录
 }
 
 void JZAgentCliServer::flushOpenSegment(TaskRecord *r)
@@ -1721,12 +1801,6 @@ void JZAgentCliServer::recordEvent(const string &taskId, const string &type, con
         return;
     if (r->state == kStateSubmitted && type != "submitted")
         r->state = kStateWorking;       // 第一个执行事件: submitted -> working
-
-    // 无响应计时续期: 这条任务还在出事件, 说明它没死 —— 记下时间就行,
-    // 判不判由 5s 巡检(reapStuckTasks)拿 tick 计数去比。
-    auto pit = m_runningTasks.find(taskId);
-    if (pit != m_runningTasks.end())
-        pit->second.lastEventMs = JZPlatform::getTickCountMs();
 
     appendTaskEvent(r, type, v);
     // 每 20 条 + 终态各存一次 SQLite; 中途 crash 只丢尾部过程。
@@ -1803,6 +1877,9 @@ Json::Value JZAgentCliServer::taskUsageTurn(const TaskRecord &r) const
         }
         addUsage(d);
     }
+    // context_tokens 是快照(最后一轮真实上下文), 不做累加, 直接透传给网页的 usage_turn。
+    if (r.usage.isObject() && r.usage.isMember("context_tokens"))
+        out["context_tokens"] = r.usage["context_tokens"];
     return out;
 }
 
@@ -1929,6 +2006,7 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit, bool su
     }
     meta["eventSeq"] = r.eventSeq;
     meta["startMs"] = (Json::Int64)r.startMs;
+    meta["lastUserMs"] = (Json::Int64)(r.lastUserMs ? r.lastUserMs : r.startMs);
     meta["endMs"] = (Json::Int64)r.endMs;
     meta["costMs"] = (Json::Int64)(r.endMs > 0 && r.startMs > 0 ? r.endMs - r.startMs : 0);
     meta["statusMs"] = (Json::Int64)(r.statusMs ? r.statusMs : (r.endMs ? r.endMs : r.startMs));
@@ -1966,72 +2044,14 @@ Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &sta
                 continue;
         }
         TaskRecord &rec = const_cast<TaskRecord &>(ti->second);
-        // 列表只要摘要: 解析 payload_json 拿 history/artifacts 即可,
-        // 不再为每条任务读整份 ctx 重建事件(那是列表慢的主因)。
-        m_taskStore.ensureDetail(rec);
+        // 列表与详情不再区分: 都回末尾 200 条事件 + eventsOffset(更早条数),
+        // 前端选中即用、上拉按条数再翻, 不再单独全量拉详情。
+        ensureTaskDetail(rec);
         if (rec.history.empty())
             continue;
-        arr.append(taskJson(rec, 0, true));
+        arr.append(taskJson(rec, 200, false));
         ++count;
     }
     return arr;
 }
-
-// ---- 运行中任务执行状态(无响应超时判定) ----
-void JZAgentCliServer::markTaskRunning(const string &taskId, const string &agentId,
-                                       int64_t startMs, int64_t lastEventMs, int timeoutMs)
-{
-    RunningTask rt;
-    rt.agentId = agentId;
-    rt.startMs = startMs;
-    rt.lastEventMs = lastEventMs;
-    rt.timeoutMs = timeoutMs;
-    m_runningTasks[taskId] = rt;
-}
-
-void JZAgentCliServer::clearTaskRunning(const string &taskId)
-{
-    m_runningTasks.erase(taskId);
-}
-
-std::vector<std::string> JZAgentCliServer::reapStuckTasks()
-{
-    std::vector<std::string> timedOut;
-    if (m_runningTasks.empty())
-        return timedOut;
-    const int64_t now = JZPlatform::getTickCountMs();
-
-    vector<string> stuck;
-    for (const auto &kv : m_runningTasks)
-    {
-        const RunningTask &rt = kv.second;
-        if (rt.timeoutMs > 0 && now - rt.lastEventMs > rt.timeoutMs)
-            stuck.push_back(kv.first);
-    }
-
-    for (const auto &taskId : stuck)
-    {
-        auto pit = m_runningTasks.find(taskId);
-        if (pit == m_runningTasks.end())
-            continue;
-        RunningTask rt = pit->second;
-        m_runningTasks.erase(pit);
-
-        const int secs = rt.timeoutMs / 1000;
-        const std::string human =
-            secs >= 60 ? (to_string(secs / 60) + " 分钟") : (to_string(secs) + " 秒");
-        recordFail(taskId, kStateFailed, "任务无响应(" + human + "没有任何事件)");
-
-        const uint64_t conn = connOf(rt.agentId);
-        if (conn != 0 && m_hub)
-        {
-            JZHubPackTaskCancel cancel;
-            cancel.taskId = taskId;
-            sendPack(conn, &cancel);
-        }
-        timedOut.push_back(taskId);
-    }
-    return timedOut;
-}
-
 

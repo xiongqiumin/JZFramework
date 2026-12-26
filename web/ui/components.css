@@ -229,7 +229,7 @@
   min-height: 76px;
   max-height: 40dvh;
   line-height: 1.55;
-  resize: vertical;
+  resize: none;
 }
 .jz-input:focus,
 .jz-textarea:focus {

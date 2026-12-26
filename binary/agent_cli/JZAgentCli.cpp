@@ -416,6 +416,7 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
         e.contextWindow = llm->contextWindow;
         e.thinking = llm->thinking;
         e.vision = llm->vision;
+        e.body = llm->body;
         bool replaced = false;
         for (auto &m : cfg.model.models)
             if (m.name == e.name)
@@ -940,6 +941,7 @@ void JZAgentCli::applyLlmConfig(const jz_hub::LlmConfig &llm)
         e.contextWindow = m.contextWindow;
         e.thinking = str_trimmed(m.thinking);
         e.vision = m.vision;
+        e.body = m.body;
         if (e.name.empty() || e.url.empty() || e.contextWindow <= 0)
         {
             jzWarning().noquote().nospace() << "模型配置被忽略(缺 name/url/contextWindow): " << e.name;
@@ -1340,11 +1342,12 @@ bool JZAgentCli::onHubFs(const std::string &op, const jz_hub::FsReqBody &body,
     {
         int64_t maxBytes = body.maxBytes;
         if (maxBytes <= 0)
-            maxBytes = 160 * 1024;      // 网页可用量(调用方一般显式给)
-        if (maxBytes > 200 * 1024)
-            maxBytes = 200 * 1024;      // 包上限的硬顶
+            maxBytes = 160 * 1024;      // 网页预览可用量(调用方一般显式给)
+        if (maxBytes > 8 * 1024 * 1024)
+            maxBytes = 8 * 1024 * 1024; // 控制面单包上限 10MB, 留余量给包头和 path
+        const int64_t offset = body.offset > 0 ? body.offset : 0;
         if (!JZFileOps::readFile(path, maxBytes, out.data, out.size, out.mtime, out.truncated,
-                                 out.error))
+                                 out.error, offset))
             return false;
         out.ok = true;
         return true;

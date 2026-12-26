@@ -158,6 +158,10 @@ void JZNetClient::disconnectFromHost()
 {
     if (m_conn)
     {
+        // 主动断开也写原因: 上层 onDisconnected 统一从 lastError() 取, 拿不到就只剩"断了"。
+        // 网络错误已经写进 m_error 时不覆盖它(比如 ERROR 之后的对端关闭)。
+        if (m_error.empty())
+            setLastError("本地主动断开");
         closeInternal(false);                  
     }
 }
@@ -278,6 +282,10 @@ void JZNetClient::onNetEvent(JZNetResEvent *event)
     }
     else if (ev == JZ_NET_EV_CLOSE)
     {
+        // 对端关闭(含 FIN)。记下原因, 让 onDisconnected 回调能用 lastError() 拿到。
+        // socket error 会另走 ERROR 分支并写更具体的原因, 这里不覆盖已有的 error。
+        if (m_error.empty())
+            setLastError("对端关闭连接");
         if (m_conn)
         {
             m_conn = INVALID_NET_HANDLE;
@@ -290,6 +298,14 @@ void JZNetClient::onNetEvent(JZNetResEvent *event)
     }
     else if (ev == JZ_NET_EV_ERROR)
     {
+        // mongoose 把具体错误(如 socket error / connect failed)放在 binData 里。
+        // 以前这里直接 closeInternal, 错误串被丢弃, 上层只知道"断了"不知道为什么 ——
+        // 断线排查必须靠原因, 存进 lastError 并打一条日志。
+        std::string reason = str_fromUtf8(event->binData);
+        if (reason.empty())
+            reason = "网络错误(无详细信息)";
+        setLastError(reason);
+        jzWarning().noquote().nospace() << "连接断开(JZ_NET_EV_ERROR): " << reason;
         closeInternal(true);
     }
 }
@@ -304,8 +320,7 @@ void JZNetClient::onDataArrived(const JZByteArray &data)
         jzWarning().noquote()
             << (m_token.empty() ? "报文解析失败(明文模式)"
                                 : "报文解析/解密失败: 多半是两端 token 不一致");
-        closeConn(true);
-        disconnectFromHost();
+        closeInternal(true);
         return;
     }
 

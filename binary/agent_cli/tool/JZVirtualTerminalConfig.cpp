@@ -27,6 +27,18 @@ bool zoneIsAbsPath(const string &path)
     return path.size() >= 2 && path[1] == ':';
 }
 
+// 只统一分隔符, 不消 "..": 越界判定必须拿原始层级去拼 cwd, 不能先归一化把层级丢掉
+string zoneToSlash(const string &path)
+{
+    string p = path;
+    for (size_t i = 0; i < p.size(); i++)
+    {
+        if (p[i] == '\\')
+            p[i] = '/';
+    }
+    return p;
+}
+
 // 根目录规范化: 统一分隔符、消掉 "." / ".."、去掉尾部斜杠
 // （保留 "C:/" 这样的盘符根，size()>2 的判断就是为此）
 string zoneNormalizeRoot(const string &path)
@@ -315,7 +327,8 @@ string codeBashArgToWindows(const string &arg)
             if (i + 1 >= arg.size())
                 break;
             const char n = arg[i + 1];
-            if (n == '/' || n == ':' || n == '.')
+            // ':' 后紧跟 ':' 是 C++ 作用域符(::), 不是路径表分隔符(真实 MSYS 不转)
+            if (n == '/' || n == '.')
                 return argPathListToWin(arg);
         }
         return argRootedToWin(arg);
@@ -334,10 +347,10 @@ string codeBashArgToWindows(const string &arg)
     if (eq != string::npos && eq + 1 < arg.size())
         return arg.substr(0, eq + 1) + codeBashArgToWindows(arg.substr(eq + 1));
 
-    // 普通 POSIX 路径表 a:/b:/c
+    // 普通 POSIX 路径表 a:/b:/c(不含 '::': C++ 作用域符不是路径表分隔符, 真实 MSYS 原样)
     for (size_t i = 1; i + 1 < arg.size(); i++)
     {
-        if (arg[i] == ':' && (arg[i + 1] == '/' || arg[i + 1] == ':' || arg[i + 1] == '.'))
+        if (arg[i] == ':' && (arg[i + 1] == '/' || arg[i + 1] == '.'))
             return argPathListToWin(arg);
     }
     return arg;
@@ -455,25 +468,25 @@ bool zoneResolvePath(const ZoneConfig &cfg, const string &cwd, const string &inp
         return false;
     }
 
+    string base = zoneToSlash(cwd.empty() ? root : cwd);
+    string p = zoneToSlash(input);
+    string combined;
+    if (p.empty() || p == ".")
+        combined = base;
+    else if (zoneIsAbsPath(p))
+        combined = p;
+    else
+        combined = base.empty() ? p : base + "/" + p;
+
+    // 以 cwd 为起点归一化: 深层目录里的 `cd ..` 只是回上级, 不再一刀切拒绝;
+    // 只有真的越过文件系统根(cwd="/" 再 "..", 或 "/../../x")才算越界, 不静默夹住。
     bool escaped = false;
-    string p = codeNormalizePath(input, &escaped);
-    // 越过起始目录的 ".." 直接拒绝，而不是静默夹住
+    string full = codeNormalizePath(combined, &escaped);
     if (strict && escaped)
     {
         error = "路径越界，不能超出所在分区的根: " + input;
         return false;
     }
-
-    string base = cwd.empty() ? root : cwd;
-    string full;
-    if (p.empty() || p == ".")
-        full = base;
-    else if (zoneIsAbsPath(p))
-        full = p;
-    else
-        full = base + "/" + p;
-
-    full = codeNormalizePath(full);
 
     // ⚠ 落在区外**不算失败**: 区外的默认权限是"只读"(编译要读 /usr/include),
     // 到底能不能读写, 由调用方拿 zone 去 zoneCheckAccess() 按意图判。

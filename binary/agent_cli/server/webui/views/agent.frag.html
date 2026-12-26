@@ -102,13 +102,19 @@
         <div class="ag-term__body" id="termList"></div>
       </details>
 
+      <!-- 待提交队列: 任务运行时再提交不直接 POST，先缓存在这里，等当前任务返回再依次发出 -->
+      <details class="cs-queue hidden" id="sendQueue">
+        <summary>Queue (<span id="sendQueueCount">0</span>)</summary>
+        <div class="cs-queue__list" id="sendQueueList"></div>
+      </details>
+
       <div class="jz-composer cs-composer">
         <div class="jz-composer__panel">
           <div class="cs-bar">
             <!-- 临时下线网页提交验证链路: 不显示验证标记, 提交时不带 verifyCmd -->
             <!-- <span class="cs-chip hidden" id="btnVerify" title="点「设置」修改验证命令"></span> -->
-            <button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" id="btnImg" type="button"
-              title="添加图片（也可以直接粘贴截图，或把图片拖进来）">🖼</button>
+            <!-- 上传文件: 一个按钮 + 类型下拉(图片/音频/视频/文档/其他), DOM 由 JZ.fileMenuHtml() 建 -->
+            <span class="cs-uppick" id="upPick"></span>
             <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnSettings" type="button"
               title="设置 Goal 目标与最大迭代次数">Goal</button>
             <span class="cs-kbd goal-hint hidden" id="goalHint"
@@ -117,8 +123,8 @@
           </div>
           <div class="jz-composer__box">
             <div class="cs-imgs hidden" id="imgList"></div>
-            <textarea id="fPrompt" class="jz-textarea cs-ta" rows="3"
-              placeholder="说一下要它做什么，Enter 发送 / Shift+Enter 换行"></textarea>
+            <div id="fPrompt" class="jz-textarea cs-ta cs-editor" contenteditable="true"
+              role="textbox" aria-multiline="true" data-ph="说一下要它做什么，Enter 发送"></div>
             <div class="jz-composer__actions">
               <div class="model-pick" id="modelPick">
                 <button class="model-chip" id="btnModel" type="button" title="选择本次任务的模型"
@@ -135,7 +141,8 @@
             </div>
           </div>
         </div>
-        <input type="file" id="fImg" accept="image/*" multiple hidden>
+        <!-- accept 由 JZ.composer 按下拉选中的类型动态设置, 这里不写死 -->
+        <input type="file" id="fUp" multiple hidden>
         <div class="jz-composer__hint" id="msg"></div>
       </div>
     </section>
@@ -164,6 +171,10 @@
       <label for="fGoal">Goal 目标（输入后持续运行：每轮由验证子代理验收，未通过自动继续）</label>
       <textarea id="fGoal" class="jz-input" rows="4"
         placeholder="填写目标，例如：修复某功能并让测试全部通过"></textarea>
+    </div>
+    <div class="jz-field">
+      <label for="fGoalModel">本次 Goal 使用的模型</label>
+      <select id="fGoalModel" class="jz-input"></select>
     </div>
     <div class="jz-field">
       <label for="fGoalMaxIter">最大迭代次数</label>
@@ -197,6 +208,7 @@
   <button type="button" data-act="clip-cut" role="menuitem">剪切</button>
   <button type="button" data-act="paste" role="menuitem" hidden>粘贴</button>
   <button type="button" data-act="delete" class="ctx-menu__danger" role="menuitem">删除</button>
+  <button type="button" data-act="download" role="menuitem" hidden>下载</button>
   <span class="ctx-menu__sep" role="separator"></span>
   <button type="button" data-act="copy" role="menuitem">复制路径</button>
   <button type="button" data-act="copy-rel" role="menuitem">复制相对路径</button>
@@ -206,6 +218,15 @@
 <!-- 主机列表最近目录右键菜单 -->
 <div class="ctx-menu hidden" id="recentCtxMenu" role="menu">
   <button type="button" data-act="remove-recent" class="ctx-menu__danger" role="menuitem">从最近列表删除</button>
+</div>
+
+<!-- 主区 tab 右键菜单 -->
+<div class="ctx-menu hidden" id="tabCtxMenu" role="menu">
+  <button type="button" data-act="close" role="menuitem">关闭</button>
+  <button type="button" data-act="close-others" role="menuitem">关闭其他</button>
+  <button type="button" data-act="close-all" role="menuitem">关闭全部</button>
+  <span class="ctx-menu__sep" role="separator"></span>
+  <button type="button" data-act="copy-path" role="menuitem">复制路径</button>
 </div>
 
 <!-- 新建文件夹 / 新建文件: 一个输入框, 两种 kind -->

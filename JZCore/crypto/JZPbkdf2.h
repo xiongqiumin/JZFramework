@@ -15,8 +15,8 @@ namespace JZCrypto
                                         const JZByteArray &salt,
                                         int iterations, int dkLen)
     {
-        return pbkdf2HmacSha256(password.constData(), password.size(),
-                                salt.constData(), salt.size(), iterations, dkLen);
+        return pbkdf2HmacSha256(password.constData(), (int)password.size(),
+                                salt.constData(), (int)salt.size(), iterations, dkLen);
     }
 }
 

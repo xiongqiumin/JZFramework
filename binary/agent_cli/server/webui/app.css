@@ -331,6 +331,10 @@ a.kpi { text-decoration: none; color: inherit; }
   user-select: none; -webkit-user-select: none;
   position: sticky; left: 0; background: var(--jz-panel);
 }
+/* 无法预览(二进制/读取失败): 提示在正文区居中显示 */
+.prev-body.is-empty {
+  display: flex; align-items: center; justify-content: center;
+}
 .prev-body {
   flex: 1; min-height: 0;
   margin: var(--jz-sp-2) var(--jz-sp-3) var(--jz-sp-3);
@@ -623,7 +627,8 @@ a.kpi { text-decoration: none; color: inherit; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .cs-tool pre { margin: var(--jz-sp-2) 0 0; }
-/* 系统提示词弹窗: 技能 / 工具两张清单(跟在 <pre> 后面) */
+/* 系统提示词弹窗: 唯一滚动条在 .jz-dialog__bd 上, pre 自己不滚 */
+.jz-log.cs-sp__prompt { overflow: visible; max-height: none; }
 .cs-sp__h {
   margin: var(--jz-sp-4) 0 var(--jz-sp-2);
   font-size: var(--jz-fs-1);
@@ -684,6 +689,7 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 .cs-tool__dot.fail { background: var(--jz-fail); }
 .cs-step--verify .jz-step__tag { color: var(--jz-warn); }
 .cs-step--error .jz-step__tag { color: var(--jz-fail); }
+.cs-verify { display: flex; flex-direction: column; gap: var(--jz-sp-3); }
 .cs-verify-out { margin: var(--jz-sp-1) 0 0 var(--jz-sp-3); }
 
 /* 状态圆点 */
@@ -706,23 +712,99 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 .cs-welcome__title { font-size: var(--jz-fs-4); font-weight: 600; }
 .cs-welcome__tips { font-size: var(--jz-fs-1); color: var(--jz-muted); line-height: 1.8; }
 
-/* 时间线顶部的"加载更多" */
+/* 时间线顶部的按条数占位: 高度随剩余事件数, 上拉滚进视口自动加载更早一页 */
 .thread-more {
-  align-self: center;
-  margin: 2px auto var(--jz-sp-2);
-  padding: 3px 12px;
-  background: none;
-  border: 1px dashed var(--jz-border);
-  border-radius: 999px;
+  flex: 0 0 auto;
+  align-self: stretch;
+  box-sizing: border-box;
+  padding: 6px 12px;
+  text-align: center;
   color: var(--jz-muted);
   font-size: var(--jz-fs-1);
+  border-bottom: 1px dashed var(--jz-border);
+}
+
+/* 待提交队列: 任务运行时再提交先缓存这里, 当前任务返回后依次发出 */
+/* 横向 padding 与 .cs-thread / .cs-composer 一致, 宽度才和下方输入卡对齐 */
+.cs-queue {
+  margin: 0 clamp(12px, 4vw, 48px) var(--jz-sp-2);
+  border: 1px solid var(--jz-border); border-radius: 10px;
+  background: var(--jz-panel);
+}
+.cs-queue > summary {
+  padding: var(--jz-sp-2) var(--jz-sp-3);
+  font-size: var(--jz-fs-2); color: var(--jz-text); cursor: pointer;
+  list-style: none; user-select: none;
+}
+.cs-queue > summary::-webkit-details-marker { display: none; }
+.cs-queue > summary::before { content: '▸'; display: inline-block; margin-right: 6px; color: var(--jz-muted); }
+.cs-queue[open] > summary::before { content: '▾'; }
+.cs-queue__list { border-top: 1px solid var(--jz-border); }
+.cs-queue__item {
+  display: flex; align-items: center; gap: var(--jz-sp-2);
+  padding: 6px var(--jz-sp-3);
+  border-bottom: 1px solid var(--jz-border);
+}
+.cs-queue__item:last-child { border-bottom: 0; }
+.cs-queue__text {
+  flex: 1; min-width: 0;
+  font-size: var(--jz-fs-2); line-height: 1.5; color: var(--jz-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cs-queue__ops { flex: none; display: flex; gap: 6px; }
+.cs-queue__op {
+  width: 26px; height: 26px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font: inherit; font-size: 13px; line-height: 1;
+  color: var(--jz-muted);
+  background: transparent; border: 1px solid transparent; border-radius: 6px;
   cursor: pointer;
 }
-.thread-more:hover { color: var(--jz-text); border-color: var(--jz-accent); }
-.thread-more[disabled] { opacity: .6; cursor: default; }
+.cs-queue__op:hover { color: var(--jz-text); background: var(--jz-panel-2); border-color: var(--jz-border); }
+.cs-queue__op:disabled { opacity: .35; cursor: default; }
 
 /* 输入区 */
 .cs-composer { padding: var(--jz-sp-2) var(--jz-sp-4) var(--jz-sp-3); }
+/* 控制台: 输入区两层背景(参考 Trae) —— 外层壳放顶栏图标, 内层卡包住文本 + 下侧操作栏 */
+.pane[data-pane="chat"] { background: var(--jz-panel); }
+.pane[data-pane="chat"] .cs-composer {
+  padding: 0 clamp(12px, 4vw, 48px) var(--jz-sp-3);
+  border-top: 0;
+}
+.pane[data-pane="chat"] .jz-composer__panel {
+  gap: var(--jz-sp-2);
+  padding: var(--jz-sp-2);
+  background: var(--jz-bg);
+  border: 1px solid var(--jz-border);
+  border-radius: var(--jz-r-3);
+}
+/* 内层卡: 文本输入与下侧操作栏同处一块更亮的底, 聚焦高亮这张卡 */
+.pane[data-pane="chat"] .jz-composer__box {
+  padding: var(--jz-sp-1) var(--jz-sp-3) var(--jz-sp-2);
+  background: var(--jz-panel);
+  border: 1px solid var(--jz-border);
+  border-radius: var(--jz-r-2);
+  transition: border-color .12s, box-shadow .12s;
+}
+.pane[data-pane="chat"] .jz-composer__box:focus-within {
+  border-color: var(--jz-accent);
+  box-shadow: 0 0 0 3px var(--jz-accent-weak);
+}
+/* 文本框与下方操作栏共用内层卡: 去掉 textarea 自身的框 */
+.pane[data-pane="chat"] .jz-composer__panel .jz-textarea,
+.pane[data-pane="chat"] .jz-composer__panel .cs-editor {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: var(--jz-sp-2) 0;
+  min-height: 52px;
+  max-height: 26vh;
+}
+.pane[data-pane="chat"] .jz-composer__panel .jz-textarea:focus {
+  border: 0;
+  box-shadow: none;
+}
 .cs-bar { display: flex; align-items: center; gap: var(--jz-sp-2); min-width: 0; }
 .cs-bar__sp { flex: 1; }
 .cs-chip {
@@ -735,6 +817,17 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
   cursor: pointer;
 }
 .cs-ta { min-height: 76px; max-height: 30vh; }
+/* 富文本输入框(contenteditable): 用 data-ph 做占位, 内联图片 chip 不可编辑 */
+.cs-editor { overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+.cs-editor:empty::before { content: attr(data-ph); color: var(--jz-muted); pointer-events: none; }
+.cs-img-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 240px;
+  padding: 1px 7px; margin: 0 2px; vertical-align: baseline;
+  border-radius: 5px; background: var(--jz-accent-weak); color: var(--jz-text);
+  font-size: .9em; user-select: none; cursor: default;
+}
+.cs-img-chip svg { flex: 0 0 auto; }
+.cs-img-chip__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cs-kbd { font-size: var(--jz-fs-1); color: var(--jz-muted); }
 .cs-note { margin-top: var(--jz-sp-3); font-size: var(--jz-fs-1); color: var(--jz-muted); line-height: 1.8; }
 
@@ -864,6 +957,64 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 }
 .cs-img:hover .cs-img__tip { opacity: 1; visibility: visible; }
 .cs-imgbtn { min-width: 30px; padding: 0 6px; }
+
+/* ---- 上传文件的类型下拉(📎 + 菜单: 图片/音频/视频/文档/其他) ----
+   与底部操作栏的模型胶囊同一套交互: 点按钮弹菜单, 点外面 / Esc 关。 */
+.cs-uppick { position: relative; display: inline-flex; }
+.cs-upmenu {
+  position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 20;
+  min-width: 240px; max-height: 320px; overflow: auto; padding: 4px;
+  background: var(--jz-panel); border: 1px solid var(--jz-border);
+  border-radius: var(--jz-r-2); box-shadow: 0 8px 24px rgba(0,0,0,.18);
+}
+.cs-upitem {
+  display: flex; align-items: baseline; gap: 6px; width: 100%;
+  padding: 6px 8px; border: 0; border-radius: 6px; background: none;
+  color: var(--jz-text); font: inherit; font-size: var(--jz-fs-1); text-align: left;
+  cursor: pointer; white-space: nowrap;
+}
+.cs-upitem:hover { background: var(--jz-panel-2); }
+.cs-upitem__ic { flex: none; }
+.cs-upitem__nm { flex: none; }
+.cs-upitem__hint {
+  overflow: hidden; text-overflow: ellipsis;
+  color: var(--jz-muted); font-size: 11px;
+}
+
+/* ---- 媒体附件(音频/视频): 输入框里的缩略块 + 会话里的播放器 ---- */
+/* 待发的媒体块: 和图片缩略图同尺寸同位置, 内容是个图标 */
+.cs-media { display: flex; align-items: center; justify-content: center; }
+.cs-media__ic { font-size: 28px; line-height: 1; }
+
+.chat-media { margin-top: 6px; max-width: 320px; }
+.chat-audio { width: 100%; height: 36px; display: block; }
+/* 视频给个高度上限: 竖屏视频按原始比例会把气泡拉得很长 */
+.chat-video {
+  width: 100%; max-height: 240px; display: block;
+  border-radius: 8px; border: 1px solid var(--jz-border); background: #000;
+}
+.chat-media__meta {
+  margin-top: 3px; font-size: 11px; color: var(--jz-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* 内联图片(正文里的 [图1] -> 缩略图): 跟文字排在一行, 所以 inline-block、不给上边距 */
+.cs-inline-img {
+  display: inline-block; max-width: 130px; max-height: 96px;
+  margin: 0 3px; vertical-align: middle;
+  border-radius: 6px; border: 1px solid var(--jz-border);
+}
+
+/* 文档 / 其他类附件: 一条能点开的文件链接(不自作聪明渲染内容) */
+.chat-file { margin-top: 6px; max-width: 320px; }
+.chat-file a {
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 9px; border: 1px solid var(--jz-border); border-radius: 8px;
+  background: var(--jz-panel-2); color: var(--jz-text); text-decoration: none;
+}
+.chat-file a:hover { border-color: var(--jz-accent); }
+.chat-file__ic { flex: none; }
+.chat-file__nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--jz-fs-1); }
 
 /* ---- 目录选择器(仿 VSCode Quick Open: 一行输入 + 候选) ---- */
 .dirpick {

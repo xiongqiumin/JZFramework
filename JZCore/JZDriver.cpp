@@ -119,6 +119,7 @@
 
 #if defined(HAS_JZWidget) && defined(HAS_JZMcpServer) && defined(_WIN32)
 #include "JZUiMcpTools.h"
+#include "JZDebug.h"
 #include <cstdlib>
 #endif
 
@@ -315,14 +316,23 @@ static void jzDriverInitWidget()
 #endif
 
 #if defined(HAS_JZMcpServer) && defined(_WIN32)
-    // UI MCP 全局唯一服务: 环境变量决定是否启动与目标窗口。
-    //   JZ_UI_MCP_PORT   >0 才监听 127.0.0.1:<port>/mcp; 未设或 0 = 不启动
-    //   JZ_UI_MCP_WINDOW 可选目标 (#viewId / 序号 / 标题子串); 空 = 跟随活动窗口
-    // 这里还没有任何窗口, 所以只按选择器固定目标/记住"跟随活动窗口", 工具每次现取。
+    // UI MCP 全局唯一服务: 环境变量决定是否启动。
+    //   JZ_UI_MCP_PORT >0 才监听 127.0.0.1:<port>/mcp; 未设或 0 = 不启动
+    // 不保留"默认窗口": 工具每次取系统当前活动窗口(没有则第一个可见顶层窗口),
+    // 要固定目标用 ui_activate_window。
+    // ⚠ 起了但没起成功 (端口被占/监听失败) 必须报错退出: 否则进程照跑, 外部客户端
+    //   连不上端口, 只会看到"服务本该在却不在", 比直接退出更难查。
     const std::string portText = JZPlatform::getEnv("JZ_UI_MCP_PORT");
     const int port = portText.empty() ? 0 : std::atoi(portText.c_str());
     if (port > 0 && port <= 65535)
-        JZUiMcpBridge::initialize(port, JZPlatform::getEnv("JZ_UI_MCP_WINDOW"));
+    {
+        if (!JZUiMcpBridge::initialize(port))
+        {
+            jzError() << "JZUiMcpBridge failed to listen on 127.0.0.1:" << port
+                      << " (JZ_UI_MCP_PORT), exit";
+            std::exit(1);
+        }
+    }
 #endif
 #endif
 }

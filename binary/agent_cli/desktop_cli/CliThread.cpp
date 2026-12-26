@@ -65,8 +65,8 @@ bool CliThread::start(const std::string &configPath, std::string &error)
         return false;
     if (config.server.host.empty())
     {
-        // 独立 HTTP 入口已下线: 没有 server.host 就没有任务来源, 起来也是空转
-        error = "配置里没有 server.host: 现在只支持 managed 模式(受 server 调度), "
+        // 没有 server.host 就没有任务来源, 起来也是空转
+        error = "配置里没有 server.host: 现在只支持连接 server 接收任务, "
                 "去管理台「CLI」页注册这台机器再填 host/token";
         return false;
     }

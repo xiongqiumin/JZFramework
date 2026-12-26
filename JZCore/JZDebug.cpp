@@ -10,6 +10,8 @@ JZDebug::JZDebugData::JZDebugData()
     isSpace = true;
     isQuote = true;
     enabled = false;
+    alwaysConsole = false;
+    toStderr = false;
     logLevel = 0;
 }
 
@@ -18,6 +20,13 @@ JZDebug::JZDebugData::~JZDebugData()
     if (!enabled)
         return;
 
+    // jzStdout()/jzStderr(): 绕过日志等级/全局开关/模块配置, 只写标准流。
+    if (alwaysConsole)
+    {
+        JZLogManager::instance()->console(message, toStderr);
+        return;
+    }
+
     JZLogManager::instance()->log(LogModule_General,logLevel,message);
 }
 
@@ -25,6 +34,15 @@ JZDebug::JZDebug(int level)
 {
     d = std::make_shared<JZDebugData>();
     d->logLevel = level;
+    if (level == ConsoleOnly || level == ConsoleErrOnly)
+    {
+        // 内部档位: logLevel 给个无害值, 真正输出走 JZLogManager::console()。
+        d->logLevel = LOG_INFO;
+        d->alwaysConsole = true;
+        d->toStderr = (level == ConsoleErrOnly);
+        d->enabled = true;
+        return;
+    }
     // 等级由 JZLogManager 统一管(环境变量 JZ_LOG_LEVEL / setLogLevel()).
     // 这里提前判一次, 是为了被过滤时连字符串都不拼 —— log() 里还有同样的兜底。
     // LOG_FATAL 无条件放行: 崩溃前的最后一条, 不能被等级吞掉。
@@ -203,6 +221,16 @@ JZDebug jzError()
     return JZDebug(LOG_ERROR);
 }
 
+JZDebug jzStdout()
+{
+    return JZDebug(JZDebug::ConsoleOnly);
+}
+
+JZDebug jzStderr()
+{
+    return JZDebug(JZDebug::ConsoleErrOnly);
+}
+
 static string vformat(const char *fmt, va_list ap)
 {
     va_list ap_copy;
@@ -252,4 +280,22 @@ void jzError(const char *format, ...)
     string msg = vformat(format, ap);
     va_end(ap);
     jzError() << msg.c_str();
+}
+
+void jzStdout(const char *format, ...)
+{
+    va_list ap;
+    va_start(ap, format);
+    string msg = vformat(format, ap);
+    va_end(ap);
+    jzStdout() << msg.c_str();
+}
+
+void jzStderr(const char *format, ...)
+{
+    va_list ap;
+    va_start(ap, format);
+    string msg = vformat(format, ap);
+    va_end(ap);
+    jzStderr() << msg.c_str();
 }

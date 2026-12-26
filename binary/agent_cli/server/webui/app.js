@@ -65,13 +65,37 @@ const WORKING = [S.SUBMITTED, S.WORKING, S.INPUT_REQUIRED, S.AUTH_REQUIRED];
 
 /* ---------------- 基础工具 ---------------- */
 
-/* Goal 设置(设置弹窗): 只记在本机用于下次回填; 真正执行在下发任务时带 verifyMode=llm */
-const GOAL_KEY = 'jz.http.goal';
-const GOAL_MAX_KEY = 'jz.http.goalMaxIter';
+/* Goal 设置(设置弹窗): 不保存任何"上次填了什么" —— 目标和最大迭代次数都不落盘
+   (本地 localStorage 也记、服务端用户设置也不记), 每次打开弹窗都是干净的默认值。
+   真正执行在下发任务时带 verifyMode=llm; 迭代次数只能填一次用一次。
+   老版本曾把这俩存进 localStorage / 用户设置, 打开弹窗时会顺手清掉(见 purgeGoalSaved)。 */
 const GOAL_MAX_DEFAULT = 10;
-const MODEL_KEY = 'jz.http.modelName';    // 本次任务选的模型; 空 = 跟随 agent 配置
+const GOAL_LS_KEY_OLD = 'jz.http.goal';           // 老版本本机键, 只用于清理
+const GOAL_MAX_LS_KEY_OLD = 'jz.http.goalMaxIter'; // 同上
+const GOAL_SETTING_OLD = 'goal';                   // 老版本服务端用户设置 key, 只用于清理
+const GOAL_MAX_SETTING_OLD = 'goalMaxIter';        // 同上
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
+/* 会话级状态(工作目录 / 续聊 contextId): 页面打开时从 localStorage 读一次到内存,
+   之后只认内存 —— 同源多标签页共享 localStorage, 若每次现读会把"切项目/换会话"
+   串到别的标签页。写时仍落盘, 供下次重新打开页面时回填。 */
+const WD_MEM = Object.create(null);       // agentId -> 工作目录
+const CTX_MEM = Object.create(null);      // agentId -> 续聊 contextId
+// 当前聊天框选的模型(纯内存态, 不落盘): 空 = 跟随 agent 配置默认。
+// 初始为空; 切到老任务时自动换成该任务之前用的模型; 点「新建任务」沿用当前选择。
+let MODEL_MEM = '';
+function memGet(map, key, lsKey) {
+  if (!(key in map)) map[key] = lsGet(lsKey);
+  return map[key];
+}
+function memSet(map, key, lsKey, v) {
+  map[key] = v || '';
+  lsSet(lsKey, v || '');
+}
+function workdirMem(agentId) { return memGet(WD_MEM, agentId, 'jz.workdir.' + agentId); }
+function workdirMemSet(agentId, v) { memSet(WD_MEM, agentId, 'jz.workdir.' + agentId, v); }
+function ctxMem(agentId) { return memGet(CTX_MEM, agentId, 'jz.ctx.' + agentId); }
+function ctxMemSet(agentId, v) { memSet(CTX_MEM, agentId, 'jz.ctx.' + agentId, v); }
 
 /* 用户设置: server 只存通用 JSON, 具体字段由前端解释(如 recentDirs) */
 const USER_SETTINGS = { loaded: false, data: {} };
@@ -120,49 +144,10 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
-/* 回复/思考的轻量渲染: 代码块与行内代码先转义占位, $$...$$ / $...$ 走本地 KaTeX,
-   其余文本只做有限 Markdown(粗体/斜体/链接/标题/列表/换行)。模型输出不可信:
-   KaTeX 必须 trust:false, 普通文本必须先 esc(), 工具输出不走这里。 */
-function mathHtml(tex, display) {
-  if (!window.katex || typeof katex.renderToString !== 'function')
-    return esc('$$' + tex + '$$');
-  try {
-    const html = katex.renderToString(tex, {
-      displayMode: !!display,
-      throwOnError: false,
-      trust: false,
-      strict: 'ignore'
-    });
-    return display ? '<div class="jz-math">' + html + '</div>' : html;
-  } catch (e) {
-    return esc('$$' + tex + '$$');
-  }
-}
+/* 回复/思考的标准 Markdown 渲染: 复用 common.js 的 markdown-it 引擎(CommonMark+GFM),
+   代码块用 jz-log class 保持既有配色, KaTeX 数学 trust:false。工具输出不走这里。 */
 function richHtml(s) {
-  let text = String(s == null ? '' : s).replace(/\r\n?/g, '\n');
-  const parts = [];
-  const hold = (html) => {
-    const key = '\u0000JZMD' + parts.length + '\u0000';
-    parts.push(html);
-    return key;
-  };
-  text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (whole, lang, code) =>
-    hold('<pre class="jz-log"><code' + (lang ? ' class="language-' + esc(lang) + '"' : '')
-      + '>' + esc(code.replace(/\n$/, '')) + '</code></pre>'));
-  text = text.replace(/`([^`\n]+)`/g, (whole, code) => hold('<code>' + esc(code) + '</code>'));
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (whole, tex) => hold(mathHtml(tex, true)));
-  text = text.replace(/\$([^$\n]+?)\$/g, (whole, tex) => hold(mathHtml(tex, false)));
-
-  let out = esc(text);
-  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
-  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi, (whole, label, url) =>
-    '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
-  out = out.replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
-  out = out.replace(/^\s*[-*]\s+(.+)$/gm, '• $1');
-  out = out.replace(/\n/g, '<br>');
-  parts.forEach((html, i) => { out = out.split('\u0000JZMD' + i + '\u0000').join(html); });
-  return out;
+  return JZ.mdHtml(s, 'jz-log');
 }
 function fmtTime(ms) {
   if (!ms) return '-';
@@ -187,19 +172,16 @@ const isTerminal = (t) => !!t && !isRunning(t);
 const taskId = (t) => (t && t.id) || '';
 const taskAgent = (t) => meta(t).agentId || '';
 const taskPrompt = (t) => meta(t).prompt || '';
-/* 事件按页拿: 服务端只回最近 1000 条(起点对齐到 user_msg), 更早的点"加载更多"再翻。
-   1000 条够绝大多数任务一次到底 —— 200 条时三四十个块就冒"加载更多", 看着像没显示全。
-   翻过的部分缓存在本机, 轮询/刷新重新拉列表不会把它冲掉。 */
-const AG_OLDER = {};        // taskId -> { events: [...], offset: n }
+/* 详情与预览不再区分: 列表和详情都回末尾 200 条事件 + eventsOffset(更早条数),
+   上拉到顶自动再翻 100 条, 直接 prepend 进同一份 events 数组。
+   顶部按剩余条数占位(占位高度随剩余条数缩小), 让上拉有滚动空间且滚动锚点稳。 */
+const OLDER_PAGE = 100;             // 每次上拉额外加载的条数
+const PLACEHOLDER_PER_EVENT = 48;   // 每条未加载事件占位的估算高度(px)
+const OLDER_LOADING = {};           // taskId -> true: 正在加载更早一页
 /* 工具块的输出文本: key(任务:序号) -> result。只给"复制"按钮用,
    每次都随内容重画, 所以直接当临时表使唤 —— 不要把长文本塞进 data-* 属性。 */
 let TOOL_OUT = {};
-const taskEvents = (t) => {
-  const id = t && taskId(t);
-  const base = ((meta(t) || {}).events || []).filter(e => e && e.type !== 'system_prompt');
-  const older = id ? AG_OLDER[id] : null;
-  return older ? older.events.concat(base) : base;
-};
+const taskEvents = (t) => ((meta(t) || {}).events || []).filter(e => e && e.type !== 'system_prompt');
 const taskById = (id) => (AG.tasks || []).filter(t => taskId(t) === id)[0] || null;
 /* 列表项标题用会话第一条用户指令: metadata.prompt 在续说时会被覆盖成最后一句。
    history[0] 列表接口就带; events 只作旧数据兜底(列表只回最近 30 条)。 */
@@ -221,12 +203,7 @@ function taskListPrompt(t) {
   return taskPrompt(t);
 }
 /* 还有多少条更早的事件没加载(0 = 到头了) */
-function olderLeft(t) {
-  const id = taskId(t);
-  const older = AG_OLDER[id];
-  const off = older ? older.offset : (meta(t) || {}).eventsOffset;
-  return Number(off) || 0;
-}
+function olderLeft(t) { return Number((meta(t) || {}).eventsOffset) || 0; }
 const taskOrigin = (t) => meta(t).origin || 'user';
 const taskRounds = (t) => meta(t).rounds || 0;
 function taskCost(t) {
@@ -479,7 +456,7 @@ async function postJson(url, body, timeoutMs) {
   if (!r.ok) authDenied(r.status, j);
   return { ok: r.ok, json: j };
 }
-async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images, modelName, verifyMode, maxVerifyRounds }) {
+async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images, media, modelName, verifyMode, maxVerifyRounds }) {
   const body = {
     agentId,
     message: { role: 'ROLE_USER', parts: [{ text: prompt }] },
@@ -487,6 +464,8 @@ async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images
   };
   // 图片附件(多模态): data URL 数组, 后端 JZAgentCli::extractImages 直接认这个字段
   if (images && images.length) body.images = images;
+  // 附件: 只带路径(文件已传到公共空间), 后端写进 prompt 让 agent 自己去取
+  if (media && media.length) body.media = media;
   // 模型选择: 空 = 用 agent 配置里的默认模型; cli/hub 按这一条任务生效
   if (modelName) body.modelName = modelName;
   // Goal: 复用 cli 的 verify(LLM sub-agent 模式) 做验收循环; 最大迭代次数 = maxVerifyRounds
@@ -531,13 +510,13 @@ function dropTasks(ids) {
   const gone = {};
   ids.forEach(id => {
     gone[id] = 1;
-    delete AG_OLDER[id];
+    delete OLDER_LOADING[id];
     delete AG.detailLoaded[id];
     delete AG.renderedSeq[id];
   });
   AG.tasks = AG.tasks.filter(t => !gone[taskId(t)]);
   if (gone[AG.sel]) { AG.sel = ''; AG.sig = ''; syncTaskUrl(NEW_TASK_MARK); }
-  renderSide(); renderHead(); renderTask(true, 'top');
+  renderSide(); renderHead(); renderTask(true, 'top'); renderSendQueue();
   if ($('fPrompt')) syncComposer();   // 删的正是那条在跑的: 输入框要立刻解锁
 }
 
@@ -602,7 +581,7 @@ const FULL_LOAD_TRIED = new Set();   // taskId:seq, 自动回拉只试一次, �
 
 const AG = {
   id: '', kind: '', info: null, card: null, sel: '',
-  tasks: [], tasksLoading: true, es: null, watchId: '', poll: 0, sig: null, openMap: {},
+  tasks: [], tasksLoading: true, es: null, watchId: '', sig: null, openMap: {},
   detailLoaded: {},   // taskId -> true/'loading'/false: 聊天区是否已拿到详情事件页
   renderedSeq: {},    // taskId -> 已渲染到的最大 eventSeq
   // 正在生成的那一段(thinking/reply)的实时文本: 服务端把逐 token 的分片攒成一整段才落事件,
@@ -730,8 +709,12 @@ function groupEvents(t) {
       continue;
     }
     if (type === 'user_msg') {
-      // 每一轮用户说了什么(同一条任务里"接着说"会追加多条)
-      out.push({ kind: 'user', text: (d && d.text) || stepText(e) || '', key: key || ('s' + e.seq), seq: e.seq });
+      // 每一轮用户说了什么(同一条任务里"接着说"会追加多条)。
+      // media: 这一轮带的附件(音视频/文档/其他; server 只在有附件时才写这个字段)。
+      // images: 这一轮内联的图片(data URL 数组, 顺序 = 正文里 [图N] 的编号; 没图时不写)。
+      out.push({ kind: 'user', text: (d && d.text) || stepText(e) || '',
+                 media: (d && d.media) || [], images: (d && d.images) || [],
+                 key: key || ('s' + e.seq), seq: e.seq });
       continue;
     }
     if (type === 'tool_call') {
@@ -822,10 +805,27 @@ function blockHtml(b, key, open) {
       <div class="cs-think__body">${richHtml(b.text)}${more}</div></details>`;
   }
   if (b.kind === 'reply') {
-    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(b.text || '…')}${more}</div></div>`;
+    // 标准 Markdown 渲染: 图片按 ![alt](url) 原地显示, 链接按 [label](url) 可点,
+    // 不再额外从正文抽 /space 媒体链接拼到末尾。
+    const text = b.text || '…';
+    return `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(text)}${more}</div></div>`;
   }
   if (b.kind === 'user') {
-    return `<div class="jz-msg jz-msg--user"><div class="jz-bubble">${esc(b.text || '')}</div></div>`;
+    // 正文里的 [图N] 是发送时由 {{img:N}} 换来的编号(见 JZ.splitImgTokens) —— 渲染回小缩略图,
+    // 让"这句话配哪张图"在会话区也看得出来。b.images 的顺序与编号一一对应。
+    const imgs = b.images || [];
+    let n = 0;
+    const bodyHtml = esc(b.text || '').replace(/\[图(\d+)\]/g, (all, k) => {
+      const src = imgs[Number(k) - 1];
+      if (!src) return all;
+      n++;
+      return `<img class="cs-inline-img" src="${esc(src)}" alt="[图${k}]">`;
+    });
+    // 没被正文引用的图(拖进来但没落位): 排在末尾, 不静默丢掉
+    const rest = imgs.slice(n).map(src => `<img class="cs-inline-img" src="${esc(src)}" alt="">`).join('');
+    // 其余附件(文件在公共空间: 音视频给播放器, 文档/其他给下载链接)
+    const media = (b.media || []).map(a => chatMediaHtml(a)).join('');
+    return `<div class="jz-msg jz-msg--user"><div class="jz-bubble">${bodyHtml}${rest}${media}</div></div>`;
   }
   if (b.kind === 'tool') {
     const dot = b.result === null ? 'run' : (b.ok ? 'ok' : 'fail');
@@ -846,10 +846,11 @@ function blockHtml(b, key, open) {
     const verdict = b.passed ? '通过' : ('未通过' + (b.exit != null ? '（退出码 ' + esc(String(b.exit)) + '）' : ''));
     const label = (b.output || '').indexOf('[LLM 验证]') === 0 ? 'LLM 验证' : '验证命令';
     const round = (Number(b.round) || 0) + 1;
-    return `<div class="jz-step cs-step--verify"><span class="jz-step__dot"></span>
+    // 单根容器(patchChildren 要求每项单根), 内部 gap 与 .cs-conv 一致, 视觉等价
+    return `<div class="cs-verify"><div class="jz-step cs-step--verify"><span class="jz-step__dot"></span>
         <span class="jz-step__tag">验证 ${round}</span>
         <div class="jz-step__body">${esc(label + ' · ' + verdict)}</div>
-      </div>${b.output ? `<pre class="jz-log cs-verify-out">${esc(b.output)}</pre>` : ''}`;
+      </div>${b.output ? `<pre class="jz-log cs-verify-out">${esc(b.output)}</pre>` : ''}</div>`;
   }
   const txt = String(b.text == null ? '' : b.text);
   return `<div class="jz-step cs-step--${esc(b.type || 'event')}">
@@ -858,41 +859,63 @@ function blockHtml(b, key, open) {
       <div class="jz-step__body">${esc(txt.length > 900 ? txt.slice(0, 900) + ' …' : txt)}</div>
     </div>`;
 }
-function convHtml(t) {
+/* 会话区 = 外壳(.cs-task) + 一组 keyed 块(.cs-conv)。
+   块列表交给 JZ.patchChildren 做单向 diff, 未变块的 DOM 不碰 —— 工具块上的
+   「复制」按钮 hover 态、折叠态、滚动位置都保住, 流式接收时不再整屏闪。
+   TOOL_OUT 只在切换任务时清空, 同任务内由 blockHtml 增量补写。 */
+function convItems(t) {
   const id = taskId(t);
   const running = isRunning(t);
-  TOOL_OUT = {};                 // 整块重画, 输出表跟着重建
   const blocks = groupEvents(t);
   const hasReply = blocks.some(b => b.kind === 'reply');
   const hasVerify = blocks.some(b => b.kind === 'verify');
-  const body = blocks.map((b, i) => {
+  const items = blocks.map((b, i) => {
     const key = id + ':' + (b.key != null ? b.key : i);
-    return blockHtml(b, key, !!AG.openMap[key]);
-  }).join('');
-
-  let inner = body;
-  if (!inner) {
-    inner = running
+    return { key, html: blockHtml(b, key, !!AG.openMap[key]) };
+  });
+  if (!items.length) {
+    const key = id + ':__empty';
+    items.push({ key, html: running
       ? `<div class="jz-bubble cs-live"><span class="cs-dot cs-dot--run"></span>${esc(stateText(t))}…</div>`
-      : `<div class="jz-bubble" style="color:var(--jz-muted)">（没有过程记录）</div>`;
+      : `<div class="jz-bubble" style="color:var(--jz-muted)">（没有过程记录）</div>` });
   }
   // 历史任务(cli 的 recent)没有逐轮事件: 用最终回复/验证输出兜底
   const finalReply = (!running && !hasReply) ? replyText(t) : '';
-  if (finalReply) inner += `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(finalReply)}</div></div>`;
+  if (finalReply) items.push({ key: id + ':__final',
+    html: `<div class="jz-msg jz-msg--agent"><div class="jz-bubble">${richHtml(finalReply)}</div></div>` });
   const vout = (!running && !hasVerify) ? verifyText(t) : '';
-  if (vout) inner += `<details class="cs-tool"><summary>验证输出${TOOL_CHEV}</summary><pre class="jz-log">${esc(vout)}</pre></details>`;
-
-  const err = !running ? statusMessage(t) : '';
+  if (vout) items.push({ key: id + ':__vout',
+    html: `<details class="cs-tool"><summary>验证输出${TOOL_CHEV}</summary><pre class="jz-log">${esc(vout)}</pre></details>` });
+  return items;
+}
+function convTailHtml(t) {
+  const err = !isRunning(t) ? statusMessage(t) : '';
   const metaTxt = taskMetaText(t);
-  return `<div class="cs-task" data-task="${esc(id)}">
-    <div class="cs-conv">${inner}</div>
-    ${err ? `<div class="jz-msg jz-msg--error"><div class="jz-bubble">${esc(err)}</div></div>` : ''}
-    <div class="jz-msg__meta cs-task__meta">
+  return {
+    err: err ? `<div class="jz-msg jz-msg--error"><div class="jz-bubble">${esc(err)}</div></div>` : '',
+    meta: `<div class="jz-msg__meta cs-task__meta">
       <span class="jz-badge ${BADGE[stateOf(t)] || ''}">${esc(stateText(t))}</span>
       ${metaTxt ? `<span title="${esc(taskUsageTip(t))}">${esc(metaTxt)}</span>` : ''}
       ${taskContextRing(t)}
-    </div>
+    </div>`
+  };
+}
+function convShellHtml(t) {
+  const tail = convTailHtml(t);
+  return `<div class="cs-task" data-task="${esc(taskId(t))}">
+    <div class="cs-conv"></div>${tail.err}${tail.meta}
   </div>`;
+}
+/* 外壳尾部(error / meta)不含 hover 复制按钮, 按 html 缓存增量替换即可 */
+function setHtmlMarked(el, html) {
+  if (el && el.__jzHtml === html) return el;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = html;
+  const fresh = wrap.firstElementChild;
+  if (!fresh || !el) return el;
+  fresh.__jzHtml = html;
+  el.parentNode.replaceChild(fresh, el);
+  return fresh;
 }
 function welcomeHtml() {
   return `<div class="jz-empty cs-welcome">
@@ -908,7 +931,9 @@ function welcomeHtml() {
 /* ---- 左栏: 任务队列列表(今天 / 昨天 / 一周内 / 更早) ---- */
 function lastMs(t) {
   const m = meta(t);
-  return m.statusMs || m.endMs || m.startMs || 0;   // 最后一次活动时间
+  // 任务列表排序/分组/侧栏时间只看「用户发请求的时间」(创建或接着说),
+  // 不受 reply/thinking/tool 等回复事件刷新(statusMs)影响; 老记录回退 startMs。
+  return m.lastUserMs || m.startMs || 0;
 }
 function dayBucket(ms) {
   const d = new Date(ms), now = new Date();
@@ -957,7 +982,7 @@ function sideItemHtml(t) {
 function renderSide() {
   const box = $('taskList');
   if (!box) return;
-  // 每个分组里都按"最后一次会话/活动"倒序; 在跑的任务活动时间最新, 自然排在今天最上面
+  // 每个分组里都按"用户最后一次发请求的时间"倒序; 只看用户请求, 回复不顶帖
   const list = AG.tasks.slice().sort((a, b) => lastMs(b) - lastMs(a));
   const buckets = [[], [], [], []];
   list.forEach(t => buckets[dayBucket(lastMs(t))].push(t));
@@ -982,8 +1007,7 @@ function renderSide() {
       const r = await deleteTaskRecords([id], { running: isRunning(t) });
       if (r.cancelled) return;
       if (!r.ok) { if (window.JzUI) JzUI.toast(r.error || '删除失败', 'fail'); return; }
-      dropTasks([id]);
-      if (window.JzUI) JzUI.toast(isRunning(t) ? '已取消并删除' : '已删除', 'ok');
+      dropTasks([id]);        // 成功不弹: 列表里那条当场消失就是结果
     };
   });
   const running = AG.tasks.filter(isRunning).length;
@@ -1020,6 +1044,7 @@ function startNewTask() {
   AG.sig = null;
   adoptContext('');
   renderSide();
+  renderSendQueue();     // 新建态 owner 是空串: 属于某条任务的队列不再显示(否则切走后还挂着)
   renderTask(true, '');
   syncTaskUrl(NEW_TASK_MARK);
   const box = $('thread');
@@ -1032,11 +1057,10 @@ function startNewTask() {
 function selectTask(id, scroll) {
   AG.sel = id;
   AG.sig = null;
-  AG.detailLoaded[id] = false;   // 切换任务: 详情事件页重新拉一次
   adoptContext(id);      // 选中哪条, 下一条就接它的会话
   renderSide();
+  renderSendQueue();     // 切换任务: 只显示属于当前任务的待提交队列
   renderTask(true, scroll ? 'bottom' : '');
-  loadChatDetail(id);
   if (scroll) activateTab('chat');
   syncTaskUrl(id);
   closeNav();
@@ -1076,74 +1100,138 @@ function renderTask(force, scrollMode) {
   AG.sig = sig;
 
   if (!t) { box.innerHTML = welcomeHtml(); updateJumpLatest(); return; }
+  const id = taskId(t);
   const prevTop = box.scrollTop;
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
-  box.innerHTML = convHtml(t);
-  // 更早的事件还没加载: 顶部给一个"加载更多"(服务端一页 200 条, 起点对齐到 user_msg)
-  const left = olderLeft(t);
-  if (left > 0) {
-    const more = document.createElement('button');
-    more.className = 'thread-more';
-    more.type = 'button';
-    more.textContent = '⋯ 前面还有 ' + left + ' 条更早的记录，点此加载';
-    more.onclick = () => loadOlderEvents(taskId(t), more);
-    box.insertBefore(more, box.firstChild);
+
+  // 外壳按任务复用; 只有切换任务时才整块换, 同任务内只 patch 内部块
+  let shell = box.querySelector('.cs-task');
+  if (!shell || shell.dataset.task !== id) {
+    TOOL_OUT = {};
+    box.innerHTML = convShellHtml(t);
+    shell = box.querySelector('.cs-task');
+    ensureThreadDelegates(box);
   }
-  box.querySelectorAll('details[data-open]').forEach(d => {
-    d.addEventListener('toggle', () => { AG.openMap[d.dataset.open] = d.open; });
-  });
-  observeAutoLoad(box);
-  // 工具块上的「复制」: 按钮在 <summary> 里, 不 stopPropagation 会顺带把折叠块开/关
-  box.querySelectorAll('.cs-tool__copy').forEach(btn => {
-    btn.onclick = async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const txt = TOOL_OUT[btn.dataset.copy] || '';
-      if (!txt) return;
-      const ok = await copyText(txt);
-      if (!ok) { if (window.JzUI) JzUI.toast('复制失败，浏览器不给写剪贴板', 'fail'); return; }
-      const old = btn.textContent;
-      btn.textContent = '已复制';
-      btn.classList.add('is-done');
-      setTimeout(() => { btn.textContent = old; btn.classList.remove('is-done'); }, 1200);
-    };
-  });
-  // 工具块改成「只有点箭头才展开」: 整行可点容易误触, 也看不出哪里能点。
-  // 拦掉 summary 的默认 toggle, 再自己给箭头翻 open。
-  box.querySelectorAll('details.cs-tool > summary').forEach(sm => {
-    sm.addEventListener('click', (e) => {
-      e.preventDefault();
-      if (!e.target.closest('.cs-tool__chev')) return;
-      const d = sm.parentNode;
-      if (d && d.tagName === 'DETAILS') d.open = !d.open;
-    });
-  });
+  const conv = shell.querySelector('.cs-conv');
+  const patch = JZ.patchChildren(conv, convItems(t));
+  // 尾部(error / meta)不含 hover 按钮, 缓存增量换
+  const tail = convTailHtml(t);
+  let metaEl = shell.querySelector('.cs-task__meta');
+  if (metaEl) metaEl = setHtmlMarked(metaEl, tail.meta);
+  let errEl = shell.querySelector('.jz-msg--error');
+  if (tail.err) {
+    if (errEl) setHtmlMarked(errEl, tail.err);
+    else {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = tail.err;
+      const fresh = wrap.firstElementChild;
+      fresh.__jzHtml = tail.err;
+      shell.insertBefore(fresh, metaEl);
+    }
+  } else if (errEl) errEl.remove();
+  if (patch.changed) observeAutoLoad(box);
+
+  // 更早的事件还没加载: 顶部按剩余条数占位, 上拉滚到占位时自动加载下一页
+  const left = olderLeft(t);
+  let more = box.querySelector(':scope > .thread-more');
+  if (left > 0) {
+    if (!more) {
+      more = document.createElement('div');
+      more.className = 'thread-more';
+      box.insertBefore(more, shell);
+    }
+    more.style.height = Math.min(left * PLACEHOLDER_PER_EVENT, 500000) + 'px';
+    more.textContent = '⋯ 前面还有 ' + left + ' 条更早的记录，上拉自动加载';
+  } else if (more) more.remove();
+  observeOlder(box);
+
   if (scrollMode === 'top') box.scrollTop = 0;
   else if (scrollMode === 'bottom') box.scrollTop = box.scrollHeight;
   else box.scrollTop = atBottom ? box.scrollHeight : prevTop;
   updateJumpLatest();
 }
 
-/* 往前翻一页事件, 拼到已加载的前面 */
-async function loadOlderEvents(id, btn) {
-  const t = AG.tasks.filter(x => taskId(x) === id)[0];
-  if (!t) return;
+/* 会话区的交互全部委托到 #thread 上一次绑定: 局部 patch 换块后无需逐个重绑。
+   toggle 不冒泡, 走捕获阶段; 复制按钮在 <summary> 里, 要先拦掉默认折叠。 */
+function ensureThreadDelegates(box) {
+  if (box.__jzDelegated) return;
+  box.__jzDelegated = true;
+  box.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (d && d.tagName === 'DETAILS' && d.dataset.open) AG.openMap[d.dataset.open] = d.open;
+  }, true);
+  box.addEventListener('click', async (e) => {
+    const copy = e.target.closest && e.target.closest('.cs-tool__copy');
+    if (copy) {
+      e.preventDefault(); e.stopPropagation();
+      const txt = TOOL_OUT[copy.dataset.copy] || '';
+      if (!txt) return;
+      const ok = await copyText(txt);
+      if (!ok) { if (window.JzUI) JzUI.toast('复制失败，浏览器不给写剪贴板', 'fail'); return; }
+      const old = copy.textContent;
+      copy.textContent = '已复制';
+      copy.classList.add('is-done');
+      setTimeout(() => { copy.textContent = old; copy.classList.remove('is-done'); }, 1200);
+      return;
+    }
+    // 工具块「只有点箭头才展开」: 拦掉整行 summary 的默认 toggle
+    const sm = e.target.closest && e.target.closest('details.cs-tool > summary');
+    if (sm) {
+      e.preventDefault();
+      if (!e.target.closest('.cs-tool__chev')) return;
+      const d = sm.parentNode;
+      if (d && d.tagName === 'DETAILS') d.open = !d.open;
+    }
+  });
+}
+
+/* 上拉加载更早一页(OLDER_PAGE 条), prepend 进同一份 events 数组。
+   顶部占位按剩余条数缩高度, 加载前后用 scrollHeight 差做锚定, 视口不跳。 */
+async function loadOlderEvents(id) {
+  const t = taskById(id);
+  if (!t || OLDER_LOADING[id]) return;
   const before = olderLeft(t);
   if (!before) return;
-  if (btn) { btn.disabled = true; btn.textContent = '加载中…'; }
+  OLDER_LOADING[id] = true;
+  const box = $('thread');
+  const h0 = box ? box.scrollHeight : 0;
+  const top0 = box ? box.scrollTop : 0;
   try {
-    const d = await getJson(api('tasks/events?id=' + encodeURIComponent(id) + '&before=' + before + '&limit=1000'));
+    const d = await getJson(api('tasks/events?id=' + encodeURIComponent(id)
+      + '&before=' + before + '&limit=' + OLDER_PAGE));
     const older = d.events || [];
-    const cur = AG_OLDER[id];
-    AG_OLDER[id] = {
-      events: older.concat(cur ? cur.events : []),
-      offset: Number(d.offset) || 0
-    };
+    const u = meta(t);
+    const arr = u.events || (u.events = []);
+    const seen = new Set(arr.map(evKey));
+    const add = older.filter(e => { const k = evKey(e); return k && !seen.has(k); });
+    if (add.length) arr.unshift(...add);
+    u.eventsOffset = Number(d.offset) || 0;
     AG.sig = '';                 // 强制重画
     renderTask(true, '');
+    if (box && id === AG.sel) box.scrollTop = top0 + (box.scrollHeight - h0);
   } catch (e) {
-    if (btn) { btn.disabled = false; btn.textContent = '加载失败，点此重试'; }
+    if (window.JzUI) JzUI.toast('加载更早记录失败', 'warn');
+  } finally {
+    delete OLDER_LOADING[id];
   }
+}
+/* 顶部占位滚进视口即自动翻下一页 */
+let OLDER_OBS = null;
+function observeOlder(box) {
+  if (typeof IntersectionObserver === 'undefined') return;
+  if (!OLDER_OBS) {
+    OLDER_OBS = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting || !AG.sel || OLDER_LOADING[AG.sel]) continue;
+        const t = taskById(AG.sel);
+        if (t && olderLeft(t) > 0) loadOlderEvents(AG.sel);
+      }
+    }, { root: box, rootMargin: '120px 0px', threshold: 0 });
+  } else {
+    OLDER_OBS.disconnect();
+  }
+  const ph = box.querySelector(':scope > .thread-more');
+  if (ph) OLDER_OBS.observe(ph);
 }
 
 function renderHead() {
@@ -1180,7 +1268,6 @@ function renderHead() {
   };
   $('btnRefresh').onclick = () => {
     AG.sig = '';
-    if (AG.sel) AG.detailLoaded[AG.sel] = false;   // 手动刷新: 详情也重拉
     loadTasks();
   };
   $('btnSystemPrompt').onclick = async () => {
@@ -1208,7 +1295,7 @@ function renderHead() {
         }
         return '<li><b>' + esc(name) + '</b>' + (rest ? ' — ' + esc(rest) : '') + '</li>';
       }).join('') + '</ul>';
-      let body = '<pre class="jz-log" style="max-height:50vh;overflow:auto">' + esc(j.systemPrompt || '') + '</pre>';
+      let body = '<pre class="jz-log cs-sp__prompt">' + esc(j.systemPrompt || '') + '</pre>';
       body += '<h4 class="cs-sp__h">技能 (' + skills.length + ')</h4>';
       body += skills.length
         ? spList(skills, ['tips'])
@@ -1217,13 +1304,23 @@ function renderHead() {
       body += tools.length
         ? spList(tools, ['description'])
         : '<p class="muted cs-sp__none">没有记录到工具表(改动前的老任务没有上报)</p>';
-      await JzUI.dialog({
+      const action = await JzUI.dialog({
         title: '当前会话系统提示词',
         size: 'lg',
         html: true,             // body 是这里拼的 HTML(内容已 esc); dialog 默认按纯文本放
         body: body,
-        actions: [{ text: '关闭', value: 'close' }]
+        actions: [
+          { text: '忽略上下文指纹', value: 'ignore' },
+          { text: '关闭', value: 'close' }
+        ]
       });
+      if (action === 'ignore')
+      {
+        const r = await postJson(api('tasks/ignore-context-hash'), { taskId: id });
+        if (window.JzUI) JzUI.toast(r.ok ? '已清理上下文指纹，下次发送跳过校验'
+                                         : ('清理失败：' + (r.json.error || '请求失败')),
+                                    r.ok ? 'ok' : 'fail');
+      }
     } catch (e) {
       if (window.JzUI) JzUI.toast(e.message || '读取失败', 'fail');
     } finally {
@@ -1250,9 +1347,10 @@ function syncComposer() {
   // 只能干等)。只有 agent 离线才禁发 —— 离线时点发送会失败, 不如直接按掉。
   ta.disabled = false;
   send.disabled = !online;
-  ta.placeholder = !online ? '该 agent 已离线，只能看历史'
-    : running ? (IS_MOBILE ? '任务执行中，可以先写下一条' : '任务执行中，可以先写下一条（Enter 会排队或被告知正忙）')
-    : (IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送 / Shift+Enter 换行');
+  const ph = !online ? '该 agent 已离线，只能看历史'
+    : running ? (IS_MOBILE ? '任务执行中 · 写下一条进队列' : '任务执行中 · 写下一条进队列，返回后自动提交（Enter 入队）')
+    : (IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送');
+  if (COMPOSER) COMPOSER.placeholder(ph); else ta.setAttribute('data-ph', ph);
   if (!online) {
     msg.dataset.blocked = '1';
     msg.textContent = '该 agent 已离线，只能查看历史';
@@ -1284,23 +1382,28 @@ function adoptContext(id) {
   // 历史任务自带工作目录: 接着它就落回它原来那个目录
   const p = (t && (meta(t) || {}).project) || '';
   if (isAbsPath(p)) { changeWorkdir(p); }
+  // 切到老任务: 聊天框模型自动换成这条任务之前用的模型(无则跟随默认)。
+  // 点「新建任务」(adoptContext('')) 时 t 为空, 沿用当前选择不动 MODEL_MEM。
+  if (t) {
+    MODEL_MEM = (meta(t) || {}).modelName || '';
+    renderModel();
+  }
 }
 
 /* ---- 工作目录: 每条任务都带着它(不改进程配置), 每个 agent 各记一份 ---- */
-const WD_KEY = 'jz.workdir.';
 function isAbsPath(p) { return /^([A-Za-z]:[\\/]|\/)/.test(String(p || '')); }
 function normDir(p) { return String(p || '').replace(/\\/g, '/').replace(/\/+$/, ''); }
 // 真正换工作区才关文件 tab; 同一目录换个写法不算。
 function changeWorkdir(p) {
   const next = p || '';
   const changed = normDir(workdir()) !== normDir(next);
-  lsSet(WD_KEY + AG.id, next);
+  workdirMemSet(AG.id, next);
   if (changed) closeFileTabs();
   noteRecentDir(AG.id, next);
   notifyWorkspace(AG.id, next);
 }
 function workdir() {
-  const saved = lsGet(WD_KEY + AG.id);
+  const saved = workdirMem(AG.id);
   if (saved) return saved;
   return (AG.info && (AG.info.rootDir || AG.info.project)) || '';
 }
@@ -1636,7 +1739,7 @@ async function loadInfo() {
   const u0 = new URL(location.href);
   const dq = u0.searchParams.get('dir');
   if (dq && isAbsPath(dq)) {
-    lsSet(WD_KEY + AG.id,dq);
+    workdirMemSet(AG.id, dq);
     noteRecentDir(AG.id, dq);
     notifyWorkspace(AG.id, dq);
     u0.searchParams.delete('dir');
@@ -1645,7 +1748,7 @@ async function loadInfo() {
     // (手机本来就只记住工作区, 落地仍是主机页)
   }
   // 打开控制台就把上次选的工作区告诉 cli, 不必等用户再切一次
-  const savedWd = lsGet(WD_KEY + AG.id);
+  const savedWd = workdirMem(AG.id);
   if (savedWd) notifyWorkspace(AG.id, savedWd);
 }
 
@@ -1661,13 +1764,18 @@ async function loadTasks(fresh) {
   if (wd) q.push('project=' + encodeURIComponent(wd));
   try {
     const data = await getJson(api('tasks?' + q.join('&')));
-    const keep = AG.sel && AG.detailLoaded[AG.sel] === true ? taskById(AG.sel) : null;
-    AG.tasks = (data.tasks || []).filter(t => !wd || (meta(t) || {}).project === wd);
-    // 列表接口每任务只回最近 30 条; 已加载详情的选中任务不能被它冲掉。
-    if (keep) {
-      const i = AG.tasks.findIndex(x => taskId(x) === taskId(keep));
-      if (i >= 0) AG.tasks[i] = keep;
-    }
+    const prev = {};
+    AG.tasks.forEach(t => { prev[taskId(t)] = t; });
+    // 列表已带回末尾 200 条事件; 把本机上拉加载过的更早页和本地封存段合回去,
+    // 免得定时刷新把已展开的历史冲掉。
+    AG.tasks = (data.tasks || [])
+      .filter(t => !wd || (meta(t) || {}).project === wd)
+      .map(t => mergeExpanded(t, prev[taskId(t)]));
+    AG.tasks.forEach(t => {
+      const id = taskId(t);
+      AG.detailLoaded[id] = true;
+      AG.renderedSeq[id] = Math.max(Number(AG.renderedSeq[id]) || 0, maxEventSeq(t));
+    });
   } catch (e) {
     AG.tasksLoading = false;
     if (wasEmpty) renderSide();     // 失败时也把"读取中"撤掉, 交回"还没有任务"
@@ -1698,10 +1806,6 @@ async function loadTasks(fresh) {
       // 群聊里点过来也算"打开过这个工作区": adoptContext 会 noteRecentDir 落到服务端
       adoptContext(want);
       scrollMode = 'bottom';
-      // 深链直接打开某条任务时, 把更早那页也拉回来 —— 否则历史从中间的"继续"开始, 看着像乱的
-      const deepTask = taskById(want);
-      if (deepTask && olderLeft(deepTask) > 0 && !AG_OLDER[want])
-        loadOlderEvents(want, null);
     }
     if (!AG.sel && AG.tasks.length) {
       // 默认选中: 有在跑的选它, 否则选最新的那条
@@ -1715,13 +1819,7 @@ async function loadTasks(fresh) {
     }
   }
 
-  renderHead(); renderTask(false, scrollMode); renderSide(); syncComposer();
-  if (AG.sel && !AG.detailLoaded[AG.sel]) {
-    AG.detailLoaded[AG.sel] = 'loading';
-    loadChatDetail(AG.sel);
-  }
-  watchRunning();
-  schedulePoll();
+  renderHead(); renderTask(false, scrollMode); renderSide(); renderSendQueue(); syncComposer();
 }
 
 async function loadDetail(id) {
@@ -1852,6 +1950,39 @@ function maxEventSeq(t) {
   ((meta(t) || {}).events || []).forEach(e => { n = Math.max(n, Number(e && e.seq) || 0); });
   return n;
 }
+/* 把列表/详情新拿到的末尾事件页与本机已上拉展开的更早页、飞行期间推到的新事件合并。
+   服务端 tail 是权威, 只补回它窗口之外的旧页/新段。
+   ⚠ 本地封存段(e.local, sealLiveText 产生)不进合并: 快照里已经有归档后的那一段,
+   补回去会在末尾重复一遍(还会和真实事件 seq 撞号) —— 就是"发送后冒出旧消息"的根因。 */
+function mergeExpanded(fresh, old) {
+  if (!old) return fresh;
+  const nf = meta(fresh), of = meta(old);
+  const fe = nf.events || (nf.events = []);
+  const oe = of.events || [];
+  if (!oe.length) return fresh;
+  const seen = new Set(fe.map(evKey));
+  const seqs = fe.filter(e => e && !e.local && Number(e.seq) > 0).map(e => Number(e.seq));
+  const firstFresh = seqs.length ? Math.min(...seqs) : Infinity;
+  const lastFresh = seqs.length ? Math.max(...seqs) : -Infinity;
+  const older = [], newer = [];
+  oe.forEach(e => {
+    if (!e || e.local) return;                 // 本地封存段一律丢弃
+    const k = evKey(e);
+    if (k && !seen.has(k)) {
+      const sq = Number(e.seq) || 0;
+      if (sq < firstFresh) { older.push(e); seen.add(k); }
+      else if (sq > lastFresh) { newer.push(e); seen.add(k); }
+    }
+  });
+  if (older.length) {
+    older.sort((a, b) => Number(a.seq) - Number(b.seq));
+    fe.unshift(...older);
+    if (Number.isFinite(firstFresh))
+      nf.eventsOffset = Math.max(0, firstFresh - 1 - older.length);
+  }
+  if (newer.length) fe.push(...newer);
+  return fresh;
+}
 async function loadChatDetail(id, force) {
   if (!id) return;
   if (!force && AG.detailLoaded[id] === true) return;
@@ -1859,7 +1990,7 @@ async function loadChatDetail(id, force) {
   try {
     const t = await getJson(api('tasks/detail?id=' + encodeURIComponent(id)));
     const i = AG.tasks.findIndex(x => taskId(x) === id);
-    mergeNewerEvents(t, i >= 0 ? AG.tasks[i] : null);   // 别把响应飞行期间推到的事件盖掉
+    mergeExpanded(t, i >= 0 ? AG.tasks[i] : null);   // 别把已展开的更早页/本地段盖掉
     if (i >= 0) AG.tasks[i] = t; else AG.tasks.push(t);
     const op = meta(t).open;    // 正在流式输出、还没落盘的那一段: 接着显示
     if (op && op.kind && op.text)
@@ -1973,6 +2104,15 @@ function openEvents() {
     try { m = JSON.parse(e.data); } catch (_) { m = null; }
     if (!m || !m.taskId) return;
     const t = taskById(m.taskId);
+    // 任务进入终态 → 当前任务结束, 消费网页待提交队列的下一条。
+    // 必须放在所有 return 分支之前: 终态帧若带 type/data 会走下面的完整事件分支提前 return。
+    // TCP 保证帧可靠送达, 不需要轮询兜底。
+    if (m.state && WORKING.indexOf(m.state) < 0) {
+      // 先把终态写进本地任务表(列表/状态同步), 再消费属于这条任务的队列项
+      applyTaskSignal(m);
+      scheduleTasksRefresh();
+      pumpSendQueue(m.taskId);
+    }
     // 流式分片(thinking/reply): 先拼进实时缓冲, 让文字边生成边出现;
     // 服务端把分片攒成一整段才落事件(见服务端 appendTaskEvent)。
     if (m.chunk && m.type) {
@@ -2010,9 +2150,17 @@ function openEvents() {
     let m = null;
     try { m = JSON.parse(e.data); } catch (_) { m = null; }
     if (!m || !m.taskId) return;
+    // 只有"本地列表里确实有这条"才提示: 自己点 × 删的会先 dropTasks 把它摘掉,
+    // 等 SSE 的 deleted 帧回来时列表里已经没有它了 —— 不需要额外记"删过什么"。
+    // 反过来, 别处(另一台机器/另一个浏览器)删的这条本地还留着, 就提示一下。
+    const known = AG.tasks.some(t => taskId(t) === m.taskId);
     dropTasks([m.taskId]);
     if (m.taskId === AG.sel) { AG.sel = ''; renderTask(true); }
-    if (window.JzUI) JzUI.toast('这条任务已被删除', 'warn');
+    if (window.JzUI && known) JzUI.toast('这条任务已被删除', 'warn');
+  });
+  EVT.addEventListener('projects', (e) => {
+    evtBeat();
+    try { applyHostsProjects(JSON.parse(e.data).projects); } catch (_) { /* 忽略坏帧 */ }
   });
   // cli 的 fileWatch 提示: 只在用户正看这台 agent 的工作区时刷新文件树。
   // 变动是尽力而为的(监视器会丢事件), 所以只做刷新提示, 不据此断言文件状态。
@@ -2027,8 +2175,8 @@ function openEvents() {
     if (!(m.changes && m.changes.length)) return;
     // 已打开的文件 tab: 内容命中变更就重新读一次(否则 tab 里 t.text 一直是旧的)
     reloadChangedFileTabs(wd, m.changes);
-    // 静默刷新: 不弹 toast, 只把文件树重读一次
-    if (SIDE.view === 'files') fsEnter(true);
+    // 按变更路径精准失效受影响目录, 保留展开态与其余行(不再 fsEnter(true) 全清整树)
+    if (SIDE.view === 'files') applyWorkspaceFileChanges(m);
   });
   // 单会话: 账号在别处登录/改密后, 服务端会主动把这条长连踢掉并推这一帧。
   // 交给 common.js 的遮罩: 说明原因, 用户点「重新登录」再去登录页。
@@ -2046,26 +2194,6 @@ function openEvents() {
 function unwatch() { /* 已改为常连, 保留空实现给老调用点 */ }
 function watchRunning() { /* 同上 */ }
 
-/* 没有在跑的任务时也要能发现断线: 每 15s 探一次 /api/status(可见时才探) */
-let CONN_PROBE = 0;
-function startConnProbe() {
-  clearInterval(CONN_PROBE);
-  CONN_PROBE = setInterval(() => {
-    if (document.hidden) return;
-    getJson(api('status')).catch(() => { /* setConn 已在里面处理 */ });
-  }, 15000);
-}
-function schedulePoll() {
-  clearTimeout(AG.poll);
-  AG.poll = 0;
-  if (document.hidden || !AG.tasks.some(isRunning)) return;
-  AG.poll = setTimeout(() => {
-    // 当前任务已有详情: 只补增量; 否则走列表刷新(它会自动补详情)。
-    if (AG.sel && AG.detailLoaded[AG.sel] === true) refreshNewEvents(AG.sel, null);
-    else loadTasks();
-  }, 5000);
-}
-
 /* ---------------- 附图（多模态） ----------------
    上限与后端 JZAgentCli::extractImages 对齐: 8 张 / 单张 8M 字符(data URL)。
    前端先拦一道, 省得几 MB 的图传完才被后端 400 打回。 */
@@ -2080,22 +2208,10 @@ function fmtBytes(n) {
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
 
-/* 输入框内的缩略图条: 图 + 右上角删除 + 悬停详情(文件名/尺寸/大小) */
+/* 输入框内的缩略图条: 图片缩略图 + 音视频图标块, 共用同一条带。
+   实现在下面的 renderMedia() 里(函数声明提升, 所以这里能直接调)。 */
 function renderImgs() {
-  const box = $('imgList');
-  if (!box) return;
-  if (!PENDING_IMGS.length) {
-    box.innerHTML = '';
-    box.classList.add('hidden');
-    return;
-  }
-  box.classList.remove('hidden');
-  box.innerHTML = PENDING_IMGS.map((im, i) => `
-    <div class="cs-img">
-      <img class="cs-img__mx" src="${im.dataUrl}" alt="">
-      <button class="cs-img__x" type="button" data-del="${i}" title="移除">×</button>
-      <div class="cs-img__tip">${esc(im.name)}<br>${im.w || '?'}×${im.h || '?'} · ${fmtBytes(im.bytes)}</div>
-    </div>`).join('');
+  renderMedia();
 }
 
 function clearImgs() {
@@ -2125,6 +2241,7 @@ async function addImageFiles(files) {
   const msg = $('msg');
   const picked = Array.from(files || []).filter(f => f && /^image\//.test(f.type || ''));
   if (!picked.length) { msg.textContent = '只能加图片文件'; return; }
+  const caret = saveEditorCaret();
   for (const f of picked) {
     if (PENDING_IMGS.length >= IMG_MAX) { msg.textContent = `最多 ${IMG_MAX} 张图`; break; }
     try {
@@ -2133,7 +2250,9 @@ async function addImageFiles(files) {
         msg.textContent = `「${im.name}」太大（超过 8MB），压缩后再试`;
         continue;
       }
+      im.name = randomImgName(f);
       PENDING_IMGS.push(im);
+      insertEditorHtml(imgChipHtml(im, PENDING_IMGS.length - 1) + '\u200b', caret);
       msg.textContent = '';
     } catch (e) {
       msg.textContent = '有一张图没读出来：' + (e && e.message ? e.message : e);
@@ -2142,40 +2261,471 @@ async function addImageFiles(files) {
   renderImgs();
 }
 
-let SUBMIT_LOCK = false;
-async function doSend() {
-  const ta = $('fPrompt');
+/* ---- 控制台富文本输入框(contenteditable): 图片是内联 chip ----
+   粘贴/选进来的图片读成 data URL 存进 PENDING_IMGS, 在光标处插一个不可编辑的 chip
+   (图标 + 随机名, 类似剪贴板给的 UUID.png), 发送时按 chip 出现顺序还原成 [图N] + images 数组。
+   群聊(/chat)仍用 textarea + {{img:N}}, 两边互不影响。 */
+const IMG_CHIP_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" '
+  + 'stroke="currentColor" stroke-width="1.3" aria-hidden="true">'
+  + '<rect x="2" y="2.5" width="12" height="11" rx="1.6"/>'
+  + '<circle cx="5.8" cy="6" r="1.1"/>'
+  + '<path d="M2.5 11.5 6 8.4l2.4 2.2 2-1.8L13.5 11"/></svg>';
+
+// 剪贴板图片给的那种随机名(UUID.png), 仅用于 chip 显示与 @image: 标记
+function randomImgName(file) {
+  const m = /\.[a-z0-9]{2,5}$/i.exec((file && file.name) || '');
+  const ext = m ? m[0].toLowerCase() : '.png';
+  let u = '';
+  try { if (window.crypto && crypto.randomUUID) u = crypto.randomUUID().toUpperCase(); } catch (e) {}
+  if (!u) {
+    const hex = '0123456789ABCDEF';
+    u = 'XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX'.replace(/[XY]/g, (c) => {
+      const r = Math.floor(Math.random() * 16);
+      return (c === 'X' ? r : (r & 3 | 8)).toString(16).toUpperCase();
+    });
+  }
+  return u + ext;
+}
+
+function imgChipHtml(im, idx) {
+  return '<span class="cs-img-chip" contenteditable="false" data-img="' + idx + '"'
+    + ' title="' + esc(im.name) + '">' + IMG_CHIP_ICON
+    + '<span class="cs-img-chip__name">' + esc(im.name) + '</span></span>';
+}
+
+function saveEditorCaret() {
+  const sel = window.getSelection();
+  return sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+}
+
+// 在指定光标处(或编辑器末尾)插 HTML 片段, 并把光标移到其后
+function insertEditorHtml(html, range) {
+  const ed = $('fPrompt');
+  if (!ed) return;
+  let r = range;
+  if (!r || !ed.contains(r.startContainer)) {
+    r = document.createRange();
+    r.selectNodeContents(ed);
+    r.collapse(false);
+  }
+  r.deleteContents();
+  const frag = document.createRange().createContextualFragment(html);
+  const last = frag.lastChild;
+  r.insertNode(frag);
+  if (last) {
+    r.setStartAfter(last); r.collapse(true);
+    const sel = window.getSelection();
+    if (sel) { sel.removeAllRanges(); sel.addRange(r); }
+  }
+  if (COMPOSER) COMPOSER.grow();
+}
+
+// 从 contenteditable 按顺序提取正文 + 图片: chip -> @image:<name>, 收集 dataUrl。
+// 与 sendMessage 链路一致: 正文里的 @image: 由 splitImageMarkers 还原成 [图N] + images。
+function richEditorText(ed) {
+  let out = '';
+  const imgs = [];
+  function walk(node) {
+    if (node.nodeType === 3) { out += node.nodeValue.replace(/\u200b/g, ''); return; }
+    if (node.nodeType !== 1) return;
+    if (node.classList && node.classList.contains('cs-img-chip')) {
+      const idx = Number(node.getAttribute('data-img'));
+      const im = PENDING_IMGS[idx];
+      out += '@image:' + (im ? im.name : 'image.png');
+      imgs.push(im ? im : { name: 'image.png', dataUrl: '' });
+      return;
+    }
+    const tag = node.tagName;
+    if (tag === 'BR') { out += '\n'; return; }
+    const block = tag === 'DIV' || tag === 'P';
+    if (block && out && !out.endsWith('\n')) out += '\n';
+    for (const c of node.childNodes) walk(c);
+    if (block && out && !out.endsWith('\n')) out += '\n';
+  }
+  walk(ed);
+  return { text: out.trim(), images: imgs };
+}
+
+// 把正文里的 @image:<name> 按出现顺序还原成 [图N](给模型看的编号) + dataUrl 数组。
+function splitImageMarkers(text, images) {
+  const out = [];
+  let missing = 0;
+  const body = String(text == null ? '' : text).replace(/@image:([^\s@]+)/g, (all, name) => {
+    const idx = images.findIndex(im => im.name === name);
+    if (idx < 0) { missing++; return all; }
+    out.push(images[idx].dataUrl || images[idx]);
+    return '[图' + out.length + ']';
+  });
+  return { text: body, images: out, missing: missing };
+}
+
+// 粘贴的图片内联成 chip: 读成 data URL 存进 PENDING_IMGS, 在光标处插 chip。
+function pasteImageInline(file, done) {
   const msg = $('msg');
-  const text = ta.value.trim();
-  const imgs = PENDING_IMGS.map(i => i.dataUrl);
-  // 只发图不发字也允许（后端 extractImages 支持 prompt 为空）
-  if (!text && !imgs.length) { msg.textContent = '先写点要它做的事，或加一张图片'; ta.focus(); return; }
-  if (!AG.id) { msg.textContent = '还没有 agent'; return; }
-  if (SUBMIT_LOCK) return;
+  const caret = saveEditorCaret();   // 异步读图前先存光标
+  if (PENDING_IMGS.length >= IMG_MAX) { if (msg) msg.textContent = `最多 ${IMG_MAX} 张图`; done(''); return; }
+  readImageFile(file).then((im) => {
+    if (im.dataUrl.length > IMG_MAX_CHARS) {
+      if (msg) msg.textContent = `「${im.name}」太大（超过 8MB），压缩后再试`;
+      done(''); return;
+    }
+    im.name = randomImgName(file);
+    PENDING_IMGS.push(im);
+    insertEditorHtml(imgChipHtml(im, PENDING_IMGS.length - 1) + '\u200b', caret);
+    if (msg) msg.textContent = '';
+    done('');
+  }).catch(() => {
+    if (msg) msg.textContent = '图片没读出来';
+    done('');
+  });
+}
+
+/* 读成 base64(不带 data URL 前缀)。与群聊 chat.js 里那个同名函数同一个写法,
+   只是传文件内容给 /api/space/files/upload —— 那边要的是裸 base64。 */
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('读取失败'));
+    fr.onload = () => {
+      const s = String(fr.result || '');
+      const comma = s.indexOf(',');
+      resolve(comma >= 0 ? s.slice(comma + 1) : s);
+    };
+    fr.readAsDataURL(file);
+  });
+}
+
+/* ---------------- 媒体附件（控制台的音频/视频） ----------------
+   与"附图"是**两条不同的路**, 别混:
+     图片 → data URL 直接进任务请求的 images 字段, 喂给多模态模型(vision)看图;
+     音视频 → 太大(一条 10MB 视频 base64 后 13MB), 先传到公共空间
+              (/api/space/files/upload, channelId=public), 请求里只带**相对路径**
+              (media 字段)。
+   播放时直接指 /space/public/<path> —— 服务端那条接口已支持 Range(拖进度条) +
+   正确的 Content-Type。模型吃不进音视频, 所以 server 只把它"有什么文件、在哪"写进 prompt。 */
+const MEDIA_MAX = 24 * 1024 * 1024;   // 与 /api/space/files/upload 的单次上限对齐
+const MEDIA_COUNT_MAX = 4;            // 与群聊的 kChatMaxAttachments 同量级
+let PENDING_MEDIA = [];               // [{kind, path, name, size, mime, dur, space}] (已上传)
+
+/* 媒体附件统一落公共空间(不绑任务/没有任务文件区), 上传发生在任务创建前, 也只有
+   public 这条路不依赖 taskId。 */
+function mediaSpaceId() {
+  return 'public';
+}
+
+/* 附件的播放/下载地址: 按它自带的 space 拼(/space/<space>/<path>), 老数据没有 space
+   字段时退回 public —— 与上传时的口径一致。 */
+function mediaSrcOf(a) {
+  const space = String((a && a.space) || 'public');
+  return '/space/' + space.split('/').map(encodeURIComponent).join('/') + '/' +
+    String((a && a.path) || '').split('/').map(encodeURIComponent).join('/');
+}
+
+/* 从 File 猜 kind; 认不出返回 '' */
+function mediaKindOf(file) {
+  const t = (file && file.type) || '';
+  if (/^audio\//.test(t)) return 'audio';
+  if (/^video\//.test(t)) return 'video';
+  const n = ((file && file.name) || '').toLowerCase();
+  if (/\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$/.test(n)) return 'audio';
+  if (/\.(mp4|m4v|webm|ogv|mov|mkv)$/.test(n)) return 'video';
+  return '';
+}
+
+/* 附件类型 -> 界面用的图标 + 名字(下拉菜单、待发附件块、会话里的播放器都用这一套) */
+const KIND_META = {
+  image: { ico: '🖼', name: '图片' },
+  audio: { ico: '🎵', name: '音频' },
+  video: { ico: '🎬', name: '视频' },
+  doc:   { ico: '📄', name: '文档' },
+  other: { ico: '📦', name: '文件' }
+};
+function kindMeta(kind) { return KIND_META[kind] || KIND_META.other; }
+
+/* 非音视频/图片的文件归哪一类: 常见办公文档 -> 'doc', 其余 -> 'other'。
+   (下拉菜单里那一档就是按这个口径配的 accept。) */
+const DOC_EXT_RE = /\.(docx?|xlsx?|pptx?|csv|tsv|txt|md|markdown|pdf|rtf|od[tsp]|epub|xml|json|ya?ml|log|ini|conf|cfg)$/i;
+function fileKindOf(file) {
+  const n = String((file && file.name) || '');
+  return DOC_EXT_RE.test(n) ? 'doc' : 'other';
+}
+
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(s).padStart(2, '0');
+}
+
+/* 一条附件 -> HTML(播放器 / 文件链接)。a: {kind, path, name, size, dur, space?, url?}
+   源地址: a.url 有就直接用(正文里抽出来的链接, 已含完整路径); 否则 mediaSrcOf(a) =
+   /space/<a.space>/<a.path>。服务端那条接口按后缀给 Content-Type 并且**支持 Range**
+   (拖进度条要它)。音视频用浏览器原生 controls —— 不自造按钮; 图片直接 <img>;
+   文档/其他给一个可点的下载链接(点了由浏览器决定打开还是存盘)。 */
+function chatMediaHtml(a) {
+  if (!a) return '';
+  const src = a.url || (a.path ? mediaSrcOf(a) : '');
+  if (!src) return '';
+  const label = esc(a.name || a.path || src);
+  const meta = `${a.dur ? ' · ' + fmtDur(a.dur) : ''}${a.size ? ' · ' + fmtBytes(a.size) : ''}`;
+  if (a.kind === 'video') {
+    return `<div class="chat-media"><video class="chat-video" controls preload="metadata" src="${src}"></video>`
+      + `<div class="chat-media__meta">${label}${meta}</div></div>`;
+  }
+  if (a.kind === 'image') {
+    return `<div class="chat-media"><img class="chat-img" src="${src}" alt="${label}" loading="lazy">`
+      + `<div class="chat-media__meta">${label}${meta}</div></div>`;
+  }
+  if (a.kind === 'audio') {
+    return `<div class="chat-media"><audio class="chat-audio" controls preload="metadata" src="${src}"></audio>`
+      + `<div class="chat-media__meta">🎵 ${label}${meta}</div></div>`;
+  }
+  // 文档(doc/csv/xlsx…)/其他(zip、没后缀…): 不自作聪明去渲染, 给一条能点开的链接
+  return `<div class="chat-file"><a href="${src}" target="_blank" rel="noopener">`
+    + `<span class="chat-file__ic">${kindMeta(a.kind || 'other').ico}</span>`
+    + `<span class="chat-file__nm">${label}</span></a>`
+    + `<div class="chat-media__meta">${kindMeta(a.kind || 'other').name}${meta}</div></div>`;
+}
+
+/* 读时长(秒): 元数据一到就 resolve, 拿不到就 0(只是显示用, 不阻塞发送) */
+function probeDuration(file, kind) {
+  return new Promise((resolve) => {
+    let url = '';
+    try { url = URL.createObjectURL(file); } catch (e) { resolve(0); return; }
+    const el = document.createElement(kind === 'audio' ? 'audio' : 'video');
+    let done = false;
+    const finish = (d) => {
+      if (done) return;
+      done = true;
+      try { URL.revokeObjectURL(url); } catch (e) {}
+      resolve(isFinite(d) && d > 0 ? d : 0);
+    };
+    el.preload = 'metadata';
+    el.onloadedmetadata = () => finish(el.duration);
+    el.onerror = () => finish(0);
+    setTimeout(() => finish(0), 5000);     // 读不出来就别等
+    el.src = url;
+  });
+}
+
+async function addMediaFiles(files) {
+  const msg = $('msg');
+  const all = Array.from(files || []).filter(Boolean);
+  const picked = all.filter(f => !!mediaKindOf(f));
+  if (!picked.length) { msg.textContent = '只能加音频或视频文件'; return; }
+  for (const f of picked) {
+    if (PENDING_MEDIA.length >= MEDIA_COUNT_MAX) { msg.textContent = `最多 ${MEDIA_COUNT_MAX} 个附件`; break; }
+    if (f.size > MEDIA_MAX) { msg.textContent = `「${f.name}」超过 24MB，传不了`; continue; }
+    const kind = mediaKindOf(f);
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    const safeName = String(f.name || 'clip').replace(/[\\/:*?"<>|]/g, '_');
+    const storageName = stamp + '-' + safeName;
+    msg.textContent = '上传中：' + f.name;
+    try {
+      const [b64, dur] = await Promise.all([readFileBase64(f), probeDuration(f, kind)]);
+      // 上传要按文件大小给足超时(默认 15s 对 20MB 不够); 这里 60s 起步, 按每 MB 2s 加
+      const upTimeout = Math.max(60000, Math.round((f.size / (1024 * 1024)) * 2000) + 30000);
+      const r = await postJson(api('space/files/upload'), {
+        channelId: mediaSpaceId(), dir: '', name: storageName, data: b64
+      }, upTimeout);
+      if (!r.ok) { msg.textContent = `「${f.name}」上传失败：${r.json.error || '未知错误'}`; continue; }
+      const rel = (r.json && r.json.path) || storageName;
+      PENDING_MEDIA.push({
+        kind, path: rel, name: f.name || storageName,
+        size: (r.json && r.json.size) || f.size || 0,
+        mime: f.type || '', dur: dur || 0, space: mediaSpaceId()
+      });
+      msg.textContent = '';
+    } catch (e) {
+      msg.textContent = `「${f.name}」上传失败：${(e && e.message) || e}`;
+    }
+  }
+  renderMedia();
+}
+
+/* 文档 / 其他类附件(zip、没后缀的…): 与音视频同一条路 —— 先传公共空间,
+   请求里只带相对路径 + kind:'doc'|'other'。模型吃不进它们, server 会把
+   "有什么文件、在哪"写进 prompt, 让 agent 自己去 file_sync pull。 */
+async function addOtherFiles(files) {
+  const msg = $('msg');
+  const all = Array.from(files || []).filter(Boolean);
+  if (!all.length) return;
+  for (const f of all) {
+    if (PENDING_MEDIA.length >= MEDIA_COUNT_MAX) { msg.textContent = `最多 ${MEDIA_COUNT_MAX} 个附件`; break; }
+    if (f.size > MEDIA_MAX) { msg.textContent = `「${f.name}」超过 24MB，传不了`; continue; }
+    const kind = fileKindOf(f);           // 'doc' | 'other'
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    const safeName = String(f.name || 'file').replace(/[\\/:*?"<>|]/g, '_');
+    const storageName = stamp + '-' + safeName;
+    msg.textContent = '上传中：' + f.name;
+    try {
+      const b64 = await readFileBase64(f);
+      const upTimeout = Math.max(60000, Math.round((f.size / (1024 * 1024)) * 2000) + 30000);
+      const r = await postJson(api('space/files/upload'), {
+        channelId: mediaSpaceId(), dir: '', name: storageName, data: b64
+      }, upTimeout);
+      if (!r.ok) { msg.textContent = `「${f.name}」上传失败：${r.json.error || '未知错误'}`; continue; }
+      const rel = (r.json && r.json.path) || storageName;
+      PENDING_MEDIA.push({
+        kind, path: rel, name: f.name || storageName,
+        size: (r.json && r.json.size) || f.size || 0,
+        mime: f.type || '', dur: 0, space: mediaSpaceId()
+      });
+      msg.textContent = '';
+    } catch (e) {
+      msg.textContent = `「${f.name}」上传失败：${(e && e.message) || e}`;
+    }
+  }
+  renderMedia();
+}
+
+function clearMedia() {
+  PENDING_MEDIA = [];
+  renderMedia();
+}
+
+/* 输入框内的附件条: 图片已是正文内联 chip, 这里只放其余文件(音频/视频/文档/其他)的图标块 */
+function renderMedia() {
+  const box = $('imgList');
+  if (!box) return;
+  if (!PENDING_MEDIA.length) {
+    box.innerHTML = '';
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const imgs = '';
+  const medias = PENDING_MEDIA.map((m, i) => {
+    const meta = kindMeta(m.kind);
+    return `
+    <div class="cs-img cs-media">
+      <div class="cs-media__ic">${meta.ico}</div>
+      <button class="cs-img__x" type="button" data-delm="${i}" title="移除">×</button>
+      <div class="cs-img__tip">${esc(m.name)}<br>${meta.name}${
+        m.dur ? ' · ' + fmtDur(m.dur) : ''} · ${fmtBytes(m.size)}</div>
+    </div>`;
+  }).join('');
+  box.innerHTML = imgs + medias;
+}
+
+/* ---------------- 待提交队列（纯网页缓存，不落服务端） ----------------
+   任务执行中再点发送: 不直接 POST，先存这里；当前任务返回后自动依次提交。
+   每项属于入队时的任务(owner): 切换任务只看当前任务的队列, 别的任务的不显示。
+   每项可上移 / 编辑(撤销提交，文字回输入框) / 删除。 */
+const SEND_QUEUE = [];
+let SEND_QUEUE_SEQ = 0;
+let SUBMIT_LOCK = false;
+// 只看**当前选中任务**: 每个任务状态独立, 别的任务在跑不挡住当前这条的提交。
+// 当前任务完成后, 终态帧把它更新为非 WORKING, 队列消费就能继续。
+function queueRunning() {
+  const cur = AG.sel ? taskById(AG.sel) : null;
+  return !!(cur && isRunning(cur));
+}
+// 当前队列归属: 新建态(没选中任务)用空串, 不会入队(没任务在跑), 只用于过滤显示。
+function queueOwner() { return AG.sel || ''; }
+function visibleQueue() { return SEND_QUEUE.filter(q => q.owner === queueOwner()); }
+
+function renderSendQueue() {
+  const box = $('sendQueue');
+  const list = $('sendQueueList');
+  const count = $('sendQueueCount');
+  if (!box || !list) return;
+  const vis = visibleQueue();
+  if (count) count.textContent = String(vis.length);
+  box.classList.toggle('hidden', vis.length === 0);
+  list.innerHTML = vis.map((q, i) => {
+    const label = q.text || (q.images && q.images.length ? '[图片]'
+      : (q.media && q.media.length ? '[附件]' : '(空)'));
+    return '<div class="cs-queue__item" data-qi="' + q.id + '">'
+      + '<span class="cs-queue__text" title="' + esc(label) + '">' + esc(label) + '</span>'
+      + '<span class="cs-queue__ops">'
+      + '<button type="button" class="cs-queue__op" data-qop="up" data-qi="' + q.id + '" title="上移" aria-label="上移"'
+      + (i === 0 ? ' disabled' : '') + '>↑</button>'
+      + '<button type="button" class="cs-queue__op" data-qop="edit" data-qi="' + q.id + '" title="撤销提交并编辑" aria-label="编辑">✎</button>'
+      + '<button type="button" class="cs-queue__op" data-qop="del" data-qi="' + q.id + '" title="删除" aria-label="删除">🗑</button>'
+      + '</span></div>';
+  }).join('');
+  list.querySelectorAll('[data-qop]').forEach(btn => {
+    btn.onclick = (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const id = btn.dataset.qi;
+      const op = btn.dataset.qop;
+      const idx = SEND_QUEUE.findIndex(q => q.id === id);
+      if (idx < 0) return;
+      if (op === 'up') {
+        if (idx > 0) { const it = SEND_QUEUE.splice(idx, 1)[0]; SEND_QUEUE.splice(idx - 1, 0, it); }
+      } else if (op === 'del') {
+        SEND_QUEUE.splice(idx, 1);
+      } else if (op === 'edit') {
+        // 撤销提交: 从队列取出, 文字/图片放回富文本输入框。
+        // 队列里存的是已还原过的 item(text 里是 [图N], images 是按序的 dataUrl),
+        // 重建 PENDING_IMGS 并把 [图N] 换回内联 chip。
+        const it = SEND_QUEUE.splice(idx, 1)[0];
+        PENDING_IMGS = (it.images || []).map(i => {
+          const dataUrl = typeof i === 'string' ? i : i.dataUrl;
+          return { name: randomImgName(), dataUrl, w: 0, h: 0, bytes: 0 };
+        });
+        const ta = $('fPrompt');
+        if (ta) {
+          ta.innerHTML = String(it.text || '').replace(/\[图(\d+)\]/g, (all, k) => {
+            const im = PENDING_IMGS[Number(k) - 1];
+            return im ? imgChipHtml(im, Number(k) - 1) : all;
+          });
+          ta.style.height = ''; ta.focus();
+        }
+        PENDING_MEDIA = (it.media || []).slice();     // 媒体文件已在公共空间, 放回待发即可
+        renderImgs();
+        if (COMPOSER) COMPOSER.grow();
+        syncComposer();
+      }
+      renderSendQueue();
+    };
+  });
+}
+
+function enqueueSend(item, owner) {
+  SEND_QUEUE.push(Object.assign({ id: 'q' + (++SEND_QUEUE_SEQ), owner: owner }, item));
+  renderSendQueue();
+  const box = $('sendQueue');
+  if (box) box.open = true;
+}
+
+/* 某任务结束后调用(owner = 那条任务的 id): 只消费属于它的首项, 不碰别的任务的队列。 */
+async function pumpSendQueue(owner) {
+  const idx = SEND_QUEUE.findIndex(q => q.owner === owner);
+  if (idx < 0 || SUBMIT_LOCK) return;
+  // 若当前跑的不是这个 owner 的任务, 说明它已切走; 终态帧到来时该任务已结束, 直接发它的下一条。
+  const q = SEND_QUEUE.splice(idx, 1)[0];
+  renderSendQueue();
+  await submitOne(q);
+}
+
+/* 真正把一条请求发出去(直接发送 / 队列消费都走这里)。
+   item 是入队时快照的参数, 不用当前 UI 状态 —— 队列里每条保持提交时的模型/目录/会话。 */
+async function submitOne(item) {
+  const msg = $('msg');
+  const ta = $('fPrompt');
+  if (SUBMIT_LOCK) return false;
   SUBMIT_LOCK = true;
   ta.disabled = true; $('btnSend').disabled = true;
   msg.dataset.blocked = ''; msg.textContent = '已排队，等待 agent 接单…';
 
-  const ctxKey = 'jz.ctx.' + AG.id;
-  const wd = workdir();
-  // ⚠ 一定要 try/finally: 以前网络一抖(fetch 抛错), SUBMIT_LOCK 和"发送"按钮就永远回不来
   let r = null, fail = '';
+  // ⚠ 一定要 try/finally: 以前网络一抖(fetch 抛错), SUBMIT_LOCK 和"发送"按钮就永远回不来
   try {
     r = await sendMessage({
-      agentId: AG.id,
-      prompt: text,
-      images: imgs,
-      modelName: selectedModel(),
-      // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
-      // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
-      taskId: AG.sel || '',
-      // 接着说时 contextId 由后端按原任务取, 不用前端传; 新建才用本机记着的上次会话
-      contextId: AG.sel ? '' : lsGet(ctxKey),
-      // 工作目录: 这条任务在哪个目录跑(网页上切换过就带它)
-      rootDir: wd
+      agentId: item.agentId,
+      prompt: item.text,
+      images: (item.images || []).map(i => typeof i === 'string' ? i : i.dataUrl),
+      media: item.media || [],
+      modelName: item.modelName,
+      taskId: item.taskId || '',
+      contextId: item.contextId || '',
+      rootDir: item.rootDir
     });
     if (!r.ok) fail = r.error || '下发失败';
-    else noteRecentDir(AG.id, wd);
+    else noteRecentDir(item.agentId, item.rootDir);
   } catch (e) {
     if (window.console) console.warn('提交失败', e);
     if (e && e.name === 'AbortError')
@@ -2192,18 +2742,74 @@ async function doSend() {
     syncComposer();
     msg.textContent = '下发失败：' + fail;
     if (window.JzUI) JzUI.toast('下发失败', 'fail');
+    return false;
+  }
+
+  if (r.contextId) ctxMemSet(item.agentId, r.contextId);   // 同一 agent 的后续任务接着这条会话
+  AG.ctx = r.contextId || '';
+  msg.textContent = '';
+  // 提交后不主动切视图(不改 AG.sel): 队列消费/后台任务/提交期间切走都不抢视图。
+  // 但当前正在看的任务就是这条时(含新建态首次提交), 必须强制刷新详情 ——
+  // 用户消息是提交时落盘的, 只 loadTasks 拉列表不会带回它; 以前 selectTask 会 loadChatDetail(force)。
+  const viewId = AG.sel;
+  if (!item.taskId && r.id) syncTaskUrl(r.id);   // 新建态: 哨兵 __new__ 换成真任务 id(首次选中)
+  await loadTasks();
+  if (r.id && (!viewId || viewId === r.id)) {
+    await loadChatDetail(r.id, true);            // 强拉详情: 用户消息立刻出现在 chat view
+    if (AG.sel === r.id) renderTask(true, 'bottom');
+  }
+  return true;
+}
+
+async function doSend() {
+  const ta = $('fPrompt');
+  const msg = $('msg');
+  // 富文本编辑器里的内联 chip -> 按出现顺序收集 dataUrl, chip 换成 [图N] 给模型看。
+  // (底层 JZAgent::request(text, images) 把文字和图片拆成两个 part, 文字里没编号它就只能猜。)
+  const rich = richEditorText(ta);
+  const split = splitImageMarkers(rich.text, rich.images);
+  const text = split.text;
+  const imgs = split.images;
+  const media = PENDING_MEDIA.slice();
+  // 只发附件不发字也允许（后端 images / media 都单独认）
+  if (!text && !imgs.length && !media.length) {
+    msg.textContent = '先写点要它做的事，或加一个附件';
+    ta.focus(); return;
+  }
+  if (!AG.id) { msg.textContent = '还没有 agent'; return; }
+
+  const item = {
+    agentId: AG.id,
+    text: text,
+    images: imgs,
+    media: media,
+    modelName: selectedModel(),
+    // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
+    // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
+    taskId: AG.sel || '',
+    contextId: AG.sel ? '' : ctxMem(AG.id),
+    rootDir: workdir()
+  };
+
+  // 有任务在跑 / 正在发: 只缓存到网页队列, 不直接 POST。当前任务返回后自动依次提交。
+  if (queueRunning() || SUBMIT_LOCK) {
+    enqueueSend(item, queueOwner());
+    ta.innerHTML = ''; ta.style.height = '';
+    clearImgs();
+    clearMedia();
+    msg.textContent = '已加入队列，当前任务返回后自动提交';
+    if (window.JzUI) JzUI.toast('已加入队列', 'ok');
     return;
   }
 
-  if (r.contextId) lsSet(ctxKey, r.contextId);   // 同一 agent 的后续任务接着这条会话
-  AG.ctx = r.contextId || '';                    // 后面再发就落在这条会话上
-  ta.value = ''; ta.style.height = '';
-  clearImgs();                                   // 附件已经随请求发出去了, 清空待发队列
-  msg.textContent = '';
-  AG.sel = r.id;                                 // 新任务: 左栏选中 + 右栏滚到它
-  await loadTasks();
-  selectTask(r.id, true);
-  ta.focus();
+  // 立刻发送
+  const ok = await submitOne(item);
+  if (ok) {
+    ta.innerHTML = ''; ta.style.height = '';
+    clearImgs();                                 // 附件已经随请求发出去了, 清空待发队列
+    clearMedia();
+    ta.focus();
+  }
 }
 
 /* ---- 上下文窗口（任务卡片圆环用） ----
@@ -2216,7 +2822,7 @@ function modelContextWindow(name) {
 /* ---- 模型选择 ----
    默认模型来自 /api/agent 的 info.modelName; 候选来自 info.modelList(llm.models),
    旧版只下发 modelWindows 时用它的键兜底。选中只存本机并发在每条任务上。 */
-function selectedModel() { return lsGet(MODEL_KEY).trim(); }
+function selectedModel() { return MODEL_MEM; }
 function modelOptions() {
   const info = AG.info || {};
   const opts = [];
@@ -2256,7 +2862,7 @@ function renderModel() {
   });
 }
 function chooseModel(name) {
-  lsSet(MODEL_KEY, (name || '').trim());
+  MODEL_MEM = (name || '').trim();
   closeModelMenu();
   renderModel();
 }
@@ -2275,24 +2881,44 @@ function toggleModelMenu(ev) {
      - verifyMode='llm' 让 cli 每轮结束后用 JZVerifySubAgent 独立验收(默认契约, 不传 verifyPrompt);
        未通过会把"理由 + 改进建议"喂回 agent 继续改下一轮, 直到 passed=true。
      - maxVerifyRounds = 最大迭代次数, 达到仍未通过则任务以失败收尾。
-   上次填的内容只记本机 localStorage, 用于下次打开弹窗回填。 */
-function goalMaxIter() {
-  const n = parseInt(lsGet(GOAL_MAX_KEY), 10);
-  return (isFinite(n) && n >= 1) ? Math.min(n, 100) : GOAL_MAX_DEFAULT;
-}
+   Goal 一律不记忆: 每次打开弹窗目标都是空的, 迭代次数是默认值(10)。
+   老版本曾把上次填的内容存在本机 localStorage 和服务端用户设置里, 打开弹窗时清掉。 */
 function setGoalMsg(text) {
   const el = $('goalMsg') || $('msg');
   if (el) el.textContent = text || '';
 }
-function openSettings() {
+/* 清掉老版本留下的"上次 Goal"记录(本机 + 服务端用户设置), 以后不再记任何东西。
+   清不掉也无所谓: 本弹窗本来就不读这些值。 */
+async function purgeGoalSaved() {
+  lsSet(GOAL_LS_KEY_OLD, ''); lsSet(GOAL_MAX_LS_KEY_OLD, '');
+  try {
+    await loadUserSettings();
+    const d = USER_SETTINGS.data || {};
+    if (GOAL_SETTING_OLD in d) await saveUserSetting(GOAL_SETTING_OLD, null, true);
+    if (GOAL_MAX_SETTING_OLD in d) await saveUserSetting(GOAL_MAX_SETTING_OLD, null, true);
+  } catch (e) { /* 服务端清不掉就算了 */ }
+}
+/* Goal 弹窗的模型下拉: 候选与主界面一致, 默认跟随当前所选(不另存, 一次填一次用) */
+function renderGoalModelOptions() {
+  const sel = $('fGoalModel');
+  if (!sel) return;
+  const saved = selectedModel();
+  sel.innerHTML = [''].concat(modelOptions()).map(n =>
+    '<option value="' + esc(n) + '"' + (n === saved ? ' selected' : '') + '>'
+    + (n ? esc(n) : '默认（跟随配置）') + '</option>').join('');
+}
+async function openSettings() {
   const dlg = $('dlgSettings');
   const fGoal = $('fGoal');
   const fMax = $('fGoalMaxIter');
-  if (fGoal) fGoal.value = lsGet(GOAL_KEY);
-  if (fMax) fMax.value = String(goalMaxIter());
   setGoalMsg('');
+  // 每次都从空白开始: 不回填上次的目标, 迭代次数用默认值
+  if (fGoal) fGoal.value = '';
+  if (fMax) fMax.value = String(GOAL_MAX_DEFAULT);
+  renderGoalModelOptions();
   if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
   else dlg.setAttribute('open', '');
+  purgeGoalSaved();   // 顺手删老版本记录(不阻塞弹窗)
 }
 function closeSettings() {
   const dlg = $('dlgSettings');
@@ -2302,6 +2928,7 @@ let GOAL_LOCK = false;
 async function saveSettings() {
   const fGoal = $('fGoal');
   const fMax = $('fGoalMaxIter');
+  const fModel = $('fGoalModel');
   const goal = fGoal ? fGoal.value.trim() : '';
   if (!goal) { setGoalMsg('请先填写 Goal 目标'); if (fGoal) fGoal.focus(); return; }
   if (!AG.id) { setGoalMsg('还没有选中 agent'); return; }
@@ -2312,16 +2939,18 @@ async function saveSettings() {
   GOAL_LOCK = true;
   const btn = $('btnSetSave');
   if (btn) btn.disabled = true;
-  lsSet(GOAL_KEY, goal);
-  lsSet(GOAL_MAX_KEY, String(maxIter));
+  // Goal 目标和迭代次数都不保存(一次填一次用), 直接下发任务
   try {
+    // Goal 继续本任务: 有选中任务就追加到它(不新建), 新建态才开新任务。
     const r = await sendMessage({
       agentId: AG.id,
       prompt: goal,
-      modelName: selectedModel(),
+      modelName: fModel ? (fModel.value || '').trim() : selectedModel(),
       verifyMode: 'llm',
       maxVerifyRounds: maxIter,
-      rootDir: workdir()
+      rootDir: workdir(),
+      taskId: AG.sel || '',
+      contextId: AG.sel ? '' : ctxMem(AG.id)
     });
     if (!r.ok) {
       setGoalMsg('启动 Goal 失败：' + (r.error || '下发失败'));
@@ -2332,9 +2961,9 @@ async function saveSettings() {
     const msg = $('msg');
     if (msg) msg.textContent = '';
     if (window.JzUI) JzUI.toast('Goal 已启动（最多 ' + maxIter + ' 次迭代）', 'ok');
-    AG.sel = r.id;
+    // 与提交一致: 不主动切视图; 新建态把哨兵换成真任务 id(首次选中)
+    if (!AG.sel && r.id) syncTaskUrl(r.id);
     await loadTasks();
-    selectTask(r.id, true);
   } catch (e) {
     setGoalMsg('启动 Goal 失败：' + ((e && e.message) || e));
     if (window.JzUI) JzUI.toast('启动 Goal 失败', 'fail');
@@ -2369,6 +2998,17 @@ function renderTabs() {
       activateTab(b.getAttribute('data-tab-id'));
     };
   });
+  ensureTabCtxDelegate(box);
+}
+/* tab 右键菜单: 委托到 #tabs 上一次绑定, renderTabs 重建后无需重绑 */
+function ensureTabCtxDelegate(box) {
+  if (box.__jzCtx) return;
+  box.__jzCtx = true;
+  box.addEventListener('contextmenu', (e) => {
+    const b = e.target.closest && e.target.closest('button[data-tab-id]');
+    if (!b) return;
+    showTabCtxMenu(e, b.getAttribute('data-tab-id'));
+  });
 }
 function activateTab(id) {
   const t = edById(id) || ED.list[0];
@@ -2390,6 +3030,15 @@ function closeTab(id) {
   if (ED.act === id) activateTab((ED.list[i] || ED.list[i - 1] || ED.list[0]).id);
   else renderTabs();
 }
+/* 关掉除 keepId 外的所有文件 tab(会话 tab 常驻); keepId 为空 = 关全部 */
+function closeFileTabsExcept(keepId) {
+  const next = ED.list.filter(t => t.kind === 'chat' || t.id === keepId);
+  if (next.length === ED.list.length) return;
+  ED.list = next;
+  if (ED.act !== 'chat' && !next.some(t => t.id === ED.act))
+    activateTab((next[next.length - 1] || next[0]).id);
+  else renderTabs();
+}
 /* 工作区/agent 换了: 文件 tab 是全局的, 留着会把上一个工作区的内容继续显示。
    对话 tab 常驻, 文件 tab 全关并回到会话 —— 和 IDE 切 workspace 的预期一致。 */
 function closeFileTabs() {
@@ -2401,6 +3050,24 @@ function closeFileTabs() {
   if (meta) meta.textContent = '';
   if (body) body.innerHTML = '';
   if (ED.act !== 'chat') activateTab('chat');
+  else renderTabs();
+  return true;
+}
+/* 删除文件/目录后, 关掉对应已打开的文件 tab(目录递归关掉其下所有文件 tab)。
+   路径统一分隔符并去尾部斜杠, 大小写不敏感(与 Windows 工作区路径语义一致)。 */
+function closeFileTabsForPath(path, isDir) {
+  const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const target = norm(path);
+  if (!target) return false;
+  const doomed = ED.list.filter(t => {
+    if (t.kind !== 'file' || !t.path) return false;
+    const p = norm(t.path);
+    return p === target || (isDir && p.indexOf(target + '/') === 0);
+  });
+  if (!doomed.length) return false;
+  const ids = new Set(doomed.map(t => t.id));
+  ED.list = ED.list.filter(t => !ids.has(t.id));
+  if (ids.has(ED.act)) activateTab((ED.list[ED.list.length - 1] || ED.list[0]).id);
   else renderTabs();
   return true;
 }
@@ -2441,24 +3108,32 @@ function paintFileTab(t) {
   const meta = $('prevMeta');
   const body = $('prevBody');
   const copy = $('btnPrevCopy');
-  if (pp) { pp.textContent = t.path; pp.title = t.path; }
+  if (pp) { pp.textContent = relPath(t.path); pp.title = t.path; }
   if (meta) meta.textContent = t.note || '';
   if (body) {
-    // 行号列宽度 = 最长行号的位数(单位 ch): 800 行就别按 4 位数的宽度留白
-    const whole = String(t.text || '').replace(/\r\n/g, '\n').split('\n').length;
-    body.style.setProperty('--ln-w', Math.max(2, String(whole).length) + 'ch');
-    const lang = HLJS_LANG[fileExt(t.path)];
-    if (window.hljs && lang && t.text && t.text.length <= HLJS_MAX) {
-      // hljs 自己会把 <>& 转义掉, 这里可以直接 innerHTML; 语言名来自白名单
-      body.innerHTML = withLineNumbers(
-        hljs.highlight(t.text, { language: lang, ignoreIllegals: true }).value);
-      body.classList.add('hljs');
-    } else {
-      body.innerHTML = withLineNumbers(esc(t.text || ''));
+    // 无法预览(二进制/读取失败): 提示直接居中显示在预览正文区, 不再挤在顶栏 meta
+    if (t.notice) {
+      body.classList.add('is-empty');
       body.classList.remove('hljs');
+      body.innerHTML = `<div class="jz-empty">${esc(t.notice)}</div>`;
+    } else {
+      body.classList.remove('is-empty');
+      // 行号列宽度 = 最长行号的位数(单位 ch): 800 行就别按 4 位数的宽度留白
+      const whole = String(t.text || '').replace(/\r\n/g, '\n').split('\n').length;
+      body.style.setProperty('--ln-w', Math.max(2, String(whole).length) + 'ch');
+      const lang = HLJS_LANG[fileExt(t.path)];
+      if (window.hljs && lang && t.text && t.text.length <= HLJS_MAX) {
+        // hljs 自己会把 <>& 转义掉, 这里可以直接 innerHTML; 语言名来自白名单
+        body.innerHTML = withLineNumbers(
+          hljs.highlight(t.text, { language: lang, ignoreIllegals: true }).value);
+        body.classList.add('hljs');
+      } else {
+        body.innerHTML = withLineNumbers(esc(t.text || ''));
+        body.classList.remove('hljs');
+      }
     }
   }
-  if (copy) copy.disabled = !t.text;
+  if (copy) copy.disabled = !t.text || !!t.notice;
 }
 /* ---- 新建文件夹 / 新建文件 ----
    边界在服务端判(与 cli 的区域模型一致: 工作区可写、外面只读) —— server 不知道
@@ -2616,6 +3291,7 @@ async function deleteEntry(path, isDir) {
     }
     FS.sel = '';
     delete FS.open[path];
+    closeFileTabsForPath(path, isDir);
     await refreshTreeDir(dirOf(path));
     if (window.JzUI) JzUI.toast('已删除 ' + name, 'ok');
   } catch (e) {
@@ -2689,16 +3365,21 @@ async function loadFileTab(t) {
     r = await fetchT(api('fs/raw') + '?path=' + encodeURIComponent(t.path) +
       (AG.id ? '&agentId=' + encodeURIComponent(AG.id) : ''), null, 15000);
   }
-  catch (e) { t.note = '读取失败：' + netReason(e); show(); return; }
+  catch (e) { t.notice = '读取失败：' + netReason(e); t.note = ''; show(); return; }
   if (!r || !r.ok) {
     let msg = 'HTTP ' + (r ? r.status : '?');
     try { msg = await r.text(); } catch (e) {}
-    t.note = msg; show(); return;
+    t.notice = msg; t.note = ''; show(); return;
   }
   const size = Number(r.headers.get('X-File-Size') || 0);
   const bytes = new Uint8Array(await r.arrayBuffer());
   const dec = decodeBytes(bytes);
-  if (dec.binary) { t.note = '二进制文件 · ' + fmtSize(size); show(); return; }
+  if (dec.binary) {
+    t.note = `BINARY · ${fmtSize(size)}`;    // 和非二进制一样: <标签> · <大小> 放标题栏 meta
+    t.notice = '二进制文件，不支持预览';     // 正文只显示不支持
+    show(); return;
+  }
+  t.notice = '';
   t.text = dec.text;
   const truncated = size > bytes.length;
   t.note = `${dec.encoding.toUpperCase()} · ${fmtSize(size)}`
@@ -2806,21 +3487,55 @@ function initChatPage() {
       .catch(() => {});
   });
 
-  // 与群聊页共用同一个输入框控件: Enter 发送 / Shift+Enter 换行 /
-  // 输入法组字不误发 / 自动增高 / 附图(按钮、粘贴、拖拽)全在 JZ.composer 里。
+  // 与群聊页共用同一个输入框控件: Enter 发送 / Ctrl+Enter 换行 /
+  // 输入法组字不误发 / 自动增高 / 上传文件(下拉按钮、粘贴截图、拖拽)全在 JZ.composer 里。
+  // 类型菜单(图片/音频/视频/文档/其他)的 DOM 由 JZ.fileMenuHtml() 生成, 与群聊页一致。
+  const upPick = $('upPick');
+  if (upPick) upPick.innerHTML = JZ.fileMenuHtml();
   COMPOSER = JZ.composer({
     root: VIEW.querySelector('.jz-composer.cs-composer'),
     input: $('fPrompt'),
     send: $('btnSend'),
-    imgBtn: $('btnImg'),
-    file: $('fImg'),
+    file: $('fUp'),
     imgList: $('imgList'),
-    placeholder: IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送 / Shift+Enter 换行',
+    rich: true,
+    placeholder: IS_MOBILE ? '说点什么…（点发送）' : '说一下要它做什么，Enter 发送',
     enterToSend: !IS_MOBILE,          // 手机输入法: Enter 只换行, 点按钮发送
     onSend: doSend,
-    onFiles: addImageFiles,
+    onFiles: (files) => {
+      // 拖进来/粘贴/下拉选进来的可能是任一类文件 —— 按 MIME 分流:
+      //   图片 → data URL(喂多模态模型看图)
+      //   音频/视频 → 先传公共空间, 请求里只带相对路径
+      //   文档 / 其他(zip、没后缀的…) → 认不出类型也照样收下, 不再挑
+      const all = Array.from(files || []);
+      const imgs = all.filter(f => f && /^image\//.test(f.type || ''));
+      const medias = all.filter(f => f && !!mediaKindOf(f));
+      const rest = all.filter(f => f && !/^image\//.test(f.type || '') && !mediaKindOf(f));
+      if (imgs.length) addImageFiles(imgs);
+      if (medias.length) addMediaFiles(medias);
+      if (rest.length) addOtherFiles(rest);
+      if (!imgs.length && !medias.length && !rest.length) {
+        const msg = $('msg');
+        if (msg) msg.textContent = '没有收到文件';
+      }
+    },
+    // 粘贴的图片内联到光标处(不进上方缩略图条) —— 见 pasteImageInline
+    onPasteImg: (file, done) => pasteImageInline(file, done),
     onDelImg: (i) => { PENDING_IMGS.splice(i, 1); renderImgs(); }
   });
+
+  // 附件缩略块上的 × (媒体/文档块与图片的 data-del 分开: data-delm)
+  (function () {
+    const box = $('imgList');
+    if (box) {
+      box.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-delm]') : null;
+        if (!b) return;
+        PENDING_MEDIA.splice(Number(b.dataset.delm), 1);
+        renderMedia();
+      });
+    }
+  })();
 
   const btnModel = $('btnModel');
   if (btnModel) btnModel.onclick = toggleModelMenu;
@@ -2834,7 +3549,7 @@ function initChatPage() {
   if (btnNew) btnNew.onclick = () => {
     activateTab('chat');
     AG.ctx = '';                       // 新建 = 另起会话, 不接上一条
-    lsSet('jz.ctx.' + AG.id, '');
+    ctxMemSet(AG.id, '');
     startNewTask();
   };
   const btnSide = $('btnSide');
@@ -2861,6 +3576,7 @@ function initChatPage() {
         else if (act === 'new-file') openNewDlg('file');
         else if (act === 'rename') openRenameDlg(CTX.path);
         else if (act === 'delete') deleteEntry(CTX.path, CTX.isDir);
+        else if (act === 'download') downloadWorkspaceFile(CTX.path);
         hideCtxMenu();
       };
     });
@@ -2887,6 +3603,29 @@ function initChatPage() {
     document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideRecentMenu(); });
     window.addEventListener('resize', hideRecentMenu);
     document.addEventListener('scroll', hideRecentMenu, true);
+  }
+
+  // 主区 tab 右键菜单: 点条目执行, 点别处 / Esc / 滚动都关掉
+  const tabMenu = $('tabCtxMenu');
+  if (tabMenu) {
+    tabMenu.querySelectorAll('button[data-act]').forEach(b => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        const act = b.getAttribute('data-act');
+        const t = edById(TAB_CTX.id);
+        if (act === 'close') closeTab(TAB_CTX.id);
+        else if (act === 'close-others') closeFileTabsExcept(TAB_CTX.id);
+        else if (act === 'close-all') closeFileTabsExcept('');
+        else if (act === 'copy-path' && t && t.path) copyPath(t.path, '路径');
+        hideTabCtxMenu();
+      };
+    });
+    document.addEventListener('click', (ev) => {
+      if (!tabMenu.contains(ev.target)) hideTabCtxMenu();
+    });
+    document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideTabCtxMenu(); });
+    window.addEventListener('resize', hideTabCtxMenu);
+    document.addEventListener('scroll', hideTabCtxMenu, true);
   }
 
   // F2 = 重命名当前选中的那一项(文件管理器里的通行手势)
@@ -2921,14 +3660,11 @@ function initChatPage() {
   // 老书签带 #log / #card: 没有对应面板了, 一律回落到对话
   window.addEventListener('hashchange', () => { if (location.hash === '#chat') activateTab('chat'); });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { clearTimeout(AG.poll); AG.poll = 0; }
-    else { loadTasks(); }
+    if (!document.hidden) loadTasks();   // 回到页面拉一次; 之后全靠 SSE 推送
   });
 
   // 一条常连(下行): 任务事件 + agent 快照 + 删除通知, 整页只开一次。
   openEvents();
-  // 兜底心跳: 页面隐藏时常连被浏览器节流, 可见时 15s 探一次
-  startConnProbe();
   window.addEventListener('offline', () => setConn(false, '浏览器已离线'));
   window.addEventListener('online', () => { setConn(true); loadTasks(); });
 
@@ -3062,15 +3798,21 @@ const CTX = { path: '', isDir: false };
 
 function showCtxMenu(ev, path, isDir) {
   ev.preventDefault();
+  hideTabCtxMenu(); hideRecentMenu();
   const m = $('ctxMenu');
   if (!m) return;
   CTX.path = path || '';
   CTX.isDir = !!isDir;
-  // "新建"只对目录有意义(在文件上新建是没道理的)
+  // "新建"只对目录有意义(在文件上新建是没道理的); "下载"只对文件有意义
   m.querySelectorAll('[data-act="new-dir"],[data-act="new-file"],[data-sep]').forEach(el => {
     if (CTX.isDir) el.removeAttribute('hidden');
     else el.setAttribute('hidden', '');
   });
+  const dlBtn = m.querySelector('[data-act="download"]');
+  if (dlBtn) {
+    if (CTX.isDir) dlBtn.setAttribute('hidden', '');
+    else dlBtn.removeAttribute('hidden');
+  }
   // 粘贴只在剪贴板有当前工作区项目时可用; 目标 = 右键的目录, 或右键文件的父目录
   const pasteBtn = m.querySelector('[data-act="paste"]');
   if (pasteBtn) {
@@ -3094,10 +3836,27 @@ function hideCtxMenu() {
   if (m) m.classList.add('hidden');
 }
 
+/* 工作区文件下载: 把文件绝对路径映射成 /api/fs/raw 的下载链接。
+   服务端按 Range 经控制面发 fsReq read 给 cli 分块取回再下发, 不落中转文件;
+   同一条路也支持 Range/预览(网页直接查看、音视频拖进度条天然可用)。 */
+function downloadWorkspaceFile(path) {
+  if (!path || CTX.isDir) return;
+  const q = ['path=' + encodeURIComponent(path), 'download=1'];
+  if (AG.id) q.push('agentId=' + encodeURIComponent(AG.id));
+  q.push('name=' + encodeURIComponent(baseName(path)));
+  const a = document.createElement('a');
+  a.href = api('fs/raw') + '?' + q.join('&');
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 /* 主机列表「最近目录」右键菜单 */
 const RECENT_CTX = { agentId: '', path: '' };
 function showRecentMenu(ev, agentId, path) {
   ev.preventDefault();
+  hideTabCtxMenu(); hideCtxMenu();
   const m = $('recentCtxMenu');
   if (!m) return;
   RECENT_CTX.agentId = agentId || '';
@@ -3113,6 +3872,34 @@ function showRecentMenu(ev, agentId, path) {
 }
 function hideRecentMenu() {
   const m = $('recentCtxMenu');
+  if (m) m.classList.add('hidden');
+}
+
+/* 主区 tab 右键菜单: 会话 tab 不可关也无路径, 对应项隐藏 */
+const TAB_CTX = { id: '' };
+function showTabCtxMenu(ev, tabId) {
+  ev.preventDefault();
+  hideCtxMenu(); hideRecentMenu();
+  const m = $('tabCtxMenu');
+  if (!m) return;
+  const t = edById(tabId);
+  if (!t) return;
+  TAB_CTX.id = tabId;
+  const isChat = t.kind === 'chat';
+  m.querySelectorAll('[data-act="close"],[data-act="copy-path"]').forEach(el => {
+    if (isChat) el.setAttribute('hidden', '');
+    else el.removeAttribute('hidden');
+  });
+  m.classList.remove('hidden');
+  m.style.left = '0px'; m.style.top = '0px';
+  const r = m.getBoundingClientRect();
+  const x = Math.min(ev.clientX, window.innerWidth - r.width - 8);
+  const y = Math.min(ev.clientY, window.innerHeight - r.height - 8);
+  m.style.left = Math.max(8, x) + 'px';
+  m.style.top = Math.max(8, y) + 'px';
+}
+function hideTabCtxMenu() {
+  const m = $('tabCtxMenu');
   if (m) m.classList.add('hidden');
 }
 
@@ -3155,54 +3942,121 @@ function copyPath(p, label) {
   } catch (e) { done(false); }
 }
 
+/* 文件树 = 扁平的 keyed 行列表(数据来自 FS.nodes / FS.open / FS.sel), 铺平后交给
+   JZ.patchChildren 做单向 diff: 删除/展开一个节点时只动变化的那几行, 不整树重建。
+   交互事件委托到 #fsTree 上一次绑定, patch 后无需逐行重绑。 */
 function fsRender() {
   const box = $('fsTree');
   if (!box) return;
   if (!FS.root) { box.innerHTML = '<div class="jz-empty">还没有工作区</div>'; return; }
-  box.innerHTML = fsRows(FS.root, 0);
-  box.querySelectorAll('button[data-dir]').forEach(b => {
-    b.onclick = async () => {
-      const path = b.dataset.dir;
-      markTreeSel(b);
-      if (FS.open[path]) { delete FS.open[path]; fsRender(); return; }
-      FS.open[path] = true;
-      fsRender();
-      if (!FS.nodes[path]) { await fsLoad(path); fsRender(); }
-    };
-    b.oncontextmenu = (ev) => { markTreeSel(b); showCtxMenu(ev, b.dataset.dir, true); };
+  JZ.patchChildren(box, fsRowItems(FS.root, 0));
+  ensureTreeDelegates(box);
+}
+
+/* 远端文件监视变动: 按变更路径精准失效受影响目录的缓存, 保留展开态与未变行。
+   changes[].path 是相对工作区根的路径(见 JZAgentCli::onWorkspaceFileChanged),
+   而 FS.nodes / FS.open 的 key 是绝对路径 —— 统一归一化到 '/' 再比对。
+   取代原 workspace_files 里的 fsEnter(true)(那会清空整棵树的缓存和展开态)。 */
+async function applyWorkspaceFileChanges(m) {
+  const root = workdir();
+  if (!root) return;
+  const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const nroot = norm(root);
+  // 缓存 key 的 归一化->原始 映射, 保证 delete / fsLoad 用回原来的 key(分隔符可能与归一化不同)
+  const nodeKeys = Object.create(null), openKeys = Object.create(null);
+  Object.keys(FS.nodes).forEach(k => { nodeKeys[norm(k)] = k; });
+  Object.keys(FS.open).forEach(k => { openKeys[norm(k)] = k; });
+
+  const dirty = Object.create(null);      // 需要重读的父目录(归一化路径)
+  (m.changes || []).forEach(c => {
+    const rel = norm(c && c.path);
+    if (!rel) return;
+    const abs = (rel.charAt(0) === '/' ? '' : nroot + '/') + rel;
+    const parent = dirOf(abs);
+    if (parent) dirty[parent] = true;
+    // 删除/改名: 若该路径是已展开过的目录, 清掉它及子树的缓存与展开态
+    if ((c.kind === 'removed' || c.kind === 'renamed') &&
+        (nodeKeys[abs] || openKeys[abs])) {
+      Object.keys(FS.nodes).forEach(k => {
+        const nk = norm(k);
+        if (nk === abs || nk.indexOf(abs + '/') === 0) delete FS.nodes[k];
+      });
+      Object.keys(FS.open).forEach(k => {
+        const nk = norm(k);
+        if (nk === abs || nk.indexOf(abs + '/') === 0) delete FS.open[k];
+      });
+    }
   });
-  box.querySelectorAll('button[data-file]').forEach(b => {
-    b.onclick = () => { markTreeSel(b); openFileTab(b.dataset.file); };
-    // 右键 = 打开菜单(新建/重命名/删除/复制路径), 浏览器自己的菜单挡掉
-    b.oncontextmenu = (ev) => { markTreeSel(b); showCtxMenu(ev, b.dataset.file, false); };
+
+  // 只重读已加载过的父目录(未展开的目录界面上没显示子行, 无需读)
+  const loads = Object.keys(dirty).filter(d => nodeKeys[d]).map(d => {
+    const real = nodeKeys[d];
+    delete FS.nodes[real];
+    return fsLoad(real);
+  });
+  await Promise.all(loads);
+  fsRender();
+}
+
+function ensureTreeDelegates(box) {
+  if (box.__jzDelegated) return;
+  box.__jzDelegated = true;
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('button[data-dir],button[data-file]');
+    if (!b) return;
+    markTreeSel(b);
+    if (b.dataset.dir) {
+      const path = b.dataset.dir;
+      (async () => {
+        if (FS.open[path]) { delete FS.open[path]; fsRender(); return; }
+        FS.open[path] = true;
+        fsRender();
+        if (!FS.nodes[path]) { await fsLoad(path); fsRender(); }
+      })();
+    } else {
+      openFileTab(b.dataset.file);
+    }
+  });
+  // 右键 = 打开菜单(新建/重命名/删除/复制路径), 浏览器自己的菜单挡掉
+  box.addEventListener('contextmenu', (e) => {
+    const b = e.target.closest && e.target.closest('button[data-dir],button[data-file]');
+    if (!b) return;
+    markTreeSel(b);
+    showCtxMenu(e, b.dataset.dir || b.dataset.file, !!b.dataset.dir);
   });
 }
 
-function fsRows(path, depth) {
+function fsRowItems(path, depth) {
   const n = FS.nodes[path];
   const ind = 6 + depth * 12;
-  if (!n) return `<div class="fs-empty" style="padding-left:${ind}px">读取中…</div>`;
-  if (n.error) return `<div class="fs-empty" style="padding-left:${ind}px">${esc(n.error)}</div>`;
+  if (!n) return [{ key: 'e:' + path, html: `<div class="fs-empty" style="padding-left:${ind}px">读取中…</div>` }];
+  if (n.error) return [{ key: 'e:' + path, html: `<div class="fs-empty" style="padding-left:${ind}px">${esc(n.error)}</div>` }];
   if (!n.dirs.length && !n.files.length)
-    return `<div class="fs-empty" style="padding-left:${ind}px">（空）</div>`;
-  let out = '';
+    return [{ key: 'e:' + path, html: `<div class="fs-empty" style="padding-left:${ind}px">（空）</div>` }];
+  let out = [];
   // 行统一由 common.js::JZ.fileRow() 生成(和群文件用同一个控件),
   // 样式在 web/ui/components.css 的 .fs-row —— 想改文件行的样子只改那份 CSS。
   n.dirs.forEach(d => {
     const open = !!FS.open[d.path];
-    // 选中态由 FS.sel 生成, 不能只靠 markTreeSel 加 class —— 点目录/增删改都会整树重绘
-    out += JZ.fileRow({
-      dir: true, path: d.path, indent: ind, cls: d.path === FS.sel ? 'is-sel' : '',
-      icon: open ? '▾' : '▸', name: '📁 ' + d.name,
-      title: d.path + '\n右键复制路径'
+    out.push({
+      key: 'd:' + d.path,
+      // 选中态由 FS.sel 生成, 不能只靠 markTreeSel 加 class —— 点目录/增删改都会重绘行
+      html: JZ.fileRow({
+        dir: true, path: d.path, indent: ind, cls: d.path === FS.sel ? 'is-sel' : '',
+        icon: open ? '▾' : '▸', name: '📁 ' + d.name,
+        title: d.path + '\n右键复制路径'
+      })
     });
-    if (open) out += fsRows(d.path, depth + 1);
+    if (open) out = out.concat(fsRowItems(d.path, depth + 1));
   });
   n.files.forEach(f => {
-    out += JZ.fileRow({
-      path: f.path, indent: ind + 14, cls: f.path === FS.sel ? 'is-sel' : '',
-      name: f.name, meta: fmtSize(f.size),
-      title: f.path + '\n右键复制路径'
+    out.push({
+      key: 'f:' + f.path,
+      html: JZ.fileRow({
+        path: f.path, indent: ind + 14, cls: f.path === FS.sel ? 'is-sel' : '',
+        name: f.name, meta: fmtSize(f.size),
+        title: f.path + '\n右键复制路径'
+      })
     });
   });
   return out;
@@ -3220,30 +4074,20 @@ function decodeBytes(bytes) {
 }
 
 /* ---- 主机: 所有 agent + 当前用户最近打开的目录(不显示 node) ---- */
-/* /api/projects 给在线状态和 rootDir; 最近目录读用户设置 recentDirs。 */
-const HOSTS = { list: [], loaded: false, busy: false, collapsed: {}, sel: '' };
+/* 首次/手动刷新拉 /api/projects + 用户设置; 之后在线状态和工作目录由 SSE projects 帧推。 */
+const HOSTS = { list: [], loaded: false, busy: false, collapsed: {}, sel: '', projects: null };
 
-async function loadHosts(force) {
+// 把服务端 projects 数组 + 本地 recentDirs 合成列表; SSE 帧和首次拉取共用。
+function applyHostsProjects(arr) {
+  HOSTS.projects = arr;
+  if (!HOSTS.loaded || !Array.isArray(arr)) return;
   const box = $('hostsList');
   if (!box) return;
-  if (HOSTS.loaded && !force) { renderHosts(); return; }   // 有缓存: 立刻画
-  if (HOSTS.busy) return;
-  HOSTS.busy = true;
-  if (!HOSTS.loaded) box.innerHTML = '<div class="jz-empty">读取中…</div>';
-
-  let arr = null;
-  try { arr = await getJson(api('projects')); } catch (e) { arr = null; }
-  await loadUserSettings();
-  HOSTS.busy = false;
-  if (!arr) {
-    if (!HOSTS.loaded) box.innerHTML = '<div class="jz-empty">读不到主机列表</div>';
-    return;
-  }
 
   const recent = (USER_SETTINGS.data.recentDirs || [])
     .filter(d => d && isAbsPath(d.path));
   const byId = {};
-  (arr || []).forEach(a => {
+  arr.forEach(a => {
     if (!a || !a.agentId) return;
     byId[a.agentId] = { agentId: a.agentId, online: a.online !== false, rootDir: a.rootDir || '' };
   });
@@ -3268,8 +4112,28 @@ async function loadHosts(force) {
     return { agentId: a.agentId, online: a.online, rootDir: a.rootDir || '', dirs: dirs };
   }).sort((x, y) => (x.agentId === AG.id ? -1 : y.agentId === AG.id ? 1 : x.agentId.localeCompare(y.agentId)));
 
-  HOSTS.loaded = true;
   renderHosts();
+}
+
+async function loadHosts(force) {
+  const box = $('hostsList');
+  if (!box) return;
+  if (HOSTS.loaded && !force) { renderHosts(); return; }   // 有缓存: 立刻画
+  if (HOSTS.busy) return;
+  HOSTS.busy = true;
+  if (!HOSTS.loaded) box.innerHTML = '<div class="jz-empty">读取中…</div>';
+
+  let arr = null;
+  try { arr = await getJson(api('projects')); } catch (e) { arr = HOSTS.projects; }
+  await loadUserSettings();
+  HOSTS.busy = false;
+  if (!Array.isArray(arr)) {
+    if (!HOSTS.loaded) box.innerHTML = '<div class="jz-empty">读不到主机列表</div>';
+    return;
+  }
+
+  HOSTS.loaded = true;
+  applyHostsProjects(arr);
 }
 
 function renderHosts() {
@@ -3442,8 +4306,7 @@ function renderDetail(t) {
       return;
     }
     closeDetail();
-    if (window.JzUI) JzUI.toast('已删除', 'ok');
-    refreshListOnly();
+    refreshListOnly();           // 成功不弹: 详情已关、列表里那条已消失
   };
   $('btnRefreshDetail').onclick = () => loadDetail(taskId(t), true);
   $('btnCloseDetail').onclick = closeDetail;
@@ -3536,8 +4399,7 @@ function bindTaskRows() {
       if (r.cancelled) return;
       if (!r.ok) { if (window.JzUI) JzUI.toast(r.error || '删除失败', 'fail'); return; }
       if (DETAIL_ID === id) closeDetail();
-      if (window.JzUI) JzUI.toast('已删除', 'ok');
-      refreshListOnly();
+      refreshListOnly();           // 成功不弹: 行消失就是结果
     };
   });
 }
@@ -3622,7 +4484,7 @@ function enterWorkspace(agentId, dir, fresh) {
   AG.id = MOBILE.agentId;
   QS.set('id', AG.id);                 // QS 是启动时的快照, 跨 agent 时要同步
   if (prevAgent !== AG.id || normDir(prevDir) !== normDir(MOBILE.dir)) closeFileTabs();
-  lsSet(WD_KEY + AG.id,MOBILE.dir);
+  workdirMemSet(AG.id, MOBILE.dir);
   notifyWorkspace(AG.id, MOBILE.dir);
   const u = new URL(location.href);
   u.searchParams.set('id', AG.id);
@@ -3679,10 +4541,6 @@ function initMobile() {
   });
 
   markSeg('chat');
-  // L1 期间按 15s 刷一次主机在线状态(SSE 主要给工作区用)
-  setInterval(() => {
-    if (MOBILE.screen === 'hosts' && !document.hidden) loadHosts(true);
-  }, 15000);
 
   // 长按 500ms = 右键(位移 >10px 或滚动取消); 复用同一个 showCtxMenu
   const tree = $('fsTree');
@@ -3731,7 +4589,6 @@ function initMobile() {
       if (e.touches[0].clientY - y0 > 60) {
         pulling = false;
         AG.sig = '';
-        if (AG.sel) AG.detailLoaded[AG.sel] = false;
         loadTasks();
       }
     }, { passive: true });

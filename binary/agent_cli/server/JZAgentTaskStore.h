@@ -1,6 +1,7 @@
 #ifndef JZ_AGENT_TASK_STORE_H_
 #define JZ_AGENT_TASK_STORE_H_
 
+#include <cstdint>
 #include <functional>
 #include <set>
 #include <string>
@@ -31,6 +32,9 @@ struct JZAgentTaskRecord
     std::string lastEventType;
     int rounds = 0, round = 0;
     long long startMs = 0, endMs = 0, statusMs = 0;
+    // 用户最后一次发请求的时间(创建/接着说): 控制台任务列表排序只看它,
+    // 不受 reply/thinking/tool 等回复事件刷新影响; 随 payload meta 持久化。
+    int64_t lastUserMs = 0;
     int eventSeq = 0;
     std::string submitterId;   // 发起请求的用户(群聊=@bot 的人); 其它来源可能为空
     Json::Value usage;

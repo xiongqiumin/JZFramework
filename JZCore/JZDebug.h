@@ -6,7 +6,7 @@
 #include <memory>
 #include "JZLog.h"
 
-// JZDebug: 流式日志门面(jzDebug() / jzInfo() / jzWarning() / jzError()).
+// JZDebug: 流式日志门面(jzDebug() / jzInfo() / jzWarning() / jzError() / jzStdout() / jzStderr()).
 //
 // 输出等级统一由 JZLogManager 管(JZLogManager::logLevel()/setLogLevel()):
 //     环境变量 JZ_LOG_LEVEL = 0|1|2|3|4 (0=debug, 1=info, 2=warn, 3=error, 4=fatal)
@@ -16,6 +16,9 @@
 class JZFRAMEWORK_API JZDebug
 {
 public:
+    // jzStdout()/jzStderr() 用这个内部档位: 绕过日志等级/开关/模块配置, 只写标准流。
+    enum { ConsoleOnly = -1, ConsoleErrOnly = -2 };
+
     explicit JZDebug(int level);
     ~JZDebug();
 
@@ -55,6 +58,8 @@ protected:
         bool isSpace;
         bool isQuote;
         bool enabled;       // 等级低于 JZLogManager::logLevel() 时为 false: 不拼串也不输出
+        bool alwaysConsole; // ConsoleOnly/ConsoleErrOnly: 绕过所有日志配置, 析构时直接写标准流
+        bool toStderr;      // alwaysConsole 时: true 写 stderr, false 写 stdout
         std::string  message;
     };
 
@@ -66,10 +71,16 @@ JZFRAMEWORK_API JZDebug jzDebug();
 JZFRAMEWORK_API JZDebug jzInfo();
 JZFRAMEWORK_API JZDebug jzWarning();
 JZFRAMEWORK_API JZDebug jzError();
+// jzStdout / jzStderr: 无条件写 stdout / stderr —— 不受 JZ_LOG_LEVEL / g_logEnabled / 模块开关影响,
+// 不进日志文件、不派发日志观察者、不加级别前缀; 自动补换行并 flush。
+JZFRAMEWORK_API JZDebug jzStdout();
+JZFRAMEWORK_API JZDebug jzStderr();
 JZFRAMEWORK_API void jzDebug(const char *format, ...);
 JZFRAMEWORK_API void jzInfo(const char *format, ...);
 JZFRAMEWORK_API void jzWarning(const char *format, ...);
 JZFRAMEWORK_API void jzError(const char *format, ...);
+JZFRAMEWORK_API void jzStdout(const char *format, ...);
+JZFRAMEWORK_API void jzStderr(const char *format, ...);
 
 template<class T>
 JZDebug operator<<(JZDebug d, const std::vector<T>& list)

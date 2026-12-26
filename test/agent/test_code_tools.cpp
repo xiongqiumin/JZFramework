@@ -202,6 +202,7 @@ public:
               "search_context 的 file_filters schema 是 string[]");
 
         testBashPathTranslate();
+        testZoneResolveRelativeParent();
         testFindByName();
         testFindByPathPattern();
         testFindScopeAndOptions();
@@ -547,6 +548,11 @@ private:
               "argv /proc/self/status -> /proc/<pid>/status(PID 进程相关,只验形状)");
         check(codeBashArgToWindows("C:/x") == "C:/x", "argv Windows 盘符路径原样");
         check(codeBashArgToWindows("http://host/a") == "http://host/a", "argv URL 原样");
+        check(codeBashArgToWindows("std::string") == "std::string", "argv 含 :: 的 C++ 符号原样(不误判成路径表)");
+        check(codeBashArgToWindows("a::b") == "a::b", "argv a::b 原样");
+        check(codeBashArgToWindows("operator<<(JZDataStream &s, const std::string") ==
+                  "operator<<(JZDataStream &s, const std::string",
+              "argv 含 :: 的 grep pattern 原样(不误判成路径表)");
         check(codeBashArgToWindows("a/b") == "a/b", "argv 相对路径原样");
         check(codeBashArgToWindows("//server/share") == "//server/share", "argv UNC 原样");
         check(codeBashArgToWindows("--out=/foo") ==
@@ -574,6 +580,49 @@ private:
         check(codeLooksLikeBashPath("/tmp/x"), "/tmp/x 判为 bash 风格(报错时据此给提示)");
         check(!codeLooksLikeBashPath("C:/tmp/x"), "C:/tmp/x 不是 bash 风格");
         check(!codeLooksLikeBashPath("src/a.ts"), "相对路径不是 bash 风格");
+    }
+
+    // ---- 终端路径审核: 相对 ".." 必须按 cwd 判, 不能只看输入串 ----
+    // 回归(2026-12-21): `cd /.../workspace/de_en_test && ... && cd ..` 被误判成
+    // "路径越界，不能超出所在分区的根", 命令根本没交给 shell 执行。
+    void testZoneResolveRelativeParent()
+    {
+        printf("\n--- zoneResolvePath: 相对 .. 按 cwd 解析 ---\n");
+
+        JZVirtualTerminalConfig cfg;
+        cfg.zone.workspace = m_ws;
+
+        string fsRoot = "/";
+        if (m_ws.size() >= 2 && m_ws[1] == ':')
+            fsRoot = m_ws.substr(0, 2) + "/";
+
+        const string cwd = codeNormalizePath(m_ws + "/de_en_test");
+        const string parent = codeNormalizePath(m_ws);
+
+        string abs, err;
+        Zone zone = Zone::Outside;
+        check(zoneResolvePath(cfg.zone, cwd, "..", abs, zone, err, true) &&
+              abs == parent && zone == Zone::Workspace,
+              "深目录 cd .. 回到工作区: 不误判越界");
+        check(zoneResolvePath(cfg.zone, cwd, "../other.txt", abs, zone, err, true) &&
+              abs == codeNormalizePath(parent + "/other.txt"),
+              "相对 ../name 按 cwd 拼出正确绝对路径");
+
+        // 越过工作区但没越过分区根: 解析成功, 区外只读由 zoneCheckAccess 继续判
+        check(zoneResolvePath(cfg.zone, cwd, "../../outside.txt", abs, zone, err, true) &&
+              abs == codeNormalizePath(codeNormalizePath(parent + "/..") + "/outside.txt"),
+              "越过工作区但没越过分区根: 不在解析阶段拒绝");
+
+        err.clear();
+        check(!zoneResolvePath(cfg.zone, fsRoot, "..", abs, zone, err, true) &&
+              contains(err, "路径越界"),
+              "分区根再 .. 仍拒绝(不静默夹住)");
+        err.clear();
+        check(!zoneResolvePath(cfg.zone, fsRoot, "../../x", abs, zone, err, true) &&
+              contains(err, "路径越界"),
+              "绝对路径冲出分区根也拒绝");
+        check(zoneResolvePath(cfg.zone, fsRoot, "..", abs, zone, err, false) && abs == fsRoot,
+              "strict=false 不检查越界(宽松档)");
     }
 
     // ---- web_search / web_fetch: 同一工具被**并行调用** ----

@@ -172,7 +172,7 @@ DesktopCliWindow::DesktopCliWindow(JZWidget *parent)
     : JZWindow(parent)
 {
     m_exeDir = JZPlatform::applicationDirPath();
-    m_cfgPath = joinPath(m_exeDir, "config.json");
+    m_cfgPath = joinPath(m_exeDir, "cli.json");
     setupUi();
 
     // 进程内的 cli(线程)。CliThread 构造时登记好 Agent 日志模块, 之后才能挂观察者。

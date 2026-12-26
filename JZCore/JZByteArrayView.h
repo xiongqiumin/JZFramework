@@ -24,23 +24,23 @@ class JZFRAMEWORK_API JZByteArrayView
 {
 public:
     JZByteArrayView() {}
-    JZByteArrayView(const char *data, int size) { init(data, size); }
+    JZByteArrayView(const char *data, int64_t size) { init(data, size); }
     // 不拷贝: 直接指向 JZByteArray 的缓冲 (自有态与借用态都适用)
     JZByteArrayView(const JZByteArray &bytes) { init(bytes.constData(), bytes.size()); }
-    JZByteArrayView(const std::string &str) { init(str.data(), (int)str.size()); }
+    JZByteArrayView(const std::string &str) { init(str.data(), (int64_t)str.size()); }
 
     const char *data() const { return m_data; }
     const char *constData() const { return m_data; }
-    int size() const { return m_size; }
+    int64_t size() const { return m_size; }
     bool isEmpty() const { return m_size <= 0; }
 
     const char *begin() const { return m_data; }
     const char *end() const { return m_data ? m_data + m_size : nullptr; }
 
-    const char &operator[](int index) const { return m_data[index]; }
+    const char &operator[](int64_t index) const { return m_data[index]; }
 
     // 切片: 返回**新视图**(零拷贝), 不是副本; 越界自动裁剪到有效范围
-    JZByteArrayView mid(int start, int len = -1) const
+    JZByteArrayView mid(int64_t start, int64_t len = -1) const
     {
         if (start < 0 || start > m_size)
             return JZByteArrayView();
@@ -48,7 +48,7 @@ public:
             len = m_size - start;
         return JZByteArrayView(m_data + start, len);
     }
-    JZByteArrayView left(int size) const { return mid(0, size); }
+    JZByteArrayView left(int64_t size) const { return mid(0, size); }
 
     // 拷一份**自有副本**(唯一"付钱"的出口): 需要长期持有/要写/要跨作用域时用它。
     JZByteArray toByteArray() const
@@ -70,7 +70,7 @@ public:
     bool operator!=(const JZByteArrayView &other) const { return !(*this == other); }
 
 private:
-    void init(const char *data, int size)
+    void init(const char *data, int64_t size)
     {
         const bool valid = (data != nullptr && size > 0);
         m_data = valid ? data : nullptr;
@@ -78,7 +78,7 @@ private:
     }
 
     const char *m_data = nullptr;
-    int m_size = 0;
+    int64_t m_size = 0;
 };
 
 #endif // ! JZ_BYTE_ARRAY_VIEW_H_

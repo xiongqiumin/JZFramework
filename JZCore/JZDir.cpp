@@ -379,7 +379,7 @@ vector<JZFileInfo> JZDir::entryInfoList(int filter, int sort) const {
                 continue;
 
             JZFileInfo info(name);
-            if ((filter & Files) && info.isFile())
+            if ((filter & AllEntries) || ((filter & Files) && info.isFile()))
                 result.push_back(info);
             else if ((filter & Dirs) && info.isDir())
                 result.push_back(info);
@@ -423,7 +423,7 @@ vector<JZFileInfo> JZDir::entryInfoList(int filter, int sort) const {
         string fullPath = m_path + "/" + name;
         JZFileInfo info(fullPath);
 
-        if ((filter & Files) && info.isFile()) {
+        if ((filter & AllEntries) || ((filter & Files) && info.isFile())) {
             result.push_back(info);
         }
         else if ((filter & Dirs) && info.isDir()) {
@@ -445,7 +445,7 @@ vector<JZFileInfo> JZDir::entryInfoList(int filter, int sort) const {
         string fullPath = m_path + "/" + name;
         JZFileInfo info(fullPath);
 
-        if ((filter & Files) && info.isFile()) {
+        if ((filter & AllEntries) || ((filter & Files) && info.isFile())) {
             result.push_back(info);
         }
         else if ((filter & Dirs) && info.isDir()) {
@@ -462,7 +462,7 @@ vector<JZFileInfo> JZDir::entryInfoList(int filter, int sort) const {
         string fullPath = m_path + "/" + name;
         JZFileInfo info(fullPath);
 
-        if ((filter & Files) && info.isFile())
+        if ((filter & AllEntries) || ((filter & Files) && info.isFile()))
             result.push_back(info);
         else if ((filter & Dirs) && info.isDir())
             result.push_back(info);

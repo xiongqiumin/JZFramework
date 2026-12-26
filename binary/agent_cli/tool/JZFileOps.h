@@ -45,9 +45,11 @@ struct ListResult
 bool list(const std::string &path, const std::string &defaultDir, ListResult &out,
           std::string &error);
 
-// 读文件原始字节(最多 maxBytes)。二进制安全。truncated = 文件比 maxBytes 大。
+// 读文件原始字节: 从 offset 起最多 maxBytes。二进制安全。
+// size = 文件总大小(不是本次读取长度); truncated = 从 offset 起还有没读完的字节。
 bool readFile(const std::string &path, int64_t maxBytes, std::string &data,
-              int64_t &size, int64_t &mtime, bool &truncated, std::string &error);
+              int64_t &size, int64_t &mtime, bool &truncated, std::string &error,
+              int64_t offset = 0);
 
 // 新建/改名/删除: 目标必须在 root 之内(root 本身也算)。
 bool create(const std::string &root, const std::string &dir, const std::string &name,

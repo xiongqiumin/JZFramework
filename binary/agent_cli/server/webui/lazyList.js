@@ -175,4 +175,62 @@
   }
 
   JZ.lazyList = { create: create };
+
+  /* ---- 单向 keyed 子节点补丁(数据与显示分离) ----
+     items: [{ key, html }], 顺序即目标 DOM 顺序; html 须为单个根元素。
+     只替换 html 变化的、插入新增的、删除消失的 key, 未变节点的 DOM 完全不碰,
+     于是 hover / 焦点 / <details open> / 滚动位置都保住, 不再整容器 innerHTML 闪。
+     与 lazyList 同源思想, 但更通用: 不负责翻页/游标, 只做「数据数组 -> 子节点」的 patch。 */
+  function htmlToNode(html) {
+    var tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    return tpl.content.firstElementChild;
+  }
+  function patchChildren(container, items) {
+    items = items || [];
+    var oldMap = Object.create(null);
+    for (var i = 0; i < container.children.length; i++) {
+      var k = container.children[i].getAttribute('data-jz-key');
+      if (k != null) oldMap[k] = container.children[i];
+    }
+    var want = Object.create(null);
+    var added = 0, removed = 0, updated = 0;
+    var anchor = null;                       // 从后往前对齐, anchor = 下一个已就位的节点
+    for (var i = items.length - 1; i >= 0; i--) {
+      var it = items[i];
+      if (!it) continue;
+      var key = String(it.key);
+      want[key] = true;
+      var el = oldMap[key];
+      if (el) {
+        if (el.__jzHtml !== it.html) {
+          var fresh = htmlToNode(it.html);
+          if (!fresh) continue;
+          fresh.setAttribute('data-jz-key', key);
+          fresh.__jzHtml = it.html;
+          el.parentNode.replaceChild(fresh, el);
+          el = fresh; updated++;
+        }
+        if (el.nextSibling !== anchor) container.insertBefore(el, anchor);
+      } else {
+        var fresh = htmlToNode(it.html);
+        if (!fresh) continue;
+        fresh.setAttribute('data-jz-key', key);
+        fresh.__jzHtml = it.html;
+        container.insertBefore(fresh, anchor);
+        el = fresh; added++;
+      }
+      anchor = el;
+    }
+    // 删掉已消失的 key(以及容器里残留的非托管节点, 如空态占位)
+    for (var i = 0; i < container.children.length; ) {
+      var c = container.children[i];
+      var ck = c.getAttribute('data-jz-key');
+      if (ck == null || !want[ck]) { container.removeChild(c); removed++; }
+      else i++;
+    }
+    return { changed: !!(added || removed || updated), added: added, removed: removed, updated: updated };
+  }
+
+  JZ.patchChildren = patchChildren;
 })();

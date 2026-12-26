@@ -36,17 +36,17 @@ public:
     void flush();
 
     bool atEnd() const;
-    void seek(int pos);
-    void seek(int pos, int origin);
-    int tell();
-    int size();
+    void seek(int64_t pos);
+    void seek(int64_t pos, int origin);
+    int64_t tell();
+    int64_t size();
 
-    JZByteArray read(int max_size);
-    int read(char *buffer, int size);
+    JZByteArray read(int64_t max_size);
+    int64_t read(char *buffer, int64_t size);
     JZByteArray readAll();
     
-    int write(const JZByteArray &buffer);
-    int write(const char *buffer, int size);
+    int64_t write(const JZByteArray &buffer);
+    int64_t write(const char *buffer, int64_t size);
 
 protected:
     JZ_DISABLE_COPY(JZFile)
@@ -57,7 +57,7 @@ protected:
     void *m_fp = nullptr;
 #endif
     const JZResourceData *m_res = nullptr;
-    int m_resOffset = 0;
+    int64_t m_resOffset = 0;
 };
 
 #endif

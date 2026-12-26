@@ -5,10 +5,33 @@
 # ---------------------------------------------------------------------------
 add_executable(agent_cli_server
     main.cpp
+    # ---- 门面: 装配子模块 + 路由表 ----
     JZAgentHttpServer.h
     JZAgentHttpServer.cpp
+    # ---- 子模块共享: 状态包 / HTTP 出入口的机械逻辑 / 模块基类 ----
+    JZServerContext.h
+    JZServerModule.h
+    JZHttpUtil.h
+    JZHttpUtil.cpp
+    # ---- 子模块(各管一个域) ----
+    JZAuthModule.h
+    JZAuthModule.cpp
+    JZStreamModule.h
+    JZStreamModule.cpp
+    JZTaskService.h
+    JZTaskService.cpp
+    JZAgentModule.h
+    JZAgentModule.cpp
+    JZFsModule.h
+    JZFsModule.cpp
+    JZSiteModule.h
+    JZSiteModule.cpp
+    JZChatModule.h
+    JZChatModule.cpp
+    # ---- cli 通信(控制面 + 任务记录 + 在线表) ----
     JZAgentCliServer.h
     JZAgentCliServer.cpp
+    # ---- 落盘/号池/鉴权原语/页面运行时 ----
     JZAccountPool.h
     JZAccountPool.cpp
     JZAgentTaskStore.h
@@ -17,8 +40,6 @@ add_executable(agent_cli_server
     JZAgentChatStore.cpp
     JZAgentAuth.h
     JZAgentAuth.cpp
-    JZAgentChatService.cpp
-    JZAgentSiteApp.cpp
     JZSiteRuntime.h
     JZSiteRuntime.cpp
     JZInprocCli.h

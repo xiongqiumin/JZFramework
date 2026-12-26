@@ -30,11 +30,11 @@ body.is-mobile .ag-main { flex: 1; min-width: 0; min-height: 0; }
 
 /* ============================ L1 主机 / 工作区 ============================ */
 .m-hosts {
-  position: fixed; inset: 0; z-index: 70;
+  position: fixed; top: 0; left: 0; right: 0; bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+  z-index: 70;
   display: flex; flex-direction: column;
   background: var(--jz-bg);
   padding-top: var(--m-safe-top);
-  padding-bottom: var(--m-safe);
   box-sizing: border-box;
 }
 body.is-mobile .m-hosts.hidden { display: none; }
@@ -167,8 +167,9 @@ body.is-mobile .jz-empty { font-size: var(--m-fs-body); }
 body.is-mobile .thread-more { min-height: var(--jz-tap); }
 
 /* ---- 输入区: 16px 防缩放, 贴键盘, 只点按钮发送 ---- */
+body.is-mobile .pane[data-pane="chat"] .cs-composer,
 body.is-mobile .cs-composer {
-  padding: var(--jz-sp-2) var(--jz-sp-3) calc(var(--jz-sp-2) + var(--m-safe));
+  padding: 0 var(--jz-sp-3) calc(var(--jz-sp-2) + var(--m-safe));
 }
 body.is-mobile .cs-bar .jz-btn { min-height: var(--jz-tap); min-width: var(--jz-tap); }
 body.is-mobile .cs-ta { font-size: var(--m-fs-input); min-height: 48px; max-height: 30vh; }

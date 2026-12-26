@@ -166,22 +166,112 @@ window.JZ = (function () {
     return html + '</' + tag + '>';
   }
 
+  // ---- 上传文件: 下拉里先选"类型", 再按类型给 <input type=file> 配 accept ----
+  // 以前是 🖼 🎵 🎬 三个按钮各开一个只收一类文件的 input; 现在合成一个"上传文件"按钮,
+  // 点开是类型菜单(图片/音频/视频/文档/其他), 选中哪一类就把 accept 换成那一类再打开文件框。
+  // accept 由这里给, 页面里的 <input> 不用写 accept —— 少一份重复, 也不会两边不同步。
+  var FILE_KINDS = [
+    { kind: 'image', ico: '🖼', name: '图片', accept: 'image/*',
+      hint: '也可以直接粘贴截图，或把图片拖进来' },
+    { kind: 'audio', ico: '🎵', name: '音频', accept: 'audio/*',
+      hint: '上传后随消息发出，随时可播放' },
+    { kind: 'video', ico: '🎬', name: '视频', accept: 'video/*',
+      hint: '上传后随消息发出，随时可播放' },
+    { kind: 'doc', ico: '📄', name: '文档', accept: '.doc,.docx,.csv,.xlsx,.xls,.txt,.md,.pdf,.ppt,.pptx,.rtf,.odt,.ods,.ods,.xml,.json,.yml,.yaml,.log,.tsv',
+      hint: 'doc / csv / xlsx / pdf / md 这类文档' },
+    { kind: 'other', ico: '📦', name: '其他', accept: '',
+      hint: '不限类型（zip / 二进制 / 没有后缀的文件…）' }
+  ];
+  // 兜底猜测(拖拽/粘贴进来的文件不走菜单, 没有"选的类型"): 与 fileKindOf 同一套规则。
+  function fileAcceptOf(kind) {
+    for (var i = 0; i < FILE_KINDS.length; i++) {
+      if (FILE_KINDS[i].kind === kind) return FILE_KINDS[i].accept;
+    }
+    return '';
+  }
+  // 类型下拉的菜单 DOM(和模型下拉同款: 按钮 + 绝对定位的菜单)。
+  function fileMenuHtml() {
+    return '<button class="jz-btn jz-btn--sm jz-btn--ghost cs-imgbtn" type="button" id="btnUpload" ' +
+      'title="上传文件（先选类型：图片 / 音频 / 视频 / 文档 / 其他）" ' +
+      'aria-haspopup="menu" aria-expanded="false">📎</button>' +
+      '<div class="cs-upmenu hidden" id="upMenu" role="menu">' +
+      FILE_KINDS.map(function (k) {
+        return '<button type="button" class="cs-upitem" data-kind="' + k.kind + '" role="menuitem">' +
+          '<span class="cs-upitem__ic">' + k.ico + '</span>' +
+          '<span class="cs-upitem__nm">' + k.name + '</span>' +
+          '<span class="cs-upitem__hint">' + k.hint + '</span></button>';
+      }).join('') + '</div>';
+  }
+
+  // ---- 输入框里的"内联图片" ----
+  // 粘贴/选进来的图片在 textarea 里占一个位: {{img:0}}。发送时扫这些占位符:
+  //   · images 数组按**占位符出现的顺序**收集(不是上传先后) —— 模型看到的图序 = 打字时的语序;
+  //   · 占位符本身留在 prompt 里, 变成 "[图1]" / "[图2]" —— 底层 JZAgent::request(text, images)
+  //     是把文字和图片拆成两个 part 发给模型的(文字一坨在前、图追加在后), 文字里没有任何
+  //     线索的话模型只能按下标猜; 留个编号它至少知道"这是第几张"。
+  var IMG_TOKEN_RE = /\{\{img:(\d+)\}\}/g;
+
+  // 在光标处插入一个图片占位符(控制台 / 群聊同一个写法)
+  function insertImgToken(input, index) {
+    const tok = '{{img:' + index + '}}';
+    const s = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const e = input.selectionEnd == null ? s : input.selectionEnd;
+    const v = input.value;
+    input.value = v.slice(0, s) + tok + v.slice(e);
+    const at = s + tok.length;
+    try { input.setSelectionRange(at, at); } catch (_) {}
+    return tok;
+  }
+
+  // 扫正文里的 {{img:N}}: 按出现顺序取图, 占位符换成 [图N](给模型看的编号)。
+  // 返回 { text, images: [dataUrl,...], missing: n }
+  //   images 的顺序 = 占位符在文字里的顺序; 正文没引用到的图**丢掉**(用户删了占位符就是不要它)。
+  //   missing = 引用了但图不在的个数(占位符原样留着, 不吞内容, 便于看出哪张没读出来)。
+  function splitImgTokens(text, images) {
+    const out = [];
+    let missing = 0;
+    const body = String(text == null ? '' : text).replace(IMG_TOKEN_RE, function (all, n) {
+      const im = images && images[Number(n)];
+      if (!im) { missing++; return all; }
+      out.push(im.dataUrl || im);
+      return '[图' + out.length + ']';
+    });
+    return { text: body, images: out, missing: missing };
+  }
+
+  // 附件 kind -> 图标 + 中文名(待发附件块 / 会话里的播放器都用这一套, 两个页面必须一致)
+  function kindMeta(kind) {
+    for (var i = 0; i < FILE_KINDS.length; i++) {
+      if (FILE_KINDS[i].kind === kind) return { ico: FILE_KINDS[i].ico, name: FILE_KINDS[i].name };
+    }
+    return { ico: '📦', name: '文件' };
+  }
+
   // 聊天输入框: 控制台(/agent) 和 群聊(/chat) 共用这一个控件。
   // 页面只给 DOM 节点 + 回调, 回车语义/输入法保护/自动增高/附图全在这里, 两边行为必然一致。
   //   o.root      整个输入区(图片拖进来落在这里)
   //   o.input     textarea; o.send 发送按钮(回车与点击走同一个 onSend)
   //   o.onSend()  发送; o.onInput() 文本变化; o.onKey(e) 先过一遍, 返回 true = 已处理(群里的 @/命令弹窗)
-  //   o.imgBtn/o.file/o.imgList + o.onFiles(files)/o.onDelImg(i) 附图三件套(可选)
+  //   o.file      隐藏 <input type=file multiple>(页面里写 <input id="fUp" hidden>)
+  //   o.onFiles(files)  收到文件; 下拉选的 / 拖拽 / 粘贴进来的都走这里(按 MIME 自己分流)
+  //   o.onDelImg(i)     待发附件条上 × 的回调
   //   o.enterToSend=false 时回车只换行(手机靠输入法/按钮发送)
+  //   Enter 发送, Ctrl/Cmd+Enter 换行(两页统一; contenteditable 下浏览器默认行为不统一, 显式插换行)
+  //   o.rich=true       input 是 contenteditable 富文本编辑器(控制台用, 图片是内联 chip):
+  //                     改用 innerHTML / data-ph 占位, 粘贴图片由页面侧插 chip, 粘贴纯文本按纯文本插。
   function composer(o) {
     if (!o || !o.root || !o.input || !o.send) return null;
     const root = o.root, input = o.input, send = o.send;
-    const hint = o.placeholder || 'Enter 发送 / Shift+Enter 换行';
+    const rich = !!o.rich;
+    const hint = o.placeholder || 'Enter 发送';
     const enterToSend = o.enterToSend !== false;
     const cap = o.maxHeight || function () { return Math.round((window.innerHeight || 800) * 0.3); };
 
     input.setAttribute('enterkeyhint', enterToSend ? 'send' : 'enter');
-    if (!o.keepPlaceholder) input.placeholder = hint;
+    if (!o.keepPlaceholder) {
+      if (rich) input.setAttribute('data-ph', hint);
+      else input.placeholder = hint;
+    }
 
     function grow() {
       input.style.height = 'auto';
@@ -192,9 +282,43 @@ window.JZ = (function () {
       grow();
       if (o.onInput) o.onInput();
     });
+    // 在光标处插一个换行, 兼容 textarea(群聊) 与 contenteditable(控制台)。
+    function insertNewline() {
+      if (rich) {
+        // execCommand 会正确处理行尾占位 <br>, 手插单个 <br> 在行尾常被浏览器折叠
+        input.focus();
+        let done = false;
+        try { done = document.execCommand('insertLineBreak'); } catch (e) { /* 退化到手动插 <br> */ }
+        if (!done) {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount) {
+            const r = sel.getRangeAt(0);
+            r.deleteContents();
+            const br = document.createElement('br');
+            r.insertNode(br);
+            r.setStartAfter(br); r.collapse(true);
+            sel.removeAllRanges(); sel.addRange(r);
+          } else {
+            input.appendChild(document.createElement('br'));
+          }
+        }
+      } else {
+        const start = input.selectionStart, end = input.selectionEnd;
+        input.value = input.value.slice(0, start) + '\n' + input.value.slice(end);
+        input.setSelectionRange(start + 1, start + 1);
+      }
+      grow();
+      if (o.onInput) o.onInput();
+    }
     input.addEventListener('keydown', function (e) {
       // 输入法组字时的回车是"确认候选词", 不能当发送
       if (e.isComposing || e.keyCode === 229) return;
+      // Ctrl/Cmd+Enter 统一换行(两页一致, 优先级高于 @/命令弹窗与发送)
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        insertNewline();
+        return;
+      }
       if (o.onKey && o.onKey(e)) return;
       if (!enterToSend || e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
       e.preventDefault();
@@ -202,42 +326,115 @@ window.JZ = (function () {
     });
     send.addEventListener('click', function () { if (o.onSend) o.onSend(); });
 
-    if (o.imgBtn && o.file) {
-      o.imgBtn.addEventListener('click', function () { o.file.click(); });
+    if (o.file) {
       o.file.addEventListener('change', function () {
         if (o.onFiles && o.file.files && o.file.files.length) o.onFiles(o.file.files);
-        o.file.value = '';            // 同一张图连选两次也要能触发 change
+        o.file.value = '';            // 同一个文件连选两次也要能触发 change
       });
-      if (o.imgList) {
-        o.imgList.addEventListener('click', function (e) {
-          const b = e.target.closest ? e.target.closest('[data-del]') : null;
-          if (b && o.onDelImg) o.onDelImg(Number(b.dataset.del));
+      // ⚠ 按钮/菜单要从 o.file 往上找, 不能用 document.getElementById:
+      //   单页壳(spa.js)把各视图 keep-alive 在一起, #btnUpload/#upMenu 在 DOM 里有多份
+      //   (群聊一份、控制台一份…), getElementById 永远返回文档里的第一份 —— 于是在控制台
+      //   点 📎, 开合的却是群聊那份菜单(藏在 hidden 视图里), 看起来就是"点了没反应"。
+      //   #fUp 与 #upPick 是兄弟节点(都在 .jz-composer 里), closest('.jz-composer') 即可定位。
+      const host = o.file.closest('.jz-composer') || o.file.parentNode || document;
+      const menu = host.querySelector('#upMenu');
+      const btn = host.querySelector('#btnUpload');
+      // 老页面(整页时代)没有 .jz-composer 包裹时退化到全局查一次, 行为不变。
+      const menuEl = menu || document.getElementById('upMenu');
+      const btnEl = btn || document.getElementById('btnUpload');
+      const closeMenu = function () {
+        if (menuEl) menuEl.classList.add('hidden');
+        if (btnEl) btnEl.setAttribute('aria-expanded', 'false');
+      };
+      if (btnEl && menuEl) {
+        btnEl.addEventListener('click', function (e) {
+          e.stopPropagation();
+          const open = menuEl.classList.contains('hidden');
+          menuEl.classList.toggle('hidden', !open);
+          btnEl.setAttribute('aria-expanded', open ? 'true' : 'false');
         });
+        menuEl.addEventListener('click', function (e) {
+          const it = e.target && e.target.closest ? e.target.closest('[data-kind]') : null;
+          if (!it) return;
+          e.stopPropagation();
+          o.file.setAttribute('accept', fileAcceptOf(it.dataset.kind) || '*/*');
+          closeMenu();
+          o.file.click();
+        });
+        // 点菜单外面 / Esc 都关掉(与模型下拉同款交互)
+        document.addEventListener('click', function (e) {
+          if (e.target && e.target.closest && e.target.closest('#upMenu, #btnUpload')) return;
+          closeMenu();
+        });
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeMenu(); });
       }
-      input.addEventListener('paste', function (e) {
-        const items = (e.clipboardData && e.clipboardData.items) || [];
-        const files = [];
-        Array.prototype.forEach.call(items, function (it) {
-          if (it.kind === 'file' && /^image\//.test(it.type)) {
-            const f = it.getAsFile();
-            if (f) files.push(f);
-          }
-        });
-        if (files.length && o.onFiles) { e.preventDefault(); o.onFiles(files); }
-      });
-      root.addEventListener('dragover', function (e) { e.preventDefault(); });
-      root.addEventListener('drop', function (e) {
-        const files = e.dataTransfer && e.dataTransfer.files;
-        if (files && files.length && o.onFiles) { e.preventDefault(); o.onFiles(files); }
+    }
+    if (o.imgList && o.onDelImg) {
+      o.imgList.addEventListener('click', function (e) {
+        const b = e.target.closest ? e.target.closest('[data-del]') : null;
+        if (b) o.onDelImg(Number(b.dataset.del));
       });
     }
+    // 粘贴: 剪贴板里的图片**内联到光标处**, 不再进上方缩略图条 ——
+    // 这样"这段话配哪张图"在输入时就是明确的, 发送时按出现顺序还原(见 splitImgTokens / richEditorText)。
+    //   · 非 rich(textarea): o.onPasteImg(f, done) 自己插 {{img:N}} 占位符, done 只负责 grow。
+    //   · rich(contenteditable): o.onPasteImg(f, done) 自己插内联 chip, done 只负责 grow;
+    //     纯文本粘贴按纯文本插, 避免把外站 HTML 样式带进编辑器。
+    input.addEventListener('paste', function (e) {
+      const items = (e.clipboardData && e.clipboardData.items) || [];
+      const files = [];
+      Array.prototype.forEach.call(items, function (it) {
+        if (it.kind === 'file' && /^image\//.test(it.type)) {
+          const f = it.getAsFile();
+          if (f) files.push(f);
+        }
+      });
+      if (files.length && o.onFiles) {
+        e.preventDefault();
+        files.forEach(function (f) {
+          if (!o.onPasteImg) { o.onFiles([f]); return; }
+          // done 只做 grow: 占位符/chip 由页面侧 onPasteImg 自己插(修掉以前插两次的 bug)
+          o.onPasteImg(f, function () { grow(); });
+        });
+        return;
+      }
+      if (rich && !o.onKey) {
+        // contenteditable 纯文本粘贴: 取 text/plain, 手动插纯文本节点(外站富文本不进 DOM)
+        const txt = (e.clipboardData || window.clipboardData)
+          ? (e.clipboardData || window.clipboardData).getData('text/plain') : '';
+        e.preventDefault();
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount) {
+          const r = sel.getRangeAt(0);
+          r.deleteContents();
+          const node = document.createTextNode(txt);
+          r.insertNode(node);
+          r.setStartAfter(node); r.collapse(true);
+          sel.removeAllRanges(); sel.addRange(r);
+        } else {
+          input.appendChild(document.createTextNode(txt));
+        }
+        grow();
+        if (o.onInput) o.onInput();
+      }
+    });
+    root.addEventListener('dragover', function (e) { e.preventDefault(); });
+    root.addEventListener('drop', function (e) {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length && o.onFiles) { e.preventDefault(); o.onFiles(files); }
+    });
     grow();
     return {
       root: root, input: input, send: send,
       grow: grow,
-      clear: function () { input.value = ''; grow(); },
+      clear: function () {
+        if (rich) input.innerHTML = ''; else input.value = '';
+        grow();
+      },
       focus: function () { input.focus(); },
-      placeholder: function (s) { input.placeholder = s || hint; },
+      placeholder: function (s) {
+        if (rich) input.setAttribute('data-ph', s || hint); else input.placeholder = s || hint;
+      },
       disabled: function (v) { input.disabled = !!v; send.disabled = !!v; }
     };
   }
@@ -332,38 +529,105 @@ window.JZ = (function () {
     });
   }
 
-  // 极简 markdown: 代码块 / 行内代码 / 粗体 / 链接 / 裸 URL / 换行。
-  // 群聊里没必要上完整解析器, 但链接必须能被点(体验页快照就靠它)。
-  // 裸 URL 也要转: 模型经常直接吐 http://... 而不是 [文字](http://...), 不转就只能看不能点。
-  function md(s) {
-    const blocks = [];
-    const anchors = [];
-    let text = String(s == null ? '' : s);
-    text = text.replace(/```([\s\S]*?)```/g, function (_, code) {
-      blocks.push('<pre class="jz-code">' + esc(code.replace(/^\w*\n/, '')) + '</pre>');
-      return '\u0000' + (blocks.length - 1) + '\u0000';
-    });
-    text = esc(text);
-    text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
-    text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    // markdown 链接先占位: 否则下一步会把 href 里的 URL 再包一层 <a>
-    text = text.replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, function (_, label, href) {
-      const safe = /^(https?:\/\/|\/)/.test(href) ? href : '#';
-      anchors.push('<a href="' + safe + '" target="_blank" rel="noopener">' + label + '</a>');
-      return '\u0000L' + (anchors.length - 1) + '\u0000';
-    });
-    // 裸 URL: 排除中文/全角标点(URL 后面常紧跟"。"或"、"), 结尾的英文句读剥回文本
-    text = text.replace(/\bhttps?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/g, function (url) {
-      const m = url.match(/[.,;:!?)\]}]+$/);
-      const tail = m ? m[0] : '';
-      const href = tail ? url.slice(0, -tail.length) : url;
-      return '<a href="' + href + '" target="_blank" rel="noopener">' + href + '</a>' + tail;
-    });
-    text = text.replace(/\n/g, '<br>');
-    text = text.replace(/\u0000(\d+)\u0000/g, function (_, i) { return blocks[+i]; });
-    text = text.replace(/\u0000L(\d+)\u0000/g, function (_, i) { return anchors[+i]; });
-    return text;
+  // 标准 Markdown 渲染: 本地 vendored markdown-it (CommonMark + GFM 表格/列表/删除线等),
+  // 群聊与控制台共用这一套, 不再各自维护手写正则。模型输出不可信: html:false 转义原始 HTML,
+  // 且 markdown-it 默认拦 javascript:/data: 等危险链接; linkify 让裸 URL 可点。
+  // KaTeX 数学用 markdown-it 插件处理(块级 $$...$$ / 行内 $...$), 避开代码块里的 $ 误判,
+  // trust:false 防注入; 未加载 katex 时原样回落。
+  function mathHtml(tex, display) {
+    if (!window.katex || typeof katex.renderToString !== 'function')
+      return esc(display ? '$$' + tex + '$$' : '$' + tex + '$');
+    try {
+      const html = katex.renderToString(tex, {
+        displayMode: !!display,
+        throwOnError: false,
+        trust: false,
+        strict: 'ignore'
+      });
+      return display ? '<div class="jz-math">' + html + '</div>' : html;
+    } catch (e) {
+      return esc(display ? '$$' + tex + '$$' : '$' + tex + '$');
+    }
   }
+  function mathPlugin(mdEngine) {
+    // 块级 $$ 独占一行
+    mdEngine.block.ruler.before('fence', 'jz_math_block', function (state, startLine, endLine, silent) {
+      const pos = state.bMarks[startLine] + state.tShift[startLine];
+      const line = state.src.slice(pos, state.eMarks[startLine]);
+      if (line.trim() !== '$$') return false;
+      let next = startLine + 1;
+      for (; next < endLine; next++) {
+        const p = state.bMarks[next] + state.tShift[next];
+        if (state.src.slice(p, state.eMarks[next]).trim() === '$$') break;
+      }
+      if (next >= endLine) return false;
+      if (silent) return true;
+      const tok = state.push('jz_math_block', '', 0);
+      tok.content = state.getLines(startLine + 1, next, 0, false);
+      tok.map = [startLine, next + 1];
+      state.line = next + 1;
+      return true;
+    });
+    mdEngine.renderer.rules.jz_math_block = function (tokens, idx) {
+      return mathHtml(tokens[idx].content, true);
+    };
+    // 行内 $...$ (含同行的 $$...$$), 不跨行
+    mdEngine.inline.ruler.before('escape', 'jz_math_inline', function (state, silent) {
+      const pos = state.pos, src = state.src;
+      if (src.charCodeAt(pos) !== 36) return false;
+      const display = src.charCodeAt(pos + 1) === 36;
+      const dollar = display ? 2 : 1, start = pos + dollar;
+      let end = -1;
+      for (let i = start; i < src.length; i++) {
+        const c = src.charCodeAt(i);
+        if (c === 10) break;                       // 不跨行
+        if (c === 92) { i++; continue; }           // 跳过反斜杠转义
+        if (c === 36 && (!display || src.charCodeAt(i + 1) === 36)) { end = i; break; }
+      }
+      if (end <= start) return false;
+      if (!silent) {
+        const tok = state.push('jz_math_inline', '', 0);
+        tok.content = src.slice(start, end);
+        tok.display = display;
+      }
+      state.pos = end + dollar;
+      return true;
+    });
+    mdEngine.renderer.rules.jz_math_inline = function (tokens, idx) {
+      return mathHtml(tokens[idx].content, tokens[idx].display);
+    };
+  }
+  const MD_ENGINES = {};
+  function mdEngine(codeClass) {
+    if (MD_ENGINES[codeClass]) return MD_ENGINES[codeClass];
+    if (typeof window.markdownit !== 'function') return null;
+    const e = window.markdownit({ html: false, linkify: true, breaks: true, typographer: false });
+    // 代码块沿用各自视图的既有 class, 保持高亮/配色样式不变
+    e.renderer.rules.fence = function (tokens, idx) {
+      const t = tokens[idx];
+      const lang = (t.info || '').trim().split(/\s+/)[0];
+      return '<pre class="' + codeClass + '"><code' + (lang ? ' class="language-' + esc(lang) + '"' : '')
+        + '>' + esc(t.content.replace(/\n$/, '')) + '</code></pre>';
+    };
+    // 链接一律新标签页打开: 标准 <a href> 默认当前页, 站内 /space 链接会把 SPA 冲掉
+    const linkOpen = e.renderer.rules.link_open ||
+      function (tokens, idx, options, env, self) { return self.renderToken(tokens, idx, options); };
+    e.renderer.rules.link_open = function (tokens, idx, options, env, self) {
+      const t = tokens[idx];
+      t.attrSet('target', '_blank');
+      t.attrSet('rel', 'noopener noreferrer');
+      return linkOpen(tokens, idx, options, env, self);
+    };
+    mathPlugin(e);
+    MD_ENGINES[codeClass] = e;
+    return e;
+  }
+  function mdHtml(s, codeClass) {
+    const e = mdEngine(codeClass || 'jz-code');
+    if (!e) return esc(String(s == null ? '' : s));
+    return e.render(String(s == null ? '' : s).replace(/\r\n?/g, '\n'));
+  }
+  function md(s) { return mdHtml(s, 'jz-code'); }
 
   // 从正文里抽站内页面链接(/space/*.html), 给群聊渲染 iframe 预览卡片。
   // 纯呈现逻辑: 文件本身就在群空间里(agent 用 file_sync 推上去), 链接由 agent 按提示词
@@ -413,7 +677,10 @@ window.JZ = (function () {
     top.hidden = true;
   });
 
-  return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, pageLinks: pageLinks,
+  return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, mdHtml: mdHtml, pageLinks: pageLinks,
+    fileMenuHtml: fileMenuHtml, fileAcceptOf: fileAcceptOf, FILE_KINDS: FILE_KINDS,
+    kindMeta: kindMeta,
+    splitImgTokens: splitImgTokens, insertImgToken: insertImgToken,
     fileRow: fileRow, composer: composer, icon: icon, splitter: splitter,
     sessionKicked: sessionKicked, authFail: authFail, loginUrl: loginUrl };
 })();

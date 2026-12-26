@@ -29,7 +29,7 @@ JZByteArray::JZByteArray()
 {
 }
 
-JZByteArray::JZByteArray(const char *buffer, int len)
+JZByteArray::JZByteArray(const char *buffer, int64_t len)
     :m_vec(buffer, buffer + len)
 {    
 }
@@ -84,14 +84,14 @@ bool JZByteArray::isEmpty() const
     return (m_vec.size() == 0);
 }
 
-void JZByteArray::resize(int size)
+void JZByteArray::resize(int64_t size)
 {
-    m_vec.resize(size);
+    m_vec.resize((size_t)size);
 }
 
-void JZByteArray::resize(int size, char value)
+void JZByteArray::resize(int64_t size, char value)
 {
-    m_vec.resize(size,value);
+    m_vec.resize((size_t)size, value);
 }
 
 void JZByteArray::fill(char value)
@@ -99,12 +99,12 @@ void JZByteArray::fill(char value)
     std::fill(m_vec.begin(), m_vec.end(), value);
 }
 
-void JZByteArray::reserve(int size)
+void JZByteArray::reserve(int64_t size)
 {
-    m_vec.reserve(size);
+    m_vec.reserve((size_t)size);
 }
 
-void JZByteArray::remove(int offset, int size)
+void JZByteArray::remove(int64_t offset, int64_t size)
 {
     // 边界1：非法参数直接返回
     if (offset < 0 || size <= 0)
@@ -137,9 +137,9 @@ void JZByteArray::remove(int offset, int size)
     m_vec.resize(vec_sz - actual_del);
 }
 
-int JZByteArray::size() const
+int64_t JZByteArray::size() const
 {
-    return (int)m_vec.size();
+    return (int64_t)m_vec.size();
 }
 
 char *JZByteArray::data()
@@ -182,11 +182,11 @@ void JZByteArray::push_back(char ch)
     m_vec.push_back(ch);
 }
 
-void JZByteArray::append(const char *buffer, int len)
+void JZByteArray::append(const char *buffer, int64_t len)
 {
-    int n = size();
+    int64_t n = size();
     resize(n + len);
-    memcpy(m_vec.data() + n, buffer, len);
+    memcpy(m_vec.data() + n, buffer, (size_t)len);
 }
 
 void JZByteArray::append(const JZByteArray &buffer)
@@ -194,12 +194,12 @@ void JZByteArray::append(const JZByteArray &buffer)
     return append(buffer.data(), buffer.size());
 }
 
-JZByteArray JZByteArray::left(int size) const
+JZByteArray JZByteArray::left(int64_t size) const
 {
     return mid(0, size);
 }
 
-JZByteArray JZByteArray::mid(int start, int len) const
+JZByteArray JZByteArray::mid(int64_t start, int64_t len) const
 {
     if (len == -1)
         len = size() - start;
@@ -209,8 +209,8 @@ JZByteArray JZByteArray::mid(int start, int len) const
         len = size() - start;
 
     JZByteArray ret;
-    ret.m_vec.resize(len);
-    memcpy(ret.m_vec.data(), m_vec.data() + start, len);
+    ret.m_vec.resize((size_t)len);
+    memcpy(ret.m_vec.data(), m_vec.data() + start, (size_t)len);
     return ret;
 }
 
@@ -221,18 +221,18 @@ void JZByteArray::clear()
 
 JZByteArray str_toUtf8(const std::string &str)
 {
-    return JZByteArray(str.data(), (int)str.size());
+    return JZByteArray(str.data(), (int64_t)str.size());
 }
 
 std::string str_fromUtf8(const JZByteArray &buffer)
 {
-    return std::string(buffer.data(), buffer.size());
+    return std::string(buffer.data(), (size_t)buffer.size());
 }
 
 JZByteArray str_toLocal(const std::string &str)
 {
     std::string local_str = str_utf8_to_local(str);
-    return JZByteArray(local_str.data(), (int)local_str.size());
+    return JZByteArray(local_str.data(), (int64_t)local_str.size());
 }
 
 std::string str_fromLocal(const JZByteArray &buffer)
@@ -252,7 +252,7 @@ JZDebug operator<<(JZDebug d, const JZByteArray &bytes)
     if (bytes.size() <= MAX_PRINT)
     {
         // 小于等于30个字节，全部打印
-        for (int i = 0; i < bytes.size(); ++i)
+        for (int64_t i = 0; i < bytes.size(); ++i)
         {
             unsigned char c = static_cast<unsigned char>(bytes[i]);
             line += "0x";
@@ -265,10 +265,10 @@ JZDebug operator<<(JZDebug d, const JZByteArray &bytes)
     else
     {
         // 大于30个字节，打印前15个和后15个
-        int half = MAX_PRINT / 2;  // 15
+        const int64_t half = MAX_PRINT / 2;  // 15
 
         // 打印前15个
-        for (int i = 0; i < half; ++i)
+        for (int64_t i = 0; i < half; ++i)
         {
             unsigned char c = static_cast<unsigned char>(bytes[i]);
             line += hex[c >> 4];
@@ -280,7 +280,7 @@ JZDebug operator<<(JZDebug d, const JZByteArray &bytes)
         line += "... ";
 
         // 打印后15个
-        for (int i = bytes.size() - half; i < bytes.size(); ++i)
+        for (int64_t i = bytes.size() - half; i < bytes.size(); ++i)
         {
             unsigned char c = static_cast<unsigned char>(bytes[i]);
             line += hex[c >> 4];

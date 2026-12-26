@@ -11,7 +11,11 @@ public:
     {
         Files = 0x01,           // 列出文件
         Dirs = 0x02,            // 列出目录
-        NoDotAndDotDot = 0x04   // 不列出 "." 和 ".."
+        NoDotAndDotDot = 0x04,  // 不列出 "." 和 ".."
+        // 列出所有条目(含字符/块设备、符号链接、管道)。glob 展开要用:
+        // bash 的 glob 按目录项名字匹配, 不管类型; 单用 Files|Dirs 会把 /dev 下的
+        // 字符设备(如 pcie-rkep-*)漏掉, 导致 "ls /dev/xxx*" 匹配不到实际存在的设备。
+        AllEntries = 0x08
     };
 
     // 排序选项

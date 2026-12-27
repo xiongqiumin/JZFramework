@@ -1,7 +1,8 @@
 # 网络搜索（web_search）现状与选型
 
 > 2026-11-12 调研。结论先行：**必应 RSS 国内直连可用**（~6KB、10 条、链接直链），零依赖、无需
-> API Key，已在 `web_search` 里作为唯一默认源。关键前提：带 `setlang=zh-CN&cc=CN`、跟随 302。
+> API Key，作为 server `config.json` 的 `search.sources` 配置项下发；cli 不内置默认源，未配置搜索源则
+> 不注册 `web_search`。关键前提：带 `setlang=zh-CN&cc=CN`、跟随 302。
 > 本文记录现状、实测数据、可选方案与接入方式。
 >
 > ⚠ 2026-11-13 追加：必应会按 **TLS 握手指纹**把疑似 bot 的请求判为爬虫，命中后**照常返回 200、
@@ -18,7 +19,7 @@
 | 组件 | 位置 |
 |---|---|
 | 工具实现 | `binary/agent_tool/JZCodeTools.cpp` → `JZWebSearchTool` / `JZWebFetchTool` |
-| 默认搜索源 | `kBingRssSearchUrl`（`format=rss&count=15&setlang=zh-CN&cc=CN`），单一源 |
+| 搜索源 | server `config.json` 的 `search.sources`（如必应 RSS `format=rss&count=15&setlang=zh-CN&cc=CN`），经 `searchConfig` 下发；未配置不注册 `web_search` |
 | 结果解析 | `parseSearch()`（JSON / RSS 两条分支）→ `collectJsonResults()` / `collectRssResults()` |
 | 失败判定 | 只认**硬错误**：连接失败 / 非 2xx / 解析不出条目 → 报错。**不做查询词相关性启发式**（误判两头挨骂，见 §7） |
 | 工具注册 | `binary/agent_cli/JZAgentCliTask.cpp`（`allowNetworkTools` 为真时注册） |
@@ -66,7 +67,7 @@
 
 | 源 | 结果 | 说明 |
 |---|---|---|
-| **Bing RSS**（默认源） | ✅ 可用 | 直连 + 跟随 302 到 `cn.bing.com` + `setlang/cc`：`冬瓜` / `python asyncio` / `上海天气` 三次实测均 10 条全相关，体积仅 ~6KB |
+| **Bing RSS**（server 配置源 `bing-rss`） | ✅ 可用 | 直连 + 跟随 302 到 `cn.bing.com` + `setlang/cc`：`冬瓜` / `python asyncio` / `上海天气` 三次实测均 10 条全相关，体积仅 ~6KB |
 | **Bing HTML** | 已移除 | 曾作兜底（~105KB，10 条结果与 RSS 完全一致）；既然 RSS 一直可用，多一条解析路径只多一处会坏的地方，2026-11-12 删除（含 `jzParseBingHtmlResults` 与其单测） |
 | **百度** | ❌ 不适合自动化 | 无 cookie 直接 302；先访问首页拿 `BAIDUID` + Referer 后第一次 200，**第二次就 302 到 `wappass.baidu.com/...tuxing_v2`（图形验证码）**，且粘性 |
 | **搜狗** | ⚠️ 单次可用，限流严 | 浏览器 UA 下第 1–4 次（间隔 300ms）都是 200 / ~420KB / 1.3–1.5s；**第 5 次起**返回 200 + 3.5KB `antispider` 页，随后 302 到 `www.sogou.com/captcha/`；无 UA 时 200 但只有 5.4KB 提示页 |
@@ -218,7 +219,7 @@ DeepSeek 是 POST + JSON body + Bearer 鉴权，现有工具不支持，需要�
 ### 4.3 已删除：本地聚合服务（`web_search_server`）
 
 曾有一版 Python 聚合服务（包搜狗 + 限流 + 缓存 + 跳转还原），用于在默认源不可用时兜底。
-2026-11-12 确认**必应 RSS 直连可用**（已内置在 C++ 工具里）后删除：
+2026-11-12 确认**必应 RSS 直连可用**（作为配置源即可）后删除：
 它的核心价值是"绕开必应降级"，而那个前提本身是误判。
 
 需要缓存/限流时再回来参考它的设计（同 query 缓存 300s、全局 1.2s 间隔、验证页识别）；
@@ -228,7 +229,7 @@ DeepSeek 是 POST + JSON body + Bearer 鉴权，现有工具不支持，需要�
 
 ## 5. 推荐路线
 
-1. **已落地（默认）**：必应 RSS 单源，零依赖、无需 Key。三个必须记住的点：
+1. **已落地（server 配置源）**：必应 RSS 单源，零依赖、无需 Key。三个必须记住的点：
    - 带 `setlang=zh-CN&cc=CN`、请求头 `Accept-Language: zh-CN`；
    - 跟随 `www.bing.com → cn.bing.com` 的 302（`setRedirectPolicy(AllAllowed)`）；
    - **会偶发影子结果**（§2.1）：`item < 5` 时按重度降级处理，隔 1–2s 重试一次

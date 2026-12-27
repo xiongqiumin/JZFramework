@@ -995,7 +995,12 @@ void JZAgentCli::applySearchConfig(const jz_hub::SearchConfig &search)
     // 只影响之后拿到的任务; 正在跑的任务各自持有自己的 JZAgent, 不会被改到一半。
     if (search.sources.empty())
     {
-        jzWarning() << "server 下发的搜索源清单为空, 保留 cli 当前 web_search 配置";
+        m_config.webSearchSourceName.clear();
+        m_config.webSearchUrl.clear();
+        m_config.webSearchUser.clear();
+        m_config.webSearchPassword.clear();
+        m_config.webSearchInsecure = false;
+        agentLog("搜索源(server 下发): 空清单, 停用 web_search");
         return;
     }
     const jz_hub::SearchSource *want = nullptr;

@@ -370,7 +370,7 @@ private:
     void finishSearch(const std::shared_ptr<SearchCall> &ctx, bool ok, const std::string &text);
 
     JZNetworkAccessManager *m_net = nullptr;   // 非拥有，来自外部注入
-    std::string m_searchUrlTemplate;   // 搜索接口模板；构造函数默认内置 kBingRssSearchUrl，可 setSearchUrlTemplate 覆盖
+    std::string m_searchUrlTemplate;   // 搜索接口模板；由 setSearchUrlTemplate 注入，空 = 未配置搜索源
     std::string m_authHeader;          // "Basic <base64(user:password)>"，空 = 不鉴权
 
     std::map<int, std::shared_ptr<SearchCall>> m_calls;   // 在途调用：ctxId -> ctx

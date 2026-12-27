@@ -1658,15 +1658,17 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
             m_netMan->setSsl(ssl);
         }
 
-        // web_search: managed 模式下 searchUrl / Basic Auth 由 server 的 searchConfig 下发;
-        // 独立运行时才用 cli 配置里的 network.searchUrl, 都没配则回到内置必应 RSS。
-        auto *searchTool = new JZWebSearchTool();
+        // web_search: 搜索源只来自 server 的 searchConfig(managed) 或 cli 的 network.searchUrl(独立运行);
+        // 没配搜索源就不注册 web_search, 不回退到硬编码默认源。
         if (!m_config.webSearchUrl.empty())
+        {
+            auto *searchTool = new JZWebSearchTool();
             searchTool->setSearchUrlTemplate(m_config.webSearchUrl);
-        if (!m_config.webSearchUser.empty() || !m_config.webSearchPassword.empty())
-            searchTool->setBasicAuth(m_config.webSearchUser, m_config.webSearchPassword);
-        searchTool->setNetworkAccessManager(m_netMan);
-        addTool("web_search", searchTool);
+            if (!m_config.webSearchUser.empty() || !m_config.webSearchPassword.empty())
+                searchTool->setBasicAuth(m_config.webSearchUser, m_config.webSearchPassword);
+            searchTool->setNetworkAccessManager(m_netMan);
+            addTool("web_search", searchTool);
+        }
 
         auto *fetchTool = new JZWebFetchTool();
         fetchTool->setNetworkAccessManager(m_netMan);

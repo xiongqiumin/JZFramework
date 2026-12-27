@@ -2335,12 +2335,25 @@ void JZWebSearchTool::failOverSearch(const std::shared_ptr<SearchCall> &ctx, con
 void JZWebSearchTool::handleReply(const std::shared_ptr<SearchCall> &ctx, JZNetworkReply *reply)
 {
     JZNetworkReply::NetworkError err = reply->error();
+    const int code = reply->httpStatusCode();
     if (err != JZNetworkReply::NoError && err != JZNetworkReply::None)
     {
-        failOverSearch(ctx, ctx->currentUrl + ": " + reply->errorString());
+        // 非 2xx 时 JZNetworkReply 先报 HttpError, 不会走到下面的状态码分支;
+        // 响应体里可能带自建源的 {"error": "..."} 原因, 读出来一起报, 别只显示 HttpError 503。
+        string detail = reply->errorString();
+        if (code >= 400)
+        {
+            Json::Value errRoot;
+            Json::Reader errReader;
+            const string errBody = str_fromUtf8(reply->readAll());
+            if (errReader.parse(errBody, errRoot) && errRoot.isObject() &&
+                errRoot.isMember("error") && errRoot["error"].isString() &&
+                !errRoot["error"].asString().empty())
+                detail += " " + errRoot["error"].asString();
+        }
+        failOverSearch(ctx, ctx->currentUrl + ": " + detail);
         return;
     }
-    int code = reply->httpStatusCode();
     if (code < 200 || code >= 300)
     {
         string extra = (code == 0) ? "（无法连接，请检查网络/代理设置）" : string();

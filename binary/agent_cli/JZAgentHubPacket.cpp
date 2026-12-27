@@ -305,12 +305,12 @@ int JZHubPackFsReq::packetType() const
 
 void JZHubPackFsReq::saveToStream(JZDataStream &s) const
 {
-    s << reqId << op << body;
+    s << reqId << op << body << data;
 }
 
 void JZHubPackFsReq::loadFromStream(JZDataStream &s)
 {
-    s >> reqId >> op >> body;
+    s >> reqId >> op >> body >> data;
 }
 
 // ---- fsRes ----

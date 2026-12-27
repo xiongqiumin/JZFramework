@@ -1095,6 +1095,7 @@ function initChatPage() {
         else if (act === 'paste') pasteInto(CTX.isDir ? CTX.path : dirOf(CTX.path));
         else if (act === 'new-dir') openNewDlg('dir');
         else if (act === 'new-file') openNewDlg('file');
+        else if (act === 'upload') uploadInto(CTX.isDir ? CTX.path : dirOf(CTX.path));
         else if (act === 'rename') openRenameDlg(CTX.path);
         else if (act === 'delete') deleteEntry(CTX.path, CTX.isDir);
         else if (act === 'download') downloadWorkspaceFile(CTX.path);
@@ -1323,7 +1324,7 @@ function showCtxMenu(ev, path, isDir) {
   CTX.path = path || '';
   CTX.isDir = !!isDir;
   // "新建"只对目录有意义(在文件上新建是没道理的); "下载"只对文件有意义
-  m.querySelectorAll('[data-act="new-dir"],[data-act="new-file"],[data-sep]').forEach(el => {
+  m.querySelectorAll('[data-act="new-dir"],[data-act="new-file"],[data-act="upload"],[data-sep]').forEach(el => {
     if (CTX.isDir) el.removeAttribute('hidden');
     else el.setAttribute('hidden', '');
   });
@@ -1369,6 +1370,60 @@ function downloadWorkspaceFile(path) {
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+/* 文件树右键「上传文件…」: 把本地文件直接传到目标 cli 的工作区目录。
+   走 /api/fs/upload(与 /api/fs/raw 下载对称), 服务端经 fsReq write 在 cli 本机落盘。
+   单次上限 7MB(控制面单包 10MB 留余量); 同名文件覆盖前先确认。 */
+async function uploadInto(dir) {
+  if (!dir) return;
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.multiple = true;
+  inp.style.display = 'none';
+  document.body.appendChild(inp);
+  inp.onchange = async () => {
+    const files = Array.from(inp.files || []);
+    inp.remove();
+    if (!files.length) return;
+    const MAX = 7 * 1024 * 1024;
+    const existing = ((FS.nodes[dir] || {}).files || []).map(f => f.name);
+    let ok = 0, fail = 0;
+    for (const f of files) {
+      if (f.size > MAX) {
+        if (window.JzUI) JzUI.toast('「' + f.name + '」超过 7MB，暂不支持单次上传', 'warn');
+        fail++;
+        continue;
+      }
+      const name = String(f.name || 'file').replace(/[\\/:*?"<>|]/g, '_');
+      if (existing.indexOf(name) >= 0) {
+        let yes = true;
+        if (window.JzUI && JzUI.confirm)
+          yes = await JzUI.confirm('「' + name + '」已存在，覆盖吗？',
+                                   { title: '上传文件', okText: '覆盖' });
+        if (!yes) { fail++; continue; }
+      }
+      try {
+        const b64 = await readFileBase64(f);
+        const r = await postJson(api('fs/upload'), {
+          agentId: AG.id, root: workdir(), path: dir + '/' + name, data: b64
+        }, 60000);
+        if (!r.ok) throw new Error((r.json && r.json.error) || '上传失败');
+        ok++;
+      } catch (e) {
+        fail++;
+        if (window.JzUI) JzUI.toast('「' + name + '」上传失败：' + (e && e.message ? e.message : e), 'fail');
+      }
+    }
+    if (ok > 0) {
+      delete FS.nodes[dir];
+      await fsLoad(dir);
+      fsRender();
+    }
+    if (window.JzUI) JzUI.toast('上传完成：成功 ' + ok + (fail ? '，失败/跳过 ' + fail : ''),
+                                ok > 0 ? 'ok' : 'warn');
+  };
+  inp.click();
 }
 
 /* 主机列表「最近目录」右键菜单 */

@@ -155,6 +155,60 @@ bool readFile(const string &inputPath, int64_t maxBytes, string &data,
     return true;
 }
 
+bool writeFile(const string &inputRoot, const string &inputPath, const string &data,
+               int64_t offset, string &outPath, int64_t &size, string &error)
+{
+    error.clear();
+    outPath.clear();
+    size = 0;
+
+    const string root = codeNormalizePath(inputRoot);
+    const string path = codeNormalizePath(inputPath);
+    if (root.empty() || path.empty())
+    {
+        error = "缺少 root / path";
+        return false;
+    }
+    if (!pathInRoot(root, path) || path == root)
+    {
+        error = "只能写工作区内的文件\n工作区: " + root;
+        return false;
+    }
+    if (offset < 0)
+        offset = 0;
+
+    const string parent = parentDirOf(path);
+    if (parent.empty() || !JZFileInfo(parent).exists() || !JZFileInfo(parent).isDir())
+    {
+        error = "目标目录不存在: " + parent;
+        return false;
+    }
+
+    const JZFileInfo info(path);
+    const bool atOffset = offset > 0 && info.exists() && !info.isDir();
+    JZFile f;
+    if (!f.open(path, atOffset ? "r+b" : "wb"))
+    {
+        error = "打不开(权限?): " + path;
+        return false;
+    }
+    if (atOffset)
+        f.seek(offset);
+    const int64_t written = data.empty()
+        ? 0
+        : f.write(JZByteArray(data.data(), (int)data.size()));
+    f.close();
+    if (written != (int64_t)data.size())
+    {
+        error = "写入不完整: " + path;
+        return false;
+    }
+
+    size = (int64_t)JZFileInfo(path).size();
+    outPath = path;
+    return true;
+}
+
 bool create(const string &inputRoot, const string &inputDir, const string &name,
             bool isDir, string &outPath, string &error)
 {

@@ -356,7 +356,7 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         }
         else
         {
-            r = m_onFs(in->op, in->body);
+            r = m_onFs(in->op, in->body, in->data);
         }
 
         JZHubPackFsRes res;

@@ -1226,10 +1226,11 @@ void JZAgentCli::startServerLink()
         agentLog("taskInterrupt 未命中在跑任务: " + taskId);
     });
     // 管理台的文件树: 在**本机**执行 server 发来的文件操作, 结果原样带回
-    m_hub->setFsHandler([this](const std::string &op, const jz_hub::FsReqBody &body)
+    m_hub->setFsHandler([this](const std::string &op, const jz_hub::FsReqBody &body,
+                               const JZByteArray &data)
     {
         JZHubLink::FsResult r;
-        onHubFs(op, body, r);
+        onHubFs(op, body, data, r);
         return r;
     });
     m_hub->setStateHandler([this]()
@@ -1348,7 +1349,7 @@ void JZAgentCli::onHubReset(const std::string &scope)
 //   ⚠ 单包上限 10MB: read 仍截到 160KB, truncated 让前端知道"只给了一段"。
 // ---------------------------------------------------------------------------
 bool JZAgentCli::onHubFs(const std::string &op, const jz_hub::FsReqBody &body,
-                         JZHubLink::FsResult &out)
+                         const JZByteArray &data, JZHubLink::FsResult &out)
 {
     out = JZHubLink::FsResult();
     const std::string path = body.path;
@@ -1394,6 +1395,18 @@ bool JZAgentCli::onHubFs(const std::string &op, const jz_hub::FsReqBody &body,
         if (!JZFileOps::readFile(path, maxBytes, out.data, out.size, out.mtime, out.truncated,
                                  out.error, offset))
             return false;
+        out.ok = true;
+        return true;
+    }
+    if (op == "write")
+    {
+        // root 空 = 落到这台 cli 的工作区; 给 root 时由 JZFileOps 强制只写工作区内
+        const std::string root = body.root.empty() ? m_config.rootDir : body.root;
+        const std::string bytes(data.constData(), data.size());
+        if (!JZFileOps::writeFile(root, path, bytes, body.offset,
+                                  out.change.path, out.size, out.error))
+            return false;
+        out.change.kind = "file";
         out.ok = true;
         return true;
     }

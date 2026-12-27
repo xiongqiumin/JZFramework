@@ -133,6 +133,8 @@ public:
     { m_fs->onApiFs(client, req); }
     void onApiFsRaw(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_fs->onApiFsRaw(client, req); }
+    void onApiFsUpload(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_fs->onApiFsUpload(client, req); }
     void onApiFsCreate(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_fs->onApiFsCreate(client, req); }
     void onApiFsRename(JZHttpServerClient *client, const JZHttpRequest &req)

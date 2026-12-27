@@ -311,8 +311,9 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::string reqId;        // server 生成, 回包对应
-    std::string op;           // list / read / create / rename / delete
-    jz_hub::FsReqBody body;   // 各 op 的参数(见 JZAgentCli::onHubFsReq)
+    std::string op;           // list / read / write / create / rename / delete
+    jz_hub::FsReqBody body;   // 各 op 的参数(见 JZAgentCli::onHubFs)
+    JZByteArray data;         // op=write: 要写入的原始字节(与 fsRes 的 body 对称)
 };
 
 class JZHubPackFsRes : public JZNetPack

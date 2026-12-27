@@ -177,7 +177,8 @@ protected:
     // 清空全部用户的工作区监视(控制面掉线时调: 没人收就别继续扫盘)
     void clearWorkspaceWatches();
     // 远端文件操作(管理台文件树): server 只给 op + 强类型参数, 在**本机**执行
-    bool onHubFs(const std::string &op, const jz_hub::FsReqBody &body, JZHubLink::FsResult &out);
+    bool onHubFs(const std::string &op, const jz_hub::FsReqBody &body,
+                 const JZByteArray &data, JZHubLink::FsResult &out);
     std::vector<jz_hub::NodeInfo> nodesStruct() const;
 
     JZCliConfig m_config;

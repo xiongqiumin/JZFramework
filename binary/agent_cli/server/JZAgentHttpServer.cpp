@@ -175,8 +175,9 @@ JZ_ROUTE_HANDLER(ApiEventsHandler, onApiEvents)
 JZ_ROUTE_HANDLER(ApiAgentCardHandler, onApiAgentCard)
 JZ_ROUTE_HANDLER(ApiAgentSystemPromptHandler, onApiAgentSystemPrompt)
 JZ_ROUTE_HANDLER(ApiFsHandler, onApiFs)
-// 文件内容(原始字节), 见 onApiFsRaw 的注释
+// 文件内容(原始字节): raw=下载, upload=上传
 JZ_ROUTE_HANDLER(ApiFsRawHandler, onApiFsRaw)
+JZ_ROUTE_HANDLER(ApiFsUploadHandler, onApiFsUpload)
 JZ_ROUTE_HANDLER(ApiFsCreateHandler, onApiFsCreate)
 JZ_ROUTE_HANDLER(ApiFsRenameHandler, onApiFsRename)
 JZ_ROUTE_HANDLER(ApiFsDeleteHandler, onApiFsDelete)
@@ -751,6 +752,7 @@ bool JZAgentHttpServer::startHttp(string &error)
     m_http->addRoute("/api/agent/system-prompt", new ApiAgentSystemPromptHandler(this));
     m_http->addRoute("/api/fs", new ApiFsHandler(this));
     m_http->addRoute("/api/fs/raw", new ApiFsRawHandler(this));
+    m_http->addRoute("/api/fs/upload", new ApiFsUploadHandler(this));
     m_http->addRoute("/api/fs/create", new ApiFsCreateHandler(this));
     m_http->addRoute("/api/fs/rename", new ApiFsRenameHandler(this));
     m_http->addRoute("/api/fs/delete", new ApiFsDeleteHandler(this));

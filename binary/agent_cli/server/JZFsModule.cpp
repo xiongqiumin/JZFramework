@@ -82,7 +82,8 @@ JZFsModule::~JZFsModule()
 // ---------------------------------------------------------------------------
 bool JZFsModule::fsForward(const string &agentId, const string &op, const Json::Value &body,
                            JZHttpServerClient *client, const string &kind, string &error,
-                           const string &acceptEncoding, const PendingFs *pending)
+                           const string &acceptEncoding, const PendingFs *pending,
+                           const string &data)
 {
     error.clear();
 
@@ -119,6 +120,8 @@ bool JZFsModule::fsForward(const string &agentId, const string &op, const Json::
             return false;
         }
     }
+    if (!data.empty())
+        req.data = JZByteArray(data.data(), (int)data.size());
 
     PendingFs p = pending ? *pending : PendingFs();
     p.op = op;
@@ -222,6 +225,14 @@ void JZFsModule::onHubFsRes(const JZHubPackFsRes &res)
         jz_hub::FsListResult list;
         ds >> list;
         j = hubJsonOf(list);
+    }
+    else if (p.op == "write")
+    {
+        jz_hub::FsChangeResult change;
+        ds >> change;
+        j["ok"] = true;
+        j["path"] = change.path;
+        j["size"] = (Json::Int64)res.size;
     }
     else
     {
@@ -555,6 +566,97 @@ void JZFsModule::onApiFsRaw(JZHttpServerClient *client, const JZHttpRequest &req
 
     // 首段探总长, 后续 onRawChunk 按 Range/整文件续传, 全程不落中转文件
     fsRawFetch(p, 0, kFsRawProbe, &req);
+}
+
+// 上传: POST /api/fs/upload {agentId?, root?, path?, dir?, name?, offset?, data: "<base64>"}
+// 与 /api/fs/raw(下载)对称: 指定 agentId 就经 fsReq write 在 cli 本机落盘, 否则 server 本机直写。
+// 单次解码后上限 7MB(控制面单包 10MB 留余量); 更大文件由调用方按 offset 分块写。
+void JZFsModule::onApiFsUpload(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    SlowReqGuard slow("api/fs/upload");
+
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
+        return;
+    }
+
+    const string agentId = body.get("agentId", "").asString();
+    const string root = body.get("root", "").asString();
+    string path = body.get("path", "").asString();
+    if (path.empty())
+    {
+        const string dir = body.get("dir", root).asString();
+        const string name = body.get("name", "").asString();
+        if (dir.empty() || !JZFileOps::validEntryName(name))
+        {
+            respondJson(client, req, 400, Json::Value("缺少 path 或 dir/name 不合法"));
+            return;
+        }
+        path = dir + "/" + name;
+    }
+    const int64_t offset = body.get("offset", (Json::Int64)0).asInt64();
+    if (offset < 0)
+    {
+        respondJson(client, req, 400, Json::Value("offset 不能为负"));
+        return;
+    }
+
+    const string b64 = body.get("data", "").asString();
+    if (b64.size() > 10 * 1024 * 1024)
+    {
+        respondJson(client, req, 413, Json::Value("单次上传过大(上限 7MB)"));
+        return;
+    }
+    JZByteArray bytes = JZByteArray::fromBase64(JZByteArray(b64.data(), (int)b64.size()));
+    if (!b64.empty() && bytes.size() == 0)
+    {
+        respondJson(client, req, 400, Json::Value("data 不是合法的 base64"));
+        return;
+    }
+    if (bytes.size() > 7 * 1024 * 1024)
+    {
+        respondJson(client, req, 413, Json::Value("单次上传过大(上限 7MB)"));
+        return;
+    }
+
+    const string decoded(bytes.constData(), bytes.size());
+    if (!agentId.empty())
+    {
+        if (m_ctx->cliLink->connOf(agentId) == 0)
+        {
+            respondJson(client, req, 503, Json::Value("agent 不在线: " + agentId));
+            return;
+        }
+        body["path"] = path;
+        body["offset"] = (Json::Int64)offset;
+        string error;
+        if (!fsForward(agentId, "write", body, client, "json", error,
+                       req.header("Accept-Encoding"), nullptr, decoded))
+        {
+            respondJson(client, req, 503, Json::Value(error));
+        }
+        return;                     // 等 fsRes 回包(onHubFsRes)
+    }
+
+    if (root.empty())
+    {
+        respondJson(client, req, 400, Json::Value("缺少 root"));
+        return;
+    }
+    string outPath, error;
+    int64_t size = 0;
+    if (!JZFileOps::writeFile(root, path, decoded, offset, outPath, size, error))
+    {
+        respondJson(client, req, 400, Json::Value(error));
+        return;
+    }
+    Json::Value out(Json::objectValue);
+    out["ok"] = true;
+    out["path"] = outPath;
+    out["size"] = (Json::Int64)size;
+    respondJson(client, req, 200, out);
 }
 
 // 新建: POST /api/fs/create {agentId?, root, dir, name, kind}

@@ -29,7 +29,8 @@ public:
 
     // ---- 管理台文件树(仅 admin) ----
     void onApiFs(JZHttpServerClient *client, const JZHttpRequest &req);        // 目录浏览
-    void onApiFsRaw(JZHttpServerClient *client, const JZHttpRequest &req);     // 文件内容(原始字节)
+    void onApiFsRaw(JZHttpServerClient *client, const JZHttpRequest &req);     // 文件内容(原始字节, 下载)
+    void onApiFsUpload(JZHttpServerClient *client, const JZHttpRequest &req);  // 文件内容(原始字节, 上传)
     void onApiFsCreate(JZHttpServerClient *client, const JZHttpRequest &req);  // 新建目录/空文件
     void onApiFsRename(JZHttpServerClient *client, const JZHttpRequest &req);  // 改名
     void onApiFsDelete(JZHttpServerClient *client, const JZHttpRequest &req);  // 删除(递归)
@@ -96,7 +97,8 @@ private:
     bool fsForward(const std::string &agentId, const std::string &op, const Json::Value &body,
                    JZHttpServerClient *client, const std::string &kind, std::string &error,
                    const std::string &acceptEncoding = std::string(),
-                   const PendingFs *pending = nullptr);
+                   const PendingFs *pending = nullptr,
+                   const std::string &data = std::string());
     // 拉一块工作区文件: 经 fsRoute(指定 agent 走网络, 否则本机直读), 结果进 onRawChunk
     void fsRawFetch(PendingFs &p, int64_t offset, int64_t maxBytes, const JZHttpRequest *req);
     // raw 分块续传: 收到一段后决定继续拉下一段还是回最终 HTTP 响应

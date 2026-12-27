@@ -75,7 +75,8 @@ public:
         int64_t mtime = 0;
         bool truncated = false;        // read: 只给了前一段(包上限)
     };
-    typedef std::function<FsResult(const std::string &op, const jz_hub::FsReqBody &body)> FsHandler;
+    typedef std::function<FsResult(const std::string &op, const jz_hub::FsReqBody &body,
+                                   const JZByteArray &data)> FsHandler;
     void setFsHandler(FsHandler h) { m_onFs = std::move(h); }
 
     explicit JZHubLink(const Config &config, JZObject *parent = nullptr);

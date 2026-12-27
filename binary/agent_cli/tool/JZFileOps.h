@@ -51,6 +51,11 @@ bool readFile(const std::string &path, int64_t maxBytes, std::string &data,
               int64_t &size, int64_t &mtime, bool &truncated, std::string &error,
               int64_t offset = 0);
 
+// 写文件原始字节: 目标必须在 root 之内; offset=0 覆盖/新建, offset>0 从指定位置写入(分块上传)。
+// 二进制安全; outPath = 落地完整路径, size = 写完后文件总大小。
+bool writeFile(const std::string &root, const std::string &path, const std::string &data,
+               int64_t offset, std::string &outPath, int64_t &size, std::string &error);
+
 // 新建/改名/删除: 目标必须在 root 之内(root 本身也算)。
 bool create(const std::string &root, const std::string &dir, const std::string &name,
             bool isDir, std::string &outPath, std::string &error);

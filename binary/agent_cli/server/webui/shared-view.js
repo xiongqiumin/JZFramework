@@ -717,13 +717,13 @@ async function purgeGoalSaved() {
     if (GOAL_MAX_SETTING_OLD in d) await saveUserSetting(GOAL_MAX_SETTING_OLD, null, true);
   } catch (e) { /* 服务端清不掉就算了 */ }
 }
-/* Goal 弹窗的模型下拉: 候选与主界面一致, 默认跟随当前所选(不另存, 一次填一次用) */
+/* Goal 弹窗的模型下拉: 第一项固定为"默认(跟随配置)", 之后才是候选配置;
+   每次打开都从默认开始, 不预选主界面当前模型, 也不另存(一次填一次用)。 */
 function renderGoalModelOptions() {
   const sel = $('fGoalModel');
   if (!sel) return;
-  const saved = selectedModel();
   sel.innerHTML = [''].concat(modelOptions()).map(n =>
-    '<option value="' + esc(n) + '"' + (n === saved ? ' selected' : '') + '>'
+    '<option value="' + esc(n) + '"' + (n === '' ? ' selected' : '') + '>'
     + (n ? esc(n) : '默认（跟随配置）') + '</option>').join('');
 }
 async function openSettings() {

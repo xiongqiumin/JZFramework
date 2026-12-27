@@ -762,6 +762,7 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 }
 .cs-queue__op:hover { color: var(--jz-text); background: var(--jz-panel-2); border-color: var(--jz-border); }
 .cs-queue__op:disabled { opacity: .35; cursor: default; }
+.cs-queue__op--interject { width: auto; padding: 0 7px; font-size: 12px; color: var(--jz-accent); }
 
 /* 输入区 */
 .cs-composer { padding: var(--jz-sp-2) var(--jz-sp-4) var(--jz-sp-3); }

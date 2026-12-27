@@ -4793,12 +4793,16 @@ void JZChatModule::flushTaskMissInputs(const string &taskId, const string &onlyT
     JZAgentCliServer::TaskRecord *r = m_ctx->cliLink->findTask(taskId);
     if (!r)
         return;
-    const string botKey = r->billing.isObject() ? r->billing.get("botKey", "").asString() : "";
+    // 只有群聊来源任务链才带 bot; 控制台插队的 miss 补提交走普通任务, 别塞个 agentId 当 bot。
     string botId;
-    const size_t hash = botKey.find('#');
-    botId = hash != string::npos ? botKey.substr(hash + 1) : botKey;
-    if (botId.empty())
-        botId = r->agentId;
+    if (r->origin == "chat")
+    {
+        const string botKey = r->billing.isObject() ? r->billing.get("botKey", "").asString() : "";
+        const size_t hash = botKey.find('#');
+        botId = hash != string::npos ? botKey.substr(hash + 1) : botKey;
+        if (botId.empty())
+            botId = r->agentId;
+    }
 
     vector<string> texts;
     if (!onlyText.empty())
@@ -4816,7 +4820,8 @@ void JZChatModule::flushTaskMissInputs(const string &taskId, const string &onlyT
     {
         Json::Value body(Json::objectValue);
         body["agentId"] = r->agentId;
-        body["bot"] = botId;
+        if (!botId.empty())
+            body["bot"] = botId;
         body["taskId"] = taskId;
         body["contextId"] = r->contextId;
         body["submitter"] = r->submitterId;

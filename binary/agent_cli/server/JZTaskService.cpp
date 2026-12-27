@@ -306,6 +306,12 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
             ls.readMemberDefault("body", lm.body, string());
             submit.body.llm = JZOptional<jz_hub::LlmModel>::Some(lm);
         }
+        // 任务附件(随任务下发, cli 在启动 agent 前同步落盘)
+        if (body.isMember("uploads") && body["uploads"].isArray())
+        {
+            JZJsonStream us(&body["uploads"]);
+            us >> submit.body.uploads;
+        }
     }
     return hubPackSendable(&submit);
 }
@@ -618,6 +624,25 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
     //   但中间这一层没转, 模型只看到文字(2026-11-12 实测: 模型跑去 workspace 里找文件猜内容)。
     if (!images.isNull())
         cliBody["images"] = images;
+    // 控制台对话附件([{name, data}]): 随任务下发, 由 server 分配 taskId 后
+    // cli 在启动 agent 前同步落到 <工作区>/.jzagent/upload/<taskId>/。
+    if (body.isMember("uploads") && body["uploads"].isArray())
+    {
+        const Json::Value &uploads = body["uploads"];
+        for (Json::ArrayIndex i = 0; i < uploads.size(); ++i)
+        {
+            const string b64 = uploads[i].get("data", "").asString();
+            if (b64.size() > 10 * 1024 * 1024 ||
+                JZByteArray::fromBase64(JZByteArray(b64.data(), (int)b64.size())).size()
+                    > 7 * 1024 * 1024)
+            {
+                error = "附件 " + uploads[i].get("name", "").asString() + " 超过 7MB，不能上传";
+                ack["error"] = error;
+                return 413;
+            }
+        }
+        cliBody["uploads"] = uploads;
+    }
     // 不向 cli 下发 verify_cmd / verify_script / verify_timeout / max_verify_rounds:
     // HTTP 与 server 通信不携带任意执行命令; 本地直接 API(benchmark)仍保留验证能力。
     if (!wantModel.empty())
@@ -1345,6 +1370,82 @@ void JZTaskService::onApiTasks(JZHttpServerClient *client, const JZHttpRequest &
     if (code == 200)
         return;   // 同步模式: 回包在 taskEnd / done 时发出
     respondJson(client, req, code, ack);
+}
+
+// 控制台队列「插话」: 与 POST /api/tasks 同参数(需 taskId/agentId/text 或 message.parts[0].text),
+// 但在任务还在跑时直接发 HubPack_taskInput -> cli 的 JZAgent::addPendingRequest(不打断当前轮、
+// 不等当前任务结束再开一轮)。若刚好 cli 已结束/掉线, 不报错, 降级成同一 taskId 的普通「接着说」。
+// 还有一种竞态: 包发出后 cli 才发现任务已结束 -> cli 回 taskInputMiss, 由 chat 的
+// onHubTaskInputMiss / flushTaskMissInputs 补一次 recordContinue, 同样不报错。
+void JZTaskService::onApiTaskInterject(JZHttpServerClient *client, const JZHttpRequest &req)
+{
+    if (!requirePost(client, req))
+        return;
+
+    Json::Value body;
+    if (!parseJsonText(string(req.body().data(), req.body().size()), body) || !body.isObject())
+    {
+        respondJson(client, req, 400, Json::Value("body 必须是 JSON 对象"));
+        return;
+    }
+    stripVerifyFields(body);
+    {
+        const JZChatSession sess = m_srv->auth()->sessionOf(req);
+        if (sess.valid)
+            body["submitter"] = sess.userId;
+    }
+    const string taskId = body.get("taskId", "").asString();
+    const string agentId = body.get("agentId", "").asString();
+    string text = body.get("text", "").asString();
+    if (text.empty() && body["message"]["parts"].isArray() && body["message"]["parts"].size())
+        text = body["message"]["parts"][0].get("text", "").asString();
+    if (taskId.empty() || agentId.empty() || text.empty())
+    {
+        respondJson(client, req, 400, Json::Value("插话需要 agentId / taskId / text"));
+        return;
+    }
+
+    JZAgentCliServer::TaskRecord *r = m_ctx->cliLink->findTask(taskId);
+    const uint64_t conn = m_ctx->cliLink->connOf(agentId);
+    if (r && conn != 0 && r->agentId == agentId && isWorkingState(r->state))
+    {
+        JZHubPackTaskInput input;
+        input.taskId = taskId;
+        input.text = text;
+        if (m_ctx->cliLink->sendPack(conn, &input))
+        {
+            Json::Value ack(Json::objectValue);
+            ack["ok"] = true;
+            ack["id"] = taskId;
+            ack["interjected"] = true;
+            respondJson(client, req, 200, ack);
+            return;
+        }
+    }
+
+    // cli 刚好结束(或尚未接单/已掉线): 不把这句丢掉, 也不给前端报错, 转普通「接着说」补上。
+    body.removeMember("text");
+    body["message"] = Json::Value(Json::objectValue);
+    body["message"]["role"] = "ROLE_USER";
+    Json::Value parts(Json::arrayValue);
+    Json::Value part(Json::objectValue);
+    part["text"] = text;
+    parts.append(part);
+    body["message"]["parts"] = parts;
+    Json::Value ack(Json::objectValue);
+    string error;
+    const int code = submitTask(body, nullptr, ack, error, "user");
+    if (code >= 400)
+    {
+        Json::Value e(Json::objectValue);
+        e["ok"] = false;
+        e["error"] = error;
+        respondJson(client, req, 200, e);   // 交给前端走普通提交兜底, 不弹插话失败
+        return;
+    }
+    ack["ok"] = true;
+    ack["interjected"] = false;
+    respondJson(client, req, 200, ack);
 }
 
 void JZTaskService::onApiTaskList(JZHttpServerClient *client, const JZHttpRequest &req)

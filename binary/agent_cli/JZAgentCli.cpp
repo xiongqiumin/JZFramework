@@ -580,6 +580,62 @@ void JZAgentCli::submitTask(const jz_hub::TaskSubmitBody &req,
         if (respond) respond(e);
         return;
     }
+    // 控制台对话附件: server 已分配 taskId, 任务启动前同步落到 <工作区>/.jzagent/upload/<taskId>/。
+    // 目录按需创建(.jzagent 不是总存在), 与文件树右键上传的固定路径模式分开。
+    if (!req.uploads.empty())
+    {
+        if (taskId.empty() || !JZFileOps::validEntryName(taskId))
+        {
+            jz_hub::TaskEndResult e;
+            e.status = "failed";
+            e.error = "任务附件上传失败: taskId 不合法";
+            if (respond) respond(e);
+            return;
+        }
+        const std::string dir = root + "/.jzagent/upload/" + taskId;
+        JZDir mk;
+        if (!mk.mkpath(dir))
+        {
+            jz_hub::TaskEndResult e;
+            e.status = "failed";
+            e.error = "创建上传目录失败: " + dir;
+            if (respond) respond(e);
+            return;
+        }
+        for (const auto &f : req.uploads)
+        {
+            if (!JZFileOps::validEntryName(f.name))
+            {
+                jz_hub::TaskEndResult e;
+                e.status = "failed";
+                e.error = "附件名不合法: " + f.name;
+                if (respond) respond(e);
+                return;
+            }
+            JZByteArray raw = JZByteArray::fromBase64(
+                JZByteArray(f.data.data(), (int)f.data.size()));
+            if (f.data.size() > 10 * 1024 * 1024 || raw.size() > 7 * 1024 * 1024)
+            {
+                jz_hub::TaskEndResult e;
+                e.status = "failed";
+                e.error = "附件 " + f.name + " 超过 7MB，不能上传";
+                if (respond) respond(e);
+                return;
+            }
+            std::string outPath, error;
+            int64_t size = 0;
+            if (!JZFileOps::writeFile(root, dir + "/" + f.name,
+                                      std::string(raw.constData(), raw.size()), 0,
+                                      outPath, size, error))
+            {
+                jz_hub::TaskEndResult e;
+                e.status = "failed";
+                e.error = "附件落盘失败: " + error;
+                if (respond) respond(e);
+                return;
+            }
+        }
+    }
     JZCliBotConfig botCfg;
     const bool hasBot = resolveBot(req, botCfg);
     const JZCliBotConfig *bot = hasBot ? &botCfg : nullptr;
@@ -1194,16 +1250,20 @@ void JZAgentCli::startServerLink()
     });
     m_hub->setTaskCancelHandler([this](const std::string &taskId) { onHubTaskCancel(taskId); });
     m_hub->setResetHandler([this](const std::string &scope) { onHubReset(scope); });
-    // 群聊插队(普通排队): addPendingRequest —— 随工具/回复完成后一起提交, 不打断当前轮。
-    // 未命中在跑任务(竞态窗口, 任务已结束/未开始)不丢弃: 回传 server, 由它补 recordContinue。
+    // 群聊/控制台插队(普通排队): addPendingRequest —— 随工具/回复完成后一起提交, 不打断当前轮。
+    // 落一条 user_msg 事件让控制台会话区也能看到这句(server 端不重复写, 未命中时由
+    // taskInputMiss 的 recordContinue 补写)。未命中在跑任务(竞态窗口, 任务已结束/未开始)
+    // 不丢弃也不报错: 回传 server, 由它补 recordContinue。
     m_hub->setTaskInputHandler([this](const std::string &taskId, const std::string &text)
     {
         for (JZAgentCliTask *w : m_tasks)
         {
-            if (w->taskId() == taskId && w->busy())
+            if (w->taskId() == taskId && w->busy() && w->agent())
             {
-                if (w->agent())
-                    w->agent()->addPendingRequest(text);
+                w->agent()->addPendingRequest(text);
+                jz_hub::TaskEventData d;
+                d.text = text;
+                w->pushEvent("user_msg", d);
                 return;
             }
         }
@@ -1404,6 +1464,40 @@ bool JZAgentCli::onHubFs(const std::string &op, const jz_hub::FsReqBody &body,
         const std::string root = body.root.empty() ? m_config.rootDir : body.root;
         const std::string bytes(data.constData(), data.size());
         if (!JZFileOps::writeFile(root, path, bytes, body.offset,
+                                  out.change.path, out.size, out.error))
+            return false;
+        out.change.kind = "file";
+        out.ok = true;
+        return true;
+    }
+    if (op == "upload")
+    {
+        // 上传固定落在本机工作区的 .jzagent/upload/<taskId>/ 下: 目录按需创建, 不由调用方指定路径。
+        // defaultDir 复用为 taskId(单层合法名, 空 = 直接落在 upload/ 根)。
+        const std::string root = m_config.rootDir;
+        const std::string taskId = body.defaultDir;
+        const std::string name = body.name;
+        if (!taskId.empty() && !JZFileOps::validEntryName(taskId))
+        {
+            out.error = "taskId 不合法: " + taskId;
+            return false;
+        }
+        if (!JZFileOps::validEntryName(name))
+        {
+            out.error = "文件名不合法: " + name;
+            return false;
+        }
+        std::string dir = root + "/.jzagent/upload";
+        if (!taskId.empty())
+            dir += "/" + taskId;
+        JZDir mk;
+        if (!mk.mkpath(dir))
+        {
+            out.error = "创建上传目录失败: " + dir;
+            return false;
+        }
+        const std::string bytes(data.constData(), data.size());
+        if (!JZFileOps::writeFile(root, dir + "/" + name, bytes, body.offset,
                                   out.change.path, out.size, out.error))
             return false;
         out.change.kind = "file";

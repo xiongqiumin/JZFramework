@@ -226,7 +226,7 @@ void JZFsModule::onHubFsRes(const JZHubPackFsRes &res)
         ds >> list;
         j = hubJsonOf(list);
     }
-    else if (p.op == "write")
+    else if (p.op == "write" || p.op == "upload")
     {
         jz_hub::FsChangeResult change;
         ds >> change;
@@ -582,10 +582,13 @@ void JZFsModule::onApiFsUpload(JZHttpServerClient *client, const JZHttpRequest &
         return;
     }
 
+    // 两种类型: kind="task" = 任务上传(落 cli 工作区 .jzagent/upload/<taskId>/);
+    // 其余(默认 / "path") = 固定路径上传(文件树右键, 按 path/root 落盘)。
+    const string uploadKind = body.get("kind", "").asString();
     const string agentId = body.get("agentId", "").asString();
     const string root = body.get("root", "").asString();
     string path = body.get("path", "").asString();
-    if (path.empty())
+    if (uploadKind != "task" && path.empty())
     {
         const string dir = body.get("dir", root).asString();
         const string name = body.get("name", "").asString();
@@ -622,6 +625,48 @@ void JZFsModule::onApiFsUpload(JZHttpServerClient *client, const JZHttpRequest &
     }
 
     const string decoded(bytes.constData(), bytes.size());
+
+    // 任务上传(kind="task"): 固定落 <cli rootDir>/.jzagent/upload/<taskId>/<name>,
+    // 目录由 cli 按需创建, 不接受调用方指定路径。
+    if (uploadKind == "task")
+    {
+        const string taskId = body.get("taskId", "").asString();
+        if (taskId.empty() || !JZFileOps::validEntryName(taskId))
+        {
+            respondJson(client, req, 400, Json::Value("taskId 不合法"));
+            return;
+        }
+        string agent = agentId;
+        if (agent.empty() && m_ctx->cliLink->onlineCount() == 1)
+            agent = m_ctx->cliLink->onlineByConn().begin()->second.agentId;
+        if (agent.empty())
+        {
+            respondJson(client, req, 400, Json::Value("缺少 agentId"));
+            return;
+        }
+        const string name = body.get("name", "").asString();
+        if (!JZFileOps::validEntryName(name))
+        {
+            respondJson(client, req, 400, Json::Value("name 不合法"));
+            return;
+        }
+        if (m_ctx->cliLink->connOf(agent) == 0)
+        {
+            respondJson(client, req, 503, Json::Value("agent 不在线: " + agent));
+            return;
+        }
+        body["defaultDir"] = taskId;   // cli 侧复用为 taskId
+        body["name"] = name;
+        body["offset"] = (Json::Int64)offset;
+        string error;
+        if (!fsForward(agent, "upload", body, client, "json", error,
+                       req.header("Accept-Encoding"), nullptr, decoded))
+        {
+            respondJson(client, req, 503, Json::Value(error));
+        }
+        return;                     // 等 fsRes 回包(onHubFsRes)
+    }
+
     if (!agentId.empty())
     {
         if (m_ctx->cliLink->connOf(agentId) == 0)

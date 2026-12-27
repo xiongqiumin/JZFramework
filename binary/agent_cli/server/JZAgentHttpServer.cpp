@@ -83,6 +83,19 @@ private:
     JZAgentHttpServer *m_s;
 };
 
+// 控制台队列「插话」(POST /api/tasks/interject)
+class ApiTaskInterjectHandler : public JZHttpHandler
+{
+public:
+    explicit ApiTaskInterjectHandler(JZAgentHttpServer *s) : m_s(s) {}
+    void handle(JZHttpServerClient *c, const JZHttpRequest &r) override
+    {
+        m_s->onApiTaskInterject(c, r);
+    }
+private:
+    JZAgentHttpServer *m_s;
+};
+
 class ApiTaskDetailHandler : public JZHttpHandler
 {
 public:
@@ -739,6 +752,7 @@ bool JZAgentHttpServer::startHttp(string &error)
 
     // ---- 管理 API(精确路由, 优先于兜底) ----
     m_http->addRoute("/api/status", new ApiStatusHandler(this));
+    m_http->addRoute("/api/tasks/interject", new ApiTaskInterjectHandler(this));
     m_http->addRoute("/api/tasks/cancel", new ApiTaskCancelHandler(this));
     m_http->addRoute("/api/tasks/ignore-context-hash", new ApiTaskIgnoreContextHashHandler(this));
     m_http->addRoute("/api/tasks/delete", new ApiTaskDeleteHandler(this));

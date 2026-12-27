@@ -44,6 +44,8 @@ public:
 
     // ---- 路由处理器 ----
     void onApiTasks(JZHttpServerClient *client, const JZHttpRequest &req);
+    // 控制台队列「插话」: 直接转 cli 的 addPendingRequest; cli 已结束则降级成普通「接着说」
+    void onApiTaskInterject(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiTaskList(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiTaskDetail(JZHttpServerClient *client, const JZHttpRequest &req);
     void onApiTaskCancel(JZHttpServerClient *client, const JZHttpRequest &req);

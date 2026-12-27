@@ -108,6 +108,8 @@ public:
 
     void onApiTasks(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_task->onApiTasks(client, req); }
+    void onApiTaskInterject(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_task->onApiTaskInterject(client, req); }
     void onApiTaskList(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_task->onApiTaskList(client, req); }
     void onApiTaskDetail(JZHttpServerClient *client, const JZHttpRequest &req)

@@ -166,6 +166,12 @@ message BotPackage
     BotConfig bot;
     repeated BotFile files;
 }
+// 控制台对话附件随任务下发: server 分配 taskId 后由 cli 落到 <工作区>/.jzagent/upload/<taskId>/
+message TaskUploadFile
+{
+    string name;
+    string data;       // 裸 base64(不含 data: 前缀)
+}
 message TaskSubmitBody
 {
     string prompt;
@@ -200,6 +206,7 @@ message TaskSubmitBody
     // 本次任务实际用的模型端点(server 从号池借号后填): 端点 + token + 上下文窗口 + 能力。
     // 有它就以它为准; 没有 = 回落到 cli 自己的模型清单(只有测试 / 独立运行才会这样)。
     optional LlmModel llm;
+    repeated TaskUploadFile uploads;
 }
 
 // ---- TaskEvent.data (按 type 分字段, 全部可选) ----

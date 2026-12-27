@@ -440,7 +440,7 @@ async function postJson(url, body, timeoutMs) {
   if (!r.ok) authDenied(r.status, j);
   return { ok: r.ok, json: j };
 }
-async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images, media, modelName, verifyMode, maxVerifyRounds }) {
+async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images, media, uploads, modelName, verifyMode, maxVerifyRounds, url }) {
   const body = {
     agentId,
     message: { role: 'ROLE_USER', parts: [{ text: prompt }] },
@@ -458,11 +458,16 @@ async function sendMessage({ agentId, prompt, contextId, taskId, rootDir, images
   if (contextId) body.contextId = contextId;
   // 工作目录(网页上切换): 服务端记成这条任务的 project, cli 按它挑执行环境
   if (rootDir) { body.rootDir = rootDir; body.project = rootDir; }
+  // 附件同步落盘到 cli 工作区的 .jzagent/upload/<server 分配的 taskId>/
+  if (uploads && uploads.length) body.uploads = uploads;
   // 「接着说」: 复用这条任务的 taskId, 后端把这一轮追加进同一条记录
   if (taskId) body.taskId = taskId;
-  const r = await postJson(api('tasks'), body);
+  // 插话: 服务端直接取 text 下发 HubPack_taskInput(cli addPendingRequest)
+  if (url === 'tasks/interject') body.text = prompt;
+  const r = await postJson(api(url || 'tasks'), body);
   if (!r.ok) return { ok: false, error: r.json.error || '下发失败' };
-  return { ok: true, id: r.json.id, contextId: r.json.contextId };
+  return { ok: true, id: r.json.id, contextId: r.json.contextId,
+           interjected: !!(r.json && r.json.interjected) };
 }
 async function cancelTask(id) {
   const r = await postJson(api('tasks/cancel?id=' + encodeURIComponent(id)), {});
@@ -1289,12 +1294,35 @@ async function pumpSendQueue(owner) {
   await submitOne(q);
 }
 
+/* 控制台对话上传: 把本次图片(同时直传多模态)与文件组装成 [{name, data}] 随任务提交,
+   由 server 分配 taskId 后经控制面让 cli 落到 <工作区>/.jzagent/upload/<taskId>/,
+   任务开跑前落盘完成。客户端不预分配 id, 也不单独发上传请求。 */
+function taskUploads(item) {
+  const files = [];
+  (item.images || []).forEach((src, i) => {
+    if (typeof src !== 'string' || src.indexOf(',') < 0) return;
+    const mime = (src.slice(0, src.indexOf(',')).match(/data:image\/([a-zA-Z0-9.+-]+)/) || [])[1] || 'png';
+    const ext = mime.toLowerCase().replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '') || 'png';
+    files.push({ name: 'img-' + (i + 1) + '.' + ext, data: src.slice(src.indexOf(',') + 1) });
+  });
+  (item.media || []).forEach(m => {
+    if (m && m.b64) files.push({ name: String(m.name || 'file').replace(/[\\/:*?"<>|]/g, '_'), data: m.b64 });
+  });
+  return files;
+}
+
 /* 真正把一条请求发出去(直接发送 / 队列消费都走这里)。
    item 是入队时快照的参数, 不用当前 UI 状态 —— 队列里每条保持提交时的模型/目录/会话。 */
 async function submitOne(item) {
   const msg = $('msg');
   const ta = $('fPrompt');
   if (SUBMIT_LOCK) return false;
+  // 附件必须能完整随任务落到 cli 工作区; 缺 b64 = 超过单次上限, 直接拒收, 不回退到公共空间
+  const big = (item.media || []).find(m => m && !m.b64);
+  if (big) {
+    msg.textContent = '「' + big.name + '」超过 7MB，不能上传';
+    return false;
+  }
   SUBMIT_LOCK = true;
   ta.disabled = true; $('btnSend').disabled = true;
   msg.dataset.blocked = ''; msg.textContent = '已排队，等待 agent 接单…';
@@ -1307,11 +1335,13 @@ async function submitOne(item) {
       prompt: item.text,
       images: (item.images || []).map(i => typeof i === 'string' ? i : i.dataUrl),
       media: item.media || [],
+      uploads: taskUploads(item),
       modelName: item.modelName,
       taskId: item.taskId || '',
       contextId: item.contextId || '',
       rootDir: item.rootDir
     });
+    (item.media || []).forEach(m => { if (m) delete m.b64; });
     if (!r.ok) fail = r.error || '下发失败';
     else noteRecentDir(item.agentId, item.rootDir);
   } catch (e) {
@@ -1349,6 +1379,42 @@ async function submitOne(item) {
   return true;
 }
 
+/* 队列项「插话」: 直接下发 HubPack_taskInput -> cli 的 JZAgent::addPendingRequest,
+   不等当前任务结束再 POST 一轮。刚好 cli 结束时服务端会自动降级成同 taskId 的普通「接着说」,
+   连服务端都没接住也兜底走 submitOne —— 不弹插话失败。 */
+async function interjectSend(item) {
+  const text = String(item.text || '');
+  if (!text) return await submitOne(item);
+  let r = null;
+  try {
+    r = await sendMessage({
+      agentId: item.agentId,
+      prompt: text,
+      images: (item.images || []).map(i => typeof i === 'string' ? i : i.dataUrl),
+      media: item.media || [],
+      uploads: taskUploads(item),
+      modelName: item.modelName,
+      taskId: item.owner || item.taskId || '',
+      contextId: item.contextId || '',
+      rootDir: item.rootDir,
+      url: 'tasks/interject'
+    });
+    (item.media || []).forEach(m => { if (m) delete m.b64; });
+  } catch (e) {
+    if (window.console) console.warn('插话未送达, 改走普通提交', e);
+  }
+  if (!r || !r.ok) return await submitOne(item);
+  if (r.contextId) ctxMemSet(item.agentId, r.contextId);
+  AG.ctx = r.contextId || '';
+  if (window.JzUI) JzUI.toast(r.interjected ? '已插话' : '已提交', 'ok');
+  await loadTasks();
+  if (r.id && (!AG.sel || AG.sel === r.id)) {
+    await loadChatDetail(r.id, true);
+    if (AG.sel === r.id) UI.renderTask(true, 'bottom');
+  }
+  return true;
+}
+
 async function doSend() {
   const ta = $('fPrompt');
   const msg = $('msg');
@@ -1365,6 +1431,8 @@ async function doSend() {
     ta.focus(); return;
   }
   if (!AG.id) { msg.textContent = '还没有 agent'; return; }
+  const big = media.find(m => m && !m.b64);
+  if (big) { msg.textContent = '「' + big.name + '」超过 7MB，不能上传'; return; }
 
   const item = {
     agentId: AG.id,
@@ -1373,7 +1441,7 @@ async function doSend() {
     media: media,
     modelName: selectedModel(),
     // 选中了哪条任务, 这一轮就追加到那条任务里(同一个 taskId, 聊天区连续);
-    // 没选(=新建)就照旧开一条新任务, 沿用本机记着的上次会话。
+    // 新建态由 server 分配 taskId, 附件随任务一起下发落盘。
     taskId: AG.sel || '',
     contextId: AG.sel ? '' : ctxMem(AG.id),
     rootDir: workdir()

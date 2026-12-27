@@ -375,7 +375,7 @@ function readFileBase64(file) {
               (media 字段)。
    播放时直接指 /space/public/<path> —— 服务端那条接口已支持 Range(拖进度条) +
    正确的 Content-Type。模型吃不进音视频, 所以 server 只把它"有什么文件、在哪"写进 prompt。 */
-const MEDIA_MAX = 24 * 1024 * 1024;   // 与 /api/space/files/upload 的单次上限对齐
+const MEDIA_MAX = 7 * 1024 * 1024;    // 与任务上传单次上限对齐(控制面单包 10MB 留余量), 超过直接拒收
 const MEDIA_COUNT_MAX = 4;            // 与群聊的 kChatMaxAttachments 同量级
 let PENDING_MEDIA = [];               // [{kind, path, name, size, mime, dur, space}] (已上传)
 
@@ -488,7 +488,7 @@ async function addMediaFiles(files) {
   if (!picked.length) { msg.textContent = '只能加音频或视频文件'; return; }
   for (const f of picked) {
     if (PENDING_MEDIA.length >= MEDIA_COUNT_MAX) { msg.textContent = `最多 ${MEDIA_COUNT_MAX} 个附件`; break; }
-    if (f.size > MEDIA_MAX) { msg.textContent = `「${f.name}」超过 24MB，传不了`; continue; }
+    if (f.size > MEDIA_MAX) { msg.textContent = `「${f.name}」超过 7MB，传不了`; continue; }
     const kind = mediaKindOf(f);
     const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
     const safeName = String(f.name || 'clip').replace(/[\\/:*?"<>|]/g, '_');
@@ -506,7 +506,9 @@ async function addMediaFiles(files) {
       PENDING_MEDIA.push({
         kind, path: rel, name: f.name || storageName,
         size: (r.json && r.json.size) || f.size || 0,
-        mime: f.type || '', dur: dur || 0, space: mediaSpaceId()
+        mime: f.type || '', dur: dur || 0, space: mediaSpaceId(),
+        // 同步落一份到 cli 工作区的 .jzagent/upload/<taskId>/ 用
+        b64: b64
       });
       msg.textContent = '';
     } catch (e) {
@@ -525,7 +527,7 @@ async function addOtherFiles(files) {
   if (!all.length) return;
   for (const f of all) {
     if (PENDING_MEDIA.length >= MEDIA_COUNT_MAX) { msg.textContent = `最多 ${MEDIA_COUNT_MAX} 个附件`; break; }
-    if (f.size > MEDIA_MAX) { msg.textContent = `「${f.name}」超过 24MB，传不了`; continue; }
+    if (f.size > MEDIA_MAX) { msg.textContent = `「${f.name}」超过 7MB，传不了`; continue; }
     const kind = fileKindOf(f);           // 'doc' | 'other'
     const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
     const safeName = String(f.name || 'file').replace(/[\\/:*?"<>|]/g, '_');
@@ -542,7 +544,8 @@ async function addOtherFiles(files) {
       PENDING_MEDIA.push({
         kind, path: rel, name: f.name || storageName,
         size: (r.json && r.json.size) || f.size || 0,
-        mime: f.type || '', dur: 0, space: mediaSpaceId()
+        mime: f.type || '', dur: 0, space: mediaSpaceId(),
+        b64: b64
       });
       msg.textContent = '';
     } catch (e) {
@@ -592,9 +595,13 @@ function renderSendQueue() {
   list.innerHTML = vis.map((q, i) => {
     const label = q.text || (q.images && q.images.length ? '[图片]'
       : (q.media && q.media.length ? '[附件]' : '(空)'));
+    const hasAttach = (q.images && q.images.length) || (q.media && q.media.length);
     return '<div class="cs-queue__item" data-qi="' + q.id + '">'
       + '<span class="cs-queue__text" title="' + esc(label) + '">' + esc(label) + '</span>'
       + '<span class="cs-queue__ops">'
+      + '<button type="button" class="cs-queue__op cs-queue__op--interject" data-qop="interject" data-qi="' + q.id + '"'
+      + ' title="' + (hasAttach ? '带附件不支持插话，等当前任务结束后提交' : '立即插话（直接转为 addPendingRequest）') + '"'
+      + ' aria-label="插话"' + (hasAttach ? ' disabled' : '') + '>插话</button>'
       + '<button type="button" class="cs-queue__op" data-qop="up" data-qi="' + q.id + '" title="上移" aria-label="上移"'
       + (i === 0 ? ' disabled' : '') + '>↑</button>'
       + '<button type="button" class="cs-queue__op" data-qop="edit" data-qi="' + q.id + '" title="撤销提交并编辑" aria-label="编辑">✎</button>'
@@ -608,6 +615,14 @@ function renderSendQueue() {
       const op = btn.dataset.qop;
       const idx = SEND_QUEUE.findIndex(q => q.id === id);
       if (idx < 0) return;
+      if (op === 'interject') {
+        // 从队列摘掉再发, 避免任务终态时 pumpSendQueue 又提交一遍
+        const it = SEND_QUEUE.splice(idx, 1)[0];
+        renderSendQueue();
+        if (window.interjectSend) window.interjectSend(it);
+        else if (window.submitOne) window.submitOne(it);
+        return;
+      }
       if (op === 'up') {
         if (idx > 0) { const it = SEND_QUEUE.splice(idx, 1)[0]; SEND_QUEUE.splice(idx - 1, 0, it); }
       } else if (op === 'del') {

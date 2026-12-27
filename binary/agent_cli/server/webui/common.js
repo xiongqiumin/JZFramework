@@ -276,7 +276,13 @@ window.JZ = (function () {
     function grow() {
       input.style.height = 'auto';
       const top = typeof cap === 'function' ? cap() : cap;
-      input.style.height = Math.min(top, Math.max(76, input.scrollHeight)) + 'px';
+      // 下限跟 CSS min-height 走(控制台 52px / 群聊 76px / 移动端 48px)。
+      // 内容没超过 min-height 时不写 inline height: spa.js 的视图 CSS 在 showView 才从
+      // media="not all" 翻成 "all", composer 初始化时读到的是旧下限, 写死 inline 会把
+      // 新 CSS 盖住, 直到下次输入才跳变。留空让 CSS 自己决定, 刷新后与输入后就一致。
+      const min = parseFloat(getComputedStyle(input).minHeight) || 76;
+      const h = Math.min(top, Math.max(min, input.scrollHeight));
+      input.style.height = h > min ? h + 'px' : '';
     }
     input.addEventListener('input', function () {
       grow();

@@ -8,6 +8,7 @@
 #include "JZJsonStream.h"        // 落盘 JSON 的字段读取统一走它: 类型不符只记错, 不抛异常
 #include "JZHubJson.h"           // 结构 -> JSON(只在 HTTP 出口用)
 #include "JZPlatform.h"          // getTickCountMs
+#include "JZServerContext.h"     // kChatPublicSpaceId
 #include "JZStd.h"               // str_toLower / str_trimmed
 #include "JZNet/JZNetServer.h"
 
@@ -888,6 +889,8 @@ void JZAgentCliServer::loadTaskStore(const std::string &dataDir)
     // 群文件空间根: <dataDir>/spaces。bot 推送的产物按 <channelId>/... 落在这里。
     const std::string spacesDir = dataDir + "/spaces";
     dir.mkpath(spacesDir);
+    // 公共空间先建好: 否则 server 刚起来时 file_sync list_dir(public, ".") 会因目录不存在而失败。
+    dir.mkpath(spacesDir + "/" + kChatPublicSpaceId);
     m_fileTrans.setRootDir(spacesDir);
     // 群空间就是根沙箱: 显式配策略(读 current rootDir), 不走"没配就回落 rootDir"的兼容路径。
     m_fileTrans.setPathPolicy([this](const string &input, int,

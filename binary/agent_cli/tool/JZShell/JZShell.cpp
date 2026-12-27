@@ -4914,6 +4914,7 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
     string outFile, errFile, bothFile;
     bool outAppend = false, errAppend = false;
     bool outToErr = false;      // `>&2`: 标准输出改道到标准错误
+    bool outNull = false, errNull = false, bothNull = false;   // 空设备(/dev/null、NUL): 只丢弃, 不落盘
 
     for (const Redirect &rd : cmd.redirects)
     {
@@ -4958,8 +4959,16 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
             r.failReason = "重定向目标为空";
             return r;
         }
+        // 空设备不能直接 _wfopen("/dev/null"): 策略已放行它, 这里同样按"丢弃"处理,
+        // 不把 Git Bash 的 /dev/null 当字面文件路径去建/打开(否则 `2>/dev/null` 直接报错)。
+        const bool nullDev = zoneIsNullDevice(path);
         if (rd.op == "<")
         {
+            if (nullDev)
+            {
+                stdinData.clear();
+                continue;
+            }
             string err;
             if (!readWholeFile(path, stdinData, err))
             {
@@ -4968,12 +4977,12 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
                 return r;
             }
         }
-        else if (rd.op == ">") { outFile = path; outAppend = false; }
-        else if (rd.op == ">>") { outFile = path; outAppend = true; }
-        else if (rd.op == "2>") { errFile = path; errAppend = false; }
-        else if (rd.op == "2>>") { errFile = path; errAppend = true; }
-        else if (rd.op == "&>") { bothFile = path; outAppend = false; }
-        else if (rd.op == ">&") { bothFile = path; outAppend = false; }   // `>&file`
+        else if (rd.op == ">") { outFile = nullDev ? string() : path; outAppend = false; outNull = nullDev; }
+        else if (rd.op == ">>") { outFile = nullDev ? string() : path; outAppend = true; outNull = nullDev; }
+        else if (rd.op == "2>") { errFile = nullDev ? string() : path; errAppend = false; errNull = nullDev; }
+        else if (rd.op == "2>>") { errFile = nullDev ? string() : path; errAppend = true; errNull = nullDev; }
+        else if (rd.op == "&>") { bothFile = nullDev ? string() : path; outAppend = false; bothNull = nullDev; }
+        else if (rd.op == ">&") { bothFile = nullDev ? string() : path; outAppend = false; bothNull = nullDev; }   // `>&file`
         else
         {
             r.status = 1;
@@ -4992,9 +5001,9 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
         f.close();
         return true;
     };
-    if ((!bothFile.empty() && !preopen(bothFile, outAppend)) ||
-        (!outFile.empty() && !preopen(outFile, outAppend)) ||
-        (!errFile.empty() && !preopen(errFile, errAppend)))
+    if ((!bothNull && !bothFile.empty() && !preopen(bothFile, outAppend)) ||
+        (!outNull && !outFile.empty() && !preopen(outFile, outAppend)) ||
+        (!errNull && !errFile.empty() && !preopen(errFile, errAppend)))
     {
         r.status = 1;
         r.err = "重定向目标打不开: " +
@@ -5036,7 +5045,8 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
     // 5.5) 直写: 只有"输出确实要落到我们自己的 fd 上"时才让子进程继承 fd。
     //      被 `$( )` / 管道 / 重定向捕获时必须自己收, 否则文本会跑掉。
     const bool inheritOutput = m_directOutput && m_captureLevel == 0 && !merged && !outToErr &&
-                               outFile.empty() && errFile.empty() && bothFile.empty();
+                               outFile.empty() && errFile.empty() && bothFile.empty() &&
+                               !outNull && !errNull && !bothNull;
 
     // 6) 用户函数 → 内建 → 外部
     bool handled = false;
@@ -5071,7 +5081,7 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
             // 脚本用本解释器跑, 不再交回系统 bash(也不需要 PE 头)
             // 外层有重定向/合并时, 脚本内部的输出必须攒起来交给我们落盘, 不能直写
             const bool needCapture = !outFile.empty() || !errFile.empty() || !bothFile.empty() ||
-                                     merged || outToErr;
+                                     outNull || errNull || bothNull || merged || outToErr;
             if (needCapture)
                 m_captureLevel++;
             r = runScriptFile(program, argv);
@@ -5138,7 +5148,12 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
         r.out.clear();
         r.err.clear();
     }
-    if (!outFile.empty())
+    if (outNull)
+    {
+        r.out.clear();
+        if (merged) r.err.clear();   // `> /dev/null 2>&1`: stderr 已并入 stdout, 一起丢掉
+    }
+    else if (!outFile.empty())
     {
         string err;
         if (!writeWholeFile(outFile, r.out, outAppend, err))
@@ -5149,7 +5164,9 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
         }
         r.out.clear();
     }
-    if (!errFile.empty())
+    if (errNull)
+        r.err.clear();
+    else if (!errFile.empty())
     {
         string err;
         if (!writeWholeFile(errFile, r.err, errAppend, err))

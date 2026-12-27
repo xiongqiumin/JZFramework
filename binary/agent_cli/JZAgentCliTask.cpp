@@ -2888,10 +2888,14 @@ void JZFileSyncTool::call(const ToolCall &params)
         {
             if (!ok)
             {
+                // list_dir/mkdir/rmdir/rmfile 不带 local, 别再提示检查 local
+                const string hint = local.empty()
+                    ? string("请检查 remote 目录是否存在")
+                    : string("请检查 local 在工作区内且存在、remote 父目录已创建");
                 finish(params, false, "文件同步失败（" + spaceName + ", method=" + method +
                                           ", remote=" + remote +
                                           (local.empty() ? string() : (", local=" + local)) +
-                                          "）。请检查 local 在工作区内且存在、remote 父目录已创建");
+                                          "）。" + hint);
                 return;
             }
             if (method == "list_dir")

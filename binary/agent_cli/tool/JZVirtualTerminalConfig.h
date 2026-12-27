@@ -209,6 +209,9 @@ bool zoneResolvePath(const ZoneConfig &cfg, const std::string &cwd, const std::s
 bool zoneCheckAccess(const JZVirtualTerminalConfig &cfg, const std::string &absPath,
                      int need, std::string &error);
 
+// 空设备(/dev/null、NUL 等): 策略放行它, 执行器也据此跳过落盘直接丢弃输出。
+bool zoneIsNullDevice(const std::string &absPath);
+
 // ---------------------------------------------------------------------------
 // 命令策略类型(2026-11-09 从 JZCodeTools.h 挪到这里)
 //

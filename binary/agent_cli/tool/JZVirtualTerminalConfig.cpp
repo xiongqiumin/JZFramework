@@ -394,6 +394,8 @@ bool zoneIsTempPath(const string &absPath)
     return false;
 }
 
+} // namespace
+
 // 空设备 / 标准流设备: 写它们不产生任何文件副作用(丢弃、或打到控制台), 所以不属于
 // "区域"该管的事, 一律放行。
 // 最常见的就是丢输出: `make > /dev/null 2>&1` / `cmd >/dev/null` —— 以前会被
@@ -428,8 +430,6 @@ bool zoneIsNullDevice(const string &absPath)
 #endif
     return false;
 }
-
-} // namespace
 
 const char *zoneText(Zone zone)
 {

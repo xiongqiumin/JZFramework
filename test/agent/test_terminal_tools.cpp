@@ -211,6 +211,23 @@ private:
               "管道 2>/dev/null: 下游拿到上游空输出(wc -l = 0): " + m_runRes.text);
         check(!contains(m_runRes.text, "No such file") && !contains(m_runRes.text, "cannot open"),
               "管道 2>/dev/null: stderr 被重定向到空设备, 不混进回包: " + m_runRes.text);
+        stepSingleRedirect();
+    }
+
+    // ---- 2.7 单条命令(非管道)的 2>/dev/null 也要走空设备, 不能当字面路径去打开 ----
+    void stepSingleRedirect()
+    {
+        m_runRes = LastResult();
+        m_run.call(makeCall("t3", R"({"command":"cat /definitely_not_here_2d 2>/dev/null","timeout_ms":20000})"));
+        waitResult(&m_runRes, 100, [this]() { stepSingleRedirectCheck(); });
+    }
+
+    void stepSingleRedirectCheck()
+    {
+        check(m_runRes.count == 1 && !contains(m_runRes.text, "重定向目标打不开"),
+              "单条 2>/dev/null: 不把 /dev/null 当文件路径: " + m_runRes.text);
+        check(!contains(m_runRes.text, "No such file") && !contains(m_runRes.text, "cannot open"),
+              "单条 2>/dev/null: stderr 丢弃不混进回包: " + m_runRes.text);
         stepBackground();
     }
 

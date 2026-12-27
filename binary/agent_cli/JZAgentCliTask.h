@@ -235,7 +235,13 @@ struct JZCliConfig
     // 默认/宽松档注册; 配置里显式写了 network.enabled 才以配置为准(hasNetworkTools)。
     bool allowNetworkTools = true;
     bool hasNetworkTools = false;
+    // web_search 源: managed 模式下由 server 的 searchConfig 包整体替换(定义真源在 server),
+    // 独立运行时才用 cli 配置文件里的 network.searchUrl。
+    std::string webSearchSourceName;
     std::string webSearchUrl;
+    std::string webSearchUser;         // HTTP Basic Auth 用户名(空 = 不鉴权)
+    std::string webSearchPassword;     // HTTP Basic Auth 密码
+    bool webSearchInsecure = false;    // 跳过服务端证书校验(自建服务的自签名证书)
     std::string proxyUrl;      // 完整代理 URL: http[s]:// / socks5:// / socks5h://[user:pass@]host:port
 
     bool mcpEnabled = true;

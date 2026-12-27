@@ -105,6 +105,22 @@ void JZHubPackLlmConfig::loadFromStream(JZDataStream &s)
     s >> llm;
 }
 
+// ---- searchConfig(server -> cli: 搜索源配置, 定义真源在 server) ----
+int JZHubPackSearchConfig::packetType() const
+{
+    return HubPack_searchConfig;
+}
+
+void JZHubPackSearchConfig::saveToStream(JZDataStream &s) const
+{
+    s << search;
+}
+
+void JZHubPackSearchConfig::loadFromStream(JZDataStream &s)
+{
+    s >> search;
+}
+
 // ---- botConfig(server -> cli: bot 定义 + 落盘文件, 定义真源在 server) ----
 int JZHubPackBotConfig::packetType() const
 {
@@ -440,5 +456,6 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackBotConfig>(HubPack_botConfig);
         m->registPack<JZHubPackWorkspace>(HubPack_workspace);
         m->registPack<JZHubPackWorkspaceFiles>(HubPack_workspaceFiles);
+        m->registPack<JZHubPackSearchConfig>(HubPack_searchConfig);
     });
 }

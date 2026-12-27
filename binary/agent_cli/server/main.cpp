@@ -370,6 +370,40 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
         }
     }
 
+    // search: 搜索源配置(**唯一真源**, hello 之后经 searchConfig 包下发)。
+    //   sources[] 每源一条: name / url(含 {q} 与可选 {n}) / user / password / insecure;
+    //   selected 指定当前源名(空 = 第一条)。鉴权凭据只落 server 配置, 不下发到 cli 配置文件。
+    {
+        const Json::Value *search = findMember(root, "", "search", "search");
+        if (search && search->isObject())
+        {
+            const Json::Value &sources = (*search)["sources"];
+            if (sources.isArray())
+            {
+                for (Json::ArrayIndex i = 0; i < sources.size(); ++i)
+                {
+                    const Json::Value &it = sources[i];
+                    if (!it.isObject())
+                        continue;
+                    JZJsonStream ms(&it);
+                    jz_hub::SearchSource s;
+                    ms.readMemberDefault("name", s.name, string());
+                    ms.readMemberDefault("url", s.url, string());
+                    ms.readMemberDefault("user", s.user, string());
+                    ms.readMemberDefault("password", s.password, string());
+                    ms.readMemberDefault("insecure", s.insecure, false);
+                    if (s.name.empty() || s.url.empty())
+                    {
+                        error = "search.sources[" + to_string((int)i) + "] 必须含 name、url";
+                        return false;
+                    }
+                    config.search.sources.push_back(s);
+                }
+            }
+            readString(root, "search", "selected", "searchSelected", config.search.selected);
+        }
+    }
+
     // pool: 号池(可选)。配了 accounts 就按任务借号 —— bot / cli 只写模型名,
     //   端点、token、上下文窗口、"是否思考"、"是否支持图片"全部挂在号的模型声明上。
     //   额度单位 = 元(与任务 billing.cost 同口径), <=0 不限。

@@ -1650,13 +1650,21 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
             if (!pc.host.empty())
                 m_netMan->setProxy(pc);
         }
+        if (m_config.webSearchInsecure)
+        {
+            // 自建搜索服务用自签名证书; 共享管理器上的 TLS 开关同时作用于 web_fetch
+            JZSSLConfig ssl;
+            ssl.sslSkipVerify = true;
+            m_netMan->setSsl(ssl);
+        }
 
-        // web_search: 默认源是必应 RSS → HTML(直连可用, 无需配置);
-        // 需要更高频/更稳时再换源(DeepSeek / 博查 / SerpAPI), 配 network.searchUrl 即可
-        // —— 见 docs/web-search-design.md。
+        // web_search: managed 模式下 searchUrl / Basic Auth 由 server 的 searchConfig 下发;
+        // 独立运行时才用 cli 配置里的 network.searchUrl, 都没配则回到内置必应 RSS。
         auto *searchTool = new JZWebSearchTool();
         if (!m_config.webSearchUrl.empty())
             searchTool->setSearchUrlTemplate(m_config.webSearchUrl);
+        if (!m_config.webSearchUser.empty() || !m_config.webSearchPassword.empty())
+            searchTool->setBasicAuth(m_config.webSearchUser, m_config.webSearchPassword);
         searchTool->setNetworkAccessManager(m_netMan);
         addTool("web_search", searchTool);
 

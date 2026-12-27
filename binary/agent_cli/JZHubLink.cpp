@@ -265,6 +265,15 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         return;
     }
 
+    // 搜索源配置: server 是真源, 这里转给宿主替换当前 web_search 端点/鉴权。
+    if (type == HubPack_searchConfig)
+    {
+        JZHubPackSearchConfig *in = (JZHubPackSearchConfig *)pack.get();
+        if (m_onSearch)
+            m_onSearch(in->search);
+        return;
+    }
+
     // bot 包: 同上, server 是真源 —— 宿主按包里的文件往 bots/<userId>/ 落盘。
     if (type == HubPack_botConfig)
     {

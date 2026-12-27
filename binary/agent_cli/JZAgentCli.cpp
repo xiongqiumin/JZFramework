@@ -989,6 +989,41 @@ void JZAgentCli::applyLlmConfig(const jz_hub::LlmConfig &llm)
     agentLog("模型清单(server 下发): 默认=" + m_config.selectedModel + "  候选=" + names);
 }
 
+void JZAgentCli::applySearchConfig(const jz_hub::SearchConfig &search)
+{
+    // 定义真源在 server(config.json 的 search): cli 配置文件里不再有 searchUrl, 这里整体替换。
+    // 只影响之后拿到的任务; 正在跑的任务各自持有自己的 JZAgent, 不会被改到一半。
+    if (search.sources.empty())
+    {
+        jzWarning() << "server 下发的搜索源清单为空, 保留 cli 当前 web_search 配置";
+        return;
+    }
+    const jz_hub::SearchSource *want = nullptr;
+    for (const auto &s : search.sources)
+    {
+        if (!search.selected.empty() && s.name == search.selected)
+        {
+            want = &s;
+            break;
+        }
+    }
+    if (!want)
+        want = &search.sources.front();
+    if (want->name.empty() || want->url.empty())
+    {
+        jzWarning() << "server 下发的搜索源缺 name/url, 已忽略";
+        return;
+    }
+
+    m_config.webSearchSourceName = want->name;
+    m_config.webSearchUrl = want->url;
+    m_config.webSearchUser = want->user;
+    m_config.webSearchPassword = want->password;
+    m_config.webSearchInsecure = want->insecure;
+    agentLog("搜索源(server 下发): name=" + want->name + "  url=" + want->url
+             + "  auth=" + (want->user.empty() ? "无" : "Basic"));
+}
+
 void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
 {
     // 包类型要两端一致: 不注册的话收到的 execResult 会被当成 unknown packet 丢掉
@@ -1131,6 +1166,11 @@ void JZAgentCli::startServerLink()
     m_hub->setLlmConfigHandler([this](const jz_hub::LlmConfig &llm)
     {
         applyLlmConfig(llm);
+    });
+    // 搜索源同理: 真源在 server(config.json 的 search), cli 配置文件里不再有 searchUrl
+    m_hub->setSearchConfigHandler([this](const jz_hub::SearchConfig &search)
+    {
+        applySearchConfig(search);
     });
     // bot 定义同理: 真源在 server, cli 只按包落盘(bots/<userId>/bot.json + 专属 skills)
     m_hub->setBotConfigHandler([this](const std::vector<jz_hub::BotPackage> &bots)

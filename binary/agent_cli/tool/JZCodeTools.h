@@ -323,7 +323,8 @@ public:
 //   未配置模板时内置默认源（无需 API Key）: 必应网页搜索 HTML 结果页
 //   （带 setlang/cc 参数，且必须跟随 www.bing.com -> cn.bing.com 的 302；否则会掉进"词典/无关结果"降级态）。
 //   响应 JSON / RSS / 必应 HTML 均可解析；如需多源自动回退，在 call() 里追加候选 URL 即可。
-//   自定义模板: setSearchUrlTemplate 配置，模板含 {q} 占位符（URL 编码后的查询词），
+//   自定义模板: setSearchUrlTemplate 配置，模板含 {q} 占位符（查询词，由 JZUrl 统一编码）
+//   与可选 {n}（请求结果条数）；setBasicAuth 配置 HTTP Basic Auth 凭据。
 //   配置后只使用该自定义源（也应返回 JSON 或 RSS）。
 //   网络访问管理器由调用方通过 setNetworkAccessManager 注入（所有网络工具共享同一个，
 //   代理由调用方在该管理器上统一设置一次，http/https 均生效），工具本身不持有所有权。
@@ -334,6 +335,8 @@ public:
     JZWebSearchTool();
 
     void setSearchUrlTemplate(const std::string &urlTemplate);
+    // HTTP Basic Auth（user/password 都空 = 不加 Authorization 头）
+    void setBasicAuth(const std::string &user, const std::string &password);
     // 注入共享的网络访问管理器（非拥有）；代理由调用方在管理器上统一设置
     void setNetworkAccessManager(JZNetworkAccessManager *net);
 
@@ -368,6 +371,7 @@ private:
 
     JZNetworkAccessManager *m_net = nullptr;   // 非拥有，来自外部注入
     std::string m_searchUrlTemplate;   // 搜索接口模板；构造函数默认内置 kBingRssSearchUrl，可 setSearchUrlTemplate 覆盖
+    std::string m_authHeader;          // "Basic <base64(user:password)>"，空 = 不鉴权
 
     std::map<int, std::shared_ptr<SearchCall>> m_calls;   // 在途调用：ctxId -> ctx
     int m_ctxIdGen = 0;                                   // ctxId 自增（并行调用靠它区分）

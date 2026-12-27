@@ -51,6 +51,24 @@ message LlmConfig
     string body;           // 请求体附加字段(JSON 对象文本), 可空
 }
 
+// 一个 web_search 源 = 名字 + 完整 GET URL 模板 + 鉴权。
+// 定义真源在 **server**(config.json 的 search.sources[]); cli 不自己配端点/凭据,
+// hello 之后经 searchConfig 包收下(与 llmConfig / nodeConfig 同一条控制面)。
+message SearchSource
+{
+    string name;      // 源名(如 "selfhosted"), search.selected 按它挑当前源
+    string url;       // 完整 GET 模板, 含 {q} 与可选 {n} 占位符
+    string user;      // HTTP Basic Auth 用户名; 空 = 不鉴权
+    string password;  // HTTP Basic Auth 密码
+    bool insecure;    // true = 跳过服务端证书校验(自建服务的自签名证书)
+}
+
+message SearchConfig
+{
+    repeated SearchSource sources;
+    string selected;  // 当前源名; 空 = sources[0]
+}
+
 // ---- 会话上下文快照(server -> cli, 随 TaskSubmit 下发) ----
 message ToolCall
 {

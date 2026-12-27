@@ -100,6 +100,11 @@ public:
     typedef std::function<void(const jz_hub::LlmConfig &)> LlmConfigHandler;
     void setLlmConfigHandler(LlmConfigHandler h) { m_onLlm = std::move(h); }
 
+    // 搜索源配置(按源组织的端点 + Basic Auth 鉴权): 定义真源在 server 的 config.json search 段。
+    // 首次在 helloAck 之后, 后台改搜索配置会再推一次(整体替换语义)。
+    typedef std::function<void(const jz_hub::SearchConfig &)> SearchConfigHandler;
+    void setSearchConfigHandler(SearchConfigHandler h) { m_onSearch = std::move(h); }
+
     // bot 包(定义 + 落盘文件): 定义真源在 server 的 chat.db, cli 只是镜像。
     // 首次在 helloAck 之后, 之后后台新建/改动/部署 bot 会再推一次。
     typedef std::function<void(const std::vector<jz_hub::BotPackage> &)> BotConfigHandler;
@@ -197,6 +202,7 @@ protected:
     std::function<std::vector<jz_hub::NodeInfo>()> m_nodesProvider;
     NodeConfigHandler m_onNodes;
     LlmConfigHandler m_onLlm;
+    SearchConfigHandler m_onSearch;
     BotConfigHandler m_onBots;
     WorkspaceHandler m_onWorkspace;
     SubmitHandler m_onSubmit;

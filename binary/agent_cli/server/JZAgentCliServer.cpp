@@ -418,6 +418,20 @@ void JZAgentCliServer::pushLlmConfig(const std::string &agentId)
     sendPack(conn, &pack);
 }
 
+void JZAgentCliServer::pushSearchConfig(const std::string &agentId)
+{
+    if (!m_hub || !m_searchConfigProvider || agentId.empty())
+        return;
+    const uint64_t conn = connOf(agentId);
+    if (conn == 0)
+        return;   // 离线: 等它下次 hello 时再发(hello 分支里会调一次)
+
+    // 空清单也发: 语义是"以这份为准"(后台可能把源全删了)
+    JZHubPackSearchConfig pack;
+    pack.search = m_searchConfigProvider();
+    sendPack(conn, &pack);
+}
+
 void JZAgentCliServer::pushBotConfig(const std::string &agentId)
 {
     if (!m_hub || !m_botConfigProvider || agentId.empty())
@@ -714,6 +728,7 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         // 模型清单 / 节点清单 / bot 包都先于任何任务下发: cli 建好连接后才有模型可跑,
         // 任务里才会有 remote_ssh/node_file, bot 目录也才会是"已部署"的那份
         pushLlmConfig(agent->agentId);
+        pushSearchConfig(agent->agentId);
         pushNodeConfig(agent->agentId);
         pushBotConfig(agent->agentId);
         // 控制台工作区(若有): 重连后把每个用户那份都重新推给 cli 挂上文件监视

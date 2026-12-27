@@ -47,6 +47,7 @@ enum
     HubPack_botConfig,                    // server -> cli: 下发这台 cli 上所有 bot 的定义+文件(以这份为准)
     HubPack_workspace,                    // server -> cli: 控制台当前工作区(空 = 停止监视)
     HubPack_workspaceFiles,               // cli -> server: 工作区文件变动(合并上报, 尽力而为)
+    HubPack_searchConfig,                 // server -> cli: 下发搜索源配置(端点/鉴权), 唯一搜索源真源
 };
 
 // cli -> server: 上线
@@ -130,6 +131,20 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     jz_hub::LlmConfig llm;
+};
+
+// server -> cli: 搜索源配置(按源组织的端点 + Basic Auth 鉴权)。
+//   定义真源在 server(config.json 的 search), cli 配置文件里不再有 searchUrl;
+//   时机: helloAck 之后立刻发一次(与 llmConfig/nodeConfig 同批), 后台改搜索配置再推一次。
+//   收包语义 = "以这份为准": 覆盖当前 web_search 源, 已在跑的任务不受影响。
+class JZHubPackSearchConfig : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    jz_hub::SearchConfig search;
 };
 
 // server -> cli: 这台 cli 上的 bot 清单(定义 + 要落盘的文件)。

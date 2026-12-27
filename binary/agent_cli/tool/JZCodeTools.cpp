@@ -2121,7 +2121,7 @@ static void collectJsonResults(const Json::Value &arr, vector<string> &out)
 
         string title   = searchField(it, {"title", "Title", "heading", "result"});
         string url     = searchField(it, {"url", "URL", "href", "link", "FirstURL"});
-        string snippet = searchField(it, {"content", "snippet", "description", "body", "Text"});
+        string snippet = searchField(it, {"content", "snippet", "summary", "description", "body", "Text"});
         if (title.empty() && !snippet.empty())
         {
             // DuckDuckGo RelatedTopics.Text 形如 "标题 - 摘要"
@@ -2169,6 +2169,18 @@ JZWebSearchTool::JZWebSearchTool()
 void JZWebSearchTool::setSearchUrlTemplate(const string &urlTemplate)
 {
     m_searchUrlTemplate = urlTemplate;
+}
+
+void JZWebSearchTool::setBasicAuth(const string &user, const string &password)
+{
+    if (user.empty() && password.empty())
+    {
+        m_authHeader.clear();
+        return;
+    }
+    const string cred = user + ":" + password;
+    const JZByteArray b64 = JZByteArray(cred.data(), (int64_t)cred.size()).toBase64();
+    m_authHeader = "Basic " + string(b64.constData(), (size_t)b64.size());
 }
 
 void JZWebSearchTool::setNetworkAccessManager(JZNetworkAccessManager *net)
@@ -2268,11 +2280,15 @@ void JZWebSearchTool::runNextSearch(const std::shared_ptr<SearchCall> &ctx)
             break;
         url.replace(pos, 3, enc);
     }
+    // {n} = 本次模型要的条数（自建服务按它控制返回条数）
+    replaceAllStr(url, "{n}", to_string(ctx->num));
 
     // 共享管理器必须由调用方注入（setNetworkAccessManager），未注入属于非法使用
     JZ_ASSERT(m_net);
 
     JZNetworkRequest req(url);
+    if (!m_authHeader.empty())
+        req.setRawHeader("Authorization", m_authHeader);
     req.setHeader(JZNetworkRequest::UserAgentHeader, kSearchUserAgent);
     // 必应按 Accept-Language 决定结果语言；不带时中文查询也可能返回英文/无关结果
     req.setRawHeader("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");

@@ -294,6 +294,8 @@ bool JZAgentHttpServer::init(const JZCliServerConfig &config, string &error)
     m_sctx.startTime = JZDateTime::currentMSecsSinceEpoch();
     // 模型清单是 server 的: cli 配置文件里不再有 llm, 连上来之后由我们下发(唯一模型真源)
     m_sctx.llm = config.llm;
+    // 搜索源配置是 server 的: cli 配置文件里不再有 searchUrl, 连上来之后由我们下发
+    m_sctx.search = config.search;
     m_http = nullptr;   // startHttp 里建
 
     // 号池(可选): 配了就在启动时建起来。配错直接启动失败 —— 带病上线只会让每条任务都莫名失败。
@@ -420,6 +422,8 @@ void JZAgentHttpServer::wireModules()
     });
     // 模型清单: 真源在 server 的 config.json(llm 段), cli 配置文件里不再有 llm。
     m_sctx.cliLink->setLlmConfigProvider([this]() { return m_sctx.llm; });
+    // 搜索源同理: 真源在 server 的 config.json(search 段), 端点与鉴权随 hello 下发。
+    m_sctx.cliLink->setSearchConfigProvider([this]() { return m_sctx.search; });
     // bot 包同一条口径: 真源在 chat.db(bots 表), cli 只是镜像。
     m_sctx.cliLink->setBotConfigProvider([this](const std::string &agentId)
     {

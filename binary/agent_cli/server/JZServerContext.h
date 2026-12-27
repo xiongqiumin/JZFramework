@@ -162,6 +162,10 @@ struct JZCliServerConfig
     //     真正每次任务用的端点/token 由号池借号后随任务下发。
     jz_hub::LlmConfig llm;
 
+    // 搜索源配置: **唯一真源**(cli 配置文件里不再有 searchUrl), hello 之后经
+    //   searchConfig 包下发。sources[] 按源组织(端点 + Basic Auth 鉴权), selected = 当前源名。
+    jz_hub::SearchConfig search;
+
     // 号池(config.json 的 pool 段): accounts 非空 = 启用。
     //   每条 = 一个 API 账号(端点/token) + 它支持的模型及能力(上下文/思考/图片) + 额度。
     //   bot 与 cli 都只写模型名, 端点/token/能力全从这里来。
@@ -278,6 +282,7 @@ struct JZServerContext
     // poolAccounts 为空时保持空池 = 不启用, 任务走 llm 清单的老路径。
     JZAccountPool pool;
     jz_hub::LlmConfig llm;                  // init 时从 config.llm 取; 下发给 cli(唯一模型真源)
+    jz_hub::SearchConfig search;            // init 时从 config.search 取; 下发给 cli(唯一搜索源真源)
 
     // ---- 网页常连(下行) ----
     std::vector<JZPageStream> pageStreams;  // GET /api/events

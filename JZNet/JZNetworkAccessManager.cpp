@@ -390,6 +390,7 @@ void JZNetworkConnect::appendChunk(const JZByteArray& data)
     // 每收到一块就把去帧后的压缩字节喂入 write()，立即产出明文追加到 m_reply->m_body，
     // 不再等全部 chunk 收齐再一次性解压（原 jzApplyContentEncoding 收尾逻辑）。
     bool compressed = m_compressed;
+    const bool httpError = (m_reply->m_statusCode < 200 || m_reply->m_statusCode >= 300);
 
     int ofs = 0;
     int cl = 0;
@@ -426,7 +427,7 @@ void JZNetworkConnect::appendChunk(const JZByteArray& data)
             o += cl;
         }
         ofs += o;
-        if (body_grew)
+        if (body_grew && !httpError)
             m_reply->sigReadyRead.emit();
 
         if (cl == 0)
@@ -452,10 +453,11 @@ void JZNetworkConnect::appendChunk(const JZByteArray& data)
                 plain = m_decompress->finish();   // 收尾取尾部明文 + 帧尾校验；释放交给 emitFinish
             if (!plain.isEmpty())
                 m_reply->m_body.append(plain);
-            m_reply->sigReadyRead.emit();
+            if (!httpError)
+                m_reply->sigReadyRead.emit();
         }
 #endif
-        emitFinish(JZNetworkReply::NoError);
+        emitFinish(httpError ? JZNetworkReply::HttpError : JZNetworkReply::NoError);
         return;
     } while (0);
 
@@ -739,7 +741,10 @@ void JZNetworkConnect::onNetEvent(JZNetResEvent* event)
 
             // 参考 mongoose http_cb：
             // 1) HTTP/1.0 不使用 Transfer-Encoding: chunked，故仅 HTTP/1.1+ 才按 chunked 处理；
-            // 2) 非 chunked 的 Transfer-Encoding（如 gzip/deflate 等）无法可靠解码，按错误终止。
+            // 2) 非 chunked 的 Transfer-Encoding（如 gzip/deflate 等传输编码）无法可靠解码，按错误终止
+            //    —— 这是传输编码；Content-Encoding 的 gzip/deflate 压缩在下面按头解析后解压，两者不同。
+            // 3) chunked 对 4xx/5xx 同样要解帧并解压：错误响应体里常带上游具体原因
+            //    （如 422 的 {"error":{"message":...}}），不能因状态码非 2xx 就直接结束丢弃 body。
             bool isChunked = false;
             bool is_http_1_0 = (hm.proto.len == 8 &&
                                 mg_strcasecmp(hm.proto, mg_str("HTTP/1.0")) == 0);
@@ -748,15 +753,7 @@ void JZNetworkConnect::onNetEvent(JZNetResEvent* event)
             {
                 if (!is_http_1_0 && mg_strcasecmp(*te, mg_str("chunked")) == 0)
                 {
-                    if (code >= 200 && code < 300)
-                    {
-                        isChunked = true;
-                    }
-                    else
-                    {
-                        emitFinish(JZNetworkReply::HttpError);
-                        return;
-                    }                    
+                    isChunked = true;
                 }
                 else
                 {

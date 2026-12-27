@@ -2434,7 +2434,9 @@ JZAgentCliTask::RetryMode JZAgentCliTask::classifyError(JZAgent::AgentError code
     {
         case JZAgent::ConnectError:
         case JZAgent::TimeOutError:
-        case JZAgent::NoError:          // 内部/解析类错误: 多半是瞬时协议问题
+        case JZAgent::NoError:          // 内部错误: 多半是瞬时协议问题
+        case JZAgent::ParseError:       // 响应解析/格式不合法: 偶发丢帧时重试可自愈,
+                                        // 且 llmError 已裁掉不完整历史, 重试不会带坏数据
         case JZAgent::ToolCallError:
             return RetryTransient;
         case JZAgent::HttpError:

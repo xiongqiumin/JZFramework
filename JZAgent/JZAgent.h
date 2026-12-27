@@ -317,6 +317,7 @@ public:
         MaxTokenError,   // token 预算超出
         LoopError,       // 工具调用在原地打转(同签名重复), 已被循环检测中止
         CustomError,     // 外部判定的失败(如验证脚本不过), 由调用方给定说明
+        ParseError,      // 模型响应解析/格式不合法(如 tool_call 缺元数据、SSE/JSON 无法解析)
     };
 
     JZAgent(JZObject* parent = nullptr);

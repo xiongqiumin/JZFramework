@@ -1874,6 +1874,25 @@ void JZAgent::finalizeResponse()
     auto reply = m_replyHistory;
     if (!reply->toolRequest.empty())
     {
+        // LLM 下发的 tool_call 元数据必须齐全: id / type=function / function.name。
+        // 流式分片缺失时不要静默补占位 id 或拿空名字继续执行 —— 坏调用落进历史后,
+        // 下一轮发回上游(如 DeepSeek 只接受 type="function")会直接 422。
+        for (size_t i = 0; i < reply->toolRequest.size(); ++i)
+        {
+            const ToolCall &call = reply->toolRequest[i];
+            std::string bad;
+            if (call.id.empty()) bad += "id 为空; ";
+            if (call.type != "function") bad += "type='" + call.type + "'; ";
+            if (call.function_name.empty()) bad += "function.name 为空; ";
+            if (!bad.empty())
+            {
+                llmError(ParseError, "LLM 返回的 tool_call 格式不合法(第 "
+                    + std::to_string(i + 1) + "/" + std::to_string(reply->toolRequest.size())
+                    + " 条): " + bad + "argsBytes=" + std::to_string(call.function_args.size()));
+                return;
+            }
+        }
+
         // assistant 先暂存, 不进 history: 带 tool_calls 的 assistant 必须和它的
         // tool result 一起成为一条完整对话, 不能留下"工具还没跑完"的中间态。
         auto batch = std::make_shared<PendingToolRound>();
@@ -1881,11 +1900,7 @@ void JZAgent::finalizeResponse()
         batch->results.resize(reply->toolRequest.size());
         batch->received.assign(reply->toolRequest.size(), false);
         for (size_t i = 0; i < reply->toolRequest.size(); ++i)
-        {
-            if (reply->toolRequest[i].id.empty())
-                reply->toolRequest[i].id = "#" + std::to_string(i);
             batch->indexById[reply->toolRequest[i].id] = i;
-        }
         m_pendingToolRound = batch;
         for (auto &call : reply->toolRequest)
         {
@@ -1999,13 +2014,13 @@ void JZAgent::onCompressFinished()
         || !result["choices"].isArray()
         || result["choices"].size() == 0)
     {
-        llmError(NoError, "历史压缩返回格式错误: " + json_str.substr(0, 500));
+        llmError(ParseError, "历史压缩返回格式错误: " + json_str.substr(0, 500));
         return;
     }
     std::string summary = result["choices"][0]["message"]["content"].asString();
     if (summary.empty())
     {
-        llmError(NoError, "历史压缩返回为空");
+        llmError(ParseError, "历史压缩返回为空");
         return;
     }
 
@@ -2247,7 +2262,7 @@ void JZAgent::processSSEData(const std::string& payload)
         std::string body = payload;
         if (body.size() > 500)
             body = body.substr(0, 500) + "...(truncated)";
-        llmError(NoError, "SSE数据解析错误: " + reader.getFormattedErrorMessages()
+        llmError(ParseError, "SSE数据解析错误: " + reader.getFormattedErrorMessages()
                             + " payload=[" + body + "]");
         return;
     }
@@ -2343,8 +2358,18 @@ void JZAgent::onLLMRequest()
                 llmError(errCode, "HTTP " + std::to_string(http_code) + " 错误: " + detail);
                 return;
             }
-            // 有状态码但 body 无法解析：退化用状态码 + 原文/错误字符串。
-            std::string extra = body.empty() ? net_reply->errorString() : body;
+            // 有状态码但 body 无法解析：保留 "HTTP <code> 错误:" 前缀(httpErrorMode 靠它判重试档位)。
+            // errorString() 形如 "HttpError 422"，拼上去与状态码重复且对用户无意义；上游没给 body 时
+            // 直接说明，避免页面出现 "HTTP 422 错误: HttpError 422" 这种看不出原因的文案。
+            std::string extra;
+            if (body.empty())
+                extra = "上游未返回错误详情，请检查模型配置、请求参数或提示词内容";
+            else
+            {
+                extra = body;
+                if (extra.size() > 500)
+                    extra = extra.substr(0, 500) + "…";
+            }
             llmError(errCode, "HTTP " + std::to_string(http_code) + " 错误: " + extra);
         }
         else
@@ -2374,7 +2399,7 @@ void JZAgent::onLLMRequest()
             std::string body = json_message;
             if (body.size() > 500)
                 body = body.substr(0, 500) + "...(truncated)";
-            llmError(NoError, "json解析错误:" + reader.getFormattedErrorMessages()
+            llmError(ParseError, "json解析错误:" + reader.getFormattedErrorMessages()
                                 + " body=[" + body + "]");
             return;
         }

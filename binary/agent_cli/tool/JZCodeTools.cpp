@@ -1958,14 +1958,6 @@ static string searchField(const Json::Value &obj, const std::vector<string> &key
     return string();
 }
 
-// 默认搜索源：必应网页搜索的 RSS 输出（~6KB、结构稳定、链接是直链、无需 API Key）。
-// 两个前提（都实测过，缺一不可）：
-//   - 必须带 setlang=zh-CN&cc=CN：不带时必应按 IP/默认市场返回，容易掉进"词典/无关结果"降级态；
-//   - 必须跟随 www.bing.com -> cn.bing.com 的 302（runNextSearch 里已显式放宽为允许跨主机）；
-// 曾经还接过 HTML 结果页做兜底（RSS 改版时用），后来去掉了：RSS 一直可用，HTML 只是 18 倍体积
-// 换同一批结果，多一条解析路径就多一处会坏的地方。
-static const char *kBingRssSearchUrl =
-    "https://www.bing.com/search?q={q}&format=rss&count=15&setlang=zh-CN&cc=CN";
 // 接近浏览器的 UA，提高无 key 网页搜索接口的放行率
 static const char *kSearchUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -2161,9 +2153,8 @@ JZWebSearchTool::JZWebSearchTool()
     def.parameters.push_back(makeParam("num_results", ParamType::Number, "返回几条结果，默认 5，最多 20"));
     def.required_parameters.push_back("query");
     setToolDefine(def);
-
-    // 模板默认指向内置必应 RSS；调用方可 setSearchUrlTemplate 覆盖（自定义源需返回 JSON 或 RSS）。
-    m_searchUrlTemplate = kBingRssSearchUrl;
+    // 搜索源只由调用方 setSearchUrlTemplate 注入（server 的 search.sources 或独立运行的 network.searchUrl）；
+    // 没配置就是空，不回退到硬编码默认源。
 }
 
 void JZWebSearchTool::setSearchUrlTemplate(const string &urlTemplate)
@@ -2202,7 +2193,12 @@ void JZWebSearchTool::call(const ToolCall &params)
     if (num > 20)
         num = 20;
 
-    // 组装候选源：配置了自定义模板就只用自定义源；否则用内置默认源（Bing RSS 优先）
+    if (m_searchUrlTemplate.empty())
+    {
+        finish(params, false, "未配置 web_search 搜索源：请在 server 的 config.json 配 search.sources"
+               "（独立运行时配 cli 的 network.searchUrl）");
+        return;
+    }
     // ⚠ 这些状态放在**本次调用的 ctx** 里，不放成员变量 —— 同一工具会被并行调用(模型一轮里
     //   可能同时发多个查询)，共享成员会互相覆盖(见头文件 SearchCall 的说明)。
     auto ctx = std::make_shared<SearchCall>();
@@ -2210,7 +2206,6 @@ void JZWebSearchTool::call(const ToolCall &params)
     ctx->call = params;
     ctx->query = query;
     ctx->num = num;
-    // 内置默认源只有一个（必应 RSS，~6KB）；自定义模板则只用自己的源。
     ctx->queue.push_back(m_searchUrlTemplate);
     m_calls[ctx->ctxId] = ctx;
 
@@ -2249,7 +2244,7 @@ void JZWebSearchTool::runNextSearch(const std::shared_ptr<SearchCall> &ctx)
     {
         string detail = ctx->errors.empty() ? string() : ("\n各源失败详情:\n" + ctx->errors);
         finishSearch(ctx, false, "网络搜索失败: 候选搜索源均不可用。"
-               "若当前网络无法直连这些源，请在设置里配置可用的 webSearchUrl 模板（返回 JSON 或 RSS）。" + detail);
+               "请在 server 的 config.json 配 search.sources（独立运行时配 cli 的 network.searchUrl，返回 JSON 或 RSS）。" + detail);
         return;
     }
 
@@ -2349,6 +2344,17 @@ void JZWebSearchTool::handleReply(const std::shared_ptr<SearchCall> &ctx, JZNetw
     if (code < 200 || code >= 300)
     {
         string extra = (code == 0) ? "（无法连接，请检查网络/代理设置）" : string();
+        if (code != 0)
+        {
+            // 自建搜索源在上游被反爬时会回 503 + {"error": "上游反爬挑战..."},
+            // 把原因带出来, 避免只报 HTTP 503 看不出根因。
+            Json::Value errRoot;
+            Json::Reader errReader;
+            const string errBody = str_fromUtf8(reply->readAll());
+            if (errReader.parse(errBody, errRoot) && errRoot.isObject() &&
+                errRoot.isMember("error") && errRoot["error"].isString())
+                extra = " " + errRoot["error"].asString();
+        }
         failOverSearch(ctx, ctx->currentUrl + ": HTTP " + to_string(code) + extra);
         return;
     }
@@ -2388,13 +2394,21 @@ void JZWebSearchTool::parseSearch(const std::shared_ptr<SearchCall> &ctx, const 
             if (arr)
             {
                 collectJsonResults(*arr, results);
+                // 源显式回 error 且无结果（如 200 + {"error": "...", "results": []}）：
+                // 按失败处理, 不让模型把"源被限流"误当成"关键词无匹配"。
+                if (results.empty() && root.isObject() && root.isMember("error") &&
+                    root["error"].isString() && !root["error"].asString().empty())
+                {
+                    failOverSearch(ctx, ctx->currentUrl + ": " + root["error"].asString());
+                    return;
+                }
                 finishSearch(ctx, true, formatSearchResults(results, ctx->num));
                 return;
             }
         }
     }
 
-    // ---------- RSS/Atom 源（内置必应 format=rss / 自定义 RSS 服务） ----------
+    // ---------- RSS/Atom 源（如必应 format=rss / 自建 RSS 服务） ----------
     if (looksRssFeed(body))
     {
         collectRssResults(body, results);

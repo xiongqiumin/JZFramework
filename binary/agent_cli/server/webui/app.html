@@ -14,7 +14,7 @@
 </head>
 <body>
 <script>
-/* 手机类名必须在任何视图脚本前确定(app.js 在加载时读 body.is-mobile 决定控制台模板);
+/* 手机类名必须在任何视图脚本前确定(spa.js 按 body.is-mobile 选桌面/手机控制台 UI);
    ?ui=mobile|desktop 可强制覆盖, 便于真机/自动化验证。 */
 (function () {
   var ua = (navigator.userAgent || '').toLowerCase();

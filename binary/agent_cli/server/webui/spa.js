@@ -42,19 +42,19 @@
       key: 'agent', frag: 'agent', admin: true, title: '控制台',
       css: ['/app.css', '/vendor/atom-one-dark.min.css',
             '/vendor/katex/katex.min.css'],
-      scripts: ['/vendor/highlight.min.js',
-                '/vendor/katex/katex.min.js', '/app.js']
+      scripts: ['/vendor/highlight.min.js', '/vendor/katex/katex.min.js',
+                '/app.js', '/shared-view.js', '/desktop-ui.js']
     }
   };
 
-  // 手机: 控制台换成手机壳的片段/样式(app.js 按 body.is-mobile 走移动端分支)
+  // 手机: 独立的控制台 UI(主机 → 会话), 与桌面 UI 完全分开
   if (document.body.classList.contains('is-mobile')) {
     VIEWS['/agent'] = {
       key: 'agent-mobile', frag: 'agent-mobile', admin: true, title: '控制台',
-      css: ['/app.css', '/mobile.css', '/vendor/atom-one-dark.min.css',
+      css: ['/mobile.css', '/vendor/atom-one-dark.min.css',
             '/vendor/katex/katex.min.css'],
-      scripts: ['/vendor/highlight.min.js',
-                '/vendor/katex/katex.min.js', '/app.js']
+      scripts: ['/vendor/highlight.min.js', '/vendor/katex/katex.min.js',
+                '/app.js', '/shared-view.js', '/mobile-ui.js']
     };
   }
 

@@ -818,9 +818,11 @@ bool JZAgentHttpServer::startHttp(string &error)
     // 管理台的页面每次构建都可能变: 让浏览器回源校验(ETag), 不要吃 1 小时缓存
     webFiles->setCacheMaxAge(0);
     m_http->addRoute("/app.css", webFiles);
-    m_http->addRoute("/app.js", webFiles);
-    // 单页化后不再有 boot.js: 鉴权门禁挪到 spa.js(先问 /api/auth/me 再决定渲染哪个视图)。
-    m_http->addRoute("/mobile.css", webFiles);   // 手机页专属样式
+    m_http->addRoute("/app.js", webFiles);           // 通用核心(桌面/手机共用)
+    m_http->addRoute("/shared-view.js", webFiles);   // 端无关展示组件
+    m_http->addRoute("/desktop-ui.js", webFiles);    // 桌面控制台 UI
+    m_http->addRoute("/mobile-ui.js", webFiles);     // 手机控制台 UI
+    m_http->addRoute("/mobile.css", webFiles);       // 手机控制台独立样式
     // 群聊 / 登录 / 后台: 每个页面一份独立脚本(不改 app.js 那 3000 行)
     m_http->addRoute("/chat.js", webFiles);
     m_http->addRoute("/chat.css", webFiles);

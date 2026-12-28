@@ -112,9 +112,11 @@ function renderHead() {
                                 : '<span class="jz-badge jz-badge--ok">空闲</span>')
                       : '<span class="jz-badge">离线</span>');
 
-  const running = AG.tasks.filter(isRunning).sort((a, b) => meta(b).startMs - meta(a).startMs)[0];
-  // 对话上方只留"这条任务正在跑, 要不要停": 删除走左栏每条任务的 ×,
+  // 对话上方只留"当前选中的这条任务正在跑, 要不要停": 取消跟着 AG.sel 走,
+  // 切换任务时按钮显隐与目标都跟着变; 删除走左栏每条任务的 ×,
   // 全部任务走管理后台「任务记录」页(不占对话的地方)。
+  const cur = AG.sel ? taskById(AG.sel) : null;
+  const running = cur && isRunning(cur) ? cur : null;
   acts.innerHTML = `${running ? '<button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnCancelTask" type="button">取消任务</button>' : ''}
     <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnSystemPrompt" type="button" title="查看本会话实际使用的系统提示词">系统提示词</button>
     <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnRefresh" type="button">刷新</button>`;

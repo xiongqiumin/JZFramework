@@ -21,9 +21,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    HUB_TOKEN, free_port, fwd, http_json, init_admin, kill_all, log, login_admin, register_cli,
+    HUB_TOKEN, client_of, free_port, fwd, init_admin, kill_all, log, login_admin, register_cli,
     set_cli_token, start_proc, wait_tcp, write_json,
 )
+from sim_client import artifact_text, task_state as state  # noqa: E402
 
 # server 对外只有一套 A2A Task 形状
 WORKING_STATES = {
@@ -32,20 +33,9 @@ WORKING_STATES = {
 }
 
 
-def state(rec: dict) -> str:
-    return rec.get("status", {}).get("state", "")
-
-
 def status_text(rec: dict) -> str:
     msg = rec.get("status", {}).get("message", {})
     return "".join(p.get("text", "") for p in (msg.get("parts") or []))
-
-
-def artifact_text(rec: dict) -> str:
-    return "\n".join(
-        "".join(p.get("text", "") for p in (a.get("parts") or []))
-        for a in (rec.get("artifacts") or [])
-    )
 
 
 class ControlledLlm(BaseHTTPRequestHandler):
@@ -114,43 +104,25 @@ class ControlledLlm(BaseHTTPRequestHandler):
 
 
 def wait_online(port: int, agent_id: str, timeout: float = 20.0) -> dict:
-    deadline = time.time() + timeout
-    last = {}
-    while time.time() < deadline:
-        try:
-            st = http_json("http://127.0.0.1:%d/api/status" % port, None, 2.0)
-            last = st
-            for a in st.get("online") or []:
-                if a.get("agentId") == agent_id:
-                    return a
-        except Exception:                 # noqa: BLE001
-            pass
-        time.sleep(0.1)
-    raise AssertionError("cli 未上线: " + json.dumps(last, ensure_ascii=False))
+    """等 cli 上线(轮询在模拟客户端里); 超时抛 AssertionError。"""
+    a = client_of("http://127.0.0.1:%d" % port).wait_online(agent_id, timeout=timeout)
+    if not a or "_last" in a:
+        raise AssertionError("cli 未上线: " + agent_id)
+    return a
 
 
 def detail(port: int, task_id: str) -> dict:
-    return http_json("http://127.0.0.1:%d/api/tasks/detail?id=%s" % (port, task_id), None, 2.0)
+    return client_of("http://127.0.0.1:%d" % port).task_detail(task_id)
 
 
 def wait_status(port: int, task_id: str, wanted: set, timeout: float = 8.0) -> dict:
-    deadline = time.time() + timeout
-    last = {}
-    while time.time() < deadline:
-        last = detail(port, task_id)
-        if state(last) in wanted:
-            return last
-        time.sleep(0.1)
-    raise AssertionError("Task 状态未达到 %s: %s" % (wanted, last))
+    return client_of("http://127.0.0.1:%d" % port).wait_task_state(task_id, wanted,
+                                                                    timeout=timeout)
 
 
 def submit_async(port: int, prompt: str, timeout_ms: int = 15000, agent_id: str = "a1") -> str:
-    r = http_json("http://127.0.0.1:%d/api/tasks" % port, {
-        "agentId": agent_id,
-        "message": {"role": "ROLE_USER", "parts": [{"text": prompt}]},
-        "returnImmediately": True,
-        "taskTimeoutMs": timeout_ms,
-    }, 3.0)
+    r = client_of("http://127.0.0.1:%d" % port).submit_task(
+        agent_id, prompt, return_immediately=True, timeout_ms=timeout_ms, timeout=3.0)
     # 非阻塞 SendMessage 返回 in-progress Task: 远端 cli 通常还是 SUBMITTED,
     # 内置 agent 会同步发出 start 事件, 回包可能已经是 WORKING —— 两者都合法。
     assert state(r) in WORKING_STATES and r.get("id"), r
@@ -158,7 +130,7 @@ def submit_async(port: int, prompt: str, timeout_ms: int = 15000, agent_id: str 
 
 
 def cancel(port: int, task_id: str) -> None:
-    r = http_json("http://127.0.0.1:%d/api/tasks/cancel?id=%s" % (port, task_id), {}, 3.0)
+    r = client_of("http://127.0.0.1:%d" % port).task_cancel(task_id)
     assert r.get("id") == task_id, r
 
 

@@ -32,36 +32,15 @@ import socket
 import sys
 import tempfile
 import time
-import urllib.request
 import uuid
 
 # 复用 remote_ssh 用例里的 mock 模型与工具函数(同一目录, 一起维护)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    HUB_TOKEN, PROMPT, free_port, fwd, http_json, init_admin, kill_all, log, login_admin,
+    HUB_TOKEN, PROMPT, client_of, free_port, fwd, init_admin, kill_all, log, login_admin,
     register_cli, set_cli_nodes, set_cli_token, start_mock_llm, start_proc,
     wait_server_agent, wait_server_nodes_online, wait_tcp, write_json,
 )
-
-
-def wait_server_online(http_port: int, agent_id: str, timeout: float) -> dict:
-    """等 server 看到这台 cli 上线, 且它上报的 node 全部 online。"""
-    deadline = time.time() + timeout
-    last = {}
-    while time.time() < deadline:
-        try:
-            st = http_json("http://127.0.0.1:%d/api/status" % http_port, None, 2.0)
-            last = st
-            for a in (st.get("online") or []):
-                if a.get("agentId") != agent_id:
-                    continue
-                nodes = a.get("nodes") or []
-                if nodes and all(n.get("online") for n in nodes):
-                    return a
-        except Exception:                                 # noqa: BLE001
-            pass
-        time.sleep(0.3)
-    return last.get("online") or {}
 
 
 def port_closed(port: int) -> bool:
@@ -222,15 +201,13 @@ def main(argv=None) -> int:
         log("cli 已上线, 节点: " + ", ".join("%s(%s)" % (n.get("name"), n.get("shell", "")) for n in nodes))
 
         started = time.time()
+        c = client_of(base)
         try:
-            resp = http_json("http://127.0.0.1:%d/api/tasks" % port_http, {
-                "agentId": agent_id,
-                "message": {"role": "ROLE_USER", "parts": [{"text": PROMPT}]},
-                "verifyCmd": verify_cmd,
-                "verifyTimeout": 120000,
-                "maxVerifyRounds": 3,
-                "maxRetries": 2,
-            }, args.task_timeout)
+            # HTTP 入口不下发 verify 命令(见 JZTaskService::stripVerifyFields), 验证在本机
+            # 由 verify 脚本自行完成 —— 这里传 verify 参数只为与旧脚本同形, server 会剔掉。
+            resp = c.submit_task(agent_id, PROMPT, max_verify_rounds=3, max_retries=2,
+                                 extra={"verifyCmd": verify_cmd, "verifyTimeout": 120000},
+                                 timeout=args.task_timeout)
         except Exception as e:                            # noqa: BLE001
             log("FAIL: /api/tasks 请求失败: %r" % (e,))
             return 1
@@ -265,7 +242,7 @@ def main(argv=None) -> int:
             return 1
 
         # 事件上行: server 侧应该看到 cli 推上来的事件(它没有 SSE, 这是唯一的实时出口)
-        st = http_json("http://127.0.0.1:%d/api/status" % port_http, None, 5.0)
+        st = c.status()
         a = next((x for x in (st.get("online") or []) if x.get("agentId") == agent_id), None)
         if not a or not a.get("lastEventType"):
             log("FAIL: 控制面没有收到任务事件(taskEvent 上行失败)")

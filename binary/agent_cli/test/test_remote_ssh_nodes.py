@@ -49,9 +49,12 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sim_client  # noqa: E402  (模拟客户端: server 的 /api/* 全部协程接口)
+
 
 LLM_JSON = "test_llm.json"
 
@@ -111,14 +114,17 @@ TOKEN = ""
 
 
 def http_json(url: str, body: dict | None, timeout: float) -> dict:
-    data = None if body is None else json.dumps(body).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
-    if TOKEN:
-        headers["X-JZ-Token"] = TOKEN
-    req = urllib.request.Request(url, data=data, headers=headers,
-                                 method="GET" if body is None else "POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    """兼容旧签名的薄壳: 真正的 HTTP 实现与全部 /api/* 语义都在 sim_client。
+
+    ⚠ 保留它只为不动既有用例的 import; 新代码请直接用 sim_client.SyncAgentServerClient
+      的方法(login/status/submit_task/...), 路径与参数名就不会散落在测试里。
+    """
+    return sim_client.http_json(url, body, timeout=timeout, token=TOKEN or None)
+
+
+def client_of(base: str) -> "sim_client.SyncAgentServerClient":
+    """取某台 server 的共享模拟客户端(按 base 复用同一实例/同一会话 token)。"""
+    return sim_client.sync_client(base, token=TOKEN or None)
 
 
 def read_llm_config(exe_dir: str) -> dict:
@@ -295,10 +301,13 @@ def start_proc(exe: str, cfg: str, log_path: str, cwd: str):
 
 
 def wait_http_info(port: int, timeout: float) -> bool:
+    """等 cli 的 standalone /info 起来(⚠ /info 与 /task、/reset 同属旧 cli 本地入口,
+    现在独立 exe 只走 managed; 保留此处供老旧用例/调试走动)。"""
+    c = client_of("http://127.0.0.1:%d" % port)
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            http_json("http://127.0.0.1:%d/info" % port, None, 2.0)
+            c.request("GET", "/info", timeout=2.0)
             return True
         except Exception:                                 # noqa: BLE001
             time.sleep(0.4)
@@ -306,11 +315,12 @@ def wait_http_info(port: int, timeout: float) -> bool:
 
 
 def wait_nodes_online(cli_port: int, timeout: float) -> dict:
+    c = client_of("http://127.0.0.1:%d" % cli_port)
     deadline = time.time() + timeout
     info = {}
     while time.time() < deadline:
         try:
-            info = http_json("http://127.0.0.1:%d/info" % cli_port, None, 2.0)
+            info = c.request("GET", "/info", timeout=2.0)
             nodes = info.get("nodes") or []
             if nodes and all(n.get("online") for n in nodes):
                 return info
@@ -341,8 +351,10 @@ def init_admin(data_dir: str) -> None:
 
 def login_admin(base: str) -> str:
     global TOKEN
-    j = http_json(base + "/api/auth/login", {"name": ADMIN_NAME, "password": ADMIN_PASSWORD}, 10.0)
+    c = client_of(base)
+    j = c.login(ADMIN_NAME, ADMIN_PASSWORD)
     TOKEN = j.get("token") or ""
+    c.token = TOKEN
     return TOKEN
 
 
@@ -354,8 +366,7 @@ def register_cli(base: str, agent_id: str, name: str = "") -> str:
     token 由调用方给(管理台页面同样是页面随机生成), server 不再自己摇。
     """
     token = secrets.token_hex(32)        # 与页面「随机」同形状: 32 字节 -> 64 位十六进制
-    j = http_json(base + "/api/admin/clis",
-                  {"action": "register", "agentId": agent_id, "name": name, "token": token}, 10.0)
+    j = client_of(base).admin_cli_register(agent_id, name, token)
     if (j.get("token") or "") != token:
         raise RuntimeError("注册 cli 失败: " + json.dumps(j, ensure_ascii=False))
     return token
@@ -371,60 +382,32 @@ def set_cli_token(cfg_path: str, token: str) -> None:
 
 def set_cli_nodes(base: str, agent_id: str, nodes: list) -> dict:
     """后台配置一台 cli 要连的远端节点(在线即时下发; 空数组 = 纯本地执行)。"""
-    return http_json(base + "/api/admin/clis",
-                     {"action": "nodes", "agentId": agent_id, "nodes": nodes}, 10.0)
+    return client_of(base).admin_cli_nodes(agent_id, nodes)
 
 
 def wait_server_agent(base: str, agent_id: str, timeout: float) -> dict:
-    deadline = time.time() + timeout
-    last = {}
-    while time.time() < deadline:
-        try:
-            st = http_json(base + "/api/status", None, 2.0)
-            for a in st.get("online") or []:
-                if a.get("agentId") == agent_id:
-                    last = a
-                    if a.get("nodes"):
-                        return a
-        except Exception:                                 # noqa: BLE001
-            pass
-        time.sleep(0.3)
-    return last
+    """等某台 cli 上线(且它已上报节点清单) —— 轮询逻辑在 sim_client.wait_online 里。"""
+    a = client_of(base).wait_online(agent_id, timeout=timeout)
+    return {} if (not a or "_last" in a) else a
 
 
 def wait_server_nodes_online(base: str, agent_id: str, timeout: float) -> dict:
     """等 server 看到这台 cli 上线, 且它上报的 node 全部 online。"""
-    deadline = time.time() + timeout
-    last = {}
-    while time.time() < deadline:
-        a = wait_server_agent(base, agent_id, 2.0)
-        if a:
-            last = a
-            nodes = a.get("nodes") or []
-            if nodes and all(n.get("online") for n in nodes):
-                return a
-        time.sleep(0.3)
-    return last
+    a = client_of(base).wait_online(agent_id, timeout=timeout, require_nodes=True)
+    return {} if (not a or "_last" in a) else a
 
 
 def task_state(resp: dict) -> str:
-    return ((resp or {}).get("status") or {}).get("state") or ""
+    return sim_client.task_state(resp)
 
 
 def task_artifact_text(resp: dict, artifact_id: str) -> str:
-    parts = []
-    for a in (resp or {}).get("artifacts") or []:
-        if a.get("artifactId") == artifact_id:
-            parts.append("".join(p.get("text", "") for p in (a.get("parts") or [])))
-    return "\n".join(parts)
+    return sim_client.artifact_text(resp, artifact_id)
 
 
 def submit_server_task(base: str, agent_id: str, prompt: str, timeout: float) -> dict:
     """与 POST /task 等价: A2A SendMessage(默认阻塞到终态)。"""
-    return http_json(base + "/api/tasks", {
-        "agentId": agent_id,
-        "message": {"role": "ROLE_USER", "parts": [{"text": prompt}]},
-    }, timeout)
+    return client_of(base).submit_task(agent_id, prompt, timeout=timeout)
 
 
 def kill_all(procs) -> None:

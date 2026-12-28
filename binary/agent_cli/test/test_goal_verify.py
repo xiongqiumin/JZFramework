@@ -23,11 +23,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    HUB_TOKEN, free_port, fwd, http_json, init_admin, kill_all, log, login_admin, register_cli,
+    HUB_TOKEN, client_of, free_port, fwd, init_admin, kill_all, log, login_admin, register_cli,
     set_cli_token, start_proc, wait_tcp, write_json,
 )
-from test_task_event_refresh import load_ctx, wait_online, wait_status  # noqa: E402
-from test_server_tasks import artifact_text, state  # noqa: E402
+from test_task_event_refresh import wait_online, wait_status  # noqa: E402
+from sim_client import task_state as state  # noqa: E402
+from sim_client import artifact_text  # noqa: E402
 
 
 class GoalLlm(BaseHTTPRequestHandler):
@@ -216,6 +217,7 @@ def main(argv=None) -> int:
         assert wait_tcp(port_http, 20) and wait_tcp(port_hub, 20)
         base = "http://127.0.0.1:%d" % port_http
         login_admin(base)
+        c = client_of(base)          # 模拟客户端: /api/* 全走它(协程接口的同步门面)
         set_cli_token(cfg_cli, register_cli(base, "a1", "goal-verify"))
         procs.append(start_proc(agent_cli, cfg_cli, os.path.join(logs, "cli.out.txt"),
                                 os.path.dirname(agent_cli)))
@@ -233,16 +235,9 @@ def main(argv=None) -> int:
         GoalLlm.tool_saw_result = False
         GoalLlm.fail_task = ""
         goal_prompt = "GOAL-OK 目标：完成一件事并验收通过"
-        body = http_json(base + "/api/tasks", {
-            "agentId": "a1",
-            "message": {"role": "ROLE_USER", "parts": [{"text": goal_prompt}]},
-            "verifyMode": "llm",
-            "maxVerifyRounds": 4,
-            "rootDir": fwd(ws),
-            "project": fwd(ws),
-            "returnImmediately": True,
-            "taskTimeoutMs": 60000,
-        }, 10.0)
+        body = c.submit_task("a1", goal_prompt, return_immediately=True, verify_mode="llm",
+                             max_verify_rounds=4, root_dir=fwd(ws), project=fwd(ws),
+                             timeout_ms=60000, timeout=10.0)
         tid = body.get("id", "")
         assert tid, body
         done = wait_status(port_http, tid, {"TASK_STATE_COMPLETED", "TASK_STATE_FAILED"}, 20.0)
@@ -278,16 +273,9 @@ def main(argv=None) -> int:
         GoalLlm.judge_inputs = []
         GoalLlm.judge_systems = []
         GoalLlm.fail_task = "MAXFAIL"
-        body2 = http_json(base + "/api/tasks", {
-            "agentId": "a1",
-            "message": {"role": "ROLE_USER", "parts": [{"text": "GOAL-MAXFAIL 永远达不到的目标"}]},
-            "verifyMode": "llm",
-            "maxVerifyRounds": 1,
-            "rootDir": fwd(ws),
-            "project": fwd(ws),
-            "returnImmediately": True,
-            "taskTimeoutMs": 60000,
-        }, 10.0)
+        body2 = c.submit_task("a1", "GOAL-MAXFAIL 永远达不到的目标", return_immediately=True,
+                              verify_mode="llm", max_verify_rounds=1, root_dir=fwd(ws),
+                              project=fwd(ws), timeout_ms=60000, timeout=10.0)
         tid2 = body2.get("id", "")
         assert tid2, body2
         done2 = wait_status(port_http, tid2, {"TASK_STATE_COMPLETED", "TASK_STATE_FAILED"}, 20.0)
@@ -307,16 +295,9 @@ def main(argv=None) -> int:
         GoalLlm.tool_called = False
         GoalLlm.tool_saw_result = False
         GoalLlm.fail_task = ""
-        body3 = http_json(base + "/api/tasks", {
-            "agentId": "a1",
-            "message": {"role": "ROLE_USER", "parts": [{"text": "GOAL-TOOL 读工作区文件核验"}]},
-            "verifyMode": "llm",
-            "maxVerifyRounds": 3,
-            "rootDir": fwd(ws),
-            "project": fwd(ws),
-            "returnImmediately": True,
-            "taskTimeoutMs": 60000,
-        }, 10.0)
+        body3 = c.submit_task("a1", "GOAL-TOOL 读工作区文件核验", return_immediately=True,
+                              verify_mode="llm", max_verify_rounds=3, root_dir=fwd(ws),
+                              project=fwd(ws), timeout_ms=60000, timeout=10.0)
         tid3 = body3.get("id", "")
         assert tid3, body3
         done3 = wait_status(port_http, tid3, {"TASK_STATE_COMPLETED", "TASK_STATE_FAILED"}, 20.0)

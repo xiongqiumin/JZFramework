@@ -173,7 +173,9 @@ function renderHead() {
   document.body.dataset.state = !online ? 'offline'
     : (AG.busy || AG.tasks.some(isRunning)) ? 'busy' : 'idle';
 
-  const running = AG.tasks.filter(isRunning).sort((a, b) => meta(b).startMs - meta(a).startMs)[0];
+  // 取消跟着当前选中的任务(AG.sel)走, 切换任务时按钮显隐与目标都跟着变
+  const cur = AG.sel ? taskById(AG.sel) : null;
+  const running = cur && isRunning(cur) ? cur : null;
   const acts = $('headActs');
   if (acts) {
     acts.innerHTML = running

@@ -12,6 +12,10 @@
 
 using namespace std;
 
+// 动态 JSON 响应的 gzip 等级: 高并发下 CPU 争用主要来自每个响应各自 gzip,
+// level 3 走 tdefl 贪心解析、吞吐约翻倍而体积仅略增, 只降 server 回包不影响其它模块。
+static const int kJsonGzipLevel = 3;
+
 // ---------------------------------------------------------------------------
 // 回包
 // ---------------------------------------------------------------------------
@@ -33,7 +37,8 @@ void respondJson(JZHttpServerClient *client, const JZHttpRequest &req, int code,
     resp.setJson(Json::FastWriter().write(body));
     if (cookie)
         resp.setCookie(*cookie);
-    client->response(resp, req);
+    resp.applyContentEncoding(req.header("Accept-Encoding"), kJsonGzipLevel);
+    client->response(resp.toByteArray());
 }
 
 void respondJsonAsync(JZHttpServerClient *client, int code, const Json::Value &v,
@@ -44,7 +49,7 @@ void respondJsonAsync(JZHttpServerClient *client, int code, const Json::Value &v
     JZHttpRespone resp;
     resp.setStatusCode(code);
     resp.setJson(Json::FastWriter().write(v));
-    resp.applyContentEncoding(acceptEncoding);
+    resp.applyContentEncoding(acceptEncoding, kJsonGzipLevel);
     client->response(resp.toByteArray());
 }
 
@@ -76,7 +81,7 @@ void respondJsonPooled(JZThreadPool *pool, JZHttpServerClient *client,
     pool->start([guard, timer, resp, body, acceptEncoding]() {
         JZHttpRespone r = resp;
         r.setJson(Json::FastWriter().write(body));
-        r.applyContentEncoding(acceptEncoding);
+        r.applyContentEncoding(acceptEncoding, kJsonGzipLevel);
         JZByteArray bytes = r.toByteArray();
         // socket 写入和计时打点必须回主线程(client 线程亲和; timer 无锁)
         runOnThread(jzApp->mainThread(), [guard, timer, bytes]() {

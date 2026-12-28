@@ -57,7 +57,8 @@ public:
     // 根据请求 Accept-Encoding 自动选择本库支持的压缩算法(gzip/deflate)压缩正文，
     // 设置 Content-Encoding / Vary 头；成功返回 true。仅对整个响应(正文已就绪)有效，
     // 流式响应请使用 JZHttpStream(已内置流式压缩) / JZCompressStream。
-    bool applyContentEncoding(const std::string& acceptEncoding);
+    // level: -1=默认, 0=不压缩, 1..9=压缩等级；高并发响应可传较低等级(如 3)降 CPU。
+    bool applyContentEncoding(const std::string& acceptEncoding, int level = -1);
     const std::string& contentEncoding() const;
 
     static std::string getStatusText(int code);

@@ -257,7 +257,7 @@ JZByteArray JZHttpRespone::toByteArray() const
     return result;
 }
 
-bool JZHttpRespone::applyContentEncoding(const std::string& acceptEncoding)
+bool JZHttpRespone::applyContentEncoding(const std::string& acceptEncoding, int level)
 {
     // 已设置 Content-Encoding 则不再重复压缩
     if (!header("Content-Encoding").empty())
@@ -271,7 +271,7 @@ bool JZHttpRespone::applyContentEncoding(const std::string& acceptEncoding)
     if (!selectContentEncoding(acceptEncoding, algo, name))
         return false;
 
-    auto r = jzCompressBlock(m_body, algo);
+    auto r = jzCompressBlock(m_body, algo, level);
     if (!r.isOk())
         return false;
 

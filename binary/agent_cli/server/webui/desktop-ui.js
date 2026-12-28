@@ -52,11 +52,18 @@ function sideItemHtml(t) {
 function renderSide() {
   const box = $('taskList');
   if (!box) return;
-  // 每个分组里都按"用户最后一次发请求的时间"倒序; 只看用户请求, 回复不顶帖
-  const list = AG.tasks.slice().sort((a, b) => lastMs(b) - lastMs(a));
+  // 正在运行的永远排最前(不受日期分组限制), 组内也按提交时间倒序;
+  // 其余每个分组里按"用户最后一次发请求的时间"倒序; 只看用户请求, 回复不顶帖。
+  const bySubmit = (a, b) => lastMs(b) - lastMs(a);
+  const runningTasks = AG.tasks.filter(isRunning).sort(bySubmit);
   const buckets = [[], [], [], []];
-  list.forEach(t => buckets[dayBucket(lastMs(t))].push(t));
+  AG.tasks.filter(t => !isRunning(t)).sort(bySubmit)
+    .forEach(t => buckets[dayBucket(lastMs(t))].push(t));
   let html = '';
+  if (runningTasks.length) {
+    html += `<div class="ag-group">运行中 <span class="ag-group__n">${runningTasks.length}</span></div>`
+      + runningTasks.map(sideItemHtml).join('');
+  }
   buckets.forEach((arr, i) => {
     if (!arr.length) return;
     html += `<div class="ag-group">${DAY_BUCKETS[i]} <span class="ag-group__n">${arr.length}</span></div>`

@@ -228,12 +228,14 @@ function renderSide() {
     box.innerHTML = '<div class="jz-empty">还没有任务。<br>写一句，点「发送」。</div>';
     return;
   }
-  // 按天分组: 今天 / 昨天 / 更早
+  // 正在运行的置顶(不受日期分组限制), 其余按天分组: 今天 / 昨天 / 更早, 组内按提交时间倒序
   const now = new Date();
   const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const today = startOf(now), yest = today - 86400000;
-  const groups = { '今天': [], '昨天': [], '更早': [] };
-  list.forEach(t => {
+  const groups = { '运行中': [], '今天': [], '昨天': [], '更早': [] };
+  const bySubmit = (a, b) => (Number(meta(b).startMs) || 0) - (Number(meta(a).startMs) || 0);
+  list.filter(isRunning).sort(bySubmit).forEach(t => groups['运行中'].push(t));
+  list.filter(t => !isRunning(t)).sort(bySubmit).forEach(t => {
     const ms = Number(meta(t).startMs) || 0;
     const key = ms >= today ? '今天' : ms >= yest ? '昨天' : '更早';
     groups[key].push(t);

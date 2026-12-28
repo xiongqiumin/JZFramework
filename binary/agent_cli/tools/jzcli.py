@@ -140,8 +140,38 @@ def _write_store(path: str, store: dict) -> None:
         sys.stderr.write("警告: token 文件写不了(%s): %r\n" % (path, e))
 
 
+def store_key(base: str, user: str) -> str:
+    """一个 token 的身份维度 = (base, user)。
+
+    ⚠ 只按 base 存会导致**多用户串号**: 登录 admin3 会覆盖掉 admin2 的 token, 之后再带
+      `--user admin2` 调用就会被静默地当成 admin3 操作(权限/数据全错, 而且看不出来)。
+      所以每个 (server, 账号) 各存一条。
+    """
+    return "%s|%s" % (base.rstrip("/"), user or "")
+
+
+def _migrate_legacy(store: dict, base: str) -> bool:
+    """旧格式(只按 base 存一条: `{base: {token,user}}`) -> 新格式 `{base|user: {...}}`。
+
+    不迁移的话, 升级后所有人的 token 都"找不到", 得重新登录(还会顶掉自己的其它客户端)。
+    只在这个 base 上**还没有**任何新格式条目时才搬(避免覆盖已经分账号存好的数据)。
+    """
+    if any(k.startswith(base + "|") for k in store):
+        return False
+    old = store.get(base)
+    if not isinstance(old, dict) or not old.get("token"):
+        return False
+    user = old.get("user", "")
+    store.pop(base, None)
+    if not user:
+        return False        # 连是谁的都不知道: 丢掉, 让它重新登录
+    store[store_key(base, user)] = {"token": old["token"], "user": user,
+                                    "savedAt": old.get("savedAt", 0)}
+    return True
+
+
 class Session:
-    """一台 server 的一条会话(token 缓存 + 探活 + 必要时登录)。"""
+    """一台 server + 一个账号的一条会话(token 缓存 + 探活 + 必要时登录)。"""
 
     def __init__(self, base: str, user: str = "", password: str = "", token: str = "",
                  token_path: str = "", timeout: float = 30.0, no_login: bool = False):
@@ -150,34 +180,79 @@ class Session:
         self.no_login = no_login
         self.token_path = token_file_path(token_path)
         self.store = _read_store(self.token_path)
-        entry = self.store.get(self.base) if isinstance(self.store.get(self.base), dict) else {}
-        self.user = user or os.environ.get("JZ_USER", "") or entry.get("user", "")
+        if _migrate_legacy(self.store, self.base):        # 旧格式 -> base|user 格式
+            _write_store(self.token_path, self.store)
+        self.user = user or os.environ.get("JZ_USER", "")
         self.password = password or os.environ.get("JZ_PASSWORD", "")
-        self.token = token or os.environ.get("JZ_TOKEN", "") or entry.get("token", "")
         self.logged_in_now = False
+        self.identity_mismatch = ""
+        want_token = token or os.environ.get("JZ_TOKEN", "")
+        self.token = ""
+        if want_token:
+            # 显式给的 token: 用它; 但 --user 也给了的话, 探活时校验身份一致(见 ensure)
+            self.token = want_token
+        else:
+            entry = self._lookup(self.user)          # {} = 没有这个账号的缓存
+            if entry.get("token"):
+                self.token = entry["token"]
+                self.user = self.user or entry.get("user", "")
+            elif not self.user:
+                # 没指定账号: 只有恰好存了一个账号时才能直接用它(多账号时必须显式 --user)
+                users = self._stored_users()
+                if len(users) == 1:
+                    self.token = self._entry(users[0]).get("token", "")
+                    self.user = users[0]
         self.client = sim_client.sync_client(self.base, timeout=timeout)
         self.client.token = self.token
 
-    # ---- token 落盘 ----
+    # ---- 存储 ----
+    def _entry(self, user: str) -> dict:
+        v = self.store.get(store_key(self.base, user))
+        return v if isinstance(v, dict) else {}
+
+    def _lookup(self, user: str) -> dict:
+        return self._entry(user) if user else {}
+
+    def _stored_users(self) -> list:
+        out = []
+        for k, v in self.store.items():
+            if not isinstance(v, dict):
+                continue
+            b, _, u = k.partition("|")
+            if b == self.base and u:
+                out.append(u)
+        return out
+
     def save(self) -> None:
-        if not self.token:
+        if not self.token or not self.user:
             return
-        self.store[self.base] = {"token": self.token, "user": self.user,
-                                 "savedAt": int(time.time())}
+        self.store[store_key(self.base, self.user)] = {
+            "token": self.token, "user": self.user, "savedAt": int(time.time())}
         _write_store(self.token_path, self.store)
 
     def clear(self) -> None:
-        self.store.pop(self.base, None)
+        if self.user:
+            self.store.pop(store_key(self.base, self.user), None)
         _write_store(self.token_path, self.store)
         self.token = ""
         self.client.token = ""
 
     # ---- 确保可用会话 ----
     def ensure(self) -> dict:
-        """返回 {'ok':bool, 'relogin':bool, 'me':..., 'error':...}。401 才重新登录。"""
+        """返回 {'ok':bool, 'relogin':bool, 'me':..., 'error':...}。401 才重新登录。
+
+        ⚠ 多用户防护: token 是**某个账号的**。如果 --user 指名的账号和 token 的主人不是
+          同一个人, 必须报错而不是照常发请求 —— 否则就是静默串号(用 A 的权限干 B 的事)。
+        """
         if self.token:
             try:
                 me = self.client.me()
+                who = me.get("name") or ""
+                if self.user and who and who != self.user:
+                    return {"ok": False, "relogin": False,
+                            "error": "token 属于账号 %r, 与 --user %r 不一致: 拒绝用错身份发请求"
+                                     "(要切账号请先 login 或 --token)" % (who, self.user)}
+                self.user = self.user or who
                 return {"ok": True, "relogin": False, "me": me}
             except sim_client.ApiError as e:
                 if e.status != 401:
@@ -192,6 +267,11 @@ class Session:
                         "error": "连不上 %s: %s" % (self.base, e.message)}
         if self.no_login:
             return {"ok": False, "relogin": False, "error": "没有可用会话, 且 --no-login 禁止登录"}
+        users = self._stored_users()
+        if not self.user and len(users) > 1:
+            return {"ok": False, "relogin": False,
+                    "error": "该 server 存了 %d 个账号的 token(%s): 请用 --user 指定用哪个"
+                             % (len(users), ", ".join(sorted(users)[:8]))}
         if not (self.user and self.password):
             return {"ok": False, "relogin": False,
                     "error": "没有会话且没给账号密码(--user/--password 或 JZ_USER/JZ_PASSWORD)"}
@@ -310,6 +390,11 @@ def summarize_status(st: dict) -> dict:
 # 子命令
 # ---------------------------------------------------------------------------
 def cmd_login(sess: Session, a, out: Out) -> int:
+    """登录某个账号(按 (base,user) 各存一条 token)。
+
+    · 该账号已有有效会话 -> 不重登(避免顶掉它自己的其它客户端), 回 alreadyLoggedIn
+    · --user 指的是**另一个**账号 -> 给那个账号单独登录(不是复用别人的 token)
+    """
     if not a.force and sess.token:
         r = sess.ensure()
         if r["ok"] and not r["relogin"]:
@@ -320,15 +405,17 @@ def cmd_login(sess: Session, a, out: Out) -> int:
                       "note": "已有有效会话, 未重新登录(避免顶掉其它客户端); "
                               "要强制换新会话用 login --force"})
             return 0
+        # 身份不一致 = 要换账号: 往下走正常登录
     if not (sess.user and sess.password):
         out.emit({"ok": False, "error": "需要 --user 与 --password(或 JZ_USER/JZ_PASSWORD)"})
         return 2
     j = sess.client.login(sess.user, sess.password)
     sess.token = sess.client.token
+    sess.user = j.get("name") or sess.user        # 落盘的 key 用服务端确认的账号名
     sess.save()
     out.emit({"ok": True, "alreadyLoggedIn": False, "user": j.get("name"), "role": j.get("role"),
               "tokenFile": sess.token_path, "tokenLen": len(sess.token or ""),
-              "note": "单会话: 本次登录已顶掉该账号的其它会话"})
+              "note": "单会话: 本次登录已顶掉**该账号**的其它会话(不影响别的账号)"})
     return 0
 
 
@@ -419,29 +506,34 @@ def cmd_events(sess: Session, a, out: Out) -> int:
 
 
 def cmd_watch(sess: Session, a, out: Out) -> int:
-    """SSE 订阅到终态: 每帧打印一行状态变化(不po整份 Task)。"""
+    """SSE 订阅到终态: 默认只在**状态变化**时打一行(不po整份 Task)。
+
+    ⚠ 真服务上一条任务的订阅流是几十上百帧: `task`(状态快照) 之外还有大量
+      `status_update` / `artifact_update` 细帧。默认把它们滤掉(--verbose 才打),
+      否则大模型看到的全是同一行的重复。
+    """
     deadline = time.time() + a.timeout
-    seen = 0
-    last_state = None
-    session_alive = sess.client.me()          # 探活: 401 在这里就抛出来
-    del session_alive
+    seen, printed, last_state, last_event = 0, 0, None, None
+    sess.client.me()                          # 探活: 401 在这里就抛出来
     for ev in sess.client.iter_task_subscribe(a.task_id, slim=a.slim):
         seen += 1
         j = ev.json if isinstance(ev.json, dict) else {}
         state = (j.get("status") or {}).get("state") if not a.slim else j.get("state")
-        if a.verbose or state != last_state or ev.event != "task":
+        interesting = (ev.event == "task") or (ev.event != last_event) or a.verbose
+        if a.verbose or (interesting and state != last_state):
             line = {"event": ev.event, "state": state,
                     "eventSeq": (j.get("metadata") or {}).get("eventSeq", j.get("eventSeq"))}
             if a.verbose:
                 line["data"] = _short(ev.data, 500)
             sys.stdout.write(json.dumps(line, ensure_ascii=False) + "\n")
             sys.stdout.flush()
-        last_state = state
+            printed += 1
+        last_state, last_event = state, ev.event
         if state and state not in WORKING_STATES:
             break
         if time.time() > deadline:
             break
-    out.emit({"id": a.task_id, "frames": seen, "finalState": last_state,
+    out.emit({"id": a.task_id, "frames": seen, "printed": printed, "finalState": last_state,
               "timedOut": bool(last_state in WORKING_STATES or last_state is None)})
     return 0
 
@@ -557,8 +649,26 @@ def cmd_chat(sess: Session, a, out: Out) -> int:
     return 0
 
 
+def _fix_msys_path(path: str) -> str:
+    """Git Bash(MSYS) 会把 `/api/xxx` 这种参数**自动改写成** `C:/Program Files/Git/api/xxx`。
+
+    路径参数一律是 server 的绝对路径(`/api/...`), 所以这里把它还原回来 —— 否则
+    `jzcli raw GET /api/status` 在 Git Bash 里必然失败, 且报错看着像服务端的问题。
+    """
+    if not path or path.startswith("/"):
+        return path
+    low = path.lower()
+    for marker in ("/program files/git/", "/program files (x86)/git/", "/mingw64/", "/usr/"):
+        i = low.find(marker)
+        if i != -1:
+            rest = path[i + len(marker):]
+            return "/" + rest if marker.endswith("git/") or marker == "/usr/" else path
+    return path
+
+
 def cmd_raw(sess: Session, a, out: Out) -> int:
     """逃生口: 任意方法 + 路径(路径/参数名从 server 路由表抄)。"""
+    path = _fix_msys_path(a.path)
     query = {}
     for item in a.query or []:
         k, _, v = item.partition("=")
@@ -570,7 +680,7 @@ def cmd_raw(sess: Session, a, out: Out) -> int:
         except Exception as e:                              # noqa: BLE001
             out.emit({"ok": False, "error": "--body 不是合法 JSON: %r" % (e,)})
             return 2
-    status, headers, data = sess.client.request(a.method.upper(), a.path, query=query or None,
+    status, headers, data = sess.client.request(a.method.upper(), path, query=query or None,
                                                 json_body=body, raw=True,
                                                 raise_on_error=False,
                                                 timeout=a.timeout)
@@ -780,8 +890,11 @@ def main(argv=None) -> int:
     sess = Session(a.base, user=a.user, password=a.password, token=a.token,
                    token_path=a.token_file, timeout=a.http_timeout, no_login=a.no_login)
 
-    # login / logout 自己管会话; 其它命令先确保有可用会话
-    if a.cmd not in ("login", "logout"):
+    # login / logout 自己管会话; raw 是逃生口, 一律**不**做会话前置检查 ——
+    # 它常用来调公开接口(/api/auth/register 注册、/api/site/data/*), 那些不需要凭据;
+    # 真要凭据的路径会在服务端回 401, 那也是 raw 该原样显示的状态码。
+    need_session = a.cmd not in ("login", "logout", "raw")
+    if need_session:
         r = sess.ensure()
         if not r.get("ok"):
             out.emit({"ok": False, "error": r.get("error"),

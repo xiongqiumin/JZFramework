@@ -29,7 +29,10 @@
 #include "JZEventLoop.h"
 #include "JZHttpServer.h"
 #include "JZNetworkAccessManager.h"
+#include "JZShell/JZShellAudit.h"
+#include "JZShell/JZShellPolicy.h"
 #include "JZTimer.h"
+#include "JZVirtualTerminalConfig.h"
 #include "json/json.h"
 
 using namespace std;
@@ -203,6 +206,7 @@ public:
 
         testBashPathTranslate();
         testZoneResolveRelativeParent();
+        testCheckCriticalFloorBashCd();
         testFindByName();
         testFindByPathPattern();
         testFindScopeAndOptions();
@@ -623,6 +627,58 @@ private:
               "绝对路径冲出分区根也拒绝");
         check(zoneResolvePath(cfg.zone, fsRoot, "..", abs, zone, err, false) && abs == fsRoot,
               "strict=false 不检查越界(宽松档)");
+    }
+
+    // ---- 安全底线: `cd /c/... && rm -rf <工作区内相对路径>` 不误判区外(2026-12-28) ----
+    // 回归: cd 用 bash 风格路径时 base 是 "/c/..." 形式, 若 isWithinWorkspace 只走
+    // codeNormalizePath, 与 Windows 盘符工作区根 "C:/..." 前缀比对必然失败, 误拒区外。
+    void testCheckCriticalFloorBashCd()
+    {
+        printf("\n--- checkCriticalFloor: cd /c/... 后 rm 相对路径按工作区判 ---\n");
+
+        JZVirtualTerminalConfig cfg;
+        cfg.zone.workspace = m_ws;
+        JZShellPolicy policy;
+        policy.setConfig(cfg);
+
+        // 复现 JZVirtualTerminal 的 cd: zoneResolvePath 返回的 absPath(未翻盘符的 bash 路径)
+        // 作为后续命令的判定基准 base
+        string bashWs = m_ws;
+#ifdef WIN32
+        if (bashWs.size() >= 2 && bashWs[1] == ':')
+        {
+            char d = bashWs[0];
+            if (d >= 'A' && d <= 'Z')
+                d = (char)(d - 'A' + 'a');
+            bashWs = "/" + string(1, d) + bashWs.substr(2);
+        }
+#endif
+        string base, err;
+        Zone zone = Zone::Outside;
+        check(zoneResolvePath(cfg.zone, m_ws, bashWs, base, zone, err, true) &&
+              zone == Zone::Workspace && base == bashWs,
+              "cd /c/... 解析成功, base 保留 bash 风格路径");
+
+        auto rm = [](const string &arg) {
+            jzsh::AuditCommand c;
+            c.argv = {"rm", "-rf", arg};
+            return c;
+        };
+
+        JZShellPolicy::Verdict v1 = policy.checkCriticalFloor(rm("tmp_jzcli_demo"), base);
+        check(v1.allowed(), "cd /c/... 后 rm -rf tmp_jzcli_demo 不误判区外");
+
+        JZShellPolicy::Verdict v2 = policy.checkCriticalFloor(rm(bashWs + "/tmp_jzcli_demo"), base);
+        check(v2.allowed(), "cd /c/... 后 rm -rf /c/.../tmp_jzcli_demo 不误判区外");
+
+        const string outside = codeNormalizePath(m_ws + "/../outside_probe");
+        JZShellPolicy::Verdict v3 = policy.checkCriticalFloor(rm(outside), base);
+        check(!v3.allowed() && contains(v3.detail, "禁止删除工作区外的文件"),
+              "工作区外 rm 仍被安全底线拒绝");
+
+        JZShellPolicy::Verdict v4 = policy.checkCriticalFloor(rm("/"), base);
+        check(!v4.allowed() && contains(v4.detail, "禁止删除根目录"),
+              "rm -rf / 仍被安全底线拒绝");
     }
 
     // ---- web_search / web_fetch: 同一工具被**并行调用** ----

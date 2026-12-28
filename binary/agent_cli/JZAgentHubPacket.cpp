@@ -411,6 +411,43 @@ void JZHubPackBotCallAck::loadFromStream(JZDataStream &s)
     s >> reqId >> ok >> error >> taskId >> botName;
 }
 
+// ---- knowledgeReq(cli -> server: 知识库查询) ----
+int JZHubPackKnowledgeReq::packetType() const
+{
+    return HubPack_knowledgeReq;
+}
+
+void JZHubPackKnowledgeReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << body;
+}
+
+void JZHubPackKnowledgeReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> body;
+}
+
+// ---- knowledgeAck ----
+JZHubPackKnowledgeAck::JZHubPackKnowledgeAck()
+{
+    ok = false;
+}
+
+int JZHubPackKnowledgeAck::packetType() const
+{
+    return HubPack_knowledgeAck;
+}
+
+void JZHubPackKnowledgeAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << result;
+}
+
+void JZHubPackKnowledgeAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> result;
+}
+
 bool hubPackSendable(const JZNetPack *pack)
 {
     if (!pack)
@@ -457,5 +494,7 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackWorkspace>(HubPack_workspace);
         m->registPack<JZHubPackWorkspaceFiles>(HubPack_workspaceFiles);
         m->registPack<JZHubPackSearchConfig>(HubPack_searchConfig);
+        m->registPack<JZHubPackKnowledgeReq>(HubPack_knowledgeReq);
+        m->registPack<JZHubPackKnowledgeAck>(HubPack_knowledgeAck);
     });
 }

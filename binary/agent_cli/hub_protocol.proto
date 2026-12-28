@@ -395,3 +395,47 @@ message GroupInfo
     repeated GroupMessage messages;
     GroupFileSpace fileSpace;
 }
+
+// ---- knowledge(知识库: cli 的 knowledge_* 工具 -> server 的 knowledge.db) ----
+// 一次请求带 action 而不是分两个包: 检索与取全文共用 reqId 回包（两个工具都要走到这里,
+// 协议上不需要区分——是"知识库要回答什么"的差别, 不是链路的差别）。
+//   action=search : query 必填, limit 可选
+//   action=fetch  : docId 必填(可选 seq 取某一块; 不给 = 取全文)
+message KnowledgeReq
+{
+    string action;            // search / fetch
+    string query;             // search: 关键词(空格分隔, 全部命中)
+    int32 docId;              // fetch: 文档 id
+    int32 seq;                // fetch: 块序号; <0 = 取全文
+    int32 limit;              // search: 最多几条(<=0 走默认)
+    int32 maxChars;           // fetch: 全文返回的字符上限(<=0 走默认)
+}
+// 一条检索命中
+message KnowledgeHit
+{
+    int32 docId;
+    int32 seq;
+    string docTitle;
+    string kind;              // text / web
+    string source;            // web=URL; text=入库时的本地路径(可空)
+    string chunkTitle;
+    string snippet;
+    int32 score;
+}
+// 回包: **两个 action 共用同一个结构**(search 填 hits, fetch 填 doc/text)
+message KnowledgeResult
+{
+    string action;
+    bool found;               // fetch: 该文档/块是否存在; search: 有没有命中
+    string error;             // 非空 = 这次查询失败的原因(给模型看)
+    repeated KnowledgeHit hits;
+    // fetch 用
+    int32 docId;
+    int32 chunks;             // 总块数
+    string docTitle;
+    string kind;
+    string source;
+    string chunkTitle;        // 取的是某一块时的块标题
+    string text;              // 正文(全文, 已按 maxChars 截断; 或某一块)
+    bool truncated;
+}

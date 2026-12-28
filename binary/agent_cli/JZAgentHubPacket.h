@@ -48,6 +48,8 @@ enum
     HubPack_workspace,                    // server -> cli: 控制台当前工作区(空 = 停止监视)
     HubPack_workspaceFiles,               // cli -> server: 工作区文件变动(合并上报, 尽力而为)
     HubPack_searchConfig,                 // server -> cli: 下发搜索源配置(端点/鉴权), 唯一搜索源真源
+    HubPack_knowledgeReq,                 // cli -> server: knowledge_search / knowledge_fetch 查询知识库
+    HubPack_knowledgeAck,                 // server -> cli: 上述结果
 };
 
 // cli -> server: 上线
@@ -393,6 +395,35 @@ public:
     std::string error;
     std::string taskId;        // 子任务 id(受理才有)
     std::string botName;       // 目标 bot 展示名
+};
+
+// cli -> server: 查询知识库(knowledge_search / knowledge_fetch)。
+// 知识库在 server 端(data/knowledge.db), cli 拿不到; 与群信息同一条 reqId 请求-回包通道,
+// **承诺恰好回调一次**(回包 / 超时 / 断线), 工具层靠它回包给模型。
+class JZHubPackKnowledgeReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;        // cli 生成, 回包对应
+    jz_hub::KnowledgeReq body;
+};
+
+class JZHubPackKnowledgeAck : public JZNetPack
+{
+public:
+    JZHubPackKnowledgeAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    jz_hub::KnowledgeResult result;
 };
 
 // 发包前预检: JZNetPackManager 上限内的包才交给 JZNetClient/JZNetServer 异步提交。

@@ -159,6 +159,13 @@ public:
     bool requestBotCall(const std::string &parentTaskId, const std::string &target,
                         const std::string &text, BotCallHandler cb);
 
+    // 知识库查询(cli -> server 请求-回包): knowledge_search / knowledge_fetch 共用一条通道。
+    // 知识库在 server 端(data/knowledge.db), cli 拿不到。同样承诺恰好回调一次。
+    typedef std::function<void(bool ok, const jz_hub::KnowledgeResult &result,
+                               const std::string &error)>
+        KnowledgeHandler;
+    bool requestKnowledge(const jz_hub::KnowledgeReq &req, KnowledgeHandler cb);
+
 protected:
     // 异步提交前先预检: 超限不让 formatPacket 触发 FATAL, 直接断开让 cli 重连。
     bool sendPack(const JZNetPack *pack);
@@ -199,6 +206,9 @@ protected:
 
     std::map<std::string, BotCallHandler> m_botCallWaits;      // reqId -> 回调
     int m_botCallSeq = 0;
+
+    std::map<std::string, KnowledgeHandler> m_knowledgeWaits;  // reqId -> 回调
+    int m_knowledgeSeq = 0;
 
     std::function<std::vector<jz_hub::NodeInfo>()> m_nodesProvider;
     NodeConfigHandler m_onNodes;

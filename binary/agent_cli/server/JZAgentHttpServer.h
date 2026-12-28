@@ -10,6 +10,7 @@
 //   JZTaskService   提交任务(唯一入口) / 号池借还 / 任务事件与终态
 //   JZAgentModule   本机 inproc agent 启停 / cli 接入注册表(agents.json) / 档案
 //   JZFsModule      目录浏览与读写 / 远端文件转发 / 群文件空间 / group_info
+//   JZKnowledgeModule  知识库(检索/取全文 + 入库/列表/删除)
 //   JZStreamModule  网页常连(SSE)与各域事件的过滤推送
 //   JZSiteModule    体验页(静态/动态/数据 API) + 404 与页面壳
 //   JZChatModule    账号 / 协作空间 / 群聊 / 单聊 / 定时任务
@@ -35,6 +36,7 @@
 #include "JZChatModule.h"
 #include "JZFsModule.h"
 #include "JZHttpServer.h"       // JZHttpReqTimer
+#include "JZKnowledgeModule.h"
 #include "JZObject.h"
 #include "JZServerContext.h"
 #include "JZSiteModule.h"
@@ -74,6 +76,7 @@ public:
     JZTaskService *task() const { return m_task; }
     JZAgentModule *agent() const { return m_agent; }
     JZFsModule *fs() const { return m_fs; }
+    JZKnowledgeModule *knowledge() const { return m_knowledge; }
     JZStreamModule *stream() const { return m_stream; }
     JZSiteModule *site() const { return m_site; }
     JZChatModule *chat() const { return m_chatMod; }
@@ -161,6 +164,18 @@ public:
     { m_fs->onApiSpaceFileDelete(client, req); }
     void onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_fs->onSpaceFile(client, req); }
+
+    // ---- 知识库 ----
+    void onApiKnowledge(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledge(client, req); }
+    void onApiKnowledgeSearch(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledgeSearch(client, req); }
+    void onApiKnowledgeFetch(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledgeFetch(client, req); }
+    void onApiKnowledgeAdd(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledgeAdd(client, req); }
+    void onApiKnowledgeDelete(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledgeDelete(client, req); }
 
     void onApiEvents(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_stream->onApiEvents(client, req); }
@@ -273,6 +288,7 @@ private:
     JZTaskService *m_task = nullptr;
     JZAgentModule *m_agent = nullptr;
     JZFsModule *m_fs = nullptr;
+    JZKnowledgeModule *m_knowledge = nullptr;
     JZSiteModule *m_site = nullptr;
     JZChatModule *m_chatMod = nullptr;
     JZAgentChatStore *m_chat = nullptr;    // 见 m_sctx.chat(所有权也在门面)

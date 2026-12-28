@@ -94,6 +94,7 @@ struct JZCliEvent
         KindFsResult,         // 远端文件操作回包: 载荷 = JZHubPackFsRes
         KindGroupInfoReq,     // cli 要当前群信息: 查聊天库后回 ack
         KindBotCallReq,       // cli 要派活给同群另一个 bot: 校验 + 建子任务 + 回 ack
+        KindKnowledgeReq,     // cli 要查知识库(search/fetch): 查 knowledge.db 后回 ack
     };
 
     Kind kind = KindNone;

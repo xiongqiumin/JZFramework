@@ -865,6 +865,16 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
           sigEvent.emit(e); }
         return;
     }
+
+    if (type == HubPack_knowledgeReq)
+    {
+        // 知识库在 http 域(data/knowledge.db), cli 域只转发; 回包由 http 域组好后 sendPack。
+        // 载荷整个交出去(KindFsResult 同一条做法): 请求字段有六七个, 不必拆成基本类型再拼回去。
+        { JZCliEvent e; e.kind = JZCliEvent::KindKnowledgeReq;
+          e.conn = conn; e.pack = pack;
+          sigEvent.emit(e); }
+        return;
+    }
 }
 
 void JZAgentCliServer::handleDisconnected(uint64_t conn)

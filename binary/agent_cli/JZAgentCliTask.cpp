@@ -3139,3 +3139,212 @@ void JZBotCallTool::call(const ToolCall &params)
     if (!started)
         finish(params, false, "派活请求发送失败（与 server 的控制面连接不可用）");
 }
+
+// ==================== JZKnowledgeSearchTool / JZKnowledgeFetchTool ====================
+// 知识库检索结果 -> 模型可读文本。
+// 口径: 一条命中占 2 行(标题行 + 片段行); 片段是正文里命中词的上下文, 不是整块 ——
+// 想看完整内容再调 knowledge_fetch。这样"有没有/在哪"和"整篇讲什么"分成两步,
+// 不至于为了确认一个词就把几万字塞进上下文。
+static string formatKnowledgeHits(const jz_hub::KnowledgeResult &r, const string &query)
+{
+    if (r.hits.empty())
+    {
+        return "知识库里没有搜到「" + query + "」相关内容（关键词之间是「全部命中」，"
+               "词多会收窄；可以少给几个词再试）。";
+    }
+    string text = "知识库里搜到 " + to_string((int)r.hits.size()) +
+                  " 条「" + query + "」相关内容(按相关度从高到低):\n";
+    for (size_t i = 0; i < r.hits.size(); ++i)
+    {
+        const jz_hub::KnowledgeHit &h = r.hits[i];
+        text += "\n[" + to_string(i + 1) + "] ";
+        // 文档标题: 空的话退回"哪个块 / 来源", 总得让模型能指认它
+        if (!h.docTitle.empty())
+            text += h.docTitle;
+        else
+            text += "(未命名文档)";
+        text += "  (docId=" + to_string(h.docId) + ", seq=" + to_string(h.seq);
+        if (!h.kind.empty())
+            text += ", " + h.kind;
+        text += ")\n";
+        if (!h.chunkTitle.empty() && h.chunkTitle != h.docTitle)
+            text += "  小节: " + h.chunkTitle + "\n";
+        if (!h.source.empty())
+            text += "  来源: " + h.source + "\n";
+        text += "  " + h.snippet + "\n";
+    }
+    text += "\n要读完整内容(整篇或某一块)用 knowledge_fetch: docId 照抄上面的, "
+            "seq 就是括号里那个(不给 seq = 整篇)。";
+    return text;
+}
+
+JZKnowledgeSearchTool::JZKnowledgeSearchTool(JZAgentCliTask *task)
+    : m_task(task)
+{
+    ToolDefine def;
+    def.name = "knowledge_search";
+    def.description =
+        "在**知识库**里搜(server 端的 knowledge.db, 由人放进去的文本/网页正文)。"
+        "关键词以空格分隔、**全部命中**才算命中(词越多越准, 中文直接子串匹配)。"
+        "返回命中片段(正文里命中词前后若干字) + docId/seq, 想看完整内容再调 knowledge_fetch。\n"
+        "什么时候用: 需要查内部文档/规范/历史结论这类「放进过知识库」的东西时; "
+        "知识库是唯一权威来源, 不要凭记忆猜, 也不要拿本地文件/数据库去拼。\n"
+        "注意: 知识库里有什么你事先并不知道, 先 search 再 fetch, 别一上来就 fetch。";
+    auto param = [](const std::string &name, const std::string &desc, ParamType type) {
+        ParamSchema p;
+        p.name = name;
+        p.description = desc;
+        p.type = type;
+        return p;
+    };
+    def.parameters.push_back(param("query", "关键词(空格分隔, 全部命中)", ParamType::String));
+    def.parameters.push_back(param("limit", "最多返回几条命中(默认 5, 最多 50)", ParamType::Number));
+    def.required_parameters.push_back("query");
+    setToolDefine(def);
+}
+
+void JZKnowledgeSearchTool::finish(const ToolCall &call, bool ok, const std::string &text)
+{
+    ToolCallResult result;
+    result.id = call.id;
+    result.isOk = ok;
+    result.result = text;
+    sigResult.emit(result);
+}
+
+void JZKnowledgeSearchTool::call(const ToolCall &params)
+{
+    if (!m_task || !m_task->m_cli || !m_task->m_cli->hub() || !m_task->m_cli->hub()->online())
+    {
+        finish(params, false, "cli 未连接 server，查不到知识库");
+        return;
+    }
+    const string query = str_trimmed(params.params.get("query", "").asString());
+    if (query.empty())
+    {
+        finish(params, false, "query 不能为空: 要搜什么关键词（空格分隔, 全部命中）");
+        return;
+    }
+    int limit = params.params.get("limit", 0).asInt();
+    if (limit < 0) limit = 0;
+
+    // 数据在 server 的 knowledge.db, 这里只发起请求; 结果在回调里回给 agent。
+    // 回调由 hub 保证恰好一次(回包 / 20s 超时 / 断线), 所以这里不用另设定时器。
+    // 任务在等这一格工具结果时是 busy 状态, 不会被回收, 捕获 this 安全。
+    jz_hub::KnowledgeReq req;
+    req.action = "search";
+    req.query = query;
+    req.limit = limit;
+    bool started = m_task->m_cli->hub()->requestKnowledge(req,
+        [this, params, query](bool ok, const jz_hub::KnowledgeResult &res, const string &error)
+        {
+            if (!ok)
+            {
+                finish(params, false, error.empty() ? string("知识库检索失败") : error);
+                return;
+            }
+            if (!res.error.empty())
+            {
+                finish(params, false, "知识库检索失败: " + res.error);
+                return;
+            }
+            finish(params, true, formatKnowledgeHits(res, query));
+        });
+    if (!started)
+        finish(params, false, "知识库请求发送失败（与 server 的控制面连接不可用）");
+}
+
+JZKnowledgeFetchTool::JZKnowledgeFetchTool(JZAgentCliTask *task)
+    : m_task(task)
+{
+    ToolDefine def;
+    def.name = "knowledge_fetch";
+    def.description =
+        "从知识库取一篇文档的**完整正文**(或其中某一块)。docId 用 knowledge_search "
+        "结果里给的那个; 不给 seq = 取整篇(按 max_chars 截断), 给了 seq = 只取那一块。\n"
+        "什么时候用: search 的命中片段不够回答(需要看上下文/整节/原文细节)时。"
+        "先 search 再用它 —— 没有 docId 就没法 fetch, 不要凭空猜文件名/id。";
+    auto param = [](const std::string &name, const std::string &desc, ParamType type) {
+        ParamSchema p;
+        p.name = name;
+        p.description = desc;
+        p.type = type;
+        return p;
+    };
+    def.parameters.push_back(param("docId", "文档 id(来自 knowledge_search 的命中)", ParamType::Number));
+    def.parameters.push_back(param("seq", "块序号(来自 knowledge_search 的命中); 不给 = 整篇",
+                                   ParamType::Number));
+    def.parameters.push_back(param("max_chars", "返回正文的最大字符数(默认 8000, 最多 200000)",
+                                   ParamType::Number));
+    def.required_parameters.push_back("docId");
+    setToolDefine(def);
+}
+
+void JZKnowledgeFetchTool::finish(const ToolCall &call, bool ok, const std::string &text)
+{
+    ToolCallResult result;
+    result.id = call.id;
+    result.isOk = ok;
+    result.result = text;
+    sigResult.emit(result);
+}
+
+void JZKnowledgeFetchTool::call(const ToolCall &params)
+{
+    if (!m_task || !m_task->m_cli || !m_task->m_cli->hub() || !m_task->m_cli->hub()->online())
+    {
+        finish(params, false, "cli 未连接 server，读不到知识库");
+        return;
+    }
+    const int docId = params.params.get("docId", 0).asInt();
+    if (docId <= 0)
+    {
+        finish(params, false, "docId 必须给(来自 knowledge_search 的命中结果)");
+        return;
+    }
+    // seq 不给 = 整篇(-1)。注意不能只看 asInt() 的默认 0 —— 0 是"第 0 块", 语义完全不同。
+    int seq = -1;
+    if (params.params.isMember("seq") && !params.params["seq"].isNull())
+        seq = params.params.get("seq", -1).asInt();
+    int maxChars = params.params.get("max_chars", 0).asInt();
+    if (maxChars < 0) maxChars = 0;
+
+    jz_hub::KnowledgeReq req;
+    req.action = "fetch";
+    req.docId = docId;
+    req.seq = seq;
+    req.maxChars = maxChars;
+    bool started = m_task->m_cli->hub()->requestKnowledge(req,
+        [this, params](bool ok, const jz_hub::KnowledgeResult &res, const string &error)
+        {
+            if (!ok)
+            {
+                finish(params, false, error.empty() ? string("知识库取全文失败") : error);
+                return;
+            }
+            if (!res.error.empty())
+            {
+                finish(params, false, res.error);
+                return;
+            }
+            // 头: 标题/来源/取了哪一块 —— 让模型知道自己在读什么, 引用时也有出处
+            string out = "文档: " + (res.docTitle.empty() ? string("(未命名文档)") : res.docTitle);
+            out += "  (docId=" + to_string(res.docId);
+            if (!res.kind.empty())
+                out += ", " + res.kind;
+            if (res.chunks > 0)
+                out += ", 共 " + to_string(res.chunks) + " 块";
+            out += ")\n";
+            if (!res.source.empty())
+                out += "来源: " + res.source + "\n";
+            if (!res.chunkTitle.empty() && res.chunkTitle != res.docTitle)
+                out += "小节: " + res.chunkTitle + "\n";
+            out += "\n" + res.text;
+            if (res.truncated)
+                out += "\n\n(以上是前 " + to_string((int)res.text.size()) +
+                       " 字节, 正文更长 — 需要后面部分就带上 seq 取具体某一块)";
+            finish(params, true, out);
+        });
+    if (!started)
+        finish(params, false, "知识库请求发送失败（与 server 的控制面连接不可用）");
+}

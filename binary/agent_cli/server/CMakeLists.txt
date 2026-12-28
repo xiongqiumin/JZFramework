@@ -28,6 +28,8 @@ add_executable(agent_cli_server
     JZSiteModule.cpp
     JZChatModule.h
     JZChatModule.cpp
+    JZKnowledgeModule.h
+    JZKnowledgeModule.cpp
     # ---- cli 通信(控制面 + 任务记录 + 在线表) ----
     JZAgentCliServer.h
     JZAgentCliServer.cpp
@@ -38,6 +40,9 @@ add_executable(agent_cli_server
     JZAgentTaskStore.cpp
     JZAgentChatStore.h
     JZAgentChatStore.cpp
+    # 知识库落盘(knowledge.db): 表结构 + 切块 + 关键词检索
+    JZKnowledgeStore.h
+    JZKnowledgeStore.cpp
     JZAgentAuth.h
     JZAgentAuth.cpp
     JZSiteRuntime.h

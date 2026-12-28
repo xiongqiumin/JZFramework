@@ -388,6 +388,43 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// JZKnowledgeSearchTool / JZKnowledgeFetchTool —— 知识库检索与取全文
+//
+// 知识库在 server 端(data/knowledge.db, 见 JZKnowledgeStore), cli 拿不到, 所以走
+// 控制面 requestKnowledge 问一次(同一个 reqId 通道, 两个工具共用, 只是 action 不同)。
+//
+// 为什么是"检索 + 取全文"两个工具而不是一个:
+//   检索(memory 同口径的关键词全命中)返回的是**命中片段**, 足够回答"有没有、在哪";
+//   要真读某一块/整篇才 fetch —— 这样模型不必为了看一眼就把几万字塞进上下文。
+//
+// ⚠ 检索结果不能进 system prompt: contextHash = sha256(messages + tools), 会立刻让
+//   在聊会话下一轮"上下文校验失败"。知识只能由模型按需调这两个工具取(与 group_info 同路)。
+// ---------------------------------------------------------------------------
+class JZKnowledgeSearchTool : public JZAgentTool
+{
+public:
+    explicit JZKnowledgeSearchTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道(不拥有)
+};
+
+class JZKnowledgeFetchTool : public JZAgentTool
+{
+public:
+    explicit JZKnowledgeFetchTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道(不拥有)
+};
+
+// ---------------------------------------------------------------------------
 // JZAgentCliTask —— 一个任务的执行体(未来可放独立线程)。
 //   一个 JZAgent + 一套工具/终端 + 一份任务状态; 一个 task 同一时刻只跑一个任务。
 //   与宿主之间只通过 m_cli 回调/信号通信: 事件、结果、忙闲、node 路由都由宿主统一出口,
@@ -432,6 +469,8 @@ public:
     friend class JZFileSyncTool;   // 群文件空间同步工具: 借 task 的 hub 通道发 FileTrans
     friend class JZGroupInfoTool;  // 群信息工具: 借 task 的 hub 通道 + 当前 channelId
     friend class JZBotCallTool;    // bot 互派工具: 借 task 的 hub 通道 + taskId + channelId
+    friend class JZKnowledgeSearchTool;   // 知识库检索: 借 task 的 hub 通道
+    friend class JZKnowledgeFetchTool;    // 知识库取全文: 同上(同一个 reqId 通道)
 
 protected:
     void setupAgent();

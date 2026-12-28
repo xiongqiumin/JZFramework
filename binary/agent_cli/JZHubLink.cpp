@@ -186,6 +186,17 @@ void JZHubLink::onDisconnected()
         }
     }
 
+    // 知识库查询同理: 在途的 search/fetch 不会再有回包, 立刻失败让工具回包给模型。
+    {
+        std::map<std::string, KnowledgeHandler> waits;
+        waits.swap(m_knowledgeWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, jz_hub::KnowledgeResult(), "与 server 的连接已断开, 知识库查询失败");
+        }
+    }
+
     notifyState();
     scheduleReconnect();
 }
@@ -420,6 +431,25 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
            ack->ok ? string() : (ack->error.empty() ? string("派活失败") : ack->error));
         return;
     }
+
+    // 知识库查询回包(cli -> server 的请求, server 查 knowledge.db 后回这里)。
+    if (type == HubPack_knowledgeAck)
+    {
+        JZHubPackKnowledgeAck *ack = (JZHubPackKnowledgeAck *)pack.get();
+        auto it = m_knowledgeWaits.find(ack->reqId);
+        if (it == m_knowledgeWaits.end())
+            return;
+        KnowledgeHandler cb = it->second;
+        m_knowledgeWaits.erase(it);
+        if (!cb)
+            return;
+        if (!ack->ok)
+            cb(false, jz_hub::KnowledgeResult(),
+               ack->error.empty() ? string("知识库查询失败") : ack->error);
+        else
+            cb(true, ack->result, string());
+        return;
+    }
 }
 
 bool JZHubLink::requestBotCall(const std::string &parentTaskId, const std::string &target,
@@ -484,6 +514,38 @@ bool JZHubLink::requestGroupInfo(const std::string &channelId, GroupInfoHandler 
         m_groupInfoWaits.erase(it);
         if (fail)
             fail(false, jz_hub::GroupInfo(), "群信息查询超时(server 没有回包)");
+    });
+    return true;
+}
+
+bool JZHubLink::requestKnowledge(const jz_hub::KnowledgeReq &req, KnowledgeHandler cb)
+{
+    if (!m_client || !m_online)
+        return false;
+
+    // 检索要扫全库(server 侧全量扫 + 打分), 比查群信息重, 给 20s。
+    // 同样必须有兜底: 等不到回包时工具层要回一句话给模型, 不能把整轮挂死。
+    static const int kKnowledgeTimeoutMs = 20000;
+
+    JZHubPackKnowledgeReq pack;
+    pack.reqId = "kb" + std::to_string(++m_knowledgeSeq);
+    pack.body = req;
+    const string reqId = pack.reqId;
+    m_knowledgeWaits[reqId] = std::move(cb);
+    if (!sendPack(&pack))
+    {
+        m_knowledgeWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kKnowledgeTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_knowledgeWaits.find(reqId);
+        if (it == m_knowledgeWaits.end())
+            return;
+        KnowledgeHandler fail = it->second;
+        m_knowledgeWaits.erase(it);
+        if (fail)
+            fail(false, jz_hub::KnowledgeResult(), "知识库查询超时(server 没有回包)");
     });
     return true;
 }

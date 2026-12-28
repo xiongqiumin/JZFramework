@@ -196,6 +196,12 @@ JZ_ROUTE_HANDLER(ApiFsCreateHandler, onApiFsCreate)
 JZ_ROUTE_HANDLER(ApiFsRenameHandler, onApiFsRename)
 JZ_ROUTE_HANDLER(ApiFsDeleteHandler, onApiFsDelete)
 JZ_ROUTE_HANDLER(ApiFsOpHandler, onApiFsOp)
+// 知识库: 列表 / 检索 / 取全文 / 入库 / 删除
+JZ_ROUTE_HANDLER(ApiKnowledgeHandler, onApiKnowledge)
+JZ_ROUTE_HANDLER(ApiKnowledgeSearchHandler, onApiKnowledgeSearch)
+JZ_ROUTE_HANDLER(ApiKnowledgeFetchHandler, onApiKnowledgeFetch)
+JZ_ROUTE_HANDLER(ApiKnowledgeAddHandler, onApiKnowledgeAdd)
+JZ_ROUTE_HANDLER(ApiKnowledgeDeleteHandler, onApiKnowledgeDelete)
 // 主机视图: 一次拿全「每个 agent + 它用过的目录」
 JZ_ROUTE_HANDLER(ApiProjectsHandler, onApiProjects)
 // 当前用户的通用设置(GET 读 / POST 写)
@@ -291,6 +297,8 @@ JZAgentHttpServer::~JZAgentHttpServer()
     m_site = nullptr;
     delete m_fs;
     m_fs = nullptr;
+    delete m_knowledge;
+    m_knowledge = nullptr;
     delete m_agent;
     m_agent = nullptr;
     delete m_task;
@@ -414,8 +422,16 @@ void JZAgentHttpServer::wireModules()
     m_task = new JZTaskService(&m_sctx, this, this);
     m_agent = new JZAgentModule(&m_sctx, this, this);
     m_fs = new JZFsModule(&m_sctx, this, this);
+    m_knowledge = new JZKnowledgeModule(&m_sctx, this, this);
     m_site = new JZSiteModule(&m_sctx, this, this);
     m_chatMod = new JZChatModule(&m_sctx, this, this);
+
+    // 知识库(可选): <dataDir>/knowledge.db, 与 chat.db / tasks.db 同域。
+    // 打开失败只打 warning(内部已打), server 照常起 —— 知识库是可选的, 群聊/任务都不依赖它。
+    {
+        string kbError;
+        m_knowledge->openStore(kbError);
+    }
 
     m_sctx.cliLink = new JZAgentCliServer(this);
     m_sctx.cliLink = m_sctx.cliLink;
@@ -495,6 +511,16 @@ void JZAgentHttpServer::wireModules()
             case JZCliEvent::KindGroupInfoReq:
                 m_fs->onCliGroupInfoReq(ev.conn, ev.reqId, ev.channelId);
                 break;
+            // 知识库查询(cli 的 knowledge_search / knowledge_fetch): 载荷整个包给出,
+            // 字段在 jz_hub::KnowledgeReq 里(六七个), 不必在这里拆成基本类型再拼回去。
+            case JZCliEvent::KindKnowledgeReq:
+            {
+                const JZHubPackKnowledgeReq *kb =
+                    static_cast<const JZHubPackKnowledgeReq *>(ev.pack.get());
+                if (kb)
+                    m_knowledge->onCliKnowledgeReq(ev.conn, kb->reqId, kb->body);
+                break;
+            }
             case JZCliEvent::KindBotCallReq:
             {
                 JZHubPackBotCallReq req;
@@ -538,6 +564,7 @@ void JZAgentHttpServer::reapTick()
     m_task->reapStuckTasks();     // 群聊单轮超时提示
     m_chatMod->runDueSchedules(); // 定时任务到点触发(群聊 × bot, origin='schedule')
     m_fs->reapStuckFs();           // 远端文件操作卡住(agent 掉线/正在跑任务)不能把 HTTP 挂死
+    m_knowledge->reapStuckWebFetches();   // 网页入库的抓取上下文不能一直挂着(客户端已断开)
     m_auth->pruneAuthFails();      // 鉴权失败记录(过期就丢, 别被扫描器撑大)
     m_chatMod->flushUserOfflineStates();  // 常连断开宽限期到点: 确认离线并推送
     // 单聊过期文件清理: 要遍历磁盘目录, 不值当 5s 一趟 —— 每小时一次足够
@@ -862,6 +889,13 @@ bool JZAgentHttpServer::startHttp(string &error)
     m_http->addRoute("/api/fs/rename", new ApiFsRenameHandler(this));
     m_http->addRoute("/api/fs/delete", new ApiFsDeleteHandler(this));
     m_http->addRoute("/api/fs/op", new ApiFsOpHandler(this));
+    // 知识库(全部 admin): 列表 / 检索 / 取全文 / 入库 / 删除。
+    // 入库/删除给 admin 是刻意的 —— 知识库是权威来源, 只有人能改它(模型只能检索)。
+    m_http->addRoute("/api/knowledge", new ApiKnowledgeHandler(this));
+    m_http->addRoute("/api/knowledge/search", new ApiKnowledgeSearchHandler(this));
+    m_http->addRoute("/api/knowledge/fetch", new ApiKnowledgeFetchHandler(this));
+    m_http->addRoute("/api/knowledge/add", new ApiKnowledgeAddHandler(this));
+    m_http->addRoute("/api/knowledge/delete", new ApiKnowledgeDeleteHandler(this));
     m_http->addRoute("/api/projects", new ApiProjectsHandler(this));
     m_http->addRoute("/api/agent/forget", new ApiAgentForgetHandler(this));
     m_http->addRoute("/api/agents", new ApiAgentsHandler(this));

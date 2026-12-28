@@ -455,14 +455,6 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
         m_tasks[task->taskId] = task;
         ret = true;
     }
-    else if (req->method == FileTaskType::PullDir)
-    {
-        task->type = FileTaskType::PushDir;
-        task->fileList = req->fileList;
-        task->fileMd5List = req->fileMd5List;
-        m_tasks[task->taskId] = task;
-        ret = true;
-    }
     else if (req->method == FileTaskType::PushDirSync)
     {
         vector<string> fileList;
@@ -546,9 +538,10 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
             ret = false;
         }
     }
-    else if (req->method == FileTaskType::PullDirSync)
+    else if (req->method == FileTaskType::PullDir || req->method == FileTaskType::PullDirSync)
     {
-        // 对端要把这个目录拉过去: 这里只回清单+md5, 由发起方删本地多余文件并按需请求文件。
+        // 对端要把这个目录拉过去(pull_dir 只加不删, pull_dir_sync 还会删本地多余文件):
+        // 本端是数据发送方, 只回清单+md5, 由发起方按需 sendFileReq 取文件。
         vector<string> files, md5s;
         if (!getFileList(remote_path, files, md5s, true))
         {
@@ -564,7 +557,8 @@ void JZNetFileTrans::dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req)
         }
         res.fileMd5List = md5s;
         // 本端是数据发送方: 不主动 sendFileReq, 等发起方按清单来取
-        task->type = FileTaskType::PushDirSync;
+        task->type = (req->method == FileTaskType::PullDir)
+            ? FileTaskType::PushDir : FileTaskType::PushDirSync;
         task->fileList = files;
         task->fileMd5List = md5s;
         m_tasks[task->taskId] = task;
@@ -658,22 +652,16 @@ void JZNetFileTrans::dealOpRes(uint64_t net_id, JZNetPackFileOperatorRes *res)
         {
             
         }
-        else if (task->type == FileTaskType::PullDir)
-        {
-            sendFileReq(task);
-        }
-        else if (task->type == FileTaskType::PushDir)   
-        {
-            
-        }
-        else if (task->type == FileTaskType::PullDirSync)
+        else if (task->type == FileTaskType::PullDir || task->type == FileTaskType::PullDirSync)
         {
             // startTask 时 task->fileList[0] 存的是本地目录根; 对端回的是它的文件清单+md5。
-            // 先删掉本地多余文件, 再把要拉的文件按远端清单排进 task, 走同一套 sendFileReq。
+            // pull_dir 只加不删(不删本地多余文件、不按 md5 跳过), pull_dir_sync 额外删多余+按 md5 跳过。
+            // 两者都按远端清单把要拉的文件排进 task, 走同一套 sendFileReq。
+            const bool sync = (task->type == FileTaskType::PullDirSync);
             const string localRoot = task->fileList.empty() ? string() : task->fileList[0];
             if (localRoot.empty())
             {
-                LOG_FMT_W("FileTrans pull_dir_sync: local root empty");
+                LOG_FMT_W("FileTrans pull_dir: local root empty");
                 taskFinish(task->taskId, JZNetFileTask::Error);
                 return;
             }
@@ -690,28 +678,31 @@ void JZNetFileTrans::dealOpRes(uint64_t net_id, JZNetPackFileOperatorRes *res)
             for (size_t i = 0; i < res->fileList.size(); i++)
                 remoteRel.push_back(syncNormalizeRel(res->fileList[i]));
 
-            // 本地有、远端没有 => 删掉(根目录本身不删)
-            for (size_t i = 0; i < localFiles.size(); i++)
+            // 本地有、远端没有 => 删掉(仅 sync 模式, 根目录本身不删)
+            if (sync)
             {
-                const string rel = syncRelFromAbs(localFiles[i], localRoot);
-                if (rel.empty() || vec_contains(remoteRel, rel))
-                    continue;
-                if (!JZFile::exists(localFiles[i]))
-                    continue;
-                bool ok = false;
-                if (localMd5s[i] == "dir")
-                    ok = JZDir(localFiles[i]).removeRecursively();
-                else
-                    ok = JZFile::remove(localFiles[i]);
-                if (!ok)
+                for (size_t i = 0; i < localFiles.size(); i++)
                 {
-                    LOG_FMT_W("FileTrans pull_dir_sync remove %s failed", localFiles[i].c_str());
-                    taskFinish(task->taskId, JZNetFileTask::Error);
-                    return;
+                    const string rel = syncRelFromAbs(localFiles[i], localRoot);
+                    if (rel.empty() || vec_contains(remoteRel, rel))
+                        continue;
+                    if (!JZFile::exists(localFiles[i]))
+                        continue;
+                    bool ok = false;
+                    if (localMd5s[i] == "dir")
+                        ok = JZDir(localFiles[i]).removeRecursively();
+                    else
+                        ok = JZFile::remove(localFiles[i]);
+                    if (!ok)
+                    {
+                        LOG_FMT_W("FileTrans pull_dir_sync remove %s failed", localFiles[i].c_str());
+                        taskFinish(task->taskId, JZNetFileTask::Error);
+                        return;
+                    }
                 }
             }
 
-            // 远端清单 -> 本地目标路径; md5 相同打 pass, 其余交给 sendFileReq 拉
+            // 远端清单 -> 本地目标路径; sync 模式 md5 相同打 pass, 其余交给 sendFileReq 拉
             vector<string> targets, md5s;
             targets.reserve(remoteRel.size());
             md5s.reserve(remoteRel.size());
@@ -738,6 +729,11 @@ void JZNetFileTrans::dealOpRes(uint64_t net_id, JZNetPackFileOperatorRes *res)
                     md5s.push_back("dir");
                     continue;
                 }
+                if (!sync)
+                {
+                    md5s.push_back(remoteMd5);   // pull_dir: 不按 md5 跳过, 全部覆盖拉取
+                    continue;
+                }
                 string localMd5;
                 for (size_t j = 0; j < localFiles.size(); j++)
                 {
@@ -753,7 +749,7 @@ void JZNetFileTrans::dealOpRes(uint64_t net_id, JZNetPackFileOperatorRes *res)
             task->fileMd5List = md5s;
             sendFileReq(task);
         }
-        else if (task->type == FileTaskType::PushDirSync)
+        else if (task->type == FileTaskType::PushDir || task->type == FileTaskType::PushDirSync)
         {
         }
         else if (task->type == FileTaskType::ListDir)
@@ -971,8 +967,13 @@ JZNetFileTaskPtr JZNetFileTrans::startTask(uint64_t net_id, FileTaskType task_ty
         req.fileList = remoteFileList;
         req.fileMd5List = task->fileMd5List;
     }
-    else if (task_type == FileTaskType::PullDir)
+    else if (task_type == FileTaskType::PullDir || task_type == FileTaskType::PullDirSync)
     {
+        // 本地目录必须已存在(与 pull_dir_sync 对称)。先借 fileList[0] 记住本地根,
+        // 收到对端清单后在 dealOpRes 里重建为实际拉取目标。
+        if (!JZDir(local_path).exists())
+            return JZNetFileTaskPtr();
+        task->fileList.push_back(local_path);
     }
     else if (task_type == FileTaskType::PushDirSync)
     {
@@ -982,14 +983,6 @@ JZNetFileTaskPtr JZNetFileTrans::startTask(uint64_t net_id, FileTaskType task_ty
 
         req.fileList = remoteFileList;
         req.fileMd5List = task->fileMd5List;
-    }
-    else if (task_type == FileTaskType::PullDirSync)
-    {
-        // 本地目录必须已存在(与 push_dir_sync 对称)。先借 fileList[0] 记住本地根,
-        // 收到对端清单后在 dealOpRes 里重建为实际拉取目标。
-        if (!JZDir(local_path).exists())
-            return JZNetFileTaskPtr();
-        task->fileList.push_back(local_path);
     }
     else if (task_type == FileTaskType::CheckMd5)
     {

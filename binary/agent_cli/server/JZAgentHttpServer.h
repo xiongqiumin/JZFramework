@@ -22,6 +22,7 @@
 #ifndef JZ_AGENT_HTTP_SERVER_H_
 #define JZ_AGENT_HTTP_SERVER_H_
 
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
@@ -278,7 +279,9 @@ private:
 
     // API 耗时统计: key = 去掉 query 的路径, 只聚合数字, 不影响任何业务状态
     std::map<std::string, JZApiTimingStat> m_apiTiming;
+    std::deque<JZApiRequestDetail> m_recentRequests;   // 最近 1000 条单次请求明细
     std::mutex m_apiTimingMutex;
+    int m_apiTimingDay = 0;         // 上次统计所属日期(yyyymmdd), 跨天清零
 };
 
 #endif // !JZ_AGENT_CLI_SERVER_H_

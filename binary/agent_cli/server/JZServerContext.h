@@ -205,6 +205,15 @@ struct JZApiTimingStat
     std::map<std::string, JZApiStepStat> steps; // step 名 -> 累计/次数/峰值
 };
 
+// 单次请求明细(保留最近 N 条, 供排障/耗时分析)
+struct JZApiRequestDetail
+{
+    int64_t at = 0;                            // 请求结束时刻(ms epoch)
+    std::string api;                           // 去掉 query 的路径
+    long long totalMs = 0;
+    std::vector<std::pair<std::string, long long>> steps;  // 分步名 -> 耗时 ms
+};
+
 // 一个登录会话的视图(鉴权结果): userId/name/role 来自 users 表, token 只是缓存。
 struct JZChatSession
 {

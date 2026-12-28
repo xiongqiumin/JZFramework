@@ -550,6 +550,22 @@ void JZAgentHttpServer::reapTick()
             m_chatMod->reapDmFiles();
         }
     }
+    // API 耗时统计(含分步)和最近 1000 条明细每天清零: 5s 巡检里比对日期, 跨天即清。
+    // 首次巡检记下当天日期(不清空), 之后只在跨天时清, 避免每次重启误清新的一天。
+    {
+        const JZDateTime now = JZDateTime::currentDateTime();
+        const int day = now.year() * 10000 + now.month() * 100 + now.day();
+        if (m_apiTimingDay == 0)
+            m_apiTimingDay = day;
+        else if (day != m_apiTimingDay)
+        {
+            m_apiTimingDay = day;
+            lock_guard<mutex> lock(m_apiTimingMutex);
+            m_apiTiming.clear();
+            m_recentRequests.clear();
+            jzInfo() << "API 耗时统计已按天清零";
+        }
+    }
     // 顺便当 SSE 心跳: 网页靠"20s 收不到任何帧"判断下行断了(前端 EVT_LAST)
     m_stream->sendKeepalive();
     m_stream->broadcastAgentEvent();
@@ -644,6 +660,17 @@ void JZAgentHttpServer::noteApiTiming(const JZHttpReqTimer &timer)
         if (st.ms > ss.maxMs)
             ss.maxMs = st.ms;
     }
+
+    // 单次请求明细: 保留最近 1000 条(环形淘汰最老的), 供排障/耗时分析
+    JZApiRequestDetail d;
+    d.at = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    d.api = path;
+    d.totalMs = ms;
+    for (const auto &st : timer.steps())
+        d.steps.push_back({st.name, st.ms});
+    m_recentRequests.push_back(std::move(d));
+    if (m_recentRequests.size() > 1000)
+        m_recentRequests.pop_front();
 }
 
 void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -652,11 +679,25 @@ void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttp
         return;
 
     map<string, JZApiTimingStat> snap;
+    deque<JZApiRequestDetail> details;
+    const bool wantDetails = req.queryParam("details") == "1";
+    int detailLimit = atoi(req.queryParam("limit").c_str());
+    if (detailLimit <= 0 || detailLimit > 1000)
+        detailLimit = 1000;
     {
         lock_guard<mutex> lock(m_apiTimingMutex);
         snap = m_apiTiming;
+        if (wantDetails)
+        {
+            // 取最近 detailLimit 条(按旧->新顺序)
+            const size_t n = std::min<size_t>(detailLimit, m_recentRequests.size());
+            details.assign(m_recentRequests.end() - n, m_recentRequests.end());
+        }
         if (req.queryParam("reset") == "1")
+        {
             m_apiTiming.clear();
+            m_recentRequests.clear();
+        }
     }
     Json::Value arr(Json::arrayValue);
     for (const auto &kv : snap)
@@ -685,6 +726,28 @@ void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttp
     }
     Json::Value out(Json::objectValue);
     out["apis"] = arr;
+    if (wantDetails)
+    {
+        Json::Value darr(Json::arrayValue);
+        for (const auto &d : details)
+        {
+            Json::Value one(Json::objectValue);
+            one["at"] = (Json::Int64)d.at;
+            one["api"] = d.api;
+            one["totalMs"] = (Json::Int64)d.totalMs;
+            Json::Value steps(Json::arrayValue);
+            for (const auto &sp : d.steps)
+            {
+                Json::Value so(Json::objectValue);
+                so["name"] = sp.first;
+                so["ms"] = (Json::Int64)sp.second;
+                steps.append(so);
+            }
+            one["steps"] = steps;
+            darr.append(one);
+        }
+        out["details"] = darr;
+    }
     respondJson(client, req, 200, out);
 }
 

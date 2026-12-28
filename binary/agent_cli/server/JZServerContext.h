@@ -32,6 +32,7 @@ class JZAgentCliServer;
 class JZHttpServer;
 class JZHttpServerClient;
 class JZHttpRequest;
+class JZThreadPool;
 class JZSiteRuntime;
 class JZTimer;
 
@@ -286,6 +287,7 @@ struct JZServerContext
     JZAgentChatStore *chat = nullptr;        // 账号 / 协作空间 / 群聊(chat.db)
     JZHttpServer *http = nullptr;            // 后台网页 / 管理 API
     JZSiteRuntime *siteRuntime = nullptr;    // 页面级 server-side JS(懒创建, 仅 site.enabled)
+    JZThreadPool *threadPool = nullptr;      // 工作线程池(纯 CPU 序列化/压缩)
 
     // ---- 号池 ----
     // poolAccounts 为空时保持空池 = 不启用, 任务走 llm 清单的老路径。

@@ -10,6 +10,7 @@
 #include "JZEvent.h"
 #include "JZObject.h"
 #include "JZSignal.h"
+#include "JZThreadPool.h"
 
 namespace {
 
@@ -372,6 +373,53 @@ static bool send_delete_pending_event_after_deleteLater()
     return true;
 }
 
+// ---- JZThreadPool (Qt 风格) ----
+static bool threadpool_runnable_autodelete()
+{
+    std::atomic<int> ran{0};
+    struct Task : JZRunnable
+    {
+        explicit Task(std::atomic<int> *r) : ran(r) {}
+        std::atomic<int> *ran;
+        void run() override { ++(*ran); }
+    };
+    JZThreadPool pool(2);
+    for (int i = 0; i < 20; ++i)
+        pool.start(new Task{&ran});
+    JZ_TEST_TRUE(pool.waitForDone(5000));
+    JZ_TEST_EQ(ran.load(), 20);
+    JZ_TEST_EQ(pool.activeThreadCount(), 0);
+    return true;
+}
+
+static bool threadpool_func_and_wait()
+{
+    std::atomic<int> sum{0};
+    JZThreadPool pool(3);
+    for (int i = 0; i < 50; ++i)
+        pool.start([&sum, i]() { sum += i; });
+    JZ_TEST_TRUE(pool.waitForDone(5000));
+    JZ_TEST_EQ(sum.load(), 50 * 49 / 2);
+    return true;
+}
+
+static bool threadpool_resize_and_clear()
+{
+    JZThreadPool pool(2);
+    JZ_TEST_EQ(pool.maxThreadCount(), 2);
+    pool.setMaxThreadCount(4);
+    JZ_TEST_EQ(pool.maxThreadCount(), 4);
+
+    std::atomic<int> ran{0};
+    // 先塞满队列再 clear, 未开始的任务应被丢弃
+    for (int i = 0; i < 100; ++i)
+        pool.start([&ran]() { JZThread::msleep(5); ++ran; });
+    pool.clear();
+    JZ_TEST_TRUE(pool.waitForDone(5000));
+    JZ_TEST_TRUE(ran.load() < 100);
+    return true;
+}
+
 // ============================ 测试入口 ============================
 
 void test_JZThread(JZTest *test)
@@ -385,6 +433,12 @@ void test_JZThread(JZTest *test)
     threadSuite->addTestCase("cross_thread_signal", thread_cross_thread_signal);
     threadSuite->addTestCase("interrupt", thread_interrupt);
     threadSuite->addTestCase("quit_idempotent", thread_quit_idempotent);
+
+    auto poolSuite = std::make_shared<JZTestSuite>("JZThreadPool");
+    test->addSuite(poolSuite);
+    poolSuite->addTestCase("runnable_autodelete", threadpool_runnable_autodelete);
+    poolSuite->addTestCase("func_and_wait", threadpool_func_and_wait);
+    poolSuite->addTestCase("resize_and_clear", threadpool_resize_and_clear);
 
     auto loopSuite = std::make_shared<JZTestSuite>("JZEventLoop");
     test->addSuite(loopSuite);

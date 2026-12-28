@@ -1506,7 +1506,7 @@ void JZTaskService::onApiTaskDetail(JZHttpServerClient *client, const JZHttpRequ
     // 落成事件会让同一段内容出现两个 id, 收尾时反而覆盖。
     const Json::Value j = m_ctx->cliLink->taskJson(*r);
     if (tm) tm->mark("taskJson");
-    respondJson(client, req, 200, j);
+    respondJsonPooled(m_ctx->threadPool, client, req.header("Accept-Encoding"), 200, j);
 }
 
 void JZTaskService::onApiTaskCancel(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -1714,7 +1714,7 @@ void JZTaskService::onApiTaskEvents(JZHttpServerClient *client, const JZHttpRequ
         out["end"] = lastSeq;
         out["total"] = (int)total;
         out["hasMore"] = lastSeq < (r->eventSeq ? r->eventSeq : lastSeq);
-        respondJson(client, req, 200, out);
+        respondJsonPooled(m_ctx->threadPool, client, req.header("Accept-Encoding"), 200, out);
         return;
     }
 
@@ -1729,7 +1729,7 @@ void JZTaskService::onApiTaskEvents(JZHttpServerClient *client, const JZHttpRequ
     out["end"] = (int)end;
     out["total"] = (int)total;
     out["hasMore"] = begin > 0;
-    respondJson(client, req, 200, out);
+    respondJsonPooled(m_ctx->threadPool, client, req.header("Accept-Encoding"), 200, out);
 }
 
 // A2A SubscribeToTask: 首帧必发当前 Task 快照, 之后逐帧推状态/产物事件, 终态关流。

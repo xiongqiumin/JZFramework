@@ -18,6 +18,8 @@
 #include "JZHttpServer.h"     // JZHttpServerClient / JZHttpRequest / JZHttpRespone
 #include "JZPlatform.h"
 
+class JZThreadPool;
+
 // 慢请求探针: 本地部署没有"网络抖动", 页面上的"请求超时"只可能是这里阻塞了事件循环。
 // 超过 500ms 就往 stderr 打一行(启动脚本重定向到 logs/server.err.txt), 直接看是哪条接口。
 // 同时把自己的耗时作为一步 mark 进当前请求的 JZHttpReqTimer(无论是否超 500ms), 便于在
@@ -56,6 +58,13 @@ struct SlowReqGuard
 // 前端取 j.error 永远是 undefined, 网页上只剩一句"HTTP 404"。在这里收口, 所有接口统一。
 void respondJson(JZHttpServerClient *client, const JZHttpRequest &req, int code,
                  const Json::Value &v, const JZHttpCookie *cookie = nullptr);
+
+// 线程池版 JSON 回包: 主线程传入已构造好的 Json::Value(读共享状态的活已完成),
+// worker 上做 FastWriter + gzip, 再回主线程写 socket(client 只能在宿主线程写)。
+// pool 为空时退化为同步 respondJson。acceptEncoding 由主线程拷出(req 是局部变量)。
+void respondJsonPooled(JZThreadPool *pool, JZHttpServerClient *client,
+                       const std::string &acceptEncoding, int code,
+                       const Json::Value &v, const JZHttpCookie *cookie = nullptr);
 
 // 异步回包(等 cli 跑完才回, 那时请求对象早没了): 没有 req 可传, 只能用 buffer 版本。
 // acceptEncoding 由 TaskWaiter/PendingFs 在挂起时记下, 回包时照提交方的能力压缩。

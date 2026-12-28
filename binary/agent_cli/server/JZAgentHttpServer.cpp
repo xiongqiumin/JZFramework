@@ -11,6 +11,7 @@
 #include "JZPlatform.h"           // applicationDirPath
 #include "JZFileInfo.h"           // exists
 #include "JZTimer.h"
+#include "JZThreadPool.h"
 #include "JZDebug.h"
 
 #include <fstream>
@@ -732,6 +733,10 @@ bool JZAgentHttpServer::restartAgent(const string &name)
 // ---------------------------------------------------------------------------
 bool JZAgentHttpServer::startHttp(string &error)
 {
+    // 工作线程池(框架级 Qt 风格): 回包序列化/压缩等纯 CPU 活丢给它, 不碰 server 共享状态。
+    m_sctx.threadPool = JZThreadPool::globalInstance();
+    jzInfo() << "工作线程池: " << m_sctx.threadPool->maxThreadCount() << " 线程(回包序列化/压缩)";
+
     m_http = new JZHttpServer(this);
     // 统一计时: 框架 hook 覆盖所有路由(含鉴权拦截/404), 这里只聚合 /api/*。
     m_http->setRequestTimingHook([this](const JZHttpReqTimer &timer) {

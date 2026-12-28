@@ -199,6 +199,8 @@ void JZFsModule::onHubFsRes(const JZHubPackFsRes &res)
     m_pendingFs.erase(it);
     if (!p.client)
         return;
+    if (p.client->reqTimer())
+        p.client->reqTimer()->mark("wait_fs");
 
     const string body(res.body.constData(), res.body.size());
 
@@ -274,6 +276,8 @@ void JZFsModule::reapStuckFs()
         m_pendingFs.erase(it);
         if (!c)
             continue;
+        if (c->reqTimer())
+            c->reqTimer()->mark("wait_fs");
         Json::Value e(Json::objectValue);
         e["error"] = "远端 agent 响应超时(可能正在跑任务或已掉线)";
         respondJsonAsync(c, 504, e, acceptEncoding);

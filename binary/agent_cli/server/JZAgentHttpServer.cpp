@@ -618,12 +618,13 @@ void JZAgentHttpServer::handleAgentGone(const string &agentId, const string &rea
 // ---------------------------------------------------------------------------
 // API 耗时统计
 // ---------------------------------------------------------------------------
-void JZAgentHttpServer::noteApiTiming(const string &uri, long long ms)
+void JZAgentHttpServer::noteApiTiming(const JZHttpReqTimer &timer)
 {
     // query 不能进 key(带 taskId/token 会把同一接口拆成无数条, 还可能泄密)
-    const string path = uri.substr(0, uri.find('?'));
+    const string path = timer.uri().substr(0, timer.uri().find('?'));
     if (path.compare(0, 5, "/api/") != 0)
         return;
+    long long ms = timer.totalMs();
     if (ms < 0)
         ms = 0;
     lock_guard<mutex> lock(m_apiTimingMutex);
@@ -633,6 +634,15 @@ void JZAgentHttpServer::noteApiTiming(const string &uri, long long ms)
     s.lastMs = ms;
     if (ms > s.maxMs)
         s.maxMs = ms;
+    s.lastSteps = timer.stepsSummary();
+    for (const auto &st : timer.steps())
+    {
+        JZApiStepStat &ss = s.steps[st.name];
+        ++ss.count;
+        ss.totalMs += st.ms;
+        if (st.ms > ss.maxMs)
+            ss.maxMs = st.ms;
+    }
 }
 
 void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -657,6 +667,19 @@ void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttp
         one["avgMs"] = kv.second.count ? (double)kv.second.totalMs / kv.second.count : 0.0;
         one["maxMs"] = (Json::Int64)kv.second.maxMs;
         one["lastMs"] = (Json::Int64)kv.second.lastMs;
+        one["lastSteps"] = kv.second.lastSteps;
+        Json::Value steps(Json::arrayValue);
+        for (const auto &skv : kv.second.steps)
+        {
+            Json::Value so(Json::objectValue);
+            so["name"] = skv.first;
+            so["count"] = (Json::Int64)skv.second.count;
+            so["totalMs"] = (Json::Int64)skv.second.totalMs;
+            so["avgMs"] = skv.second.count ? (double)skv.second.totalMs / skv.second.count : 0.0;
+            so["maxMs"] = (Json::Int64)skv.second.maxMs;
+            steps.append(so);
+        }
+        one["steps"] = steps;
         arr.append(one);
     }
     Json::Value out(Json::objectValue);
@@ -711,8 +734,8 @@ bool JZAgentHttpServer::startHttp(string &error)
 {
     m_http = new JZHttpServer(this);
     // 统一计时: 框架 hook 覆盖所有路由(含鉴权拦截/404), 这里只聚合 /api/*。
-    m_http->setRequestTimingHook([this](const std::string &uri, long long ms) {
-        noteApiTiming(uri, ms);
+    m_http->setRequestTimingHook([this](const JZHttpReqTimer &timer) {
+        noteApiTiming(timer);
     });
 
     // 页面级 server-side JS(体验页动态后端): site.enabled 时才建运行时。

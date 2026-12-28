@@ -853,6 +853,8 @@ function selectTask(id, scroll) {
   if (scroll && UI.activateTab) UI.activateTab('chat');
   syncTaskUrl(id);
   if (UI.closeNav) UI.closeNav();
+  // 列表只回摘要, 选中任务时按需拉详情事件页(未加载过才拉)。
+  if (id && AG.detailLoaded[id] !== true) loadChatDetail(id);
 }
 /* 会话历史滚动: 离底部远了就给圆形向下箭头, 点一下跳到最新。 */
 function threadAtBottom(box) {

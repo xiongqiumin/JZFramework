@@ -186,13 +186,22 @@ struct JZCliServerConfig
 // 的 kCliPublicSpace, 改要一起改。
 extern const char *kChatPublicSpaceId;
 
-// API 耗时统计(按去掉 query 的路径聚合): 框架 hook 每次请求回调一次, 这里只存计数/总量/峰值。
+// API 耗时统计(按去掉 query 的路径聚合): 框架 hook 每次请求回到一次, 只存计数/总量/峰值。
+// steps 记录各分步(如 handler / serialize / wait_cli)的累计与峰值, 用来定位耗时到底花在哪一步。
+struct JZApiStepStat
+{
+    long long count = 0;
+    long long totalMs = 0;
+    long long maxMs = 0;
+};
 struct JZApiTimingStat
 {
     long long count = 0;
     long long totalMs = 0;
     long long maxMs = 0;
     long long lastMs = 0;
+    std::string lastSteps;                     // 最近一次请求的分步摘要
+    std::map<std::string, JZApiStepStat> steps; // step 名 -> 累计/次数/峰值
 };
 
 // 一个登录会话的视图(鉴权结果): userId/name/role 来自 users 表, token 只是缓存。

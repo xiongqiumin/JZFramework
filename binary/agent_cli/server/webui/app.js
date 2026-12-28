@@ -832,16 +832,24 @@ async function loadTasks(fresh) {
     const data = await getJson(api('tasks?' + q.join('&')));
     const prev = {};
     AG.tasks.forEach(t => { prev[taskId(t)] = t; });
-    // 列表已带回末尾 200 条事件; 把本机上拉加载过的更早页和本地封存段合回去,
-    // 免得定时刷新把已展开的历史冲掉。
+    // 列表只回摘要(标题/状态/时间/用量), 不带事件/详情。已加载详情的任务保留
+    // 本地事件表、上拉展开的更早页与 open 残片, 免得定时刷新把正在看的对话冲掉;
+    // 其余任务等选中时按需 loadChatDetail 拉详情。
     AG.tasks = (data.tasks || [])
       .filter(t => !wd || (meta(t) || {}).project === wd)
-      .map(t => mergeExpanded(t, prev[taskId(t)]));
-    AG.tasks.forEach(t => {
-      const id = taskId(t);
-      AG.detailLoaded[id] = true;
-      AG.renderedSeq[id] = Math.max(Number(AG.renderedSeq[id]) || 0, maxEventSeq(t));
-    });
+      .map(t => {
+        const id = taskId(t);
+        const p = prev[id];
+        if (p && AG.detailLoaded[id] === true) {
+          const pf = meta(p), nf = meta(t);
+          nf.events = pf.events || [];
+          nf.eventsOffset = pf.eventsOffset || 0;
+          nf.eventsTotal = pf.eventsTotal || 0;
+          if (pf.open) nf.open = pf.open;
+          AG.renderedSeq[id] = Math.max(Number(AG.renderedSeq[id]) || 0, maxEventSeq(t));
+        }
+        return t;
+      });
   } catch (e) {
     AG.tasksLoading = false;
     if (wasEmpty) UI.renderSide();     // 失败时也把"读取中"撤掉, 交回"还没有任务"
@@ -886,6 +894,8 @@ async function loadTasks(fresh) {
   }
 
   UI.renderHead(); UI.renderTask(false, scrollMode); UI.renderSide(); UI.renderSendQueue(); UI.syncComposer();
+  // 选中任务的详情(事件页)按需拉, 列表瘦身不带它们。
+  if (AG.sel && AG.detailLoaded[AG.sel] !== true) loadChatDetail(AG.sel);
 }
 
 async function loadDetail(id) {

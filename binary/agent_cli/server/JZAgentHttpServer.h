@@ -33,6 +33,7 @@
 #include "JZAuthModule.h"
 #include "JZChatModule.h"
 #include "JZFsModule.h"
+#include "JZHttpServer.h"       // JZHttpReqTimer
 #include "JZObject.h"
 #include "JZServerContext.h"
 #include "JZSiteModule.h"
@@ -232,8 +233,8 @@ public:
     void onApiChatBotInterrupt(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_chatMod->onApiChatBotInterrupt(client, req); }
 
-    // API 耗时统计(admin /api/admin/stats): 框架 hook 每次请求回调一次
-    void noteApiTiming(const std::string &uri, long long ms);
+    // API 耗时统计(admin /api/admin/stats): 框架 hook 每次请求回调一次, 带多步明细
+    void noteApiTiming(const JZHttpReqTimer &timer);
     // 各 API 耗时统计(admin)
     void onApiAdminStats(JZHttpServerClient *client, const JZHttpRequest &req);
 

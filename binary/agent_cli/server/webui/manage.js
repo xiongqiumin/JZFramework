@@ -31,6 +31,9 @@
   const taskAgent = function (t) { return taskMeta(t).agentId || ''; };
   const taskId = function (t) { return (t && t.id) || ''; };
   function taskPrompt(t) {
+    // 列表只回摘要(无 history), 首句走 firstPrompt; 老数据兜底查 history。
+    const first = taskMeta(t).firstPrompt;
+    if (first) return String(first).trim();
     const history = (t && t.history) || [];
     for (let i = 0; i < history.length; i++) {
       const m = history[i];

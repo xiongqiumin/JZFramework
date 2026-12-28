@@ -5,9 +5,106 @@
 #include "JZApplication.h"
 #include "JZDebug.h"
 #include "JZStd.h"
+#include "JZPlatform.h"
+#include "JZThread.h"
 #include "mongoose.h"
 
 using namespace std;
+
+// -------- JZHttpReqTimer --------
+// 当前请求计时器按线程隔离: 每个 handler 都在 client 所属线程同步跑, SlowReqGuard 读本线程的即可。
+// 全程主线程事件循环, 无锁。
+namespace {
+thread_local JZHttpReqTimer *g_curTimer = nullptr;
+}
+
+JZHttpReqTimer::JZHttpReqTimer(std::string uri)
+    : m_uri(std::move(uri)), m_t0(JZPlatform::getTickCountMs()), m_last(m_t0)
+{
+}
+
+void JZHttpReqTimer::addStep(const std::string &name, long long ms, long long now)
+{
+    JZHttpReqStep s;
+    s.name = name;
+    s.ms = ms;
+    s.totalMs = now - m_t0;
+    m_steps.push_back(std::move(s));
+    m_last = now;
+}
+
+void JZHttpReqTimer::mark(const std::string &name)
+{
+    if (m_finished)
+        return;
+    const long long now = JZPlatform::getTickCountMs();
+    addStep(name, now - m_last, now);
+}
+
+void JZHttpReqTimer::beginStep(const std::string &name)
+{
+    if (m_finished)
+        return;
+    m_open.push_back({name, JZPlatform::getTickCountMs()});
+}
+
+void JZHttpReqTimer::endStep(const std::string &name)
+{
+    if (m_finished)
+        return;
+    // 从栈顶找同名步(通常就是栈顶), 结算耗时
+    for (int i = (int)m_open.size() - 1; i >= 0; --i)
+    {
+        if (m_open[i].name != name)
+            continue;
+        const long long now = JZPlatform::getTickCountMs();
+        addStep(name, now - m_open[i].t0, now);
+        m_open.erase(m_open.begin() + i);
+        return;
+    }
+}
+
+long long JZHttpReqTimer::totalMs() const
+{
+    return m_totalMs >= 0 ? m_totalMs : (JZPlatform::getTickCountMs() - m_t0);
+}
+
+string JZHttpReqTimer::stepsSummary() const
+{
+    string out;
+    for (const auto &s : m_steps)
+    {
+        if (!out.empty())
+            out += ",";
+        out += s.name + "=" + to_string(s.ms) + "ms";
+    }
+    return out;
+}
+
+void JZHttpReqTimer::finish()
+{
+    if (m_finished)
+        return;
+    const long long now = JZPlatform::getTickCountMs();
+    // 结算还没 end 的步(如 handler 内 respondJson 触发 sendFinished 早于 SlowReqGuard 析构)
+    for (const auto &s : m_open)
+        addStep(s.name, now - s.t0, now);
+    m_open.clear();
+    m_finished = true;
+    m_totalMs = now - m_t0;
+    if (m_hook)
+        m_hook(*this);
+}
+
+JZHttpReqTimer *JZHttpReqTimer::currentTimer()
+{
+    return g_curTimer;
+}
+
+void JZHttpReqTimer::setCurrentTimer(JZHttpReqTimer *timer)
+{
+    g_curTimer = timer;
+}
 
 // 判断 HTTP 响应头是否"自定界": 含 Content-Length 或 Transfer-Encoding: chunked 时为 true。
 // 不自定界的响应(如 SSE 流式, 无 Content-Length)在 HTTP/1.1 keep-alive 下客户端无法判断
@@ -41,6 +138,9 @@ JZHttpServerClient::JZHttpServerClient(JZObject* parent)
 
 JZHttpServerClient::~JZHttpServerClient()
 {
+    // 连接中途断开(没走到 sendFinished)也要通知 server 收尾, 避免计时器残留在拥有表里。
+    if (JZHttpServer *server = jzobject_cast<JZHttpServer *>(parent()))
+        server->finishReqTimer(this);
     closeConn(false);
 }
 
@@ -75,6 +175,11 @@ void JZHttpServerClient::setHandle(JZHttpHandler* handle)
 
 void JZHttpServerClient::sendFinished()
 {
+    // client 结束统一在这里通知 server 收尾(finish + 删除计时器);
+    // 同步/异步回包都走这里, 未 end 的 step 由 finish() 强制结算。
+    if (JZHttpServer *server = jzobject_cast<JZHttpServer *>(parent()))
+        server->finishReqTimer(this);
+
     JZNetReqEvent* req = new JZNetReqEvent();
     req->netCmd = JZNetReqEvent::Net_HttpReplyFinish;
     req->conn = m_conn;
@@ -269,24 +374,21 @@ void JZHttpServer::onHttpMessage(JZHttpServerClient* client, const JZByteArray& 
     // 需要 XFF 的场合在 handler 里自己读 req.header("X-Forwarded-For")。
     request.setRemoteAddr(client->peerIp());
 
-    // 请求耗时统计: RAII 覆盖鉴权拦截/404/正常分发所有出口, 应用侧挂 hook 自己聚合。
-    // 只量 handler 同步执行的时间: SSE/异步回包的后续写入不算, 避免把"长连存活"记成慢请求。
-    const auto timingStart = std::chrono::steady_clock::now();
-    std::function<void(const std::string &, long long)> timingHook = m_requestTimingHook;
-    struct TimingGuard
+    // 多步请求计时器: server 创建并拥有(存 m_reqTimers), client 只持裸指针。
+    // client 结束(sendFinished / 析构)时调 finishReqTimer 收尾并删除;
+    // 同步/异步/SSE 长连都由这一条出口统一 finish, totalMs 覆盖整个请求生命周期。
+    // 注意 SSE 长连: handler 返回时连接未结束, 计时器留在 m_reqTimers, 直到流关闭才 finish
+    // (此时 totalMs 会是长连存活时长 —— 若不想把长连记成慢请求, 可在 SSE handler 里 mark/finish)。
+    auto timer = std::unique_ptr<JZHttpReqTimer>(new JZHttpReqTimer(uri));
+    timer->setHook(m_requestTimingHook);
+    JZHttpReqTimer *rawTimer = timer.get();
+    m_reqTimers[client] = std::move(timer);
+    client->setReqTimer(rawTimer);
+    JZHttpReqTimer::setCurrentTimer(rawTimer);
+    struct CurGuard
     {
-        const std::function<void(const std::string &, long long)> &hook;
-        const std::string &uri;
-        std::chrono::steady_clock::time_point start;
-        ~TimingGuard()
-        {
-            if (hook)
-            {
-                hook(uri, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - start).count());
-            }
-        }
-    } timingGuard{ timingHook, uri, timingStart };
+        ~CurGuard() { JZHttpReqTimer::setCurrentTimer(nullptr); }
+    } curGuard;
 
     // 鉴权: 分发之前拦一道(见 setAuthFilter)
     if (m_authFilter && !m_authFilter(client, request))
@@ -312,6 +414,18 @@ void JZHttpServer::onHttpMessage(JZHttpServerClient* client, const JZByteArray& 
         response.applyContentEncoding(request.header("Accept-Encoding"));
         client->response(response.toByteArray());
     }
+}
+
+void JZHttpServer::finishReqTimer(JZHttpServerClient *client)
+{
+    auto it = m_reqTimers.find(client);
+    if (it == m_reqTimers.end())
+        return;
+    std::unique_ptr<JZHttpReqTimer> timer = std::move(it->second);
+    m_reqTimers.erase(it);
+    client->setReqTimer(nullptr);
+    // finish 内部会回调 hook(此时 timer 仍存活); 之后再随 unique_ptr 析构。
+    timer->finish();
 }
 
 void JZHttpServer::onNetEvent(JZNetResEvent* event)

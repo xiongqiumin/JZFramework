@@ -20,17 +20,30 @@
 
 // 慢请求探针: 本地部署没有"网络抖动", 页面上的"请求超时"只可能是这里阻塞了事件循环。
 // 超过 500ms 就往 stderr 打一行(启动脚本重定向到 logs/server.err.txt), 直接看是哪条接口。
+// 同时把自己的耗时作为一步 mark 进当前请求的 JZHttpReqTimer(无论是否超 500ms), 便于在
+// /api/admin/stats 里按接口看分步耗时; 异步链路通过 client->reqTimer() 把计时器传过去继续打点。
 struct SlowReqGuard
 {
     const char *name;
     long long t0;
-    explicit SlowReqGuard(const char *n) : name(n), t0(JZPlatform::getTickCountMs()) {}
+    JZHttpReqTimer *timer;
+    explicit SlowReqGuard(const char *n)
+        : name(n), t0(JZPlatform::getTickCountMs()), timer(JZHttpReqTimer::currentTimer())
+    {
+        if (timer)
+            timer->beginStep(name);
+    }
     ~SlowReqGuard()
     {
         const long long dt = JZPlatform::getTickCountMs() - t0;
+        if (timer)
+            timer->endStep(name);
         if (dt >= 500)
         {
-            fprintf(stderr, "[slow] %s %lldms\n", name, dt);
+            fprintf(stderr, "[slow] %s %lldms", name, dt);
+            if (timer)
+                fprintf(stderr, " steps=[%s]", timer->stepsSummary().c_str());
+            fprintf(stderr, "\n");
             fflush(stderr);
         }
     }
@@ -46,6 +59,7 @@ void respondJson(JZHttpServerClient *client, const JZHttpRequest &req, int code,
 
 // 异步回包(等 cli 跑完才回, 那时请求对象早没了): 没有 req 可传, 只能用 buffer 版本。
 // acceptEncoding 由 TaskWaiter/PendingFs 在挂起时记下, 回包时照提交方的能力压缩。
+// 计时器由 server 拥有, client->response 走到 sendFinished 时统一收尾。
 void respondJsonAsync(JZHttpServerClient *client, int code, const Json::Value &v,
                       const std::string &acceptEncoding = std::string());
 

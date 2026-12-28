@@ -2062,12 +2062,13 @@ Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &sta
                 continue;
         }
         TaskRecord &rec = const_cast<TaskRecord &>(ti->second);
-        // 列表与详情不再区分: 都回末尾 200 条事件 + eventsOffset(更早条数),
-        // 前端选中即用、上拉按条数再翻, 不再单独全量拉详情。
-        ensureTaskDetail(rec);
+        // 列表只回摘要(标题/状态/时间/用量): 仅解析 SQLite payload_json, 不读 ctx
+        // 重建事件, 也不回 history/artifacts/events。前端选中任务时按需拉
+        // /api/tasks/detail 取事件页(见 webui/app.js::loadChatDetail)。
+        m_taskStore.ensureDetail(rec);
         if (rec.history.empty())
             continue;
-        arr.append(taskJson(rec, 200, false));
+        arr.append(taskJson(rec, 0, true));
         ++count;
     }
     return arr;

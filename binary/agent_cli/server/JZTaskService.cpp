@@ -931,6 +931,8 @@ void JZTaskService::onCliTaskEnd(const std::string &taskId, const Json::Value &r
     }
 
     // 同步等待方拿到的也是 A2A Task, 与 GetTask / SubscribeToTask 同一形状
+    if (pt.client && pt.client->reqTimer())
+        pt.client->reqTimer()->mark("wait_cli");
     respondJsonAsync(pt.client, 200, doneJson, pt.acceptEncoding);
     jzInfo().noquote().nospace() << "任务完成: " << taskId << "  agent=" << pt.agentId
                                  << "  state=" << (rec ? rec->state : string(kStateUnknown));
@@ -992,6 +994,8 @@ void JZTaskService::failPendingTasksOf(const std::string &agentId, const std::st
         // 对提交方是 502; 历史必须保留"结果未知"
         m_ctx->cliLink->recordFail(pt.taskId, kStateUnknown, error);
         JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(pt.taskId);
+        if (pt.client && pt.client->reqTimer())
+            pt.client->reqTimer()->mark("wait_cli");
         respondJsonAsync(pt.client, 502,
                          rec ? m_ctx->cliLink->taskJson(*rec) : Json::Value(Json::objectValue),
                          pt.acceptEncoding);
@@ -1482,7 +1486,9 @@ void JZTaskService::onApiTaskDetail(JZHttpServerClient *client, const JZHttpRequ
         return;
     }
     SlowReqGuard slow("api/tasks/detail");
+    JZHttpReqTimer *tm = client->reqTimer();
     m_ctx->cliLink->ensureTaskDetail(*r);
+    if (tm) tm->mark("ensureDetail");
     // 历史结束在 error 的任务不能显示"已完成"(老记录在这里一次性纠正并落盘)。
     if (r->state == kStateCompleted)
     {
@@ -1498,7 +1504,9 @@ void JZTaskService::onApiTaskDetail(JZHttpServerClient *client, const JZHttpRequ
     }
     // 不落段: 正在攒的 thinking/reply 以 metadata.open 的形式带给网页(它按实时缓冲接着显示),
     // 落成事件会让同一段内容出现两个 id, 收尾时反而覆盖。
-    respondJson(client, req, 200, m_ctx->cliLink->taskJson(*r));
+    const Json::Value j = m_ctx->cliLink->taskJson(*r);
+    if (tm) tm->mark("taskJson");
+    respondJson(client, req, 200, j);
 }
 
 void JZTaskService::onApiTaskCancel(JZHttpServerClient *client, const JZHttpRequest &req)

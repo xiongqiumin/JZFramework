@@ -1372,7 +1372,9 @@ void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSu
         if (hit)
         {
             resolved.context = JZOptional<jz_hub::TaskContext>::Some(cached);
-            resolved.contextIncremental = false;
+            // 保持 contextIncremental=true: 标记这份 context 来自本地缓存而非 server 全量。
+            // 若 runTask 加载后重算 hash 仍不符(缓存基线被污染), 回 contextMiss 让 server
+            // 全量兜底, 而不是直接判失败 —— 这样也能自愈旧版本遗留的残缺缓存。
             agentLog("增量上下文: 命中本地缓存, 历史 " +
                      std::to_string(cached.history.size()) + " 条");
         }
@@ -1384,6 +1386,13 @@ void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSu
             return;
         }
     }
+    else if (!body.contextId.empty() && body.context.isSome() &&
+             !body.context.value().history.empty())
+    {
+        // 全量下发(server 权威快照): 重建本地缓存基线, 使缓存 history 与末尾 contextHash 自洽。
+        // 否则之后 onLLMHistory 只追加增量, 缓存会缺基线而 hash 仍是完整的 → 下次增量命中必失败。
+        m_contextCache.replace(body.contextId, body.context.value());
+    }
 
     // 提交统一走 submitTask 调度: 有空闲队列立即跑, 全忙进 FIFO 排队(maxPending 上限)。
     // ⚠ submitTask 的"排队已满/参数错"是**同步**回调的, 那时在跑的任务还没结束 ——
@@ -1394,6 +1403,16 @@ void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSu
     const std::string tid = taskId;
     submitTask(resolved, [this, tid, prev](const jz_hub::TaskEndResult &res)
     {
+        // 增量命中后 runTask 重算校验不过的内部哨兵: 回 contextMiss 请 server 全量重发,
+        // 不发 taskEnd / 不判失败。respond 已被调用, 任务对象照常释放, 不漏队列槽位。
+        if (res.status == "__context_miss__")
+        {
+            if (m_hub)
+                m_hub->sendContextMiss(tid);
+            m_currentTaskId = prev;
+            syncHubState();
+            return;
+        }
         if (m_hub)
             m_hub->sendTaskEnd(tid, res);
 

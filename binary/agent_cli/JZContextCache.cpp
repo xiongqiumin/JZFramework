@@ -104,6 +104,30 @@ void JZContextCache::appendMessage(const std::string &contextId,
         appendCtxStruct(path, CtxHash, contextHash);
 }
 
+void JZContextCache::replace(const std::string &contextId, const jz_hub::TaskContext &ctx)
+{
+    const std::string path = fileOf(contextId);
+    if (path.empty())
+        return;
+    // 整份重写: 先写头(截断旧内容), 再依次落 history / usage / contextHash。
+    {
+        std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+        if (!ofs)
+        {
+            jzWarning() << "cli 上下文缓存重建失败:" << path.c_str();
+            return;
+        }
+        ofs.write(kCtxMagic, sizeof(kCtxMagic));
+        uint32_t ver = kCtxVersion;
+        ofs.write((const char *)&ver, sizeof(ver));
+    }
+    for (const auto &m : ctx.history)
+        appendCtxStruct(path, CtxMsg, m);
+    appendCtxStruct(path, CtxUsage, ctx.usage);
+    if (!ctx.contextHash.empty())
+        appendCtxStruct(path, CtxHash, ctx.contextHash);
+}
+
 bool JZContextCache::load(const std::string &contextId, jz_hub::TaskContext &out) const
 {
     out = jz_hub::TaskContext();

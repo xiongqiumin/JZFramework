@@ -27,6 +27,10 @@ public:
                        const jz_hub::ContextMessage &msg,
                        const std::string &contextHash);
 
+    // 用一份完整的 TaskContext 覆盖重建缓存(全量下发时建基线)。
+    // 保证缓存里的 history 与末尾 contextHash 自洽 —— 否则增量命中后会因基线缺失而校验失败。
+    void replace(const std::string &contextId, const jz_hub::TaskContext &ctx);
+
     // 读回缓存; 返回 false = 没有缓存 / 格式损坏 / 上下文指纹为空(不能用于增量校验)。
     bool load(const std::string &contextId, jz_hub::TaskContext &out) const;
 

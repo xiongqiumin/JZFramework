@@ -2047,6 +2047,16 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
             const string got = m_agent->contextHash();
             if (got != expect)
             {
+                // 增量命中(缓存来自本地)但重算不符: 不判失败, 回内部哨兵让 server 全量重发一次,
+                // 全量下发仍不符才走下面的"已拒绝执行"。这样能自愈旧版本遗留的残缺缓存。
+                if (req.contextIncremental)
+                {
+                    agentLog("增量命中但重算指纹不符, 请求 server 全量兜底");
+                    jz_hub::TaskEndResult e;
+                    e.status = "__context_miss__";
+                    if (respond) respond(e);
+                    return;
+                }
                 const string msg = "上下文校验失败: 快照指纹与本地重算不一致(server=" +
                                    expect.substr(0, 16) + "…, cli=" + got.substr(0, 16) +
                                    "…), 已拒绝执行";

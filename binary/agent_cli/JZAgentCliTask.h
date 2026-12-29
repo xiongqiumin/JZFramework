@@ -171,7 +171,7 @@ struct JZCliConfig
     JZCliModelConfig model;
     // 当前任务选中的模型名; 默认 = model.models 第一项, 任务可用 modelName 临时覆盖。
     std::string selectedModel;
-    int maxRounds = 100;
+    int maxRounds = 200;
     // maxRounds 用尽时的策略: "error"(默认, 报错终止) / "wrapUp"(禁工具+总结收尾, 群聊超时同款)
     JZAgentConfig::MaxRoundPolicy maxRoundPolicy = JZAgentConfig::MaxRoundError;
     std::string maxRoundWrapUpPrompt;

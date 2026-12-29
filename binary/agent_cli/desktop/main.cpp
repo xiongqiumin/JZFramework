@@ -163,7 +163,7 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
     std::string rootDir;
     int contextWindow = 160000;
     int netTimeout = 120000;
-    int maxRounds = 100;
+    int maxRounds = 200;
 
     const Json::Value &self = root["selfAgent"];
     if (self.isObject()) {

@@ -868,7 +868,7 @@ void JZAgent::llmRequest()
     m_errorCode = AgentError::None;
     m_error.clear();
     m_currentRound++;
-    if (m_config.maxRounds != -1 && m_currentRound >= m_config.maxRounds)
+    if (m_config.maxRounds != -1 && m_currentRound > m_config.maxRounds)
     {
         if (m_config.maxRoundPolicy == JZAgentConfig::MaxRoundError)
         {

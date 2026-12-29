@@ -758,7 +758,7 @@ static const char *kDefaultConfigJson = R"json({
     "llm": {
         "models":           [],
         "netTimeoutMs":     120000,
-        "maxRounds":        100,
+        "maxRounds":        200,
         "maxTokens":        8192,
         "maxRetries":       10,
         "maxFixRetries":    2,

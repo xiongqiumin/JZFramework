@@ -274,7 +274,7 @@ public:
     // 某些服务端(或代理)对 keep-alive 处理有异常、或需要每次新建连接时, 设为 false。
     bool reuseConnection = true;
 
-    int maxRounds = 100;    // -1代表不限制
+    int maxRounds = 200;    // -1代表不限制
     // 上下文预算上限：按 JZAgent::windowTokens()（下一次请求实际会发出的上下文估算）判定，
     // 超出按 tokenStrategy 处理(error / compress)。应填模型的真实上下文窗口(n_ctx)，
     // 触发压缩时内部会预留生成余量(见 JZAgent::contextTokenReserve)。

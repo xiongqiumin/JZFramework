@@ -153,18 +153,37 @@ bool JZCoSerialPort::enterBootloader()
 //=======================================================================
 void JZCoSerialPort::onDataReceived()
 {
-    m_recvBuffer.append(m_port->readAll());
+    JZByteArray data = m_port->readAll();
+    if (data.isEmpty())
+        return;   // 重复的 readyRead 信号: 数据已被前一次消费, 不能空唤醒读协程
+    m_recvBuffer.append(data);
     if (m_waitType == WaitRead)
         m_coCtrl.wakeAll();
 }
 
 bool JZCoSerialPort::waitForReadyRead(int timeout)
 {
-    if (!isOpen())
-        return false;
+    JZElapsedTimer t;
+    if (timeout >= 0)
+        t.start();
 
-    yield(WaitRead, timeout);
-    return !m_recvBuffer.isEmpty();
+    // 谓词等待: 只有缓冲区非空才算就绪, 对空唤醒/重复信号/close 唤醒幂等
+    while (m_recvBuffer.isEmpty())
+    {
+        if (!isOpen())
+            return false;
+
+        int remain = timeout;
+        if (timeout >= 0)
+        {
+            remain = (int)((int64_t)timeout - t.elapsed());
+            if (remain <= 0)
+                return false;
+        }
+
+        yield(WaitRead, remain);
+    }
+    return true;
 }
 
 //=======================================================================
@@ -179,11 +198,8 @@ JZResult<JZByteArray> JZCoSerialPort::readAll(int ms)
         return JZResult<JZByteArray>::Ok(buf);
     }
 
-    if (!isOpen())
-        return JZResult<JZByteArray>::Error("not open");
-
     if (!waitForReadyRead(ms))
-        return JZResult<JZByteArray>::Error("timeout");
+        return JZResult<JZByteArray>::Error(isOpen() ? "timeout" : "not open");
 
     JZByteArray buf = m_recvBuffer;
     m_recvBuffer.clear();
@@ -214,19 +230,16 @@ JZResult<JZByteArray> JZCoSerialPort::read(int len, int ms)
             continue;
         }
 
-        if (!isOpen())
-            return JZResult<JZByteArray>::Error("not open");
-
         int waitMs = ms;
         if (ms >= 0)
         {
-            waitMs = ms - t.elapsed();
+            waitMs = (int)((int64_t)ms - t.elapsed());
             if (waitMs <= 0)
                 return JZResult<JZByteArray>::Error("timeout");
         }
 
         if (!waitForReadyRead(waitMs))
-            return JZResult<JZByteArray>::Error("timeout");
+            return JZResult<JZByteArray>::Error(isOpen() ? "timeout" : "not open");
     }
 
     return JZResult<JZByteArray>::Ok(res);
@@ -263,19 +276,16 @@ JZResult<JZByteArray> JZCoSerialPort::readLine(int ms, char delim)
             return JZResult<JZByteArray>::Ok(line);
         }
 
-        if (!isOpen())
-            return JZResult<JZByteArray>::Error("not open");
-
         int waitMs = ms;
         if (ms >= 0)
         {
-            waitMs = ms - t.elapsed();
+            waitMs = (int)((int64_t)ms - t.elapsed());
             if (waitMs <= 0)
                 return JZResult<JZByteArray>::Error("timeout");
         }
 
         if (!waitForReadyRead(waitMs))
-            return JZResult<JZByteArray>::Error("timeout");
+            return JZResult<JZByteArray>::Error(isOpen() ? "timeout" : "not open");
     }
 }
 

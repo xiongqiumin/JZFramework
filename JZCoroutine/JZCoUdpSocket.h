@@ -32,7 +32,7 @@ public:
     SocketState state() const;
     bool isConnected() const;
 
-    // 读取单个数据报（保留数据报边界，含发送方地址）
+    // 读取单个数据报（保留数据报边界，含发送方地址）；协程等待，超时或关闭返回 Error。ms < 0 表示一直等待。
     JZResult<JZCoUdpDatagram> receive(int ms = -1);
 
     // 发送到指定目的地址（UDP 数据报模式, 无连接概念）

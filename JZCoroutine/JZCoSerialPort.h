@@ -33,7 +33,7 @@ public:
     bool setFlowControl(JZSerialPort::FlowControl flowControl);
     JZSerialPort::FlowControl flowControl() const;
 
-    // 读：协程等待，超时返回 Error。ms < 0 表示一直等待。
+    // 读：缓冲区有数据直接返回；否则协程等待，超时或串口关闭返回 Error。ms < 0 表示一直等待。
     JZResult<JZByteArray> readAll(int ms = -1);
     JZResult<JZByteArray> read(int len, int ms = -1);
 

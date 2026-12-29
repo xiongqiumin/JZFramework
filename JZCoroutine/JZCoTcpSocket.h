@@ -18,7 +18,7 @@ public:
     SocketState state() const;
     bool isConnected() const;
 
-    // 读取接口
+    // 读：缓冲区有数据直接返回；否则协程等待，超时或断线返回 Error。ms < 0 表示一直等待。
     JZResult<JZByteArray> readAll(int ms = -1);
     JZResult<JZByteArray> read(int len, int ms = -1);
 

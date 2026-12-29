@@ -1,4 +1,5 @@
 #include "JZCoUdpSocket.h"
+#include "JZElapsedTimer.h"
 
 JZCoUdpSocket::JZCoUdpSocket(JZObject *parent)
     : JZObject(parent)
@@ -35,6 +36,9 @@ bool JZCoUdpSocket::bind(int port)
 void JZCoUdpSocket::close()
 {
     m_socket->close();
+    if (m_waitType != WaitNone)
+        m_coCtrl.wakeAll();   // 唤醒等待中的 receive(), 使其返回 disconnected
+    m_waitType = WaitNone;
 }
 
 SocketState JZCoUdpSocket::state() const
@@ -55,6 +59,7 @@ void JZCoUdpSocket::onReadyRead()
     // 新的 JZUdpSocket 在内部用 deque 缓冲多个数据报, 一次 sigReadyRead 可能到达
     // 多个数据报。这里全部取入接收队列, 否则剩余数据报不会再次触发 sigReadyRead,
     // 导致 receive() 永久挂起。
+    bool got = false;
     while (m_socket->hasPendingDatagrams())
     {
         JZUdpDatagram dgram = m_socket->readDatagram();
@@ -63,8 +68,9 @@ void JZCoUdpSocket::onReadyRead()
         dg.peerPort = dgram.peerPort;
         dg.data = dgram.data;
         m_recvQueue.push_back(std::move(dg));
+        got = true;
     }
-    if (m_waitType == WaitRead)
+    if (got && m_waitType == WaitRead)
         m_coCtrl.wakeAll();
 }
 
@@ -77,14 +83,27 @@ void JZCoUdpSocket::onError(const std::string &error)
 
 bool JZCoUdpSocket::waitForReadyRead(int timeout)
 {
-    if (!m_recvQueue.empty())
-        return true;
+    JZElapsedTimer t;
+    if (timeout >= 0)
+        t.start();
 
-    if (!isConnected())
-        return false;
+    // 谓词等待: 只有队列非空才算就绪, 对空唤醒/重复信号/close 唤醒幂等
+    while (m_recvQueue.empty())
+    {
+        if (!isConnected())
+            return false;
 
-    yield(WaitRead, timeout);
-    return !m_recvQueue.empty();
+        int remain = timeout;
+        if (timeout >= 0)
+        {
+            remain = (int)((int64_t)timeout - t.elapsed());
+            if (remain <= 0)
+                return false;
+        }
+
+        yield(WaitRead, remain);
+    }
+    return true;
 }
 
 //=======================================================================

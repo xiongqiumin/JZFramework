@@ -70,18 +70,37 @@ void JZCoTcpSocket::onDisconnected()
 
 void JZCoTcpSocket::onReadyRead()
 {
-    m_recvBuffer.append(m_socket->readAll());
+    JZByteArray data = m_socket->readAll();
+    if (data.isEmpty())
+        return;   // 重复的 readyRead 信号: 数据已被前一次消费, 不能空唤醒读协程
+    m_recvBuffer.append(data);
     if (m_waitType == WaitRead)
         m_coCtrl.wakeAll();
 }
 
 bool JZCoTcpSocket::waitForReadyRead(int timeout)
 {
-    if (!isConnected())
-        return false;
+    JZElapsedTimer t;
+    if (timeout >= 0)
+        t.start();
 
-    yield(WaitRead, timeout);
-    return isConnected();
+    // 谓词等待: 只有缓冲区非空才算就绪, 对空唤醒/重复信号/断线唤醒幂等
+    while (m_recvBuffer.isEmpty())
+    {
+        if (!isConnected())
+            return false;
+
+        int remain = timeout;
+        if (timeout >= 0)
+        {
+            remain = (int)((int64_t)timeout - t.elapsed());
+            if (remain <= 0)
+                return false;
+        }
+
+        yield(WaitRead, remain);
+    }
+    return true;
 }
 
 //=======================================================================
@@ -95,9 +114,8 @@ JZResult<JZByteArray> JZCoTcpSocket::readAll(int ms)
         return JZResult<JZByteArray>::Ok(buf);
     }
 
-    if (!waitForReadyRead(ms)) {
-        return JZResult<JZByteArray>::Error("disconnected");
-    }
+    if (!waitForReadyRead(ms))
+        return JZResult<JZByteArray>::Error(isConnected() ? "timeout" : "disconnected");
 
     JZByteArray buf = m_recvBuffer;
     m_recvBuffer.clear();
@@ -113,7 +131,8 @@ JZResult<JZByteArray> JZCoTcpSocket::read(int len, int ms)
         return JZResult<JZByteArray>::Error("invalid length");
 
     JZElapsedTimer t;
-    t.start();
+    if (ms >= 0)
+        t.start();
     JZByteArray res;
 
     while (res.size() < len) {
@@ -125,16 +144,16 @@ JZResult<JZByteArray> JZCoTcpSocket::read(int len, int ms)
             continue;
         }
 
-        if (!isConnected())
-            return JZResult<JZByteArray>::Error("disconnected");
-
         int waitMs = ms;
-        if (t.elapsed() >= ms) {
-            return JZResult<JZByteArray>::Error("timeout");
+        if (ms >= 0)
+        {
+            waitMs = (int)((int64_t)ms - t.elapsed());
+            if (waitMs <= 0)
+                return JZResult<JZByteArray>::Error("timeout");
         }
 
         if (!waitForReadyRead(waitMs))
-            return JZResult<JZByteArray>::Error("disconnected");
+            return JZResult<JZByteArray>::Error(isConnected() ? "timeout" : "disconnected");
     }
 
     return JZResult<JZByteArray>::Ok(res);

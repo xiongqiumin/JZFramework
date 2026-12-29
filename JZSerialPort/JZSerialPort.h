@@ -3,6 +3,7 @@
 #include "JZObject.h"
 #include "JZByteArray.h"
 #include "JZSerialPortInfo.h"
+#include <mutex>
 
 // JZSerialPort 是面向用户的串口类。它自身不做平台相关的收发，
 // 所有底层操作都委派给单例 JZSerialPortDriver（例如 JZSerialDriverEsp32）。
@@ -115,6 +116,7 @@ protected:
     StopBits      m_stopBits = OneStop;
     FlowControl   m_flowControl = NoFlowControl;
     JZByteArray   m_readBuffer;
+    std::mutex    m_readMutex;   // onDataReceived 在驱动线程写, read/readAll/close 在用户线程读
 };
 
 #endif // JZSerialPort_H

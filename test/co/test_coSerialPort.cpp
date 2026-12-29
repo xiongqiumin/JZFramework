@@ -26,7 +26,8 @@ static void serialReader(JZCoSerialPort *port, int rounds)
     for (int i = 0; i < rounds; i++)
     {
         auto r = port->readLine(-1, '\n');
-        CO_TEST_ASSERT(r.isOk(), "serial readLine 超时/失败");
+        CO_TEST_ASSERT(r.isOk(), "serial readLine 超时/失败 seq=" + std::to_string(i)
+                       + " err=" + (r.isOk() ? "" : r.errorMessage()));
         std::string line = str_fromUtf8(r.value());
         uint64_t seq;
         CO_TEST_ASSERT(coParseMsg(line, "serial", seq) && seq == (uint64_t)i,
@@ -44,6 +45,8 @@ int test_coSerialPort()
 
     JZCoSerialPort a;
     JZCoSerialPort b;
+    a.setPortName(kA);
+    b.setPortName(kB);
     for (auto *sp : {&a, &b})
     {
         sp->setBaudRate(115200);

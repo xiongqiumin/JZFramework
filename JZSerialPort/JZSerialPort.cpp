@@ -71,6 +71,7 @@ void JZSerialPort::close()
         drv->close(this);
 
     m_open = false;
+    std::lock_guard<std::mutex> lk(m_readMutex);
     m_readBuffer.clear();
 }
 
@@ -81,6 +82,7 @@ bool JZSerialPort::isOpen() const
 
 JZByteArray JZSerialPort::read(int max_size)
 {
+    std::lock_guard<std::mutex> lk(m_readMutex);
     int n = (int)m_readBuffer.size();
     if (max_size < n)
         n = max_size;
@@ -92,6 +94,7 @@ JZByteArray JZSerialPort::read(int max_size)
 
 int JZSerialPort::read(char *data, int max_size)
 {
+    std::lock_guard<std::mutex> lk(m_readMutex);
     int n = (int)m_readBuffer.size();
     if (max_size < n)
         n = max_size;
@@ -104,6 +107,7 @@ int JZSerialPort::read(char *data, int max_size)
 
 JZByteArray JZSerialPort::readAll()
 {
+    std::lock_guard<std::mutex> lk(m_readMutex);
     JZByteArray res = m_readBuffer;
     m_readBuffer.clear();
     return res;
@@ -230,6 +234,9 @@ void JZSerialPort::onDataReceived(const JZByteArray &data)
     if (data.size() <= 0)
         return;
 
-    m_readBuffer.append(data.data(), data.size());
+    {
+        std::lock_guard<std::mutex> lk(m_readMutex);
+        m_readBuffer.append(data.data(), data.size());
+    }
     sigReadyRead.emit();
 }

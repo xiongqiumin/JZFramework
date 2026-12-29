@@ -46,8 +46,11 @@ void JZNodeLink::connectToNode()
     if (!m_config.token.empty())
         m_client->setToken(m_config.token);
 
-    // 文件传输与执行面共用同一条 TCP: 重连会重建 client, 所以每次都重新绑一次。
-    m_fileTrans.setClient(m_client);
+    // 文件传输与执行面共用同一条 TCP: 重连会重建 client, 每次重绑;
+    // 本端 id 由 hub helloAck 统一设定, 这里绑定传输对象 + 登记"本节点id -> 这条连接"。
+    m_fileTrans.setId(m_fileTrans.id(), m_client);
+    if (m_config.id > 0)
+        m_fileTrans.addRoute(m_config.id, m_client, 0);
 
     connect(&m_client->sigConnected, this, &JZNodeLink::onConnected);
     connect(&m_client->sigDisconnected, this, &JZNodeLink::onDisconnected);
@@ -78,6 +81,7 @@ void JZNodeLink::onConnected()
     JZNodePackHello hello;
     hello.clientId = m_clientId;
     hello.cliVersion = "1.0.0";
+    hello.nodeId = m_config.id;   // 告诉节点 server 分配给它的全局路由 id
     if (m_client)
         m_client->sendPacket(&hello);
 
@@ -869,18 +873,20 @@ void JZNodeFileTool::call(const ToolCall &params)
     }
 
     JZNetFileTrans *ft = link->fileTrans();
+    // 目标端点 = 这台 node 在 endpoints 表的全局 id; 走路由表转发
+    const int64_t dstId = link->config().id;
     JZNetFileTaskPtr task;
-    if (method == "push_file")           task = ft->pushFile(0, localAbs, remote);
-    else if (method == "pull_file")      task = ft->pullFile(0, remote, localAbs);
-    else if (method == "push_dir")       task = ft->pushDir(0, localAbs, remote);
-    else if (method == "pull_dir")       task = ft->pullDir(0, remote, localAbs);
-    else if (method == "push_dir_sync")  task = ft->pushDirSync(0, localAbs, remote);
-    else if (method == "pull_dir_sync")  task = ft->pullDirSync(0, remote, localAbs);
-    else if (method == "check_md5")      task = ft->checkMd5(0, localAbs, remote);
-    else if (method == "mkdir")          task = ft->mkdir(0, remote);
-    else if (method == "rmdir")          task = ft->rmdir(0, remote);
-    else if (method == "rmfile")         task = ft->rmfile(0, remote);
-    else if (method == "list_dir")       task = ft->listDir(0, remote);
+    if (method == "push_file")           task = ft->pushFile(dstId, localAbs, remote);
+    else if (method == "pull_file")      task = ft->pullFile(dstId, remote, localAbs);
+    else if (method == "push_dir")       task = ft->pushDir(dstId, localAbs, remote);
+    else if (method == "pull_dir")       task = ft->pullDir(dstId, remote, localAbs);
+    else if (method == "push_dir_sync")  task = ft->pushDirSync(dstId, localAbs, remote);
+    else if (method == "pull_dir_sync")  task = ft->pullDirSync(dstId, remote, localAbs);
+    else if (method == "check_md5")      task = ft->checkMd5(dstId, localAbs, remote);
+    else if (method == "mkdir")          task = ft->mkdir(dstId, remote);
+    else if (method == "rmdir")          task = ft->rmdir(dstId, remote);
+    else if (method == "rmfile")         task = ft->rmfile(dstId, remote);
+    else if (method == "list_dir")       task = ft->listDir(dstId, remote);
     else
     {
         finish(false, "未知 method: " + method);

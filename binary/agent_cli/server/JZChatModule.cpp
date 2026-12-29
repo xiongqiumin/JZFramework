@@ -1564,8 +1564,16 @@ void JZChatModule::onApiAdminClis(JZHttpServerClient *client, const JZHttpReques
     if (oi != m_ctx->known.end())
         old = &oi->second;
 
-    std::vector<jz_hub::CliNode> nodes;
+    // node 名全局唯一(跨所有 cli): 收集"其它 cli"已占用的名字, 本机 cli 的旧节点会被整体替换故不算。
     std::set<std::string> names;
+    for (const auto &kv : m_ctx->known)
+    {
+        if (kv.first == agentId)
+            continue;
+        for (const jz_hub::CliNode &n : kv.second.nodes)
+            names.insert(n.name);
+    }
+    std::vector<jz_hub::CliNode> nodes;
     for (Json::ArrayIndex i = 0; i < in.size(); ++i)
     {
         const Json::Value &item = in[i];
@@ -1596,14 +1604,17 @@ void JZChatModule::onApiAdminClis(JZHttpServerClient *client, const JZHttpReques
         }
         // token 留空 = 沿用同名节点已存的(前端不回明文); 仍然空 = 拒绝
         // (node 侧 JZNetServer 也带 token, 不一致的表现只是"连不上、包解不开")
+        // 同时沿用同名旧节点的全局路由 id(改配置不换 id, 路由表才稳定)。
         n.token = str_trimmed(item.get("token", "").asString());
-        if (n.token.empty() && old)
+        if (old)
         {
             for (const jz_hub::CliNode &pv : old->nodes)
             {
                 if (pv.name == n.name)
                 {
-                    n.token = pv.token;
+                    n.id = pv.id;
+                    if (n.token.empty())
+                        n.token = pv.token;
                     break;
                 }
             }

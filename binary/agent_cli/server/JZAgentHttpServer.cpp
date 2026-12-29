@@ -442,7 +442,13 @@ void JZAgentHttpServer::wireModules()
     {
         return m_agent->cliTokenFor(cliId);
     });
-    // 远端节点清单的唯一真源在注册表(agents.json / 后台「CLI」页): 控制面只问不存。
+    // endpoints 表分配的全局路由 id(真源在 chat.db endpoints, 由 loadAgentStore 载入 known)。
+    m_sctx.cliLink->setEndpointIdProvider([this](const std::string &agentId)
+    {
+        auto it = m_sctx.known.find(agentId);
+        return it != m_sctx.known.end() ? it->second.id : 0;
+    });
+    // 远端节点清单的唯一真源在注册表(endpoints 表 / 后台「CLI」页): 控制面只问不存。
     m_sctx.cliLink->setNodeConfigProvider([this](const std::string &agentId)
     {
         std::vector<jz_hub::CliNode> nodes;

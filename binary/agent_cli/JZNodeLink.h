@@ -36,6 +36,7 @@ class JZNodeLink : public JZObject
 public:
     struct Config
     {
+        int64_t id = 0;        // endpoints 表分配的全局路由 id
         std::string name;      // 节点名(= remote_ssh 的 host 参数)
         std::string host;      // node 地址
         int port = 7500;
@@ -93,6 +94,10 @@ public:
     // 文件传输通道: 与执行面共用这条 TCP(文件包在 onPacket 里按 isFilePack 分流)。
     // 工具的 pushFile/pullFile 等直接用它, 完成走 sigTaskFinished 信号。
     JZNetFileTrans *fileTrans() { return &m_fileTrans; }
+    void shareRouteStore(const std::shared_ptr<JZNetFileTrans::RouteStore> &store)
+    {
+        m_fileTrans.setRouteStore(store);
+    }
 
     // 建立连接(异步; 失败只记状态, 由退避定时器继续重连)
     void connectToNode();

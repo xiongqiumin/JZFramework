@@ -178,6 +178,25 @@ struct JZChatEpoch
     long long createdAt = 0;
 };
 
+// 端点注册表的一行(cli 或 node, 同表)。id 由 server 分配(AUTOINCREMENT),
+// 全局唯一整数, 直接作为 JZNetFileTrans 的路由 id。
+struct JZEndpoint
+{
+    int64_t id = 0;              // 0 = 尚未插入, 由 insertEndpoint 分配回填
+    std::string kind;            // 'cli' | 'node'
+    std::string agentId;         // cli = 自身 agentId; node = 归属 cli 的 agentId
+    std::string name;            // cli 展示名(可空) / node 名(全局唯一)
+    std::string host;            // node 用
+    int port = 0;                // node 用
+    std::string token;           // 接入凭据(明文可逆, 与 agents.json 同口径)
+    bool enabled = true;
+    // cli 档案(hello 抄回, node 行留空)
+    std::string version, rootDir, project, modelName, modelWindowsJson;
+    long long firstSeen = 0, lastSeen = 0;
+    int connects = 0;
+    long long createdAt = 0, updatedAt = 0;
+};
+
 class JZAgentChatStore
 {
 public:
@@ -340,6 +359,17 @@ public:
     // 回填这条消息触发的任务(派活成功后调)
     bool setMessageTask(const std::string &channelId, const std::string &id,
                         const std::string &taskId, const std::string &ctxId);
+
+    // ---- 端点注册表(cli + node, 取代 agents.json) ----
+    // insert 分配全局唯一整数 id 并回填 ep.id; 重名(非空 name)或重复 cli agent_id 返回 false
+    bool insertEndpoint(JZEndpoint &ep, std::string &error);
+    bool updateEndpoint(const JZEndpoint &ep, std::string &error);
+    bool deleteEndpoint(int64_t id);
+    bool findEndpoint(int64_t id, JZEndpoint &out) const;
+    bool findEndpointByName(const std::string &name, JZEndpoint &out) const;
+    std::vector<JZEndpoint> listEndpoints(const std::string &kind = std::string()) const;
+    // 清空整张表(agents.json -> endpoints 一次性迁移用)
+    bool clearEndpoints();
 
 private:
     std::string nextId(const char *prefix);

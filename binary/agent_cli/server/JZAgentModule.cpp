@@ -7,6 +7,7 @@
 
 #include "JZAgentAuth.h"          // jzAuthRandomToken(给 inproc cli 摇 token)
 #include "JZAgentCliServer.h"     // 在线表 / 任务记录(只读)
+#include "JZAgentChatStore.h"     // endpoints 表(cli + node 注册表, 取代 agents.json)
 #include "JZHttpUtil.h"
 #include "JZHubJson.h"            // hubNodesJson
 #include "JZInprocCli.h"          // inproc 模式: cli 跑在同进程的独立线程里(源码引用)
@@ -468,127 +469,121 @@ void JZAgentModule::touchKnown(const JZKnownAgent &info)
 // ---------------------------------------------------------------------------
 void JZAgentModule::loadAgentStore()
 {
-    m_ctx->agentFile = m_ctx->dataDir() + "/agents.json";
-
-    ifstream ifs(m_ctx->agentFile, ios::binary);
-    if (!ifs)
-        return;
-
-    stringstream ss;
-    ss << ifs.rdbuf();
-    Json::Value root;
-    if (!parseJsonText(ss.str(), root) || !root.isArray())
+    // 端点注册表真源在 chat.db 的 endpoints 表(cli + node 同表, 取代 agents.json)。
+    // 每个 cli / node 的全局整数 id 由 server 分配, 直接作为 JZNetFileTrans 的路由 id。
+    if (!m_ctx->chat || !m_ctx->chat->isOpen())
     {
-        jzWarning() << "agents.json 解析失败, 先忽略:" << m_ctx->agentFile;
+        jzWarning() << "端点注册表读不到(chat.db 未打开)";
         return;
     }
+    const vector<JZEndpoint> eps = m_ctx->chat->listEndpoints();
 
-    for (Json::ArrayIndex i = 0; i < root.size(); ++i)
+    // 两遍: 先 cli 行建档案, 再 node 行按 agent_id 挂到对应 cli 的 nodes[]。
+    for (const JZEndpoint &e : eps)
     {
-        const Json::Value &j = root[i];
+        if (e.kind != "cli" || e.agentId.empty() || e.token.empty())
+            continue;   // 没有 token 的 cli 记录连不上, 不载入
         JZKnownAgent a;
-        a.agentId = j.get("agentId", "").asString();
-        if (a.agentId.empty())
-            continue;
-        // 注册凭据: 没有 token 的记录没有任何意义(连不上、也不该存在), 直接丢掉不载入
-        a.token = j.get("token", "").asString();
-        if (a.token.empty())
-            continue;
-        a.enabled = j.get("enabled", false).asBool();
-        a.name = j.get("name", "").asString();
-        a.version = j.get("version", "").asString();
-        a.rootDir = j.get("rootDir", "").asString();
-        a.project = j.get("project", "").asString();
-        a.modelName = j.get("modelName", "").asString();
-        if (j["modelWindows"].isObject())
+        a.id = e.id;
+        a.agentId = e.agentId;
+        a.token = e.token;
+        a.enabled = e.enabled;
+        a.name = e.name;
+        a.version = e.version;
+        a.rootDir = e.rootDir;
+        a.project = e.project;
+        a.modelName = e.modelName;
+        if (!e.modelWindowsJson.empty())
         {
-            const Json::Value &mw = j["modelWindows"];
-            for (auto it = mw.begin(); it != mw.end(); ++it)
-                a.modelWindows[it.key().asString()] = (*it).asInt();
-        }
-        a.firstSeen = (long long)j.get("firstSeen", 0).asInt64();
-        a.lastSeen = (long long)j.get("lastSeen", 0).asInt64();
-        a.connects = j.get("connects", 0).asInt();
-        // 远端节点清单(后台「CLI」页维护): 与任务/在线状态无关, 离线也要留着
-        if (j["nodes"].isArray())
-        {
-            for (Json::ArrayIndex n = 0; n < j["nodes"].size(); ++n)
+            Json::Value mw;
+            if (parseJsonText(e.modelWindowsJson, mw) && mw.isObject())
             {
-                const Json::Value &jn = j["nodes"][n];
-                jz_hub::CliNode node;
-                node.name = jn.get("name", "").asString();
-                node.host = jn.get("host", "").asString();
-                node.port = jn.get("port", 7500).asInt();
-                node.token = jn.get("token", "").asString();
-                if (!node.name.empty() && !node.host.empty())
-                    a.nodes.push_back(node);
+                for (auto it = mw.begin(); it != mw.end(); ++it)
+                    a.modelWindows[it.key().asString()] = (*it).asInt();
             }
         }
+        a.firstSeen = e.firstSeen;
+        a.lastSeen = e.lastSeen;
+        a.connects = e.connects;
         m_ctx->known[a.agentId] = a;
+    }
+    for (const JZEndpoint &e : eps)
+    {
+        if (e.kind != "node" || e.agentId.empty() || e.name.empty() || e.host.empty())
+            continue;
+        auto it = m_ctx->known.find(e.agentId);
+        if (it == m_ctx->known.end())
+            continue;
+        jz_hub::CliNode node;
+        node.id = e.id;
+        node.name = e.name;
+        node.host = e.host;
+        node.port = e.port;
+        node.token = e.token;
+        it->second.nodes.push_back(node);
     }
     size_t off = 0;
     for (const auto &kv : m_ctx->known)
         if (!kv.second.enabled)
             ++off;
-    jzInfo().noquote().nospace() << "cli 注册表: " << m_ctx->known.size() << " 台已注册"
+    jzInfo().noquote().nospace() << "端点注册表: " << m_ctx->known.size() << " 台 cli 已注册"
                                  << (off ? (" (" + to_string(off) + " 台停用)").c_str() : "");
 }
 
 void JZAgentModule::saveAgentStore()
 {
-    if (m_ctx->agentFile.empty())
+    if (!m_ctx->chat || !m_ctx->chat->isOpen())
         return;
-    Json::Value arr(Json::arrayValue);
-    for (const auto &kv : m_ctx->known)
+
+    // 端点注册表真源在 chat.db endpoints 表: 全量重写(数量很小), id>0 保号,
+    // 新分配的 id 回写到内存档案/节点清单里, 让后续下发能带上。
+    m_ctx->chat->clearEndpoints();
+    string error;
+    for (auto &kv : m_ctx->known)
     {
-        const JZKnownAgent &a = kv.second;
-        Json::Value j(Json::objectValue);
-        j["agentId"] = a.agentId;
-        j["name"] = a.name;
-        j["version"] = a.version;
-        j["rootDir"] = a.rootDir;
-        j["project"] = a.project;
-        j["modelName"] = a.modelName;
-        j["firstSeen"] = (Json::Int64)a.firstSeen;
-        j["lastSeen"] = (Json::Int64)a.lastSeen;
-        j["connects"] = a.connects;
-        // 远端节点清单: 这里是唯一真源(cli 配置里没有), 必须随档案一起落盘
-        Json::Value nodes(Json::arrayValue);
-        for (const jz_hub::CliNode &n : a.nodes)
+        JZKnownAgent &a = kv.second;
+        // 模型集合序列化成 JSON(离线时控制台下拉也要完整)
+        Json::Value mw(Json::objectValue);
+        for (const auto &m : a.modelWindows)
+            mw[m.first] = m.second;
+
+        JZEndpoint e;
+        e.id = a.id;
+        e.kind = "cli";
+        e.agentId = a.agentId;
+        e.name = a.name;
+        e.token = a.token;
+        e.enabled = a.enabled;
+        e.version = a.version;
+        e.rootDir = a.rootDir;
+        e.project = a.project;
+        e.modelName = a.modelName;
+        e.modelWindowsJson = a.modelWindows.empty() ? string() : mw.toStyledString();
+        e.firstSeen = a.firstSeen;
+        e.lastSeen = a.lastSeen;
+        e.connects = a.connects;
+        if (m_ctx->chat->insertEndpoint(e, error))
+            a.id = e.id;
+        else
+            jzWarning().noquote() << "cli 端点写入失败: " << a.agentId << " " << error;
+
+        for (auto &n : a.nodes)
         {
-            Json::Value jn(Json::objectValue);
-            jn["name"] = n.name;
-            jn["host"] = n.host;
-            jn["port"] = n.port;
-            jn["token"] = n.token;
-            nodes.append(jn);
+            JZEndpoint ne;
+            ne.id = n.id;
+            ne.kind = "node";
+            ne.agentId = a.agentId;
+            ne.name = n.name;
+            ne.host = n.host;
+            ne.port = n.port;
+            ne.token = n.token;
+            ne.enabled = true;
+            if (m_ctx->chat->insertEndpoint(ne, error))
+                n.id = ne.id;
+            else
+                jzWarning().noquote() << "node 端点写入失败: " << n.name << " " << error;
         }
-        j["nodes"] = nodes;
-        // 模型集合: 离线时控制台的模型下拉也要完整(否则只剩默认一个)
-        if (!a.modelWindows.empty())
-        {
-            Json::Value mw(Json::objectValue);
-            for (const auto &m : a.modelWindows)
-                mw[m.first] = m.second;
-            j["modelWindows"] = mw;
-        }
-        // 接入凭据(明文 token, 见 loadAgentStore 的说明)
-        j["token"] = a.token;
-        j["enabled"] = a.enabled;
-        arr.append(j);
     }
-    ofstream ofs(m_ctx->agentFile, ios::binary | ios::trunc);
-    if (!ofs)
-    {
-        jzWarning() << "agent 记录写不进去:" << m_ctx->agentFile;
-        return;
-    }
-    ofs << arr.toStyledString();
-    ofs.close();
-#ifndef _WIN32
-    // 里面是各台 cli 的接入 token(可逆, 控制面要拿它派生密钥): 只给本用户读
-    ::chmod(m_ctx->agentFile.c_str(), 0600);
-#endif
 }
 
 // 列表页要的: 全部见过的 agent, 在线/离线都在里面(在线优先, 其次按最近一次在线排序)

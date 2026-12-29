@@ -2853,18 +2853,20 @@ void JZFileSyncTool::call(const ToolCall &params)
     // (群空间 spaceId = channelId; 公共空间 = "public")
     const string fullRemote = spaceId + "/" + remote;
 
+    // 目标端点 = server 群空间(endpoints 表之外, 用保留 id)
+    const int64_t dstId = JZNetFileTrans::kSpaceEndpointId;
     JZNetFileTaskPtr task;
-    if (method == "push_file")           task = ft->pushFile(0, localAbs, fullRemote);
-    else if (method == "pull_file")      task = ft->pullFile(0, fullRemote, localAbs);
-    else if (method == "push_dir")       task = ft->pushDir(0, localAbs, fullRemote);
-    else if (method == "pull_dir")       task = ft->pullDir(0, fullRemote, localAbs);
-    else if (method == "push_dir_sync")  task = ft->pushDirSync(0, localAbs, fullRemote);
-    else if (method == "pull_dir_sync")  task = ft->pullDirSync(0, fullRemote, localAbs);
-    else if (method == "check_md5")      task = ft->checkMd5(0, localAbs, fullRemote);
-    else if (method == "mkdir")          task = ft->mkdir(0, fullRemote);
-    else if (method == "rmdir")          task = ft->rmdir(0, fullRemote);
-    else if (method == "rmfile")         task = ft->rmfile(0, fullRemote);
-    else if (method == "list_dir")       task = ft->listDir(0, fullRemote);
+    if (method == "push_file")           task = ft->pushFile(dstId, localAbs, fullRemote);
+    else if (method == "pull_file")      task = ft->pullFile(dstId, fullRemote, localAbs);
+    else if (method == "push_dir")       task = ft->pushDir(dstId, localAbs, fullRemote);
+    else if (method == "pull_dir")       task = ft->pullDir(dstId, fullRemote, localAbs);
+    else if (method == "push_dir_sync")  task = ft->pushDirSync(dstId, localAbs, fullRemote);
+    else if (method == "pull_dir_sync")  task = ft->pullDirSync(dstId, fullRemote, localAbs);
+    else if (method == "check_md5")      task = ft->checkMd5(dstId, localAbs, fullRemote);
+    else if (method == "mkdir")          task = ft->mkdir(dstId, fullRemote);
+    else if (method == "rmdir")          task = ft->rmdir(dstId, fullRemote);
+    else if (method == "rmfile")         task = ft->rmfile(dstId, fullRemote);
+    else if (method == "list_dir")       task = ft->listDir(dstId, fullRemote);
     else
     {
         reject("未知 method: " + method);

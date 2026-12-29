@@ -15,12 +15,12 @@ int JZNodePackHello::packetType() const
 
 void JZNodePackHello::saveToStream(JZDataStream &s) const
 {
-    s << clientId << cliVersion;
+    s << clientId << cliVersion << nodeId;
 }
 
 void JZNodePackHello::loadFromStream(JZDataStream &s)
 {
-    s >> clientId >> cliVersion;
+    s >> clientId >> cliVersion >> nodeId;
 }
 
 // ---- helloAck ----

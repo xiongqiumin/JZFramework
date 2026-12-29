@@ -90,8 +90,8 @@ void JZHubLink::connectToServer()
         jzWarning().noquote().nospace() << m_lastError;
     }
 
-    // 文件同步与任务控制面共用同一条 TCP: 把 client 交给 FileTrans 发/收文件包。
-    m_fileTrans.setClient(m_client);
+    // 文件同步与任务控制面共用同一条 TCP: 绑定 client, id 等 helloAck 下发后再设。
+    m_fileTrans.setId(0, m_client);
 
     connect(&m_client->sigConnected, this, &JZHubLink::onConnected);
     connect(&m_client->sigDisconnected, this, &JZHubLink::onDisconnected);
@@ -241,6 +241,12 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
 
         if (ack->ok)
         {
+            // 本进程全部 FileTrans 实例设同一个全局 id, 并重播 Hello 让 server/全网学到路由
+            if (ack->endpointId > 0)
+            {
+                m_fileTrans.setLocalId(ack->endpointId);
+                m_fileTrans.addRoute(JZNetFileTrans::kSpaceEndpointId, m_client, 0);
+            }
             jzInfo().noquote().nospace() << "server 已接受: agentId=" << m_agentId
                                          << (ack->acceptTasks ? "" : "  (维护模式: 不接任务)");
             if (!m_heartbeat)

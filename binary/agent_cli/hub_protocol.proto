@@ -7,6 +7,7 @@ package jz_hub;
 // ---- 通用 / 节点 ----
 message NodeInfo
 {
+    int64 id;         // endpoints 表分配的全局路由 id
     string name;
     string target;
     bool online;
@@ -22,7 +23,8 @@ message NodeInfo
 // 配置文件读 nodes[] —— 只在 hello 之后/后台改动时经 nodeConfig 包收下。
 message CliNode
 {
-    string name;      // 节点名(= remote_ssh/node_file 的 host 参数)
+    int64 id;         // endpoints 表分配的全局路由 id(>0; 0 = 老版本未分配)
+    string name;      // 节点名(= remote_ssh/node_file 的 host 参数, 全局唯一)
     string host;
     int32 port;
     string token;     // 与 node 侧 JZNetServer::setToken 一致

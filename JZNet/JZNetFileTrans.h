@@ -8,6 +8,7 @@
 
 enum FileTaskType {
     None,
+    Hello,   // 路由握手: 连上后交换本端全局 id, 双方登记 id -> 这条连接(无 task, 不应答)
     Push,    //发送数据， 我发push 或对方 pull
     Pull,    //接收数据，     
     PushDir,
@@ -21,8 +22,20 @@ enum FileTaskType {
     ListDir,     // 列远端目录(回包 fileList, 不传内容)
 };
 
+// 5 个文件包共用的路由头: srcId=发起端点, dstId=目标端点(均为 endpoints 表分配的全局 id)。
+// 中间节点按 dstId 查本地路由表转发, 不解释内层 task 语义。
+class JZFRAMEWORK_API JZNetPackFileBase : public JZNetPack
+{
+public:
+    int64_t srcId = 0;
+    int64_t dstId = 0;
+protected:
+    void saveRoute(JZDataStream &s) const { s << srcId << dstId; }
+    void loadRoute(JZDataStream &s) { s >> srcId >> dstId; }
+};
+
 //JZNetPackFileOperatorf
-class JZFRAMEWORK_API JZNetPackFileOperatorReq : public JZNetPack
+class JZFRAMEWORK_API JZNetPackFileOperatorReq : public JZNetPackFileBase
 {
 public:
 	JZNetPackFileOperatorReq();
@@ -38,10 +51,12 @@ public:
     std::string remoteUrl;
     std::vector<std::string> fileList;   //remote
     std::vector<std::string> fileMd5List;
+    // Hello 广播用: 本端已知的全部路由 id(含 m_id), 供对端合并出全局路由表
+    std::vector<int64_t> routeIds;
 };
 
 //JZNetPackFileOperator
-class JZFRAMEWORK_API JZNetPackFileOperatorRes : public JZNetPack
+class JZFRAMEWORK_API JZNetPackFileOperatorRes : public JZNetPackFileBase
 {
 public:
     JZNetPackFileOperatorRes();
@@ -61,7 +76,7 @@ public:
 };
 
 //JZNetPackFileReq 总是先发请求数据，再发接收
-class JZFRAMEWORK_API JZNetPackFileReq : public JZNetPack
+class JZFRAMEWORK_API JZNetPackFileReq : public JZNetPackFileBase
 {
 public:
 	JZNetPackFileReq();
@@ -78,7 +93,7 @@ public:
 };
 
 //JZNetPackFileRes
-class JZFRAMEWORK_API JZNetPackFileRes : public JZNetPack
+class JZFRAMEWORK_API JZNetPackFileRes : public JZNetPackFileBase
 {
 public:
 	JZNetPackFileRes();
@@ -96,7 +111,7 @@ public:
 };
 
 //JZNetPackFileResult
-class JZFRAMEWORK_API JZNetPackFileResult : public JZNetPack
+class JZFRAMEWORK_API JZNetPackFileResult : public JZNetPackFileBase
 {
 public:
     JZNetPackFileResult();
@@ -122,7 +137,8 @@ public:
     JZNetFileTask();
 
     FileTaskType type;
-    uint64_t netId;
+    uint64_t netId;          // 原直连连接句柄(server 侧=conn; client 侧=0), 断链收口用
+    int64_t peerId = 0;      // 端到端对端端点 id(endpoints 表分配), 发包路由用
 	int32_t taskId;
 	int32_t remoteTaskId;
     Status status;
@@ -171,26 +187,46 @@ public:
                                           std::string &resolved, std::string &error)>;
     void setPathPolicy(PathPolicy policy);
 
-	void setClient(JZNetClient *client);
-	void setServer(JZNetServer *server);
+    // 本端全局端点 id(endpoints 表分配; server 群空间用 kSpaceEndpointId) + 承载传输的连接对象。
+    // 取代 setClient/setServer: id 用来判"包是不是给我的", 重载区分 client/server 省去 dynamic_cast。
+    void setId(int64_t id, JZNetClient *client);
+    void setId(int64_t id, JZNetServer *server);
+    int64_t id() const { return m_store->localId; }
+
+    // 一个逻辑端点(进程里可能同时有 server 群空间 + inproc cli)持有一份共享路由表,
+    // 该端点的多条连接(hub + 各 nodeLink)共享它; 收到 dstId 非本端的包时按表转发, 不建本地 task。
+    struct Route { JZNetObject *node = nullptr; uint64_t conn = 0; };
+    struct RouteStore {
+        int64_t localId = 0;                 // 本端全局端点 id
+        std::map<int64_t, Route> routes;     // dstId -> 下一跳连接
+    };
+    void setRouteStore(const std::shared_ptr<RouteStore> &store);
+    std::shared_ptr<RouteStore> routeStore() const { return m_store; }
+    // 本端点设本地全局 id(cli 从 helloAck 拿到后调一次), 并重播 Hello
+    void setLocalId(int64_t id);
+    void addRoute(int64_t dstId, JZNetObject *node, uint64_t conn = 0);
+    void removeRoutesOfConn(uint64_t conn);  // 按连接句柄清本端点路由(断链时)
+    static const int64_t kSpaceEndpointId = -1;
+
 	void setRootDir(std::string path);
     std::string rootDir() const;
 
     std::string fullPath(std::string path);
     
-    JZNetFileTaskPtr checkMd5(uint64_t net_id, std::string localUrl, std::string remoteUrl);
+    // 以下任务接口首参 dstId = 目标端点的全局 id(endpoints 表分配), 不是连接句柄。
+    JZNetFileTaskPtr checkMd5(int64_t dstId, std::string localUrl, std::string remoteUrl);
     
-    JZNetFileTaskPtr mkdir(uint64_t net_id, std::string remoteUrl);
-    JZNetFileTaskPtr rmdir(uint64_t net_id, std::string remoteUrl);
-    JZNetFileTaskPtr rmfile(uint64_t net_id, std::string remoteUrl);
-	JZNetFileTaskPtr pushFile(uint64_t net_id,std::string localUrl, std::string remoteUrl);
-	JZNetFileTaskPtr pullFile(uint64_t net_id,std::string remoteUrl,std::string localUrl);   
-    JZNetFileTaskPtr pushDir(uint64_t net_id, std::string localUrl, std::string remoteUrl);
-    JZNetFileTaskPtr pullDir(uint64_t net_id, std::string remoteUrl, std::string localUrl);    
-    JZNetFileTaskPtr pushDirSync(uint64_t net_id, std::string localUrl, std::string remoteUrl); //同步，删除远端多余的文件
-    JZNetFileTaskPtr pullDirSync(uint64_t net_id, std::string remoteUrl, std::string localUrl);
+    JZNetFileTaskPtr mkdir(int64_t dstId, std::string remoteUrl);
+    JZNetFileTaskPtr rmdir(int64_t dstId, std::string remoteUrl);
+    JZNetFileTaskPtr rmfile(int64_t dstId, std::string remoteUrl);
+	JZNetFileTaskPtr pushFile(int64_t dstId, std::string localUrl, std::string remoteUrl);
+	JZNetFileTaskPtr pullFile(int64_t dstId, std::string remoteUrl, std::string localUrl);   
+    JZNetFileTaskPtr pushDir(int64_t dstId, std::string localUrl, std::string remoteUrl);
+    JZNetFileTaskPtr pullDir(int64_t dstId, std::string remoteUrl, std::string localUrl);    
+    JZNetFileTaskPtr pushDirSync(int64_t dstId, std::string localUrl, std::string remoteUrl); //同步，删除远端多余的文件
+    JZNetFileTaskPtr pullDirSync(int64_t dstId, std::string remoteUrl, std::string localUrl);
     // 列远端目录: 结果在 task->fileList(相对路径, 目录带尾'/')。task->fileMd5List 不填。
-    JZNetFileTaskPtr listDir(uint64_t net_id, std::string remoteUrl);
+    JZNetFileTaskPtr listDir(int64_t dstId, std::string remoteUrl);
     
     // ⚠ 阻塞接口(仅调试/测试用): 会原地转事件循环等任务结束, 5s 无数据即失败。
     //   正式链路请连 sigTaskFinished 异步收尾, 不要在事件循环/工具调用里用它。
@@ -208,25 +244,37 @@ protected:
     std::string resolvePath(const std::string &path, int access, std::string &error);
     std::string fileKey(const std::string &filepath);
     int getLocalTaskId(const JZNetPack* pack);
-	void sendPack(uint64_t net_id, const JZNetPack* pack);	
+	void sendPack(uint64_t net_id, const JZNetPack* pack);
+    // 按 pack 的 dstId 路由: 命中本端 dealPack, 否则查路由表转发(不建 task)
+    void routePack(JZNetPackPtr pack, uint64_t net_id);
+    void forwardPack(const JZNetPackFileBase *base, const JZNetPack *pack, uint64_t fromConn);
     void sendFileReq(JZNetFileTask* task);
 
     void dealPack(uint64_t net_id, JZNetPackPtr pack);
+    void dealHello(uint64_t net_id, JZNetPackFileOperatorReq *req);
     void dealOpReq(uint64_t net_id, JZNetPackFileOperatorReq *req);
     void dealOpRes(uint64_t net_id, JZNetPackFileOperatorRes *res);
+    // 连上后发 Hello(method=Hello, srcId=本端id, routeIds=本表全部路由) 广播给对端
+    void sayHello(const Route &to);
+    // 本端 id 变更(helloAck 下发)后, 向所有已知连接重播一次 Hello
+    void resayHello();
+    // 把一条新学到的路由同步给进程内所有实例, 返回是否为新增
+    static bool learnRoute(int64_t dstId, const Route &r);
 
-	JZNetFileTaskPtr startTask(uint64_t net_id, FileTaskType req_type,std::string localUrl, std::string remoteUrl);
+	JZNetFileTaskPtr startTask(int64_t dstId, FileTaskType req_type,std::string localUrl, std::string remoteUrl);
     void taskFinish(int task_id, JZNetFileTask::Status status, bool send_error = true);
     bool getFileList(std::string dir,std::vector<std::string> &fileList, std::vector<std::string> &fileMd5List,bool calcMd5);
     bool getTaskFileList(JZNetFileTask *task, std::string dir, std::string remote_dir, std::vector<std::string> &remoteFileList, bool calcMd5);
 
-	std::map<int,JZNetFileTaskPtr> m_tasks;
+    std::map<int,JZNetFileTaskPtr> m_tasks;
 	JZNetServer* m_server;
 	JZNetClient* m_client;
 	std::string m_path;
 	PathPolicy m_pathPolicy;
 	int m_taskId;
 	int m_eachRoundSize;
+
+    std::shared_ptr<RouteStore> m_store;   // 本逻辑端点共享的路由表 + 本地 id
 };
 
 #endif

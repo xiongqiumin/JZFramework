@@ -133,6 +133,33 @@ CREATE TABLE IF NOT EXISTS sessions (
  expires_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+-- 端点注册表(cli + node 同表): 唯一真源在 chat.db, 取代 agents.json。
+--   id 由 server 分配(AUTOINCREMENT 全局唯一整数), 直接作为 JZNetFileTrans 的路由 id。
+--   kind='cli' : agent_id=自身 agentId; name=展示名(可空); token=接入凭据(明文, 600)。
+--   kind='node': agent_id=归属 cli 的 agentId; name=节点名(全局唯一); host/port/token=节点连接参数。
+CREATE TABLE IF NOT EXISTS endpoints (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ kind TEXT NOT NULL,
+ agent_id TEXT NOT NULL DEFAULT '',
+ name TEXT NOT NULL DEFAULT '',
+ host TEXT NOT NULL DEFAULT '',
+ port INTEGER NOT NULL DEFAULT 0,
+ token TEXT NOT NULL DEFAULT '',
+ enabled INTEGER NOT NULL DEFAULT 1,
+ version TEXT NOT NULL DEFAULT '',
+ root_dir TEXT NOT NULL DEFAULT '',
+ project TEXT NOT NULL DEFAULT '',
+ model_name TEXT NOT NULL DEFAULT '',
+ model_windows TEXT NOT NULL DEFAULT '',
+ first_seen INTEGER NOT NULL DEFAULT 0,
+ last_seen INTEGER NOT NULL DEFAULT 0,
+ connects INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL DEFAULT 0,
+ updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_endpoints_cli ON endpoints(agent_id) WHERE kind='cli';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_endpoints_name ON endpoints(name) WHERE kind='node' AND name <> '';
+CREATE INDEX IF NOT EXISTS idx_endpoints_owner ON endpoints(agent_id);
 """
 
 

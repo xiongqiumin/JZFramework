@@ -159,6 +159,10 @@ public:
     // 主动断开一条 cli 连接(心跳回收 / 顶掉同 agentId 旧连接)
     void closeConnection(uint64_t conn);
 
+    // endpoints 表分配的全局路由 id: 给 server 自己(群空间)以及每台注册 cli 查 id。
+    typedef std::function<int64_t(const std::string &agentId)> EndpointIdProvider;
+    void setEndpointIdProvider(EndpointIdProvider p) { m_endpointIdProvider = std::move(p); }
+
     // ---- 远端节点清单(定义真源在 server, 见「CLI」后台页/agents.json) ----
     // 本类不认识节点配置存储: 只问 provider 要"这个 agent 该连哪些 node"(措辞与取数在 http 域)。
     typedef std::function<std::vector<jz_hub::CliNode>(const std::string &agentId)> NodeConfigProvider;
@@ -290,6 +294,7 @@ private:
     CliTokenProvider m_cliTokenProvider;
     // 节点清单取自 http 域(agents.json): 本类只在 hello/后台改动时问它要一份。
     NodeConfigProvider m_nodeConfigProvider;
+    EndpointIdProvider m_endpointIdProvider;
     // bot 包取自 http 域(chat.db bots 表): 本类只在 hello/后台改动时问它要一份。
     BotConfigProvider m_botConfigProvider;
     // 模型清单取自 server 配置(config.json llm 段): 同上, 只在 hello 时问一次。

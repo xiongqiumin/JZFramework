@@ -326,8 +326,8 @@ bool JZAgentCliServer::startHub(const std::string &bind, int port, const std::st
     // "谁能上线"在应用层 hello 里按注册表核对(见 handlePacket 的 HubPack_hello 分支)。
     m_hub->setToken(token);
 
-    // 文件同步与任务控制面共用同一条 TCP: 把 server 交给 FileTrans 收/发文件包。
-    m_fileTrans.setServer(m_hub);
+    // 文件同步与任务控制面共用同一条 TCP: server 侧 FileTrans 代表群空间端点(kSpaceEndpointId)。
+    m_fileTrans.setId(JZNetFileTrans::kSpaceEndpointId, m_hub);
 
     connect(&m_hub->sigAccept, this, [](uint64_t conn)
     {
@@ -720,10 +720,21 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         if (!agent)
             return;
 
+        // 路由登记: 这台 cli(及其名下各 node)都经这条 hub 连接可达。
+        const int64_t cliEndpointId = m_endpointIdProvider ? m_endpointIdProvider(hello->agentId) : 0;
+        if (cliEndpointId > 0)
+        {
+            m_fileTrans.addRoute(cliEndpointId, m_hub, conn);
+            for (const jz_hub::NodeInfo &n : agent->nodes)
+                if (n.id > 0)
+                    m_fileTrans.addRoute(n.id, m_hub, conn);
+        }
+
         JZHubPackHelloAck ack;
         ack.ok = true;
         ack.acceptTasks = true;
         ack.serverTimeMs = now;
+        ack.endpointId = cliEndpointId;
         sendPack(conn, &ack);
 
         // 模型清单 / 节点清单 / bot 包都先于任何任务下发: cli 建好连接后才有模型可跑,
@@ -879,8 +890,9 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
 
 void JZAgentCliServer::handleDisconnected(uint64_t conn)
 {
-    // 连接断开: 该连接在途的文件同步任务全部失败(FileTrans 会逐个发 sigTaskFinished)
+    // 连接断开: 该连接在途的文件同步任务全部失败 + 清掉经它可达的路由
     m_fileTrans.closeConn(conn);
+    m_fileTrans.removeRoutesOfConn(conn);
 
     const std::string agentId = eraseConnection(conn);
     if (!agentId.empty())

@@ -1,5 +1,7 @@
 ﻿#include <assert.h>
+#include <algorithm>
 #include <cctype>
+#include <set>
 #include "JZDir.h"
 #include "JZFileInfo.h"
 #include "JZNetFileTrans.h"
@@ -28,20 +30,24 @@ int JZNetPackFileOperatorReq::packetType() const
 
 void JZNetPackFileOperatorReq::saveToStream(JZDataStream& s) const
 {
+    saveRoute(s);
     s << method;
     s << taskId;
     s << remoteUrl;
     s << fileList;
     s << fileMd5List;
+    s << routeIds;
 }
 
 void JZNetPackFileOperatorReq::loadFromStream(JZDataStream& s)
 {
+    loadRoute(s);
     s >> method;
     s >> taskId;
     s >> remoteUrl;
     s >> fileList;
     s >> fileMd5List;
+    s >> routeIds;
 }
 
 //JZNetPackFileOperator
@@ -63,6 +69,7 @@ int JZNetPackFileOperatorRes::packetType() const
 
 void JZNetPackFileOperatorRes::saveToStream(JZDataStream& s) const 
 {
+    saveRoute(s);
     s << taskId;
     s << ok;
     s << remoteTaskId;
@@ -73,6 +80,7 @@ void JZNetPackFileOperatorRes::saveToStream(JZDataStream& s) const
 
 void JZNetPackFileOperatorRes::loadFromStream(JZDataStream& s) 
 {
+    loadRoute(s);
     s >> taskId;
     s >> ok;
     s >> remoteTaskId;
@@ -102,6 +110,7 @@ int JZNetPackFileReq::packetType() const
 void JZNetPackFileReq::saveToStream(JZDataStream& s) const 
 {
     assert(taskId != -1 && remoteTaskId != -1);
+    saveRoute(s);
     s << taskId;
     s << remoteTaskId;
     s << fileIndex;
@@ -110,6 +119,7 @@ void JZNetPackFileReq::saveToStream(JZDataStream& s) const
 
 void JZNetPackFileReq::loadFromStream(JZDataStream& s) 
 {
+    loadRoute(s);
     s >> taskId;
     s >> remoteTaskId;
     s >> fileIndex;
@@ -137,6 +147,7 @@ int JZNetPackFileRes::packetType() const
 void JZNetPackFileRes::saveToStream(JZDataStream& s) const 
 {
     assert(taskId != -1 && remoteTaskId != -1);
+    saveRoute(s);
     s << taskId;
     s << remoteTaskId;
     s << buffer;
@@ -146,6 +157,7 @@ void JZNetPackFileRes::saveToStream(JZDataStream& s) const
 
 void JZNetPackFileRes::loadFromStream(JZDataStream& s) 
 {
+    loadRoute(s);
     s >> taskId;
     s >> remoteTaskId;
     s >> buffer;
@@ -171,11 +183,13 @@ int JZNetPackFileResult::packetType() const
 
 void JZNetPackFileResult::saveToStream(JZDataStream& s) const
 {
+    saveRoute(s);
     s << remoteTaskId << isFinish;
 }
 
 void JZNetPackFileResult::loadFromStream(JZDataStream& s)
 {
+    loadRoute(s);
     s >> remoteTaskId >> isFinish;
 }
 
@@ -208,6 +222,41 @@ void JZNetFileTrans::registPack()
     JZNetPackManager::instance()->registPack<JZNetPackFileResult>(NetPack_fileResult);
 }
 
+static bool learnInto(std::map<int64_t, JZNetFileTrans::Route> &table,
+                      int64_t dstId, const JZNetFileTrans::Route &r)
+{
+    auto it = table.find(dstId);
+    if (it != table.end() && it->second.node == r.node && it->second.conn == r.conn)
+        return false;
+    table[dstId] = r;
+    return true;
+}
+
+void JZNetFileTrans::setRouteStore(const std::shared_ptr<RouteStore> &store)
+{
+    m_store = store;
+}
+
+void JZNetFileTrans::addRoute(int64_t dstId, JZNetObject *node, uint64_t conn)
+{
+    if (m_store)
+        learnInto(m_store->routes, dstId, Route{ node, conn });
+}
+
+void JZNetFileTrans::removeRoutesOfConn(uint64_t conn)
+{
+    if (!conn || !m_store)
+        return;
+    auto &table = m_store->routes;
+    for (auto it = table.begin(); it != table.end();)
+    {
+        if (it->second.conn == conn)
+            it = table.erase(it);
+        else
+            ++it;
+    }
+}
+
 JZNetFileTrans::JZNetFileTrans(JZObject *parent)
     : JZObject(parent)
     , sigTaskFinished(this)
@@ -216,20 +265,117 @@ JZNetFileTrans::JZNetFileTrans(JZObject *parent)
 	m_server = nullptr;
     m_taskId = 0;
     m_eachRoundSize = 128 * 1024;
+    m_store.reset(new RouteStore());   // 默认独享一份
 }
 
 JZNetFileTrans::~JZNetFileTrans()
 {
 }
 
-void JZNetFileTrans::setClient(JZNetClient* client)
+void JZNetFileTrans::setId(int64_t id, JZNetClient *client)
 {
-	m_client = client;
+    const bool idChanged = (m_store->localId != id);
+    const bool changed = (client != m_client);
+    m_store->localId = id;
+    m_client = client;
+    m_server = nullptr;
+    // 传输对象变了才重绑信号(每次重连是新 client 对象); id 单独更新不重绑。
+    if (client && changed)
+        connect(&client->sigConnected, this, [this]() { sayHello(Route{ m_client, 0 }); });
+    if (idChanged && id > 0 && m_client)
+        resayHello();
 }
 
-void JZNetFileTrans::setServer(JZNetServer* server)
+void JZNetFileTrans::setId(int64_t id, JZNetServer *server)
 {
-	m_server = server;
+    const bool idChanged = (m_store->localId != id);
+    const bool changed = (server != m_server);
+    m_store->localId = id;
+    m_server = server;
+    m_client = nullptr;
+    if (server && changed)
+        connect(&server->sigAccept, this, [this](uint64_t conn) { sayHello(Route{ m_server, conn }); });
+    if (idChanged && id > 0 && m_server)
+        resayHello();
+}
+
+void JZNetFileTrans::setLocalId(int64_t id)
+{
+    // localId 在共享 store 里, 同端点的所有实例自动生效, 不影响进程内其它端点。
+    m_store->localId = id;
+    if (id > 0 && (m_client || m_server))
+        resayHello();
+}
+
+void JZNetFileTrans::resayHello()
+{
+    if (m_client)
+        sayHello(Route{ m_client, 0 });
+    else if (m_server)
+    {
+        std::set<uint64_t> conns;
+        for (const auto &kv : m_store->routes)
+            if (kv.second.node == m_server)
+                conns.insert(kv.second.conn);
+        for (uint64_t conn : conns)
+            sayHello(Route{ m_server, conn });
+    }
+}
+
+// 连上一条连接后, 把"本端 id + 本表已知全部 id"作为 Hello 广播给它。
+void JZNetFileTrans::sayHello(const Route &to)
+{
+    const int64_t self = m_store->localId;
+    JZNetPackFileOperatorReq hello;
+    hello.srcId = self;
+    hello.dstId = 0;            // 直连对端(不进路由表查询)
+    hello.method = FileTaskType::Hello;
+    hello.taskId = 0;
+    if (self > 0)
+        hello.routeIds.push_back(self);
+    for (const auto &kv : m_store->routes)
+        hello.routeIds.push_back(kv.first);
+    if (auto *c = dynamic_cast<JZNetClient*>(to.node))
+        c->sendPacket(&hello);
+    else if (auto *s = dynamic_cast<JZNetServer*>(to.node))
+        s->sendPacket(to.conn, &hello);
+}
+
+// 收到对端 Hello: 合并"对端 id + 它广播的全部路由"到本端点路由表(next hop = 来源连接),
+// 有新增就向其它连接再广播一次, 让整张网逐步收敛出全局表。
+void JZNetFileTrans::dealHello(uint64_t net_id, JZNetPackFileOperatorReq *req)
+{
+    const int64_t self = m_store->localId;
+    if (!self)
+        return;
+    Route from = m_server ? Route{ m_server, net_id } : Route{ m_client, 0 };
+    if (!from.node)
+        return;
+
+    bool changed = false;
+    if (req->srcId > 0)
+        changed |= learnInto(m_store->routes, req->srcId, from);
+    for (int64_t id : req->routeIds)
+        if (id > 0 && id != self)
+            changed |= learnInto(m_store->routes, id, from);
+
+    LOG_FMT_I("FileTrans hello: peer=%lld routes=%u changed=%d (self=%lld, conn=%llu)",
+              (long long)req->srcId, (unsigned)req->routeIds.size(), changed ? 1 : 0,
+              (long long)self, (unsigned long long)net_id);
+
+    // 仅在学到新路由时扩散, 避免广播风暴; 排除来源连接防止原路回灌。
+    if (changed)
+    {
+        std::set<std::pair<JZNetObject*, uint64_t>> sent;
+        sent.insert({ from.node, from.conn });
+        for (const auto &kv : m_store->routes)
+        {
+            auto key = std::make_pair(kv.second.node, kv.second.conn);
+            if (!kv.second.node || !sent.insert(key).second)
+                continue;
+            sayHello(kv.second);
+        }
+    }
 }
 
 void JZNetFileTrans::setRootDir(string path)
@@ -333,12 +479,55 @@ void JZNetFileTrans::closeConn(uint64_t net_id)
 
 bool JZNetFileTrans::recvPack(uint64_t net_id, JZNetPackPtr pack)
 {    
+    routePack(pack, net_id);
+    return true;
+}
+
+// 按 dstId 分拣: 命中本端 id → dealPack; 否则按路由表转发(不建 task)。
+void JZNetFileTrans::routePack(JZNetPackPtr pack, uint64_t net_id)
+{
     if (!isFilePack(pack->packetType()))
-        return false;
+        return;
 
     LOG_FMT_I("JZNetFileTrans recvPack %d", pack->packetType());
-    dealPack(net_id, pack);
-    return true;
+    auto *base = static_cast<JZNetPackFileBase*>(pack.get());
+    if (pack->packetType() == NetPack_fileTransReq)
+    {
+        auto *req = static_cast<JZNetPackFileOperatorReq*>(pack.get());
+        if (req->method == FileTaskType::Hello)
+        {
+            dealHello(net_id, req);
+            return;
+        }
+    }
+    if (base->dstId == m_store->localId)
+        dealPack(net_id, pack);
+    else
+        forwardPack(base, pack.get(), net_id);
+}
+
+// 发出一个文件包: 按 dstId 查静态路由表(命中优先, 否则默认路由), 从对应连接发出。
+// fromConn=0 表示本端发起(无来源连接); >0 表示转发(用于避免原路发回成环)。
+void JZNetFileTrans::forwardPack(const JZNetPackFileBase *base, const JZNetPack *pack, uint64_t fromConn)
+{
+    auto it = m_store->routes.find(base->dstId);
+    if (it == m_store->routes.end() || !it->second.node)
+    {
+        LOG_FMT_W("JZNetFileTrans no route to %lld (from conn=%llu)",
+                  (long long)base->dstId, (unsigned long long)fromConn);
+        return;
+    }
+    Route r = it->second;
+    if (fromConn && r.node == m_server && r.conn == fromConn)
+    {
+        LOG_FMT_W("JZNetFileTrans drop loop to %lld on conn=%llu",
+                  (long long)base->dstId, (unsigned long long)fromConn);
+        return;
+    }
+    if (auto *c = dynamic_cast<JZNetClient*>(r.node))
+        c->sendPacket(pack);
+    else if (auto *s = dynamic_cast<JZNetServer*>(r.node))
+        s->sendPacket(r.conn, pack);
 }
 
 
@@ -628,6 +817,9 @@ req_end:
     res.ok = ret;
     res.taskId = task->taskId;
     res.remoteTaskId = task->remoteTaskId;
+    res.srcId = m_store->localId;
+    res.dstId = req->srcId;
+    task->peerId = req->srcId;
     sendPack(net_id, &res);
     if (ret && (task->type == FileTaskType::Pull
         || task->type == FileTaskType::PullDir
@@ -644,6 +836,8 @@ void JZNetFileTrans::dealOpRes(uint64_t net_id, JZNetPackFileOperatorRes *res)
     if (res->ok)
     {
         task->remoteTaskId = res->taskId;
+        if (res->srcId)
+            task->peerId = res->srcId;
         if (task->type == FileTaskType::Pull)   //对方push 或 我方pull
         {
             sendFileReq(task);
@@ -847,6 +1041,8 @@ void JZNetFileTrans::dealPack(uint64_t net_id, JZNetPackPtr pack)
             
             if (ok)
             {                
+                res.srcId = m_store->localId;
+                res.dstId = req->srcId;
                 res.taskId = task->remoteTaskId;
                 res.remoteTaskId = task->remoteTaskId;
                 res.fileIndex = task->fileIndex;
@@ -928,16 +1124,19 @@ bool JZNetFileTrans::getTaskFileList(JZNetFileTask *task, string local_dir, stri
     return true;
 }
 
-JZNetFileTaskPtr JZNetFileTrans::startTask(uint64_t net_id, FileTaskType task_type, string localUrl, string remoteUrl)
+JZNetFileTaskPtr JZNetFileTrans::startTask(int64_t dstId, FileTaskType task_type, string localUrl, string remoteUrl)
 {
     string local_path = fullPath(localUrl);
 
     JZNetFileTaskPtr task = JZNetFileTaskPtr(new JZNetFileTask());
     task->taskId = m_taskId++;
-    task->netId = net_id;
+    task->netId = 0;            // mesh 下按 dstId 路由, 不再用连接句柄
+    task->peerId = dstId;       // 目标端点全局 id
     task->type = task_type;         
 
     JZNetPackFileOperatorReq req;
+    req.srcId = m_store->localId;
+    req.dstId = dstId;
     req.method = task_type;
     req.taskId = task->taskId;
     req.remoteUrl = remoteUrl;
@@ -1015,66 +1214,66 @@ JZNetFileTaskPtr JZNetFileTrans::startTask(uint64_t net_id, FileTaskType task_ty
     }
 
     m_tasks[task->taskId] = task;
-    sendPack(net_id, &req);
+    sendPack(0, &req);
     return task;
 }
 
-JZNetFileTaskPtr JZNetFileTrans::checkMd5(uint64_t net_id, string localUrl, string remoteUrl)
+JZNetFileTaskPtr JZNetFileTrans::checkMd5(int64_t dstId, string localUrl, string remoteUrl)
 {
-    return startTask(net_id, FileTaskType::CheckMd5, localUrl, remoteUrl);
+    return startTask(dstId, FileTaskType::CheckMd5, localUrl, remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::mkdir(uint64_t net_id, string remoteUrl)
+JZNetFileTaskPtr JZNetFileTrans::mkdir(int64_t dstId, string remoteUrl)
 {
-    return startTask(net_id, FileTaskType::MkDir, string(), remoteUrl);
+    return startTask(dstId, FileTaskType::MkDir, string(), remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::rmdir(uint64_t net_id, string remoteUrl)
+JZNetFileTaskPtr JZNetFileTrans::rmdir(int64_t dstId, string remoteUrl)
 {
-    return startTask(net_id, FileTaskType::RmDir, string(), remoteUrl);
+    return startTask(dstId, FileTaskType::RmDir, string(), remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::rmfile(uint64_t net_id, string remoteUrl)
+JZNetFileTaskPtr JZNetFileTrans::rmfile(int64_t dstId, string remoteUrl)
 {
-    return startTask(net_id, FileTaskType::RmFile, string(), remoteUrl);
+    return startTask(dstId, FileTaskType::RmFile, string(), remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::pushFile(uint64_t net_id,string localUrl, string remoteUrl)
+JZNetFileTaskPtr JZNetFileTrans::pushFile(int64_t dstId,string localUrl, string remoteUrl)
 {
-    return startTask(net_id, FileTaskType::Push, localUrl, remoteUrl);
+    return startTask(dstId, FileTaskType::Push, localUrl, remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::pullFile(uint64_t net_id, string remoteUrl, string localUrl)
+JZNetFileTaskPtr JZNetFileTrans::pullFile(int64_t dstId, string remoteUrl, string localUrl)
 {
-    return startTask(net_id, FileTaskType::Pull, localUrl, remoteUrl);
+    return startTask(dstId, FileTaskType::Pull, localUrl, remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::pushDir(uint64_t net_id, string localUrl, string remoteUrl)
+JZNetFileTaskPtr JZNetFileTrans::pushDir(int64_t dstId, string localUrl, string remoteUrl)
 {
-    return startTask(net_id, FileTaskType::PushDir, localUrl, remoteUrl);
+    return startTask(dstId, FileTaskType::PushDir, localUrl, remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::pullDir(uint64_t net_id, string remoteUrl, string localUrl)
+JZNetFileTaskPtr JZNetFileTrans::pullDir(int64_t dstId, string remoteUrl, string localUrl)
 {
-    return startTask(net_id, FileTaskType::PullDir, localUrl, remoteUrl);
+    return startTask(dstId, FileTaskType::PullDir, localUrl, remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::pushDirSync(uint64_t net_id, string localUrl, string remoteUrl)
+JZNetFileTaskPtr JZNetFileTrans::pushDirSync(int64_t dstId, string localUrl, string remoteUrl)
 {
-    return startTask(net_id, FileTaskType::PushDirSync, localUrl, remoteUrl);
+    return startTask(dstId, FileTaskType::PushDirSync, localUrl, remoteUrl);
 }
 
 // 形参顺序与头文件一致(remoteUrl在前): 调用方按"远在前、本在后"传参。
 // startTask 的签名是(localUrl, remoteUrl), 这里必须换回对应位置, 否则远端路径
 // 会被当成 local_path, JZDir(...).exists() 在本地必然失败 → 返回空 task。
-JZNetFileTaskPtr JZNetFileTrans::pullDirSync(uint64_t net_id, string remoteUrl, string localUrl)
+JZNetFileTaskPtr JZNetFileTrans::pullDirSync(int64_t dstId, string remoteUrl, string localUrl)
 {
-    return startTask(net_id, FileTaskType::PullDirSync, localUrl, remoteUrl);
+    return startTask(dstId, FileTaskType::PullDirSync, localUrl, remoteUrl);
 }
 
-JZNetFileTaskPtr JZNetFileTrans::listDir(uint64_t net_id, string remoteUrl)
+JZNetFileTaskPtr JZNetFileTrans::listDir(int64_t dstId, string remoteUrl)
 {
-    return startTask(net_id, FileTaskType::ListDir, string(), remoteUrl);
+    return startTask(dstId, FileTaskType::ListDir, string(), remoteUrl);
 }
 
 bool JZNetFileTrans::waitTask(JZNetFileTaskPtr task)
@@ -1102,10 +1301,9 @@ bool JZNetFileTrans::waitTask(JZNetFileTaskPtr task)
 
 void JZNetFileTrans::sendPack(uint64_t net_id, const JZNetPack* pack)
 {
-	if (m_client)
-		m_client->sendPacket(pack);
-    else
-        m_server->sendPacket(net_id, pack);
+    // 统一按 dstId 查路由表转发, 无路由则丢弃(不做单连接兼容回落)。
+    auto *base = static_cast<const JZNetPackFileBase*>(pack);
+    forwardPack(base, pack, 0);
 }
 
 void JZNetFileTrans::taskFinish(int task_id, JZNetFileTask::Status status, bool send_resp)
@@ -1118,6 +1316,8 @@ void JZNetFileTrans::taskFinish(int task_id, JZNetFileTask::Status status, bool 
     if (send_resp && task->remoteTaskId != -1)
     {
         JZNetPackFileResult result;
+        result.srcId = m_store->localId;
+        result.dstId = task->peerId;
         result.remoteTaskId = task->remoteTaskId;
         result.isFinish = (status == JZNetFileTask::Finish);
         sendPack(task->netId, &result);
@@ -1246,6 +1446,8 @@ void JZNetFileTrans::sendFileReq(JZNetFileTask* task)
     }
 
     JZNetPackFileReq req;
+    req.srcId = m_store->localId;
+    req.dstId = task->peerId;
     req.offset = task->offset;
     req.taskId = task->taskId;
     req.remoteTaskId = task->remoteTaskId;    

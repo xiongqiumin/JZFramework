@@ -141,6 +141,10 @@ public:
     // 文件同步通道: 与任务控制面共用同一条 TCP(文件包在 onPacket 里按 isFilePack 分流)。
     // 工具/宿主用它 pushFile/pullFile 等, 完成走 sigTaskFinished 信号。
     JZNetFileTrans *fileTrans() { return &m_fileTrans; }
+    std::shared_ptr<JZNetFileTrans::RouteStore> routeStore() const
+    {
+        return m_fileTrans.routeStore();
+    }
 
     // 群信息查询(cli -> server 请求-回包): bot 想知道当前群(群名/成员/最近记录/文件空间)时用。
     // 数据在 server 的聊天库, cli 拿不到, 所以走控制面问 server, 回包异步回调。

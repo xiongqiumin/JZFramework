@@ -43,12 +43,12 @@ int JZHubPackHelloAck::packetType() const
 
 void JZHubPackHelloAck::saveToStream(JZDataStream &s) const
 {
-    s << ok << error << acceptTasks << serverTimeMs;
+    s << ok << error << acceptTasks << serverTimeMs << endpointId;
 }
 
 void JZHubPackHelloAck::loadFromStream(JZDataStream &s)
 {
-    s >> ok >> error >> acceptTasks >> serverTimeMs;
+    s >> ok >> error >> acceptTasks >> serverTimeMs >> endpointId;
 }
 
 // ---- heartbeat ----

@@ -1101,6 +1101,7 @@ void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
             continue;
         }
         JZCliNodeConfig c;
+        c.id = n.id;
         c.name = n.name;
         c.host = n.host;
         c.port = n.port > 0 ? n.port : 7500;
@@ -1148,12 +1149,16 @@ void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
     for (const JZCliNodeConfig &nc : create)
     {
         JZNodeLink::Config cfg;
+        cfg.id = nc.id;
         cfg.name = nc.name;
         cfg.host = nc.host;
         cfg.port = nc.port;
         cfg.token = nc.token;
 
         auto *link = new JZNodeLink(cfg, m_config.agentName, this);
+        // 同一台 cli 的 hub 与各 nodeLink 共属一个逻辑端点, 共享同一张全局路由表
+        if (m_hub && m_hub->fileTrans())
+            link->shareRouteStore(m_hub->routeStore());
         m_nodeLinks.push_back(link);
         link->connectToNode();
     }
@@ -1558,6 +1563,7 @@ std::vector<jz_hub::NodeInfo> JZAgentCli::nodesStruct() const
     for (JZNodeLink *link : m_nodeLinks)
     {
         jz_hub::NodeInfo n;
+        n.id = link->config().id;
         n.name = link->config().name;
         n.target = link->config().host + ":" + std::to_string(link->config().port);
         n.online = link->online();

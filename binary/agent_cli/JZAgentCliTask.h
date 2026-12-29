@@ -48,6 +48,7 @@ struct JZCliMcpServer
 // 随控制面 nodeConfig 包下发, cli 配置文件里没有这一项(见 JZAgentCli::applyNodeConfig)。
 struct JZCliNodeConfig
 {
+    int64_t id = 0;        // endpoints 表分配的全局路由 id
     std::string name;      // 节点名(= remote_ssh 的 host 参数, 必填)
     std::string host;
     int port = 7500;

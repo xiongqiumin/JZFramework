@@ -325,7 +325,7 @@ bool JZAgentNode::startLinkServer(std::string &error)
     // 文件传输与执行面共用同一条 TCP: 把 server 交给 FileTrans。
     // rootDir 仍是默认沙箱; 配了策略后以节点自己的区域权限为准 ——
     // 与 remote_ssh 共用 m_host.toolTerminalConfig(): 工作区读写执行, 区外只读(临时目录可写)。
-    m_fileTrans.setServer(m_linkServer);
+    m_fileTrans.setId(0, m_linkServer);   // 本节点全局 id 等 cli 的 hello 下发后设定
     m_fileTrans.setRootDir(m_config.rootDir);
     m_fileTrans.setPathPolicy([this](const string &input, int access,
                                      string &resolved, string &error)
@@ -449,8 +449,9 @@ JZVirtualTerminal *JZAgentNode::linkTerm(uint64_t conn, const std::string &sessi
 // 这正是 shell 的语义: 终端没了, 前台任务跟着死, 不做断线续跑。
 void JZAgentNode::dropLinkClient(uint64_t conn)
 {
-    // 这条连接在途的文件传输全部判失败(否则对端的 node_file 会一直等回包)
+    // 这条连接在途的文件传输全部判失败 + 清经它可达的路由(否则对端 node_file 会一直等回包)
     m_fileTrans.closeConn(conn);
+    m_fileTrans.removeRoutesOfConn(conn);
 
     auto it = m_linkClients.find(conn);
     if (it == m_linkClients.end())
@@ -535,6 +536,9 @@ void JZAgentNode::onLinkPacket(uint64_t conn, JZNetPackPtr pack)
     if (type == NodePack_hello)
     {
         JZNodePackHello *hello = (JZNodePackHello *)pack.get();
+        // server 分配给本节点的全局路由 id, 随 cli 的 hello 下发; 绑定并重播 Hello
+        if (hello->nodeId > 0)
+            m_fileTrans.setId(hello->nodeId, m_linkServer);
         JZNodePackHelloAck ack;
         // 终端是懒创建的(session 由 cli 在 exec 里指定), 这里只报能力
         ack.ok = m_config.allowTerminal;

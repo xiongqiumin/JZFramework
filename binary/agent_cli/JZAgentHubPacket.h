@@ -89,6 +89,7 @@ public:
     std::string error;        // ok=false 时给原因(token 不对 / agentId 未登记 / 维护模式)
     bool acceptTasks = true;  // false = 只上报不接任务(维护模式)
     int64_t serverTimeMs = 0;
+    int64_t endpointId = 0;   // endpoints 表分配给这台 cli 的全局路由 id
 };
 
 // cli -> server: 心跳 + 状态快照

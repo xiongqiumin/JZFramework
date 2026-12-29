@@ -46,6 +46,7 @@ public:
 
     std::string clientId;     // cli 的 agentName(日志用)
     std::string cliVersion;
+    int64_t nodeId = 0;       // server 分配给本节点的全局路由 id(由 cli 随 nodeConfig 下发)
 };
 
 // node -> cli: hello 的回应(顺带把节点的自述带回来, 供 /info 与管理台展示)

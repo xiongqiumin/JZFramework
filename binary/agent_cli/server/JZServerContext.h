@@ -262,6 +262,7 @@ struct JZPageStream
 // 曾经连过的 agent(离线也留着, 列表要能回答"这台以前是什么")。注册表 agents.json 的一条。
 struct JZKnownAgent
 {
+    int64_t id = 0;              // endpoints 表分配的全局路由 id
     std::string agentId, name, version, rootDir, project, modelName;
     // 这台 cli 配的模型集合(名字 -> 上下文窗口), hello 时抄一份: 离线时控制台的
     // "切换模型"下拉也要能看到全部模型, 否则只剩默认那一个。

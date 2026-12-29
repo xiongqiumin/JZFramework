@@ -176,7 +176,34 @@ const char *kChatDbSchema =
     " created_at INTEGER NOT NULL DEFAULT 0,"
     " expires_at INTEGER NOT NULL DEFAULT 0"
     ");"
-    "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);";
+    "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);"
+    // 端点注册表(cli + node 同表): 唯一真源在 chat.db, 取代 agents.json。
+    //   id 由 server 分配(AUTOINCREMENT 全局唯一整数), 直接作为 JZNetFileTrans 的路由 id。
+    //   kind='cli' : agent_id=自身 agentId; name=展示名(可空); token=接入凭据(明文)。
+    //   kind='node': agent_id=归属 cli 的 agentId; name=节点名(全局唯一); host/port/token=连接参数。
+    "CREATE TABLE IF NOT EXISTS endpoints ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " kind TEXT NOT NULL,"
+    " agent_id TEXT NOT NULL DEFAULT '',"
+    " name TEXT NOT NULL DEFAULT '',"
+    " host TEXT NOT NULL DEFAULT '',"
+    " port INTEGER NOT NULL DEFAULT 0,"
+    " token TEXT NOT NULL DEFAULT '',"
+    " enabled INTEGER NOT NULL DEFAULT 1,"
+    " version TEXT NOT NULL DEFAULT '',"
+    " root_dir TEXT NOT NULL DEFAULT '',"
+    " project TEXT NOT NULL DEFAULT '',"
+    " model_name TEXT NOT NULL DEFAULT '',"
+    " model_windows TEXT NOT NULL DEFAULT '',"
+    " first_seen INTEGER NOT NULL DEFAULT 0,"
+    " last_seen INTEGER NOT NULL DEFAULT 0,"
+    " connects INTEGER NOT NULL DEFAULT 0,"
+    " created_at INTEGER NOT NULL DEFAULT 0,"
+    " updated_at INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_endpoints_cli ON endpoints(agent_id) WHERE kind='cli';"
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_endpoints_name ON endpoints(name) WHERE kind='node' AND name <> '';"
+    "CREATE INDEX IF NOT EXISTS idx_endpoints_owner ON endpoints(agent_id);";
 
 long long nowMs()
 {
@@ -1386,6 +1413,202 @@ void JZAgentChatStore::migrateLegacyMessageTables()
         m_db->exec("DROP TABLE IF EXISTS \"" + table + "\"");
         jzInfo().noquote() << "老消息表已迁入 messages: " << table << " (" << moved << " 条)";
     }
+}
+
+// ---------------------------------------------------------------------------
+// 端点注册表(cli + node 同表): id 为 AUTOINCREMENT 全局唯一整数, 由 server 分配。
+// ---------------------------------------------------------------------------
+static const char *kEndpointColumns =
+    "id, kind, agent_id, name, host, port, token, enabled, version, root_dir,"
+    " project, model_name, model_windows, first_seen, last_seen, connects,"
+    " created_at, updated_at";
+
+static JZEndpoint readEndpoint(const JZSqlQuery &q)
+{
+    JZEndpoint e;
+    e.id = q.columnInt64(0);
+    e.kind = q.columnText(1);
+    e.agentId = q.columnText(2);
+    e.name = q.columnText(3);
+    e.host = q.columnText(4);
+    e.port = q.columnInt(5);
+    e.token = q.columnText(6);
+    e.enabled = q.columnInt(7) != 0;
+    e.version = q.columnText(8);
+    e.rootDir = q.columnText(9);
+    e.project = q.columnText(10);
+    e.modelName = q.columnText(11);
+    e.modelWindowsJson = q.columnText(12);
+    e.firstSeen = q.columnInt64(13);
+    e.lastSeen = q.columnInt64(14);
+    e.connects = q.columnInt(15);
+    e.createdAt = q.columnInt64(16);
+    e.updatedAt = q.columnInt64(17);
+    return e;
+}
+
+bool JZAgentChatStore::insertEndpoint(JZEndpoint &ep, std::string &error)
+{
+    if (!m_db)
+    {
+        error = "群聊库未打开";
+        return false;
+    }
+    const long long now = nowMs();
+    if (ep.createdAt <= 0)
+        ep.createdAt = now;
+    ep.updatedAt = now;
+
+    // id>0 = 显式指定(全量重写保号用, 防止 AUTOINCREMENT 漂移); 否则交给 sqlite 分配。
+    const bool hasId = ep.id > 0;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   hasId
+                   ? "INSERT INTO endpoints(id, kind, agent_id, name, host, port, token, enabled,"
+                     " version, root_dir, project, model_name, model_windows, first_seen,"
+                     " last_seen, connects, created_at, updated_at)"
+                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                   : "INSERT INTO endpoints(kind, agent_id, name, host, port, token, enabled,"
+                     " version, root_dir, project, model_name, model_windows, first_seen,"
+                     " last_seen, connects, created_at, updated_at)"
+                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"))
+    {
+        error = q.lastError();
+        return false;
+    }
+    int col = 1;
+    if (hasId)
+        q.bind(col++, (int64_t)ep.id);
+    q.bind(col++, ep.kind);
+    q.bind(col++, ep.agentId);
+    q.bind(col++, ep.name);
+    q.bind(col++, ep.host);
+    q.bind(col++, (int64_t)ep.port);
+    q.bind(col++, ep.token);
+    q.bind(col++, ep.enabled ? 1 : 0);
+    q.bind(col++, ep.version);
+    q.bind(col++, ep.rootDir);
+    q.bind(col++, ep.project);
+    q.bind(col++, ep.modelName);
+    q.bind(col++, ep.modelWindowsJson);
+    q.bind(col++, (int64_t)ep.firstSeen);
+    q.bind(col++, (int64_t)ep.lastSeen);
+    q.bind(col++, (int64_t)ep.connects);
+    q.bind(col++, (int64_t)ep.createdAt);
+    q.bind(col++, (int64_t)ep.updatedAt);
+    q.step();
+    if (!q.isDone())
+    {
+        error = q.lastError();
+        return false;
+    }
+    if (!hasId)
+        ep.id = m_db->lastInsertRowId();
+    return true;
+}
+
+bool JZAgentChatStore::updateEndpoint(const JZEndpoint &ep, std::string &error)
+{
+    if (!m_db)
+    {
+        error = "群聊库未打开";
+        return false;
+    }
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "UPDATE endpoints SET agent_id=?, name=?, host=?, port=?, token=?, enabled=?,"
+                   " version=?, root_dir=?, project=?, model_name=?, model_windows=?,"
+                   " first_seen=?, last_seen=?, connects=?, updated_at=? WHERE id=?"))
+    {
+        error = q.lastError();
+        return false;
+    }
+    q.bind(1, ep.agentId);
+    q.bind(2, ep.name);
+    q.bind(3, ep.host);
+    q.bind(4, (int64_t)ep.port);
+    q.bind(5, ep.token);
+    q.bind(6, ep.enabled ? 1 : 0);
+    q.bind(7, ep.version);
+    q.bind(8, ep.rootDir);
+    q.bind(9, ep.project);
+    q.bind(10, ep.modelName);
+    q.bind(11, ep.modelWindowsJson);
+    q.bind(12, (int64_t)ep.firstSeen);
+    q.bind(13, (int64_t)ep.lastSeen);
+    q.bind(14, (int64_t)ep.connects);
+    q.bind(15, (int64_t)nowMs());
+    q.bind(16, (int64_t)ep.id);
+    q.step();
+    if (!q.isDone())
+    {
+        error = q.lastError();
+        return false;
+    }
+    return true;
+}
+
+bool JZAgentChatStore::deleteEndpoint(int64_t id)
+{
+    if (!m_db)
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, "DELETE FROM endpoints WHERE id=?"))
+        return false;
+    q.bind(1, (int64_t)id);
+    q.step();
+    return q.isDone();
+}
+
+bool JZAgentChatStore::findEndpoint(int64_t id, JZEndpoint &out) const
+{
+    if (!m_db)
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, (string("SELECT ") + kEndpointColumns + " FROM endpoints WHERE id=?")))
+        return false;
+    q.bind(1, (int64_t)id);
+    if (!q.step())
+        return false;
+    out = readEndpoint(q);
+    return true;
+}
+
+bool JZAgentChatStore::findEndpointByName(const std::string &name, JZEndpoint &out) const
+{
+    if (!m_db || name.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db, (string("SELECT ") + kEndpointColumns + " FROM endpoints WHERE name=?")))
+        return false;
+    q.bind(1, name);
+    if (!q.step())
+        return false;
+    out = readEndpoint(q);
+    return true;
+}
+
+vector<JZEndpoint> JZAgentChatStore::listEndpoints(const std::string &kind) const
+{
+    vector<JZEndpoint> out;
+    if (!m_db)
+        return out;
+    JZSqlQuery q;
+    const string sql = string("SELECT ") + kEndpointColumns + " FROM endpoints" +
+                       (kind.empty() ? string() : (" WHERE kind='" + kind + "'")) +
+                       " ORDER BY id";
+    if (!q.prepare(*m_db, sql))
+        return out;
+    while (q.step())
+        out.push_back(readEndpoint(q));
+    return out;
+}
+
+bool JZAgentChatStore::clearEndpoints()
+{
+    if (!m_db)
+        return false;
+    return m_db->exec("DELETE FROM endpoints;");
 }
 
 bool JZAgentChatStore::addMessage(JZChatMessage &msg, std::string &error)

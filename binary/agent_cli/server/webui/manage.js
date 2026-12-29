@@ -417,7 +417,7 @@
       '<div class="jz-field"><label class="jz-label">产物目录（必填，相对 cli rootDir）</label>' +
       '<input class="jz-input" id="botDir" value="' + JZ.esc(b.dir) + '" placeholder="例: bots/mybot"></div>' +
       '<div class="jz-field"><label class="jz-label">固定模型（必填，不继承 cli）</label>' +
-      '<input class="jz-input" id="botModel" value="' + JZ.esc(b.model) + '" list="botModelList" placeholder="例: ugreen-ai-model">' +
+      '<input class="jz-input" id="botModel" value="' + JZ.esc(b.model) + '" list="botModelList" placeholder="例: jz-ai-model">' +
       '<datalist id="botModelList">' +
       modelHint.map(function (m) { return '<option value="' + JZ.esc(m) + '">'; }).join('') +
       '</datalist></div>' +

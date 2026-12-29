@@ -10,6 +10,7 @@
 #include "JZObject.h"
 #include "JZThread.h"
 #include "test_thread.h"
+#include "test_sender_repro.h"
 #include "test_mutexpointer.h"
 #include "test_rwlock.h"
 
@@ -892,6 +893,7 @@ int main(int argc,char *argv[])
     smoke_debug_optional_result();
     test_JZCore(&test);
     test_JZThread(&test);
+    test_JZSenderRepro(&test);
     test_JZMutexPointer(&test);
     test_JZReadWriteLock(&test);
     test_JZProcess(&test);

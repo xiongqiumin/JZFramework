@@ -4,8 +4,18 @@ add_executable(test_core
     test_process.cpp
     test_thread.cpp
     test_mutexpointer.cpp
-    test_rwlock.cpp)
+    test_rwlock.cpp
+    test_sender_repro.cpp)
 target_link_libraries(test_core JZFramework)
+# 同一份 test_sender_repro.cpp 编进 test_core 时不要它的 main(回归用例模式)
+target_compile_definitions(test_core PRIVATE JZ_SENDER_REPRO_NO_MAIN)
+
+# 崩溃根因复现程序: 跨线程异步信号槽里 sender() 返回 nullptr
+# 见 test/core/test_sender_repro.cpp 顶部说明(对应 agent_cli_server 的
+# JZNetServer::onClientPackReceive+0x1A 崩溃)。用法: test_sender_repro [1|2|3]
+add_executable(test_sender_repro
+    test_sender_repro.cpp)
+target_link_libraries(test_sender_repro JZFramework)
 
 # 基础组件基准测试 (独立 exe)
 add_executable(test_benchmark

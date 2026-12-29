@@ -24,9 +24,11 @@
 #include <algorithm>            // std::min(日志摘要里取首行片段)
 #include <string>
 
-// 上下文历史 <-> 控制面结构(定义在文件后半, 这里先声明给 runTask 用)
+// 上下文历史 <-> 控制面结构(定义在文件后半, 这里先声明给 runTask / prepareVerifyAgent 用)
 static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
                                       std::shared_ptr<LLMHistory> &out);
+static jz_hub::ContextMessage contextMessageFromHistory(const LLMHistory &h);
+static std::string buildGoalSeed(const std::string &prompt, const std::string &reply);
 
 
 // 回合诊断日志: 把工具调用 / 思考 / 回复 / 输入 记进独立的 Agent 日志模块(模块 id = LogModule_Agent)。
@@ -1009,6 +1011,19 @@ void JZAgentCliTask::onLoopFinished()
                 last(-1, "LLM 验证模型未配置或启动失败: " + m_verifyModel);
                 return;
             }
+            requestVerifyTask();
+            if (!m_goalSeeded)
+            {
+                const std::string seed = buildGoalSeed(m_currentPrompt, m_accumReply);
+                if (!seed.empty())
+                    m_verifyAgent->appendContext(seed);
+                m_goalSeeded = true;
+            }
+            {
+                jz_hub::TaskEventData d;
+                d.verify_task_id = m_verifyTaskId;
+                pushEvent("verify_start", d);
+            }
             if (!m_verifyAgent->evaluate(buildVerifyEvidence(),
                     [this, last](bool ok, const JZGoalResult &r, const std::string &err)
                     {
@@ -1104,6 +1119,59 @@ void JZAgentCliTask::prepareVerifyAgent(JZAgent *agent)
     {
         agentLog("verify tool: result " + std::string(r.isOk ? "ok" : "fail") + " " +
                  logSummary(r.result, kToolResultBytes));
+    });
+    // goal 的上下文/推理全部报到独立验证子任务的 taskId 下, 与主任务 ctx/contextHash 完全隔离:
+    //   · sigLLMHistory -> context_history: 落进子任务独立 ctx(进程重启后可从 ctx 重建会话),
+    //     跳过内部停机错误(verify_reset), 否则"历史结束在 error"会把子任务误判成失败;
+    //   · sigThinking / sigReply / sigToolCall / sigToolResult -> 同名过程事件: 填子任务的
+    //     events, 网页打开 /agent?task=<verifyTaskId> 就能看到 goal 的多轮推理与验收过程。
+    // 未申请到子任务 id 时静默跳过。
+    auto hasVerifyTarget = [this]() {
+        return !m_verifyTaskId.empty() && m_cli && m_cli->m_hub;
+    };
+    connect(&agent->sigLLMHistory, this, [this, hasVerifyTarget](std::shared_ptr<LLMHistory> h)
+    {
+        if (!h || !hasVerifyTarget() || h->role == LLMHistory::Error)
+            return;
+        jz_hub::TaskEventData d;
+        d.context_history = JZOptional<jz_hub::ContextMessage>::Some(contextMessageFromHistory(*h));
+        m_cli->m_hub->sendTaskEvent(m_verifyTaskId, "context_history", d);
+    });
+    connect(&agent->sigThinking, this, [this, hasVerifyTarget](const std::string &text)
+    {
+        if (!hasVerifyTarget() || text.empty())
+            return;
+        jz_hub::TaskEventData d;
+        d.text = text;
+        m_cli->m_hub->sendTaskEvent(m_verifyTaskId, "thinking", d);
+    });
+    connect(&agent->sigReply, this, [this, hasVerifyTarget](const std::string &text)
+    {
+        if (!hasVerifyTarget() || text.empty())
+            return;
+        jz_hub::TaskEventData d;
+        d.text = text;
+        m_cli->m_hub->sendTaskEvent(m_verifyTaskId, "reply", d);
+    });
+    connect(&agent->sigToolCall, this, [this, hasVerifyTarget](const ToolCall &call)
+    {
+        if (!hasVerifyTarget())
+            return;
+        jz_hub::TaskEventData d;
+        d.id = call.id;
+        d.name = call.function_name;
+        d.args = call.function_args;
+        m_cli->m_hub->sendTaskEvent(m_verifyTaskId, "tool_call", d);
+    });
+    connect(&agent->sigToolResult, this, [this, hasVerifyTarget](const ToolCallResult &r)
+    {
+        if (!hasVerifyTarget())
+            return;
+        jz_hub::TaskEventData d;
+        d.id = r.id;
+        d.ok = r.isOk;
+        d.result = r.result;
+        m_cli->m_hub->sendTaskEvent(m_verifyTaskId, "tool_result", d);
     });
 }
 
@@ -1218,33 +1286,46 @@ std::string JZAgentCliTask::buildVerifyEvidence() const
     return ev;
 }
 
-// 把主 agent 当前上下文压成 goal agent 的初始摘要(纯文本, 不额外加提示词)。
-// goal 自己负责进一步压缩/理解; 这里只做无损转写 + 长度裁剪, 不注入任何"评测契约"。
-static std::string buildGoalSeedFromContext(const JZAgent *agent)
+// 把「用户请求 + 最终回复」作为 goal agent 的初始上下文(累计到 goal 自身上下文之上)。
+// 不转写主 agent 全部历史 —— 那会把每条 thinking/tool_call 全部灌进 goal 上下文, 既撑爆又无关。
+// 多轮时每轮把主 agent 本轮最终回复继续 appendContext 累计, 让 goal 跨轮保留判断依据。
+static std::string buildGoalSeed(const std::string &prompt, const std::string &reply)
 {
-    if (!agent || !agent->context())
-        return std::string();
-    const LLMContext &ctx = *agent->context();
-    std::string out;
-    for (const auto &h : ctx.history)
-    {
-        if (!h) continue;
-        const char *role = "user";
-        if (h->role == LLMHistory::Assistant) role = "assistant";
-        else if (h->role == LLMHistory::System) role = "system";
-        else if (h->role == LLMHistory::Thinking) role = "thinking";
-        else if (h->role == LLMHistory::Error) role = "error";
-        out += "[";
-        out += role;
-        out += "] ";
-        out += h->content;
-        out += "\n";
-    }
-    // 与 buildVerifyEvidence 同口径: 别把 goal 的上下文撑爆
+    std::string out = "[user] " + prompt + "\n";
+    if (!reply.empty())
+        out += "[assistant] " + reply + "\n";
     const size_t kMaxSeedBytes = 16000;
     if (out.size() > kMaxSeedBytes)
         out = utf8CutAtByteLimit(out, kMaxSeedBytes) + "\n...(上下文已截断)";
     return out;
+}
+
+void JZAgentCliTask::requestVerifyTask()
+{
+    // 首轮进入 LLM 验证时向 server 申请独立验证子任务 id/contextId(与 bot 派活同一条
+    // cli->server 请求-回包通道)。server 建 origin=verify 的 TaskRecord, 之后 goal 的
+    // sigLLMHistory 全以这个 taskId 上报, 落到独立 ctx —— 不污染主任务会话。
+    if (m_verifyTaskRequested || m_verifyTaskId.empty() == false)
+        return;
+    if (!m_cli || !m_cli->m_hub || m_taskId.empty())
+        return;   // HTTP/无 hub 场景: 退化为不建独立子任务(goal 上下文仍累计在内存)
+    m_verifyTaskRequested = true;
+    std::string title = "验证：" + (m_currentPrompt.size() > 40
+        ? utf8CutAtChar(m_currentPrompt, 40) : m_currentPrompt);
+    m_cli->m_hub->requestVerifyTask(m_taskId, title,
+        [this](bool ok, const std::string &taskId, const std::string &contextId,
+               const std::string &err)
+        {
+            if (!m_loopActive)
+                return;   // 任务已结束, 忽略迟到的 ack
+            if (!ok || taskId.empty())
+            {
+                jzWarning().noquote() << "验证子任务申请失败: " << err.c_str();
+                return;
+            }
+            m_verifyTaskId = taskId;
+            m_verifyContextId = contextId;
+        });
 }
 
 void JZAgentCliTask::runLlmVerifyAsync()
@@ -1257,22 +1338,26 @@ void JZAgentCliTask::runLlmVerifyAsync()
         onVerifyDone(-1, "LLM 验证模型未配置或启动失败: " + model);
         return;
     }
-    // Goal 独立上下文: 首轮把主 agent 当前上下文压缩摘要灌进去(goal 的第一个上下文),
-    // 之后每轮把主 agent 的回复回流进去 —— 让 goal 跨轮保留自己的判断依据。
+    requestVerifyTask();
+    // 告知网页进入验证阶段(带独立验证子任务 id, 便于点「验证中」跳转)
+    {
+        jz_hub::TaskEventData d;
+        d.verify_task_id = m_verifyTaskId;
+        pushEvent("verify_start", d);
+    }
+    // Goal 独立上下文: 首轮只灌「用户请求 + 最终回复」, 之后每轮把主 agent 本轮回复累计进去。
+    // 这条上下文经 goal agent 的 sigLLMHistory 落到独立验证子任务的 ctx(见 prepareVerifyAgent),
+    // 不再往主任务 ctx 写 goal_summary/goal_reply。
     if (!m_goalSeeded)
     {
-        const std::string seed = buildGoalSeedFromContext(m_agent);
+        const std::string seed = buildGoalSeed(m_currentPrompt, m_accumReply);
         if (!seed.empty())
-        {
             m_verifyAgent->appendContext(seed);
-            pushGoalContext("goal_summary", seed);   // 第一个 goal 上下文(压缩后)落 ctx
-        }
         m_goalSeeded = true;
     }
     else if (!m_accumReply.empty())
     {
-        m_verifyAgent->appendContext(m_accumReply);
-        pushGoalContext("goal_reply", m_accumReply); // 主 agent 每轮回复回流进 goal 上下文并落 ctx
+        m_verifyAgent->appendContext("[assistant] " + m_accumReply);
     }
     const bool started = m_verifyAgent->evaluate(buildVerifyEvidence(),
         [this](bool ok, const JZGoalResult &r, const std::string &err)
@@ -1334,6 +1419,7 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
     vd.output = out;
     vd.passed = (exitCode == 0);
     vd.max_rounds = m_maxLoopRounds;
+    vd.verify_task_id = m_verifyTaskId;
     jz_hub::TaskEventData ve;
     ve.verify = JZOptional<jz_hub::EventVerifyData>::Some(vd);
     pushEvent("verify", ve);
@@ -2141,6 +2227,13 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     m_thinkLogged = false;
     m_lastVerifyOutput.clear();
     m_currentPrompt = prompt;          // 记录 prompt, 供连接快照
+    // 任务对象池化复用: 换新任务时重置验证子任务关联, 并按 verifyMode 提前申请独立验证子任务
+    // (让 server 在验证真正开始前就分配好 id, 首轮 goal 上下文即可落到独立 ctx)。
+    m_verifyTaskId.clear();
+    m_verifyContextId.clear();
+    m_verifyTaskRequested = false;
+    if (m_verifyMode == JZVerifyMode::Llm)
+        requestVerifyTask();
     m_verifyRun = VerifyRunStats();    // 掉评审 evidence 的运行统计: 新任务重新计时
     m_verifyRun.taskStartMs = nowMs();
     m_accumThink.clear();
@@ -2627,23 +2720,6 @@ static bool historyFromContextMessage(const jz_hub::ContextMessage &m,
     }
     out = h;
     return true;
-}
-
-// Goal 独立上下文落 ctx: 用 goal_* kind 的 ContextMessage, 不进主 agent 的 contextHash 校验。
-// server 收到 context_hash 为空时不写 hash 记录(只追加这条消息), 所以不会影响主 agent 指纹。
-void JZAgentCliTask::pushGoalContext(const std::string &kind, const std::string &text)
-{
-    if (kind.empty() || text.empty())
-        return;
-    jz_hub::ContextMessage m;
-    m.kind = kind;                 // goal_summary / goal_reply
-    m.role = "assistant";
-    m.at = nowMs();
-    m.content = text;
-    jz_hub::TaskEventData d;
-    d.context_history = JZOptional<jz_hub::ContextMessage>::Some(m);
-    // d.contextHash 留空: 不覆盖主 agent 的指纹
-    pushEvent("context_history", d);
 }
 
 void JZAgentCliTask::onLLMHistory(std::shared_ptr<LLMHistory> h)

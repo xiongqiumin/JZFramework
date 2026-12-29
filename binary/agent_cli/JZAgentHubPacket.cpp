@@ -464,6 +464,43 @@ void JZHubPackKnowledgeAck::loadFromStream(JZDataStream &s)
     s >> reqId >> ok >> error >> result;
 }
 
+// ---- verifyTaskReq(cli -> server) ----
+int JZHubPackVerifyTaskReq::packetType() const
+{
+    return HubPack_verifyTaskReq;
+}
+
+void JZHubPackVerifyTaskReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << parentTaskId << prompt;
+}
+
+void JZHubPackVerifyTaskReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> parentTaskId >> prompt;
+}
+
+// ---- verifyTaskAck ----
+JZHubPackVerifyTaskAck::JZHubPackVerifyTaskAck()
+{
+    ok = false;
+}
+
+int JZHubPackVerifyTaskAck::packetType() const
+{
+    return HubPack_verifyTaskAck;
+}
+
+void JZHubPackVerifyTaskAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << taskId << contextId;
+}
+
+void JZHubPackVerifyTaskAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> taskId >> contextId;
+}
+
 bool hubPackSendable(const JZNetPack *pack)
 {
     if (!pack)
@@ -513,5 +550,7 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackKnowledgeReq>(HubPack_knowledgeReq);
         m->registPack<JZHubPackKnowledgeAck>(HubPack_knowledgeAck);
         m->registPack<JZHubPackContextMiss>(HubPack_contextMiss);
+        m->registPack<JZHubPackVerifyTaskReq>(HubPack_verifyTaskReq);
+        m->registPack<JZHubPackVerifyTaskAck>(HubPack_verifyTaskAck);
     });
 }

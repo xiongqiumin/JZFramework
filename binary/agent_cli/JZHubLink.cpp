@@ -197,6 +197,17 @@ void JZHubLink::onDisconnected()
         }
     }
 
+    // 验证子任务申请同理: 断线时不会收到 ack, 立刻失败让验证循环按错误处理。
+    {
+        std::map<std::string, VerifyTaskHandler> waits;
+        waits.swap(m_verifyTaskWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, string(), string(), "与 server 的连接已断开, 验证子任务申请失败");
+        }
+    }
+
     notifyState();
     scheduleReconnect();
 }
@@ -456,6 +467,22 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
             cb(true, ack->result, string());
         return;
     }
+
+    // 验证子任务申请回包(server 分配 taskId/contextId)。
+    if (type == HubPack_verifyTaskAck)
+    {
+        JZHubPackVerifyTaskAck *ack = (JZHubPackVerifyTaskAck *)pack.get();
+        auto it = m_verifyTaskWaits.find(ack->reqId);
+        if (it == m_verifyTaskWaits.end())
+            return;
+        VerifyTaskHandler cb = it->second;
+        m_verifyTaskWaits.erase(it);
+        if (!cb)
+            return;
+        cb(ack->ok, ack->taskId, ack->contextId,
+           ack->ok ? string() : (ack->error.empty() ? string("验证子任务申请失败") : ack->error));
+        return;
+    }
 }
 
 bool JZHubLink::requestBotCall(const std::string &parentTaskId, const std::string &target,
@@ -552,6 +579,38 @@ bool JZHubLink::requestKnowledge(const jz_hub::KnowledgeReq &req, KnowledgeHandl
         m_knowledgeWaits.erase(it);
         if (fail)
             fail(false, jz_hub::KnowledgeResult(), "知识库查询超时(server 没有回包)");
+    });
+    return true;
+}
+
+bool JZHubLink::requestVerifyTask(const std::string &parentTaskId, const std::string &prompt,
+                                  VerifyTaskHandler cb)
+{
+    if (!m_client || !m_online || parentTaskId.empty())
+        return false;
+
+    static const int kVerifyTaskTimeoutMs = 20000;
+
+    JZHubPackVerifyTaskReq req;
+    req.reqId = "vt" + std::to_string(++m_verifyTaskSeq);
+    req.parentTaskId = parentTaskId;
+    req.prompt = prompt;
+    const string reqId = req.reqId;
+    m_verifyTaskWaits[reqId] = std::move(cb);
+    if (!sendPack(&req))
+    {
+        m_verifyTaskWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kVerifyTaskTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_verifyTaskWaits.find(reqId);
+        if (it == m_verifyTaskWaits.end())
+            return;
+        VerifyTaskHandler fail = it->second;
+        m_verifyTaskWaits.erase(it);
+        if (fail)
+            fail(false, string(), string(), "验证子任务申请超时(server 没有回包)");
     });
     return true;
 }

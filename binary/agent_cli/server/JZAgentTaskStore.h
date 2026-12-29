@@ -29,6 +29,8 @@ struct JZAgentTaskRecord
     std::string accountName;
     std::string origin;
     std::string parentTaskId;
+    // 关联的独立验证子任务 id(只进 payload meta, 不单开库列): 前端「验证中」据此跳转
+    std::string verifyTaskId;
     std::string lastEventType;
     int rounds = 0, round = 0;
     long long startMs = 0, endMs = 0, statusMs = 0;

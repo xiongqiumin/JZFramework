@@ -230,6 +230,8 @@ void JZAgentTaskStore::ensureDetail(JZAgentTaskRecord &r) const
         r.verifyMode = meta.get("verifyMode", "").asString();
     if (r.accountName.empty())
         r.accountName = meta.get("account", "").asString();
+    if (r.verifyTaskId.empty())
+        r.verifyTaskId = meta.get("verifyTaskId", "").asString();
     if (r.lastUserMs <= 0)
         r.lastUserMs = meta.get("lastUserMs", (Json::Int64)r.startMs).asInt64();
     r.payloadJson.clear();

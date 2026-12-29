@@ -114,8 +114,17 @@ function renderHead() {
   // 工作区 = 这条任务要跑的目录(侧栏可切换); 完整路径放 title
   // 模型不放这里: 它是每条任务可换的, 只在输入区底部的模型胶囊里显示/切换。
   const proj = workdir() || info.rootDir || info.project || '';
+  const curTask = AG.sel ? taskById(AG.sel) : null;
+  const verifying = curTask && isVerifying(curTask);
+  const vHref = verifying ? ('/agent?id=' + encodeURIComponent(AG.id || '') +
+      '&task=' + encodeURIComponent(verifyTaskOf(curTask))) : '';
+  let busyBadge = '<span class="jz-badge jz-badge--info">执行中</span>';
+  if (verifying) {
+    busyBadge = `<a class="jz-badge jz-badge--info cs-verify__link" href="${esc(vHref)}" `
+      + 'target="_blank" rel="noopener" title="点击查看验证上下文">验证中 ↗</a>';
+  }
   sub.innerHTML = `${esc(info.name || '')}${proj ? ' · 工作区 <code title="' + esc(proj) + '">' + esc(projName(proj)) + '</code>' : ''}`
-    + ' · ' + (online ? (AG.busy ? '<span class="jz-badge jz-badge--info">执行中</span>'
+    + ' · ' + (online ? (AG.busy ? busyBadge
                                 : '<span class="jz-badge jz-badge--ok">空闲</span>')
                       : '<span class="jz-badge">离线</span>');
 
@@ -559,6 +568,7 @@ function activateTab(id) {
 function closeTab(id) {
   const i = ED.list.findIndex(t => t.id === id);
   if (i < 0 || ED.list[i].kind === 'chat') return;      // 对话不给关
+  revokeTabImg(ED.list[i]);
   ED.list.splice(i, 1);
   if (ED.act === id) activateTab((ED.list[i] || ED.list[i - 1] || ED.list[0]).id);
   else renderTabs();
@@ -567,6 +577,7 @@ function closeTab(id) {
 function closeFileTabsExcept(keepId) {
   const next = ED.list.filter(t => t.kind === 'chat' || t.id === keepId);
   if (next.length === ED.list.length) return;
+  ED.list.filter(t => !next.includes(t)).forEach(revokeTabImg);
   ED.list = next;
   if (ED.act !== 'chat' && !next.some(t => t.id === ED.act))
     activateTab((next[next.length - 1] || next[0]).id);
@@ -577,6 +588,7 @@ function closeFileTabsExcept(keepId) {
 function closeFileTabs() {
   const had = ED.list.some(t => t.kind === 'file');
   if (!had) return false;
+  ED.list.filter(t => t.kind === 'file').forEach(revokeTabImg);
   ED.list = ED.list.filter(t => t.kind === 'chat');
   const pp = $('prevPath'), meta = $('prevMeta'), body = $('prevBody');
   if (pp) { pp.textContent = ''; pp.title = ''; }
@@ -598,6 +610,7 @@ function closeFileTabsForPath(path, isDir) {
     return p === target || (isDir && p.indexOf(target + '/') === 0);
   });
   if (!doomed.length) return false;
+  doomed.forEach(revokeTabImg);
   const ids = new Set(doomed.map(t => t.id));
   ED.list = ED.list.filter(t => !ids.has(t.id));
   if (ids.has(ED.act)) activateTab((ED.list[ED.list.length - 1] || ED.list[0]).id);
@@ -627,6 +640,17 @@ function fileExt(path) {
   const i = s.lastIndexOf('.');
   return i < 0 ? '' : s.slice(i + 1).toLowerCase();
 }
+/* 图片文件: 预览区用 <img> 直接渲染, 不再当文本解码。
+   /api/fs/raw 带 download=1 时服务端不截断(可拿全量字节), 前端自己包 Blob 交给 <img>。 */
+const IMAGE_MIME = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon',
+  avif: 'image/avif',
+};
+function imageMime(path) { return IMAGE_MIME[fileExt(path)] || ''; }
+function revokeTabImg(t) {
+  if (t && t.imgUrl) { try { URL.revokeObjectURL(t.imgUrl); } catch (e) {} t.imgUrl = ''; }
+}
 
 /* 行号: 在每行开头插一个 <span class="prev-ln">, 数字由 CSS 计数器打出来。
    为什么不用"按行 split 再包一层": hljs 的 token <span> 会跨行(多行字符串/注释),
@@ -644,13 +668,20 @@ function paintFileTab(t) {
   if (pp) { pp.textContent = relPath(t.path); pp.title = t.path; }
   if (meta) meta.textContent = t.note || '';
   if (body) {
+    // 图片: 用 <img> 显示, 居中等比缩放(见 .prev-body.is-image)
+    if (t.imgUrl) {
+      body.classList.add('is-image');
+      body.classList.remove('hljs', 'is-empty');
+      body.style.removeProperty('--ln-w');
+      body.innerHTML = `<img class="prev-img" src="${esc(t.imgUrl)}" alt="${esc(t.title || '')}">`;
+    }
     // 无法预览(二进制/读取失败): 提示直接居中显示在预览正文区, 不再挤在顶栏 meta
-    if (t.notice) {
+    else if (t.notice) {
       body.classList.add('is-empty');
-      body.classList.remove('hljs');
+      body.classList.remove('hljs', 'is-image');
       body.innerHTML = `<div class="jz-empty">${esc(t.notice)}</div>`;
     } else {
-      body.classList.remove('is-empty');
+      body.classList.remove('is-empty', 'is-image');
       // 行号列宽度 = 最长行号的位数(单位 ch): 800 行就别按 4 位数的宽度留白
       const whole = String(t.text || '').replace(/\r\n/g, '\n').split('\n').length;
       body.style.setProperty('--ln-w', Math.max(2, String(whole).length) + 'ch');
@@ -666,7 +697,7 @@ function paintFileTab(t) {
       }
     }
   }
-  if (copy) copy.disabled = !t.text || !!t.notice;
+  if (copy) copy.disabled = !t.text || !!t.notice || !!t.imgUrl;
 }
 /* ---- 新建文件夹 / 新建文件 ----
    边界在服务端判(与 cli 的区域模型一致: 工作区可写、外面只读) —— server 不知道
@@ -892,10 +923,13 @@ async function openFileTab(path) {
 async function loadFileTab(t) {
   const id = t.id;
   const show = () => { if (ED.act === id) paintFileTab(t); };
+  const mime = imageMime(t.path);
   let r = null;
   try {
+    // 图片带 download=1: 服务端不按首段 512KB 截断, 拿全量再包 Blob 渲染
     r = await fetchT(api('fs/raw') + '?path=' + encodeURIComponent(t.path) +
-      (AG.id ? '&agentId=' + encodeURIComponent(AG.id) : ''), null, 15000);
+      (AG.id ? '&agentId=' + encodeURIComponent(AG.id) : '') +
+      (mime ? '&download=1' : ''), null, 15000);
   }
   catch (e) { t.notice = '读取失败：' + netReason(e); t.note = ''; show(); return; }
   if (!r || !r.ok) {
@@ -905,6 +939,14 @@ async function loadFileTab(t) {
   }
   const size = Number(r.headers.get('X-File-Size') || 0);
   const bytes = new Uint8Array(await r.arrayBuffer());
+  if (mime) {
+    revokeTabImg(t);
+    t.imgUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    t.text = '';
+    t.notice = '';
+    t.note = `IMAGE · ${fmtSize(size)}`;
+    show(); return;
+  }
   const dec = decodeBytes(bytes);
   if (dec.binary) {
     t.note = `BINARY · ${fmtSize(size)}`;    // 和非二进制一样: <标签> · <大小> 放标题栏 meta

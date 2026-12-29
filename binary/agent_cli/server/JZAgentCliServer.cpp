@@ -893,6 +893,49 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
           sigEvent.emit(e); }
         return;
     }
+
+    if (type == HubPack_verifyTaskReq)
+    {
+        // Goal 验证申请独立子任务: 分配 taskId/contextId, 建 origin=verify 的 TaskRecord 并回 ack。
+        // 全程在 cli 域完成(不派发给 cli、不计费/不群聊), 之后 goal 的上下文以这个 taskId 上报。
+        JZHubPackVerifyTaskReq *req = (JZHubPackVerifyTaskReq *)pack.get();
+        JZHubPackVerifyTaskAck ack;
+        ack.reqId = req->reqId;
+        TaskRecord *parent = findTask(req->parentTaskId);
+        if (!parent || parent->agentId != agent->agentId || !isWorkingState(parent->state))
+        {
+            ack.ok = false;
+            ack.error = "父任务不存在或已结束";
+        }
+        else
+        {
+            const string verifyTaskId = "t" + to_string(JZDateTime::currentMSecsSinceEpoch())
+                + "-v" + to_string(++m_verifyTaskSeq);
+            Json::Value body(Json::objectValue);
+            Json::Value part(Json::objectValue);
+            part["text"] = req->prompt;
+            body["message"]["parts"].append(part);
+            body["contextId"] = "ctx-" + verifyTaskId;
+            body["verifyMode"] = "llm";
+            body["project"] = parent->project;
+            body["modelName"] = parent->modelName;
+            body["submitter"] = parent->submitterId;
+            recordCreate(verifyTaskId, agent->agentId, body, "verify", req->parentTaskId);
+            // 验证子任务直接进 WORKING(不经过 cli 派发), 网页据此显示「验证中」而非「排队中」。
+            if (TaskRecord *child = findTask(verifyTaskId))
+            {
+                child->state = kStateWorking;
+                saveTaskRecord(*child);
+            }
+            parent->verifyTaskId = verifyTaskId;   // 主任务记下子任务 id, 网页据此跳转
+            saveTaskRecord(*parent);
+            ack.ok = true;
+            ack.taskId = verifyTaskId;
+            ack.contextId = "ctx-" + verifyTaskId;
+        }
+        sendPack(conn, &ack);
+        return;
+    }
 }
 
 void JZAgentCliServer::handleDisconnected(uint64_t conn)
@@ -1013,8 +1056,9 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
     {
         if (m.taskId != r.taskId)
             continue;   // 别的任务的消息(同一条会话的上一轮)
-        if (m.kind == "summary" || m.kind == "hidden")
-            continue;   // 压缩摘要/内部注入消息不进界面(但仍存档+发模型)
+        if (m.kind == "summary" || m.kind == "hidden" ||
+            m.kind == "goal_summary" || m.kind == "goal_reply")
+            continue;   // 压缩摘要/内部注入/旧版 goal 上下文不进界面(但仍存档+发模型)
         const Json::Int64 at = m.at, mid = m.id;
 
         if (m.role == "thinking")
@@ -1099,7 +1143,8 @@ JZAgentCliServer::LastMessage JZAgentCliServer::lastHistory(const TaskRecord &r)
         const ContextMessage &m = ctx.history[i];
         if (m.taskId != r.taskId)
             continue;
-        if (m.kind == "summary" || m.kind == "hidden")
+        if (m.kind == "summary" || m.kind == "hidden" ||
+            m.kind == "goal_summary" || m.kind == "goal_reply")
             continue;
         out.role = m.role;
         out.error = m.error;
@@ -1805,7 +1850,33 @@ void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result
     tail["artifacts"] = (int)r->artifacts.size();
     appendTaskEvent(r, "task_end", tail);
     saveTaskRecord(*r);
+    finishVerifyChild(taskId, r->state);
     // 终态 SSE 推送 / 群聊回帖 / 挂起请求回包由 http 收尾(sigTaskEnd)
+}
+
+void JZAgentCliServer::finishVerifyChild(const string &parentTaskId, const string &parentState)
+{
+    // 主任务终态时, 把它的验证子任务也收尾(否则子任务永远卡在「验证中」)。
+    for (const auto &kv : m_tasks)
+    {
+        const TaskRecord &child = kv.second;
+        if (child.origin != "verify" || child.parentTaskId != parentTaskId ||
+            !isWorkingState(child.state))
+            continue;
+        TaskRecord *c = findTask(kv.first);
+        if (!c)
+            continue;
+        c->state = parentState;
+        c->endMs = c->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+        Json::Value tail(Json::objectValue);
+        tail["state"] = c->state;
+        appendTaskEvent(c, "task_end", tail);
+        saveTaskRecord(*c);
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskEvent;
+          e.taskId = c->taskId; e.type = "task_end";
+          e.data = toJsonLine(tail); e.evData = tail;
+          sigEvent.emit(e); }   // SSE 推子任务终态
+    }
 }
 
 void JZAgentCliServer::recordFail(const string &taskId, const string &state, const string &error)
@@ -1823,6 +1894,7 @@ void JZAgentCliServer::recordFail(const string &taskId, const string &state, con
     tail["error"] = error;
     appendTaskEvent(r, "task_end", tail);
     saveTaskRecord(*r);
+    finishVerifyChild(taskId, state);
     { JZCliEvent e; e.kind = JZCliEvent::KindTaskFailed;
       e.taskId = taskId; e.state = state; e.reason = error;
       sigEvent.emit(e); }   // http: SSE 终态 + 插队补录
@@ -2065,6 +2137,8 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit, bool su
         meta["verifyMode"] = r.verifyMode;   // "llm" = Goal/LLM 验证任务
     meta["origin"] = r.origin.empty() ? string(kOriginUser) : r.origin;
     meta["parentTaskId"] = r.parentTaskId;
+    if (!r.verifyTaskId.empty())
+        meta["verifyTaskId"] = r.verifyTaskId;
     if (!r.modelName.empty())
         meta["modelName"] = r.modelName;   // 实际使用的模型(提交时解析)
     if (!r.accountName.empty())
@@ -2133,9 +2207,10 @@ Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &sta
         if (!origin.empty())
         {
             const string &o = ti->second.origin.empty() ? string(kOriginUser) : ti->second.origin;
-            // 群聊派活(origin=chat)也是"人下发的": 控制台按 origin=user 过滤时一并放行
+            // 群聊派活(origin=chat)与 Goal 验证子任务(origin=verify)都是"主任务的执行过程":
+            // 控制台按 origin=user 过滤时一并放行, 让验证子任务在侧栏可见、可点进去看 goal 上下文。
             const bool match = (o == origin) ||
-                               (origin == kOriginUser && o == "chat");
+                               (origin == kOriginUser && (o == "chat" || o == "verify"));
             if (!match)
                 continue;
         }

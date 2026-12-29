@@ -236,6 +236,7 @@ message EventVerifyData
     string output;
     bool passed;
     int32 max_rounds;
+    string verify_task_id;   // server 分配的独立验证子任务 id(网页据此跳转到验证上下文)
 }
 message EventRetryData
 {
@@ -296,6 +297,7 @@ message TaskEventData
     optional ContextCompressData context_compress;
     optional ContextMessage context_history;
     string contextHash;          // context_history 专用: 这条之后模型会看到的上下文指纹
+    string verify_task_id;       // verify_start / verify 等验证阶段事件: 独立验证子任务 id
     int32 killed;                // terminal_cleanup
     string raw;                  // 兜底: 解析不了的原始文本
 }

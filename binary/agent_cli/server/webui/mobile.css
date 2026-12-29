@@ -300,6 +300,8 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 .cs-step--error .jz-step__tag { color: var(--jz-fail); }
 .cs-verify { display: flex; flex-direction: column; gap: var(--jz-sp-3); }
 .cs-verify-out { margin: var(--jz-sp-1) 0 0 var(--jz-sp-3); }
+.cs-verify__link { color: var(--jz-accent, var(--jz-info)); text-decoration: none; font-weight: 500; }
+.cs-verify__link:hover { text-decoration: underline; }
 
 /* 状态圆点 */
 .cs-dot {

@@ -152,7 +152,12 @@ function shortTime(ms) {
 /* ---- Task 访问器: 只走 A2A 形状 ---- */
 const meta = (t) => (t && t.metadata) || {};
 const stateOf = (t) => (t && t.status && t.status.state) || S.UNSPECIFIED;
-const stateText = (t) => STATE_LABEL[stateOf(t)] || stateOf(t);
+// Goal 任务进入 LLM 验证阶段时, cli 推 verify_start 并带上 server 分配的独立验证子任务 id;
+// 直到 verify 事件回来, 主任务的 lastEventType 都停在 verify_start —— 据此显示「验证中」
+// 而不是「执行中」, 并给出跳转验证上下文的入口。
+const verifyTaskOf = (t) => meta(t).verifyTaskId || '';
+const isVerifying = (t) => !!(isRunning(t) && meta(t).lastEventType === 'verify_start' && verifyTaskOf(t));
+const stateText = (t) => (isVerifying(t) ? '验证中' : (STATE_LABEL[stateOf(t)] || stateOf(t)));
 const isRunning = (t) => WORKING.indexOf(stateOf(t)) >= 0;
 const isTerminal = (t) => !!t && !isRunning(t);
 const taskId = (t) => (t && t.id) || '';
@@ -687,7 +692,16 @@ function groupEvents(t) {
       const v = (d && d.verify) || {};
       out.push({ kind: 'verify', round: Number(v.round) || 0,
                  passed: v.passed === true, exit: v.exit_code,
-                 output: v.output || '', key: key || ('s' + e.seq) });
+                 output: v.output || '',
+                 verifyTaskId: v.verify_task_id || d.verify_task_id || '',
+                 key: key || ('s' + e.seq) });
+      continue;
+    }
+    if (type === 'verify_start') {
+      // 验证进行中的可点击入口: 跳到 server 分配的独立验证子任务上下文
+      out.push({ kind: 'verify_start',
+                 verifyTaskId: d.verify_task_id || '',
+                 key: key || ('s' + e.seq) });
       continue;
     }
     // 取消在底层就是一条 error(error 分类 = "cancel"), 显示成"取消"

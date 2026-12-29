@@ -226,6 +226,8 @@ public:
     void recordContinue(const std::string &taskId, const Json::Value &body);
     void recordEnd(const std::string &taskId, const Json::Value &result);
     void recordFail(const std::string &taskId, const std::string &state, const std::string &error);
+    // 主任务终态时收尾它的独立验证子任务(否则子任务卡在「验证中」)
+    void finishVerifyChild(const std::string &parentTaskId, const std::string &parentState);
     void recordEvent(const std::string &taskId, const std::string &type, const Json::Value &data);
     // summaryOnly=true: 只回摘要, 不重建 ctx 事件(列表接口用)。history/artifacts 仍从
     // payload_json 解析, 事件留空由详情/events 接口按需加载。
@@ -316,6 +318,7 @@ private:
     // ---- 任务记录(server 是任务历史的主人) ----
     std::map<std::string, TaskRecord> m_tasks;      // taskId -> 记录
     std::vector<std::string> m_taskOrder;           // 插入顺序(裁剪最老的)
+    int m_verifyTaskSeq = 0;                        // 验证子任务 id 序号(server 分配)
     JZAgentTaskStore m_taskStore;                   // 摘要常驻, 详情按需解析
     std::string m_ctxDir;                    // <dataDir>/ctx
     std::map<std::string, TaskContext> m_contextCache;

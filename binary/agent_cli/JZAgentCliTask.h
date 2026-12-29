@@ -538,8 +538,8 @@ protected:
     void onFinished();
     void onContextCompress(const JZAgentTokenUsage &u);
     void onLLMHistory(std::shared_ptr<LLMHistory> h);
-    // Goal 独立上下文落 ctx(goal_* kind, 不覆盖主 agent 的 contextHash)
-    void pushGoalContext(const std::string &kind, const std::string &text);
+    // 向 server 申请独立验证子任务 id/contextId(首轮进入 LLM 验证时一次)
+    void requestVerifyTask();
 
     // 出错自动重试
     enum RetryMode { RetryNone = 0, RetryTransient = 1, RetryFix = 2 };
@@ -643,7 +643,12 @@ protected:
     // Goal/LLM 验证: 随 task 创建, 与主 agent 同生命周期; 工具只装配一次, 跨轮复用保留独立上下文。
     JZGoalAgent *m_verifyAgent = nullptr;
     JZAgentConfig m_verifyAgentCfg;   // goal agent 创建时的模型配置(模型未变则复用, 不重建)
-    bool m_goalSeeded = false;   // 首轮已把主 agent 上下文压缩摘要灌进 goal agent
+    bool m_goalSeeded = false;   // 首轮已把用户请求+最终回复灌进 goal agent
+    // server 分配的独立验证子任务 id/contextId: goal 的上下文与事件都以它上报,
+    // 落到独立 ctx(不污染主任务会话)。空 = 还没向 server 申请到(首轮异步)。
+    std::string m_verifyTaskId;
+    std::string m_verifyContextId;
+    bool m_verifyTaskRequested = false;
 
     // 状态快照 / 日志
     std::string m_currentPrompt;

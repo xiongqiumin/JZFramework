@@ -51,6 +51,9 @@ enum
     HubPack_knowledgeReq,                 // cli -> server: knowledge_search / knowledge_fetch 查询知识库
     HubPack_knowledgeAck,                 // server -> cli: 上述结果
     HubPack_contextMiss,                  // cli -> server: 增量上下文未命中, 请 server 全量推一次
+    // 追加在末尾: 已有包的编号不要动(两端版本不同会错位)
+    HubPack_verifyTaskReq,                // cli -> server: 为 Goal 验证申请独立子任务 id/上下文
+    HubPack_verifyTaskAck,                // server -> cli: 上述回应(server 分配 taskId/contextId)
 };
 
 // cli -> server: 上线
@@ -438,6 +441,37 @@ public:
     bool ok = false;
     std::string error;
     jz_hub::KnowledgeResult result;
+};
+
+// cli -> server: Goal 验证申请独立子任务。server 分配 taskId/contextId 并建一条
+// origin=verify 的 TaskRecord, 之后 goal 的上下文/事件都以这个 taskId 上报, 落到独立 ctx。
+// 与 botCallReq 同一套 reqId 请求-回包通道, 承诺恰好回调一次(回包/超时/断线)。
+class JZHubPackVerifyTaskReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;         // cli 生成, 回包对应
+    std::string parentTaskId;  // 所属主任务
+    std::string prompt;        // 验证子任务的展示标题(如「验证：<主任务首句>」)
+};
+
+class JZHubPackVerifyTaskAck : public JZNetPack
+{
+public:
+    JZHubPackVerifyTaskAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    std::string taskId;        // server 分配的验证子任务 id
+    std::string contextId;     // 独立上下文 id
 };
 
 // 发包前预检: JZNetPackManager 上限内的包才交给 JZNetClient/JZNetServer 异步提交。

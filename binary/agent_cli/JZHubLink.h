@@ -171,6 +171,15 @@ public:
         KnowledgeHandler;
     bool requestKnowledge(const jz_hub::KnowledgeReq &req, KnowledgeHandler cb);
 
+    // 为 Goal 验证申请独立子任务(cli -> server 请求-回包): server 分配 taskId/contextId 并建
+    // origin=verify 的 TaskRecord; 之后 goal 的上下文/事件都以这个 taskId 上报, 落到独立 ctx。
+    // 承诺恰好回调一次(回包 / 超时 / 断线)。
+    typedef std::function<void(bool ok, const std::string &taskId,
+                               const std::string &contextId, const std::string &error)>
+        VerifyTaskHandler;
+    bool requestVerifyTask(const std::string &parentTaskId, const std::string &prompt,
+                           VerifyTaskHandler cb);
+
 protected:
     // 异步提交前先预检: 超限不让 formatPacket 触发 FATAL, 直接断开让 cli 重连。
     bool sendPack(const JZNetPack *pack);
@@ -214,6 +223,9 @@ protected:
 
     std::map<std::string, KnowledgeHandler> m_knowledgeWaits;  // reqId -> 回调
     int m_knowledgeSeq = 0;
+
+    std::map<std::string, VerifyTaskHandler> m_verifyTaskWaits;  // reqId -> 回调
+    int m_verifyTaskSeq = 0;
 
     std::function<std::vector<jz_hub::NodeInfo>()> m_nodesProvider;
     NodeConfigHandler m_onNodes;

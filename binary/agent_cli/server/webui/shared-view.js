@@ -80,14 +80,31 @@ function blockHtml(b, key, open) {
       <pre class="jz-log">${esc(b.result == null ? '（等待结果…）' : (b.result || '（空）'))}</pre>${more}
     </details>`;
   }
+  if (b.kind === 'verify_start') {
+    // 验证进行中: 可点击跳到独立验证子任务上下文看 goal 的推理/核验/verdict
+    const href = b.verifyTaskId
+      ? '/agent?id=' + encodeURIComponent(AG.id || '') + '&task=' + encodeURIComponent(b.verifyTaskId)
+      : '';
+    return `<div class="cs-verify"><div class="jz-step cs-step--verify"><span class="jz-step__dot"></span>
+        <span class="jz-step__tag">验证中</span>
+        <div class="jz-step__body">${href
+          ? `<a class="cs-verify__link" href="${esc(href)}" target="_blank" rel="noopener">查看验证上下文 ↗</a>`
+          : '正在验收…'}</div>
+      </div></div>`;
+  }
   if (b.kind === 'verify') {
     const verdict = b.passed ? '通过' : ('未通过' + (b.exit != null ? '（退出码 ' + esc(String(b.exit)) + '）' : ''));
     const label = (b.output || '').indexOf('[LLM 验证]') === 0 ? 'LLM 验证' : '验证命令';
     const round = (Number(b.round) || 0) + 1;
+    const href = b.verifyTaskId
+      ? '/agent?id=' + encodeURIComponent(AG.id || '') + '&task=' + encodeURIComponent(b.verifyTaskId)
+      : '';
     // 单根容器(patchChildren 要求每项单根), 内部 gap 与 .cs-conv 一致, 视觉等价
     return `<div class="cs-verify"><div class="jz-step cs-step--verify"><span class="jz-step__dot"></span>
         <span class="jz-step__tag">验证 ${round}</span>
-        <div class="jz-step__body">${esc(label + ' · ' + verdict)}</div>
+        <div class="jz-step__body">${esc(label + ' · ' + verdict)}${href
+          ? ` <a class="cs-verify__link" href="${esc(href)}" target="_blank" rel="noopener">查看验证上下文 ↗</a>`
+          : ''}</div>
       </div>${b.output ? `<pre class="jz-log cs-verify-out">${esc(b.output)}</pre>` : ''}</div>`;
   }
   const txt = String(b.text == null ? '' : b.text);

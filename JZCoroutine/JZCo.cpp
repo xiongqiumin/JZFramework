@@ -107,6 +107,35 @@ JZCoCoroutinePtr jzco_waitAny(const std::vector<JZCoCoroutinePtr> &co_list, int 
     }
 }
 
+namespace
+{
+// jzco_waitAll(co_list, ms) 超时路径专用: 可被外部取消的 JZCoWatch。
+// cancel() 只唤醒并结束内部等待协程, co_list 里仍在执行的任务继续跑。
+class JZCoWaitAllWatch : public JZCoWatch
+{
+public:
+    void cancel()
+    {
+        m_cancelled = true;
+        if (m_mode == Mode::All)
+        {
+            m_mode = Mode::None;
+            m_cond.wakeAll();
+        }
+    }
+
+    void waitAllOrCancel(const std::vector<JZCoCoroutinePtr> &co_list)
+    {
+        if (m_cancelled)
+            return;
+        waitAll(co_list);
+    }
+
+protected:
+    bool m_cancelled = false;
+};
+}
+
 bool jzco_waitAll(const std::vector<JZCoCoroutinePtr> &co_list,int ms)
 {
     if (co_list.empty())
@@ -124,13 +153,19 @@ bool jzco_waitAll(const std::vector<JZCoCoroutinePtr> &co_list,int ms)
     else
     {
         JZCoCoroutinePtr after = jzco_after(ms);
-        JZCoCoroutinePtr wait_all = jzco_spawn([co_list]{
-            JZCoWatch watch;
-            watch.waitAll(co_list);
+        auto wait_all_watch = std::make_shared<JZCoWaitAllWatch>();
+        JZCoCoroutinePtr wait_all = jzco_spawn([co_list, wait_all_watch]{
+            wait_all_watch->waitAllOrCancel(co_list);
         });
 
-        JZCoCoroutinePtr ret = watch.waitAny({wait_all,after});
-        return (ret == wait_all);
+        JZCoCoroutinePtr ret = watch.waitAny({wait_all, after});
+        if (ret == wait_all)
+            return true;
+
+        // 超时: 取消内部等待协程并等它结束(释放 co_list 引用), 不取消 co_list 里的任务
+        wait_all_watch->cancel();
+        watch.waitAll({wait_all});
+        return false;
     }
 }
 

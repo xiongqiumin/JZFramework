@@ -23,13 +23,10 @@ bool JZCoMutex::tryLock()
 
 void JZCoMutex::lock()
 {
-    if (!m_locked)
-    {
-        m_locked = true;
-        return;
-    }
-
-    m_cond.wait();
+    // 谓词等待: 唤醒后必须重新竞争并置位, 否则释放者与等待者之间所有权没有移交
+    while (m_locked)
+        m_cond.wait();
+    m_locked = true;
 }
 
 void JZCoMutex::unlock()

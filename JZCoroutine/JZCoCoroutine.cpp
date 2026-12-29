@@ -122,6 +122,8 @@ void JZCoScheduler::yield(JZCoCoroutine* co)
 void JZCoScheduler::resume(JZCoCoroutine* co)
 {
     JZ_ASSERT(co && !m_co);
+    if (!co || co->m_finish || !co->m_ctx)
+        return;   // 过期/重复 resume: 协程已结束, 不能再切进其栈
 
     co->beforeResume();
 
@@ -177,6 +179,9 @@ void JZCoScheduler::endTask(JZCoCoroutine *task)
     auto event = new JZCoEvent();
     event->task = task_ptr;
     jzApp->postEvent(this, event);
+    // 切回主上下文后本纤程不会再恢复, 栈上局部变量不会析构:
+    // 必须在这里释放 task_ptr, 否则协程对象(及其闭包捕获)会永久多一份引用
+    task_ptr.reset();
     switchCoroutine(cur,next);
 }
 
@@ -224,43 +229,78 @@ JZCoCondition::JZCoCondition()
 
 void JZCoCondition::wait(int timeout)
 {
+    JZCoCoroutine* co = g_scheduler->currentCoroutine();
+    if (!co)
+    {
+        JZ_ASSERT_X(co, "JZCoCondition::wait 必须在协程中调用");
+        return;
+    }
+
+    auto pending = std::make_shared<bool>(true);
+    m_coList.push_back(WaitNode{ co, pending });
+
     JZTimer t;
     t.setSingleShot(true);
-
-    JZCoCoroutine* co = g_scheduler->currentCoroutine();
-    m_coList.push_back(co);
     if (timeout != -1)
     {
-        connect(&t.sigTimeout, [this, co] {
-            g_scheduler->resume(co);
+        connect(&t.sigTimeout, [co, pending] {
+            if (*pending)
+            {
+                *pending = false;
+                g_scheduler->resume(co);
+            }
         });
         t.start(timeout);
     }
     g_scheduler->yield(co);
-    vec_removeOne(m_coList, co);
     t.stop();
+
+    for (auto it = m_coList.begin(); it != m_coList.end(); ++it)
+    {
+        if (it->co == co && it->pending == pending)
+        {
+            m_coList.erase(it);
+            break;
+        }
+    }
 }
 
 void JZCoCondition::wakeOne()
 {
-    if (m_coList.size() == 0)
-        return;
+    while (!m_coList.empty())
+    {
+        WaitNode node = m_coList.front();
+        m_coList.erase(m_coList.begin());
+        if (!*node.pending)
+            continue;   // 超时已经触发, 不再重复 resume
 
-    JZCoCoroutine* co = m_coList.front();
-    vec_popFront(m_coList);
-    JZTimer::singleShot(0, [co] { g_scheduler->resume(co); });
+        *node.pending = false;
+        JZCoCoroutine* co = node.co;
+        JZTimer::singleShot(0, [co] { g_scheduler->resume(co); });
+        return;
+    }
 }
 
 void JZCoCondition::wakeAll()
 {
-    std::vector<JZCoCoroutine*> co_list = m_coList;
+    std::vector<JZCoCoroutine*> co_list;
+    for (auto &node : m_coList)
+    {
+        if (!*node.pending)
+            continue;
+        *node.pending = false;
+        co_list.push_back(node.co);
+    }
     m_coList.clear();
 
-    JZTimer::singleShot(0, [co_list] 
-        {
-            for (int i = 0; i < (int)co_list.size(); i++)
-                g_scheduler->resume(co_list[i]);
-        });
+    if (!co_list.empty())
+    {
+        JZTimer::singleShot(0, [co_list]
+            {
+                for (int i = 0; i < (int)co_list.size(); i++)
+                    g_scheduler->resume(co_list[i]);
+            });
+    }
 }
 
 //JZCoThread

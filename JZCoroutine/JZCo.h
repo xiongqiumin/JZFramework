@@ -25,7 +25,7 @@ JZFRAMEWORK_API bool jzco_waitAll(const std::vector<JZCoCoroutinePtr> &co_list,i
 JZFRAMEWORK_API void jzco_waitAllCoroutines();
 
 //开启一个协程
-JZFRAMEWORK_API JZCoCoroutinePtr jzco_spawn(const std::function<void()>& func, int stack_size = 1024);
+JZFRAMEWORK_API JZCoCoroutinePtr jzco_spawn(const std::function<void()>& func, int stack_size = JZCO_DEFAULT_STACK_SIZE);
 JZFRAMEWORK_API void jzco_start(JZCoCoroutinePtr co_ptr);
 
 #endif // ! JZCO_H_

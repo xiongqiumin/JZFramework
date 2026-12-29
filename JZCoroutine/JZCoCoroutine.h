@@ -9,6 +9,13 @@
 #include "JZThread.h"
 #include "JZSignal.h"
 
+// 桌面平台栈空间充裕, 默认 128K; 嵌入式(如 FreeRTOS 内存池)仍保持 1K
+#ifdef JZ_OS_NORMAL
+#define JZCO_DEFAULT_STACK_SIZE (128 * 1024)
+#else
+#define JZCO_DEFAULT_STACK_SIZE (1024)
+#endif
+
 class JZCoScheduler;
 
 /*
@@ -21,7 +28,7 @@ class JZCoScheduler;
 class JZFRAMEWORK_API JZCoCoroutine
 {
 public:
-    explicit JZCoCoroutine(int stack_size = 1024);
+    explicit JZCoCoroutine(int stack_size = JZCO_DEFAULT_STACK_SIZE);
     virtual ~JZCoCoroutine();
 
     std::string name();
@@ -97,7 +104,12 @@ public:
 protected:
     JZ_DISABLE_COPY(JZCoCondition)
 
-    std::vector<JZCoCoroutine*> m_coList;
+    struct WaitNode
+    {
+        JZCoCoroutine* co;
+        std::shared_ptr<bool> pending;   // 超时与 wake 共享, 保证每个 wait 只 resume 一次
+    };
+    std::vector<WaitNode> m_coList;      // 仅主线程访问
 };
 
 class JZCoThread;

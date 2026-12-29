@@ -2,6 +2,7 @@
 #include "JZCoSemaphore.h"
 #include "JZCo.h"
 #include "JZDebug.h"
+#include "JZElapsedTimer.h"
 #include "JZTimer.h"
 
 JZCoSemaphore::JZCoSemaphore(int n)
@@ -22,7 +23,7 @@ bool JZCoSemaphore::tryAcquire(int n)
 {
     if (n <= 0)
         return true;
-        
+
     if (m_count >= n) {
         m_count -= n;
         return true;
@@ -30,115 +31,130 @@ bool JZCoSemaphore::tryAcquire(int n)
     return false;
 }
 
-void JZCoSemaphore::acquire(int n)
+bool JZCoSemaphore::doAcquire(int n, int timeout)
 {
     if (n <= 0)
-        return;
-        
-    // 快速路径：资源充足
-    if (m_count >= n) {
-        m_count -= n;
-        return;
+        return true;
+
+    JZElapsedTimer t;
+    if (timeout >= 0)
+        t.start();
+
+    while (true)
+    {
+        // 统一在这里复查并扣减: release 只负责唤醒, 不预扣, 避免双重扣减
+        if (m_count >= n)
+        {
+            m_count -= n;
+            return true;
+        }
+
+        int remain = timeout;
+        if (timeout >= 0)
+        {
+            remain = timeout - (int)t.elapsed();
+            if (remain <= 0)
+                return false;
+        }
+
+        JZCoCoroutine* co = g_scheduler->currentCoroutine();
+        if (!co)
+        {
+            JZ_ASSERT_X(co, "JZCoSemaphore::acquire 必须在协程中调用");
+            return false;
+        }
+
+        auto pending = std::make_shared<bool>(true);
+        m_waitList.push(WaitNode(co, n, pending));
+
+        JZTimer timer;
+        timer.setSingleShot(true);
+        if (timeout >= 0)
+        {
+            connect(&timer.sigTimeout, [co, pending] {
+                if (*pending)
+                {
+                    *pending = false;
+                    g_scheduler->resume(co);
+                }
+            });
+            timer.start(remain);
+        }
+        g_scheduler->yield(co);
+        timer.stop();
+        removeFromWaitList(co, pending);
     }
-    
-    // 资源不足，挂起当前协程
-    auto co = g_scheduler->currentCoroutine();
-    m_waitList.push(WaitNode(co, n));
-    
-    // 挂起协程（会被 release 唤醒）
-    g_scheduler->yield(co);
+}
+
+void JZCoSemaphore::acquire(int n)
+{
+    doAcquire(n, -1);
 }
 
 bool JZCoSemaphore::tryAcquire(int n, int timeout)
 {
-    if (n <= 0)
-        return true;
-        
     if (timeout < 0)
-        return tryAcquire(n);
-        
-    // 快速路径：资源充足
-    if (m_count >= n) {
-        m_count -= n;
+    {
+        acquire(n);
         return true;
     }
-    
-    // 资源不足，使用带超时的等待
-    auto co = g_scheduler->currentCoroutine();
-    
-    // 加入等待队列
-    m_waitList.push(WaitNode(co, n));
-    
-    // 使用 jzco_sleep 等待，可能被两种情况唤醒：
-    // 1. 超时唤醒
-    // 2. release 提前唤醒
-    jzco_sleep(timeout);
-    
-    // 被唤醒后检查是否成功获取到资源
-    if (m_count >= n) {
-        // 成功获取资源
-        m_count -= n;
-        // 从等待队列中移除自己
-        removeFromWaitList(co);
-        return true;
-    } else {
-        // 超时失败，从等待队列中移除自己
-        removeFromWaitList(co);
-        return false;
-    }
+    return doAcquire(n, timeout);
 }
 
 void JZCoSemaphore::release(int n)
 {
     if (n <= 0)
         return;
-        
-    m_count += n;
 
+    m_count += n;
     wakeupWaiting();
 }
 
 void JZCoSemaphore::wakeupWaiting()
 {
-    // 收集所有需要唤醒的协程
+    // 只决定唤醒谁, 不扣减 m_count; 用局部 available 维持 FIFO 唤醒上限
+    int available = m_count;
     std::vector<JZCoCoroutine*> toResume;
-    std::queue<WaitNode> newWaitList;
-    
-    while (!m_waitList.empty()) {
-        auto& node = m_waitList.front();
-        
-        // 检查是否能满足需求
-        if (m_count >= node.needCount) {
-            m_count -= node.needCount;
+    std::queue<WaitNode> rest;
+
+    while (!m_waitList.empty())
+    {
+        WaitNode node = m_waitList.front();
+        m_waitList.pop();
+        if (!*node.pending)
+            continue;   // 超时已经触发, 不再重复 resume
+
+        if (available >= node.needCount)
+        {
+            available -= node.needCount;
+            *node.pending = false;
             toResume.push_back(node.co);
-            m_waitList.pop();
-        } else {
-            newWaitList.push(node);
-            m_waitList.pop();
+        }
+        else
+        {
+            rest.push(node);
         }
     }
-    m_waitList.swap(newWaitList);
-    
-    // 延迟到下一个事件循环唤醒，避免递归和栈溢出
-    if (!toResume.empty()) 
+    m_waitList.swap(rest);
+
+    if (!toResume.empty())
     {
-        JZTimer::singleShot(0, [toResume = std::move(toResume)]() mutable {
-            for (auto co : toResume) {
+        JZTimer::singleShot(0, [toResume = std::move(toResume)] {
+            for (auto co : toResume)
                 g_scheduler->resume(co);
-            }
         });
     }
 }
 
-void JZCoSemaphore::removeFromWaitList(JZCoCoroutine* co)
+void JZCoSemaphore::removeFromWaitList(JZCoCoroutine* co, const std::shared_ptr<bool>& pending)
 {
-    std::queue<WaitNode> newQueue;
-    while (!m_waitList.empty()) {
-        auto& node = m_waitList.front();
-        if (node.co != co) {
-            newQueue.push(node);
-        }
+    std::queue<WaitNode> rest;
+    while (!m_waitList.empty())
+    {
+        WaitNode node = m_waitList.front();
         m_waitList.pop();
+        if (node.co != co || node.pending != pending)
+            rest.push(node);
     }
-    m_waitList.swap(newQueue);
+    m_waitList.swap(rest);
 }

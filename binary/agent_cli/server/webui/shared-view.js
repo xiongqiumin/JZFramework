@@ -834,6 +834,7 @@ function startNewTask() {
   adoptContext('');
   renderSide();
   if (UI.renderHead) UI.renderHead();   // 取消任务按钮跟着选中任务走
+  if (UI.syncComposer) UI.syncComposer(); // Goal 提示/输入区跟着选中任务走
   renderSendQueue();     // 新建态 owner 是空串: 属于某条任务的队列不再显示(否则切走后还挂着)
   renderTask(true, '');
   syncTaskUrl(NEW_TASK_MARK);
@@ -850,6 +851,7 @@ function selectTask(id, scroll) {
   adoptContext(id);      // 选中哪条, 下一条就接它的会话
   renderSide();
   if (UI.renderHead) UI.renderHead();   // 取消任务按钮跟着选中任务走
+  if (UI.syncComposer) UI.syncComposer(); // Goal 提示/输入区跟着选中任务走
   renderSendQueue();     // 切换任务: 只显示属于当前任务的待提交队列
   renderTask(true, scroll ? 'bottom' : '');
   if (scroll && UI.activateTab) UI.activateTab('chat');

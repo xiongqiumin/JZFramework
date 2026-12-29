@@ -194,7 +194,10 @@ function renderHead() {
 function syncGoalHint() {
   const el = $('goalHint');
   if (!el) return;
-  el.classList.toggle('hidden', !AG.tasks.some(t => isRunning(t) && (meta(t) || {}).verifyMode === 'llm'));
+  // 跟随当前选中任务(AG.sel), 切任务时随之消失, 与「取消任务」按钮同口径
+  const cur = AG.sel ? taskById(AG.sel) : null;
+  const on = !!(cur && isRunning(cur) && (meta(cur) || {}).verifyMode === 'llm');
+  el.classList.toggle('hidden', !on);
 }
 
 function syncComposer() {

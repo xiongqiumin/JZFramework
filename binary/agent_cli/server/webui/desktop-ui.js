@@ -230,11 +230,13 @@ function syncComposer() {
   syncGoalHint();
 }
 
-/* Goal 提示只在有 Goal 任务运行时显示(以 server 任务 metadata.verifyMode 为准) */
+/* Goal 提示跟随当前选中任务(AG.sel): 只有它是一条在跑的 Goal 任务才显示,
+   切换任务时随之消失, 与「取消任务」按钮同口径。 */
 function syncGoalHint() {
   const el = $('goalHint');
   if (!el) return;
-  const on = AG.tasks.some(t => isRunning(t) && (meta(t) || {}).verifyMode === 'llm');
+  const cur = AG.sel ? taskById(AG.sel) : null;
+  const on = !!(cur && isRunning(cur) && (meta(cur) || {}).verifyMode === 'llm');
   el.classList.toggle('hidden', !on);
 }
 

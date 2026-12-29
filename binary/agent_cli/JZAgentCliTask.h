@@ -585,6 +585,7 @@ protected:
 
     // ---- 任务池状态 ----
     std::string m_taskId;             // 控制面任务 id; HTTP 任务为空
+    std::string m_contextId;          // 会话上下文 id(增量提交优化: cli 缓存键)
     int64_t m_idleSinceMs = 0;        // 空闲起点(ms); 0 = 忙/刚创建
     std::atomic<bool> m_busy{false};
     std::function<void(const jz_hub::TaskEndResult &)> m_respond;

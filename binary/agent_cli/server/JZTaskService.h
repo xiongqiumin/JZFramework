@@ -71,6 +71,8 @@ public:
     void onCliTaskEnd(const std::string &taskId, const Json::Value &result);
     void onCliTaskFailed(const std::string &taskId, const std::string &state,
                          const std::string &error);
+    // cli 增量上下文未命中(缓存缺失/指纹不符): 补齐全量 context 重发一次
+    void onHubContextMiss(const std::string &taskId);
     // 任务"无响应"巡检(5s 定时器驱动): 判超时/取消在 cli 类, 这里只做群聊单轮超时提示
     void reapStuckTasks();
     // agent 掉线: 把它名下所有挂起的同步请求回 502(记录状态写"结果未知")
@@ -97,6 +99,9 @@ private:
 
     // ---- 进程内状态 ----
     std::map<std::string, std::string> m_taskAccount;   // taskId -> 借到的账号代号(结算用)
+    // 增量提交暂存的 cliBody(含借号结果): taskId -> body, cli 回 contextMiss 时补齐
+    // 全量 context 重发; 任务终态/agent 掉线时清理。
+    std::map<std::string, Json::Value> m_pendingIncremental;
     int m_taskSeq = 0;
     // 已发过"单轮超时提示"的任务(同一任务只提示一次)
     std::set<std::string> m_turnTimeoutNotified;

@@ -50,6 +50,7 @@ enum
     HubPack_searchConfig,                 // server -> cli: 下发搜索源配置(端点/鉴权), 唯一搜索源真源
     HubPack_knowledgeReq,                 // cli -> server: knowledge_search / knowledge_fetch 查询知识库
     HubPack_knowledgeAck,                 // server -> cli: 上述结果
+    HubPack_contextMiss,                  // cli -> server: 增量上下文未命中, 请 server 全量推一次
 };
 
 // cli -> server: 上线
@@ -244,6 +245,18 @@ public:
 
     std::string taskId;
     std::string text;
+};
+
+// cli -> server: 增量上下文(server 只发了 contextId + contextHash, 未发全量历史)在 cli 本地
+// 缓存未命中或 hash 校验不过 —— 不判任务失败, 请 server 退回全量推一次(同 taskId)。
+class JZHubPackContextMiss : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string taskId;
 };
 
 // server -> cli: 打断在跑任务 —— cli 收到后立刻 abortRun(关在途 LLM/工具) + 禁工具 +

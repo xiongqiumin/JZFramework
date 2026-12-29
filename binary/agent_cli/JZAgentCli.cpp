@@ -11,6 +11,7 @@
 #include "JZPlatform.h"
 #include "JZProcess.h"       // 验证命令的异步执行(超时/进程树收尾)
 #include "JZStd.h"           // str_toLower / str_trimmed
+#include "JZTimer.h"
 #include "JZVirtualTerminal.h"
 #include "JZFileOps.h"          // 远端文件操作(管理台文件树): 与本机 /api/fs 同一份实现
 #include "JZLog.h"              // JZLogManager / LogModule_Agent / LOG_INFO
@@ -251,6 +252,21 @@ bool JZAgentCli::init(const JZCliConfig &config, std::string &error)
     m_recycleTimer = new JZTimer(this);
     connect(&m_recycleTimer->sigTimeout, this, [this]() { recycleIdleTasks(); });
     m_recycleTimer->start(5000);
+
+    // 会话上下文缓存: <exeDir>/data/context_cache, 每小时清一次超过 7 天的文件。
+    // 目录建不出来就禁用缓存(增量提交会自动退回全量, 不影响功能)。
+    const std::string cacheDir = JZPlatform::applicationDirPath() + "/data/context_cache";
+    JZDir mkCache(cacheDir);
+    if (mkCache.exists() || mkCache.mkpath(cacheDir))
+    {
+        m_contextCache.setDir(cacheDir);
+        m_contextCache.cleanupExpired(7LL * 24 * 3600 * 1000);
+        m_ctxCacheTimer = new JZTimer(this);
+        connect(&m_ctxCacheTimer->sigTimeout, this, [this]() {
+            m_contextCache.cleanupExpired(7LL * 24 * 3600 * 1000);
+        });
+        m_ctxCacheTimer->start(3600 * 1000);
+    }
     error.clear();
     return true;
 }
@@ -1342,6 +1358,33 @@ void JZAgentCli::syncHubState()
 
 void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSubmitBody &body)
 {
+    // 增量上下文优化: server 先只发 contextId + contextHash, 不带全量历史。
+    // 命中本地缓存 → 把缓存快照填进 body.context, 后面走与全量相同的加载 + hash 校验;
+    // 未命中/指纹不符 → 回 contextMiss 请 server 全量推一次, **不建任务对象也不判失败**。
+    // 放在这里(而不是 runTask 里)是因为 runTask 的 respond 回调负责释放任务对象,
+    // 提前 return 会漏掉 releaseTask 占死队列槽位。
+    jz_hub::TaskSubmitBody resolved = body;
+    if (body.contextIncremental)
+    {
+        jz_hub::TaskContext cached;
+        const bool hit = m_contextCache.load(body.contextId, cached) &&
+                         !cached.contextHash.empty() && cached.contextHash == body.contextHash;
+        if (hit)
+        {
+            resolved.context = JZOptional<jz_hub::TaskContext>::Some(cached);
+            resolved.contextIncremental = false;
+            agentLog("增量上下文: 命中本地缓存, 历史 " +
+                     std::to_string(cached.history.size()) + " 条");
+        }
+        else
+        {
+            agentLog("增量上下文: 本地缓存未命中/指纹不符, 请求 server 全量: " + body.contextId);
+            if (m_hub)
+                m_hub->sendContextMiss(taskId);
+            return;
+        }
+    }
+
     // 提交统一走 submitTask 调度: 有空闲队列立即跑, 全忙进 FIFO 排队(maxPending 上限)。
     // ⚠ submitTask 的"排队已满/参数错"是**同步**回调的, 那时在跑的任务还没结束 ——
     //   所以失败时要把 m_currentTaskId 恢复成上一个值, 否则在跑任务的事件会丢 id。
@@ -1349,7 +1392,7 @@ void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSu
     m_currentTaskId = taskId;
 
     const std::string tid = taskId;
-    submitTask(body, [this, tid, prev](const jz_hub::TaskEndResult &res)
+    submitTask(resolved, [this, tid, prev](const jz_hub::TaskEndResult &res)
     {
         if (m_hub)
             m_hub->sendTaskEnd(tid, res);

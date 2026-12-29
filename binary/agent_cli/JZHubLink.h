@@ -137,6 +137,7 @@ public:
                        const jz_hub::TaskEventData &data);
     void sendTaskEnd(const std::string &taskId, const jz_hub::TaskEndResult &result);
     void sendTaskInputMiss(const std::string &taskId, const std::string &text);
+    void sendContextMiss(const std::string &taskId);
 
     // 文件同步通道: 与任务控制面共用同一条 TCP(文件包在 onPacket 里按 isFilePack 分流)。
     // 工具/宿主用它 pushFile/pullFile 等, 完成走 sigTaskFinished 信号。

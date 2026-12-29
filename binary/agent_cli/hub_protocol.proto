@@ -205,6 +205,11 @@ message TaskSubmitBody
     optional BotConfig botConfig;
     optional TaskContext context;
     string contextHash;
+    // 增量上下文优化: server 续会话先只带 contextId + contextHash(不传全量 context),
+    // cli 按 contextId 查本地缓存, 重算 hash 命中就用缓存续跑; 未命中回 contextMiss,
+    // server 再全量推一次(contextIncremental=false + context 全量历史)。
+    string contextId;
+    bool contextIncremental;
     // 本次任务实际用的模型端点(server 从号池借号后填): 端点 + token + 上下文窗口 + 能力。
     // 有它就以它为准; 没有 = 回落到 cli 自己的模型清单(只有测试 / 独立运行才会这样)。
     optional LlmModel llm;

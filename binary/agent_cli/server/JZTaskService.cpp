@@ -240,6 +240,8 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
         js.readMemberDefault("groupContext", submit.body.groupContext, string());
         js.readMemberDefault("compress_only", submit.body.compress_only, false);
         js.readMemberDefault("contextHash", submit.body.contextHash, string());
+        js.readMemberDefault("contextId", submit.body.contextId, string());
+        js.readMemberDefault("contextIncremental", submit.body.contextIncremental, false);
         if (body["images"].isArray())
             for (Json::ArrayIndex i = 0; i < body["images"].size(); ++i)
                 submit.body.images.push_back(body["images"][i].asString());
@@ -819,12 +821,20 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
         }
     }
 
-    // 续会话: 这条会话的对话快照(没有 = 新会话)。cli 端一次性任务对象, 必须显式带过去。
+    // 续会话: 增量优先 —— 有 contextId 且有指纹时先只下发指纹, cli 查本地缓存,
+    // 命中就省掉 server 读全量 bin + 序列化 + 大包下发; 未命中/校验不过由 cli 回
+    // contextMiss, server 再全量推一次(onHubContextMiss)。
     // 读出来先过单包预算: 超限就在应用层裁历史, 不让 formatPacket 撞 FATAL。
     JZAgentCliServer::TaskRecord *recCtx = m_ctx->cliLink->findTask(taskId);
+    const string ctxId = recCtx ? recCtx->contextId : string();
+    const string expectedHash = ctxId.empty() ? string() : m_ctx->cliLink->loadContextHash(ctxId);
+    const bool incremental = !ctxId.empty() && !expectedHash.empty();
+    cliBody["contextId"] = ctxId;
+    cliBody["contextHash"] = expectedHash;
+    cliBody["contextIncremental"] = incremental;
     Json::Value submitCtx;
-    if (recCtx)
-        submitCtx = taskContextToJson(m_ctx->cliLink->loadContextFile(recCtx->contextId));
+    if (recCtx && !incremental)
+        submitCtx = taskContextToJson(m_ctx->cliLink->loadContextFile(ctxId));
     // 压缩只影响"发给模型的这一段": 取上下文时从最后一条 summary 开始截。
     trimHistoryToLastSummary(submitCtx);
     // 号池借号: 把这次任务要用的端点/token/能力塞进 cliBody["llm"]。
@@ -864,8 +874,14 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
     agent->taskId = taskId;
     agent->round = 0;
 
+    // 增量提交暂存 cliBody(含借号结果): cli 回 contextMiss 时补齐全量 context 重发,
+    // 不重复借号/落记录。全量提交不需要暂存。
+    if (incremental)
+        m_pendingIncremental[taskId] = cliBody;
+
     m_ctx->cliLink->sendPack(conn, &submit);
-    jzInfo().noquote().nospace() << "任务下发: " << taskId << " -> " << agentId;
+    jzInfo().noquote().nospace() << "任务下发" << (incremental ? "(增量)" : "") << ": "
+                                 << taskId << " -> " << agentId;
 
     ack = m_ctx->cliLink->taskJson(*m_ctx->cliLink->findTask(taskId));   // SendMessage 的回包就是一个 Task
     return waiter ? 200 : 202;
@@ -875,6 +891,40 @@ int JZTaskService::submitTaskForTool(const Json::Value &body, Json::Value &ack, 
 {
     // server_* 工具派出去的活: 记成 agent 来源, 不等回包。
     return submitTask(body, nullptr, ack, error, kOriginAgent);
+}
+
+void JZTaskService::onHubContextMiss(const std::string &taskId)
+{
+    // cli 增量上下文未命中(本地缓存缺失/指纹不符): 用暂存的 cliBody 补齐全量 context 重发一次。
+    // 不重复借号、不重复落记录、不动 taskWaiters —— 这些在首次增量提交时已就绪。
+    auto it = m_pendingIncremental.find(taskId);
+    if (it == m_pendingIncremental.end())
+        return;   // 没有暂存(非增量提交 / 已重发过 / 任务已结束)
+    Json::Value cliBody = it->second;
+    m_pendingIncremental.erase(it);
+
+    JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(taskId);
+    if (!rec)
+        return;
+    const uint64_t conn = m_ctx->cliLink->connOf(rec->agentId);
+    if (!conn)
+        return;   // agent 已掉线: 任务会由掉线收尾判死
+
+    Json::Value submitCtx = taskContextToJson(m_ctx->cliLink->loadContextFile(rec->contextId));
+    trimHistoryToLastSummary(submitCtx);
+    cliBody["contextIncremental"] = false;
+    string error;
+    JZHubPackTaskSubmit submit;
+    if (!fitTaskSubmitContext(submitCtx, cliBody, taskId, submit, error))
+    {
+        error = "任务 " + taskId + ": " + error;
+        m_ctx->cliLink->recordFail(taskId, kStateFailed, error);
+        releaseTaskAccount(taskId);
+        jzWarning().noquote() << "增量回退全量失败: " << error.c_str();
+        return;
+    }
+    m_ctx->cliLink->sendPack(conn, &submit);
+    jzInfo().noquote().nospace() << "增量未命中, 全量重发: " << taskId << " -> " << rec->agentId;
 }
 
 Json::Value JZTaskService::snapshotTask(const string &taskId) const
@@ -891,6 +941,7 @@ Json::Value JZTaskService::snapshotTask(const string &taskId) const
 void JZTaskService::onCliTaskEnd(const std::string &taskId, const Json::Value &result)
 {
     // 记录/计费/终态已由 cli 通信类落好; 这里做 SSE 终态 + 群聊回帖 + 挂起请求回包。
+    m_pendingIncremental.erase(taskId);
     settleTaskAccount(taskId);   // 号池: 成本/成败回填(要在 billing 算完之后)
     JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(taskId);
     if (rec)
@@ -942,6 +993,7 @@ void JZTaskService::onCliTaskFailed(const std::string &taskId, const std::string
                                     const std::string &error)
 {
     // 失败记录已由 cli 通信类落好; 这里只推 SSE 终态 + 补竞态窗口漏掉的插队消息。
+    m_pendingIncremental.erase(taskId);
     settleTaskAccount(taskId);   // 号池: 失败/超时也要结算(该冷却的冷却)
     JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(taskId);
     if (rec)
@@ -981,6 +1033,15 @@ void JZTaskService::onCliTaskEvent(const std::string &taskId, const std::string 
 
 void JZTaskService::failPendingTasksOf(const std::string &agentId, const std::string &error)
 {
+    // 掉线 agent 名下暂存的增量提交一并清掉, 避免泄漏
+    for (auto it = m_pendingIncremental.begin(); it != m_pendingIncremental.end(); )
+    {
+        JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(it->first);
+        if (!rec || rec->agentId == agentId)
+            it = m_pendingIncremental.erase(it);
+        else
+            ++it;
+    }
     for (auto it = m_ctx->taskWaiters.begin(); it != m_ctx->taskWaiters.end(); )
     {
         if (it->second.agentId != agentId)

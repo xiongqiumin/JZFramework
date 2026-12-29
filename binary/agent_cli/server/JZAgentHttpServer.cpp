@@ -497,6 +497,9 @@ void JZAgentHttpServer::wireModules()
             case JZCliEvent::KindTaskInputMiss:
                 m_chatMod->onHubTaskInputMiss(ev.taskId, ev.text);
                 break;
+            case JZCliEvent::KindContextMiss:
+                m_task->onHubContextMiss(ev.taskId);
+                break;
             case JZCliEvent::KindWorkspaceFiles:
             {
                 Json::Value v(Json::objectValue);

@@ -89,6 +89,7 @@ struct JZCliEvent
         KindTaskEnd,          // 正常收尾(已 recordEnd): SSE 终态 + 群聊回帖 + 挂起请求回包
         KindTaskFailed,       // 判失败(已 recordFail): SSE 终态(不群聊回帖)
         KindTaskInputMiss,    // cli 插队未命中: 终态后要补 recordContinue
+        KindContextMiss,      // cli 增量上下文未命中: 要补一次全量下发
         // ---- 其它 ----
         KindWorkspaceFiles,   // 工作区文件变动(cli 的尽力而为提示)
         KindFsResult,         // 远端文件操作回包: 载荷 = JZHubPackFsRes
@@ -240,6 +241,9 @@ public:
     std::string contextFile(const std::string &contextId) const;
     // 读整档合成结构: history 为空 = 没有可继续的上下文。业务侧只见结构, 不见 Json::Value。
     TaskContext loadContextFile(const std::string &contextId) const;
+    // 只读会话最后一条上下文指纹(增量提交优化): 不反序列化历史, 文件大时也只扫记录头。
+    // 返回空 = 没有可校验的指纹(新会话 / 已忽略指纹 / 存档损坏), 调用方应退回全量。
+    std::string loadContextHash(const std::string &contextId) const;
     // ctxHash 是"这条之后模型会看到的上下文指纹"(只落 CtxHash 记录, 不进历史)
     void applyContextMessage(const std::string &taskId, const ContextMessage &msg,
                              const std::string &ctxHash);

@@ -233,6 +233,22 @@ void JZHubPackTaskInputMiss::loadFromStream(JZDataStream &s)
     s >> taskId >> text;
 }
 
+// ---- contextMiss(cli -> server: 增量上下文未命中, 请全量推一次) ----
+int JZHubPackContextMiss::packetType() const
+{
+    return HubPack_contextMiss;
+}
+
+void JZHubPackContextMiss::saveToStream(JZDataStream &s) const
+{
+    s << taskId;
+}
+
+void JZHubPackContextMiss::loadFromStream(JZDataStream &s)
+{
+    s >> taskId;
+}
+
 // ---- taskInterrupt(server -> cli: 打断在跑任务, 下发收尾提示词) ----
 int JZHubPackTaskInterrupt::packetType() const
 {
@@ -496,5 +512,6 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackSearchConfig>(HubPack_searchConfig);
         m->registPack<JZHubPackKnowledgeReq>(HubPack_knowledgeReq);
         m->registPack<JZHubPackKnowledgeAck>(HubPack_knowledgeAck);
+        m->registPack<JZHubPackContextMiss>(HubPack_contextMiss);
     });
 }

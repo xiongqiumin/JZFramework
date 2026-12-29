@@ -815,6 +815,13 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         return;
     }
 
+    if (type == HubPack_contextMiss)
+    {
+        JZHubPackContextMiss *miss = (JZHubPackContextMiss *)pack.get();
+        { JZCliEvent e; e.kind = JZCliEvent::KindContextMiss; e.taskId = miss->taskId; sigEvent.emit(e); }
+        return;
+    }
+
     // 工作区文件变动(cli 的尽力而为提示): 不落任务记录, 转给 http 域按 userId 定向推网页
     if (type == HubPack_workspaceFiles)
     {
@@ -1331,6 +1338,55 @@ TaskContext JZAgentCliServer::loadContextFile(const string &contextId) const
         jzWarning() << "会话上下文跳过 " << to_string(badRecords).c_str()
                     << " 条无法识别的记录:" << path.c_str();
     return ctx;
+}
+
+string JZAgentCliServer::loadContextHash(const string &contextId) const
+{
+    // 增量提交优化: 只扫记录头找最后一条 CtxHash / CtxHashClear, 不反序列化历史消息。
+    if (m_ctxDir.empty() || contextId.empty())
+        return string();
+    const string path = contextFile(contextId);
+    ifstream ifs(path, ios::binary);
+    if (!ifs)
+        return string();
+    char magic[sizeof(kCtxMagic)];
+    uint32_t ver = 0;
+    ifs.read(magic, sizeof(magic));
+    ifs.read((char *)&ver, sizeof(ver));
+    if (!ifs || memcmp(magic, kCtxMagic, sizeof(kCtxMagic)) != 0 || ver != kCtxVersion)
+        return string();
+
+    string hash;
+    uint8_t type = 0;
+    uint32_t size = 0;
+    while (ifs.read((char *)&type, sizeof(type)) && ifs.read((char *)&size, sizeof(size)))
+    {
+        if (size > 1024 * 1024)
+            break;   // 单条记录异常大: 当作损坏尾记录, 停止扫描
+        if (type == CtxHash)
+        {
+            string payload(size, '\0');
+            ifs.read(&payload[0], size);
+            if (!ifs)
+                break;
+            JZByteArray ba(payload.data(), (int)payload.size());
+            JZDataStream s(&ba);
+            string h;
+            s >> h;
+            if (!s.isError())
+                hash = h;
+        }
+        else if (type == CtxHashClear)
+        {
+            hash.clear();
+            ifs.seekg(size, ios::cur);
+        }
+        else
+            ifs.seekg(size, ios::cur);
+        if (!ifs)
+            break;
+    }
+    return hash;
 }
 
 void JZAgentCliServer::applyContextMessage(const string &taskId, const ContextMessage &msg,

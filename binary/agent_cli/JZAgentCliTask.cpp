@@ -1903,6 +1903,7 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
         if (respond) respond(e);
         return;
     }
+    m_contextId = req.contextId;
     // 当前任务的群: 只有任务请求带 channelId(群聊派活)才有; 控制台/脚本任务为空 →
     // 群相关工具(group_info/call_bot)不给挂, file_sync 的 group 空间也会明确拒绝。
     // 这里是**唯一**来源 —— 所以群工具也只能在这里挂(setupAgent 时还不知道有没有群)。
@@ -2007,6 +2008,8 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     }
 
     // 续会话: 上游(server)把这条会话的对话快照带在 req.context 里 —— 没有就是新会话。
+    // 增量优化的命中/回退判断在 JZAgentCli::onHubTaskSubmit 完成: 命中时本地缓存已灌进
+    // req.context, 未命中则回 contextMiss 让 server 全量重发, 所以这里拿到的总是完整快照。
     // 任务对象是一次性的(每任务新建), 所以历史必须显式灌进来, 不能指望对象里残留上一轮。
     // 紧接着做**上下文校验**(放在这里而不是后面: 还没置 m_busy / 还没发任何事件, 失败可以
     // 像"空任务"一样干净地回包):
@@ -2643,6 +2646,10 @@ void JZAgentCliTask::onLLMHistory(std::shared_ptr<LLMHistory> h)
     jz_hub::TaskEventData d;
     d.context_history = JZOptional<jz_hub::ContextMessage>::Some(contextMessageFromHistory(*h));
     d.contextHash = m_agent ? m_agent->contextHash() : std::string();
+    // 同步落 cli 本地缓存(与 server ctx bin 同源同格式): 增量提交时先查它,
+    // 命中即省掉 server 全量读盘 + 大包下发。contextId 为空(HTTP/评测任务)则不缓存。
+    if (m_cli && !m_contextId.empty() && d.context_history.isSome())
+        m_cli->m_contextCache.appendMessage(m_contextId, d.context_history.value(), d.contextHash);
     pushEvent("context_history", d);
 }
 

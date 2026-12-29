@@ -679,6 +679,15 @@ void JZHubLink::sendTaskInputMiss(const string &taskId, const string &text)
     sendPack(&miss);
 }
 
+void JZHubLink::sendContextMiss(const string &taskId)
+{
+    if (!m_client || !m_online || taskId.empty())
+        return;
+    JZHubPackContextMiss miss;
+    miss.taskId = taskId;
+    sendPack(&miss);
+}
+
 void JZHubLink::sendTaskEnd(const string &taskId, const jz_hub::TaskEndResult &result)
 {
     if (!m_client || !m_online)

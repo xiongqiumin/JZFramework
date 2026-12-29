@@ -123,6 +123,7 @@ public:
     
     int32_t remoteTaskId;
     bool isFinish;
+    std::string error;   // 失败原因(数据阶段对端读/写失败), 成功时为空
 };
 
 class JZFRAMEWORK_API JZNetFileTask
@@ -208,6 +209,11 @@ public:
     void removeRoutesOfConn(uint64_t conn);  // 按连接句柄清本端点路由(断链时)
     static const int64_t kSpaceEndpointId = -1;
 
+    // startTask 返回空时的原因(本地文件不存在 / 目录不存在 / md5 算不出等)。
+    // 调用方拿不到 task 就只剩"启动失败"一句, 排查时看不出是哪一条, 故留这个原因串。
+    // ⚠ 只在最近一次 startTask 返回后有效; 下次调用即被清掉。
+    std::string lastError() const { return m_lastError; }
+
 	void setRootDir(std::string path);
     std::string rootDir() const;
 
@@ -258,8 +264,6 @@ protected:
     void sayHello(const Route &to);
     // 本端 id 变更(helloAck 下发)后, 向所有已知连接重播一次 Hello
     void resayHello();
-    // 把一条新学到的路由同步给进程内所有实例, 返回是否为新增
-    static bool learnRoute(int64_t dstId, const Route &r);
 
 	JZNetFileTaskPtr startTask(int64_t dstId, FileTaskType req_type,std::string localUrl, std::string remoteUrl);
     void taskFinish(int task_id, JZNetFileTask::Status status, bool send_error = true);
@@ -272,7 +276,8 @@ protected:
 	std::string m_path;
 	PathPolicy m_pathPolicy;
 	int m_taskId;
-	int m_eachRoundSize;
+    int64_t m_eachRoundSize = 128 * 1024;   // 单个文件数据包的最大载荷(与 JZFile::read 同为 int64_t)
+    std::string m_lastError;                // startTask 返回空时的原因, 见 lastError()
 
     std::shared_ptr<RouteStore> m_store;   // 本逻辑端点共享的路由表 + 本地 id
 };

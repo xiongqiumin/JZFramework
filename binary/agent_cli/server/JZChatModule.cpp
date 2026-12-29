@@ -3762,15 +3762,13 @@ string JZChatModule::chatGroupPreamble(const string &channelId,
               "(无参数, 群由当前任务决定)。**每轮都重新查**: 群名/简介/文件随时可能被改, "
               "历史里上一次 group_info 的结果已经过期, 不要拿它当现值, 也不要去翻本机文件/数据库猜。\n";
     // 群文件: 只有 remote 前缀和"链接怎么拼"是固定的; 具体域名/挂载点从 group_info 拿。
-    prompt += "群文件: file_sync 的 remote 是群空间内相对路径（如 "
+    // bot 任务的工具是 bot_file(只作用于当前群空间), 没有 space 参数, 也够不到公共空间或节点。
+    prompt += "群文件: bot_file 的 remote 是群空间内相对路径（如 "
               + m_srv->fs()->chatSpaceRemoteBase() + "report.html）; 交付文件时下载链接 = group_info 返回的 "
               "fileSpace.downloadBase + <remote>, 要写成完整 http 地址（别写成站内相对路径）。\n";
-    // 公共空间: 不绑群、任何任务(含控制台/脚本)都能读写, 跨群/跨会话中转文件就靠它
-    prompt += "需要跨群/跨会话中转文件时用公共空间: file_sync 加 space=public"
-              "（不绑群, 任何任务都能读写; 下载链接同样按 group_info 的口径拼）。\n";
-    // 链接一律照抄工具返回: file_sync push_* 的成功回包末尾就带"下载链接",
+    // 链接一律照抄工具返回: bot_file push_* 的成功回包末尾就带"下载链接",
     // 域名/挂载点随部署变, 让模型自己拼就会拼出点不开的死链。
-    prompt += "file_sync push_* 成功后回包里带下载链接, **照抄它**写进答复"
+    prompt += "bot_file push_* 成功后回包里带下载链接, **照抄它**写进答复"
               "（前端会把它渲染成图片/播放器）。\n";
     return prompt;
 }

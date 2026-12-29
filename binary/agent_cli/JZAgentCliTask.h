@@ -6,6 +6,7 @@
 #include <functional>
 #include <string>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "JZObject.h"
@@ -26,6 +27,7 @@ class JZProcess;
 class JZNodeLink;
 class JZAgentCli;
 class JZGoalAgent;
+class JZNetFileTrans;         // FileTrans 通道(定义在 JZNet/JZNetFileTrans.h)
 struct JZNetFileTaskResult;   // FileTrans 回执(定义在 JZNetFileTrans.h)
 
 // ---------------------------------------------------------------------------
@@ -322,22 +324,24 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// JZFileSyncTool —— 群文件空间同步工具(agent_cli 侧, 不走 ICodeToolHost)
+// JZFileSyncTool —— 文件传输工具(agent_cli 侧, 不走 ICodeToolHost)
 //
 // method:  push_file / pull_file / push_dir / pull_dir / push_dir_sync /
 //          pull_dir_sync / check_md5 / mkdir / rmdir / rmfile / list_dir
-// local:   本地相对路径(workspace 内; push/check_md5 用)
-// remote:  远端相对路径(群空间内, 禁 ../ 绝对路径; 工具自动拼当前群的 channelId 前缀)
+// local:   本机路径(相对工作区或绝对路径; push/pull/check_md5 用)
+// remote:  远端路径; 落在 server 公共空间时自动拼 "public/" 前缀, 落在节点时原样透传
+// host:    可选节点名; 留空 = server 公共空间, 填节点名 = 本机 ⇄ 该节点
 //
 // 同步语义: call 发起 FileTrans 任务后立即返回, 完成走 sigTaskFinished 信号回调
 // (task 侧 onPublishFinished 触发); 工具用 sigResult 回给 agent。list_dir 的结果
-// (相对路径列表)原样返回, push/pull 成功回产物在空间里的相对路径。
+// (相对路径列表)原样返回, push/pull 成功回结果说明。
 // ---------------------------------------------------------------------------
 class JZFileSyncTool : public JZAgentTool
 {
 public:
-    // groupOnly=true 即 bot_file: 工具名/描述换成 bot_file, space 固定当前群,
-    // 没有群的任务直接报错(不回退 public)。local 侧仍按工作区限制, 不放开区外读。
+    // groupOnly=true 即 bot_file: 工具名/描述换成 bot_file, 固定当前群空间,
+    // 没有群的任务直接报错(不回退 public), 也不碰节点; local 侧仍按工作区限制。
+    // groupOnly=false 即 file_sync: host 留空 = server 公共空间, host = 节点名 = 任意节点。
     explicit JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName = "file_sync",
                             bool groupOnly = false);
     virtual void call(const ToolCall &params) override;
@@ -345,7 +349,7 @@ public:
 private:
     void finish(const ToolCall &call, bool ok, const std::string &text);
 
-    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / channelId(不拥有)
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub / nodeLink 通道 / channelId(不拥有)
     bool m_groupOnly = false;
 };
 
@@ -547,8 +551,8 @@ protected:
     void pushEvent(const std::string &type, const jz_hub::TaskEventData &data);
 
     // FileTrans 完成信号: 触发对应 file_sync 工具的 done 回调。
-    // 结果用 JZNetFileTaskResult 一次带全; error 目前 file_sync 不区分, 留给 node_file 细化。
-    void onPublishFinished(const JZNetFileTaskResult &r);
+    // 结果用 JZNetFileTaskResult 一次带全; ft 用来区分 hub / 各 nodeLink 的通道(各自从 0 计 taskId)。
+    void onPublishFinished(JZNetFileTrans *ft, const JZNetFileTaskResult &r);
 
     JZAgentCli *m_cli = nullptr;      // 宿主(通信出口; 不拥有)
     JZCliConfig m_config;             // 进程配置的副本, 任务自足
@@ -572,10 +576,12 @@ protected:
     // 历史(还只在首轮给); 现在进 system prompt, 每轮都在、又不占对话历史。
     std::string m_groupContext;
 
-    // ---- server 文件空间(file_sync 工具) ----
-    // FileTrans taskId -> done(taskId, ok, ListDir 结果); 由 file_sync 工具注册、onPublishFinished 触发
-    std::map<int, std::function<void(bool, const std::vector<std::string> &)>> m_publishWaits;
-    bool m_publishConnected = false;                // FileTrans 完成信号是否已连
+    // ---- 文件传输(file_sync / bot_file 工具) ----
+    // (FileTrans 通道, taskId) -> done(ok, ListDir 结果, 失败原因);
+    // 由 file_sync 工具注册、onPublishFinished 触发。hub 与各 nodeLink 各自从 0 计 taskId, 必须带通道区分。
+    std::map<std::pair<JZNetFileTrans *, int>,
+             std::function<void(bool, const std::vector<std::string> &, const std::string &)>> m_publishWaits;
+    std::set<JZNetFileTrans *> m_publishConnectedFts;   // 已连 sigTaskFinished 的通道(去重)
 
     // ---- 任务池状态 ----
     std::string m_taskId;             // 控制面任务 id; HTTP 任务为空

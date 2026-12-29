@@ -615,7 +615,7 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
                           a.get("path", "").asString() +
                           " (" + a.get("mime", "").asString() + durBuf + sizeBuf + ")";
         }
-        mediaBlock += "\n需要内容时请自己用工具获取(公共空间 space=public, 例如 file_sync pull 下来再分析),"
+        mediaBlock += "\n需要内容时请自己用工具获取(公共空间: file_sync pull 下来再分析),"
                       " 不要凭空猜测里面有什么。";
         prompt += mediaBlock;
     }

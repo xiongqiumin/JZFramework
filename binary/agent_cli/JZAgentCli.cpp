@@ -1163,7 +1163,7 @@ void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
         link->connectToNode();
     }
 
-    // 任务层按 m_config.nodes 决定挂不挂 remote_ssh / node_file: 下一个任务就生效
+    // 任务层按 m_config.nodes 决定挂不挂 remote_ssh: 下一个任务就生效
     // (改配置时正在跑的会话不受影响, 它手里的工具已按旧清单建好)
     m_config.nodes = want;
 

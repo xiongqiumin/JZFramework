@@ -449,7 +449,7 @@ JZVirtualTerminal *JZAgentNode::linkTerm(uint64_t conn, const std::string &sessi
 // 这正是 shell 的语义: 终端没了, 前台任务跟着死, 不做断线续跑。
 void JZAgentNode::dropLinkClient(uint64_t conn)
 {
-    // 这条连接在途的文件传输全部判失败 + 清经它可达的路由(否则对端 node_file 会一直等回包)
+    // 这条连接在途的文件传输全部判失败 + 清经它可达的路由(否则对端会一直等回包)
     m_fileTrans.closeConn(conn);
     m_fileTrans.removeRoutesOfConn(conn);
 

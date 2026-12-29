@@ -738,7 +738,7 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         sendPack(conn, &ack);
 
         // 模型清单 / 节点清单 / bot 包都先于任何任务下发: cli 建好连接后才有模型可跑,
-        // 任务里才会有 remote_ssh/node_file, bot 目录也才会是"已部署"的那份
+        // 任务里才会有 remote_ssh, bot 目录也才会是"已部署"的那份
         pushLlmConfig(agent->agentId);
         pushSearchConfig(agent->agentId);
         pushNodeConfig(agent->agentId);
@@ -911,7 +911,7 @@ void JZAgentCliServer::loadTaskStore(const std::string &dataDir)
     // 群文件空间根: <dataDir>/spaces。bot 推送的产物按 <channelId>/... 落在这里。
     const std::string spacesDir = dataDir + "/spaces";
     dir.mkpath(spacesDir);
-    // 公共空间先建好: 否则 server 刚起来时 file_sync list_dir(public, ".") 会因目录不存在而失败。
+    // 公共空间先建好: 否则 server 刚起来时 file_sync list_dir(remote=".") 会因目录不存在而失败。
     dir.mkpath(spacesDir + "/" + kChatPublicSpaceId);
     m_fileTrans.setRootDir(spacesDir);
     // 群空间就是根沙箱: 显式配策略(读 current rootDir), 不走"没配就回落 rootDir"的兼容路径。

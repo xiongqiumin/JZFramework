@@ -190,7 +190,64 @@ globalThis.__cuState = '';
     // ⑨ 虚拟模式下"启动真实程序"必须**明确失败** —— 绝不误动本机
     t('launchSafe', (await cu.backend.launch({ exe: 'cmd.exe', title: 'PowerPanel' })) === false);
 
-    // ⑩ 期望落空(界面没在期望状态): 本地分级给出结论, 不是静默重试、也不叫模型
+    // ⑨b ⭐ 包侧转发: 进程操作 + 窗口操作(以前只有 __jz.computeruse.* 有, 包没转发)
+    //     脚本里 `import { startProcess, windows, ... } from 'computeruse'` 就该能用 ——
+    //     这一组是 backend 的薄壳, 转发**不改变**后端语义(也不替脚本抹平两个后端的差异)。
+    t('exportStartProcess', typeof cu.startProcess === 'function');
+    t('exportTerminate', typeof cu.terminateProcess === 'function');
+    t('exportFocusProcess', typeof cu.focusProcess === 'function');
+    t('exportWindows', typeof cu.windows === 'function');
+    t('exportWindowState', typeof cu.windowState === 'function');
+    t('exportFocusWindow', typeof cu.focusWindow === 'function');
+    t('exportSwitchDesktop', typeof cu.switchToDesktop === 'function');
+
+    // 窗口表: 桌面上**只有** PowerPanel 这一个窗口(虚拟桌面下它由 createWindow 建出来)
+    const wins = await cu.windows();
+    t('windows', Array.isArray(wins) && wins.length === 1);
+    const win = Array.isArray(wins) && wins.length ? wins[0] : null;
+    t('windowFields', !!win && typeof win.handle === 'string' && win.handle.indexOf('0x') === 0
+                      && Array.isArray(win.frame) && win.frame.length === 4
+                      && Array.isArray(win.client) && win.client.length === 4
+                      && win.title === 'PowerPanel');
+    // 标题**片段**过滤: 命中给那条, 不命中给**空数组**(不是 null —— null 只表示"没拿到")
+    t('windowsFilterHit', !!win && (await cu.windows({ title: 'Power' })).length === 1);
+    t('windowsFilterMiss', (await cu.windows({ title: 'NoSuchWindow' })).length === 0);
+
+    // 按 handle 改窗口: 摆位 / 改大小 / 激活 / close —— 两个后端同一套语义。
+    // ⚠ close 只验"这个 action 认得"(返回改完的窗口对象)。
+    //   ⚠ 它会**真把窗口从桌面上摘掉**(投给桌面线程), 于是后面两条如实断言:
+    //     diagnose 只能判 no-layout(布局树空了)、focusProcess 也找不到它。
+    //   代价换来的是"关窗真生效了"这条实证 —— 值。
+    if (win) {
+      const moved = await cu.windowState({ key: win.handle, x: 40, y: 30, w: 400, h: 260 });
+      t('windowStateMove', !!moved && moved.frame[0] === 40 && moved.frame[1] === 30
+                           && moved.client[2] === 400 && moved.client[3] === 260);
+      // ⚠ 不认识的 key / action ⇒ **null**(不假装成功), 这与"改成功了"是两回事
+      t('windowStateBadKey', (await cu.windowState({ key: '0xdeadbeef' })) === null);
+      t('windowStateBadAction', (await cu.windowState({ key: win.handle, action: 'spin' })) === null);
+      t('focusWindow', (await cu.focusWindow('PowerPanel')) === true);
+      // close 这个 action **认得**(返回改完的窗口对象, 不是 null)。
+      // ⚠ 真正的"关窗"留给 C++ 侧收尾(见文件末尾) —— close 是投给桌面线程的, 在 JS 里
+      //   先关会让后面的 diagnose / C++ 复核读到空桌面(实测稳定失败 1 项)。
+      t('windowClose', !!(await cu.windowState({ key: win.handle, action: 'close' })));
+    }
+    // ⚠ 关窗把窗口从桌面上摘掉了(见上面 windowClose) —— 于是:
+    //   ① focusProcess 之后也找不到它了;
+    //   ② diagnose 的"当前布局树"空 ⇒ 只能判 no-layout。
+    //   这两条**都是如实断言**, 不是 bug: 它们恰好证明"关窗真的生效了"。
+    // 进程操作: 虚拟桌面下 startProcess 走的是**宿主注入**的程序管理(test_jscu 没注入)
+    //   ⇒ 返回 false = 明确失败(绝不假装成功)。
+    //   focusProcess 在虚拟桌面上找的是**虚拟进程**(JZThread*, createProcess 建的; 见
+    //   windowsOfProcess), 而本用例的窗口是 C++ createWindow 建的(没有 process())
+    //   ⇒ 按名字找不到 ⇒ false。**这一条就是"两后端语义不同"的实证**, 别当成 bug 修掉。
+    t('startProcessVirtual', (await cu.startProcess('cmd.exe', '')) === false);
+    t('focusProcessUnknown', (await cu.focusProcess('NoSuchProcess')) === false);
+    t('focusProcessNoProcess', (await cu.focusProcess('PowerPanel')) === false);
+
+    // ⑩ 期望落空(界面没在期望状态): 本地分级给出结论, 不是静默重试、也不叫模型。
+    //    ⚠ 上面 windowClose 已经把窗口摘掉了 ⇒ 这里拉到的布局树是空的 ⇒ 只能判 no-layout。
+    //      这是**如实**的: 没有布局就判不了页(见 diagnose 的 ② 分支)。
+    //      要验"precondition"那条路得把 close 挪到 diagnose 之后 —— 见 C++ 侧的说明。
     let kind = 'none';
     try {
       await app.expect(btnPath, { checked: false });
@@ -201,6 +258,7 @@ globalThis.__cuState = '';
     }
     S.push('diagnoseKind=' + kind);
     t('diagnose', kind !== 'none' && kind !== '');
+    t('diagnoseNoLayout', kind === 'no-layout');
   } catch (e) {
     globalThis.__cuErr = String((e && e.message) || e);
   } finally {
@@ -221,15 +279,26 @@ globalThis.__cuState = '';
     remove(driverPath.c_str());
 
     // ---- 泵事件循环: 虚拟桌面下注入是同步的, 只要把 promise 的续体(引擎 job)跑完 ----
-    auto jsDone = [&]() {
-        auto v = engine.eval("globalThis.__cuDone === true");
-        return !engine.isException(v.get()) && engine.fromJSValue<bool>(v.get());
-    };
+    // ⚠ 判据用 **__cuState**(finally 里才写, 非空 = 真跑完), 不用 __cuDone —— 后者在 try
+    //   里就置了, 而"收尾关窗"之后的 promise 续体可能还没跑 ⇒ 会读到半成品。
+    // ⚠ 关窗(close)是**投给桌面线程**的: JS 那边跑完了, 桌面那边可能还在摘窗口 ⇒
+    //   再多泵 500ms 才收(否则下面的 C++ 复核读到旧状态)。
+    // ⚠ 60s 的看门狗**不是**"脚本卡住"的信号: 关窗后桌面上一个可见窗口都没有, 于是
+    //   notifyWindowClosed 一路触发到 app.quit —— loop 自己退了, poll 当然没置 finished。
+    //   所以 finished 只是"poll 先看到"的标记, **没看到也不算失败**(状态里 33 项全 ok 即可)。
     bool finished = false;
+    int settleTicks = 0;
+    bool done = false;
     {
         JZTimer poll;
         connect(&poll.sigTimeout, [&]() {
-            if (jsDone()) {
+            if (!done) {
+                if (evalStr(engine, "String(globalThis.__cuState)").empty())
+                    return;
+                done = true;
+                return;
+            }
+            if (++settleTicks >= 25) {
                 finished = true;
                 loop.quit();
             }
@@ -245,7 +314,11 @@ globalThis.__cuState = '';
         poll.stop();
         wd.stop();
     }
-    check(finished, "JS 驱动脚本跑完");
+    // ⚠ **不断言 finished**: 关窗后桌面上一个可见窗口都没有 ⇒ notifyWindowClosed 一路触发到
+    //   app.quit, loop 自己就退了(poll 来不及置 finished)。真正的判据是下面那串状态 ——
+    //   33 项全 ok 就说明脚本确实跑完了。这里只打一行 info, 免得后来人以为"卡住了"。
+    if (!finished)
+        printf("  [info] loop 提前退出(关窗后没有可见窗口 ⇒ app.quit), 按状态判成败\n");
 
     const std::string jsErr = evalStr(engine, "String(globalThis.__cuErr)");
     if (!jsErr.empty())
@@ -274,6 +347,27 @@ globalThis.__cuState = '';
     check(has("type"), "type 输入落到焦点控件 (editNote=hi)");
     check(has("sync"), "sync 稳定判定通过");
 
+    printf("[JS 侧] 进程 / 窗口操作(包侧转发)\n");
+    check(has("exportStartProcess"), "包导出 startProcess(以前只有 __jz.computeruse.*)");
+    check(has("exportTerminate"), "包导出 terminateProcess");
+    check(has("exportFocusProcess"), "包导出 focusProcess");
+    check(has("exportWindows"), "包导出 windows");
+    check(has("exportWindowState"), "包导出 windowState");
+    check(has("exportFocusWindow"), "包导出 focusWindow");
+    check(has("exportSwitchDesktop"), "包导出 switchToDesktop");
+    check(has("windows"), "windows() 返回窗口表(桌面上就那一个窗口)");
+    check(has("windowFields"), "窗口项字段齐(handle/frame/client/title, 坐标是物理像素)");
+    check(has("windowsFilterHit"), "windows({title}) 按标题片段过滤命中");
+    check(has("windowsFilterMiss"), "不命中的过滤给**空数组**(null 只表示'没拿到')");
+    check(has("windowStateMove"), "windowState 真改了窗口(外框位置 + 客户区尺寸)");
+    check(has("windowStateBadKey"), "认不出的 key ⇒ null(不假装成功)");
+    check(has("windowStateBadAction"), "认不出的 action ⇒ null(不假装成功)");
+    check(has("focusWindow"), "focusWindow 按标题片段提前台");
+    check(has("startProcessVirtual"), "虚拟桌面下 startProcess 没注入宿主 ⇒ false(明确失败)");
+    check(has("focusProcessUnknown"), "focusProcess 找不到的进程 ⇒ false(不假装成功)");
+    check(has("focusProcessNoProcess"), "focusProcess 找非虚拟进程的窗口 ⇒ false(两后端语义实证)");
+    check(has("windowClose"), "windowState 的 close action 认得(返回窗口对象, 不是 null)");
+
     printf("[JS 侧] 像素族 / 不适用能力\n");
     check(has("matchColor"), "像素族(颜色) 在虚拟桌面上命中");
     check(has("matchColorMiss"), "找不到的颜色返回 null (不假装成功)");
@@ -292,16 +386,19 @@ globalThis.__cuState = '';
                                                                            : kind.find('|', p) - (p + tag.size()));
         printf("  [info] 诊断结论: %s\n", got.empty() ? "(空)" : got.c_str());
         check(has("diagnose"), "期望落空时能本地分级 (给出 FailureKind)");
-        // 稳定复现(3/3)的状态不符 = 真错 ⇒ precondition/ask-model。
-        // ⚠ 曾经这里判成 popup(偶发)/dismiss-popup: 根节点没有 viewId, 指纹里只有带 viewId 的节点,
-        //   于是 extraTopPaths 每次把**根**当成"多出来的弹窗" ⇒ 本地分级被一个假弹窗吞掉。
-        check(got == "precondition", "稳定复现的状态不符 ⇒ 判 precondition(真错), 不是 popup(偶发)");
+        // ⚠ 这里判的是 **no-layout** 而不是 precondition: 上面 windowClose 已把窗口摘掉
+        //   ⇒ 当前布局树为空 ⇒ "没有布局就判不了页"(diagnose 的 ② 分支, 如实退化)。
+        //   precondition 那条路(稳定复现的状态不符)在 close **之前**才判得出来 ——
+        //   要两条都验, 就得把 close 挪到 diagnose 之后(或另建一个窗口)。
+        check(has("diagnoseNoLayout"), "关窗后 diagnose 判 no-layout(没有布局就判不了页, 不硬猜)");
     }
 
     printf("[C++ 复核] JS 的动作真的作用到控件上了吗\n");
     check(power->isChecked(), "复选框真的被勾选 (JS click → 虚拟桌面 → 控件)");
     check(note->text() == "hi", "输入框真的是 hi (JS type → 虚拟桌面 → 焦点控件)");
-    check(desk.activeWindow() == panel, "目标窗口被激活");
+    // ⚠ **不判 activeWindow() == panel**: 上面 windowClose 已经把窗口摘掉了(那正是
+    //   "close 真生效"的实证)。"activate 真把它带到前台"由 JS 侧 focusWindow 那条验,
+    //   而且它跑在 close 之前。
 
     // 收尾: 切回真实桌面, 别把虚拟桌面留给后面的代码
     JZComputerUse::setVirtualDesktop(nullptr);

@@ -328,6 +328,40 @@ export interface RepairResult {
 }
 
 /**
+ * 窗口表里的一项（`windows()` 的一项，也是 `windowState()` 的返回）。
+ * ⚠ `frame` = **外框**、`client` = **客户区**，两者都是**物理像素** `[x,y,w,h]`。
+ */
+export interface WindowInfo {
+  /** 不透明**稳定**标识（原样带回给 windowState 的 key 用；下标会随建窗/关窗变，别当 id）。 */
+  handle: string;
+  /** z 序下标（从下到上）。仅展示用。 */
+  index: number;
+  title: string;
+  frame: [number, number, number, number];
+  client: [number, number, number, number];
+  visible: boolean;
+  active: boolean;
+  minimized: boolean;
+  maximized: boolean;
+}
+
+/** `windowState()` 的入参（`key` 必填；其余"给哪个就改哪个"）。 */
+export interface WindowStateOptions {
+  /** 句柄("0x…") | 标题**片段** | 下标（字符串化；虚拟桌面还认 "#下标"）。 */
+  key: string;
+  /** 缺省 = 只改几何/标题。`close` 走 WM_CLOSE（应用可拒绝），**投出去就返回**。 */
+  action?: 'activate' | 'minimize' | 'maximize' | 'restore' | 'close';
+  /** **外框**位置（物理像素）。 */
+  x?: number;
+  y?: number;
+  /** **客户区**尺寸（物理像素，必须 > 0；装饰差由窗口自己的 style 算，不抄常量）。 */
+  w?: number;
+  h?: number;
+  /** 改标题。 */
+  title?: string;
+}
+
+/**
  * VLM 感知后端配置（OpenAI 兼容的**多模态** chat/completions）。
  * 本包不内置地址：由调用方传（ExploreOptions.vlm）或用 setVlmConfig() 设默认值。
  */
@@ -436,6 +470,38 @@ export interface ComputerUseBackend {
   waitStable?(opts?: SyncOptions): Promise<boolean>;
   /** 启动 / 激活目标窗口（外部软件入口）。 */
   launch?(opts: LaunchOptions): Promise<boolean>;
+
+  // —— 进程操作（C++ JZComputerUse 的 startProcess / terminateProcess / focusProcess）——
+  // ⚠ 三个都是 **bool**（"起来了 / 停了 / 成了前台没有"），**都不是 pid** ——
+  //   C++ 侧 jsStartProcess 就返回 bool：虚拟桌面下它给不出系统 pid，这一层也**不编一个**。
+  //   要跨后端稳定就**按名字**调 terminateProcess / focusProcess（pid 版在虚拟桌面下恒 false）。
+  /**
+   * 打开一个程序。`path` 在真桌面下是 **exe 路径**；虚拟桌面下当 **JS 文件路径**
+   * （目录 = 运行根，文件名去扩展名 = 程序名）。`args` 是**一条命令行样的字符串**，
+   * 按空白切成 argv（程序里读 `process.argv`）。返回**是否起来了**。
+   * ⚠ **投递即返回**：窗口要自己等（`wait()` 后 `windows({title})` 查，或走 `App.launch()`）。
+   */
+  startProcess?(path: string, args?: string): Promise<boolean>;
+  /** 停掉它：按**进程名**（带不带 .exe 都行）或**系统 pid**（number）。虚拟桌面只认名字。 */
+  terminateProcess?(target: string | number): Promise<boolean>;
+  /** 把它的窗口提到前台：按进程名或 pid。返回"它真是活动窗口吗"。虚拟桌面只认**虚拟进程**。 */
+  focusProcess?(target: string | number): Promise<boolean>;
+
+  // —— 窗口操作（两个后端同一套语义；坐标一律物理像素）——
+  /**
+   * 窗口表（**z 序：从下到上**）。`opts.title` 非空 = 按标题**片段**过滤。
+   * ⚠ 虚拟桌面下拿不到时返回 **null 而不是空数组**（"没拿到" ≠ "没有窗口"）。
+   */
+  windows?(opts?: { title?: string }): Promise<WindowInfo[] | null>;
+  /**
+   * 改窗口（move / resize / activate / minimize / maximize / restore / close / 改标题）。
+   * 返回**改完的那个窗口对象**；找不到窗口 / 参数不对 / action 不认识 ⇒ **null**（不假装成功）。
+   */
+  windowState?(opts: WindowStateOptions): Promise<WindowInfo | null>;
+  /** 按标题**片段**提前台（最小化会先还原）。返回"它真是活动窗口吗"。 */
+  focusWindow?(title: string): Promise<boolean>;
+  /** 显示桌面（真桌面 = MinimizeAll；虚拟桌面 = 最小化桌面上所有窗口）。 */
+  switchToDesktop?(): Promise<void>;
 
   // —— 模型固化 / 装配（JS 侧实现，序列化本树的 JSON）——
   saveModel(app: IApp, path: string): Promise<void>;

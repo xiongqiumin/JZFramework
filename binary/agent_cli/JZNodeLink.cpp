@@ -657,12 +657,22 @@ JZRemoteSshTool::JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)
 static string formatRun(const string &node, const JZNodeLink::ExecResult &r)
 {
     string text = "[node " + node + "] ";
-    if (r.ok)
-        text += "exit=0";
-    else if (r.timedOut)
+    if (r.timedOut)
         text += "超时";
-    else
+    else if (!r.ok)
         text += "失败" + (r.exitCode >= 0 ? ("(exit=" + to_string(r.exitCode) + ")") : string());
+    else if (r.exitCode == 0)
+        text += "exit=0";
+    else if (r.exitCode > 0)
+    {
+        // 与本地 terminal_run 同一口径(2026-12-29 起): 命令跑完了、只是退出码非 0
+        // (无匹配 / 测试失败 / 语法错) **不算工具失败** —— 首行照旧 exit=0, 后面附一行
+        // 中性的 `[退出码 N]`。模型看得到退出码, 但不会把一条正常执行的命令读成
+        // "工具调用失败了"(grep 0 匹配退出 1 就是典型)。
+        text += "exit=0\n[退出码 " + to_string(r.exitCode) + "]";
+    }
+    else
+        text += "exit=?";     // 没有退出码(节点没回 / 结果未知), 看 error
     if (r.durationMs > 0)
         text += " " + to_string(r.durationMs) + "ms";
     if (!r.cwd.empty())

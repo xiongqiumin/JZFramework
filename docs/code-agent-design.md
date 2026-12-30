@@ -143,9 +143,9 @@
 
 ```
 terminal_run  前台:  <stdout/stderr 按到达顺序合并的原始字节>
-                     [错误] <原因>       ← 仅当非正常结束（非 0 退出码 / 超时被杀）
+                     [退出码 N]              ← 仅当命令层退出码非 0（**不算**工具失败）
+                     [错误] <原因>       ← 仅当非正常结束（取消 / 超时被杀 / 解释器没起来）
                      [提示] <参数被改写> ← 仅当 timeout_ms 被钳到上限 / background 忽略 timeout_ms
-terminal_run  后台:  已后台启动(不等它结束, 不设超时) / [run_id] <id> / 用法一行
 terminal_run  被拒:  一行原因（没有进程、没有回包体）
 terminal_query:      [run_id] <id>  [running|done]  exit=…  pid=…  [后台]  已运行 Ns
                      [command] <命令原文>
@@ -155,6 +155,11 @@ terminal_query:      [run_id] <id>  [running|done]  exit=…  pid=…  [后台] 
 
 - `[错误]` 这行**不能省**：`isOk` **不进模型上下文**（`JZAgent` 的 Tool 消息只发 `content`，见 `JZAgent.cpp:1620-1624`），
   不写它模型就无从知道命令失败了（只会看到一段或空白的输出）。
+- `[退出码 N]` 与 `[错误]` 是**两件事**（2026-12-29 分层，2026-12-30 补齐 remote_ssh）：
+  退出码非 0 = 命令跑起来了、只是结果非 0（grep 无匹配、测试失败、语法错）⇒ 不算工具失败，
+  附一行中性的 `[退出码 N]`；取消 / 超时强杀 / 解释器没起来才是工具层失败（`[错误]`）。
+  远端 `remote_ssh` 走同一条链路：`RunCallback` 多带 `exitCode`，`JZAgentNode` 填进
+  `JZNodePackExecResult::exitCode`，cli 的 `formatRun` 首行写 `exit=0` + `[退出码 N]`。
 - 前台**不回** `run_id` / `cwd`：后台才有 `run_id`（它曾是已删除的 `terminal_query` 的唯一凭据）。
 
 **上限：只留"防爆阀"，不留"挑拣器"**（待定，见下）

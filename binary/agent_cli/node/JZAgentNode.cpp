@@ -602,11 +602,13 @@ void JZAgentNode::runLinkExec(uint64_t conn, const std::string &session, const s
                               const std::string &command, const std::string &cwd, int timeoutMs,
                               bool background)
 {
+    // 命令被拒/终端不可用: 属于工具层失败(exitCode 留 -1 = "没有退出码")
     auto fail = [this, conn, &runId](const std::string &why)
     {
         JZNodePackExecResult res;
         res.runId = runId;
         res.ok = false;
+        res.exitCode = -1;
         res.error = why;
         sendLinkResult(conn, res);
     };
@@ -666,7 +668,7 @@ void JZAgentNode::runLinkExec(uint64_t conn, const std::string &session, const s
     // ⚠ 不捕获 term: 连接断开时终端会被销毁, 回调可能晚一步到, 拿指针就是野指针。
     //   需要 cwd 就从"连接/会话还在不在"里查。
     auto cb = [this, conn, session, runId, startMs, finished, background]
-              (bool ok, const std::string &output, const std::string &error)
+              (bool ok, const std::string &output, const std::string &error, int exitCode)
     {
         if (*finished)
             return;
@@ -699,6 +701,10 @@ void JZAgentNode::runLinkExec(uint64_t conn, const std::string &session, const s
         JZNodePackExecResult res;
         res.runId = runId;
         res.ok = ok;
+        // ⚠ 退出码要真填: 以前这里一直是 -1, cli 的 formatRun 于是永远打印
+        //   "失败"(没有 exit=…), 模型看不到 127/1/2 这些真实退出码。
+        //   命令层非 0 退出码**不算工具失败**(ok 仍为 true, 见 finishRun 的分层说明)。
+        res.exitCode = exitCode;
         res.durationMs = JZDateTime::currentMSecsSinceEpoch() - startMs;
         if (!background)
             res.output = cutExecOutput(output);
@@ -733,6 +739,7 @@ void JZAgentNode::runLinkExec(uint64_t conn, const std::string &session, const s
         JZNodePackExecResult res;
         res.runId = runId;
         res.ok = false;
+        res.exitCode = -1;
         res.error = ret.errorMessage();
         res.cwd = term->info().cwd;
         sendLinkResult(conn, res);

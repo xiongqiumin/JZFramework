@@ -394,7 +394,7 @@ bool JZVirtualTerminal::startRun(const string &command, int timeoutMs, const Run
         error = "这个终端同时只能跑一条命令: `" + m_tasks.front().command +
                 "` 还在跑。等它结束(或给命令设更短的 timeout_ms)再来";
         if (cb)
-            cb(false, string(), error);
+            cb(false, string(), error, -1);
         return false;
     }
 
@@ -603,7 +603,7 @@ bool JZVirtualTerminal::startRun(const string &command, int timeoutMs, const Run
     if (!ensureWorker(error))
     {
         if (cb)
-            cb(false, string(), error);
+            cb(false, string(), error, -1);
         return false;
     }
 
@@ -839,7 +839,9 @@ void JZVirtualTerminal::finishRun(int exitCode, const string &out,
 
     if (!finished)
         return;
-    finished(reason.empty(), text, reason);
+    // exitCode 一并回给上层: 远端(JZAgentNode -> cli -> remote_ssh)要拿它填结果包,
+    // 否则 cli 侧只能从 ok 猜"失败(exit=?)", 永远打印不出真实退出码。
+    finished(reason.empty(), text, reason, exitCode);
 }
 
 // ==========================================================================

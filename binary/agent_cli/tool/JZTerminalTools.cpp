@@ -80,7 +80,7 @@ void JZTerminalRunTool::call(const ToolCall &params)
 
     // 命令被拒时 run() 会**同步**回调一次(ok=false), 用它记一下, 免得下面再回一次结果。
     auto fired = std::make_shared<bool>(false);
-    auto cb = [this, params, fired, paramNote, term](bool ok, const string &out, const string &err)
+    auto cb = [this, params, fired, paramNote, term](bool ok, const string &out, const string &err, int exitCode)
     {
         // 同步那次(命令被拒)已经回过包了: 再 finish 一次就是重复回包
         if (*fired)

@@ -201,8 +201,10 @@ protected:
 // ---------------------------------------------------------------------------
 // JZRemoteSshTool —— 模型侧唯一的远端执行入口
 //
-//   remote_ssh(host, command, timeout_ms?) -> "exit=..时..\n<输出>"
+//   remote_ssh(host, command, timeout_ms?) -> "[node <名>] exit=0 <耗时>ms  cwd=..\n<输出>"
 //   （没有 action/session/cwd: 工作目录固定是节点工作区根, 执行无状态, cd/export 不跨命令保留）
+//   命令层退出码非 0 **不算工具失败**: 首行仍 exit=0, 另附一行 `[退出码 N]`
+//   (与本地 terminal_run 同一口径, 见 JZVirtualTerminal::finishRun)。
 //
 // 多台 node 靠 host(= 节点名, 必填)路由, 所以模型工具表里永远只有一条。
 // ---------------------------------------------------------------------------

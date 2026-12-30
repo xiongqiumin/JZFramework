@@ -28,7 +28,7 @@ public:
 
 private:
     void onRunDone(const Json::Value &id, bool ok, const std::string &out,
-                   const std::string &err);
+                   const std::string &err, int exitCode);
 
     JZTerminalPool *m_pool = nullptr;
     // 在跑的调用: call id -> 借到的那台终端(取消时精确停它, 不误伤别人的)

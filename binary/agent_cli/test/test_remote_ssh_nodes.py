@@ -15,13 +15,15 @@
 
 两种跑法:
   1. 默认 **mock 模型**(不联网、秒级、可进快速回归):
-     起一个假的 OpenAI 兼容服务, 按顺序回 5 轮 ——
+     起一个假的 OpenAI 兼容服务, 按顺序回 6 轮 ——
        ① tool_call remote_ssh(host=nodeA, command="cat secret.txt")
        ② tool_call remote_ssh(host=nodeB, command="printf '%s' '<内容>' > answer.txt")
        ③ tool_call remote_ssh(host=nodeB, command="printf 'one\\n' > bg.txt; (sleep 1; 追写第二行) &")
        ④ tool_call remote_ssh(host=nodeB, command="sleep 2; cat bg.txt")
-       ⑤ 最终回复 "done"
+        ⑤ tool_call remote_ssh(host=nodeB, command="grep -c zzz bg.txt")   ← 退出码非 0(grep 0 匹配)
+        ⑥ 最终回复 "done"
      ③~④ 覆盖"后台就是命令自己的 `&`"; 验证脚本断言 bg.txt 两行都在。
+     ⑤ 覆盖"命令层退出码非 0 **不算**工具失败": 回包里要能看到 `exit=1`(不是一句笼统的"失败")。
      它验证的是**本工程的链路**(协议 / 工具 / 验证循环), 不是模型能力。
   2. --real-llm: 用 <agent_cli 同目录>/test_llm.json 的真模型跑同一个任务(慢, 挂 llm 标签)。
 
@@ -279,6 +281,9 @@ def start_mock_llm(secret: str) -> tuple[ThreadingHTTPServer, str]:
         ("tool", {"host": "nodeB",
                   "command": "printf 'one\\n' > bg.txt; (sleep 1; printf 'two\\n' >> bg.txt) &"}),
         ("tool", {"host": "nodeB", "command": "sleep 2; cat bg.txt"}),
+        # 第 5 轮: 一条**退出码非 0**的命令(grep 0 匹配 -> exit 1)。
+        # 它必须仍然算"工具调用成功"(回包首行 exit=1), 而不是笼统的"失败"。
+        ("tool", {"host": "nodeB", "command": "grep -c zzz bg.txt"}),
         ("text", "done: secret 已搬运; 后台任务写入两行"),
     ]
     # 每轮发出去之前, 检查"上一轮的工具调用真的做成了"(见 MockLlm.expects)
@@ -286,6 +291,8 @@ def start_mock_llm(secret: str) -> tuple[ThreadingHTTPServer, str]:
         None, None, None,
         ["exit=0"],        # 上一轮 `&`: 启动即返回(已无 background 参数, 回包就是 exit=0)
         ["two"],          # 上一轮 cat bg.txt: 必须看到后台写的第二行
+        ["退出码 1"],       # 上一轮 grep: 退出码非 0 也要**照实回**(不是笼统的"失败"),
+                            # 且不把工具判成失败(首行仍 exit=0)
     ]
     MockLlm.failures = []
     MockLlm.hits = 0

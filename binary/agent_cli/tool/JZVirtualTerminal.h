@@ -82,8 +82,11 @@ public:
         int64_t lastActive = 0;  // 毫秒时间戳
     };
 
-    // 命令结果回调: ok=false 时 error 有原因(output 可能是已拿到的部分)
-    typedef std::function<void(bool ok, const std::string &output, const std::string &error)> RunCallback;
+    // 命令结果回调: ok=false 时 error 有原因(output 可能是已拿到的部分)。
+    // exitCode: shell 跑起来之后的命令退出码(工具层失败/取消/超时是 -1);
+    //   与 ok 分开传, 是因为"退出码非 0"不再等于"工具失败"(见 finishRun 的分层说明)。
+    typedef std::function<void(bool ok, const std::string &output, const std::string &error,
+                               int exitCode)> RunCallback;
 
     explicit JZVirtualTerminal(JZObject *parent = nullptr);
     ~JZVirtualTerminal() override;

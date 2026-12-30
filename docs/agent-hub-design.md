@@ -478,7 +478,12 @@ remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/
 ...
 ```
 
-前台失败时首行变成 `失败(exit=1)` 或 `超时`，并附 `error` 原因。`query` 的游标推进在 node 侧
+前台失败时首行变成 `失败(...)` 或 `超时`，并附 `error` 原因。
+**退出码非 0 不算失败**（2026-12-30 起与本地 `terminal_run` 对齐）：首行仍 `exit=0`，
+后面附一行中性的 `[退出码 N]`（`grep` 0 匹配退出 1 就是典型，不该被读成"工具调用失败"）。
+为此 `JZVirtualTerminal::RunCallback` 多带一个 `exitCode` 参数，`JZAgentNode` 也把它填进
+`JZNodePackExecResult::exitCode`（以前一直是 -1，cli 只能打印笼统的"失败"）。
+`query` 的游标推进在 node 侧
 （`advanceRunReadPos`），所以 `incremental=true` 轮询不会把同一段日志反复灌进上下文。
 **没有常驻 shell**，`cd`/`export` 不跨命令（与 node 现有语义一致，见 `JZAgentNode::buildInstructions`）。
 

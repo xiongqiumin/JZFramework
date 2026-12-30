@@ -101,13 +101,14 @@ public:
     virtual void loadFromStream(JZDataStream &s);
 
     std::string runId;
-    bool ok = false;          // 退出码为 0 且没超时
-    int exitCode = -1;
+    bool ok = false;          // 命令正常跑完了(取消/超时/被拒/解释器没起来才 false;
+                              // **退出码非 0 不影响它**, 退出码看 exitCode)
+    int exitCode = -1;        // 命令退出码; -1 = 没有退出码(被拒/没跑起来)
     bool timedOut = false;
     int64_t durationMs = 0;
     std::string cwd;          // 实际执行时的 cwd(给模型对齐相对路径)
     std::string output;       // 合并的 stdout/stderr(已按包上限裁剪)
-    std::string error;        // 被拒/起不来/超时/非零退出的原因
+    std::string error;        // 工具层失败原因(被拒/起不来/超时/取消); 命令自己的非 0 退出不写这里
     // true = 后台运行已**启动**(不是最终结果): 输出/退出码还没定(节点不保留运行记录)。
     bool started = false;
 };

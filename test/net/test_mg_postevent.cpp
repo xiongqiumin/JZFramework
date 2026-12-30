@@ -5,9 +5,12 @@
 // JZNet 比纯 mongoose 慢的主因。
 //
 // 角色对应:
-//   NetObj (继承 JZThread, 独立线程)  ~ JZNetThread: 跑 mg_mgr_poll, event() 处理 JZNetReqEvent(Net_Write) 并 mg_send
-//   AppObj (继承 JZObject, 主线程)    ~ JZNetObject: event() 处理 JZNetResEvent(读数据回显), 计数, new JZNetReqEvent 投递 + 唤醒
+//   NetObj (继承 JZThread, net 线程)  ~ JZNetThread: 跑 mg_mgr_poll, event() 处理 JZNetReqEvent(Net_Write) 并 mg_send
+//   task (JZTaskThread, 业务线程)     ~ JZNetObject 所在业务线程: main 把整套基准 setTask 进去跑,
+//                                      MySockClient/MySockServer/JZTimer 都在这个线程内构造/析构,
+//                                      event() 处理 JZNetResEvent(读数据回显), 计数, new JZNetReqEvent 投递 + 唤醒
 //   server 连接的 MG_EV_READ          ~ JZNetObject::onClientRead: new JZNetResEvent + jzApp->postEvent(appObj, res)
+//   main 线程只跑 jzApp->exec() 等退出, 不持有业务对象
 //
 // 编译: 见 CMakeLists.txt (test_mg_postevent)
 // 用法: ./test_mg_postevent [--time <ms>] [--port <port>] [--poll <ms>]
@@ -37,7 +40,7 @@ using namespace std;
 int JZNET_MAX_RECV = -1;
 #endif
 
-// 与 test_jz_tcp_cpp 一致: 1KB 负载 + 行尾 '\n' 分包
+// 与 test_mg_event.cpp 一致: 1KB 负载(1023 个 'A' + '\n')
 static const int kPayloadLen = 1024;
 static std::string g_payload;   // 初始化在 main
 
@@ -77,12 +80,13 @@ public:
 
     NetObj() : JZThread(nullptr)
     {
-        moveToThread(this);          // 自身事件在自己的线程处理
+        m_ownerThread = jzApp->currentThread();   // 构造所在线程(task), 退出时 move 回来
+        moveToThread(this);                       // 自身事件在自己的线程处理
         mg_log_set(MG_LL_ERROR);
         mg_mgr_init(&m_mgr);
         mg_wakeup_init(&m_mgr);
     }
-    ~NetObj() {}   // m_mgr 由 main 在 jzApp 存活期间显式释放, 避免析构时 postEvent 崩溃
+    ~NetObj() {}   // m_mgr 由 func 在 jzApp 存活期间显式释放, 避免析构时 postEvent 崩溃
 
     void wakeUpNet() { mg_wakeup(&m_mgr, 1, nullptr, 0); }
 
@@ -94,7 +98,9 @@ protected:
             mg_mgr_poll(&m_mgr, g_pollMs);
             processEvents();          // 处理 postEvent 过来的 ReqEvent
         }
-        moveToThread(jzApp->mainThread());
+        // move 过去了就要 move 回来: 在 net 线程内回到构造线程, 否则 task 线程析构时
+        // ~JZObject 的 cancelObjectTimers 会断言 currentThread() == m_thread
+        moveToThread(m_ownerThread);
     }
 
     virtual bool event(JZEvent *e) override
@@ -115,8 +121,17 @@ protected:
         }
         return JZThread::event(e);
     }
+
+    JZThread *m_ownerThread = nullptr;
 };
 JZ_OBJECT_IMPL(NetObj, JZThread)
+
+// 业务线程: JZTaskThread + setTask(同 JZShell 后台任务), 在任务里跑 exec() 处理 postEvent 与定时器
+class AppTaskThread : public JZTaskThread
+{
+public:
+    using JZTaskThread::exec;   // 供 setTask 的 lambda 启动本线程事件循环
+};
 
 class MySockClient : public JZObject
 {
@@ -152,15 +167,25 @@ public:
         if (ev == JZ_NET_EV_CONNECT)
         {
             jzDebug() << "JZ_NET_EV_CONNECT" << m_conn;
-            write(g_payload.data(),g_payload.size());
+            write(g_payload.data(), (int)g_payload.size());
         }
         else if (ev == JZ_NET_EV_CLOSE)
         {
         }
         else if (ev == JZ_NET_EV_READ)
         {
-            //jzDebug() << "JZ_NET_EV_READ";
-            write(g_payload.data(),g_payload.size());
+            // 与 test_mg_event.cpp 一致: 解析拷贝(模拟业务侧 str_fromUtf8 + find/substr/erase)
+            if (!event->binData.isEmpty())
+            {
+                std::string buf(event->binData.constData(), (size_t)event->binData.size());
+                size_t pos = buf.find('\n');
+                if (pos != std::string::npos)
+                {
+                    std::string line = buf.substr(0, pos);
+                    buf.erase(0, pos + 1);
+                }
+            }
+            write(g_payload.data(), (int)g_payload.size());
             if(isClient)
             {
                 g_sent++;
@@ -226,11 +251,16 @@ static void mg_thread_fn_real(mg_connection *c, int ev, void *ev_data)
         return;
     }
 
+    // 与真实 JZNetObject::mg_thread_fn 一致: POLL/WAKEUP/RESOLVE 在 net 线程本地处理, 不上送业务线程
+    // (每轮 mg_mgr_poll 都会对每个连接触发 MG_EV_POLL, 若全量 postEvent 会平白多出 ~80% 无效事件)
+    if (ev == MG_EV_POLL || ev == MG_EV_WAKEUP || ev == MG_EV_RESOLVE)
+        return;
+
     // 关闭/析构期间不再投递(避免 jzApp 已析构后 postEvent 崩溃)
     if (!g_posting.load())
         return;
 
-    // 把事件整体转发给 AppObj(主线程)处理, 使用真实的 JZNetResEvent
+    // 把事件整体转发给 AppObj(task 业务线程)处理, 使用真实的 JZNetResEvent
     JZNetResEvent *res = new JZNetResEvent();
     res->event = (JZNetEvent)ev;
     res->conn = c->id;
@@ -244,7 +274,7 @@ static void mg_thread_fn_real(mg_connection *c, int ev, void *ev_data)
     if(it != g_newObjectMap.end())
     {
         JZObject *obj = it->second;
-        jzApp->postEvent(obj, res);   // 跨线程: net 线程 -> 主线程 app
+        jzApp->postEvent(obj, res);   // 跨线程: net 线程 -> task 业务线程
     }
     else
     {
@@ -269,60 +299,76 @@ int main(int argc, char **argv)
         else if (a == "--heavy") g_heavy = true;   // 模拟 JZNet 的 m_objectMutex + m_connMap 开销
     }
 
-    JZApplication app;   // 创建 jzApp, 主线程事件循环
+    JZApplication app;   // 创建 jzApp, 主线程只跑 exec() 等退出
 
-    g_payload.assign(kPayloadLen, 'A');   // 1KB 负载, 与 test_jz_tcp_cpp 一致
+    g_payload.assign(kPayloadLen - 1, 'A');
+    g_payload.push_back('\n');
 
-    NetObj net;
-    g_net = &net;
+    // 整套基准逻辑放到 JZTaskThread 里跑; client/server/timer/net 都在该线程构造并析构,
+    // 其中 NetObj 曾 moveToThread 到自己的 net 线程, 退出时须 move 回 task 线程(见 NetObj::run)
+    AppTaskThread task;
+    auto func = [&]()
+    {
+        NetObj net;
+        g_net = &net;
 
-    net.clientConn = nullptr;
-    
-    std::string listenUrl = "tcp://127.0.0.1:" + std::to_string(port);
-    mg_connection *srv = mg_listen(&net.m_mgr, listenUrl.c_str(), mg_thread_fn_real, nullptr);
-    if (!srv) { printf("listen failed\n"); return 1; }
-    mg_connection *cli = mg_connect(&net.m_mgr, listenUrl.c_str(), mg_thread_fn_real, nullptr);
-    if (!cli) { printf("connect failed\n"); return 1; }
-    net.clientConn = cli;
-    
-    MySockClient client;
-    MySockServer server;
+        net.clientConn = nullptr;
 
-    g_sock_server = &server;
-    server.m_conn = srv->id;
-    client.m_conn = cli->id;
+        std::string listenUrl = "tcp://127.0.0.1:" + std::to_string(port);
+        mg_connection *srv = mg_listen(&net.m_mgr, listenUrl.c_str(), mg_thread_fn_real, nullptr);
+        if (!srv) { printf("listen failed\n"); jzApp->quit(); return; }
+        mg_connection *cli = mg_connect(&net.m_mgr, listenUrl.c_str(), mg_thread_fn_real, nullptr);
+        if (!cli) { printf("connect failed\n"); mg_mgr_free(&net.m_mgr); jzApp->quit(); return; }
+        net.clientConn = cli;
 
-    client.isClient = true;
-    bindConn(srv, &server);
-    bindConn(cli, &client);
+        MySockClient client;
+        MySockServer server;
 
-    g_clientConn = cli->id;
+        g_sock_server = &server;
+        server.m_conn = srv->id;
+        client.m_conn = cli->id;
 
-    net.start();   // 启动 net 线程(run() 循环 mg_mgr_poll + processEvents)
+        client.isClient = true;
+        bindConn(srv, &server);
+        bindConn(cli, &client);
 
-    int test_time = 0;
-    JZTimer timer;
-    connect(&timer.sigTimeout,[&test_time]{
-        test_time++;
+        g_clientConn = cli->id;
 
-        double sec = test_time;
-        long long cnt = g_sent.load();
+        net.start();   // 启动 net 线程(run() 循环 mg_mgr_poll + processEvents)
 
-        printf("[mg_postevent poll=%dms heavy=%d] TPS = %.0f  (sent=%lld, %.2fs)\n",
-           g_pollMs, g_heavy ? 1 : 0, sec > 0 ? cnt / sec : 0.0, cnt, sec);
+        int test_time = 0;
+        JZTimer timer;
+        connect(&timer.sigTimeout, [&]{
+            test_time++;
 
-        if(test_time == 15)
-            jzApp->quit();
-    });
-    timer.start(1000);
+            double sec = test_time;
+            long long cnt = g_sent.load();
 
+            printf("[mg_postevent poll=%dms heavy=%d] TPS = %.0f  (sent=%lld, %.2fs)\n",
+               g_pollMs, g_heavy ? 1 : 0, sec > 0 ? cnt / sec : 0.0, cnt, sec);
+
+            if(test_time == 15)
+            {
+                task.quit();       // 退出本线程 exec(), 让 func 做收尾
+                jzApp->quit();     // 退出主线程 app.exec()
+            }
+        });
+        timer.start(1000);
+
+        task.exec();   // 本线程事件循环: postEvent 过来的 ResEvent + timer 都在这里处理
+
+        timer.stop();
+        g_posting.store(false);   // 停止向已停转的业务线程投递事件
+        g_running.store(false);
+        net.quit();
+        net.wait();
+        mg_mgr_free(&net.m_mgr);  // jzApp 仍存活, net 线程已停, 回调不再 postEvent
+    };
+
+    task.setTask(func);
+    task.start();
     app.exec();
-
-    g_running.store(false);
-    g_posting.store(false);   // 停止向已即将析构的 jzApp 投递事件
-    net.quit();
-    net.wait();
-    mg_mgr_free(&net.m_mgr);  // 此时 jzApp/appObj 仍存活, 回调不再 postEvent, 安全
+    task.wait();   // 等业务线程收尾完成再析构 app/task
 
     double sec = runMs / 1000.0;
     long long cnt = g_sent.load();

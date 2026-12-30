@@ -22,8 +22,9 @@
 
 #include "mongoose.h"
 
-static const char *kPayload = "hello world\n";
-static const size_t kPayloadLen = strlen(kPayload);
+// 与 test_mg_postevent.cpp 完全一致的负载: 1023 个 'A' + '\n'
+static const int kPayloadLen = 1024;
+static std::string g_payload;   // 初始化在 main
 
 // JZNet 定制版 mongoose 引用了此全局变量, 这里提供独立定义(默认不限制)
 int JZNET_MAX_RECV = -1;
@@ -101,8 +102,12 @@ static void net_ev(struct mg_connection *c, int ev, void *ev_data)
         g.serverConn = c;
         return;
     }
+    // 与 test_mg_postevent.cpp / 真实 JZNetObject::mg_thread_fn 一致:
+    // POLL/WAKEUP/RESOLVE 在 net 线程本地处理, 不投给业务线程
+    if (ev == MG_EV_POLL || ev == MG_EV_WAKEUP || ev == MG_EV_RESOLVE)
+        return;
 
-    
+
     ResEvent *e = new ResEvent();                 // 模拟 new JZNetResEvent
     e->event = ev;
     if (ev == MG_EV_READ)
@@ -168,7 +173,7 @@ static void app_thread_fn()
             {
                 ReqEvent *we = new ReqEvent();
                 we->conn = g.clientConn;
-                we->buffer.assign(kPayload, kPayloadLen);
+                we->buffer = g_payload;
                 std::lock_guard<std::mutex> lk(g.writeMtx);
                 g.writeQ.push_back(we);
             }
@@ -200,7 +205,7 @@ static void app_thread_fn()
             else
                 we->conn = g.serverConn;
 
-            we->buffer.assign(kPayload, kPayloadLen);             // 模拟 req->buffer = JZByteArray(...)
+            we->buffer = g_payload;                              // 模拟 req->buffer = JZByteArray(...)
             {
                 std::lock_guard<std::mutex> lk2(g.writeMtx);
                 g.writeQ.push_back(we);
@@ -225,6 +230,9 @@ int main(int argc, char **argv)
         else if (a == "--nowake") g.useWake = false;
         else if (a == "--poll" && i + 1 < argc) g.pollMs = atoi(argv[++i]);
     }
+
+    g_payload.assign(kPayloadLen - 1, 'A');
+    g_payload.push_back('\n');
 
     mg_mgr_init(&g.mgr);
     mg_wakeup_init(&g.mgr);

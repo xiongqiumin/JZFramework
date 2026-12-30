@@ -143,6 +143,10 @@ struct JZChatChannelState
     std::string taskId;
     std::string ctxId;
     long long lastMsgSeq = 0;
+    // 当前这一代上下文对应的**最后一条群消息时刻**(epoch ms)。
+    // 新鲜度窗口(chatContextFreshHours)就是拿"现在 - 它"算的: 超过窗口, 下一次 @bot
+    // 起一代全新上下文(见 JZChatModule::chatContextIdFor)。0 = 还没有这一代。
+    long long ctxAt = 0;
     long long updatedAt = 0;
 };
 
@@ -323,6 +327,8 @@ public:
     // 只更新派活游标(热路径, 不碰其它列)
     bool setChannelLastSeq(const std::string &channelId, const std::string &userId,
                            long long lastMsgSeq);
+    // 只更新"这一代上下文对应的最后一条群消息时刻"(新鲜度窗口用它)。行不存在则不插。
+    bool setChannelCtxAt(const std::string &channelId, const std::string &userId, long long atMs);
     bool deleteChannelStates(const std::string &channelId);
 
     // ---- 定时任务(channelId × bot) ----
@@ -362,6 +368,15 @@ public:
     // sinceSeq 之后的未读数 + 其中 "@我" 的条数(自己发的不算)
     bool unreadOf(const std::string &channelId, long long sinceSeq, const std::string &meId,
                   int &unread, int &mentions) const;
+    // ---- 聊天记录查询(bot 的 chat_history 工具) ----
+    // 按**时刻**取某个会话的记录: beforeMs 之前的最后 limit 条, 升序返回。
+    //   keyword 非空 = 按正文模糊过滤(SQLite LIKE, 大小写不敏感);
+    //   excludeBotId 非空 = 排除这个 bot 自己的回复(它已经在本轮上下文里, 再给一遍就是重复)。
+    // 与 listMessages 的区别: listMessages 按 seq 游标翻页(给前端增量拉用), 这里按时间
+    // 倒着找 —— "把上周那段对话调出来"是模型的需求, 它只知道时间不知道 seq。
+    std::vector<JZChatMessage> messagesBefore(const std::string &channelId, long long beforeMs,
+                                              int limit, const std::string &keyword,
+                                              const std::string &excludeBotId) const;
     // 回填这条消息触发的任务(派活成功后调)
     bool setMessageTask(const std::string &channelId, const std::string &id,
                         const std::string &taskId, const std::string &ctxId);

@@ -99,6 +99,7 @@ struct JZCliEvent
         KindTaskStatusReq,    // cli 要查当前任务的状态/进度(task_status): http 域组回包
         KindTaskCancelReq,    // cli 要中止当前这一轮(task_cancel): 同上
         KindKnowledgeReq,     // cli 要查知识库(search/fetch): 查 knowledge.db 后回 ack
+        KindChatHistoryReq,   // cli 要翻这个会话的聊天记录(chat_history): 查 chat.db 后回 ack
     };
 
     Kind kind = KindNone;
@@ -127,9 +128,14 @@ struct JZCliEvent
     // ---- cli 请求类(载荷是控制面结构, 直接持共享指针) ----
     JZNetPackPtr pack;                 // Hello / FsRes: 整个包交出去(订阅方按 kind 向下转型)
     std::string reqId;                // GroupInfoReq / BotCallReq 的回包关联 id
-    std::string channelId;            // GroupInfoReq
+    std::string channelId;            // GroupInfoReq / ChatHistoryReq
     std::string parentTaskId;         // BotCallReq
     std::string target;               // BotCallReq: 目标 bot
+    // ChatHistoryReq 的查询条件(与 group_info 不同, 它只要 channelId)
+    long long beforeMs = 0;
+    int limit = 0;
+    std::string keyword;
+    std::string excludeBotId;
 };
 
 class JZAgentCliServer : public JZObject

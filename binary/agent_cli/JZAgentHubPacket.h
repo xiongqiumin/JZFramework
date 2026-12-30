@@ -59,6 +59,42 @@ enum
     HubPack_taskStatusAck,                // server -> cli: 上述结果
     HubPack_taskCancelReq,                // cli -> server: 中止当前这一轮(task_cancel)
     HubPack_taskCancelAck,                // server -> cli: 上述结果
+    // 追加在末尾: 同上
+    HubPack_chatHistoryReq,               // cli -> server: 翻这个会话的聊天记录(chat_history)
+    HubPack_chatHistoryAck,               // server -> cli: 上述结果(命中的消息列表)
+};
+
+// cli -> server: 翻这个会话的聊天记录(chat_history 工具)。
+// bot 的上下文只有"最近这一代"(隔太久会起新一代), 更早的对话由它按需回查 —— 数据在
+// server 的 chat.db, cli 侧拿不到, 所以与 group_info 同一条 reqId 请求-回包通道。
+class JZHubPackChatHistoryReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    std::string channelId;        // 当前任务的会话(群聊/单聊)
+    long long beforeMs = 0;       // <=0 = 从现在往前算
+    int limit = 30;               // 最多几条
+    std::string keyword;          // 正文模糊过滤(空 = 不过滤)
+    std::string excludeBotId;     // 排除这个 bot 自己的回复(空 = 不排除)
+};
+
+class JZHubPackChatHistoryAck : public JZNetPack
+{
+public:
+    JZHubPackChatHistoryAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    jz_hub::ChatHistoryResult result;
 };
 
 // cli -> server: 上线

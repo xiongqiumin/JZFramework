@@ -408,6 +408,25 @@ message GroupInfo
     GroupFileSpace fileSpace;
 }
 
+// ---- chat_history(聊天记录查询: cli 的 chat_history 工具 -> server 的 chat.db) ----
+// bot 的上下文只装"最近这一代"(隔太久会自动起新一代), 更早的对话由它按需回查。
+message ChatRecord
+{
+    int64 seq;                // 会话内单调序号(前端增量拉也用同一套 seq)
+    string senderKind;        // user / bot / system
+    string senderId;
+    string senderName;
+    string text;
+    string status;            // '' 完整回复 / interrupted 被打断 / timeout 超时总结
+    int64 createdAt;          // epoch ms
+}
+// 翻聊天记录的结果(升序): hasEarlier=true = 还有更早的, 模型可以再往前翻一次。
+message ChatHistoryResult
+{
+    repeated ChatRecord records;
+    bool hasEarlier;
+}
+
 // ---- knowledge(知识库: cli 的 knowledge_* 工具 -> server 的 knowledge.db) ----
 // 一次请求带 action 而不是分两个包: 检索与取全文共用 reqId 回包（两个工具都要走到这里,
 // 协议上不需要区分——是"知识库要回答什么"的差别, 不是链路的差别）。

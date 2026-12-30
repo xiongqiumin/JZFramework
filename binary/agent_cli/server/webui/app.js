@@ -830,7 +830,22 @@ async function loadInfo() {
     // 打开链接就落在会话页(任务页); 目录只记下来, 不把桌面切到文件 tab
     // (手机本来就只记住工作区, 落地仍是主机页)
   }
-  // 打开控制台就把上次选的工作区告诉 cli, 不必等用户再切一次
+  // 深链 ?task=<id>(管理台「去控制台」/群聊「去控制台继续」/查看验证上下文): 目标任务
+  // 可能属于与当前记住的不同的工作区。控制台按 workdir() 过滤列表, 不先对齐就把目标滤掉,
+  // 落地后选不中它(看着像"没把任务显示出来")。先查一次详情拿它的工作区, 对齐到那个目录。
+  const deepId = QS.get('task');
+  if (deepId && deepId !== NEW_TASK_MARK) {
+    try {
+      const t = await getJson(api('tasks/detail?id=' + encodeURIComponent(deepId)));
+      if (t && taskId(t) === deepId) AG.deepTask = t;
+      const p = (t && (meta(t) || {}).project) || '';
+      if (isAbsPath(p)) {
+        workdirMemSet(AG.id, p);
+        noteRecentDir(AG.id, p);
+      }
+    } catch (e) { /* 详情拿不到就按原工作区落地, 不阻断打开 */ }
+  }
+  // 打开控制台就把(对齐后的)工作区告诉 cli, 不必等用户再切一次
   const savedWd = workdirMem(AG.id);
   if (savedWd) notifyWorkspace(AG.id, savedWd);
 }
@@ -875,6 +890,14 @@ async function loadTasks(fresh) {
   }
   AG.tasksLoading = false;
   AG.busy = AG.tasks.some(isRunning);
+  // 深链兜底: 目标任务的 project 为空、或超出本页 limit=50 时, 它不在按工作区筛出的列表里。
+  // 用 loadInfo 已拉到的详情补进列表一次, 保证深链一定能选中它; 选中后清掉避免反复插入。
+  const deepWant = QS.get('task');
+  if (AG.deepTask && deepWant && taskId(AG.deepTask) === deepWant &&
+      !AG.tasks.some(t => taskId(t) === deepWant)) {
+    AG.tasks.push(AG.deepTask);
+    delete AG.deepTask;
+  }
   if (fresh) {
     // 切换工作区 = 新会话: 不把上一条任务捡回来(否则聊天区还是旧目录的对话)
     AG.sel = '';

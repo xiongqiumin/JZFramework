@@ -117,6 +117,9 @@ const char *kChatDbSchema =
     " task_id TEXT NOT NULL DEFAULT '',"
     " ctx_id TEXT NOT NULL DEFAULT '',"
     " last_msg_seq INTEGER NOT NULL DEFAULT 0,"
+    // 当前这一代上下文对应的最后一条群消息时刻(新鲜度窗口用它算"隔了多久"):
+    // 老库没这一列, 在 open() 里 ALTER TABLE 补(见 ensureContextFreshness)。
+    " ctx_at INTEGER NOT NULL DEFAULT 0,"
     " updated_at INTEGER NOT NULL DEFAULT 0,"
     " PRIMARY KEY(channel_id, user_id)"
     ");"
@@ -313,6 +316,9 @@ bool JZAgentChatStore::open(std::string &error)
     // 老库补列: bots.route(前台/后台路由)是后加的, CREATE TABLE IF NOT EXISTS 不会给
     // 已存在的表加列 —— 不补的话老库一开库, 之后所有带 route 的 SELECT 都报"no such column"。
     m_db->exec("ALTER TABLE bots ADD COLUMN route TEXT NOT NULL DEFAULT '';");
+    // channel_meta.ctx_at(这一代上下文对应的最后一条群消息时刻, 新鲜度窗口用它)也是后加的,
+    // 同样要 ALTER 补 —— 否则老库开库后所有带 ctx_at 的 SELECT 都报 "no such column"。
+    m_db->exec("ALTER TABLE channel_meta ADD COLUMN ctx_at INTEGER NOT NULL DEFAULT 0;");
     // 上一版为"加好友审批"建的 friendships 表: 语义已删(企业内用户不用加好友),
     // 老库里若还留着就整表丢掉, 免得有人误以为还能读到关系数据。
     m_db->exec("DROP TABLE IF EXISTS friendships;");
@@ -1722,6 +1728,61 @@ vector<JZChatMessage> JZAgentChatStore::listMessages(const std::string &channelI
     return out;
 }
 
+// 按时刻倒着取聊天记录(bot 的 chat_history 工具): beforeMs 之前的最后 limit 条, 升序返回。
+// keyword 非空 = 正文 LIKE 过滤; excludeBotId 非空 = 排除这个 bot 自己的回复。
+vector<JZChatMessage> JZAgentChatStore::messagesBefore(const std::string &channelId,
+                                                       long long beforeMs, int limit,
+                                                       const std::string &keyword,
+                                                       const std::string &excludeBotId) const
+{
+    vector<JZChatMessage> out;
+    if (!m_db || channelId.empty())
+        return out;
+    if (limit <= 0)
+        limit = 30;
+    if (limit > 500)
+        limit = 500;
+
+    JZSqlQuery q;
+    string sql = string("SELECT ") + kMessageColumns + " FROM messages"
+                 " WHERE channel_id=? AND deleted=0";
+    if (beforeMs > 0)
+        sql += " AND created_at<=?";
+    if (!excludeBotId.empty())
+        sql += " AND NOT(user_kind='bot' AND user_id=?)";
+    if (!keyword.empty())
+        sql += " AND text LIKE ? ESCAPE '\\'";
+    sql += " ORDER BY seq DESC LIMIT ?";
+    if (!q.prepare(*m_db, sql))
+        return out;
+
+    int idx = 1;
+    q.bind(idx++, channelId);
+    if (beforeMs > 0)
+        q.bind(idx++, (int64_t)beforeMs);
+    if (!excludeBotId.empty())
+        q.bind(idx++, excludeBotId);
+    if (!keyword.empty())
+    {
+        // LIKE 的通配符要转义, 否则用户搜 "100%" 会变成"以 100 开头"
+        string pat;
+        pat.reserve(keyword.size() + 8);
+        for (size_t i = 0; i < keyword.size(); ++i)
+        {
+            const char c = keyword[i];
+            if (c == '%' || c == '_' || c == '\\')
+                pat += '\\';
+            pat += c;
+        }
+        q.bind(idx++, "%" + pat + "%");
+    }
+    q.bind(idx, limit);
+    while (q.step())
+        out.push_back(readMessage(q));
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
 bool JZAgentChatStore::findMessage(const std::string &channelId, const std::string &id,
                                    JZChatMessage &out) const
 {
@@ -2127,7 +2188,7 @@ bool JZAgentChatStore::getChannelState(const std::string &channelId, const std::
         return false;
     JZSqlQuery q;
     if (!q.prepare(*m_db,
-                   "SELECT current_epoch, task_id, ctx_id, last_msg_seq, updated_at"
+                   "SELECT current_epoch, task_id, ctx_id, last_msg_seq, ctx_at, updated_at"
                    " FROM channel_meta WHERE channel_id=? AND user_id=?"))
         return false;
     q.bind(1, channelId);
@@ -2140,7 +2201,8 @@ bool JZAgentChatStore::getChannelState(const std::string &channelId, const std::
     out.taskId = q.columnText(1);
     out.ctxId = q.columnText(2);
     out.lastMsgSeq = q.columnInt64(3);
-    out.updatedAt = q.columnInt64(4);
+    out.ctxAt = q.columnInt64(4);
+    out.updatedAt = q.columnInt64(5);
     return true;
 }
 
@@ -2151,11 +2213,11 @@ bool JZAgentChatStore::upsertChannelState(const JZChatChannelState &st)
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "INSERT INTO channel_meta(channel_id, user_id, current_epoch, task_id,"
-                   " ctx_id, last_msg_seq, updated_at) VALUES(?,?,?,?,?,?,?)"
+                   " ctx_id, last_msg_seq, ctx_at, updated_at) VALUES(?,?,?,?,?,?,?,?)"
                    " ON CONFLICT(channel_id, user_id) DO UPDATE SET"
                    " current_epoch=excluded.current_epoch, task_id=excluded.task_id,"
                    " ctx_id=excluded.ctx_id, last_msg_seq=excluded.last_msg_seq,"
-                   " updated_at=excluded.updated_at"))
+                   " ctx_at=excluded.ctx_at, updated_at=excluded.updated_at"))
         return false;
     q.bind(1, st.channelId);
     q.bind(2, st.userId);
@@ -2163,7 +2225,8 @@ bool JZAgentChatStore::upsertChannelState(const JZChatChannelState &st)
     q.bind(4, st.taskId);
     q.bind(5, st.ctxId);
     q.bind(6, (int64_t)st.lastMsgSeq);
-    q.bind(7, (int64_t)(st.updatedAt > 0 ? st.updatedAt : nowMs()));
+    q.bind(7, (int64_t)st.ctxAt);
+    q.bind(8, (int64_t)(st.updatedAt > 0 ? st.updatedAt : nowMs()));
     q.step();
     return q.isDone();
 }
@@ -2186,6 +2249,23 @@ bool JZAgentChatStore::setChannelLastSeq(const std::string &channelId, const std
     return q.isDone() && m_db->changes() > 0;
 }
 
+bool JZAgentChatStore::setChannelCtxAt(const std::string &channelId, const std::string &userId,
+                                       long long atMs)
+{
+    if (!m_db || channelId.empty() || userId.empty())
+        return false;
+    JZSqlQuery q;
+    if (!q.prepare(*m_db,
+                   "UPDATE channel_meta SET ctx_at=?, updated_at=? WHERE channel_id=? AND user_id=?"))
+        return false;
+    q.bind(1, (int64_t)(atMs > 0 ? atMs : nowMs()));
+    q.bind(2, (int64_t)nowMs());
+    q.bind(3, channelId);
+    q.bind(4, userId);
+    q.step();
+    return q.isDone();
+}
+
 vector<JZChatChannelState> JZAgentChatStore::listChannelStates() const
 {
     vector<JZChatChannelState> out;
@@ -2194,7 +2274,7 @@ vector<JZChatChannelState> JZAgentChatStore::listChannelStates() const
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "SELECT channel_id, user_id, current_epoch, task_id, ctx_id, last_msg_seq,"
-                   " updated_at FROM channel_meta ORDER BY updated_at DESC"))
+                   " ctx_at, updated_at FROM channel_meta ORDER BY updated_at DESC"))
         return out;
     while (q.step())
     {
@@ -2205,7 +2285,8 @@ vector<JZChatChannelState> JZAgentChatStore::listChannelStates() const
         s.taskId = q.columnText(3);
         s.ctxId = q.columnText(4);
         s.lastMsgSeq = q.columnInt64(5);
-        s.updatedAt = q.columnInt64(6);
+        s.ctxAt = q.columnInt64(6);
+        s.updatedAt = q.columnInt64(7);
         out.push_back(s);
     }
     return out;

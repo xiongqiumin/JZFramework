@@ -104,6 +104,12 @@ public:
     void onCliTaskCancelReq(uint64_t conn, const std::string &reqId,
                             const std::string &taskId, const std::string &mode,
                             const std::string &text);
+    // cli 翻这个会话的聊天记录(chat_history): bot 的上下文只装最近这一代(隔太久起新一代),
+    // 更早的对话由它按需回查 —— 数据在 chat.db, 所以由聊天模块组回包。
+    // beforeMs<=0 = 从现在往前; keyword 空 = 不过滤; excludeBotId 非空 = 排除 bot 自己的回复。
+    void onCliChatHistoryReq(uint64_t conn, const std::string &reqId,
+                             const std::string &channelId, long long beforeMs, int limit,
+                             const std::string &keyword, const std::string &excludeBotId);
     // cli 回传的插队未命中: taskId -> 待补的文本(任务终态后 recordContinue 补上, 不丢弃)
     void onHubTaskInputMiss(const std::string &taskId, const std::string &text);
 
@@ -187,9 +193,27 @@ private:
     // 一个会话的侧栏条目(群聊/单聊同一形状): 未读数、最后一条摘要、dm 的对端信息
     Json::Value chatConversationJson(const JZChatChannel &c, const std::string &meId) const;
     bool chatAgentInChannel(const std::string &channelId, const std::string &agentId) const;
+    // 归属判定的两半(见 onCliChatHistoryReq): 群聊按 space_members / 单聊按 channel_members。
+    bool chatAgentInSpace(const std::string &channelId, const std::string &agentId) const;
+    bool chatAgentInDm(const std::string &channelId, const std::string &agentId) const;
     // 群聊上下文代(epoch): ctxId = chat-<channel>-<botUserId>-e<N>
     std::string chatContextIdFor(const std::string &channelId, const std::string &userId);
-    std::string chatResetContextEpoch(const std::string &channelId, const std::string &userId);
+    // 换代: reason = "manual"(管理员点的) / "stale"(上一条群消息离太久, 自动换)。
+    std::string chatResetContextEpoch(const std::string &channelId, const std::string &userId,
+                                      const std::string &reason = std::string("manual"));
+    // chatContextIdFor 的"只读当前代"版本: 不做过期判定、也不落库。
+    // chatResetContextEpoch 用它 —— 否则两者会互相递归(过期 -> 换代 -> 又判过期)。
+    std::string chatCurrentCtxId(const std::string &channelId, const std::string &userId) const;
+    // 派活成功后把"这一代上下文对应的最后一条群消息时刻"写进 channel_meta(ctx_at)。
+    // 新鲜度窗口就是拿它算的: 之后隔超过 chat.contextFreshHours 才有人说话, 这一代就算过期。
+    // atMs<=0 = 用当前时刻。只在派活**成功**后调(没派出去就不该刷新这一代的新鲜度)。
+    void chatMarkContextUsed(const std::string &channelId, const std::string &userId,
+                             long long atMs = 0) const;
+    // 这一代上下文是否已经"过期": 距它对应的最后一条群消息超过 chat.contextFreshHours
+    // 就过期 → 下一次派活起一代**全新**上下文(旧代文件保留, 不做压缩)。
+    //   过期判定与换代的唯一出口, chatDispatchMentions / fireSchedule 都走 chatContextIdFor,
+    //   不要各自再写一份时间比较。lastAtMs<=0(老库没记过时刻)按"没过期"处理。
+    bool chatContextStale(const std::string &channelId, const std::string &userId) const;
     void chatInvalidateMembers(const std::string &spaceId);
     void chatLoadMembers(const std::string &spaceId);
     // 群被解散后清掉"按 channelId 分键"的进程内缓存

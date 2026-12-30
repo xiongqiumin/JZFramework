@@ -573,6 +573,42 @@ void JZHubPackTaskCancelAck::loadFromStream(JZDataStream &s)
     s >> reqId >> ok >> error >> mode;
 }
 
+// ---- chatHistory(聊天记录查询) ----
+int JZHubPackChatHistoryReq::packetType() const
+{
+    return HubPack_chatHistoryReq;
+}
+
+void JZHubPackChatHistoryReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << channelId << beforeMs << limit << keyword << excludeBotId;
+}
+
+void JZHubPackChatHistoryReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> channelId >> beforeMs >> limit >> keyword >> excludeBotId;
+}
+
+JZHubPackChatHistoryAck::JZHubPackChatHistoryAck()
+{
+    ok = false;
+}
+
+int JZHubPackChatHistoryAck::packetType() const
+{
+    return HubPack_chatHistoryAck;
+}
+
+void JZHubPackChatHistoryAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << result;
+}
+
+void JZHubPackChatHistoryAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> result;
+}
+
 bool hubPackSendable(const JZNetPack *pack)
 {
     if (!pack)
@@ -628,5 +664,7 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackTaskStatusAck>(HubPack_taskStatusAck);
         m->registPack<JZHubPackTaskCancelReq>(HubPack_taskCancelReq);
         m->registPack<JZHubPackTaskCancelAck>(HubPack_taskCancelAck);
+        m->registPack<JZHubPackChatHistoryReq>(HubPack_chatHistoryReq);
+        m->registPack<JZHubPackChatHistoryAck>(HubPack_chatHistoryAck);
     });
 }

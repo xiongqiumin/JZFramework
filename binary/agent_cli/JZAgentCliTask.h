@@ -437,6 +437,29 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// JZChatHistoryTool —— 翻这个会话的聊天记录(只给 bot)
+//
+// 为什么需要它: bot 的上下文只有"最近这一代" —— 隔太久(超过 chat.contextFreshHours)
+// 就会起一代全新的, 更早的对话不再随上下文送进来。用户问"上周我们聊的那个 X"时,
+// 模型得自己去 chat.db 里翻, 而那份库在 server 侧 ⇒ 与 group_info 同一条 reqId 通道。
+//
+// 参数: before(可选, "yyyy-MM-dd HH:mm" 或 epoch 毫秒, 默认现在) / limit / keyword /
+//       beforeSeq(可选, 与 hasEarlier 配套往前翻)。
+// 返回: 命中的消息(带时间与说话人), 以及"还有更早的"提示。
+// ---------------------------------------------------------------------------
+class JZChatHistoryTool : public JZAgentTool
+{
+public:
+    explicit JZChatHistoryTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / channelId / botKey(不拥有)
+};
+
+// ---------------------------------------------------------------------------
 // JZKnowledgeSearchTool / JZKnowledgeFetchTool —— 知识库检索与取全文
 //
 // 知识库在 server 端(data/knowledge.db, 见 JZKnowledgeStore), cli 拿不到, 所以走
@@ -520,6 +543,7 @@ public:
     friend class JZBotCallTool;    // bot 互派工具: 借 task 的 hub 通道 + taskId + channelId
     friend class JZTaskStatusTool; // 查当前任务: 同上(状态/产物/子任务都在 server 侧)
     friend class JZTaskCancelTool; // 中止当前任务: 同上
+    friend class JZChatHistoryTool; // 翻聊天记录: 同上(记录在 server 的 chat.db)
     friend class JZKnowledgeSearchTool;   // 知识库检索: 借 task 的 hub 通道
     friend class JZKnowledgeFetchTool;    // 知识库取全文: 同上(同一个 reqId 通道)
 
@@ -626,6 +650,9 @@ protected:
     // 这是**环境说明**而不是用户的请求: 以前 server 把它拼在用户消息开头, 每轮都进对话
     // 历史(还只在首轮给); 现在进 system prompt, 每轮都在、又不占对话历史。
     std::string m_groupContext;
+    // 当前任务的 bot 的 users.id(随 req.botConfig 下发)。chat_history 用它排除
+    // "bot 自己的回复"(那些已经在这一代上下文里, 再给一遍就是重复)。控制台任务为空。
+    std::string m_botUserId;
 
     // ---- 文件传输(file_sync / bot_file 工具) ----
     // (FileTrans 通道, taskId) -> done(ok, ListDir 结果, 失败原因);

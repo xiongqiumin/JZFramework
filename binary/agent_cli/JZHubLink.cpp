@@ -228,6 +228,18 @@ void JZHubLink::onDisconnected()
         }
     }
 
+    // 聊天记录查询同理: 断线时不会有回包, 立刻失败让工具回包给模型。
+    {
+        std::map<std::string, ChatHistoryHandler> waits;
+        waits.swap(m_chatHistoryWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, jz_hub::ChatHistoryResult(),
+                          "与 server 的连接已断开, 聊天记录查询失败");
+        }
+    }
+
     notifyState();
     scheduleReconnect();
 }
@@ -520,6 +532,25 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
         return;
     }
 
+    // 聊天记录查询回包(chat_history)。
+    if (type == HubPack_chatHistoryAck)
+    {
+        JZHubPackChatHistoryAck *ack = (JZHubPackChatHistoryAck *)pack.get();
+        auto it = m_chatHistoryWaits.find(ack->reqId);
+        if (it == m_chatHistoryWaits.end())
+            return;
+        ChatHistoryHandler cb = it->second;
+        m_chatHistoryWaits.erase(it);
+        if (!cb)
+            return;
+        if (!ack->ok)
+            cb(false, jz_hub::ChatHistoryResult(),
+               ack->error.empty() ? string("聊天记录查询失败") : ack->error);
+        else
+            cb(true, ack->result, string());
+        return;
+    }
+
     // 中止当前这一轮的回包(task_cancel)。
     if (type == HubPack_taskCancelAck)
     {
@@ -728,6 +759,43 @@ bool JZHubLink::requestTaskCancel(const std::string &taskId, const std::string &
         m_taskCancelWaits.erase(it);
         if (fail)
             fail(false, string(), "中止请求超时(server 没有回包)");
+    });
+    return true;
+}
+
+bool JZHubLink::requestChatHistory(const std::string &channelId, long long beforeMs, int limit,
+                                   const std::string &keyword, const std::string &excludeBotId,
+                                   ChatHistoryHandler cb)
+{
+    if (!m_client || !m_online || channelId.empty())
+        return false;
+
+    // 一次 SQLite 查询, 与群信息同档给 15s(它还要序列化整段记录)。
+    static const int kChatHistoryTimeoutMs = 15000;
+
+    JZHubPackChatHistoryReq req;
+    req.reqId = "ch" + std::to_string(++m_chatHistorySeq);
+    req.channelId = channelId;
+    req.beforeMs = beforeMs;
+    req.limit = limit > 0 ? limit : 30;
+    req.keyword = keyword;
+    req.excludeBotId = excludeBotId;
+    const string reqId = req.reqId;
+    m_chatHistoryWaits[reqId] = std::move(cb);
+    if (!sendPack(&req))
+    {
+        m_chatHistoryWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kChatHistoryTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_chatHistoryWaits.find(reqId);
+        if (it == m_chatHistoryWaits.end())
+            return;
+        ChatHistoryHandler fail = it->second;
+        m_chatHistoryWaits.erase(it);
+        if (fail)
+            fail(false, jz_hub::ChatHistoryResult(), "聊天记录查询超时(server 没有回包)");
     });
     return true;
 }

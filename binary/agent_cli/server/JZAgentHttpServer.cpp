@@ -562,6 +562,10 @@ void JZAgentHttpServer::wireModules()
             case JZCliEvent::KindTaskCancelReq:
                 m_chatMod->onCliTaskCancelReq(ev.conn, ev.reqId, ev.taskId, ev.type, ev.text);
                 break;
+            case JZCliEvent::KindChatHistoryReq:
+                m_chatMod->onCliChatHistoryReq(ev.conn, ev.reqId, ev.channelId, ev.beforeMs,
+                                               ev.limit, ev.keyword, ev.excludeBotId);
+                break;
             default:
                 break;      // KindNone / 以后加的 kind: 没人认领就先忽略
         }

@@ -195,6 +195,17 @@ public:
     bool requestTaskCancel(const std::string &taskId, const std::string &mode,
                            const std::string &text, TaskCancelHandler cb);
 
+    // 聊天记录查询(cli -> server 请求-回包; bot 的 chat_history 工具)。
+    // bot 的上下文只装最近这一代(隔太久会自动起新一代), 更早的对话由它按需回查 ——
+    // 数据在 server 的 chat.db, cli 拿不到。beforeMs<=0 = 从现在往前算; keyword 空 = 不过滤;
+    // excludeBotId 非空 = 排除这个 bot 自己的回复。同样承诺恰好回调一次。
+    typedef std::function<void(bool ok, const jz_hub::ChatHistoryResult &result,
+                               const std::string &error)>
+        ChatHistoryHandler;
+    bool requestChatHistory(const std::string &channelId, long long beforeMs, int limit,
+                            const std::string &keyword, const std::string &excludeBotId,
+                            ChatHistoryHandler cb);
+
 protected:
     // 异步提交前先预检: 超限不让 formatPacket 触发 FATAL, 直接断开让 cli 重连。
     bool sendPack(const JZNetPack *pack);
@@ -247,6 +258,9 @@ protected:
 
     std::map<std::string, TaskCancelHandler> m_taskCancelWaits;  // reqId -> 回调
     int m_taskCancelSeq = 0;
+
+    std::map<std::string, ChatHistoryHandler> m_chatHistoryWaits;  // reqId -> 回调
+    int m_chatHistorySeq = 0;
 
     std::function<std::vector<jz_hub::NodeInfo>()> m_nodesProvider;
     NodeConfigHandler m_onNodes;

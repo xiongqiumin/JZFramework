@@ -41,6 +41,10 @@ add_executable(agent_cli_test
     # JZAgentCli 依赖的传输层: node(执行面)与 server(控制面)
     ${CMAKE_CURRENT_SOURCE_DIR}/../JZNodeLink.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../JZHubLink.cpp
+    # 控制面的上下文缓存(增量提交: cli 本地存一份 ctx, 命中就省掉 server 全量下发)。
+    # JZAgentCli::onHubTaskSubmit / JZAgentCliTask::onLLMHistory 都要它, 少了就是 4 个 LNK2019。
+    ${CMAKE_CURRENT_SOURCE_DIR}/../JZContextCache.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../JZContextCache.h
 )
 target_include_directories(agent_cli_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 # agent_cli_packet: 两个协议包的**定义**(JZAgentNode/HubPacketInit)在静态库里, 见 ../CMakeLists.txt

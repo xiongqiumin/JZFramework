@@ -927,6 +927,18 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         return;
     }
 
+    if (type == HubPack_chatHistoryReq)
+    {
+        // 聊天记录在 http 域的 chat.db, cli 域只转发; 回包同样由 http 域组好。
+        JZHubPackChatHistoryReq *req = (JZHubPackChatHistoryReq *)pack.get();
+        { JZCliEvent e; e.kind = JZCliEvent::KindChatHistoryReq;
+          e.conn = conn; e.reqId = req->reqId; e.channelId = req->channelId;
+          e.beforeMs = req->beforeMs; e.limit = req->limit;
+          e.keyword = req->keyword; e.excludeBotId = req->excludeBotId;
+          sigEvent.emit(e); }
+        return;
+    }
+
     if (type == HubPack_knowledgeReq)
     {
         // 知识库在 http 域(data/knowledge.db), cli 域只转发; 回包由 http 域组好后 sendPack。

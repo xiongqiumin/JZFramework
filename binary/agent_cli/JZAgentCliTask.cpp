@@ -22,6 +22,7 @@
 #include "JZUtf8Iterator.h"     // 验证输出按字符(码点)截断, 不切坏多字节字符
 
 #include <algorithm>            // std::min(日志摘要里取首行片段)
+#include <cstdio>               // sscanf(chat_history 的 before 参数解析)
 #include <string>
 
 // 上下文历史 <-> 控制面结构(定义在文件后半, 这里先声明给 runTask / prepareVerifyAgent 用)
@@ -1535,6 +1536,11 @@ void JZAgentCliTask::attachGroupTools()
     // 同样按白名单给: 不需要它的 bot(tools 里没写)不该多背两个工具。
     add("task_status", new JZTaskStatusTool(this));
     add("task_cancel", new JZTaskCancelTool(this));
+    // 翻聊天记录: 上下文只装"最近这一代"(隔太久会自动起新一代), 更早的对话由它按需回查。
+    // ⚠ 与 group_info 同一条教训(上面 2026-12-11 那次): 提示词里写了"更早的用 chat_history",
+    //   就必须真给它 —— 否则 bot 会去翻文件系统/猜。它只读、只看当前会话, 不扩大权限,
+    //   所以同样不受工具白名单约束。
+    add("chat_history", new JZChatHistoryTool(this), /*ignoreWhitelist=*/true);
 }
 
 // 工具用法说明: 一律写进**工具描述**, 不写进 system prompt。
@@ -2029,6 +2035,8 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     {
         m_botPersona = req.botConfig.isSome() ? req.botConfig.value().description : std::string();
         m_groupContext = req.groupContext;
+        // chat_history 要靠它排除"bot 自己的回复"(那些已经在这一代上下文里)
+        m_botUserId = req.botConfig.isSome() ? req.botConfig.value().userId : std::string();
         // 系统提示词每轮按当前输入重建(不冻结): 一致性由"上下文指纹"校验兜底 ——
         // 上一轮模型看到的上下文 hash 会随 ctx 快照发回来, 加载后重算不一致就判失败(见下)。
         const string sysPrompt = buildSystemPrompt();
@@ -3531,6 +3539,153 @@ void JZTaskCancelTool::call(const ToolCall &params)
         });
     if (!started)
         finish(params, false, "中止请求发送失败（与 server 的控制面连接不可用）");
+}
+
+// ==================== JZChatHistoryTool ====================
+// 聊天记录 -> 模型可读文本: 一条一行 "[时间] 说话人: 正文"(与网页聊天区看到的一致)。
+// 长正文逐条限长: 30 条全文可能上万字节, 而工具结果是整段进上下文的。
+static string formatChatHistoryRecords(const jz_hub::ChatHistoryResult &res)
+{
+    if (res.records.empty())
+        return string("这个会话里没有更早的聊天记录（换关键词或把 limit 调大再试）。");
+
+    string text = "翻到 " + to_string((int)res.records.size()) +
+                  " 条聊天记录（按时间升序，\"最前\"=最早那条）:\n";
+    for (size_t i = 0; i < res.records.size(); ++i)
+    {
+        const jz_hub::ChatRecord &r = res.records[i];
+        string ts;
+        if (r.createdAt > 0)
+            ts = "[" + JZDateTime::fromMSecsSinceEpoch(r.createdAt).toString("yyyy-MM-dd HH:mm")
+                 + "] ";
+        // bot 自己的回复标出来: 模型据此分辨"用户说的"与"我上一轮说的"
+        const string who = (r.senderKind == "bot" ? string("[bot] ") : string()) +
+                           (r.senderName.empty() ? r.senderId : r.senderName);
+        text += "  " + ts + who + ": " + logSummary(r.text, 500) + "\n";
+        if (r.status == "interrupted")
+            text += "    (这条被打断, 不是完整答复)\n";
+        else if (r.status == "timeout")
+            text += "    (这条是超时后的阶段性总结)\n";
+    }
+    if (res.hasEarlier)
+        text += "还有更早的记录: 把 before 设成上面最早那条的时间再查一次。\n";
+    return text;
+}
+
+JZChatHistoryTool::JZChatHistoryTool(JZAgentCliTask *task)
+    : m_task(task)
+{
+    ToolDefine def;
+    def.name = "chat_history";
+    def.description =
+        "翻**这个会话**的聊天记录（数据在 server 的聊天库里，按时间倒着取）。\n"
+        "什么时候用: 你的上下文只装最近这一代（隔太久会起一代全新的），用户提到"
+        "\"上次/前几天/之前说的那个\"而上下文里没有时，用它把那段对话调出来；"
+        "或者你想确认某人当时到底怎么说的。\n"
+        "before 给时间（\"yyyy-MM-dd HH:mm\" 或 epoch 毫秒）= 取那条之前的记录，"
+        "省略 = 从现在往前取最近 limit 条。keyword 是正文里的关键词（模糊匹配）。\n"
+        "⚠ 返回是升序（最早在前）。逐条限长，要看某条的全文就用更小的 limit 精确定位。\n"
+        "⚠ 与 group_info 的分工: group_info 是\"这个群是谁/都有谁/最近聊了什么/有哪些产物\""
+        "（看现值），chat_history 是\"往前翻更早的对话\"（按时间/关键词查历史）。";
+    auto param = [](const std::string &name, const std::string &desc, ParamType type) {
+        ParamSchema p;
+        p.name = name;
+        p.description = desc;
+        p.type = type;
+        return p;
+    };
+    def.parameters.push_back(param("before",
+        "取这个时刻之前的记录: \"yyyy-MM-dd HH:mm\" 或 epoch 毫秒；省略 = 从现在往前",
+        ParamType::String));
+    def.parameters.push_back(param("limit", "最多返回几条（默认 30，最多 200）", ParamType::Number));
+    def.parameters.push_back(param("keyword", "只看正文里含这个关键词的记录（省略 = 不过滤）",
+                                   ParamType::String));
+    setToolDefine(def);
+}
+
+void JZChatHistoryTool::finish(const ToolCall &call, bool ok, const std::string &text)
+{
+    ToolCallResult result;
+    result.id = call.id;
+    result.isOk = ok;
+    result.result = text;
+    sigResult.emit(result);
+}
+
+void JZChatHistoryTool::call(const ToolCall &params)
+{
+    if (!m_task || !m_task->m_cli || !m_task->m_cli->hub() || !m_task->m_cli->hub()->online())
+    {
+        finish(params, false, "cli 未连接 server，查不到聊天记录");
+        return;
+    }
+    if (m_task->m_publishChannelId.empty())
+    {
+        finish(params, false, "当前任务不在某个会话里（控制台/脚本任务没有聊天记录可翻）");
+        return;
+    }
+
+    // before: 时间文本 -> epoch ms。
+    //   纯数字 = epoch 毫秒; 其余按 "yyyy-MM-dd[ HH:mm[:ss]]" 解析(时间部分可省)。
+    //   空 = 从现在往前(0)。JZDateTime 只有 fromMSecsSinceEpoch(没有 fromString), 所以自己拆。
+    long long beforeMs = 0;
+    const string before = str_trimmed(params.params.get("before", "").asString());
+    if (!before.empty())
+    {
+        bool numeric = !before.empty();
+        size_t i = (before[0] == '-' || before[0] == '+') ? 1 : 0;
+        for (; i < before.size(); ++i)
+        {
+            if (before[i] < '0' || before[i] > '9')
+            {
+                numeric = false;
+                break;
+            }
+        }
+        if (numeric && i > 0)
+        {
+            beforeMs = str_toInt64(before);
+        }
+        else
+        {
+            int year = 0, month = 0, day = 0, hour = 0, minute = 0, sec = 0;
+            int n = sscanf(before.c_str(), "%d-%d-%d %d:%d:%d", &year, &month, &day,
+                           &hour, &minute, &sec);
+            if (n < 3)
+                n = sscanf(before.c_str(), "%d-%d-%d %d:%d", &year, &month, &day, &hour, &minute);
+            if (n < 3)
+                n = sscanf(before.c_str(), "%d-%d-%d", &year, &month, &day);
+            if (n < 3)
+            {
+                finish(params, false,
+                       "before 认不出这个时间: \"" + before +
+                       "\"（用 \"2026-12-30 14:05\" 或 epoch 毫秒）");
+                return;
+            }
+            beforeMs = JZDateTime(year, month, day, hour, minute, sec).toMSecsSinceEpoch();
+        }
+    }
+
+    int limit = params.params.get("limit", 30).asInt();
+    if (limit <= 0)
+        limit = 30;
+    if (limit > 200)
+        limit = 200;
+
+    const string keyword = str_trimmed(params.params.get("keyword", "").asString());
+    bool started = m_task->m_cli->hub()->requestChatHistory(
+        m_task->m_publishChannelId, beforeMs, limit, keyword, m_task->m_botUserId,
+        [this, params](bool ok, const jz_hub::ChatHistoryResult &res, const string &error)
+        {
+            if (!ok)
+            {
+                finish(params, false, error.empty() ? string("聊天记录查询失败") : error);
+                return;
+            }
+            finish(params, true, formatChatHistoryRecords(res));
+        });
+    if (!started)
+        finish(params, false, "聊天记录请求发送失败（与 server 的控制面连接不可用）");
 }
 
 // ==================== JZKnowledgeSearchTool / JZKnowledgeFetchTool ====================

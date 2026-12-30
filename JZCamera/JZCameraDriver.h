@@ -27,6 +27,9 @@ public:
         JZCameraFrame::Format format = JZCameraFrame::RGB565;
         int jpegQuality = 12;
         int fbCount = 2;
+        // 设备选择(仅 DShow 后端用): <0 = 第一台(默认); >=0 = 第 N 台视频输入设备。
+        // 多摄像头(外接 USB / OBS Virtual Camera)时上层可以指定。
+        int deviceIndex = -1;
     };
 
     JZCameraDriver() = default;

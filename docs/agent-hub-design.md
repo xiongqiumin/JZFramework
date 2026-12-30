@@ -334,6 +334,38 @@ packet 里换名字只会让两套 UI 对不上。
 
 铁律：`timeout/lost/cancelled` 等终态一旦形成，迟到的 `taskEnd` 不得覆盖。
 
+### 5.4 子任务（verify / delegate 同构）
+
+一条任务可以**把活交给另一条任务链**去做，结果异步回收。两种子任务走**同一条链路**：
+
+| | 评审子任务（Goal/LLM 验证） | bot 互派（`call_bot`） |
+| --- | --- | --- |
+| `origin` | `"verify"` | `"chat"` |
+| 发起方 | cli 的 `requestVerifyTask()`（`HubPack_verifyTaskReq`） | cli 工具 `call_bot`（`HubPack_botCallReq`） |
+| 执行体 | cli 进程内的 goal agent（`JZAgentCliTask::m_verifyAgent`） | 目标 bot 那台 cli 上的普通任务 |
+| **是否派发** | **不派发**（只给 taskId + 落记录 + 回 ack） | 派发（`taskSubmit`） |
+| 独立工作区 | 沿用父任务的 `project` | `bot.dir`（`botWorkspaceOf`） |
+| 独立上下文 | `verifyContextId`（同一父任务**跨轮复用**） | 群聊链 `chatContextIdFor` |
+| 回收 | 结论经 `evaluate` 回调回喂主 agent；父终态时 `finishVerifyChild` 兜底 | `wakeParentOf` 把回复回喂父 bot（`recordContinue`） |
+
+唯一入口是 **`JZTaskService::submitChild(spec, extraBody, ack, error)`**：
+解析目标 cli（`spec.agentId` 空 = 跟父任务，**跨 cli 本来就支持**）→ 组 A2A body →
+合并调用方的 `extraBody`（群专属字段 `channelId`/`groupContext`/`bot`/`botConfig`）→
+走同一个 `submitTask()`（借号、落记录、下发、事件回流一行不重复）。
+
+⚠ 三条必须知道的：
+
+1. **verify 子任务不派发**。派下去 cli 会把它当普通任务（建任务对象 + `setTaskId`），
+   于是 `m_taskId` 变成子任务 id，下一轮 `requestVerifyTask` 就把上一条子任务当父任务传上来
+   —— `verifyContextId` 永远复用不上，评审 prompt 越攒越长（2026-12-30 实测过）。
+   同理在线表的 `busy/taskId` 也不能改：那台 cli 正在跑的是**主任务**。
+2. **verify 的 ctx 跨轮复用**。goal agent 是跨轮保留的（它的历史一轮一轮往上长），
+   每轮新建 ctx 就等于把上一轮的评测依据丢掉。首次为空时按 `ctx-<子任务id>` 占位，
+   真 id 回填到父任务的 `verifyContextId`，之后每轮显式带它。
+3. **回收是任务链路的一部分**，不归群聊：`wakeParentOf` / `retryChildWakes` 在
+   `JZTaskService` 里（原先在 `JZChatModule::chatWakeParent`）。群专属的收尾
+   （ChatRun / typing / bot 状态广播）照样做，走 `m_srv->chat()`。
+
 ---
 
 ## 6. node（`mcp` / `link` 两种模式）与 `remote_ssh`

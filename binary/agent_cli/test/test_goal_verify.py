@@ -35,11 +35,15 @@ class GoalLlm(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     main_calls = 0
     judge_calls = 0
+    judge_rounds = 0        # "评测第几轮"的计数(与 judge_calls 不同: 一次评测里评审
+                            # 每调一次工具就多一条请求, 见 _send_verdict 下面的剧本)
     fail_task = ""          # 回显到主 agent 的 prompt 里含它时, judge 恒 passed=false
+    fail_mode = False       # True = judge 恒 false(用于"最大迭代次数"用例)
     judge_inputs = []       # 每次 judge 请求的 user 文本(evidence)
     judge_systems = []      # 每次 judge 请求的 system prompt
     tool_called = False     # GOAL-TOOL 用例: judge 是否已发出过工具调用
     tool_saw_result = False
+    verdict_seq = 0         # tool_call id 序号
     lock = threading.Lock()
 
     def log_message(self, fmt, *args):
@@ -79,6 +83,29 @@ class GoalLlm(BaseHTTPRequestHandler):
     def _send_json_reply(self, content: str) -> None:
         self._send_json_message({"role": "assistant", "content": content})
 
+    # judge 交结论的唯一出口是 **verdict 工具**(见 JZVerdictTool): 一次 tool_call =
+    # 一次判定 {passed, comment}。mock 必须照这个来 —— 只回一段 JSON 文字的话,
+    # finish() 拿不到结论就判"这轮评测失败"(模型话痨一句就解析不出来, 所以才用工具)。
+    def _send_verdict(self, passed: bool, comment: str) -> None:
+        # ⚠ 每次的参数都必须**不一样**: 判定签名 = 工具名 + 参数(不含 id), 而且 assistant
+        # 的 content 也进历史。goal agent 跨轮复用同一个 JZAgent, 循环检测窗口只在 llmEnd 清,
+        # 而评审"交一次结论就结束"恰好走 llmEnd ⇒ 窗口跨轮累积: 固定的 verdict 连发 5 次
+        # (工具循环)或同一段 content 连发 3 次(文本循环)都会被判成原地打转而中止本轮。
+        # 真模型每次的 comment 本来就不同 —— 所以 id / content / arguments 一律带序号。
+        with GoalLlm.lock:
+            GoalLlm.verdict_seq += 1
+            seq = GoalLlm.verdict_seq
+        text = comment + "（第 %d 次判定）" % seq
+        self._send_json_message({
+            "role": "assistant", "content": text,
+            "tool_calls": [{
+                "id": "verify_verdict_%d" % seq, "type": "function",
+                "function": {"name": "verdict",
+                             "arguments": json.dumps({"passed": passed, "comment": text},
+                                                     ensure_ascii=False)},
+            }],
+        }, "tool_calls")
+
     def do_GET(self):  # noqa: N802
         self.send_response(404)
         self.send_header("Content-Length", "0")
@@ -88,15 +115,23 @@ class GoalLlm(BaseHTTPRequestHandler):
         raw = self._read_body().decode("utf-8", "replace")
         is_stream = '"stream": true' in raw or '"stream":true' in raw
         if not is_stream:
-            use_tool = "GOAL-TOOL" in raw
+            # 评审(JZGoalAgent, 非流式)。**只认本轮材料**里的那条 user 消息:
+            # goal agent 跨轮复用同一个 JZAgent, 历史里每轮的 evidence 都在 —— 取最后一条
+            # (跳过 tagEvidence 加的 "[verify-round N]" 标记行), 否则第 2 轮起判不出剧本。
             sys_txt = usr_txt = ""
             try:
                 req = json.loads(raw)
-                for m in req.get("messages") or []:
+                msgs = req.get("messages") or []
+                for m in msgs:
                     if m.get("role") == "system":
                         sys_txt += str(m.get("content") or "")
-                    elif m.get("role") == "user":
-                        usr_txt += str(m.get("content") or "")
+                for m in reversed(msgs):
+                    if m.get("role") == "user":
+                        text = str(m.get("content") or "")
+                        lines = [x for x in text.split("\n")
+                                 if not x.startswith("[verify-round ")]
+                        usr_txt = "\n".join(lines).strip()
+                        break
             except Exception:  # noqa: BLE001
                 pass
             with GoalLlm.lock:
@@ -104,38 +139,48 @@ class GoalLlm(BaseHTTPRequestHandler):
                 n = GoalLlm.judge_calls
                 GoalLlm.judge_systems.append(sys_txt)
                 GoalLlm.judge_inputs.append(usr_txt)
-                force_fail = bool(GoalLlm.fail_task) and GoalLlm.fail_task in raw
+                # 剧本判定看**本轮材料**(usr_txt), 不是整份 raw: 历史里的旧轮次也在 raw 里,
+                # 拿 raw 判会让第 2 轮起一直命中第 1 轮的标记。
+                force_fail = bool(GoalLlm.fail_task) and GoalLlm.fail_task in usr_txt
+                use_tool = "GOAL-TOOL" in usr_txt
                 need_tool = use_tool and not GoalLlm.tool_called
                 if need_tool:
                     GoalLlm.tool_called = True
-                elif use_tool and "GOAL-TOOL-EVIDENCE" in raw:
+                elif use_tool and "GOAL-TOOL-EVIDENCE" in usr_txt:
                     GoalLlm.tool_saw_result = True
             # GOAL-TOOL: 评审先调用 read_file 读工作区文件, 再给出最终结论
             if need_tool:
+                with GoalLlm.lock:
+                    GoalLlm.verdict_seq += 1
+                    seq = GoalLlm.verdict_seq
                 self._send_json_message({
                     "role": "assistant", "content": "",
                     "tool_calls": [{
-                        "id": "verify_read_1", "type": "function",
+                        "id": "verify_read_%d" % seq, "type": "function",
                         "function": {"name": "read_file",
                                      "arguments": json.dumps({"path": "goal_probe.txt"})},
                     }],
                 }, "tool_calls")
                 return
             if use_tool:
-                self._send_json_reply(json.dumps({
-                    "passed": True, "reason": "已读工作区文件核验", "advice": "",
-                }, ensure_ascii=False))
+                self._send_verdict(True, "已读工作区文件核验")
                 return
-            # judge(JZVerifySubAgent, 非流式): 第一轮未通过, 第二轮通过
-            if force_fail or n == 1:
-                self._send_json_reply(json.dumps({
-                    "passed": False, "reason": "目标尚未达成",
-                    "advice": "请继续补充结果并自检",
-                }, ensure_ascii=False))
+            # judge(JZVerifySubAgent, 非流式): 一次评测 = 若干条请求(评审每调一次工具就会
+            # 再来一条), 但"第几轮评测"只看**带本轮材料的**那条 user 消息 —— 工具结果那条
+            # 的 messages 里没有【任务要求】, 不能计数(否则第 1 轮评测的第 2 条请求就被判
+            # passed, "未通过 -> 喂回建议 -> 主 agent 续跑"永远走不到)。
+            if force_fail:
+                self._send_verdict(False, "目标尚未达成。请继续补充结果并自检")
+                return
+            fresh = "【任务要求】" in usr_txt
+            with GoalLlm.lock:
+                if fresh:
+                    GoalLlm.judge_rounds += 1
+                rnd = GoalLlm.judge_rounds
+            if rnd <= 1:
+                self._send_verdict(False, "目标尚未达成。请继续补充结果并自检")
             else:
-                self._send_json_reply(json.dumps({
-                    "passed": True, "reason": "目标已达成", "advice": "",
-                }, ensure_ascii=False))
+                self._send_verdict(True, "目标已达成")
             return
 
         with GoalLlm.lock:
@@ -229,11 +274,14 @@ def main(argv=None) -> int:
         # 1) Goal 成功路径: 第一次 judge 未通过 -> 喂回建议 -> 主 agent 第二轮 -> judge 通过
         GoalLlm.main_calls = 0
         GoalLlm.judge_calls = 0
+        GoalLlm.judge_rounds = 0
         GoalLlm.judge_inputs = []
         GoalLlm.judge_systems = []
         GoalLlm.tool_called = False
         GoalLlm.tool_saw_result = False
+        GoalLlm.verdict_seq = 0
         GoalLlm.fail_task = ""
+        GoalLlm.fail_mode = False
         goal_prompt = "GOAL-OK 目标：完成一件事并验收通过"
         body = c.submit_task("a1", goal_prompt, return_immediately=True, verify_mode="llm",
                              max_verify_rounds=4, root_dir=fwd(ws), project=fwd(ws),
@@ -270,6 +318,7 @@ def main(argv=None) -> int:
         # 2) 最大迭代次数上限: maxVerifyRounds=1, judge 恒 false -> 终态失败且提示最大迭代次数
         GoalLlm.main_calls = 0
         GoalLlm.judge_calls = 0
+        GoalLlm.judge_rounds = 0
         GoalLlm.judge_inputs = []
         GoalLlm.judge_systems = []
         GoalLlm.fail_task = "MAXFAIL"
@@ -290,10 +339,12 @@ def main(argv=None) -> int:
         # 3) 评审 sub-agent 与主 agent 一致的工具/工作区: judge 自己调用 read_file 读工作区文件
         GoalLlm.main_calls = 0
         GoalLlm.judge_calls = 0
+        GoalLlm.judge_rounds = 0
         GoalLlm.judge_inputs = []
         GoalLlm.judge_systems = []
         GoalLlm.tool_called = False
         GoalLlm.tool_saw_result = False
+        GoalLlm.verdict_seq = 0
         GoalLlm.fail_task = ""
         body3 = c.submit_task("a1", "GOAL-TOOL 读工作区文件核验", return_immediately=True,
                               verify_mode="llm", max_verify_rounds=3, root_dir=fwd(ws),

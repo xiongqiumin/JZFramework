@@ -10,6 +10,7 @@
 #include "JZPlatform.h"          // getTickCountMs
 #include "JZServerContext.h"     // kChatPublicSpaceId
 #include "JZStd.h"               // str_toLower / str_trimmed
+#include "JZTaskService.h"       // JZChildSpec(setChildSubmitter 的回调参数)
 #include "JZNet/JZNetServer.h"
 
 #include <algorithm>
@@ -389,6 +390,18 @@ void JZAgentCliServer::closeConnection(uint64_t conn)
 {
     if (m_hub)
         m_hub->closeClient(conn);
+}
+
+// 子任务创建(见 JZAgentCliServer.h 的 setChildSubmitter): cli 域只转交, 怎么建在 http 域。
+int JZAgentCliServer::submitChild(const JZChildSpec &spec, const Json::Value &extraBody,
+                                  Json::Value &ack, string &error) const
+{
+    if (!m_childSubmitter)
+    {
+        error = "子任务入口未接线";
+        return 400;
+    }
+    return m_childSubmitter(spec, extraBody, ack, error);
 }
 
 void JZAgentCliServer::pushNodeConfig(const std::string &agentId)
@@ -926,8 +939,9 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
 
     if (type == HubPack_verifyTaskReq)
     {
-        // Goal 验证申请独立子任务: 分配 taskId/contextId, 建 origin=verify 的 TaskRecord 并回 ack。
-        // 全程在 cli 域完成(不派发给 cli、不计费/不群聊), 之后 goal 的上下文以这个 taskId 上报。
+        // Goal 验证申请独立子任务: 与 bot 互派同一条链路(JZTaskService::submitChild),
+        // 只差 origin="verify" + verifyMode="llm" —— 分配 taskId/contextId、建任务记录、
+        // 回 ack。之后 goal 的上下文以这个 taskId 上报(独立 ctx, 不污染主任务会话)。
         JZHubPackVerifyTaskReq *req = (JZHubPackVerifyTaskReq *)pack.get();
         JZHubPackVerifyTaskAck ack;
         ack.reqId = req->reqId;
@@ -936,33 +950,39 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         {
             ack.ok = false;
             ack.error = "父任务不存在或已结束";
+            sendPack(conn, &ack);
+            return;
         }
-        else
+        JZChildSpec spec;
+        spec.parentTaskId = req->parentTaskId;
+        spec.agentId = agent->agentId;
+        spec.origin = "verify";
+        spec.prompt = req->prompt;
+        spec.verifyMode = "llm";   // 前端「验证中」据此识别 Goal 任务
+        spec.submitter = parent->submitterId;
+        if (!m_childSubmitter)
         {
-            const string verifyTaskId = "t" + to_string(JZDateTime::currentMSecsSinceEpoch())
-                + "-v" + to_string(++m_verifyTaskSeq);
-            Json::Value body(Json::objectValue);
-            Json::Value part(Json::objectValue);
-            part["text"] = req->prompt;
-            body["message"]["parts"].append(part);
-            body["contextId"] = "ctx-" + verifyTaskId;
-            body["verifyMode"] = "llm";
-            body["project"] = parent->project;
-            body["modelName"] = parent->modelName;
-            body["submitter"] = parent->submitterId;
-            recordCreate(verifyTaskId, agent->agentId, body, "verify", req->parentTaskId);
-            // 验证子任务直接进 WORKING(不经过 cli 派发), 网页据此显示「验证中」而非「排队中」。
-            if (TaskRecord *child = findTask(verifyTaskId))
-            {
-                child->state = kStateWorking;
-                saveTaskRecord(*child);
-            }
-            parent->verifyTaskId = verifyTaskId;   // 主任务记下子任务 id, 网页据此跳转
-            saveTaskRecord(*parent);
-            ack.ok = true;
-            ack.taskId = verifyTaskId;
-            ack.contextId = "ctx-" + verifyTaskId;
+            ack.ok = false;
+            ack.error = "子任务入口未接线";
+            sendPack(conn, &ack);
+            return;
         }
+        Json::Value extra(Json::objectValue);
+        extra["modelName"] = parent->modelName;   // 评审用哪个模型: 记在任务记录里
+        Json::Value childAck;
+        string error;
+        const int code = m_childSubmitter(spec, extra, childAck, error);
+        const string childTaskId = childAck.get("id", "").asString();
+        if (code < 400 && !childTaskId.empty())
+        {
+            ack.ok = true;
+            ack.taskId = childTaskId;
+            ack.contextId = childAck.get("contextId", "").asString();
+        }
+        else if (!error.empty())
+            ack.error = error;
+        if (!ack.ok && ack.error.empty())
+            ack.error = "验证子任务创建失败";
         sendPack(conn, &ack);
         return;
     }
@@ -2169,6 +2189,8 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit, bool su
     meta["parentTaskId"] = r.parentTaskId;
     if (!r.verifyTaskId.empty())
         meta["verifyTaskId"] = r.verifyTaskId;
+    if (!r.verifyContextId.empty())
+        meta["verifyContextId"] = r.verifyContextId;
     if (!r.modelName.empty())
         meta["modelName"] = r.modelName;   // 实际使用的模型(提交时解析)
     if (!r.accountName.empty())

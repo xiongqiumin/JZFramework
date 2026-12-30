@@ -414,6 +414,9 @@ public:
 
     // 工具调用开关(enable/disable 对称的一对): 禁用时模型请求工具也不执行, 返回"工具调用
     // 已禁用"结果让它直接回复/总结; 只影响后续轮次, 不打断在途请求。
+    // ⚠ 这个开关**跨轮保留**(与 m_systemPrompt/tools 一样): 调用方要么在每轮 evaluate 前
+    //   自己 enableToolCall(), 要么接受"禁用到 reset() 为止"。Goal 评审走 WrapUp 收尾后会
+    //   留在"禁用"态 —— 那是有意的(收尾轮不再调工具), 但下一轮必须显式恢复。
     bool toolCallEnabled() const { return m_toolCallEnabled; }
     void enableToolCall()                            // 恢复工具调用
     {

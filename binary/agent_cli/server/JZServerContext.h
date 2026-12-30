@@ -17,6 +17,7 @@
 #define JZ_SERVER_CONTEXT_H_
 
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -35,6 +36,7 @@ class JZHttpRequest;
 class JZThreadPool;
 class JZSiteRuntime;
 class JZTimer;
+struct JZChildSpec;      // 子任务规格(定义在 JZTaskService.h); 见 ChildSubmitter
 
 // ---------------------------------------------------------------------------
 // 配置结构(与拆分前完全一致, 只是搬到这里): main.cpp / desktop 按这些结构填 server.json
@@ -278,6 +280,12 @@ struct JZKnownAgent
     std::string token;
     bool enabled = true;         // 停用 = 保留注册但拒绝接入
 };
+
+// 子任务的创建回调(见 JZAgentCliServer::setChildSubmitter): cli 域收到
+// HubPack_verifyTaskReq 时要建一条子任务, 但"怎么建"(组 body / 借号 / 落记录)
+// 在 http 域的 TaskService 里 —— 与其它 provider 同一做法: cli 域只存回调。
+typedef std::function<int(const JZChildSpec &, const Json::Value &, Json::Value &, std::string &)>
+        JZChildSubmitter;
 
 // ---------------------------------------------------------------------------
 // JZServerContext —— 子模块共享的状态包

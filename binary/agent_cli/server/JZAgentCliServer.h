@@ -26,6 +26,7 @@
 #include "JZNet/JZNetPacket.h"
 #include "JZAgentHubPacket.h"   // 控制面包类型(信号参数需要完整类型)
 #include "JZAgentTaskStore.h"   // 任务历史: SQLite 摘要库(JZAgentTaskRecord)
+#include "JZServerContext.h"    // JZChildSubmitter(子任务创建回调, 定义在 server 侧)
 #include "jz_hub_protocol_pb.h" // 控制面载荷 + ctx 结构(jz_proto.py 生成)
 #include "json/json.h"
 
@@ -203,6 +204,15 @@ public:
     // 取某个 bot 的路由; 没接线 / 没配 = 空串(按"bot 自己接待"处理)。
     std::string botRouteOf(const std::string &botKey) const;
 
+    // ---- 子任务创建(verify 子任务): 组 body / 借号 / 落记录都在 http 域的 TaskService ----
+    // cli 域只负责"cli 要一条子任务"这件事, 怎么建交给回调(与其它 provider 同一做法)。
+    // 接线在 JZAgentHttpServer::wireModules(m_task 已建好之后)。
+    void setChildSubmitter(JZChildSubmitter s) { m_childSubmitter = std::move(s); }
+    bool hasChildSubmitter() const { return static_cast<bool>(m_childSubmitter); }
+    // 建一条子任务; 返回 http 状态码(>=400 = 失败, error 有原因)。没接线 = 400。
+    int submitChild(const JZChildSpec &spec, const Json::Value &extraBody,
+                    Json::Value &ack, std::string &error) const;
+
     // ---- 控制台当前工作区(某用户此刻在看哪个目录, 与任务 rootDir 无关) ----
     // ⚠ 一台 cli 上可能有多个用户各看各的目录, 真源按 (agentId, userId) 两份存;
     // 网页切换只改调用者自己的那一份。在线立刻推给 cli, 离线记下等 hello 再推。
@@ -319,6 +329,8 @@ private:
     // bot 路由(见 JZChatModule::botRouteOf): "群里 @ 到这个 bot 时, 这一轮由哪条任务链承接"。
     // 与上面几个 provider 同一用法: http 域接线时赋值, cli 域只调不查库。
     BotRouteProvider m_botRouteProvider;
+    // 子任务创建(verify): 真源在 http 域的 JZTaskService, cli 域只调不组 body。
+    JZChildSubmitter m_childSubmitter;
     // 模型清单取自 server 配置(config.json llm 段): 同上, 只在 hello 时问一次。
     LlmConfigProvider m_llmConfigProvider;
     // 搜索源配置取自 server 配置(config.json search 段): 同上, 只在 hello 时问一次。
@@ -334,7 +346,6 @@ private:
     // ---- 任务记录(server 是任务历史的主人) ----
     std::map<std::string, TaskRecord> m_tasks;      // taskId -> 记录
     std::vector<std::string> m_taskOrder;           // 插入顺序(裁剪最老的)
-    int m_verifyTaskSeq = 0;                        // 验证子任务 id 序号(server 分配)
     JZAgentTaskStore m_taskStore;                   // 摘要常驻, 详情按需解析
     std::string m_ctxDir;                    // <dataDir>/ctx
     std::map<std::string, TaskContext> m_contextCache;

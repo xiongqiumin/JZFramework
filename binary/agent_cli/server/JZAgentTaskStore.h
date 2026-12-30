@@ -31,6 +31,9 @@ struct JZAgentTaskRecord
     std::string parentTaskId;
     // 关联的独立验证子任务 id(只进 payload meta, 不单开库列): 前端「验证中」据此跳转
     std::string verifyTaskId;
+    // 验证子任务的**上下文** id: goal agent 跨轮保留历史, 同一个父任务的每轮评审都用
+    // 同一个 ctx(换 ctx = 丢掉上一轮的评测依据)。只进 payload meta。
+    std::string verifyContextId;
     std::string lastEventType;
     int rounds = 0, round = 0;
     long long startMs = 0, endMs = 0, statusMs = 0;

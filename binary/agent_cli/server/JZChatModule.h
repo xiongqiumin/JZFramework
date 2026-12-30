@@ -93,7 +93,7 @@ public:
 
     // ---- cli 域信号接进来 ----
     // bot 派活(同群另一个 bot, 异步): 校验 + 建子任务 + 群里留痕, 受理即回子任务 id。
-    // 子任务结束后由 chatWakeParent 唤醒父 bot 再走一轮, 不走等待式回包。
+    // 子任务结束后由 TaskService::wakeParentOf 唤醒父 bot 再走一轮, 不走等待式回包。
     void onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req);
     // cli 查**当前任务**的状态/进度(task_status): 任务记录 + 子任务都在 server 侧,
     // cli 看不到 —— 拼成"状态 + 在做什么 + 已产出正文 + 子任务进度"回包给模型。
@@ -114,7 +114,8 @@ public:
     void chatFinishRun(const std::string &taskId);
 
     // ---- 巡检(5s 定时器) ----
-    // 群聊单轮超时提示 + 「停止执行」兜底 + 过期记录清扫 + bot 唤醒重试
+    // 群聊单轮超时提示 + 「停止执行」兜底 + 过期记录清扫
+    // (bot 唤醒重试已搬到 JZTaskService::retryChildWakes —— 回收属于任务链路)
     void reapChatTurns();
     // 定时任务到点触发(一次最多 8 条, 防止停机后一次补跑一整批)
     void runDueSchedules();
@@ -126,9 +127,17 @@ public:
     void flushUserOfflineStates();
 
     // ---- 供别的模块调用 ----
-    // 在跑的 bot 回帖收尾(任务终态时由 TaskService 调)
-    void chatWakeParent(const std::string &childTaskId);
-    void chatRetryBotWakes();
+    // 开一个"在跑的 bot 回帖"记录(任务终态时 chatFinishRun 把回复落成消息)。
+    // 子任务回收(TaskService::wakeParentOf)也要开 —— 父 bot 那一轮同样要回显到群聊。
+    // ⚠ ChatRun 是 private 结构(见下面), 所以这里用 taskId + 字段传, 不用 ChatRun&。
+    void chatOpenRun(const std::string &taskId, const std::string &channelId,
+                     const std::string &spaceId, const std::string &botKey,
+                     const std::string &agentId, const std::string &botName);
+    // 子任务回收(TaskService::wakeParentOf)还要: 取已产出的正文 / 开 typing / 推 bot 状态
+    std::string chatTaskReplyText(const std::string &taskId) const;
+    void chatTyping(const std::string &spaceId, const std::string &channelId,
+                    const std::string &botKey, const std::string &botName, bool on);
+    void chatPushBotStates(const std::string &spaceId);
     void flushTaskMissInputs(const std::string &taskId,
                              const std::string &onlyText = std::string());
     // 控制台对群聊任务接着说: 把管理员这轮输入同步成一条群消息
@@ -160,7 +169,6 @@ public:
                                   const std::string &botUserId = std::string()) const;
     // 一个 space 内某个 bot 的实时状态(在线/忙/失败)
     Json::Value chatBotStateOf(const std::string &spaceId, const std::string &botKey);
-    void chatPushBotStates(const std::string &spaceId);
     // 人的在线状态(整份推该 space 的成员在线表)
     void chatPushUserStates(const std::string &spaceId);
     void chatPushUserStateToSpaces(const std::string &userId);
@@ -175,12 +183,9 @@ private:
                               const std::string &spaceId, const std::string &publicBase);
     void chatBroadcast(const std::string &spaceId, const std::string &event,
                        const Json::Value &v);
-    void chatTyping(const std::string &spaceId, const std::string &channelId,
-                    const std::string &botKey, const std::string &botName, bool on);
     std::string chatDmPeerId(const std::string &channelId, const std::string &meId) const;
     // 一个会话的侧栏条目(群聊/单聊同一形状): 未读数、最后一条摘要、dm 的对端信息
     Json::Value chatConversationJson(const JZChatChannel &c, const std::string &meId) const;
-    std::string chatTaskReplyText(const std::string &taskId) const;
     bool chatAgentInChannel(const std::string &channelId, const std::string &agentId) const;
     // 群聊上下文代(epoch): ctxId = chat-<channel>-<botUserId>-e<N>
     std::string chatContextIdFor(const std::string &channelId, const std::string &userId);
@@ -239,15 +244,9 @@ private:
     std::map<std::string, long long> m_chatLastDispatchSeq;
     // 群聊同 bot 复用 taskId: key = channelId+\x1f+botKey, value = 该链当前任务 taskId
     std::map<std::string, std::string> m_chatTaskIdCurrent;
-    // bot 互派: 已经唤醒过父 bot 的子任务(幂等, 子任务可能先后收到 end/fail)
-    std::set<std::string> m_botCallWoken;
-    // 子任务结束时父 bot 还在收尾/正忙: 记下来 5s 巡检重试
-    struct BotWakeup
-    {
-        int tries = 0;
-        long long nextMs = 0;
-    };
-    std::map<std::string, BotWakeup> m_botCallWakes;   // childTaskId -> 待重试
+    // bot 互派: 唤醒父 bot 的状态(幂等 + 重试队列)已搬到 JZTaskService
+    //   (m_childWoken / m_childWakes, 见 wakeParentOf / retryChildWakes)——
+    //   回收属于任务链路, 不该只认群聊; 这里只剩群专属的 ChatRun/typing。
     // 空间 -> 用户 id 列表(广播时按它过滤; 成员变更时失效)
     std::map<std::string, std::vector<std::string> > m_spaceUsers;
 };

@@ -704,8 +704,11 @@ function groupEvents(t) {
                  key: key || ('s' + e.seq) });
       continue;
     }
-    // 取消在底层就是一条 error(error 分类 = "cancel"), 显示成"取消"
-    const et = (type === 'error' && d && d.canceled) ? 'canceled' : type;
+    // 取消在底层就是一条 error(error 分类 = "cancel"), 显示成"取消"。
+    // 实时事件的 canceled 嵌在 d.error.canceled(EventErrorData), ctx 历史重建则是扁平 d.canceled;
+    // 两处都要认, 否则「任务已被 server 取消」这类实时取消会漏判、仍显示成「错误」。
+    const isCancel = !!(d && (d.canceled || (d.error && d.error.canceled)));
+    const et = (type === 'error' && isCancel) ? 'canceled' : type;
     out.push({ kind: 'sys', type: et, text: stepText(e), key: key || ('s' + e.seq) });
   }
   // 正在生成的那一段: 事件要等整段结束才落盘, 期间用 SSE 带来的分片文本补在末尾。

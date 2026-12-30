@@ -3,6 +3,7 @@
 
 #include "JZAgentHubPacket.h"     // 控制面协议(cli <-> server)
 #include "JZDateTime.h"          // currentMSecsSinceEpoch
+#include "JZTaskService.h"        // JZChildSpec(setChildSubmitter 的回调参数)
 #include "JZCliConfigIO.h"        // jzCliContextWindow(内置 agent 的上下文窗口)
 #include "JZDir.h"                // mkpath(data 目录)
 #include "JZHttpServer.h"        // JZHttpServer / JZHttpHandler
@@ -465,6 +466,14 @@ void JZAgentHttpServer::wireModules()
     m_sctx.cliLink->setBotConfigProvider([this](const std::string &agentId)
     {
         return m_chatMod->botPackagesFor(agentId);
+    });
+    // 子任务(verify / call_bot)的创建入口在 TaskService, cli 域只是把请求转过来 ——
+    // 与 setBotRouteProvider 同一做法: cli 域不认识 http 域的子模块, 只存一个回调。
+    m_sctx.cliLink->setChildSubmitter([this](const JZChildSpec &spec,
+                                             const Json::Value &extraBody,
+                                             Json::Value &ack, std::string &error)
+    {
+        return m_task->submitChild(spec, extraBody, ack, error);
     });
     // bot 路由(前台只做路由 / 委托后台)同理: 真源在 bots.route, cli 域只调不查库。
     m_sctx.cliLink->setBotRouteProvider([this](const std::string &botKey)

@@ -22,6 +22,34 @@ class JZHttpRequest;
 class JZHttpServerClient;
 class JZTimer;
 
+// ---------------------------------------------------------------------------
+// JZChildSpec —— 一条"子任务"的完整规格: 把活交给**另一条任务链**去做, 结果异步回收。
+//
+// 两种子任务在同一条链路上跑, 差别只有回收方式(见 JZTaskService::submitChild):
+//   · origin="verify"  评审子任务(Goal/LLM 验证): cli 的 goal agent 用它自己的上下文评测,
+//     结论回喂主任务, 主任务终态时由 finishVerifyChild 兜底收尾; **复用**同一条记录。
+//   · origin="chat"    bot 互派(call_bot): 群里 A 把活交给 B, B 终态后把回复回喂 A。
+// 两者都要: 独立工作区(project)、独立上下文(contextId)、独立任务记录、终态回收。
+// 以前是两套代码各写一遍(JZAgentCliServer 里建 verify 记录 / JZChatModule 里组派活 body),
+// 现在统一成"调用方填 JZChildSpec -> submitChild -> 同一个 submitTask"。
+// ---------------------------------------------------------------------------
+struct JZChildSpec
+{
+    std::string parentTaskId;   // 父任务(必填): 记录挂它下面, 回收也按它找回
+    std::string agentId;        // 目标 cli; 空 = 与父任务同一台(跨 cli 本来就支持)
+    std::string origin;         // 子任务来源: "verify" / "chat"(进任务记录, 决定回收方式)
+    std::string prompt;         // 子任务这一轮要说的话(= 它的用户消息)
+    std::string contextId;      // 子任务上下文(空 = ctx-<taskId>, 独立于父任务)
+    std::string rootDir;        // 独立工作区(空 = 用父任务的 project)
+    std::string botKey;         // 子任务由哪个 bot 做(billing.botKey, 状态聚合/留痕用)
+    std::string submitter;      // 记在谁头上(配额/计费; 空 = 父任务的提交人)
+    std::string verifyMode;     // 非空 = 这是一条 Goal 验证任务(前端据此亮「验证中」)
+    std::string contTaskId;     // 复用一条已有记录(群聊链: 同一个 bot 的 taskId 链接着说)
+    long long lastMsgSeq = 0;   // 群里留痕那条系统消息的 seq(0 = 不记)
+    bool wakeup = false;        // 终态时把子任务结果回喂父任务(走 recordContinue)
+    bool reusable = false;      // 复用父任务同一条子任务记录(verify 用; 派活是一次性)
+};
+
 class JZTaskService : public JZServerModule
 {
 public:
@@ -38,6 +66,15 @@ public:
                    const std::string &acceptEncoding = std::string());
     // 供 server_* 工具调用: 与 POST /api/tasks 同一套逻辑, 但不等回包(waiter=nullptr)
     int submitTaskForTool(const Json::Value &body, Json::Value &ack, std::string &error);
+
+    // ---- 子任务(唯一入口): 把一条任务交给另一条任务链去做 ----
+    //   校验(父任务存在 / 归属正确 / 目标 bot 可用) → 组 submitTask 的 body → 下发。
+    //   两种子任务共用这一条(见 JZChildSpec 的注释): verify 与 call_bot 只差 origin/wakeup。
+    //   ack = A2A Task(含 id/contextId), 调用方据此回 cli 的 ack 包。
+    //   extraBody: 调用方(chat 域)要补的字段(channelId / groupContext / bot / botConfig)。
+    //     合并进 body 再下发 —— 子任务链路本身不该认识"群"这个概念。
+    int submitChild(const JZChildSpec &spec, const Json::Value &extraBody,
+                    Json::Value &ack, std::string &error);
 
     // ---- 快照(server_* 工具读; 不存在返回 null) ----
     Json::Value snapshotTask(const std::string &taskId) const;
@@ -65,7 +102,7 @@ public:
     // 当前会话实际使用的系统提示词: 从 ctx 存档里的 system 消息读
     void onApiAgentSystemPrompt(JZHttpServerClient *client, const JZHttpRequest &req);
 
-    // ---- cli 域信号接进来(终态/事件) ----
+    // ---- cli 域信号接进来(终态/事件): 门面 JZAgentHttpServer 按 kind 分发, 所以是 public ----
     void onCliTaskEvent(const std::string &taskId, const std::string &type,
                         const std::string &data, const Json::Value &evData);
     void onCliTaskEnd(const std::string &taskId, const Json::Value &result);
@@ -77,6 +114,14 @@ public:
     void reapStuckTasks();
     // agent 掉线: 把它名下所有挂起的同步请求回 502(记录状态写"结果未知")
     void failPendingTasksOf(const std::string &agentId, const std::string &error);
+    // 子任务结束时父 bot 还在收尾: 重试队列(原先在 JZChatModule 里)
+    void retryChildWakes();
+
+private:
+    // ---- 子任务内部 ----
+    // 见 submitChild: 组 body 的那半在 submitChild 里, 这里只留回收用的两个。
+    // 子任务终态回收: 把它的结果回喂父任务(幂等; 父 bot 正忙时进重试队列)
+    void wakeParentOf(const std::string &childTaskId);
 
     // ---- SSE(任务订阅 + 保活) ----
     void removeTaskStream(JZHttpServerClient *client);
@@ -103,6 +148,17 @@ private:
     // 全量 context 重发; 任务终态/agent 掉线时清理。
     std::map<std::string, Json::Value> m_pendingIncremental;
     int m_taskSeq = 0;
+    int m_childSeq = 0;          // 验证子任务 id 序号(submitChild 分配)
+    // ---- 子任务回收(统一表, 取代原来分散的 chatWakeParent / finishVerifyChild 状态) ----
+    // 已经回喂过父任务的子任务(幂等: 它可能先后收到 end/fail 两条终态)
+    std::set<std::string> m_childWoken;
+    // 子任务结束时父 bot 还在收尾/正忙: 记下 5s 巡检重试
+    struct ChildWakeup
+    {
+        int tries = 0;
+        long long nextMs = 0;
+    };
+    std::map<std::string, ChildWakeup> m_childWakes;   // childTaskId -> 待重试
     // 已发过"单轮超时提示"的任务(同一任务只提示一次)
     std::set<std::string> m_turnTimeoutNotified;
     // 这一轮是不是"被打断的": taskId -> interrupted(用户停止执行) / timeout(单轮超时总结)。

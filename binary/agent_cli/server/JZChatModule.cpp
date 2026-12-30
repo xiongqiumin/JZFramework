@@ -50,6 +50,23 @@ JZChatModule::~JZChatModule()
 {
 }
 
+// 开一个"在跑的 bot 回帖"记录(见 JZChatModule.h 的说明): 任务终态时 chatFinishRun
+// 按它把累积的 reply 落成一条群消息。子任务回收(TaskService::wakeParentOf)也要开。
+void JZChatModule::chatOpenRun(const string &taskId, const string &channelId,
+                               const string &spaceId, const string &botKey,
+                               const string &agentId, const string &botName)
+{
+    ChatRun run;
+    run.taskId = taskId;
+    run.channelId = channelId;
+    run.spaceId = spaceId;
+    run.botKey = botKey;
+    run.agentId = agentId;
+    run.botName = botName;
+    run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+    m_chatRuns[taskId] = run;
+}
+
 // ---------------------------------------------------------------------------
 // 小工具
 // ---------------------------------------------------------------------------
@@ -4377,7 +4394,7 @@ std::string JZChatModule::chatContextualPrompt(const std::string &taskId, const 
 // ---------------------------------------------------------------------------
 // bot 互派(sub-agent): 群里的 bot 把一件事交给同群另一个 bot。
 //   异步语义: cli 发 botCallReq → 这里校验 + 建子任务 + 群里留痕 → 立刻回 ack(子任务 id),
-//   父 bot 这一轮正常收尾; 子任务到终态后由 chatWakeParent 唤醒父 bot 再走一轮。
+//   父 bot 这一轮正常收尾; 子任务到终态后由 TaskService::wakeParentOf 唤醒父 bot 再走一轮。
 //   四道闸: 目标必须是本群成员里的 bot / 禁自调 / 目标不能正忙 / 只允许一层委派。
 // ---------------------------------------------------------------------------
 void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req)
@@ -4567,40 +4584,32 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
     prompt += "做完把结果直接写进回复（回复会显示在群聊里）；需要群内背景可以用 group_info：\n";
     prompt += text;
 
-    Json::Value body(Json::objectValue);
-    body["agentId"] = targetAgentId;
-    body["bot"] = targetBotKey;
-    body["botConfig"] = targetBot;
-    {
-        const string ws = botWorkspaceOf(targetAgentId, targetBot.get("dir", "").asString());
-        if (!ws.empty())
-            body["project"] = ws;
-    }
-    body["channelId"] = channelId;
-    body["groupContext"] = chatGroupPreamble(channelId, targetBotKey);
+    // 群专属字段(channelId / groupContext / bot 定义)从 extraBody 交给 submitChild ——
+    // 子任务链路本身不认识"群", 它只负责组 body + 借号 + 落记录 + 下发。
+    Json::Value extra(Json::objectValue);
+    extra["bot"] = targetBotKey;
+    extra["botConfig"] = targetBot;
+    extra["channelId"] = channelId;
+    extra["groupContext"] = chatGroupPreamble(channelId, targetBotKey);
+    extra["origin"] = "chat";
+
+    JZChildSpec spec;
+    spec.parentTaskId = req.parentTaskId;
+    spec.agentId = targetAgentId;
+    spec.origin = "chat";
+    spec.prompt = prompt;
+    spec.contextId = ctxId;
+    spec.rootDir = botWorkspaceOf(targetAgentId, targetBot.get("dir", "").asString());
     // 归属派活的 bot: 群聊日配额按"人"算, 子任务不该算到被 @ 的那个人头上
-    body["submitter"] = fromBotKey;
-    body["contextId"] = ctxId;
-    body["origin"] = "chat";
-    body["botKey"] = targetBotKey;
-    body["lastMsgSeq"] = (Json::Int64)noteSeq;
-    {
-        Json::Value part(Json::objectValue);
-        part["text"] = prompt;
-        body["message"]["parts"].append(part);
-    }
-    if (!chainTaskId.empty())
-        body["taskId"] = chainTaskId;   // 空闲链: 同一个 taskId 接着说
+    spec.submitter = fromBotKey;
+    spec.botKey = targetBotKey;
+    spec.lastMsgSeq = noteSeq;
+    // 空闲链: 同一个 taskId 接着说(链在但记录没了就退化成新任务, 见 submitChild)
+    spec.contTaskId = chainTaskId;
 
     Json::Value subAck;
     string error;
-    int code = m_srv->task()->submitTask(body, nullptr, subAck, error, "chat", req.parentTaskId);
-    if (code >= 400 && !chainTaskId.empty())
-    {
-        // 链在但 ctx 存档没了(清过 data/ctx): 退化成新任务, 别让派活卡死
-        body.removeMember("taskId");
-        code = m_srv->task()->submitTask(body, nullptr, subAck, error, "chat", req.parentTaskId);
-    }
+    const int code = m_srv->task()->submitChild(spec, extra, subAck, error);
     if (code >= 400)
     {
         fail("派活失败: " + (error.empty() ? string("未知原因") : error));
@@ -4855,161 +4864,6 @@ std::string JZChatModule::chatTaskReplyText(const string &taskId) const
     return text;
 }
 
-// 子任务到终态 -> 让父 bot 接着走一轮(recordContinue 追加到父任务, 消息回显到群聊)。
-// 幂等: 同一个子任务只唤醒一次(它可能先后收到 end/fail 两条终态)。
-void JZChatModule::chatWakeParent(const string &childTaskId)
-{
-    if (childTaskId.empty() || !m_ctx->chat)
-        return;
-    if (m_botCallWoken.count(childTaskId))
-    {
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-    JZAgentCliServer::TaskRecord *child = m_ctx->cliLink->findTask(childTaskId);
-    if (!child || child->parentTaskId.empty())
-        return;   // 不是派活产生的子任务
-    const bool working = (child->state == "TASK_STATE_SUBMITTED" ||
-                          child->state == "TASK_STATE_WORKING" ||
-                          child->state == "TASK_STATE_INPUT_REQUIRED" ||
-                          child->state == "TASK_STATE_AUTH_REQUIRED");
-    if (working)
-    {
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-
-    JZAgentCliServer::TaskRecord *parent = m_ctx->cliLink->findTask(child->parentTaskId);
-    if (!parent || !parent->billing.isObject())
-    {
-        m_botCallWoken.insert(childTaskId);
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-    if (parent->state != "TASK_STATE_COMPLETED")
-    {
-        // 父任务被取消/失败/超时: 没有"接着干"的人了, 回执丢掉(任务记录里仍能追溯到)。
-        m_botCallWoken.insert(childTaskId);
-        m_botCallWakes.erase(childTaskId);
-        jzInfo().noquote() << "子任务回执丢弃(父任务未正常完成):" << childTaskId;
-        return;
-    }
-    const string channelId = parent->billing.get("channelId", "").asString();
-    const string parentBotKey = parent->billing.get("botKey", "").asString();
-    const string spaceId = chatSpaceOfChannel(channelId);
-    if (channelId.empty() || parentBotKey.empty() || spaceId.empty())
-    {
-        m_botCallWoken.insert(childTaskId);
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-    Json::Value bot;
-    string aid, bid;
-    if (!findBot(parentBotKey, bot, aid, bid))
-    {
-        m_botCallWoken.insert(childTaskId);
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-
-    const bool ok = (child->state == "TASK_STATE_COMPLETED");
-    string text = chatTaskReplyText(childTaskId);
-    if (text.empty())
-        text = ok ? "(它没有给出文字回复)"
-                  : ("失败: " + (child->error.empty() ? string("未知原因") : child->error));
-    if (text.size() > 8000)
-        text = text.substr(0, 8000) + "\n…(已截断)";
-    string childBotName = child->billing.isObject()
-                              ? child->billing.get("botKey", "").asString()
-                              : string();
-    {
-        Json::Value cbot;
-        string caid, cbid;
-        if (findBot(childBotName, cbot, caid, cbid))
-            childBotName = cbot.get("name", childBotName).asString();
-    }
-
-    string prompt;
-    prompt += "你交给「" + childBotName + "」的事已经结束（子任务 " + childTaskId + "，";
-    prompt += ok ? "成功）。\n" : "失败）。\n";
-    prompt += ok ? "它的回复是:\n" : "它的错误信息是:\n";
-    prompt += text + "\n";
-    prompt += "这是子任务的回执（不是用户在说话）。请据此继续：需要就在群里给用户一个交代，"
-              "不要在群里整段复述它的回复，摘要即可；已经完成就正常收尾。";
-
-    Json::Value body(Json::objectValue);
-    body["agentId"] = aid;
-    body["bot"] = bid;
-    body["botConfig"] = bot;
-    {
-        const string ws = botWorkspaceOf(aid, bot.get("dir", "").asString());
-        if (!ws.empty())
-            body["project"] = ws;
-    }
-    body["channelId"] = channelId;
-    // 父任务若是新建(而不是接着说), system prompt 也要带群背景; 接着说的轮次这个字段会被忽略
-    body["groupContext"] = chatGroupPreamble(channelId, bid);
-    body["submitter"] = parent->submitterId;
-    body["contextId"] = parent->contextId;
-    body["origin"] = "chat";
-    body["botKey"] = parentBotKey;
-    body["taskId"] = child->parentTaskId;
-    body["wakeup"] = true;
-    {
-        Json::Value part(Json::objectValue);
-        part["text"] = prompt;
-        body["message"]["parts"].append(part);
-    }
-
-    Json::Value ack;
-    string error;
-    const int code = m_srv->task()->submitTask(body, nullptr, ack, error, "chat");
-    if (code >= 400)
-    {
-        // 父 bot 可能还在收尾(子任务秒级完成): 5s 巡检重试, 最多约 1 分钟
-        BotWakeup &w = m_botCallWakes[childTaskId];
-        if (++w.tries <= 20)
-        {
-            w.nextMs = (long long)JZDateTime::currentMSecsSinceEpoch() + 3000;
-            return;
-        }
-        m_botCallWakes.erase(childTaskId);
-        m_botCallWoken.insert(childTaskId);
-        jzWarning().noquote() << "子任务回执送不回父 bot:" << childTaskId << " " << error.c_str();
-        return;
-    }
-    m_botCallWakes.erase(childTaskId);
-    m_botCallWoken.insert(childTaskId);
-
-    // 父 bot 这一轮回复同样要回显到群聊: 和派活时一样建 ChatRun
-    ChatRun run;
-    run.taskId = child->parentTaskId;
-    run.channelId = channelId;
-    run.spaceId = spaceId;
-    run.botKey = parentBotKey;
-    run.agentId = aid;
-    run.botName = bot.get("name", parentBotKey).asString();
-    run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
-    m_chatRuns[child->parentTaskId] = run;
-
-    chatTyping(spaceId, channelId, parentBotKey, run.botName, true);
-    chatPushBotStates(spaceId);
-    jzInfo().noquote().nospace() << "子任务回执 -> 父 bot: " << childTaskId << " -> "
-                                 << child->parentTaskId;
-}
-
-void JZChatModule::chatRetryBotWakes()
-{
-    if (m_botCallWakes.empty())
-        return;
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
-    vector<string> due;
-    for (auto &kv : m_botCallWakes)
-        if (kv.second.nextMs <= now)
-            due.push_back(kv.first);
-    for (size_t i = 0; i < due.size(); ++i)
-        chatWakeParent(due[i]);   // 内部再判状态/重建 body, 失败自己续期
-}
 
 // cli 回传的插队未命中: 该任务已不在跑(竞态窗口, 任务结束/未开始)。消息不丢弃 ——
 // 若 server 端任务还在跑(终态未到)先缓存, 任务终态后由 taskEnd/recordFail 补 recordContinue。

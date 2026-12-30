@@ -366,6 +366,47 @@ def resolve_db(data_dir, name):
     return os.path.join(data_dir, name)
 
 
+def query_task_rows(data_dir, since_ms=0, until_ms=0):
+    """只读查询 tasks.db.tasks，返回规范化 dict 列表，供统计脚本使用。
+
+    这是 db_edit.py 作为"所有数据库接口封装"对统计提供的只读入口：
+    stats.py 只调本函数、不直接碰 sqlite。PRAGMA query_only=ON 保证只读，
+    不干扰 server 这个唯一写者。usage_json / usage_turn_json / billing_json
+    解析成 dict（键名去掉 _json）；payload_json 不解析（体积大、与统计无关）。
+    """
+    path = resolve_db(data_dir, 'tasks')
+    if not os.path.isfile(path):
+        raise ValueError('数据库不存在: %s（用 --data 指定目录）' % path)
+    conn = sqlite3.connect(path)
+    conn.execute('PRAGMA query_only=ON')
+    try:
+        cols = [r[1] for r in conn.execute('PRAGMA table_info(tasks)')]
+        sql = 'SELECT %s FROM tasks' % ','.join('"%s"' % c for c in cols)
+        cond, params = [], []
+        if since_ms:
+            cond.append('start_ms>=?')
+            params.append(since_ms)
+        if until_ms:
+            cond.append('start_ms<?')
+            params.append(until_ms)
+        if cond:
+            sql += ' WHERE ' + ' AND '.join(cond)
+        sql += ' ORDER BY start_ms ASC'
+        rows = []
+        for tup in conn.execute(sql, params):
+            d = dict(zip(cols, tup))
+            for k in ('usage_json', 'usage_turn_json', 'billing_json'):
+                raw = d.pop(k, '') or ''
+                try:
+                    d[k[:-5]] = json.loads(raw) if raw.startswith('{') else {}
+                except ValueError:
+                    d[k[:-5]] = {}
+            rows.append(d)
+        return rows
+    finally:
+        conn.close()
+
+
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
     ap = argparse.ArgumentParser(description='用一个 JSON 文件初始化 chat.db')

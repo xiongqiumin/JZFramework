@@ -1,15 +1,5 @@
 # ---------------------------------------------------------------------------
 # agent_cli 的测试(与 binary/code_agent/test 同套路: 测试放各自的 test/ 子目录, 自己注册 ctest)
-#
-#   test_loop_primes.py —— 无人值守端到端(需要真实模型写出 solve.py, 假 LLM 固定回
-#   「任务已成功」无法完成质数筛验证), 不进 ctest, 有真模型端点时手动跑:
-#       python test_loop_primes.py --agent-cli <agent_cli.exe>
-#   模型配置读 agent_cli.exe 同目录的 test_llm.json(模板见同目录); 临时换端点用
-#   --model-url/--model-name/--model-token 覆盖。
-#
-#   primes_verify.py —— 上面那个用例的验证程序(也是"验证程序该长什么样"的模板):
-#       由 test_loop_primes.py / agent_loop.py 作为 verify_cmd 传进去, 不作为独立 ctest 条目。
-#
 # ---------------------------------------------------------------------------
 # ---- ctest: 一个区域一条, 由 run_all.py 顺序拉起各子用例(全部用内置 mock/fake LLM) ----
 # 子用例各自独立(临时目录/端口/退出码), 聚合只收 CTest 粒度。

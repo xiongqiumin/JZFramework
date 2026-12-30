@@ -276,6 +276,8 @@ void operator>>(JZJsonStream &s, JZCliBotConfig &v)
         if (!s.isError())
             v.memoryOverride = on ? 1 : 0;
     }
+    // 前台接待 bot: 只做路由(不挂终端/文件/联网工具), 要动手的活交给 call_bot
+    s.readMemberDefault("routeOnly", v.routeOnly, false);
 }
 
 // 数组里的一项(如 mcp.servers[2]): 出错时把下标前缀拼进中文错误

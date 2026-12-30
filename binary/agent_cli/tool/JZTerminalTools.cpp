@@ -99,7 +99,8 @@ void JZTerminalRunTool::call(const ToolCall &params)
             text = ok ? "(无输出)" : err;
         // 回包基本就是命令的原样输出(2026-10-14 定的"不加工"), 只保留失败原因 ——
         // isOk 不进模型上下文(见 JZAgent 只发 tool 消息的 content), 不写这行模型就
-        // 无从知道命令失败了。
+        // 无从知道命令失败了。命令层非 0 退出码由 finishRun 在输出末尾附 `[退出码 N]`,
+        // 不进 err、不报工具失败; 这里的 `[错误]` 只用于工具层失败(取消/超时/策略拒绝)。
         text += paramNote;
         finish(params, ok, text);
     };

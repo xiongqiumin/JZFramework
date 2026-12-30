@@ -150,6 +150,10 @@ struct JZCliBotConfig
     //   关掉时两条路一起断: 开工不注入 <memory>(buildMemoryBlock) + 不注册 memory 工具。
     //   适合纯执行/对外 bot —— 记忆只进不出会每轮白烧 token, 也可能把旧结论带进无关任务。
     int memoryOverride = 0;
+    // 前台 bot(只做路由, 不做任务): 能一句话答完就直接答, 要动手的活用 call_bot
+    //   交给后台的 bot。true 时 cli 侧**不挂**终端/文件/联网工具(见 JZAgentCli::acquireTask),
+    //   system prompt 里也会写明这个定位。
+    bool routeOnly = false;
 };
 
 struct JZCliConfig
@@ -161,6 +165,9 @@ struct JZCliConfig
     // 由 acquireTask 按 bot.tools 填, setupAgent 按名字过滤。
     std::vector<std::string> toolAllow;
     bool toolGated = false;
+    // 前台 bot: 只做路由(能答就答, 要动手就 call_bot), 不挂终端/文件/联网工具。
+    // 运行时覆盖用(不来自配置文件): 由 JZAgentCli::acquireTask 按 bot.routeOnly 置位。
+    bool routeOnly = false;
     std::string version = "1.0.0";
 
     // 配置驱动的额外工具名(extraTools[] / agents[].tools[])。
@@ -393,6 +400,43 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// JZTaskStatusTool / JZTaskCancelTool —— 前台 bot 的"查当前任务 / 中止任务"
+//
+// 为什么要有: 前台 bot 只做路由(不挂终端/文件工具), 但用户会追问"那件事做到哪了"
+// "别做了"。这两条信息在 server 侧(任务记录 + 在跑的 run), cli 自己看不到 ——
+// 与 group_info / call_bot 同一条路: 走控制面请求-回包, 恰好回调一次。
+//
+//   task_status: 当前任务的状态(排队/执行中/已完成/失败/已取消)、已产出的正文、
+//                以及**它派出去的子任务**各自的状态 —— 前台 bot 据此回答进度。
+//   task_cancel: 停掉当前这一轮(等价于网页右栏的「停止执行」): 已产出的正文仍会
+//                落成一条消息(不白跑), 之后要它再做重新 @ 一次即可。
+//                mode=steer 是语义打断: 不取消任务, 只让它立刻停机并说明进度。
+// ---------------------------------------------------------------------------
+class JZTaskStatusTool : public JZAgentTool
+{
+public:
+    explicit JZTaskStatusTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / taskId(不拥有)
+};
+
+class JZTaskCancelTool : public JZAgentTool
+{
+public:
+    explicit JZTaskCancelTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 同上
+};
+
+// ---------------------------------------------------------------------------
 // JZKnowledgeSearchTool / JZKnowledgeFetchTool —— 知识库检索与取全文
 //
 // 知识库在 server 端(data/knowledge.db, 见 JZKnowledgeStore), cli 拿不到, 所以走
@@ -474,6 +518,8 @@ public:
     friend class JZFileSyncTool;   // 群文件空间同步工具: 借 task 的 hub 通道发 FileTrans
     friend class JZGroupInfoTool;  // 群信息工具: 借 task 的 hub 通道 + 当前 channelId
     friend class JZBotCallTool;    // bot 互派工具: 借 task 的 hub 通道 + taskId + channelId
+    friend class JZTaskStatusTool; // 查当前任务: 同上(状态/产物/子任务都在 server 侧)
+    friend class JZTaskCancelTool; // 中止当前任务: 同上
     friend class JZKnowledgeSearchTool;   // 知识库检索: 借 task 的 hub 通道
     friend class JZKnowledgeFetchTool;    // 知识库取全文: 同上(同一个 reqId 通道)
 
@@ -544,8 +590,13 @@ protected:
     // 出错自动重试
     enum RetryMode { RetryNone = 0, RetryTransient = 1, RetryFix = 2 };
     static RetryMode classifyError(JZAgent::AgentError code, const std::string &err);
+    static bool isNetworkError(JZAgent::AgentError code);
+    void recordNetError();                     // 记一次网络错误时间戳并淘汰窗口外旧记录
+    int netErrorCountInWindow() const;         // 滑动窗口内的网络错误次数
+    bool canRetryError(RetryMode mode, JZAgent::AgentError code) const;
     std::string buildRetryPrompt(RetryMode mode, JZAgent::AgentError code, const std::string &err) const;
-    void scheduleErrorRetry(RetryMode mode);
+    // netSelfRecovery=true: 网络自恢复重试, 按时间窗口计数, 不消耗失败预算 m_errorRetries
+    void scheduleErrorRetry(RetryMode mode, bool netSelfRecovery = false);
 
     // 事件出口: 统一交给宿主(控制面 / 日志), 任务自己不持有订阅者。
     void pushEvent(const std::string &type, const jz_hub::TaskEventData &data);
@@ -597,6 +648,11 @@ protected:
     JZAgent::AgentError m_lastErrorCode = JZAgent::None;
     int m_errorRetries = 0;
     int m_maxErrorRetries = 0;
+    // 网络错误滑动时间窗口: 窗口内达到 kNetErrorLimit 次即视为恢复失败(计入 m_errorRetries),
+    // 否则一律自恢复("等会继续执行"), 不消耗失败预算。
+    static const int64_t kNetErrorWindowMs = 10 * 60 * 1000;   // 10 分钟
+    static const int kNetErrorLimit = 3;                       // 窗口内错误达到 3 次就算真失败
+    std::deque<int64_t> m_netErrorTimes;   // 最近网络错误的时间戳(ms)
     int m_fixRetries = 0;
     int m_maxFixRetries = 0;
     int m_retryDelayMs = 1000;

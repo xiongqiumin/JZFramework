@@ -410,6 +410,11 @@ body { overflow: hidden; display: flex; flex-direction: column; }
   flex: 0 0 auto; font-size: 9.5px; line-height: 14px; padding: 0 4px;
   border-radius: 3px; background: var(--jz-ok-weak, #e8f5ec); color: var(--jz-ok, #1a7f37);
 }
+/* 路由标签(前台接待 / 转人做): 与任务状态标签同一尺寸, 但用中性色 —— 它不是"忙闲",
+   是这个 bot 的分工(前台只接待, 要动手的交给后台)。 */
+.member .st--route {
+  background: rgba(0, 0, 0, .07); color: var(--jz-muted);
+}
 
 /* bot 运行中(当前群有活跃 run): 橙色呼吸点 + 橙色"运行中" */
 .member.is-busy .dot {

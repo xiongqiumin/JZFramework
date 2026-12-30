@@ -181,9 +181,9 @@ JZTerminalRunTool::execute(params)
 |---|---|---|
 | 审核拒绝 | 2.2 | `命令被拒绝: <program> (<原因>)`，不会执行 |
 | 上一条还在跑 | 2.1 | `这个终端同时只能跑一条命令: <原文> 还在跑` |
-| 语法/不支持 | JZShell::Result.error | 原始报错（如"不支持 heredoc"），exitCode=2 |
-| 命令自己非 0 | exitCode | 输出 + `[错误] 退出码 N` |
-| 超时/取消 | 2.3 / requestCancel | `命令超时, 已被终止` / `命令已被取消`，exitCode=124/130 |
+| 语法/不支持 | JZShell::Result.error | 原始报错（如"不支持 heredoc"）并入输出，`[退出码 2]`，**不算工具失败**（对齐 Codex） |
+| 命令自己非 0 | exitCode | 输出 + 中性 `[退出码 N]`，**不算工具失败**（如 `grep -c` 无匹配退出 1） |
+| 超时/取消 | 2.3 / requestCancel | `[错误] 命令超时, 已被强制终止` / `[错误] 命令已被取消`，工具失败 |
 
 ## 5. 状态同步规则
 

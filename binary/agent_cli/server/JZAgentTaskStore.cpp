@@ -84,6 +84,13 @@ const char *kTaskDbSchema =
     "CREATE INDEX IF NOT EXISTS idx_tasks_origin_status ON tasks(origin, status_ms DESC);"
     "CREATE INDEX IF NOT EXISTS idx_tasks_submit_origin ON tasks(submitter_id, origin, start_ms);";
 
+// 老库补列: CREATE TABLE IF NOT EXISTS 不会给已存在的表加列, 而 model_name 是后加的 ——
+// 不补的话老库一开库, 之后所有带 model_name 的 SELECT/INSERT 都报 "no such column"
+// (表现 = 任务库整份载不进来 / 写入失败, 任务记录看着"丢了")。与 chat.db 的 bots.route 同一条做法。
+static const char *kTaskDbMigrations[] = {
+    "ALTER TABLE tasks ADD COLUMN model_name TEXT;"
+};
+
 } // namespace
 
 JZAgentTaskStore::JZAgentTaskStore(const std::string &dataDir)
@@ -132,6 +139,9 @@ bool JZAgentTaskStore::open(std::string *error)
         m_db = nullptr;
         return false;
     }
+    // 老库补列(逐条试, 已有这一列时 SQLite 会报错, 忽略即可 —— 幂等)
+    for (const char *sql : kTaskDbMigrations)
+        m_db->exec(sql);
     return true;
 }
 

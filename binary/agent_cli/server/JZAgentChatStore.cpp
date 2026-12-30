@@ -99,6 +99,9 @@ const char *kChatDbSchema =
     " tools_json TEXT NOT NULL DEFAULT '[]',"
     " memory_override INTEGER NOT NULL DEFAULT -1,"
     " enabled INTEGER NOT NULL DEFAULT 1,"
+    // bot 路由: '' = 它自己干活 / 'bot' = 前台接待(只做路由, 不做任务) /
+    // 'user:<userId>' = 委托后台(由那个人身份的任务来做)。见 JZChatBot::route。
+    " route TEXT NOT NULL DEFAULT '',"
     // edit = 只在 server 上; deployed = 定义已下发到它那台 cli(只有 cli 在线才能部署)
     " phase TEXT NOT NULL DEFAULT 'edit',"
     " created_at INTEGER NOT NULL DEFAULT 0,"
@@ -307,6 +310,9 @@ bool JZAgentChatStore::open(std::string &error)
         return false;
     }
     migrateLegacyMessageTables();
+    // 老库补列: bots.route(前台/后台路由)是后加的, CREATE TABLE IF NOT EXISTS 不会给
+    // 已存在的表加列 —— 不补的话老库一开库, 之后所有带 route 的 SELECT 都报"no such column"。
+    m_db->exec("ALTER TABLE bots ADD COLUMN route TEXT NOT NULL DEFAULT '';");
     // 上一版为"加好友审批"建的 friendships 表: 语义已删(企业内用户不用加好友),
     // 老库里若还留着就整表丢掉, 免得有人误以为还能读到关系数据。
     m_db->exec("DROP TABLE IF EXISTS friendships;");
@@ -1959,8 +1965,9 @@ bool JZAgentChatStore::createBot(const JZChatBot &b, string &error)
         JZSqlQuery q;
         if (!q.prepare(*m_db,
                        "INSERT INTO bots(user_id, agent_id, name, description, dir, model,"
-                       " tools_json, memory_override, enabled, created_at, updated_at, created_by, phase)"
-                       " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"))
+                       " tools_json, memory_override, enabled, created_at, updated_at, created_by,"
+                       " phase, route)"
+                       " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)"))
         {
             m_db->exec("ROLLBACK;");
             error = q.lastError();
@@ -1979,6 +1986,7 @@ bool JZAgentChatStore::createBot(const JZChatBot &b, string &error)
         q.bind(11, (int64_t)now);
         q.bind(12, b.createdBy);
         q.bind(13, b.phase.empty() ? string("edit") : b.phase);
+        q.bind(14, b.route);
         q.step();
         if (!q.isDone())
         {
@@ -2002,7 +2010,8 @@ bool JZAgentChatStore::updateBot(const JZChatBot &b)
     JZSqlQuery q;
     if (!q.prepare(*m_db,
                    "UPDATE bots SET agent_id=?, name=?, description=?, dir=?, model=?,"
-                   " tools_json=?, memory_override=?, enabled=?, updated_at=?, phase=? WHERE user_id=?"))
+                   " tools_json=?, memory_override=?, enabled=?, updated_at=?, phase=?, route=?"
+                   " WHERE user_id=?"))
         return false;
     q.bind(1, b.agentId);
     q.bind(2, b.name);
@@ -2014,7 +2023,8 @@ bool JZAgentChatStore::updateBot(const JZChatBot &b)
     q.bind(8, b.enabled ? 1 : 0);
     q.bind(9, (int64_t)nowMs());
     q.bind(10, b.phase.empty() ? string("edit") : b.phase);
-    q.bind(11, b.userId);
+    q.bind(11, b.route);
+    q.bind(12, b.userId);
     q.step();
     if (!q.isDone())
         return false;
@@ -2045,18 +2055,22 @@ static JZChatBot readBot(const JZSqlQuery &q)
     b.updatedAt = q.columnInt64(10);
     b.createdBy = q.columnText(11);
     b.phase = q.columnText(12);     // edit / deployed
+    b.route = q.columnText(13);     // '' / 'bot' / 'user:<id>'(见 JZChatBot::route)
     return b;
 }
+
+// bots 表的列清单(readBot 按位置读, 所以 SELECT 与它必须一一对应)。
+static const char *kBotColumns =
+    "user_id, agent_id, name, description, dir, model, tools_json,"
+    " memory_override, enabled, created_at, updated_at, created_by, phase, route";
 
 bool JZAgentChatStore::findBot(const std::string &userId, JZChatBot &out) const
 {
     if (!m_db || userId.empty())
         return false;
     JZSqlQuery q;
-    if (!q.prepare(*m_db,
-                   "SELECT user_id, agent_id, name, description, dir, model, tools_json,"
-                   " memory_override, enabled, created_at, updated_at, created_by, phase"
-                   " FROM bots WHERE user_id=?"))
+    if (!q.prepare(*m_db, string("SELECT ") + kBotColumns +
+                           " FROM bots WHERE user_id=?"))
         return false;
     q.bind(1, userId);
     if (!q.step())
@@ -2071,10 +2085,8 @@ vector<JZChatBot> JZAgentChatStore::listBots() const
     if (!m_db)
         return out;
     JZSqlQuery q;
-    if (!q.prepare(*m_db,
-                   "SELECT user_id, agent_id, name, description, dir, model, tools_json,"
-                   " memory_override, enabled, created_at, updated_at, created_by, phase"
-                   " FROM bots ORDER BY created_at ASC"))
+    if (!q.prepare(*m_db, string("SELECT ") + kBotColumns +
+                             " FROM bots ORDER BY created_at ASC"))
         return out;
     while (q.step())
         out.push_back(readBot(q));

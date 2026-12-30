@@ -323,12 +323,17 @@
       if (isBot && isFail) stTag = '需干预';
       else if (busy) stTag = '运行中';
       else if (isBot && online) stTag = '空闲';
+      // 路由(这一轮由谁做): 前台接待 = 它只接待不做任务; 委托后台 = 由某个人做。
+      // 只有这两种要标出来(它自己干活是默认, 不占位)。
+      const rt = isBot ? String(st.route || '') : '';
+      const rtTag = rt === 'bot' ? '前台' : (rt.indexOf('user:') === 0 ? '转人' : '');
       el.className = 'member' + (isBot ? ' bot' : '') + (online ? ' is-online' : '') +
         (isFail ? ' is-fail' : '') + (busy ? ' is-busy' : '');
       el.dataset.key = m.userId || '';         // 增量更新时定位
       el.innerHTML = '<span class="dot"></span>' +
         '<span class="name">' + JZ.esc(m.name) + '</span>' +
         (stTag ? '<span class="st">' + stTag + '</span>' : '') +
+        (rtTag ? '<span class="st st--route">' + rtTag + '</span>' : '') +
         (isMe(m) ? '<span class="me">我</span>' : '') +
         '<span class="tag">' + tag + '</span>';
       el.title = isBot ? (m.description || ('由 ' + (m.agentId || '') + ' 提供'))

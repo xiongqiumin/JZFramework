@@ -199,8 +199,8 @@ const taskOrigin = (t) => meta(t).origin || 'user';
 const taskRounds = (t) => meta(t).rounds || 0;
 function taskCost(t) {
   const m = meta(t);
-  if (m.costMs > 0) return (m.costMs / 1000).toFixed(1) + 's';
-  if (isRunning(t) && m.startMs) return Math.max(0, (Date.now() - m.startMs) / 1000).toFixed(0) + 's';
+  if (m.costMs > 0) return JZ.fmtDuration(m.costMs);
+  if (isRunning(t) && m.startMs) return JZ.fmtDuration(Math.max(0, Date.now() - m.startMs), 0);
   return '-';
 }
 /* 本次提交的耗时: 从最后一个 user_msg 到任务结束。
@@ -212,7 +212,7 @@ function taskCostLast(t) {
   for (let i = evs.length - 1; i >= 0; i--) {
     if (evs[i] && evs[i].type === 'user_msg') { start = Number(evs[i].at) || 0; break; }
   }
-  if (start && m.endMs && m.endMs >= start) return ((m.endMs - start) / 1000).toFixed(1) + 's';
+  if (start && m.endMs && m.endMs >= start) return JZ.fmtDuration(m.endMs - start);
   return taskCost(t);            // 老记录没有 user_msg 事件: 退回总耗时
 }
 /* 任务结束回包里的 token 用量: 只算"最后一次提交"(最后一条 user_msg 之后)。

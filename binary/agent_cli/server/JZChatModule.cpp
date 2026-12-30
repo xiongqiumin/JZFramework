@@ -420,6 +420,20 @@ string JZChatModule::botWorkspaceOf(const string &agentId, const string &botDir)
     return root + "/" + botDir;
 }
 
+// 群里 @ 到这个 bot 时, 这一轮由谁承接(见 JZChatModule.h 的说明):
+//   ""                = 它自己接待(前台: cli 不给它挂工具, 要动手就 call_bot)
+//   "user:<userId>"   = 委托后台(由那个人身份的任务来做, 带全套工具)
+// 真源 = bots.route 列; 没配 / bot 不存在 = 空(按它自己接待走)。
+string JZChatModule::botRouteOf(const string &botKey) const
+{
+    if (botKey.empty() || !m_ctx->chat)
+        return string();
+    JZChatBot b;
+    if (!m_ctx->chat->findBot(botKey, b))
+        return string();
+    return b.route;
+}
+
 // 这里把一行转成下发给 cli / 给网页用的 json:
 //   id/key = users.id, agentId 表示"指派到哪个 cli", tools 用数组, dir 由 userId 派生。
 static Json::Value botJsonOf(const JZChatBot &b)
@@ -444,6 +458,8 @@ static Json::Value botJsonOf(const JZChatBot &b)
     o["memory"] = (b.memoryOverride == 1);
     o["memoryOverride"] = (b.memoryOverride == 1) ? 1 : 0;
     o["enabled"] = b.enabled;
+    // 路由: '' = 它自己干活 / 'bot' = 前台接待(只路由不做任务) / 'user:<id>' = 委托后台
+    o["route"] = b.route;
     o["phase"] = b.phase.empty() ? string("edit") : b.phase;
     o["createdAt"] = (Json::Int64)b.createdAt;
     o["updatedAt"] = (Json::Int64)b.updatedAt;
@@ -498,6 +514,8 @@ std::vector<jz_hub::BotPackage> JZChatModule::botPackagesFor(const std::string &
         c.memoryOverride = b.memoryOverride;
         c.enabled = b.enabled;
         c.createdBy = b.createdBy;
+        // 前台接待 bot: cli 那边据此**不挂**终端/文件/联网工具(只做路由, 要动手就 call_bot)
+        c.routeOnly = (b.route == "bot");
 
         // bot.json = 下发给 cli 的定义快照(人/排查都能看; 内容跟网页看到的同一份 json)
         jz_hub::BotFile f;
@@ -1347,6 +1365,21 @@ void JZChatModule::onApiAdminBots(JZHttpServerClient *client, const JZHttpReques
         b.memoryOverride = (body["memory"].isBool() && body["memory"].asBool()) ? 1 : 0;
     if (body.isMember("tools") && body["tools"].isArray())
         b.toolsJson = Json::FastWriter().write(body["tools"]);
+    // 路由: ''(默认)=它自己干活 / 'bot'=前台接待(只路由, 要动手就 call_bot) /
+    //       'user:<userId>'=委托后台(由那个人身份的任务来做)。
+    // 只认 'bot' 与 'user:xxx' 两种写法, 其余(空串/"bot:xxx")一律归成空 = 自己干活。
+    // ⚠ 只在**请求里带了 route** 时才覆盖: 老页面/脚本不传这一项时不能把已存的路由清掉
+    //   (与上面 agentId/name/... 的"带了就改、没带就不动"同一口径)。
+    if (body.isMember("route") && body["route"].isString())
+    {
+        const string rt = str_trimmed(body["route"].asString());
+        if (rt == "bot")
+            b.route = "bot";
+        else if (rt.compare(0, 5, "user:") == 0 && rt.size() > 5)
+            b.route = rt;
+        else
+            b.route = string();     // 显式传了别的值 = 改回"它自己干活"
+    }
 
     if (b.name.empty())
     {
@@ -2973,6 +3006,14 @@ Json::Value JZChatModule::chatBotStateOf(const string &spaceId, const string &bo
         o["runningTaskId"] = busyTask;       // 供"停止执行"确认框显示 / 排查哪个任务在跑
         o["runningChannelId"] = busyChannel;
     }
+    // 路由(前台接待 / 委托后台 / 它自己干活): 成员列表据此说明"这个 bot 是接待还是干活的",
+    // 也让前端能在 bot 名字旁标出来。真源 = bots.route(与 /api/admin/bots 同一份)。
+    {
+        Json::Value bot;
+        string aid2, bid2;
+        if (findBot(botKey, bot, aid2, bid2))
+            o["route"] = bot.get("route", "").asString();
+    }
     for (auto &c : chans)
     {
         auto hit = m_chatBotHealth.find(c.id + "\x1f" + botKey);
@@ -3896,10 +3937,39 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
             if (!ws.empty())
                 body["project"] = ws;
         }
+        // ---- 路由: 这个 bot 是"前台接待"还是"委托后台" ----
+        // route == "user:<userId>" = 委托后台: 这一轮由**那个人**在那台 cli 上做, 带全套工具。
+        //   群里显示的仍是 bot 的名字(消息照旧以它的名义落库), 只是干活的人换了 ——
+        //   所以 submitter 记那个人(配额/计费按人算), 而 botKey 仍记 bot(上下文/状态聚合按它)。
+        //   project 也换成那个人的工作区(否则产物落进 bot 目录, 人在控制台里找不到)。
+        // 其余(空 / "bot")= 它自己接待: 前台不挂工具, 要动手的活由它 call_bot 交后台。
+        const string route = botRouteOf(key);
+        if (route.compare(0, 5, "user:") == 0 && route.size() > 5)
+        {
+            const string toUser = route.substr(5);
+            JZChatUser tu;
+            if (m_ctx->chat->findUser(toUser, tu))
+            {
+                body["submitter"] = toUser;
+                body["routeTo"] = toUser;      // 留痕/排查用: 这轮实际由谁做
+                if (toUser != who.userId)
+                {
+                    Json::Value sys0;
+                    sys0["channelId"] = channelId;
+                    sys0["text"] = "「" + bot.get("name", key).asString() +
+                                   "」把这件事交给了「" + tu.name + "」去做";
+                    chatBroadcastChannel(channelId, "chat_system", sys0);
+                }
+            }
+            else
+                jzWarning().noquote() << "bot 路由指向的用户不存在, 按它自己接待:" << route.c_str();
+        }
         body["channelId"] = channelId;
         // 群背景(群名/简介/文件空间约定) → cli 的 system prompt(不占对话历史, 每轮都在)
         body["groupContext"] = chatGroupPreamble(channelId, botId);
-        body["submitter"] = who.userId;   // 任务表记提交者, 计费/配额都靠它
+        // 任务表记提交者, 计费/配额都靠它; 上面路由成"委托后台"时已被换成那个人
+        if (!body.isMember("submitter") || body["submitter"].asString().empty())
+            body["submitter"] = who.userId;
         body["contextId"] = ctxId;
         body["origin"] = "chat";
         body["botKey"] = key;   // = bot 的 users.id: 计费/上下文聚合用它
@@ -4579,6 +4649,171 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
     m_ctx->cliLink->sendPack(conn, &ack);
     jzInfo().noquote().nospace() << "bot 派活: " << childTaskId << " " << fromBotKey << " -> "
                                  << targetBotKey << " (channel=" << channelId << ")";
+}
+
+// 状态词 -> 人话(模型要用它回答用户, 别把 TASK_STATE_WORKING 原样甩出去)。
+// server 侧也有一份同名的(cli 侧在 JZAgentCliTask.cpp): 两边各自编译单元内 static,
+// 口径必须一致 —— 改一处记得改另一处。
+static string taskStateText(const string &state)
+{
+    if (state == "TASK_STATE_SUBMITTED")     return "排队中(还没开始跑)";
+    if (state == "TASK_STATE_WORKING")       return "执行中";
+    if (state == "TASK_STATE_COMPLETED")     return "已完成";
+    if (state == "TASK_STATE_FAILED")        return "失败";
+    if (state == "TASK_STATE_CANCELED")      return "已取消";
+    if (state.empty())                       return "未知";
+    return state;
+}
+
+// ---------------------------------------------------------------------------
+// cli 的 task_status: 查当前这一轮任务的状态与进度。
+//
+// 为什么要在 server 侧做: 任务记录(TaskRecord)、它派出去的子任务、以及"这个 bot 在哪个群
+// 有 run"三样都在这里, cli 一样也看不到 —— 而前台 bot(只路由)恰恰要能回答
+// "那件事做到哪了"。与 group_info / call_bot 同一条路: cli 发请求, 这里组好回包。
+// ---------------------------------------------------------------------------
+void JZChatModule::onCliTaskStatusReq(uint64_t conn, const string &reqId, const string &taskId)
+{
+    JZHubPackTaskStatusAck ack;
+    ack.reqId = reqId;
+
+    JZAgentCliServer::TaskRecord *r = m_ctx->cliLink->findTask(taskId);
+    if (!r)
+    {
+        ack.ok = false;
+        ack.error = "没有这个任务(可能已过期或被清理): " + taskId;
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    ack.taskId = r->taskId;
+    ack.state = r->state;
+    ack.prompt = r->prompt;
+
+    // 已产出的正文: 优先 reply artifact(终态落的完整正文); 还在跑时从事件流的 reply 增量拼。
+    // 与 chatTaskReplyText 同一口径, 但那边只给终态用, 这里要在"跑着的时候"也给。
+    bool haveReply = false;
+    for (size_t i = 0; i < r->artifacts.size(); ++i)
+    {
+        Json::Value a;
+        if (!parseJsonText(r->artifacts[i], a) || !a.isObject())
+            continue;
+        if (a.get("artifactId", "").asString() != "reply")
+            continue;
+        const Json::Value &parts = a["parts"];
+        if (parts.isArray())
+        {
+            for (Json::ArrayIndex k = 0; k < parts.size(); ++k)
+                if (parts[k].isObject())
+                    ack.reply += parts[k].get("text", "").asString();
+        }
+        haveReply = true;
+        break;
+    }
+    if (!haveReply)
+    {
+        for (size_t i = 0; i < r->events.size(); ++i)
+        {
+            Json::Value ev;
+            if (!parseJsonText(r->events[i], ev) || !ev.isObject())
+                continue;
+            if (ev.get("type", "").asString() != "reply")
+                continue;
+            const Json::Value &d = ev["data"];
+            if (d.isObject())
+                ack.reply += d.get("text", "").asString();
+        }
+    }
+
+    // 子任务进度: 它用 call_bot 交出去的那些(父任务 = 本任务)各是什么状态。
+    // 一条一行: 子任务 id + 状态 + 首句, 让模型能对着讲"哪件交给谁、到哪一步了"。
+    Json::Value children(Json::arrayValue);
+    for (const auto &kv : m_ctx->cliLink->tasks())
+    {
+        const JZAgentCliServer::TaskRecord &c = kv.second;
+        if (c.parentTaskId != taskId)
+            continue;
+        Json::Value one(Json::objectValue);
+        one["taskId"] = c.taskId;
+        one["state"] = c.state;
+        // 子任务是哪个 bot 做的: billing.botKey -> bots 表里的名字(取不到就只给 id)
+        const string botKey = c.billing.isObject()
+                                  ? c.billing.get("botKey", "").asString() : string();
+        if (!botKey.empty())
+        {
+            Json::Value bot;
+            string aid, bid;
+            one["botName"] = findBot(botKey, bot, aid, bid)
+                                 ? bot.get("name", botKey).asString() : botKey;
+        }
+        one["prompt"] = c.prompt;
+        children.append(one);
+    }
+    if (!children.empty())
+    {
+        for (Json::ArrayIndex i = 0; i < children.size(); ++i)
+        {
+            const Json::Value &c = children[i];
+            if (i)
+                ack.childSummary += "\n";
+            ack.childSummary += "  · ";
+            if (c.isObject() && c["botName"].isString() && !c["botName"].asString().empty())
+                ack.childSummary += "「" + c["botName"].asString() + "」";
+            ack.childSummary += taskStateText(c.get("state", "").asString()) + " ("
+                                + c.get("taskId", "").asString() + ")  "
+                                + c.get("prompt", "").asString();
+        }
+    }
+
+    ack.ok = true;
+    m_ctx->cliLink->sendPack(conn, &ack);
+}
+
+// ---------------------------------------------------------------------------
+// cli 的 task_cancel: 中止当前这一轮。
+//
+// 与网页右栏「停止执行」(mode=stop) / 输入框 `@bot /stop`(mode=steer) 是同一条路 ——
+// 都走 chatInterruptBot, 只是"由谁发起"这里记成 bot 自己(按任务记录反查它所在的群)。
+// ---------------------------------------------------------------------------
+void JZChatModule::onCliTaskCancelReq(uint64_t conn, const string &reqId, const string &taskId,
+                                      const string &mode, const string &text)
+{
+    JZHubPackTaskCancelAck ack;
+    ack.reqId = reqId;
+    ack.mode = (mode == "steer") ? "steer" : "stop";
+
+    JZAgentCliServer::TaskRecord *r = m_ctx->cliLink->findTask(taskId);
+    if (!r)
+    {
+        ack.ok = false;
+        ack.error = "没有这个任务(可能已跑完或被清理): " + taskId;
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    const string channelId = r->billing.isObject()
+                                 ? r->billing.get("channelId", "").asString() : string();
+    const string botKey = r->billing.isObject()
+                              ? r->billing.get("botKey", "").asString() : string();
+    if (channelId.empty() || botKey.empty())
+    {
+        ack.ok = false;
+        ack.error = "这条任务不在群聊里(没有 bot/群), 没有\"这一轮\"可停";
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    // 发起方记成 bot 自己: 留痕写"它停掉了自己这一轮", 事后能对上是谁的决定。
+    string error;
+    const int code = chatInterruptBot(channelId, botKey, ack.mode, botKey, text, error);
+    if (code != 0)
+    {
+        ack.ok = false;
+        ack.error = error.empty() ? string("中止失败") : error;
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    ack.ok = true;
+    m_ctx->cliLink->sendPack(conn, &ack);
+    jzInfo().noquote().nospace() << "bot 中止当前轮: " << taskId << " mode=" << ack.mode
+                                 << " (channel=" << channelId << ")";
 }
 
 // 子任务最终回复: 优先 artifacts(终态落的完整正文); 兜底从事件流拼(reply 事件是增量分片)。

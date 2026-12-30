@@ -58,6 +58,11 @@ JZApplication::JZApplication()
     JZ_ASSERT(!jzApp);
     jzApp = this;
 
+    // 进程级一次性设置: 关掉 CRT/系统的模态错误框(Windows), 断言与崩溃只写 stderr、进程直接退出。
+    // 放在最前面 —— 后面 m_mainThread 构造、JZDriver::init() 里的任何断言都要吃到这个设置,
+    // 否则 ctest / 脚本 / 后台服务会被弹窗卡到没人点。
+    JZPlatform::disableErrorDialogs();
+
     m_returnCode = 0;
 
 #ifdef _WIN32

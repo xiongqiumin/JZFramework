@@ -73,6 +73,13 @@ public:
 	static std::string getEnv(const std::string &name);
 	static bool setEnv(const std::string &name, const std::string &value);
 
+	// 关掉 CRT / 系统的**模态错误框**(Windows): 断言、运行时错误、致命崩溃只写 stderr,
+	// 进程直接退出 —— 否则自动化(ctest / 脚本 / 后台服务进程)会被弹窗卡死,
+	// 而且没人点的时候连报告都看不到。
+	// 由 JZApplication 构造时自动调一次, 业务代码不用自己调; 其它平台是空操作。
+	// 本地调试想恢复 Abort/Retry/Ignore 弹窗: 设环境变量 JZ_ASSERT_MODE=window(dialog)。
+	static void disableErrorDialogs();
+
 	static std::string platform();
 	static std::string applicationFilePath();
 	static std::string applicationDirPath();

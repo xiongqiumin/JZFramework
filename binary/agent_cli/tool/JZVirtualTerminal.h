@@ -216,8 +216,11 @@ protected:
 
     // 一次运行结束的收尾(唯一路径): 取输出 -> 摘任务 -> 回调。
     // 由执行线程 post 回来, 在终端自己的线程上执行(不许在 worker 里直接调)。
+    // toolError=true 仅用于"工具层自己没跑起来"(解释器未初始化); 命令正常执行后的
+    // 非 0 退出码 / shell 解析错都算命令结果, 不置 toolError、也不算工具失败。
     void finishRun(int exitCode, const std::string &out,
-                   const std::string &err, bool canceled, const std::string &cwd);
+                   const std::string &err, bool canceled, const std::string &cwd,
+                   bool toolError = false);
 
     // 惰性创建执行线程 + 把 JZShell moveToThread 过去; 回收/析构时 stopWorker()。
     bool ensureWorker(std::string &error);

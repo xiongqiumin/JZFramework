@@ -625,7 +625,7 @@ bool JZVirtualTerminal::startRun(const string &command, int timeoutMs, const Run
                     {
                         runOnObject(self->guardPointer(), [self]()
                                     {
-                                        self->finishRun(1, string(), "解释器没有初始化", false, self->m_cwd);
+                                        self->finishRun(1, string(), "解释器没有初始化", false, self->m_cwd, /*toolError=*/true);
                                     });
                         return;
                     }
@@ -784,12 +784,14 @@ void JZVirtualTerminal::stopWorker()
 // 一次运行的唯一收尾路径: 自然结束 / 超时被杀 / cancel 都走这里。
 // ⚠ 由执行线程 post 回终端线程执行 —— m_tasks / 回调都只在这里动。
 void JZVirtualTerminal::finishRun(int exitCode, const string &out,
-                                  const string &err, bool canceled, const string &cwd)
+                                  const string &err, bool canceled, const string &cwd,
+                                  bool toolError)
 {
     if (m_tasks.empty())
         return;   // 已经收过尾了
 
-    // stdout / stderr 都进"合并输出"(与旧行为一致: 回包是合并流)
+    // stdout / stderr 都进"合并输出"(与旧行为一致: 回包是合并流);
+    // shell 自己的解析/启动错误(r.error)也并入输出, 但不算工具失败。
     appendRunOutput(out);
     appendRunOutput(err);
 
@@ -808,13 +810,24 @@ void JZVirtualTerminal::finishRun(int exitCode, const string &out,
                text.substr(dropped);
     }
 
+    // 分层(2026-12-29, 对齐 Codex):
+    //   · 工具层失败 = 命令根本没被正常执行完(取消 / 超时强杀 / 解释器没起来) -> reason 非空, ok=false。
+    //   · 命令层结果 = shell 跑起来了, 只是退出码非 0(含无匹配、测试失败、语法错) -> 不算工具失败,
+    //     只在输出末尾附一行中性的 `[退出码 N]`, ok=true。模型照样能看到退出码, 但不会把一条
+    //     正常执行的命令误判成"工具调用失败"(grep -c 0 匹配退出 1 就是典型)。
     string reason;
     if (canceled)
         reason = "命令已被取消";
     else if (timedOut)
         reason = "命令超时, 已被强制终止";
+    else if (toolError)
+        reason = err.empty() ? "解释器没有初始化" : err;
     else if (exitCode != 0)
-        reason = "退出码 " + std::to_string(exitCode);
+    {
+        if (!text.empty() && text.back() != '\n')
+            text += "\n";
+        text += "[退出码 " + std::to_string(exitCode) + "]";
+    }
 
     // ⚠ 不把解释器的 cwd 镜像回 m_cwd: 执行是无状态的, 命令里的 `cd` 只对这一条有效。
     //   回写就等于"跨命令保留了一个模型看不见的状态"—— 上一条 cd 到哪, 下一条就从哪开始。

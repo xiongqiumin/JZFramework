@@ -466,6 +466,11 @@ void JZAgentHttpServer::wireModules()
     {
         return m_chatMod->botPackagesFor(agentId);
     });
+    // bot 路由(前台只做路由 / 委托后台)同理: 真源在 bots.route, cli 域只调不查库。
+    m_sctx.cliLink->setBotRouteProvider([this](const std::string &botKey)
+    {
+        return m_chatMod->botRouteOf(botKey);
+    });
 
     // ---- cli 域事件 -> 各子模块 ----
     // 只有一条信号(sigEvent): cli 域把所有"我做完了, 该你收尾了"都塞进 JZCliEvent 发过来,
@@ -540,6 +545,14 @@ void JZAgentHttpServer::wireModules()
                 m_chatMod->onCliBotCallReq(ev.conn, req);
                 break;
             }
+            // 查当前任务的进度(task_status) / 中止当前一轮(task_cancel): 都由聊天模块回包
+            // (子任务摘要、在跑的 run、群留痕都在它手上)。
+            case JZCliEvent::KindTaskStatusReq:
+                m_chatMod->onCliTaskStatusReq(ev.conn, ev.reqId, ev.taskId);
+                break;
+            case JZCliEvent::KindTaskCancelReq:
+                m_chatMod->onCliTaskCancelReq(ev.conn, ev.reqId, ev.taskId, ev.type, ev.text);
+                break;
             default:
                 break;      // KindNone / 以后加的 kind: 没人认领就先忽略
         }

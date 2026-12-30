@@ -438,6 +438,7 @@ void JZAgentCliTask::resetSession()
     m_cancelled = false;
     m_lastError.clear();
     m_retryPending = false;
+    m_netErrorTimes.clear();
     m_sameFailCount = 0;
     m_lastFeedbackSig.clear();
     m_toolSnaps.clear();
@@ -589,12 +590,15 @@ std::string JZAgentCliTask::buildRetryPrompt(RetryMode mode, JZAgent::AgentError
 
 // 记一次重试 -> 等 retryDelayMs -> 再 request 一条"继续/修正"消息(结束后重新进 onFinished 走验证)
 
-void JZAgentCliTask::scheduleErrorRetry(RetryMode mode)
+void JZAgentCliTask::scheduleErrorRetry(RetryMode mode, bool netSelfRecovery)
 {
     int epoch = m_loopEpoch;              // 记下当前任务世代, 延时期间任务换掉就不再续跑
     bool fix = (mode == RetryFix);
-    int next = (fix ? m_fixRetries : m_errorRetries) + 1;
-    int budget = fix ? m_maxFixRetries : m_maxErrorRetries;
+    // 计数已在 onFinished 决策时更新; 这里只按当前计数显示进度。
+    // 网络自恢复用时间窗口内次数/kNetErrorLimit, 不占失败预算 m_errorRetries。
+    int next = netSelfRecovery ? netErrorCountInWindow() : (fix ? m_fixRetries : m_errorRetries);
+    int budget = netSelfRecovery ? kNetErrorLimit
+               : fix ? m_maxFixRetries : m_maxErrorRetries;
     std::string err = m_lastError;
     JZAgent::AgentError code = m_lastErrorCode;   // 延时期间可能被覆盖, 先记下来给提示文案用
 
@@ -616,7 +620,7 @@ void JZAgentCliTask::scheduleErrorRetry(RetryMode mode)
     pushEvent("retry", d);
 
     jzWarning().nospace() << "agent 报错, 第 " << next << "/" << budget
-        << (fix ? " 次修正式重试" : " 次自动重试")
+        << (netSelfRecovery ? " 次网络错误(10分钟窗口)" : fix ? " 次修正式重试" : " 次自动重试")
         << "(" << m_retryDelayMs << "ms 后): " << err;
 
     auto fire = [this, epoch, err, mode, code]() {
@@ -627,10 +631,6 @@ void JZAgentCliTask::scheduleErrorRetry(RetryMode mode)
         if (!m_agent)
             return;
 
-        if (mode == RetryFix)
-            m_fixRetries++;
-        else
-            m_errorRetries++;
         std::string retryPrompt = buildRetryPrompt(mode, code, err);
         agentLog(logTextLine(("input(retry/" + std::string(mode == RetryFix ? "fix" : "transient") + ")").c_str(), retryPrompt));
         m_agent->request(retryPrompt);
@@ -1530,6 +1530,11 @@ void JZAgentCliTask::attachGroupTools()
     // call_bot 是"能不能派活"的能力, 仍然按白名单。
     add("group_info", new JZGroupInfoTool(this), /*ignoreWhitelist=*/true);
     add("call_bot", new JZBotCallTool(this));
+    // 查当前任务 / 中止当前任务: 前台 bot(只路由)也要能回答"做到哪了""别做了",
+    // 而这两条信息都在 server 侧(任务记录 + 在跑的 run) —— 与 group_info/call_bot 同路。
+    // 同样按白名单给: 不需要它的 bot(tools 里没写)不该多背两个工具。
+    add("task_status", new JZTaskStatusTool(this));
+    add("task_cancel", new JZTaskCancelTool(this));
 }
 
 // 工具用法说明: 一律写进**工具描述**, 不写进 system prompt。
@@ -1824,6 +1829,26 @@ string JZAgentCliTask::buildSystemPrompt() const
         text += m_botPersona + "\n\n";
     else
         text += "你是一个有用的助手,请协助用户完成需求\n\n";
+
+    // 前台 bot(只做路由, 不自己做任务): 能一眼答完就直接答, 要动手的活交给 call_bot。
+    // ⚠ 只在"这条任务的工具表里真有 call_bot"时注入 —— bot 的 tools[] 是白名单,
+    //   没给 call_bot 的 bot 还被告知"去派活"就会去调一个不存在的工具(2026-12-11 实测过)。
+    //   同理 task_status / task_cancel: 描述里写了它, 工具表里就得真有。
+    if (m_config.routeOnly)
+    {
+        text += "你的定位是**前台接待**, 不是干活的:\n";
+        text += "  - 一句话就能答的(问答/翻译/改写/查个说法/小结)直接在回复里答完, 不要派活;\n";
+        if (m_agent->tool("call_bot"))
+            text += "  - 要动手的(写文件/跑命令/查代码/联网找资料/做多轮工具调用)用 call_bot 交给后台的 bot 去做,\n"
+                    "    自己只负责把要求说清、把结果交代给用户;\n";
+        else
+            text += "  - 这个 bot 没有派活工具: 需要动手的活就如实告诉用户\"已转给后台处理\", 不要自己去翻文件/跑命令;\n";
+        if (m_agent->tool("task_status"))
+            text += "  - 用户问\"那件事怎么样了/做到哪了\", 用 task_status 查当前任务的状态与进度再回答;\n";
+        if (m_agent->tool("task_cancel"))
+            text += "  - 用户说\"别做了/停一下\", 用 task_cancel 停掉当前这一轮, 然后告诉他停了;\n";
+        text += "  - 不确定算不算\"简单\"时按简单处理(先答一句, 别让用户等一轮工具调用)。\n\n";
+    }
 
     // 具体路径不写进 prompt(它是配置: 换 bot 目录/换机器都会变), 只说口径;
     // 真实路径与终端语义在 terminal_run / 文件工具的描述里(工具描述不进上下文指纹)。
@@ -2253,6 +2278,7 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     m_errorRetries = 0;
     m_fixRetries = 0;
     m_retryPending = false;
+    m_netErrorTimes.clear();
     m_lastFeedbackSig.clear();
     m_sameFailCount = 0;
     m_loopEpoch++;          // 新任务: 作废上一个任务残留的延时重试
@@ -2527,6 +2553,45 @@ std::vector<std::string> JZAgentCliTask::extractImages(const jz_hub::TaskSubmitB
     return out;
 }
 
+bool JZAgentCliTask::isNetworkError(JZAgent::AgentError code)
+{
+    return code == JZAgent::ConnectError || code == JZAgent::TimeOutError;
+}
+
+void JZAgentCliTask::recordNetError()
+{
+    int64_t now = nowMs();
+    int64_t cutoff = now - kNetErrorWindowMs;
+    while (!m_netErrorTimes.empty() && m_netErrorTimes.front() < cutoff)
+        m_netErrorTimes.pop_front();
+    m_netErrorTimes.push_back(now);
+}
+
+int JZAgentCliTask::netErrorCountInWindow() const
+{
+    int64_t cutoff = nowMs() - kNetErrorWindowMs;
+    int count = 0;
+    for (int64_t t : m_netErrorTimes)
+        if (t >= cutoff)
+            count++;
+    return count;
+}
+
+bool JZAgentCliTask::canRetryError(RetryMode mode, JZAgent::AgentError code) const
+{
+    if (mode == RetryFix)
+        return m_fixRetries < m_maxFixRetries;
+    if (mode == RetryTransient)
+    {
+        // 网络错误按滑动时间窗口判: 10 分钟内未达 kNetErrorLimit 次属可自恢复,
+        // 不消耗失败预算 m_errorRetries; 达到(恢复失败)才占失败预算, 受 m_maxErrorRetries 约束。
+        // 非网络瞬时错误沿用整体失败预算。
+        return (isNetworkError(code) && netErrorCountInWindow() < kNetErrorLimit)
+            || m_errorRetries < m_maxErrorRetries;
+    }
+    return false;
+}
+
 JZAgentCliTask::RetryMode JZAgentCliTask::classifyError(JZAgent::AgentError code, const std::string &err)
 {
     switch (code)
@@ -2569,10 +2634,12 @@ void JZAgentCliTask::onError(const std::string &err)
     m_lastErrorCode = m_agent ? m_agent->errorCode() : JZAgent::NoError;
     agentLog("error: " + logSummary(err, kToolResultBytes));
 
+    bool netErr = isNetworkError(m_lastErrorCode);
+    if (netErr)
+        recordNetError();
+
     RetryMode mode = classifyError(m_lastErrorCode, err);
-    bool retryable = (mode == RetryTransient) ? (m_errorRetries < m_maxErrorRetries)
-                   : (mode == RetryFix)       ? (m_fixRetries < m_maxFixRetries)
-                                              : false;
+    bool retryable = canRetryError(mode, m_lastErrorCode);
 
     // sigError 实时推给网页: 任务中途出错(LLM 失败/拒答/取消等)不再只能等最后回包
     jz_hub::EventErrorData ed;
@@ -2580,7 +2647,10 @@ void JZAgentCliTask::onError(const std::string &err)
     ed.round = m_loopRound;
     ed.loop_active = m_loopActive;
     ed.code = (int)m_lastErrorCode;    // 错误分类, 见 JZAgent::AgentError
-    ed.retry = (mode == RetryFix) ? m_fixRetries : m_errorRetries;   // 该档已用掉的重试次数
+    // 网络自恢复显示窗口内网络错误数, 其余显示该档已用掉的失败重试数
+    ed.retry = (netErr && netErrorCountInWindow() < kNetErrorLimit)
+                   ? netErrorCountInWindow()
+                   : (mode == RetryFix ? m_fixRetries : m_errorRetries);
     ed.retry_mode = (mode == RetryFix) ? "fix" : (mode == RetryTransient ? "continue" : "none");
     ed.retryable = retryable;          // 还会自动重试吗(网页据此提示"将自动重试")
     ed.canceled = (m_lastErrorCode == JZAgent::UserCancelError);   // 取消: 网页显示"取消"
@@ -2771,10 +2841,21 @@ void JZAgentCliTask::onFinished()
     if (m_failed && !m_compressOnly)
     {
         RetryMode mode = classifyError(m_lastErrorCode, m_lastError);
-        if ((mode == RetryTransient && m_errorRetries < m_maxErrorRetries)
-            || (mode == RetryFix && m_fixRetries < m_maxFixRetries))
+        bool netErr = isNetworkError(m_lastErrorCode);
+        // 网络错误且 10 分钟窗口内未达阈值: 可自恢复, 等会提交"继续执行", 不消耗失败预算 m_errorRetries。
+        if (netErr && netErrorCountInWindow() < kNetErrorLimit)
         {
-            scheduleErrorRetry(mode);
+            scheduleErrorRetry(mode, true);
+            return;
+        }
+        // 其余都是真实失败: 计入对应失败预算(网络窗口超限 -> m_errorRetries, 受 m_maxErrorRetries 整体约束)。
+        if (canRetryError(mode, m_lastErrorCode))
+        {
+            if (mode == RetryFix)
+                m_fixRetries++;
+            else
+                m_errorRetries++;
+            scheduleErrorRetry(mode, false);
             return;
         }
     }
@@ -3302,6 +3383,154 @@ void JZBotCallTool::call(const ToolCall &params)
         });
     if (!started)
         finish(params, false, "派活请求发送失败（与 server 的控制面连接不可用）");
+}
+
+// ==================== JZTaskStatusTool ====================
+JZTaskStatusTool::JZTaskStatusTool(JZAgentCliTask *task)
+    : m_task(task)
+{
+    ToolDefine def;
+    def.name = "task_status";
+    def.description =
+        "查**当前这一轮任务**的状态与进度: 是在排队、在跑、已完成还是失败/被取消，"
+        "已经产出了哪些正文，以及你交给别的 bot 的子任务各自到哪一步了。\n"
+        "无参数(查的就是本任务)。用户问\"那件事怎么样了/做到哪了\"时用它，不要凭印象猜。\n"
+        "⚠ 还在跑时 reply 是**不完整**的正文(只到当前为止) —— 照实说\"还在做，目前到这里\"。";
+    // 无参数: parameters 留空即可(工具定义允许空参数表, 见 group_info)。
+    setToolDefine(def);
+}
+
+void JZTaskStatusTool::finish(const ToolCall &call, bool ok, const std::string &text)
+{
+    ToolCallResult result;
+    result.id = call.id;
+    result.isOk = ok;
+    result.result = text;
+    sigResult.emit(result);
+}
+
+// 状态词 -> 人话(模型要用它回答用户, 别把 TASK_STATE_WORKING 原样甩出去)。
+// 返回的是 const char*(字面量)或 state 自己的缓冲, 调用方当轮就用完, 不持有。
+static std::string taskStateText(const std::string &state)
+{
+    if (state == "TASK_STATE_SUBMITTED")     return "排队中(还没开始跑)";
+    if (state == "TASK_STATE_WORKING")       return "执行中";
+    if (state == "TASK_STATE_COMPLETED")     return "已完成";
+    if (state == "TASK_STATE_FAILED")        return "失败";
+    if (state == "TASK_STATE_CANCELED")      return "已取消";
+    if (state.empty())                       return "未知";
+    return state;
+}
+
+void JZTaskStatusTool::call(const ToolCall &params)
+{
+    if (!m_task || !m_task->m_cli || !m_task->m_cli->hub() || !m_task->m_cli->hub()->online())
+    {
+        finish(params, false, "cli 未连接 server，查不到任务状态");
+        return;
+    }
+    if (m_task->m_taskId.empty())
+    {
+        finish(params, false, "当前任务没有 taskId（控制台/脚本任务不走控制面），查不到状态");
+        return;
+    }
+    const string taskId = m_task->m_taskId;
+    bool started = m_task->m_cli->hub()->requestTaskStatus(taskId,
+        [this, params](bool ok, const JZHubPackTaskStatusAck &ack, const string &error)
+        {
+            if (!ok)
+            {
+                finish(params, false, error.empty() ? string("任务状态查询失败") : error);
+                return;
+            }
+            string text;
+            text += string("任务 ") + ack.taskId + "：" + taskStateText(ack.state) + "\n";
+            if (!ack.prompt.empty())
+                text += "这轮在做的：" + ack.prompt + "\n";
+            if (!ack.reply.empty())
+            {
+                text += (ack.state == "TASK_STATE_WORKING" ||
+                         ack.state == "TASK_STATE_SUBMITTED")
+                            ? string("已产出的正文（还在跑，**不完整**）：\n")
+                            : string("已产出的正文：\n");
+                text += ack.reply + "\n";
+            }
+            if (!ack.childSummary.empty())
+                text += "它交出去子任务的进度：\n" + ack.childSummary + "\n";
+            finish(params, true, text);
+        });
+    if (!started)
+        finish(params, false, "任务状态请求发送失败（与 server 的控制面连接不可用）");
+}
+
+// ==================== JZTaskCancelTool ====================
+JZTaskCancelTool::JZTaskCancelTool(JZAgentCliTask *task)
+    : m_task(task)
+{
+    ToolDefine def;
+    def.name = "task_cancel";
+    def.description =
+        "中止**当前这一轮任务**（用户说\"别做了/停一下/先这样\"时用）。\n"
+        "mode=stop（默认，硬停）：立刻停掉这一轮，已经产出的正文仍会落成一条回复（不白跑）；"
+        "之后要它再做，重新 @ 一次即可。\n"
+        "mode=steer（语义打断）：不取消任务，只让它立刻停机并说明\"做了什么/还差什么/下一步\"，"
+        "适合用户只是想知道进度、或想改方向。\n"
+        "无 taskId 参数：停的就是本任务。";
+    auto mode = ParamSchema();
+    mode.name = "mode";
+    mode.description = "stop（默认，硬停这一轮）/ steer（语义打断，只说明进度不取消任务）";
+    mode.type = ParamType::String;
+    def.parameters.push_back(mode);
+    setToolDefine(def);
+}
+
+void JZTaskCancelTool::finish(const ToolCall &call, bool ok, const std::string &text)
+{
+    ToolCallResult result;
+    result.id = call.id;
+    result.isOk = ok;
+    result.result = text;
+    sigResult.emit(result);
+}
+
+void JZTaskCancelTool::call(const ToolCall &params)
+{
+    if (!m_task || !m_task->m_cli || !m_task->m_cli->hub() || !m_task->m_cli->hub()->online())
+    {
+        finish(params, false, "cli 未连接 server，停不掉任务");
+        return;
+    }
+    if (m_task->m_taskId.empty())
+    {
+        finish(params, false, "当前任务没有 taskId，没有可停的这一轮");
+        return;
+    }
+    string mode = params.params.get("mode", "").asString();
+    if (mode.empty())
+        mode = "stop";
+    else if (mode != "stop" && mode != "steer")
+    {
+        finish(params, false, "mode 只能是 stop 或 steer");
+        return;
+    }
+    const string taskId = m_task->m_taskId;
+    bool started = m_task->m_cli->hub()->requestTaskCancel(taskId, mode, string(),
+        [this, params, mode](bool ok, const string &usedMode, const string &error)
+        {
+            if (!ok)
+            {
+                finish(params, false, error.empty() ? string("中止失败") : error);
+                return;
+            }
+            const string hint = (usedMode == "steer")
+                ? string("已让它停下并说明进度（任务没有取消，之后可以接着做）。\n"
+                         "本轮就此收尾：把\"做了什么/还差什么\"讲给用户，不要再调工具。")
+                : string("已停掉这一轮（已经产出的内容仍会作为一条回复发出）。\n"
+                         "本轮就此收尾：告诉用户停了，需要再做重新 @ 一次即可。");
+            finish(params, true, hint);
+        });
+    if (!started)
+        finish(params, false, "中止请求发送失败（与 server 的控制面连接不可用）");
 }
 
 // ==================== JZKnowledgeSearchTool / JZKnowledgeFetchTool ====================

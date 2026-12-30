@@ -95,6 +95,15 @@ public:
     // bot 派活(同群另一个 bot, 异步): 校验 + 建子任务 + 群里留痕, 受理即回子任务 id。
     // 子任务结束后由 chatWakeParent 唤醒父 bot 再走一轮, 不走等待式回包。
     void onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req);
+    // cli 查**当前任务**的状态/进度(task_status): 任务记录 + 子任务都在 server 侧,
+    // cli 看不到 —— 拼成"状态 + 在做什么 + 已产出正文 + 子任务进度"回包给模型。
+    void onCliTaskStatusReq(uint64_t conn, const std::string &reqId,
+                            const std::string &taskId);
+    // cli 中止当前这一轮(task_cancel): mode = stop(硬停) / steer(语义打断, text 是要插的话)。
+    // 与网页右栏「停止执行」/ 输入框 `/stop` 是同一条路(共用 chatInterruptBot)。
+    void onCliTaskCancelReq(uint64_t conn, const std::string &reqId,
+                            const std::string &taskId, const std::string &mode,
+                            const std::string &text);
     // cli 回传的插队未命中: taskId -> 待补的文本(任务终态后 recordContinue 补上, 不丢弃)
     void onHubTaskInputMiss(const std::string &taskId, const std::string &text);
 
@@ -139,6 +148,13 @@ public:
     // 某台 cli 该有的 bot 包(定义 + bot.json 文本): 定义真源在 chat.db, hello/改动时下发
     std::vector<jz_hub::BotPackage> botPackagesFor(const std::string &agentId) const;
     Json::Value allBotsJson() const;
+    // ---- bot 路由: 群里 @ 到这个 bot 时, 这一轮由**谁**承接 ----
+    //   "" / "bot:<id>"  = 它自己接待(前台: cli 不给它挂终端/文件/联网工具, 能一句话答完
+    //                      就答, 要动手的活由它用 call_bot 交给后台的 bot);
+    //   "user:<userId>"  = 委托后台 —— 群里显示的仍是 bot 的名字, 实际由那台 cli 上以这个
+    //                      人身份开的任务来做(带全套工具)。
+    // 真源 = bots 表的 route 列(管理台可改); JZAgentCliServer 经 setBotRouteProvider 拿同一份。
+    std::string botRouteOf(const std::string &botKey) const;
     // 群聊开场白: 作为 body.groupContext 下发, 由 cli 拼进 system prompt
     std::string chatGroupPreamble(const std::string &channelId,
                                   const std::string &botUserId = std::string()) const;

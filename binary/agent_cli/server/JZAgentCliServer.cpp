@@ -447,6 +447,13 @@ void JZAgentCliServer::pushBotConfig(const std::string &agentId)
     sendPack(conn, &pack);
 }
 
+std::string JZAgentCliServer::botRouteOf(const std::string &botKey) const
+{
+    if (botKey.empty() || !m_botRouteProvider)
+        return std::string();
+    return m_botRouteProvider(botKey);
+}
+
 void JZAgentCliServer::pushWorkspace(const string &userId, const string &agentId,
                                      const string &rootDir)
 {
@@ -880,6 +887,29 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         { JZCliEvent e; e.kind = JZCliEvent::KindBotCallReq;
           e.conn = conn; e.reqId = req->reqId; e.parentTaskId = req->parentTaskId;
           e.target = req->target; e.text = req->text;
+          sigEvent.emit(e); }
+        return;
+    }
+
+    if (type == HubPack_taskStatusReq)
+    {
+        // 查当前任务的进度(task_status): 任务记录在 cli 域, 但"子任务摘要/在跑的 run"在 http 域,
+        // 所以同样转给 http 域组回包(与 groupInfoReq / botCallReq 同一做法)。
+        JZHubPackTaskStatusReq *req = (JZHubPackTaskStatusReq *)pack.get();
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskStatusReq;
+          e.conn = conn; e.reqId = req->reqId; e.taskId = req->taskId;
+          sigEvent.emit(e); }
+        return;
+    }
+
+    if (type == HubPack_taskCancelReq)
+    {
+        // 中止当前这一轮(task_cancel): 找 run + 发包 + 群里留痕都在 http 域, 同样转发。
+        JZHubPackTaskCancelReq *req = (JZHubPackTaskCancelReq *)pack.get();
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskCancelReq;
+          e.conn = conn; e.reqId = req->reqId; e.taskId = req->taskId;
+          e.text = req->text;                 // steer 时插进这一轮的话
+          e.type = req->mode;                 // mode 借用 type 字段(与 botCallReq 的用法一致)
           sigEvent.emit(e); }
         return;
     }

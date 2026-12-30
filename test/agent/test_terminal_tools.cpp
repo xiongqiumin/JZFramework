@@ -287,6 +287,24 @@ private:
         stepReplyCap();
     }
 
+    // ---- 5.5 命令层非 0 退出码: 不算工具失败, 附中性 `[退出码 N]` ----
+    // 分层(2026-12-29, 对齐 Codex): `grep -c` 无匹配退出 1、`false` 退出 1 都是
+    // "命令正常执行完、只是状态非 0", 工具仍 ok=true, 不写 `[错误]`。
+    void stepNonZeroExit()
+    {
+        m_runRes = LastResult();
+        m_run.call(makeCall("x1", R"({"command":"false","timeout_ms":20000})"));
+        waitResult(&m_runRes, 100, [this]() { stepNonZeroExitCheck(); });
+    }
+
+    void stepNonZeroExitCheck()
+    {
+        check(m_runRes.count == 1 && m_runRes.ok, "非 0 退出码: 不算工具失败: " + m_runRes.text);
+        check(contains(m_runRes.text, "[退出码 1]"), "非 0 退出码: 附中性退出码行: " + m_runRes.text);
+        check(!contains(m_runRes.text, "[错误]"), "非 0 退出码: 不带 [错误]: " + m_runRes.text);
+        stepDestroyBusy();
+    }
+
     // ---- 6. 上下文阀: 超长回包只回**末尾** + 一行标记说明怎么办 ----
     // 终端现在归池管, 外部拿不到单台终端去收紧阈值 —— 直接产出超默认 32KB 的输出来触发。
     void stepReplyCap()
@@ -310,7 +328,7 @@ private:
         check(m_runRes.text.size() < 40 * 1024,
               "阀: 回包压到 32KB 上限附近(实际 " + to_string(m_runRes.text.size()) + "B)");
 
-        stepDestroyBusy();
+        stepNonZeroExit();
     }
 
     // ---- 7. 池析构时还有在跑的命令: 必须安全取消并收掉终端, 不能留悬空回调 ----

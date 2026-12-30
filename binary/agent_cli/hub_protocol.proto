@@ -151,6 +151,9 @@ message BotConfig
     bool memory;
     int32 memoryOverride;
     bool enabled;
+    // 前台 bot 只做路由: true = 这一轮由它自己"接待"(不挂终端/文件/联网工具),
+    // 能一句话答完就答, 要动手的活用 call_bot 交给后台。false = 它自己就是干活的。
+    bool routeOnly;
     string createdAt;
     string updatedAt;
     string createdBy;

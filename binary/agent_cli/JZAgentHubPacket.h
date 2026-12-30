@@ -54,6 +54,11 @@ enum
     // 追加在末尾: 已有包的编号不要动(两端版本不同会错位)
     HubPack_verifyTaskReq,                // cli -> server: 为 Goal 验证申请独立子任务 id/上下文
     HubPack_verifyTaskAck,                // server -> cli: 上述回应(server 分配 taskId/contextId)
+    // 追加在末尾: 同上
+    HubPack_taskStatusReq,                // cli -> server: 查当前任务的状态/进度/子任务(task_status)
+    HubPack_taskStatusAck,                // server -> cli: 上述结果
+    HubPack_taskCancelReq,                // cli -> server: 中止当前这一轮(task_cancel)
+    HubPack_taskCancelAck,                // server -> cli: 上述结果
 };
 
 // cli -> server: 上线
@@ -472,6 +477,71 @@ public:
     std::string error;
     std::string taskId;        // server 分配的验证子任务 id
     std::string contextId;     // 独立上下文 id
+};
+
+// cli -> server: 查**当前任务**的状态与进度(task_status)。
+// 任务记录/在跑的 run 都在 server 侧, cli 看不到 —— 前台 bot(只路由)也要能回答
+// "那件事做到哪了"。无参数: 查的就是本任务(taskId 由 cli 从任务上下文取)。
+class JZHubPackTaskStatusReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;         // cli 生成, 回包对应
+    std::string taskId;        // 当前任务
+};
+
+// 一条任务的进度快照(状态 + 已产出的正文 + 它派出去的子任务)。
+class JZHubPackTaskStatusAck : public JZNetPack
+{
+public:
+    JZHubPackTaskStatusAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    std::string taskId;
+    std::string state;         // TASK_STATE_* (排队/执行中/已完成/失败/已取消)
+    std::string prompt;        // 这轮在做什么(首句)
+    std::string reply;         // 已产出的正文(可能不完整: 还在跑)
+    std::string childSummary;  // 它派出去的子任务: 每条一行(名字 + 状态 + 首句)
+};
+
+// cli -> server: 中止**当前这一轮**(task_cancel)。
+// mode=stop  硬停(发 TaskCancel, 已产出的正文仍会落成一条消息);
+// mode=steer 语义打断(cli 立刻 abortRun + 禁工具 + 跑一个收尾轮说明进度, 任务不取消)。
+class JZHubPackTaskCancelReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    std::string taskId;        // 当前任务
+    std::string mode;          // stop / steer
+    std::string text;          // steer 时插进当前这一轮的话(空 = 用默认收尾提示)
+};
+
+class JZHubPackTaskCancelAck : public JZNetPack
+{
+public:
+    JZHubPackTaskCancelAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    std::string mode;          // 回显: 实际执行的是哪一种
 };
 
 // 发包前预检: JZNetPackManager 上限内的包才交给 JZNetClient/JZNetServer 异步提交。

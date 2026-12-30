@@ -95,6 +95,8 @@ struct JZCliEvent
         KindFsResult,         // 远端文件操作回包: 载荷 = JZHubPackFsRes
         KindGroupInfoReq,     // cli 要当前群信息: 查聊天库后回 ack
         KindBotCallReq,       // cli 要派活给同群另一个 bot: 校验 + 建子任务 + 回 ack
+        KindTaskStatusReq,    // cli 要查当前任务的状态/进度(task_status): http 域组回包
+        KindTaskCancelReq,    // cli 要中止当前这一轮(task_cancel): 同上
         KindKnowledgeReq,     // cli 要查知识库(search/fetch): 查 knowledge.db 后回 ack
     };
 
@@ -189,6 +191,17 @@ public:
     void setBotConfigProvider(BotConfigProvider p) { m_botConfigProvider = std::move(p); }
     // 后台新建/改动/部署 bot 后: 在线就立刻推一份(离线则等它下次 hello)。
     void pushBotConfig(const std::string &agentId);
+
+    // ---- bot 路由: 群里 @ 到这个 bot 时, 这一轮由**谁**承接 ----
+    //   空 / "bot:<id>" = bot 自己接待(前台: 不挂终端/文件/联网工具, 能答就答,
+    //                     要动手的活由它 call_bot 交给后台);
+    //   "user:<userId>" = 委托后台 —— 群里显示的仍是 bot 的名字, 实际由那台 cli 上
+    //                     以这个人的身份开的任务来做(带全套工具)。
+    // 真源在 http 域(bots 表的 route 列, 管理台可改), 这里只存回调: cli 域不查库。
+    typedef std::function<std::string(const std::string &botKey)> BotRouteProvider;
+    void setBotRouteProvider(BotRouteProvider p) { m_botRouteProvider = std::move(p); }
+    // 取某个 bot 的路由; 没接线 / 没配 = 空串(按"bot 自己接待"处理)。
+    std::string botRouteOf(const std::string &botKey) const;
 
     // ---- 控制台当前工作区(某用户此刻在看哪个目录, 与任务 rootDir 无关) ----
     // ⚠ 一台 cli 上可能有多个用户各看各的目录, 真源按 (agentId, userId) 两份存;
@@ -303,6 +316,9 @@ private:
     EndpointIdProvider m_endpointIdProvider;
     // bot 包取自 http 域(chat.db bots 表): 本类只在 hello/后台改动时问它要一份。
     BotConfigProvider m_botConfigProvider;
+    // bot 路由(见 JZChatModule::botRouteOf): "群里 @ 到这个 bot 时, 这一轮由哪条任务链承接"。
+    // 与上面几个 provider 同一用法: http 域接线时赋值, cli 域只调不查库。
+    BotRouteProvider m_botRouteProvider;
     // 模型清单取自 server 配置(config.json llm 段): 同上, 只在 hello 时问一次。
     LlmConfigProvider m_llmConfigProvider;
     // 搜索源配置取自 server 配置(config.json search 段): 同上, 只在 hello 时问一次。

@@ -333,6 +333,8 @@ bool JZAgentCli::resolveBot(const jz_hub::TaskSubmitBody &req, JZCliBotConfig &o
         out.tools = b.tools;
         out.model = b.model;
         out.memoryOverride = b.memoryOverride;
+        // 前台接待 bot: 只做路由(不挂终端/文件/联网工具), 由 acquireTask 按它裁剪工具表
+        out.routeOnly = b.routeOnly;
         out.id = id;    // id 以任务里的 bot 名为准(botConfig.id 只是冗余)
         // dir / model 必填(管理台保证非空): 这里不再兜底成 bots/<id> 或 selectedModel,
         // 缺项由 acquireTask 直接报错 —— 宁可这条任务失败, 也别悄悄继承 cli 的配置。
@@ -414,6 +416,17 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
         cfg.toolAllow = bot->tools;
         cfg.selectedModel = bot->model;   // 上面已保证非空
         cfg.memoryEnabled = (bot->memoryOverride == 1);   // 记忆默认关
+        // 前台 bot 只做路由: 一句话能答的直接答, 要动手的活 call_bot 交给后台。
+        // 所以前台**不挂**终端/文件/联网那些重工具, 只保留派活要用的那几个
+        // (group_info 在 attachGroupTools 里无条件挂, call_bot 必须在白名单里)。
+        if (bot->routeOnly)
+        {
+            cfg.allowTerminal = false;
+            cfg.allowFileTools = false;
+            cfg.allowNetworkTools = false;
+            cfg.memoryEnabled = false;          // 路由 bot 不攒长期记忆(每轮白烧 token)
+            cfg.routeOnly = true;               // system prompt 里写明"你是前台接待"
+        }
     }
     // 任务级模型端点(server 号池借号后下发): 端点/token/上下文/能力全部以它为准,
     // cli 与 bot 都不再持有这些。同名条目直接替换 —— 模型名就是表里的 key。

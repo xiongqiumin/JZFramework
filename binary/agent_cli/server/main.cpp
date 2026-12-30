@@ -540,28 +540,14 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
 
 // Debug CRT 的断言默认是**弹窗**(Abort/Retry/Ignore): 服务进程没人去点, 弹出来就是"卡住",
 // 也看不到报告。这里默认改成写 stderr(会进 Server 日志), 需要弹窗时设 JZ_ASSERT_MODE=window。
-#ifdef _WIN32
-#include <crtdbg.h>
-#endif
-static void jzInstallAssertReporter()
-{
-#ifdef _WIN32
-    const char *mode = getenv("JZ_ASSERT_MODE");
-    if (mode && (_stricmp(mode, "window") == 0 || _stricmp(mode, "dialog") == 0))
-        return;   // 显式要求弹窗: 保持 CRT 默认
-#if defined(_DEBUG)
-    _set_error_mode(_OUT_TO_STDERR);
-    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
-    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
-    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
-    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
-#endif
-#endif
-}
-
+// (2026-12 起改由 JZPlatform::disableErrorDialogs() 统一做: JZApplication 构造时已自动调用,
+//  server 不需要再自己装一遍。)
 int main(int argc, char *argv[])
 {
-    jzInstallAssertReporter();
+    // JZApplication 构造时已经会自动调一次(见 JZPlatform::disableErrorDialogs), 这里提前再调一次
+    // 是为覆盖"JZApplication 还没构造"的那一段: main 开头的命令行解析/版本打印若断言,
+    // 服务进程也只会写 stderr 退出, 不弹窗卡住(幂等, 多调一次无害)。
+    JZPlatform::disableErrorDialogs();
 
     JZCommandLineParser parser;
     parser.setDescription("JZAgentHttpServer - agent_cli 管理服务器(控制面 + 管理台)\n");

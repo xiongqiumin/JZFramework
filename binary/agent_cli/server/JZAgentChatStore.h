@@ -119,6 +119,12 @@ struct JZChatBot
     std::string model;           // 固定模型名; 必填(不继承 cli selectedModel)
     std::string toolsJson;       // 工具名白名单, '[]' = 一个工具都不给(不继承)
     int memoryOverride = 0;      // 0 关(默认) / 1 开; 不继承顶层 memory.enabled
+    // bot 路由(前台/后台的分界): 空 = 这个 bot 自己干活(默认);
+    //   "bot"        = 前台接待 bot —— cli 不给它挂终端/文件/联网工具, 能一句话答完就答,
+    //                  要动手的活由它用 call_bot 交给后台的 bot;
+    //   "user:<id>"  = 委托后台 —— 群里显示的仍是 bot 的名字, 实际由那台 cli 上以这个
+    //                  人身份开的任务来做(带全套工具)。
+    std::string route;
     bool enabled = true;
     // edit = 只在 server 上(还没下发); deployed = 定义已下发到它那台 cli。
     // 只有 cli 在线才能部署 —— 离线时保存只会更新 server, 等它上线自动同步。

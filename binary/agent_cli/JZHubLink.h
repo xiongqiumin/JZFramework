@@ -7,6 +7,7 @@
 
 #include "JZJson.h"
 #include "jz_hub_protocol_pb.h"     // 控制面载荷结构
+#include "JZAgentHubPacket.h"       // JZHubPackTaskStatusAck(TaskStatusHandler 的参数需要完整类型)
 #include "JZNet/JZNetFileTrans.h"   // 文件同步通道(与任务控制面共用同一条 TCP)
 #include "JZNet/JZNetPacket.h"      // JZNetPackPtr(onPacket 的入参)
 #include "JZObject.h"
@@ -180,6 +181,20 @@ public:
     bool requestVerifyTask(const std::string &parentTaskId, const std::string &prompt,
                            VerifyTaskHandler cb);
 
+    // ---- 任务进度 / 中止(cli -> server 请求-回包; 前台 bot 的 task_status / task_cancel) ----
+    // 任务记录与"在跑的 run"都在 server 侧, cli 自己看不到 —— 前台 bot(只路由)也要能
+    // 回答"做到哪了""别做了"。同样承诺恰好回调一次(回包 / 超时 / 断线)。
+    typedef std::function<void(bool ok, const JZHubPackTaskStatusAck &ack,
+                               const std::string &error)>
+        TaskStatusHandler;
+    bool requestTaskStatus(const std::string &taskId, TaskStatusHandler cb);
+
+    typedef std::function<void(bool ok, const std::string &mode, const std::string &error)>
+        TaskCancelHandler;
+    // mode: stop = 硬停这一轮(已产出正文仍落成消息); steer = 语义打断(不取消任务, 只收尾说明)。
+    bool requestTaskCancel(const std::string &taskId, const std::string &mode,
+                           const std::string &text, TaskCancelHandler cb);
+
 protected:
     // 异步提交前先预检: 超限不让 formatPacket 触发 FATAL, 直接断开让 cli 重连。
     bool sendPack(const JZNetPack *pack);
@@ -226,6 +241,12 @@ protected:
 
     std::map<std::string, VerifyTaskHandler> m_verifyTaskWaits;  // reqId -> 回调
     int m_verifyTaskSeq = 0;
+
+    std::map<std::string, TaskStatusHandler> m_taskStatusWaits;  // reqId -> 回调
+    int m_taskStatusSeq = 0;
+
+    std::map<std::string, TaskCancelHandler> m_taskCancelWaits;  // reqId -> 回调
+    int m_taskCancelSeq = 0;
 
     std::function<std::vector<jz_hub::NodeInfo>()> m_nodesProvider;
     NodeConfigHandler m_onNodes;

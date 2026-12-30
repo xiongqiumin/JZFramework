@@ -501,6 +501,78 @@ void JZHubPackVerifyTaskAck::loadFromStream(JZDataStream &s)
     s >> reqId >> ok >> error >> taskId >> contextId;
 }
 
+// ---- taskStatus(查当前任务的进度) ----
+int JZHubPackTaskStatusReq::packetType() const
+{
+    return HubPack_taskStatusReq;
+}
+
+void JZHubPackTaskStatusReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << taskId;
+}
+
+void JZHubPackTaskStatusReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> taskId;
+}
+
+JZHubPackTaskStatusAck::JZHubPackTaskStatusAck()
+{
+    ok = false;
+}
+
+int JZHubPackTaskStatusAck::packetType() const
+{
+    return HubPack_taskStatusAck;
+}
+
+void JZHubPackTaskStatusAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << taskId << state << prompt << reply << childSummary;
+}
+
+void JZHubPackTaskStatusAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> taskId >> state >> prompt >> reply >> childSummary;
+}
+
+// ---- taskCancel(中止当前这一轮) ----
+int JZHubPackTaskCancelReq::packetType() const
+{
+    return HubPack_taskCancelReq;
+}
+
+void JZHubPackTaskCancelReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << taskId << mode << text;
+}
+
+void JZHubPackTaskCancelReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> taskId >> mode >> text;
+}
+
+JZHubPackTaskCancelAck::JZHubPackTaskCancelAck()
+{
+    ok = false;
+}
+
+int JZHubPackTaskCancelAck::packetType() const
+{
+    return HubPack_taskCancelAck;
+}
+
+void JZHubPackTaskCancelAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << mode;
+}
+
+void JZHubPackTaskCancelAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> mode;
+}
+
 bool hubPackSendable(const JZNetPack *pack)
 {
     if (!pack)
@@ -552,5 +624,9 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackContextMiss>(HubPack_contextMiss);
         m->registPack<JZHubPackVerifyTaskReq>(HubPack_verifyTaskReq);
         m->registPack<JZHubPackVerifyTaskAck>(HubPack_verifyTaskAck);
+        m->registPack<JZHubPackTaskStatusReq>(HubPack_taskStatusReq);
+        m->registPack<JZHubPackTaskStatusAck>(HubPack_taskStatusAck);
+        m->registPack<JZHubPackTaskCancelReq>(HubPack_taskCancelReq);
+        m->registPack<JZHubPackTaskCancelAck>(HubPack_taskCancelAck);
     });
 }

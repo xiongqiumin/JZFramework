@@ -24,10 +24,12 @@ public:
 };
 
 // JZRegExp
-// 内部引擎是 QuickJS 的 libregexp (全程按码点匹配), 对外只暴露 UTF-8 std::string。
-// 每行都会跨一次 UTF-8 -> 码点的解码: pattern 在 compile 时解一次, subject 在
-// test/exec 时各解一次。decode 遇到非法字节用 U+FFFD 兜底 (不返回空串) ——
-// GBK/二进制文件里的行不能因为编码不合法就变成"永不匹配"。
+// 内部引擎是 QuickJS 的 libregexp (u8 版: 字符缓冲就是 UTF-8 字节, 但匹配
+// 仍按**码点**语义 —— 一个汉字算一个字符), 对外只暴露 UTF-8 std::string。
+// pattern / subject 都原样(UTF-8 字节)交给引擎, 不再每次调用转成 u32string;
+// 执行时逐码点解码(ASCII 走单字节快路径), 捕获到的指针天然就是 UTF-8 字节
+// 下标, 所以 start/end/captures 直接可 substr。非法字节按 U+FFFD 兜底
+// (不返回空串) —— GBK/二进制文件里的行不能因为编码不合法就"永不匹配"。
 class JZFRAMEWORK_API JZRegExp
 {
 public:

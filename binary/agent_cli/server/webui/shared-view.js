@@ -178,7 +178,9 @@ function welcomeHtml() {
     <div class="cs-welcome__title">给 agent 派活</div>
     <div>在下面写清楚要做的事，${UI.isMobile ? '点「发送」按钮' : 'Enter 发送'}。每提交一次 = 一个任务队列。</div>
     <div class="cs-welcome__tips">
-      点左边某条任务看它内部的多轮对话。
+      ${UI.isMobile
+        ? '看某条任务的多轮对话：点顶栏 <b>☰</b>（会话记录）；开新任务点 <b>＋</b>。'
+        : '点左边某条任务看它内部的多轮对话。'}
     </div>
   </div>`;
 }
@@ -990,7 +992,35 @@ function ensureThreadDelegates(box) {
       const d = sm.parentNode;
       if (d && d.tagName === 'DETAILS') d.open = !d.open;
     }
+    // 缩略图点开看大图: 手机上缩略图只有 130px, "agent 发回来的截图"看不清就没法用。
+    // 用同一个 sheet 容器(底部升起, 主流手机已没有居中弹窗)。
+    const img = e.target.closest && e.target.closest('.cs-inline-img, .cs-img__mx');
+    if (img && img.src) openImageZoom(img.src, img.alt || '');
   });
+}
+
+/* 图片放大: 底部升起一张全幅图, 点遮罩/再点图关闭。
+   两端共用(桌面点缩略图也能放大, 不必只给手机做)。 */
+let ZOOM_EL = null;
+function openImageZoom(src, alt) {
+  if (!ZOOM_EL) {
+    ZOOM_EL = document.createElement('div');
+    ZOOM_EL.className = 'm-zoom';
+    ZOOM_EL.innerHTML = '<div class="m-zoom__scrim"></div>'
+      + '<img class="m-zoom__img" alt=""><div class="m-zoom__cap"></div>';
+    document.body.appendChild(ZOOM_EL);
+    ZOOM_EL.addEventListener('click', closeImageZoom);
+  }
+  const im = ZOOM_EL.querySelector('.m-zoom__img');
+  const cap = ZOOM_EL.querySelector('.m-zoom__cap');
+  im.src = src;
+  im.alt = alt || '';
+  cap.textContent = alt || '';
+  cap.hidden = !alt;
+  ZOOM_EL.classList.remove('hidden');
+}
+function closeImageZoom() {
+  if (ZOOM_EL) ZOOM_EL.classList.add('hidden');
 }
 
 /* 上拉加载更早一页(OLDER_PAGE 条), prepend 进同一份 events 数组。

@@ -76,7 +76,7 @@ public:
 
     std::string reqId;
     std::string channelId;        // 当前任务的会话(群聊/单聊)
-    long long beforeMs = 0;       // <=0 = 从现在往前算
+    int64_t beforeMs = 0;         // <=0 = 从现在往前算; 用 int64_t(不是 long long)对齐 JZDataStream 重载, Linux 下 long!=long long
     int limit = 30;               // 最多几条
     std::string keyword;          // 正文模糊过滤(空 = 不过滤)
     std::string excludeBotId;     // 排除这个 bot 自己的回复(空 = 不排除)

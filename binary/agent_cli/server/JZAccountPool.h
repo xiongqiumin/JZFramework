@@ -109,6 +109,8 @@ public:
     bool empty() const { return m_accounts.empty(); }
     // 号池快照(管理台用; 调用方自己决定 token 打不打码)
     std::vector<JZPoolAccount> snapshot() const;
+    // 当前在途租约数(运维视图: 号名 -> 在途任务数; 没在途的不出现在表里)
+    std::map<std::string, int> inflightSnapshot() const;
 
     // 某个模型是否有可用号(提交前校验用, 不动在途计数)
     bool hasModel(const std::string &model) const;

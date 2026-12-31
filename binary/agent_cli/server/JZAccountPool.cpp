@@ -256,6 +256,23 @@ vector<JZPoolAccount> JZAccountPool::snapshot() const
     return m_accounts;
 }
 
+map<string, int> JZAccountPool::inflightSnapshot() const
+{
+    lock_guard<mutex> lock(m_mutex);
+    const int64_t now = JZDateTime::currentMSecsSinceEpoch();
+    map<string, int> out;
+    for (map<string, vector<int64_t> >::const_iterator it = m_leases.begin(); it != m_leases.end(); ++it)
+    {
+        int n = 0;
+        for (size_t i = 0; i < it->second.size(); ++i)
+            if (now - it->second[i] < kLeaseTtlMs)
+                ++n;   // 过期租约(漏 settle)不算在途
+        if (n > 0)
+            out[it->first] = n;
+    }
+    return out;
+}
+
 bool JZAccountPool::hasModel(const string &model) const
 {
     lock_guard<mutex> lock(m_mutex);

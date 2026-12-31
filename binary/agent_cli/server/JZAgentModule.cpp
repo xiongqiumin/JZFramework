@@ -520,6 +520,7 @@ void JZAgentModule::loadAgentStore()
         node.host = e.host;
         node.port = e.port;
         node.token = e.token;
+        node.rootDir = e.rootDir;
         it->second.nodes.push_back(node);
     }
     size_t off = 0;
@@ -577,6 +578,7 @@ void JZAgentModule::saveAgentStore()
             ne.host = n.host;
             ne.port = n.port;
             ne.token = n.token;
+            ne.rootDir = n.rootDir;
             ne.enabled = true;
             if (m_ctx->chat->insertEndpoint(ne, error))
                 n.id = ne.id;
@@ -584,6 +586,15 @@ void JZAgentModule::saveAgentStore()
                 jzWarning().noquote() << "node 端点写入失败: " << n.name << " " << error;
         }
     }
+}
+
+// 本机 inproc agent 实例视图(运维工具 server_status 用): 与 /api/status 的 agents[] 同形状
+Json::Value JZAgentModule::agentInstancesJson() const
+{
+    Json::Value arr(Json::arrayValue);
+    for (const auto &kv : m_agents)
+        arr.append(agentToJson(kv.second));
+    return arr;
 }
 
 // 列表页要的: 全部见过的 agent, 在线/离线都在里面(在线优先, 其次按最近一次在线排序)

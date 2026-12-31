@@ -91,6 +91,14 @@ public:
     Json::Value snapshotTasks(const std::string &agentId, const std::string &state,
                               int limit) const;
     Json::Value snapshotTask(const std::string &taskId) const;   // 不存在返回 null
+    // 运维视图: 进程整体健康(端口/在线数/任务分布/号池/常连/等待方)
+    Json::Value snapshotStatus() const;
+    // 运维视图: 正在跑的任务(非终态) + 已跑时长 + 距上次活动的空闲时长
+    Json::Value snapshotRunningTasks(int limit) const;
+    // 运维视图: 任务耗时与成本统计(窗口内; 按 state / agent / origin 分组 + 最慢 N 条)
+    Json::Value snapshotTaskStats(const std::string &agentId, int64_t windowMs, int topN) const;
+    // 运维视图: 各 /api/* 的耗时统计(与 /api/admin/stats 同形状; 不含 reset 语义)
+    Json::Value snapshotApiStats(bool wantDetails, int detailLimit) const;
     // 供工具调用: 与 POST /api/tasks 同一套逻辑, 但不等回包(waiter=nullptr)
     int submitTaskForTool(const Json::Value &body, Json::Value &ack, std::string &error);
 
@@ -296,7 +304,7 @@ private:
     // API 耗时统计: key = 去掉 query 的路径, 只聚合数字, 不影响任何业务状态
     std::map<std::string, JZApiTimingStat> m_apiTiming;
     std::deque<JZApiRequestDetail> m_recentRequests;   // 最近 1000 条单次请求明细
-    std::mutex m_apiTimingMutex;
+    mutable std::mutex m_apiTimingMutex;   // mutable: snapshotApiStats() 是 const(只读快照也要上锁)
     int m_apiTimingDay = 0;         // 上次统计所属日期(yyyymmdd), 跨天清零
 };
 

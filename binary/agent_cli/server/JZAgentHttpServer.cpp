@@ -15,6 +15,7 @@
 #include "JZThreadPool.h"
 #include "JZDebug.h"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -740,75 +741,18 @@ void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttp
     if (!m_auth->adminGuard(client, req))
         return;
 
-    map<string, JZApiTimingStat> snap;
-    deque<JZApiRequestDetail> details;
     const bool wantDetails = req.queryParam("details") == "1";
     int detailLimit = atoi(req.queryParam("limit").c_str());
     if (detailLimit <= 0 || detailLimit > 1000)
         detailLimit = 1000;
+    // 聚合/出参与 server_api_stats 工具同一份实现(唯一处写 JSON 形状, 免得两处漂移)
+    Json::Value out = snapshotApiStats(wantDetails, detailLimit);
+    // reset 是 HTTP 独有的副作用(管理台「清零」按钮): 工具侧不提供, 只读
+    if (req.queryParam("reset") == "1")
     {
         lock_guard<mutex> lock(m_apiTimingMutex);
-        snap = m_apiTiming;
-        if (wantDetails)
-        {
-            // 取最近 detailLimit 条(按旧->新顺序)
-            const size_t n = std::min<size_t>(detailLimit, m_recentRequests.size());
-            details.assign(m_recentRequests.end() - n, m_recentRequests.end());
-        }
-        if (req.queryParam("reset") == "1")
-        {
-            m_apiTiming.clear();
-            m_recentRequests.clear();
-        }
-    }
-    Json::Value arr(Json::arrayValue);
-    for (const auto &kv : snap)
-    {
-        Json::Value one(Json::objectValue);
-        one["api"] = kv.first;
-        one["count"] = (Json::Int64)kv.second.count;
-        one["totalMs"] = (Json::Int64)kv.second.totalMs;
-        one["avgMs"] = kv.second.count ? (double)kv.second.totalMs / kv.second.count : 0.0;
-        one["maxMs"] = (Json::Int64)kv.second.maxMs;
-        one["lastMs"] = (Json::Int64)kv.second.lastMs;
-        one["lastSteps"] = kv.second.lastSteps;
-        Json::Value steps(Json::arrayValue);
-        for (const auto &skv : kv.second.steps)
-        {
-            Json::Value so(Json::objectValue);
-            so["name"] = skv.first;
-            so["count"] = (Json::Int64)skv.second.count;
-            so["totalMs"] = (Json::Int64)skv.second.totalMs;
-            so["avgMs"] = skv.second.count ? (double)skv.second.totalMs / skv.second.count : 0.0;
-            so["maxMs"] = (Json::Int64)skv.second.maxMs;
-            steps.append(so);
-        }
-        one["steps"] = steps;
-        arr.append(one);
-    }
-    Json::Value out(Json::objectValue);
-    out["apis"] = arr;
-    if (wantDetails)
-    {
-        Json::Value darr(Json::arrayValue);
-        for (const auto &d : details)
-        {
-            Json::Value one(Json::objectValue);
-            one["at"] = (Json::Int64)d.at;
-            one["api"] = d.api;
-            one["totalMs"] = (Json::Int64)d.totalMs;
-            Json::Value steps(Json::arrayValue);
-            for (const auto &sp : d.steps)
-            {
-                Json::Value so(Json::objectValue);
-                so["name"] = sp.first;
-                so["ms"] = (Json::Int64)sp.second;
-                steps.append(so);
-            }
-            one["steps"] = steps;
-            darr.append(one);
-        }
-        out["details"] = darr;
+        m_apiTiming.clear();
+        m_recentRequests.clear();
     }
     respondJson(client, req, 200, out);
 }
@@ -831,6 +775,394 @@ Json::Value JZAgentHttpServer::snapshotTasks(const std::string &agentId,
 Json::Value JZAgentHttpServer::snapshotTask(const std::string &taskId) const
 {
     return m_task ? m_task->snapshotTask(taskId) : Json::Value(Json::nullValue);
+}
+
+// ---------------------------------------------------------------------------
+// 运维快照(server_* 工具读): 只读现成状态, 不改任何业务字段
+// ---------------------------------------------------------------------------
+
+// 任务状态是否还"在跑"(与 cli 域的 isWorkingState 同口径)
+static bool jzSnapshotIsWorking(const std::string &s)
+{
+    return s == "TASK_STATE_SUBMITTED" || s == "TASK_STATE_WORKING" ||
+           s == "TASK_STATE_INPUT_REQUIRED" || s == "TASK_STATE_AUTH_REQUIRED";
+}
+
+// 文本截断(UTF-8 安全): 只给运维摘要用, 不能把多字节字符切坏
+static std::string jzSnapshotClip(const std::string &s, size_t maxBytes)
+{
+    if (s.size() <= maxBytes)
+        return s;
+    std::string out = s.substr(0, maxBytes);
+    while (!out.empty() && ((unsigned char)out.back() & 0xC0) == 0x80)
+        out.pop_back();
+    return out + "…";
+}
+
+Json::Value JZAgentHttpServer::snapshotStatus() const
+{
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    Json::Value out(Json::objectValue);
+
+    out["uptimeMs"] = (Json::Int64)(now - m_sctx.startTime);
+    out["serverTimeMs"] = (Json::Int64)now;
+    out["dataDir"] = m_sctx.dataDir();
+
+    // ---- 端口 ----
+    Json::Value port(Json::objectValue);
+    port["httpBind"] = m_sctx.config.http.bind;
+    port["httpPort"] = m_sctx.config.http.port;
+    port["httpScheme"] = m_sctx.config.http.sslEnabled ? "https" : "http";
+    port["httpListening"] = (m_http != nullptr) && m_http->isListening();
+    port["hubBind"] = m_sctx.config.hub.bind;
+    port["hubPort"] = m_sctx.config.hub.port;
+    port["hubListening"] = m_sctx.cliLink && m_sctx.cliLink->isListening();
+    port["hubHasToken"] = !m_sctx.config.hub.token.empty();
+    out["listen"] = port;
+
+    // ---- agent: 本机实例 / 在线 / 档案 ----
+    out["inprocAgents"] = m_agent ? m_agent->agentInstancesJson() : Json::Value(Json::arrayValue);
+    const Json::Value online = snapshotAgents();
+    out["onlineAgents"] = (Json::Int)(online.isArray() ? online.size() : 0);
+    out["online"] = online;
+    if (m_agent)
+    {
+        const Json::Value known = m_agent->knownAgentsJson();
+        out["knownAgents"] = (Json::Int)(known.isArray() ? known.size() : 0);
+    }
+
+    // ---- 任务: 总数 / 非终态数 / 按状态分布 ----
+    Json::Value byState(Json::objectValue);
+    Json::Value byAgent(Json::objectValue);
+    int total = 0, running = 0;
+    if (m_sctx.cliLink)
+    {
+        for (const auto &kv : m_sctx.cliLink->tasks())
+        {
+            const JZAgentCliServer::TaskRecord &r = kv.second;
+            ++total;
+            const std::string st = r.state.empty() ? std::string("TASK_STATE_UNSPECIFIED") : r.state;
+            byState[st] = byState.get(st, 0).asInt() + 1;
+            const std::string ag = r.agentId.empty() ? std::string("(unknown)") : r.agentId;
+            byAgent[ag] = byAgent.get(ag, 0).asInt() + 1;
+            if (jzSnapshotIsWorking(r.state))
+                ++running;
+        }
+    }
+    Json::Value tasks(Json::objectValue);
+    tasks["total"] = total;
+    tasks["running"] = running;
+    tasks["byState"] = byState;
+    tasks["byAgent"] = byAgent;
+    out["tasks"] = tasks;
+
+    // ---- 号池(不输出 token) ----
+    {
+        const std::vector<JZPoolAccount> accs = m_sctx.pool.snapshot();
+        const std::map<std::string, int> inflight = m_sctx.pool.inflightSnapshot();
+        Json::Value pool(Json::objectValue);
+        pool["enabled"] = !accs.empty();
+        pool["defaultModel"] = m_sctx.pool.defaultModel();
+        pool["maxInflightPerAccount"] = m_sctx.config.poolMaxInflight;
+        Json::Value arr(Json::arrayValue);
+        int totalInflight = 0;
+        for (const JZPoolAccount &a : accs)
+        {
+            Json::Value one(Json::objectValue);
+            one["name"] = a.name;
+            one["provider"] = a.provider;
+            one["status"] = a.status.empty() ? std::string("active") : a.status;
+            one["priority"] = a.priority;
+            const std::map<std::string, int>::const_iterator ii = inflight.find(a.name);
+            const int iff = (ii == inflight.end()) ? 0 : ii->second;
+            one["inflight"] = iff;
+            totalInflight += iff;
+            one["coolingSeconds"] = a.coolUntilMs > now ? (Json::Int64)((a.coolUntilMs - now + 999) / 1000)
+                                                        : (Json::Int64)0;
+            one["usedDaily"] = a.usedDaily;
+            one["quotaDaily"] = a.quotaDaily;
+            one["usedMonthly"] = a.usedMonthly;
+            one["quotaMonthly"] = a.quotaMonthly;
+            one["totalRequests"] = a.totalRequests;
+            one["failedRequests"] = a.failedRequests;
+            one["totalCost"] = a.totalCost;
+            if (!a.lastError.empty())
+                one["lastError"] = jzSnapshotClip(a.lastError, 300);
+            Json::Value models(Json::arrayValue);
+            for (const JZPoolModel &pm : a.models)
+                models.append(pm.name);
+            one["models"] = models;
+            arr.append(one);
+        }
+        pool["accounts"] = arr;
+        pool["totalInflight"] = totalInflight;
+        out["pool"] = pool;
+    }
+
+    // ---- 下行常连(网页 SSE) / 同步等待方 ----
+    out["pageStreams"] = m_stream ? (Json::Int)m_stream->pageStreams().size() : (Json::Int)0;
+    out["taskWaiters"] = (Json::Int)m_sctx.taskWaiters.size();
+
+    // ---- 配置要点(排障先看这几项) ----
+    Json::Value cfg(Json::objectValue);
+    cfg["chatMemberDailyQuota"] = m_sctx.config.http.chatMemberDailyQuota;
+    cfg["chatTurnTimeoutMs"] = m_sctx.config.http.chatTurnTimeoutMs;
+    cfg["chatContextFreshHours"] = m_sctx.config.http.chatContextFreshHours;
+    cfg["trustProxy"] = m_sctx.config.http.trustProxy;
+    cfg["siteEnabled"] = m_sctx.config.site.enabled;
+    out["config"] = cfg;
+    return out;
+}
+
+Json::Value JZAgentHttpServer::snapshotRunningTasks(int limit) const
+{
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    Json::Value arr(Json::arrayValue);
+    if (!m_sctx.cliLink)
+        return arr;
+    if (limit <= 0 || limit > 200)
+        limit = 50;
+
+    // cli 的 m_taskOrder 是"创建顺序", 这里要在跑的: 全量扫(最多 500 条, 内存里很轻),
+    // 按"已跑时长"倒序 —— 最久的在最前面, 那才是运维要找的。
+    std::vector<std::pair<int64_t, Json::Value> > picked;
+    for (const auto &kv : m_sctx.cliLink->tasks())
+    {
+        const JZAgentCliServer::TaskRecord &r = kv.second;
+        if (!jzSnapshotIsWorking(r.state))
+            continue;
+        Json::Value one(Json::objectValue);
+        one["taskId"] = r.taskId;
+        one["agentId"] = r.agentId;
+        one["state"] = r.state;
+        one["origin"] = r.origin.empty() ? std::string("user") : r.origin;
+        one["contextId"] = r.contextId;
+        one["project"] = r.project;
+        one["round"] = r.round;
+        one["rounds"] = r.rounds;
+        one["eventSeq"] = r.eventSeq;
+        one["lastEventType"] = r.lastEventType;
+        one["startMs"] = (Json::Int64)r.startMs;
+        one["elapsedMs"] = r.startMs > 0 ? (Json::Int64)(now - r.startMs) : (Json::Int64)0;
+        const int64_t lastAct = r.statusMs ? r.statusMs : (r.openAt ? r.openAt : r.startMs);
+        one["idleMs"] = lastAct > 0 ? (Json::Int64)(now - lastAct) : (Json::Int64)0;
+        if (!r.parentTaskId.empty())
+            one["parentTaskId"] = r.parentTaskId;
+        if (!r.verifyMode.empty())
+            one["verifyMode"] = r.verifyMode;
+        if (!r.modelName.empty())
+            one["modelName"] = r.modelName;
+        if (!r.accountName.empty())
+            one["account"] = r.accountName;
+        if (!r.prompt.empty())
+            one["prompt"] = jzSnapshotClip(r.prompt, 200);
+        picked.push_back(std::make_pair(one["elapsedMs"].asInt64(), one));
+    }
+    std::sort(picked.begin(), picked.end(),
+              [](const std::pair<int64_t, Json::Value> &a,
+                 const std::pair<int64_t, Json::Value> &b) { return a.first > b.first; });
+    for (size_t i = 0; i < picked.size() && (int)i < limit; ++i)
+        arr.append(picked[i].second);
+    return arr;
+}
+
+Json::Value JZAgentHttpServer::snapshotTaskStats(const std::string &agentId,
+                                                 int64_t windowMs, int topN) const
+{
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    if (windowMs <= 0)
+        windowMs = 24LL * 3600 * 1000;
+    if (topN <= 0 || topN > 50)
+        topN = 10;
+
+    struct Agg
+    {
+        int count = 0;
+        int64_t totalMs = 0, maxMs = 0;
+        std::vector<int64_t> durs;   // 算 p50/p90(样本量小, 直接排序)
+        double cost = 0;
+        int64_t prompt = 0, cached = 0, completion = 0;
+        int failed = 0;
+    };
+    auto add = [](Agg &a, int64_t ms, const Json::Value &billing, bool failed)
+    {
+        ++a.count;
+        a.totalMs += ms;
+        if (ms > a.maxMs)
+            a.maxMs = ms;
+        a.durs.push_back(ms);
+        if (failed)
+            ++a.failed;
+        if (billing.isObject())
+        {
+            a.cost += billing.get("cost", 0.0).asDouble();
+            a.prompt += billing.get("prompt", (Json::Int64)0).asInt64();
+            a.cached += billing.get("cached", (Json::Int64)0).asInt64();
+            a.completion += billing.get("completion", (Json::Int64)0).asInt64();
+        }
+    };
+
+    Agg all;
+    std::map<std::string, Agg> byState, byAgent, byOrigin;
+    std::vector<std::pair<int64_t, Json::Value> > slowest;
+
+    if (m_sctx.cliLink)
+    {
+        for (const auto &kv : m_sctx.cliLink->tasks())
+        {
+            const JZAgentCliServer::TaskRecord &r = kv.second;
+            if (!agentId.empty() && r.agentId != agentId)
+                continue;
+            if (jzSnapshotIsWorking(r.state))
+                continue;                     // 在跑的不进耗时统计(还没定型)
+            if (r.startMs <= 0 || r.endMs < r.startMs)
+                continue;
+            if (now - r.startMs > windowMs)
+                continue;                     // 只看窗口内开始的
+            const int64_t ms = r.endMs - r.startMs;
+            const bool failed = (r.state == "TASK_STATE_FAILED" || r.state == "TASK_STATE_REJECTED" ||
+                                 r.state == "TASK_STATE_CANCELED" || r.state == "TASK_STATE_UNSPECIFIED");
+            add(all, ms, r.billing, failed);
+            add(byState[r.state.empty() ? std::string("TASK_STATE_UNSPECIFIED") : r.state], ms,
+                r.billing, failed);
+            add(byAgent[r.agentId.empty() ? std::string("(unknown)") : r.agentId], ms, r.billing, failed);
+            add(byOrigin[r.origin.empty() ? std::string("user") : r.origin], ms, r.billing, failed);
+
+            Json::Value one(Json::objectValue);
+            one["taskId"] = r.taskId;
+            one["agentId"] = r.agentId;
+            one["state"] = r.state;
+            one["origin"] = r.origin.empty() ? std::string("user") : r.origin;
+            one["costMs"] = (Json::Int64)ms;
+            one["startMs"] = (Json::Int64)r.startMs;
+            one["endMs"] = (Json::Int64)r.endMs;
+            one["rounds"] = r.rounds;
+            if (r.billing.isObject())
+                one["cost"] = r.billing.get("cost", 0.0).asDouble();
+            if (!r.prompt.empty())
+                one["prompt"] = jzSnapshotClip(r.prompt, 200);
+            slowest.push_back(std::make_pair(ms, one));
+        }
+    }
+
+    auto percentile = [](std::vector<int64_t> v, double p) -> int64_t
+    {
+        if (v.empty())
+            return 0;
+        std::sort(v.begin(), v.end());
+        size_t idx = (size_t)(p * (double)(v.size() - 1) + 0.5);
+        if (idx >= v.size())
+            idx = v.size() - 1;
+        return v[idx];
+    };
+    auto toJson = [&percentile](const Agg &a) -> Json::Value
+    {
+        Json::Value j(Json::objectValue);
+        j["count"] = a.count;
+        j["failed"] = a.failed;
+        j["avgMs"] = a.count ? (Json::Int64)(a.totalMs / a.count) : (Json::Int64)0;
+        j["maxMs"] = (Json::Int64)a.maxMs;
+        j["p50Ms"] = (Json::Int64)percentile(a.durs, 0.50);
+        j["p90Ms"] = (Json::Int64)percentile(a.durs, 0.90);
+        j["totalMs"] = (Json::Int64)a.totalMs;
+        j["cost"] = a.cost;
+        j["promptTokens"] = (Json::Int64)a.prompt;
+        j["cachedTokens"] = (Json::Int64)a.cached;
+        j["completionTokens"] = (Json::Int64)a.completion;
+        return j;
+    };
+    auto mapsToJson = [&toJson](const std::map<std::string, Agg> &m) -> Json::Value
+    {
+        Json::Value o(Json::objectValue);
+        for (const auto &kv : m)
+            o[kv.first] = toJson(kv.second);
+        return o;
+    };
+
+    Json::Value out(Json::objectValue);
+    out["windowMs"] = (Json::Int64)windowMs;
+    out["agentId"] = agentId;
+    out["summary"] = toJson(all);
+    out["byState"] = mapsToJson(byState);
+    out["byAgent"] = mapsToJson(byAgent);
+    out["byOrigin"] = mapsToJson(byOrigin);
+
+    std::sort(slowest.begin(), slowest.end(),
+              [](const std::pair<int64_t, Json::Value> &a,
+                 const std::pair<int64_t, Json::Value> &b) { return a.first > b.first; });
+    Json::Value slow(Json::arrayValue);
+    for (size_t i = 0; i < slowest.size() && (int)i < topN; ++i)
+        slow.append(slowest[i].second);
+    out["slowest"] = slow;
+    return out;
+}
+
+Json::Value JZAgentHttpServer::snapshotApiStats(bool wantDetails, int detailLimit) const
+{
+    if (detailLimit <= 0 || detailLimit > 1000)
+        detailLimit = 1000;
+
+    std::map<std::string, JZApiTimingStat> snap;
+    std::deque<JZApiRequestDetail> details;
+    {
+        std::lock_guard<std::mutex> lock(m_apiTimingMutex);
+        snap = m_apiTiming;
+        if (wantDetails)
+        {
+            const size_t n = std::min<size_t>((size_t)detailLimit, m_recentRequests.size());
+            details.assign(m_recentRequests.end() - n, m_recentRequests.end());
+        }
+    }
+
+    Json::Value arr(Json::arrayValue);
+    for (const auto &kv : snap)
+    {
+        Json::Value one(Json::objectValue);
+        one["api"] = kv.first;
+        one["count"] = (Json::Int64)kv.second.count;
+        one["totalMs"] = (Json::Int64)kv.second.totalMs;
+        one["avgMs"] = kv.second.count ? (double)kv.second.totalMs / kv.second.count : 0.0;
+        one["maxMs"] = (Json::Int64)kv.second.maxMs;
+        one["lastMs"] = (Json::Int64)kv.second.lastMs;
+        one["lastSteps"] = kv.second.lastSteps;
+        Json::Value steps(Json::arrayValue);
+        for (const auto &skv : kv.second.steps)
+        {
+            Json::Value so(Json::objectValue);
+            so["name"] = skv.first;
+            so["count"] = (Json::Int64)skv.second.count;
+            so["avgMs"] = skv.second.count ? (double)skv.second.totalMs / skv.second.count : 0.0;
+            so["maxMs"] = (Json::Int64)skv.second.maxMs;
+            steps.append(so);
+        }
+        one["steps"] = steps;
+        arr.append(one);
+    }
+    Json::Value out(Json::objectValue);
+    out["apis"] = arr;       // 统计跨天清零(见 reapTick)
+    if (wantDetails)
+    {
+        Json::Value darr(Json::arrayValue);
+        for (const auto &d : details)
+        {
+            Json::Value one(Json::objectValue);
+            one["at"] = (Json::Int64)d.at;
+            one["api"] = d.api;
+            one["totalMs"] = (Json::Int64)d.totalMs;
+            Json::Value steps(Json::arrayValue);
+            for (const auto &sp : d.steps)
+            {
+                Json::Value so(Json::objectValue);
+                so["name"] = sp.first;
+                so["ms"] = (Json::Int64)sp.second;
+                steps.append(so);
+            }
+            one["steps"] = steps;
+            darr.append(one);
+        }
+        out["details"] = darr;
+    }
+    return out;
 }
 
 int JZAgentHttpServer::submitTaskForTool(const Json::Value &body, Json::Value &ack, string &error)

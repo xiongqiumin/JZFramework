@@ -968,10 +968,19 @@ server 不再有 `JZServerAgent` / `selfAgent`。本机执行体只有一种：`
 | --- | --- | --- |
 | `server_agents` | 集群视图：在线 cli（忙闲/节点/工作区）+ 任务计数 | 已实现（async 代理） |
 | `server_task_query` | 查任务记录（列表/单条，可按 agent/status 过滤） | 已实现（async 代理） |
+| `server_status` | **进程运维视图**：uptime、http/hub 监听、inproc/在线/档案 agent 数、任务总数与非终态数（按 state/agent 分布）、号池（在途/额度/冷却/失败数，**不输出 token**）、网页常连数、同步等待方数、配置要点 | 已实现（async 代理） |
+| `server_running_tasks` | **当前在跑哪些任务**（非终态）：taskId/agentId/state/轮次/`elapsedMs`（已跑多久）/`idleMs`（距上次活动多久，大 = 可能卡住）/`lastEventType`/prompt 摘要；按 `elapsedMs` 倒序 | 已实现（async 代理） |
+| `server_task_stats` | **任务耗时**：窗口（`window_hours`，按开始时间）内已终态任务的 count/failed/avg/max/p50/p90/token/cost，按 state、agent、origin 分组 + 最慢 `top_n` 条 | 已实现（async 代理） |
+| `server_api_stats` | 各 `/api/*` 耗时（count/avg/max/last + 分步），`details=true` 附最近请求明细 | 已实现（async 代理） |
 | `server_task_submit` | 派任务给其他 agentId | 未迁移（唯一 worker 场景容易派给自己） |
 | `server_agent_control` | 启停/重启本机 agent | 未迁移（self-target 有 self-join 风险） |
 
 工具在 cli 线程 `call()` 只投递请求；server 线程执行 snapshot 并回投结果，避免跨线程直接读 server 状态。
+四个运维视图工具都是**只读快照**，并声明 `isPollTool()=true`（同参数反复查是正常运维用法，不该被循环检测当原地打转）。
+
+服务端实现：`JZAgentHttpServer::snapshotStatus / snapshotRunningTasks / snapshotTaskStats / snapshotApiStats`
+（数据来自 `m_sctx` 各模块的公开入口：cliLink 在线表与任务记录、`JZAccountPool`、`JZAgentModule`、
+`JZStreamModule`、`m_apiTiming`；号池在途数经 `JZAccountPool::inflightSnapshot()`）。
 
 ### 11.4 边界
 
@@ -1345,7 +1354,7 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 | `binary/agent_cli/main.cpp` | 解析 `server.*`；`--check` 打印运行模式；只走 managed 启动分支（独立 HTTP 已禁用） |
 | `binary/agent_cli/server/JZAgentHttpServer.{h,cpp}` | `startHub()`（`JZNetServer`）+ 在线注册表 + 任务记录/store + `/api/*` + 网页 |
 | `binary/agent_cli/server/JZInprocCli.{h,cpp}` | 本机 inproc worker：同进程线程跑完整 cli，仍走本机 hub |
-| `binary/agent_cli/server/JZServerExtraTools.{h,cpp}` | `server_agents` / `server_task_query` 的 async 工具代理 |
+| `binary/agent_cli/server/JZServerExtraTools.{h,cpp}` | `server_agents` / `server_task_query` / `server_status` / `server_running_tasks` / `server_task_stats` / `server_api_stats` 的 async 工具代理 |
 | `binary/agent_cli/server/main.cpp` | 解析 `http.*` / `hub.*` / `agents[]`（含 `tools`），默认配置模板，`--check` |
 | `binary/agent_cli/server/webui/*` | 唯一网页源，构建到 `<exeDir>/server_web`，样式走 `web/ui` 的 jz-ui |
 | `binary/agent_cli/test/fake_llm.py` | 固定返回「任务已成功」的假 LLM（OpenAI 兼容 SSE），离线跑全链路用 |

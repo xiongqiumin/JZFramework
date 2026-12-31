@@ -105,8 +105,11 @@ struct JZFRAMEWORK_API Hit
 
 struct JZFRAMEWORK_API OpenOptions
 {
-    bool loadImages = false;     // 默认不读图片字节(只留元信息)
-    std::string pdfCliPath;      // 空 = 自动找 jzpdf
+    // 图片字节落盘目录(空 = <cwd>/jzdoc_images/<文档名>/)。落盘后 images[].path 非空,
+    // read_image 才打得开 —— 包内路径("word/media/image1.png")模型是拿不到的。
+    std::string imageDir;
+    // pdf 后端 exe(空 = 自动找: 环境变量 JZDOC_PDF_CLI → exe 同目录 → PATH)
+    std::string pdfCliPath;
 };
 
 // ---------------------------------------------------------------------------
@@ -137,7 +140,7 @@ class JZFRAMEWORK_API Factory
 public:
     static JZResult<std::shared_ptr<Document>> open(const std::string &path,
                                                     const OpenOptions &opt = OpenOptions());
-    static std::vector<std::string> supportedFormats();   // docx/xlsx/pdf/txt/md
+    static std::vector<std::string> supportedFormats();   // docx/xlsx/pdf/txt/md/html/csv
 };
 
 }  // namespace jzdoc

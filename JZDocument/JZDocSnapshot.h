@@ -49,6 +49,7 @@ struct JZFRAMEWORK_API JZDocImage
     std::string name;    // 包内路径, 如 "word/media/image1.png"
     std::string ext;     // 后缀(小写, 不含点): png / jpeg / emf ...
     JZByteArray data;    // 原始字节
+    std::string path;    // 落盘后的磁盘路径(read_image 用); 空 = 没落盘, 只有内存字节
 };
 
 // 结构化表格
@@ -115,5 +116,6 @@ JZFRAMEWORK_API JZResult<JZDocSnapshot> jzReadTextFile(const std::string &path);
 JZFRAMEWORK_API JZResult<JZDocSnapshot> jzReadMarkdown(const std::string &path);
 // HTML: 先经 JZHtmlText 洗正文, 再按空行分段(与 txt 同口径)
 JZFRAMEWORK_API JZResult<JZDocSnapshot> jzReadHtmlFile(const std::string &path);
+// CSV: 声明在 JZCsv.h(严格 RFC 4180), JZDocApi.cpp 直接 include 它用。
 
 #endif // !JZ_DOC_SNAPSHOT_H_

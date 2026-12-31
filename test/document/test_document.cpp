@@ -7,7 +7,9 @@
 #include "JZDocApi.h"
 #include "JZCsv.h"
 #include "JZCompress.h"
+#include "JZDir.h"
 #include "JZFile.h"
+#include "JZFileInfo.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +105,45 @@ static const char *kXlsxSheet = R"(<?xml version="1.0" encoding="UTF-8" standalo
   </sheetData>
 </worksheet>)";
 
+// ---- 带图片的 xlsx: 链路 sheet →(rels)→ drawing →(rels)→ media ----
+// sheet 引用 drawing: <drawing r:id="rIdDr"/>
+static const char *kXlsxSheetImg = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>趋势</t></is></c></row>
+  </sheetData>
+  <drawing r:id="rIdDr"/>
+</worksheet>)";
+
+static const char *kXlsxSheetRels = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdDr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"
+                Target="../drawings/drawing1.xml"/>
+</Relationships>)";
+
+// twoCellAnchor 的 from=(col 1, row 1) → B2; 同一张图(rIdP)被两个锚点引用 → images 只该有 1 项
+static const char *kXlsxDrawing = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+         xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+         xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <xdr:twoCellAnchor>
+    <xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+    <xdr:pic><xdr:blipFill><a:blip r:embed="rIdP"/></xdr:blipFill></xdr:pic>
+  </xdr:twoCellAnchor>
+  <xdr:twoCellAnchor>
+    <xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>6</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:pic><xdr:blipFill><a:blip r:embed="rIdP"/></xdr:blipFill></xdr:pic>
+  </xdr:twoCellAnchor>
+</xdr:wsDr>)";
+
+static const char *kXlsxDrawingRels = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+                Target="../media/image1.png"/>
+</Relationships>)";
+
 // ---------------------------------------------------------------- 工具
 
 static bool writeZip(const std::string &path, const std::vector<std::pair<std::string, std::string>> &files)
@@ -139,6 +180,22 @@ static bool makeXlsx(const std::string &path)
     files.push_back(std::make_pair(std::string("xl/sharedStrings.xml"), std::string(kXlsxShared)));
     files.push_back(std::make_pair(std::string("xl/styles.xml"), std::string(kXlsxStyles)));
     files.push_back(std::make_pair(std::string("xl/worksheets/sheet1.xml"), std::string(kXlsxSheet)));
+    return writeZip(path, files);
+}
+
+// 带图片的 xlsx: sheet 里的 <drawing> → drawing1.xml 的两个锚点 → 同一张 image1.png
+static bool makeXlsxWithImage(const std::string &path)
+{
+    std::vector<std::pair<std::string, std::string>> files;
+    files.push_back(std::make_pair(std::string("[Content_Types].xml"),
+                                   std::string("<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>")));
+    files.push_back(std::make_pair(std::string("xl/workbook.xml"), std::string(kXlsxWorkbook)));
+    files.push_back(std::make_pair(std::string("xl/_rels/workbook.xml.rels"), std::string(kXlsxRels)));
+    files.push_back(std::make_pair(std::string("xl/worksheets/sheet1.xml"), std::string(kXlsxSheetImg)));
+    files.push_back(std::make_pair(std::string("xl/worksheets/_rels/sheet1.xml.rels"), std::string(kXlsxSheetRels)));
+    files.push_back(std::make_pair(std::string("xl/drawings/drawing1.xml"), std::string(kXlsxDrawing)));
+    files.push_back(std::make_pair(std::string("xl/drawings/_rels/drawing1.xml.rels"), std::string(kXlsxDrawingRels)));
+    files.push_back(std::make_pair(std::string("xl/media/image1.png"), std::string("PNG-TEST-BYTES")));
     return writeZip(path, files);
 }
 
@@ -213,11 +270,15 @@ bool jzdoc_docx_output()
     std::string text = doc.text();
     JZ_TEST_TRUE(text.find("# 测试标题") != std::string::npos);
     JZ_TEST_TRUE(text.find("第一段") != std::string::npos);
-    JZ_TEST_TRUE(text.find("[图片: word/media/image1.png]") != std::string::npos);
+    // 这条走 openDocSnapshot → Factory::open, 图片已落盘 → 占位用**磁盘路径**
+    JZ_TEST_TRUE(text.find("[图片: ") != std::string::npos);
+    JZ_TEST_TRUE(text.find("image1.png]") != std::string::npos);
     JZ_TEST_TRUE(text.find("| A1 | B1 |") != std::string::npos);
 
+    // markdown(): 图片链接指向落盘后的真实文件(不是包内路径的死链)
     std::string md = doc.markdown();
-    JZ_TEST_TRUE(md.find("![word/media/image1.png]()") != std::string::npos);
+    JZ_TEST_TRUE(md.find("![") != std::string::npos);
+    JZ_TEST_TRUE(md.find("image1.png)") != std::string::npos);
 
     Json::Value json = doc.toJson();
     JZ_TEST_EQ(std::string("docx"), json["format"].asString());
@@ -280,17 +341,62 @@ bool jzdoc_xlsx_extract()
     return true;
 }
 
+// xlsx 图片: sheet → drawing → media 的链路, 锚点文案(单元格区域)与 rId 去重
+bool jzdoc_xlsx_image()
+{
+    const std::string path = "jzdoc_test_img.xlsx";
+    JZ_TEST_TRUE(makeXlsxWithImage(path));
+
+    JZResult<JZDocSnapshot> ret = openDocSnapshot(path);
+    JZ_TEST_TRUE(ret.isOk());
+    if (ret.isError())
+        return false;
+    JZDocSnapshot doc = ret.value();
+
+    JZ_TEST_EQ(1, (int)doc.sections.size());
+    const std::vector<JZDocBlock> &blocks = doc.sections[0].blocks;
+    // Table 块在前, Image 块在后(图是"贴在表上的")
+    JZ_TEST_EQ(3, (int)blocks.size());
+    JZ_TEST_TRUE(blocks[0].type == JZDocBlockType::Table);
+    JZ_TEST_TRUE(blocks[1].type == JZDocBlockType::Image);
+    JZ_TEST_TRUE(blocks[2].type == JZDocBlockType::Image);
+
+    // 锚点进 style("image@B2:D6"), text 是包内路径(与 docx/pdf 同口径)
+    JZ_TEST_EQ(std::string("image@B2:D6"), blocks[1].style);
+    JZ_TEST_EQ(std::string("image@A7"), blocks[2].style);
+    JZ_TEST_EQ(std::string("xl/media/image1.png"), blocks[1].text);
+
+    // 两个锚点引用同一个 rId → images 里只有一项, 两个 block 指向同一个下标
+    JZ_TEST_EQ(1, (int)doc.images.size());
+    JZ_TEST_EQ(std::string("xl/media/image1.png"), doc.images[0].name);
+    JZ_TEST_EQ(std::string("png"), doc.images[0].ext);
+    JZ_TEST_EQ(std::string("PNG-TEST-BYTES"),
+               std::string(doc.images[0].data.constData(), (size_t)doc.images[0].data.size()));
+    JZ_TEST_EQ(blocks[1].image, blocks[2].image);
+    JZ_TEST_EQ(0, blocks[1].image);
+
+    // 输出形态: text() 的占位用落盘后的磁盘路径(与 docx 一致); 锚点在 style 里,
+    // 工具层(JZDocumentTools)把它一起显示出来
+    JZ_TEST_TRUE(doc.text().find("[图片: ") != std::string::npos);
+    JZ_TEST_TRUE(doc.text().find("image1.png]") != std::string::npos);
+    jzInfo() << "xlsx image markdown:\n" << doc.markdown();
+
+    JZFile::remove(path);
+    return true;
+}
+
 // 门面: 按后缀分派 + 错误路径
 bool jzdoc_facade()
 {
     std::vector<std::string> formats = jzdoc::Factory::supportedFormats();
-    JZ_TEST_EQ(6, (int)formats.size());
+    JZ_TEST_EQ(7, (int)formats.size());
     JZ_TEST_EQ(std::string("docx"), formats[0]);
     JZ_TEST_EQ(std::string("xlsx"), formats[1]);
     JZ_TEST_EQ(std::string("pdf"), formats[2]);
     JZ_TEST_EQ(std::string("txt"), formats[3]);
     JZ_TEST_EQ(std::string("md"), formats[4]);
     JZ_TEST_EQ(std::string("html"), formats[5]);
+    JZ_TEST_EQ(std::string("csv"), formats[6]);
 
     // 文件不存在 / 扩展名不认识: 都必须是 error, 不能拿到空文档
     JZ_TEST_TRUE(jzdoc::Factory::open("no_such_file.docx").isError());
@@ -592,6 +698,156 @@ bool jzdoc_api_outline_search()
     return true;
 }
 
+// 图片落盘: open 后 images[].path 指向磁盘, read_image 才打得开
+bool jzdoc_image_materialize()
+{
+    const std::string dir = "jzdoc_img_out";
+    JZDir().removeRecursively();
+
+    JZ_TEST_TRUE(makeDocx(kDocxPath));
+    JZ_TEST_TRUE(makeXlsxWithImage(kXlsxPath));
+
+    // ---- docx: 图片字节 → 磁盘 ----
+    {
+        jzdoc::OpenOptions opt;
+        opt.imageDir = dir + "/docx";
+        JZResult<std::shared_ptr<jzdoc::Document>> ret = jzdoc::Factory::open(kDocxPath, opt);
+        JZ_TEST_TRUE(ret.isOk());
+        if (ret.isError())
+            return false;
+
+        const JZDocSnapshot &snap = ret.value()->snapshot();
+        JZ_TEST_EQ(1, (int)snap.images.size());
+        JZ_TEST_TRUE(!snap.images[0].path.empty());
+        JZ_TEST_TRUE(JZFileInfo(snap.images[0].path).exists());
+        // 落盘的就是原始字节
+        JZFile f;
+        JZ_TEST_TRUE(f.open(snap.images[0].path, "rb"));
+        const JZByteArray bytes = f.readAll();
+        f.close();
+        JZ_TEST_EQ((int64_t)14, bytes.size());   // "PNG-TEST-BYTES"
+        // text() 用磁盘路径(不是包内路径) —— 模型拿它去 read_image
+        JZ_TEST_TRUE(ret.value()->snapshot().text().find(snap.images[0].path) != std::string::npos);
+    }
+
+    // ---- xlsx: 同上, 且锚点仍在 style 里 ----
+    {
+        jzdoc::OpenOptions opt;
+        opt.imageDir = dir + "/xlsx";
+        JZResult<std::shared_ptr<jzdoc::Document>> ret = jzdoc::Factory::open(kXlsxPath, opt);
+        JZ_TEST_TRUE(ret.isOk());
+        const JZDocSnapshot &snap = ret.value()->snapshot();
+        JZ_TEST_EQ(1, (int)snap.images.size());
+        JZ_TEST_TRUE(!snap.images[0].path.empty());
+        JZ_TEST_TRUE(JZFileInfo(snap.images[0].path).exists());
+        JZ_TEST_EQ(std::string("image@B2:D6"), snap.sections[0].blocks[1].style);
+    }
+
+    // ---- 默认目录(不给 imageDir): 落在 <cwd>/jzdoc_images/<文档名>/ ----
+    {
+        JZFile::remove(kDocxPath);
+        JZ_TEST_TRUE(makeDocx(kDocxPath));
+        JZResult<std::shared_ptr<jzdoc::Document>> ret = jzdoc::Factory::open(kDocxPath);
+        JZ_TEST_TRUE(ret.isOk());
+        const JZDocSnapshot &snap = ret.value()->snapshot();
+        JZ_TEST_TRUE(!snap.images[0].path.empty());
+        JZ_TEST_TRUE(snap.images[0].path.find("/jzdoc_images/") != std::string::npos);
+        JZ_TEST_TRUE(JZFileInfo(snap.images[0].path).exists());
+    }
+
+    JZFile::remove(kDocxPath);
+    JZFile::remove(kXlsxPath);
+    JZDir(dir).removeRecursively();
+    return true;
+}
+
+// CSV: Factory::open 把 .csv 变成"一张表"的文档(首行当表头)
+bool jzdoc_csv_document()
+{
+    const std::string path = "jzdoc_csv.csv";
+    FILE *f = fopen(path.c_str(), "wb");
+    JZ_TEST_TRUE(f != nullptr);
+    if (!f)
+        return false;
+    const char *text = "id,name\r\n1,\"hello, world\"\r\n";
+    fwrite(text, 1, strlen(text), f);
+    fclose(f);
+
+    JZResult<std::shared_ptr<jzdoc::Document>> ret = jzdoc::Factory::open(path);
+    JZ_TEST_TRUE(ret.isOk());
+    if (ret.isError())
+        return false;
+
+    std::shared_ptr<jzdoc::Document> doc = ret.value();
+    JZ_TEST_EQ(std::string("csv"), doc->format());
+    JZ_TEST_EQ(std::string("jzdoc_csv"), doc->title());
+
+    // 整份 CSV = 一个 Table 块, outline 里能看到
+    JZResult<jzdoc::Outline> out = doc->outline(jzdoc::OutlineOptions());
+    JZ_TEST_TRUE(out.isOk());
+    bool hasTable = false;
+    for (size_t i = 0; i < out.value().flat.size(); ++i)
+        if (out.value().flat[i].kind == jzdoc::Kind::Table)
+            hasTable = true;
+    JZ_TEST_TRUE(hasTable);
+
+    // section 读出来是 markdown 表格
+    JZResult<jzdoc::Section> sec = doc->section("t1", jzdoc::SectionOptions());
+    JZ_TEST_TRUE(sec.isOk());
+    JZ_TEST_TRUE(sec.value().text.find("| id | name |") != std::string::npos);
+    JZ_TEST_TRUE(sec.value().text.find("hello, world") != std::string::npos);
+
+    JZFile::remove(path);
+
+    // 列数不一致(RFC 4180 §2.4)必须报错, 不能悄悄给个残缺文档
+    f = fopen(path.c_str(), "wb");
+    JZ_TEST_TRUE(f != nullptr);
+    if (!f)
+        return false;
+    const char *bad = "a,b\r\n1\r\n";
+    fwrite(bad, 1, strlen(bad), f);
+    fclose(f);
+    JZ_TEST_TRUE(jzdoc::Factory::open(path).isError());
+
+    JZFile::remove(path);
+    return true;
+}
+
+// 字符预算按**码点**算: 中文一个字算 1, 不算 3 字节; 截断也不切断汉字
+bool jzdoc_char_budget()
+{
+    const std::string path = "jzdoc_budget.md";
+    // 6 个汉字 + 换行; 预算 3 字符 → 只给前 3 个汉字, 且不出现半个字
+    const char *text = "一二三四五六\n";
+    FILE *f = fopen(path.c_str(), "wb");
+    JZ_TEST_TRUE(f != nullptr);
+    if (!f)
+        return false;
+    fwrite(text, 1, strlen(text), f);
+    fclose(f);
+
+    JZResult<std::shared_ptr<jzdoc::Document>> ret = jzdoc::Factory::open(path);
+    JZ_TEST_TRUE(ret.isOk());
+    std::shared_ptr<jzdoc::Document> doc = ret.value();
+
+    // charCount 是码点数(6), 不是字节数(19)
+    JZ_TEST_EQ(6, doc->charCount());
+    JZResult<jzdoc::Outline> out = doc->outline(jzdoc::OutlineOptions());
+    JZ_TEST_TRUE(out.isOk());
+    JZ_TEST_EQ(6, out.value().charCount);
+
+    // 预算 3 字符: 截断后 text 里恰好 3 个汉字(9 字节), 末字完整
+    jzdoc::SectionOptions small;
+    small.maxChars = 3;
+    JZResult<jzdoc::Section> sec = doc->section("p1", small);
+    JZ_TEST_TRUE(sec.isOk());
+    const std::string body = sec.value().text.substr(0, sec.value().text.find('\n'));
+    JZ_TEST_EQ(std::string("一二三"), body);
+
+    JZFile::remove(path);
+    return true;
+}
+
 // CSV: 严格 RFC 4180(跨行字段 / 引号规则 / 列数一致 / 报错而非猜测)
 bool jzcsv_rfc4180()
 {
@@ -704,11 +960,15 @@ int main(int argc, char *argv[])
     suite->addTestCase("docx_extract", jzdoc_docx_extract);
     suite->addTestCase("docx_output", jzdoc_docx_output);
     suite->addTestCase("xlsx_extract", jzdoc_xlsx_extract);
+    suite->addTestCase("xlsx_image", jzdoc_xlsx_image);
     suite->addTestCase("facade", jzdoc_facade);
     suite->addTestCase("smoke_real_file", jzdoc_smoke_real_file);
     suite->addTestCase("pdf_extract", jzdoc_pdf_extract);
     suite->addTestCase("text_markdown", jzdoc_text_markdown);
     suite->addTestCase("api_outline_search", jzdoc_api_outline_search);
+    suite->addTestCase("image_materialize", jzdoc_image_materialize);
+    suite->addTestCase("csv_document", jzdoc_csv_document);
+    suite->addTestCase("char_budget", jzdoc_char_budget);
     suite->addTestCase("csv_rfc4180", jzcsv_rfc4180);
     test.addSuite(suite);
 

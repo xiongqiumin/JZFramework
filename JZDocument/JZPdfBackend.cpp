@@ -26,7 +26,8 @@
 
 namespace
 {
-// 定位后端 exe: 环境变量 → 当前 exe 同目录 → PATH
+// 定位后端 exe: 环境变量 JZDOC_PDF_CLI → 当前 exe 同目录 → PATH。
+// 第三档回 "jzpdf"(不是空串), 让 CreateProcess 去报"找不到程序", 错误信息更准。
 std::string findPdfCli()
 {
     const char *env = getenv("JZDOC_PDF_CLI");

@@ -120,9 +120,10 @@ std::string JZDocSnapshot::text() const
             }
             else if (block.type == JZDocBlockType::Image)
             {
+                // 落盘过就用磁盘路径(read_image 打得开), 否则退回包内路径
                 std::string name = block.text;
-                if (block.image >= 0 && block.image < (int)images.size())
-                    name = images[block.image].name;
+                if (block.image >= 0 && block.image < (int)images.size() && !images[block.image].path.empty())
+                    name = images[block.image].path;
                 out += "[图片: " + name + "]\n\n";
             }
             else if (block.type == JZDocBlockType::Table)
@@ -156,10 +157,11 @@ std::string JZDocSnapshot::markdown() const
             }
             else if (block.type == JZDocBlockType::Image)
             {
+                // markdown 的图片链接要用**磁盘路径**(落盘过就有), 否则渲染出来是死链
                 std::string name = block.text;
-                if (block.image >= 0 && block.image < (int)images.size())
-                    name = images[block.image].name;
-                out += "![" + name + "]()\n\n";
+                if (block.image >= 0 && block.image < (int)images.size() && !images[block.image].path.empty())
+                    name = images[block.image].path;
+                out += "![" + name + "](" + name + ")\n\n";
             }
             else if (block.type == JZDocBlockType::Table)
             {
@@ -198,7 +200,11 @@ Json::Value JZDocSnapshot::toJson(bool withImageData) const
             {
                 blockJson["image"] = block.image;
                 if (block.image >= 0 && block.image < (int)images.size())
+                {
                     blockJson["name"] = images[block.image].name;
+                    if (!images[block.image].path.empty())
+                        blockJson["path"] = images[block.image].path;   // 落盘路径
+                }
             }
             else if (block.type == JZDocBlockType::Table)
             {
@@ -241,6 +247,8 @@ Json::Value JZDocSnapshot::toJson(bool withImageData) const
         imgJson["name"] = images[i].name;
         imgJson["ext"] = images[i].ext;
         imgJson["size"] = images[i].data.size();
+        if (!images[i].path.empty())
+            imgJson["path"] = images[i].path;   // 落盘路径(read_image 用)
         if (withImageData)
             imgJson["data"] = base64Of(images[i].data);
         imagesJson.append(imgJson);
@@ -320,17 +328,18 @@ JZResult<JZDocSnapshot> JZDocSnapshot::fromJson(const Json::Value &root)
         JZDocImage image;
         image.name = imagesJson[i].isMember("name") ? imagesJson[i]["name"].asString() : std::string();
         image.ext = imagesJson[i].isMember("ext") ? imagesJson[i]["ext"].asString() : std::string();
+        image.path = imagesJson[i].isMember("path") ? imagesJson[i]["path"].asString() : std::string();
 
         if (imagesJson[i].isMember("data"))
         {
             std::string base64 = imagesJson[i]["data"].asString();
             image.data = JZByteArray::fromBase64(JZByteArray(base64.data(), (int)base64.size()));
         }
-        else if (imagesJson[i].isMember("path"))
+        else if (!image.path.empty())
         {
-            std::string path = imagesJson[i]["path"].asString();
+            // 只有 path(图片字节在磁盘上): 读回来, 读不到就只留元信息, 不失败
             JZFile file;
-            if (file.open(path, "rb"))
+            if (file.open(image.path, "rb"))
             {
                 image.data = file.readAll();
                 file.close();

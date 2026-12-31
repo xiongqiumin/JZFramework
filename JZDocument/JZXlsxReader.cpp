@@ -3,6 +3,8 @@
 
 #include "JZCore/JZStd.h"
 
+#include <algorithm>   // std::max
+
 // ============================================================================
 // xlsx 提取
 //
@@ -10,15 +12,21 @@
 //   xl/workbook.xml                 sheet 列表(name + r:id)
 //   xl/_rels/workbook.xml.rels      r:id → worksheet 路径
 //   xl/worksheets/sheetN.xml        <sheetData> → <row> → <c>
+//                                 + <drawing r:id>(该 sheet 的 drawing)
+//   xl/worksheets/_rels/sheetN.xml.rels   rId → ../media/image1.png
+//   xl/drawings/drawingN.xml        <xdr:twoCellAnchor>/<oneCellAnchor> → <a:blip r:embed>
 //   xl/sharedStrings.xml            共享字符串(<si>), 单元格 t="s" 时按 <v> 索引
-//   xl/styles.xml                   cellXfs/numFmts —— 用来判断「这个数字其实是日期」
+//   xl/styles.xml                   cellXfs/numFmts —— 判断「这个数字其实是日期」
+//   xl/media/*                      图片原始字节
 //
 // 单元格类型 t: s=共享字符串, inlineStr=内联, str=公式字符串结果, b=布尔, e=错误,
 //               d=ISO 日期, n/缺省=数字。数字按 numFmt 判定是否转成日期字符串。
 //
-// 每个 sheet 输出一个 Table 块: text 是 markdown 表格(首行当表头), table.rows 是结构化单元格。
+// 每个 sheet 输出一个 Section:
+//   · 表格 → Table 块(text 是 markdown 表格, 首行当表头, table.rows 是结构化单元格)。
+//   · 图片 → Image 块(锚点进 style="image@B2:D6", text 是包内路径), 一律排在 Table 之后
+//     —— 图是"贴在表上的", 先给完整表格再给图, 读起来更顺。
 // 空行(整行都没有值)默认丢掉, 免得几万空行灌给 LLM。
-// 注: xlsx 里的图片(xl/media/*)多是图表/装饰, 且没有单元格级锚点信息, 这里不抽。
 // ============================================================================
 
 namespace
@@ -145,6 +153,230 @@ bool rowIsEmpty(const std::vector<std::string> &cells)
     return true;
 }
 
+// 列号 → A / B / ... / Z / AA / AB(锚点文案用; 再宽就退回 "col<数字>")
+std::string columnName(int col)
+{
+    if (col < 0)
+        return std::string();
+    if (col < 26)
+        return std::string(1, (char)('A' + col));
+    if (col < 702)
+        return str_asprintf("%c%c", (char)('A' + col / 26 - 1), (char)('A' + col % 26));
+    return str_asprintf("col%d", col + 1);
+}
+
+// 单元格引用("B7" 这种写法; 0 基的 col/row → 1 起的行号)
+std::string cellRef(int col, int row)
+{
+    return columnName(col) + str_asprintf("%d", row + 1);
+}
+
+// ---------------------------------------------------------------------------
+// 图片: 单元格锚点
+//
+// 链路: sheet 的 <drawing r:embed="rId1"> → xl/worksheets/_rels/sheetN.xml.rels
+//       → xl/drawings/drawing1.xml → <xdr:twoCellAnchor><xdr:from><xdr:col>/<xdr:row>
+//       + <a:blip r:embed="rId2"> → xl/drawings/_rels/drawing1.xml.rels → xl/media/image1.png
+// 锚点只给"这张图贴在哪个单元格区域"(模型据此知道图讲的是哪块内容), 不给像素坐标。
+// ---------------------------------------------------------------------------
+
+struct AnchoredImage
+{
+    std::string rid;        // <a:blip r:embed> 的值(相对 drawing 的 rels)
+    int fromCol = 0;        // 锚点起始列(0 基)
+    int fromRow = 0;        // 锚点起始行(0 基)
+    int toCol = -1;         // twoCellAnchor 的结束列(-1 = oneCellAnchor / 无)
+    int toRow = -1;
+};
+
+// 锚点文案, 如 "B7" 或 "B7:D12"; from==to 时只给单格
+std::string anchorText(const AnchoredImage &img)
+{
+    const std::string from = cellRef(img.fromCol, img.fromRow);
+    if (img.toCol <= img.fromCol && img.toRow <= img.fromRow)
+        return from;
+    return from + ":" + cellRef(std::max(img.toCol, 0), std::max(img.toRow, 0));
+}
+
+// 锚点文案 → Image 块的 style("image@B2:D6")。
+// 为什么锚点不进 text: text 要与 docx / pdf 的 Image 块同口径(= 包内路径)。
+// 锚点是 xlsx 独有的信息(图贴在哪个单元格区域), 塞进 style 让上层要用时再取 ——
+// 工具层会把它拼成 "[图片: <磁盘路径> @ B2:D6]"。
+std::string imageStyle(const AnchoredImage &img)
+{
+    return "image@" + anchorText(img);
+}
+
+// <xdr:from> / <xdr:to> 里的 <xdr:col>/<xdr:row>(0 基)
+bool anchorPoint(const JZDomElement &anchor, int &col, int &row)
+{
+    if (anchor.isNull())
+        return false;
+    JZDomElement colEl = JZDocInternal::childElement(anchor, "col");
+    JZDomElement rowEl = JZDocInternal::childElement(anchor, "row");
+    if (colEl.isNull() || rowEl.isNull())
+        return false;
+    bool ok = false;
+    col = str_toInt(colEl.text(), &ok);
+    if (!ok)
+        return false;
+    row = str_toInt(rowEl.text(), &ok);
+    return ok;
+}
+
+// drawingN.xml → 按文档顺序的图片锚点
+std::vector<AnchoredImage> parseDrawing(JZUnZip &zip, const std::string &drawingEntry)
+{
+    std::vector<AnchoredImage> out;
+
+    JZDomDocument doc;
+    std::string err;
+    if (!JZDocInternal::readXml(zip, drawingEntry, doc, err))
+        return out;
+
+    // 一次遍历, 按文档顺序取锚点(分 tag 收两趟会打乱图的顺序)
+    std::vector<JZDomElement> anchors = JZDocInternal::childElements(doc.documentElement(), "");
+    for (size_t i = 0; i < anchors.size(); i++)
+    {
+        const std::string tag = JZDocInternal::localName(anchors[i].tagName());
+        if (tag != "twoCellAnchor" && tag != "oneCellAnchor")
+            continue;
+
+        JZDomElement blip = JZDocInternal::findElement(anchors[i], "a:blip");
+        if (blip.isNull())
+            continue;
+        std::string rid = JZDocInternal::attrValue(blip, "embed");
+        if (rid.empty())
+            rid = JZDocInternal::attrValue(blip, "link");
+        if (rid.empty())
+            continue;
+
+        AnchoredImage img;
+        img.rid = rid;
+        anchorPoint(JZDocInternal::childElement(anchors[i], "from"), img.fromCol, img.fromRow);
+        anchorPoint(JZDocInternal::childElement(anchors[i], "to"), img.toCol, img.toRow);
+        out.push_back(img);
+    }
+    return out;
+}
+
+// sheet 的 <drawing r:embed> → zip 内 drawingN.xml
+std::vector<std::string> sheetDrawingEntries(JZUnZip &zip, const std::string &sheetTarget,
+                                             std::map<std::string, std::string> &rels)
+{
+    std::vector<std::string> out;
+
+    JZDomDocument doc;
+    std::string err;
+    if (!JZDocInternal::readXml(zip, sheetTarget, doc, err))
+        return out;
+
+    JZDomElement drawing = JZDocInternal::findElement(doc.documentElement(), "drawing");
+    if (drawing.isNull())
+        return out;
+
+    std::string rid = JZDocInternal::attrValue(drawing, "id");
+    if (rid.empty())
+        rid = JZDocInternal::attrValue(drawing, "embed");
+
+    std::map<std::string, std::string>::const_iterator it = rels.find(rid);
+    if (it == rels.end())
+        return out;   // 关系缺失: 这张图不知道在哪, 跳过
+
+    out.push_back(it->second);
+    return out;
+}
+
+// 关系表: entry 同目录的 _rels/<文件名>.rels → rId 映射(Target 相对 baseDir)。
+// workbook / sheet / drawing 的 rels 结构完全一样, 只是 baseDir 不同, 所以共用这一份。
+void parseRelsOf(JZUnZip &zip, const std::string &entry, const std::string &baseDir,
+                 std::map<std::string, std::string> &rels)
+{
+    const size_t slash = entry.find_last_of('/');
+    const std::string dir = (slash == std::string::npos) ? std::string() : entry.substr(0, slash + 1);
+    const std::string relsEntry =
+        dir + "_rels/" + (slash == std::string::npos ? entry : entry.substr(slash + 1)) + ".rels";
+
+    JZDomDocument doc;
+    std::string err;
+    if (!JZDocInternal::readXml(zip, relsEntry, doc, err))
+        return;
+
+    std::vector<JZDomElement> list = JZDocInternal::childElements(doc.documentElement(), "Relationship");
+    for (size_t i = 0; i < list.size(); i++)
+    {
+        std::string id = JZDocInternal::attrValue(list[i], "Id");
+        std::string target = JZDocInternal::attrValue(list[i], "Target");
+        if (id.empty() || target.empty() || JZDocInternal::attrValue(list[i], "TargetMode") == "External")
+            continue;
+        rels[id] = JZDocInternal::resolveTarget(baseDir, target);
+    }
+}
+
+void collectSheetImages(JZUnZip &zip, const std::string &sheetTarget,
+                        JZDocSnapshot &result, std::vector<JZDocBlock> &outBlocks)
+{
+    // sheet 自己的 rels: xl/worksheets/sheet1.xml → xl/worksheets/_rels/sheet1.xml.rels
+    std::map<std::string, std::string> sheetRels;
+    parseRelsOf(zip, sheetTarget, "xl/worksheets/", sheetRels);
+    if (sheetRels.empty())
+        return;
+
+    // 一张 sheet 的图片抽取。drawing 的 rels 里 rId → 包内路径;
+    // 同一个 rId 被多处引用时复用同一个 images 下标(与 docx 同口径)。
+    std::vector<std::string> drawings = sheetDrawingEntries(zip, sheetTarget, sheetRels);
+
+    for (size_t d = 0; d < drawings.size(); d++)
+    {
+        std::vector<AnchoredImage> images = parseDrawing(zip, drawings[d]);
+        if (images.empty())
+            continue;
+
+        // drawing 的 rels: xl/drawings/drawing1.xml → xl/drawings/_rels/drawing1.xml.rels
+        const size_t slash = drawings[d].find_last_of('/');
+        const std::string dir = (slash == std::string::npos) ? std::string() : drawings[d].substr(0, slash + 1);
+        std::map<std::string, std::string> drawingRels;
+        parseRelsOf(zip, drawings[d], dir, drawingRels);
+
+        std::map<std::string, int> cache;   // rId → images 下标
+        for (size_t i = 0; i < images.size(); i++)
+        {
+            std::map<std::string, int>::const_iterator cached = cache.find(images[i].rid);
+            int index = -1;
+            if (cached != cache.end())
+            {
+                index = cached->second;
+            }
+            else
+            {
+                std::map<std::string, std::string>::const_iterator target = drawingRels.find(images[i].rid);
+                if (target == drawingRels.end())
+                    continue;
+
+                JZResult<JZByteArray> data = zip.extractToMemory(target->second);
+                if (data.isError())
+                    continue;
+
+                JZDocImage image;
+                image.name = target->second;
+                image.ext = JZDocInternal::fileExt(image.name);
+                image.data = std::move(data.value());
+                index = (int)result.images.size();
+                result.images.push_back(image);
+                cache[images[i].rid] = index;
+            }
+
+            JZDocBlock block;
+            block.type = JZDocBlockType::Image;
+            block.image = index;
+            block.style = imageStyle(images[i]);   // "image@B2:D6"(锚点在 '@' 之后)
+            block.text = result.images[index].name;   // 包内路径; Factory::open 落盘后
+                                                      // images[].path 会被填上磁盘路径
+            outBlocks.push_back(block);
+        }
+    }
+}
+
 void parseSheet(JZUnZip &zip, const SheetInfo &sheet, const std::vector<std::string> &sharedStrings,
                 const std::vector<int> &cellXfs, const std::map<int, std::string> &numFmts,
                 JZDocSnapshot &result)
@@ -193,15 +425,25 @@ void parseSheet(JZUnZip &zip, const SheetInfo &sheet, const std::vector<std::str
         table.rows.push_back(cells);
     }
 
-    if (table.isEmpty())
+    // 顺序: 先 Table 后 Image —— 图是"贴在表上的", 先把完整表格给出去, 再给图。
+    std::vector<JZDocBlock> imageBlocks;
+    collectSheetImages(zip, sheet.target, result, imageBlocks);
+
+    if (!table.isEmpty())
+    {
+        JZDocBlock block;
+        block.type = JZDocBlockType::Table;
+        block.style = "sheet";
+        block.table = table;
+        block.text = table.toMarkdown();
+        section.blocks.push_back(block);
+    }
+    for (size_t i = 0; i < imageBlocks.size(); i++)
+        section.blocks.push_back(imageBlocks[i]);
+
+    if (section.blocks.empty())
         return;   // 空 sheet 不产块
 
-    JZDocBlock block;
-    block.type = JZDocBlockType::Table;
-    block.style = "sheet";
-    block.table = table;
-    block.text = table.toMarkdown();
-    section.blocks.push_back(block);
     result.sections.push_back(section);
 }
 
@@ -219,22 +461,7 @@ JZResult<JZDocSnapshot> jzReadXlsx(const std::string &path)
 
     std::map<std::string, std::string> rels;
     // 关系表里 Target 相对 xl/ 目录
-    {
-        JZDomDocument relDoc;
-        std::string err;
-        if (JZDocInternal::readXml(zip, "xl/_rels/workbook.xml.rels", relDoc, err))
-        {
-            std::vector<JZDomElement> list = JZDocInternal::childElements(relDoc.documentElement(), "Relationship");
-            for (size_t i = 0; i < list.size(); i++)
-            {
-                std::string id = JZDocInternal::attrValue(list[i], "Id");
-                std::string target = JZDocInternal::attrValue(list[i], "Target");
-                if (id.empty() || target.empty() || JZDocInternal::attrValue(list[i], "TargetMode") == "External")
-                    continue;
-                rels[id] = JZDocInternal::resolveTarget("xl/", target);
-            }
-        }
-    }
+    parseRelsOf(zip, "xl/workbook.xml", "xl/", rels);
 
     JZDomDocument workbook;
     std::string err;

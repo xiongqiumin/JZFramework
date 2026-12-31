@@ -45,7 +45,11 @@
 <!-- 手机底部主导航: 消息 / 控制台(仅手机端已登录时显示, 由 spa.js 按路由显隐/高亮) -->
 <nav class="m-tabbar" id="mTabbar" aria-label="主导航" hidden>
   <a class="m-tabbar__item" href="/chat" data-tab="/chat" data-spa-link>
-    <svg class="m-tabbar__ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+    <span class="m-tabbar__ico-wrap">
+      <svg class="m-tabbar__ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <!-- 未读角标: chat.js 算出未读/@我 后写它。没有它就得先进"消息"才知道有没有新消息。 -->
+      <span class="m-tabbar__badge hidden" id="mTabUnread"></span>
+    </span>
     <span>消息</span>
   </a>
   <a class="m-tabbar__item" href="/agent" data-tab="/agent" data-admin-only data-spa-link>

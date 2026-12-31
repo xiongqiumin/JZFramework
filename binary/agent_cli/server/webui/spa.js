@@ -332,6 +332,9 @@
     })
     .then(function (u) {
       me = u;
+      // 视图脚本也要用当前用户(手机 ⋯ 菜单里显示"我是谁"、按角色决定要不要给
+      // 「管理后台」项)。挂在 window 上, 各视图脚本随时可读 —— 别各自再拉一次 /api/auth/me。
+      window.JZ_ME = u || null;
       // 页头用户信息/管理员入口由这里统一填: site-header.js 在单页壳里不再自己拉 me,
       // 整页只请求一次 /api/auth/me。
       if (window.JZHeader && window.JZHeader.fillUser) window.JZHeader.fillUser(u);
@@ -339,6 +342,7 @@
     })
     .catch(function () {
       me = null;
+      window.JZ_ME = null;
       if (window.JZHeader && window.JZHeader.fillUser) window.JZHeader.fillUser(null);
       render();
     });

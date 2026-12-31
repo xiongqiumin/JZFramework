@@ -175,7 +175,7 @@ struct JZCliServerConfig
     jz_hub::LlmConfig llm;
 
     // 搜索源配置: **唯一真源**(cli 配置文件里不再有 searchUrl), hello 之后经
-    //   searchConfig 包下发。sources[] 按源组织(端点 + Basic Auth 鉴权), selected = 当前源名。
+    //   searchConfig 包下发。sources[] 按序组织(端点 + 各后端配置), 前面的失败才回退到后面。
     jz_hub::SearchConfig search;
 
     // 号池(config.json 的 pool 段): accounts 非空 = 启用。

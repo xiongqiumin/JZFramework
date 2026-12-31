@@ -247,12 +247,16 @@ struct JZCliConfig
     bool allowNetworkTools = true;
     bool hasNetworkTools = false;
     // web_search 源: managed 模式下由 server 的 searchConfig 包整体替换(定义真源在 server),
+    // 按 sources[] 顺序依次尝试(前面的失败才回退到后面);
     // 独立运行时才用 cli 配置文件里的 network.searchUrl。
-    std::string webSearchSourceName;
-    std::string webSearchUrl;
-    std::string webSearchUser;         // HTTP Basic Auth 用户名(空 = 不鉴权)
-    std::string webSearchPassword;     // HTTP Basic Auth 密码
-    bool webSearchInsecure = false;    // 跳过服务端证书校验(自建服务的自签名证书)
+    std::vector<jz_hub::SearchSource> webSearchSources;
+    std::string webSearchSourceName;   // 首选源名(日志打印用)
+    std::string webSearchType;         // 首选源后端类型: 空/"get"=GET 模板, "deepseek"=DeepSeek Search API
+    std::string webSearchUrl;          // 首选源 URL(独立运行 / 启动打印用)
+    std::string webSearchUser;         // 首选源 HTTP Basic Auth 用户名(空 = 不鉴权)
+    std::string webSearchPassword;     // 首选源 HTTP Basic Auth 密码
+    std::string webSearchToken;        // 首选源 deepseek 后端的 Bearer API Key
+    bool webSearchInsecure = false;    // 任一源需跳过服务端证书校验(自建服务的自签名证书)
     std::string proxyUrl;      // 完整代理 URL: http[s]:// / socks5:// / socks5h://[user:pass@]host:port
 
     bool mcpEnabled = true;

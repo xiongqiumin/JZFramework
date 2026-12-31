@@ -19,9 +19,11 @@ bool codeIsSubPath(const std::string &path, const std::string &root);
 bool codeResolvePath(const std::string &workspace, const std::string &input,
                      std::string &absPath, std::string &error);
 
-// 网络搜索工具依赖 JZNet，前置声明避免头文件耦合
+// 联网工具依赖 JZNet / web_search / web_fetch，前置声明避免头文件耦合
 class JZNetworkAccessManager;
 class JZNetworkReply;
+class JZWebSearchTool;   // 完整定义见 JZWebSearchTool.h
+class JZWebFetchTool;    // 完整定义见 JZWebFetchTool.h
 
 // 路径规范化：统一分隔符、处理 . / .. 、保留盘符前缀。
 // 注意它不解析 junction/symlink（与 JZFileInfo::weaklyCanonicalPath 一样只是字符串规整），
@@ -313,106 +315,6 @@ public:
     }
     // 打包结束信号；返回 nullptr 表示永远不会有结果（工具会直接失败）
     virtual JZSignal<bool, const std::string &> *toolBuildFinished() { return nullptr; }
-};
-
-// ------------------------------------------------------------------
-// web_search: 联网搜索
-//   用 JZNetworkAccessManager 发起 HTTP GET 到搜索接口，解析结果（标题/链接/摘要）返回模型。
-//   支持多源自动回退: 候选源按序尝试，单个源出现网络错误 / 非 2xx / 返回内容无法识别时，
-//   自动切换下一个候选源，全部失败才报错。
-//   未配置模板时内置默认源（无需 API Key）: 必应网页搜索 HTML 结果页
-//   （带 setlang/cc 参数，且必须跟随 www.bing.com -> cn.bing.com 的 302；否则会掉进"词典/无关结果"降级态）。
-//   响应 JSON / RSS / 必应 HTML 均可解析；如需多源自动回退，在 call() 里追加候选 URL 即可。
-//   自定义模板: setSearchUrlTemplate 配置，模板含 {q} 占位符（查询词，由 JZUrl 统一编码）
-//   与可选 {n}（请求结果条数）；setBasicAuth 配置 HTTP Basic Auth 凭据。
-//   配置后只使用该自定义源（也应返回 JSON 或 RSS）。
-//   网络访问管理器由调用方通过 setNetworkAccessManager 注入（所有网络工具共享同一个，
-//   代理由调用方在该管理器上统一设置一次，http/https 均生效），工具本身不持有所有权。
-// ------------------------------------------------------------------
-class JZWebSearchTool : public JZCodeTool
-{
-public:
-    JZWebSearchTool();
-
-    void setSearchUrlTemplate(const std::string &urlTemplate);
-    // HTTP Basic Auth（user/password 都空 = 不加 Authorization 头）
-    void setBasicAuth(const std::string &user, const std::string &password);
-    // 注入共享的网络访问管理器（非拥有）；代理由调用方在管理器上统一设置
-    void setNetworkAccessManager(JZNetworkAccessManager *net);
-
-    virtual void call(const ToolCall &params) override;
-    // 取消某次调用：只关掉**它自己**在途的请求，不碰别的调用
-    virtual void cancel(const std::string &id) override;
-
-private:
-    // ⭐ 每次调用一份上下文 —— 本工具必须支持被并行调用。
-    //   "多源回退"天生是异步多步链（一个查询可能连试几个源）。以前把状态放在成员变量里，
-    //   并且"新调用会 close 掉上一次在途的请求"：模型一轮里同时发两个 web_search 时互相踩，
-    //   旧调用的回调因"reply 已被替换"直接 return ⇒ 那个调用的结果**永远不回**，
-    //   而 agent 会一直等它那一格(m_pendingTools) ⇒ 整轮静默停住（2026-10-15 实测）。
-    //   现在每调用一份 ctx，各自持有自己的候选队列与在途 reply，互不干扰。
-    struct SearchCall
-    {
-        int ctxId = 0;                     // 本工具内的自增号（不依赖 call.id —— 它可能为空）
-        ToolCall call;                     // 原样带着：回包必须用同一个 id
-        std::string query;                 // 本轮查询词（回退链多次请求共用）
-        int num = 5;                       // 本轮结果条数上限
-        std::vector<std::string> queue;    // 待尝试的候选源 URL（{q} 尚未展开）
-        std::string currentUrl;            // 当前在请求的源（错误定位用）
-        std::string errors;                // 各候选源失败原因累积
-        JZNetworkReply *reply = nullptr;   // 本调用在途的请求（由本 ctx 独占）
-    };
-
-    void runNextSearch(const std::shared_ptr<SearchCall> &ctx);       // 从候选队列取下一个源并请求
-    void failOverSearch(const std::shared_ptr<SearchCall> &ctx, const std::string &reason); // 切下一个候选源
-    void handleReply(const std::shared_ptr<SearchCall> &ctx, JZNetworkReply *reply);
-    void parseSearch(const std::shared_ptr<SearchCall> &ctx, const std::string &body);
-    void finishSearch(const std::shared_ptr<SearchCall> &ctx, bool ok, const std::string &text);
-
-    JZNetworkAccessManager *m_net = nullptr;   // 非拥有，来自外部注入
-    std::string m_searchUrlTemplate;   // 搜索接口模板；由 setSearchUrlTemplate 注入，空 = 未配置搜索源
-    std::string m_authHeader;          // "Basic <base64(user:password)>"，空 = 不鉴权
-
-    std::map<int, std::shared_ptr<SearchCall>> m_calls;   // 在途调用：ctxId -> ctx
-    int m_ctxIdGen = 0;                                   // ctxId 自增（并行调用靠它区分）
-};
-
-// ------------------------------------------------------------------
-// web_fetch: 抓取网页正文
-//   给定 URL，GET 后把 HTML 转成纯文本返回（截断到 max_chars），
-//   与 web_search 配合：search 给摘要 + 链接，fetch 取某条链接的正文。
-//   仅允许 http/https；网络访问管理器由调用方注入（与 web_search 共享同一个，
-//   代理统一在管理器上设置一次），工具本身不持有所有权、不单独配置代理。
-// ------------------------------------------------------------------
-class JZWebFetchTool : public JZCodeTool
-{
-public:
-    JZWebFetchTool();
-
-    // 注入共享的网络访问管理器（非拥有）；代理由调用方在管理器上统一设置
-    void setNetworkAccessManager(JZNetworkAccessManager *net);
-
-    virtual void call(const ToolCall &params) override;
-    // 取消某次调用：只关掉**它自己**在途的请求，不碰别的调用
-    virtual void cancel(const std::string &id) override;
-
-private:
-    // 与 web_search 同理：每次调用一份上下文，支持同一工具被并行调用
-    // (以前共享 m_reply 且"新调用取消上一次" ⇒ 一眼看去像串行工具, 并发就会互相踩)
-    struct FetchCall
-    {
-        int ctxId = 0;
-        ToolCall call;
-        int maxChars = 20000;
-        JZNetworkReply *reply = nullptr;
-    };
-
-    void handleReply(const std::shared_ptr<FetchCall> &ctx, JZNetworkReply *reply);
-    void finishFetch(const std::shared_ptr<FetchCall> &ctx, bool ok, const std::string &text);
-
-    JZNetworkAccessManager *m_net = nullptr;   // 非拥有，来自外部注入
-    std::map<int, std::shared_ptr<FetchCall>> m_calls;
-    int m_ctxIdGen = 0;
 };
 
 #endif // !JZ_CODE_TOOLS_H_

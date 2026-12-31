@@ -5,6 +5,8 @@
 #include "JZCliConfigIO.h"   // jzCliMemoryDir / jzCliMemoryFilePath(与启动打印同一套规则)
 #include "JZCliExtraTool.h"  // 配置驱动的额外工具
 #include "JZCodeTools.h"     // codeResolvePath / zoneResolvePath(file_sync 的 local 解析)
+#include "JZWebSearchTool.h" // web_search(GET 模板 / DeepSeek 后端)
+#include "JZWebFetchTool.h"  // web_fetch(抓网页正文)
 #include "JZNodeLink.h"      // file_sync 按 host 路由到节点连接
 #include "JZDocumentTools.h" // read_document(结构化读 docx/xlsx/pdf/txt/md/html)
 #include "memory/JZMemoryTool.h"   // 全局 + 每日记忆
@@ -1790,13 +1792,49 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         }
 
         // web_search: 搜索源只来自 server 的 searchConfig(managed) 或 cli 的 network.searchUrl(独立运行);
-        // 没配搜索源就不注册 web_search, 不回退到硬编码默认源。
-        if (!m_config.webSearchUrl.empty())
+        // 按配置顺序注入全部候选源配置 JSON(前面的失败才回退到后面), 每份由对应后端策略自己解析;
+        // 没配就不注册, 不回退到硬编码默认源。
+        vector<Json::Value> searchConfigs;
+        if (!m_config.webSearchSources.empty())
+        {
+            Json::Reader reader;
+            for (const auto &s : m_config.webSearchSources)
+            {
+                Json::Value cfg(Json::objectValue);
+                if (!s.config.empty() && reader.parse(s.config, cfg) && cfg.isObject())
+                {
+                    // server 下发整条源 JSON: 含 type 与各后端专属键, 直接交策略解析
+                }
+                else
+                {
+                    // 兼容旧协议/独立构造: 用 SearchSource 固定字段拼出配置
+                    cfg["name"] = s.name;
+                    cfg["type"] = s.type;
+                    cfg["url"] = s.url;
+                    cfg["user"] = s.user;
+                    cfg["password"] = s.password;
+                    cfg["token"] = s.token;
+                }
+                cfg["name"] = s.name;   // 以协议 name 为准(日志/校验)
+                cfg["type"] = s.type;   // 以协议 type 为准(选策略)
+                searchConfigs.push_back(cfg);
+            }
+        }
+        else if (!m_config.webSearchUrl.empty())
+        {
+            Json::Value cfg(Json::objectValue);
+            cfg["name"] = m_config.webSearchSourceName;
+            cfg["type"] = m_config.webSearchType;
+            cfg["url"] = m_config.webSearchUrl;
+            cfg["user"] = m_config.webSearchUser;
+            cfg["password"] = m_config.webSearchPassword;
+            cfg["token"] = m_config.webSearchToken;
+            searchConfigs.push_back(cfg);
+        }
+        if (!searchConfigs.empty())
         {
             auto *searchTool = new JZWebSearchTool();
-            searchTool->setSearchUrlTemplate(m_config.webSearchUrl);
-            if (!m_config.webSearchUser.empty() || !m_config.webSearchPassword.empty())
-                searchTool->setBasicAuth(m_config.webSearchUser, m_config.webSearchPassword);
+            searchTool->setConfigs(searchConfigs);
             searchTool->setNetworkAccessManager(m_netMan);
             addTool("web_search", searchTool);
         }

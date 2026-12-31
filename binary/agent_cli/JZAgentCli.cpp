@@ -1080,38 +1080,47 @@ void JZAgentCli::applySearchConfig(const jz_hub::SearchConfig &search)
     // 只影响之后拿到的任务; 正在跑的任务各自持有自己的 JZAgent, 不会被改到一半。
     if (search.sources.empty())
     {
+        m_config.webSearchSources.clear();
         m_config.webSearchSourceName.clear();
+        m_config.webSearchType.clear();
         m_config.webSearchUrl.clear();
         m_config.webSearchUser.clear();
         m_config.webSearchPassword.clear();
+        m_config.webSearchToken.clear();
         m_config.webSearchInsecure = false;
         agentLog("搜索源(server 下发): 空清单, 停用 web_search");
         return;
     }
-    const jz_hub::SearchSource *want = nullptr;
+    // 严格按 sources[] 顺序保留所有候选源(前面的失败才回退到后面)，不做重排。
+    // ⚠ 不再要求 url 非空: bing/baidu/deepseek 后端可在策略自带默认端点, 配置由后端自己解析；
+    //   但 type 必填(server 已校验, 这里再兜底过滤一次)。
+    vector<jz_hub::SearchSource> ordered;
     for (const auto &s : search.sources)
+        if (!s.name.empty() && !s.type.empty())
+            ordered.push_back(s);
+    if (ordered.empty())
     {
-        if (!search.selected.empty() && s.name == search.selected)
-        {
-            want = &s;
-            break;
-        }
-    }
-    if (!want)
-        want = &search.sources.front();
-    if (want->name.empty() || want->url.empty())
-    {
-        jzWarning() << "server 下发的搜索源缺 name/url, 已忽略";
+        jzWarning() << "server 下发的搜索源缺 name/type, 已忽略";
         return;
     }
 
-    m_config.webSearchSourceName = want->name;
-    m_config.webSearchUrl = want->url;
-    m_config.webSearchUser = want->user;
-    m_config.webSearchPassword = want->password;
-    m_config.webSearchInsecure = want->insecure;
-    agentLog("搜索源(server 下发): name=" + want->name + "  url=" + want->url
-             + "  auth=" + (want->user.empty() ? "无" : "Basic"));
+    m_config.webSearchSources = ordered;
+    const jz_hub::SearchSource &first = ordered.front();
+    m_config.webSearchSourceName = first.name;
+    m_config.webSearchType = first.type;
+    m_config.webSearchUrl = first.url;
+    m_config.webSearchUser = first.user;
+    m_config.webSearchPassword = first.password;
+    m_config.webSearchToken = first.token;
+    m_config.webSearchInsecure = false;
+    string names;
+    for (const auto &s : ordered)
+    {
+        names += (names.empty() ? "" : " -> ") + s.name + "(" + s.type + ")";
+        if (s.insecure)
+            m_config.webSearchInsecure = true;
+    }
+    agentLog("搜索源(server 下发, 按序回退): " + names);
 }
 
 void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)

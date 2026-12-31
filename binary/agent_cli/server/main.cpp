@@ -377,8 +377,11 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     }
 
     // search: 搜索源配置(**唯一真源**, hello 之后经 searchConfig 包下发)。
-    //   sources[] 每源一条: name / url(含 {q} 与可选 {n}) / user / password / insecure;
-    //   selected 指定当前源名(空 = 第一条)。鉴权凭据只落 server 配置, 不下发到 cli 配置文件。
+    //   sources[] 每源一条: name / type + 该后端自己的任意键; server 不认识各后端专属字段,
+    //   把整条源 JSON 文本存进 s.config 下发, **由 cli 端对应后端策略自己解析与校验**
+    //   (如 deepseek 的 token、bing 的 setlang/cc、baidu 的 rn 等)。
+    //   type 必填: "selfhosted" / "deepseek" / "bing" / "baidu"; sources[] 顺序即尝试顺序。
+    //   鉴权凭据只落 server 配置, 不下发到 cli 配置文件。
     {
         const Json::Value *search = findMember(root, "", "search", "search");
         if (search && search->isObject())
@@ -398,15 +401,19 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
                     ms.readMemberDefault("user", s.user, string());
                     ms.readMemberDefault("password", s.password, string());
                     ms.readMemberDefault("insecure", s.insecure, false);
-                    if (s.name.empty() || s.url.empty())
+                    ms.readMemberDefault("type", s.type, string());
+                    ms.readMemberDefault("token", s.token, string());
+                    if (s.name.empty() || s.type.empty())
                     {
-                        error = "search.sources[" + to_string((int)i) + "] 必须含 name、url";
+                        error = "search.sources[" + to_string((int)i) + "] 必须含 name、type"
+                                "（selfhosted / deepseek / bing / baidu）";
                         return false;
                     }
+                    Json::FastWriter fw;
+                    s.config = fw.write(it);   // 整条源 JSON 交后端策略自己解析
                     config.search.sources.push_back(s);
                 }
             }
-            readString(root, "search", "selected", "searchSelected", config.search.selected);
         }
     }
 

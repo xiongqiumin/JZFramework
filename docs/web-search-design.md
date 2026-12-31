@@ -195,26 +195,41 @@ item 数 ≥ 8   →   无法判断（见下）
 
 模板里的 `{q}` 会被替换成 URL 编码后的查询词。**零代码改动**。
 
-### 4.2 方式 B：接 DeepSeek（需少量代码）
+### 4.2 策略化后端（2026-12-31 已实现）
 
-DeepSeek 是 POST + JSON body + Bearer 鉴权，现有工具不支持，需要加：
+每种搜索引擎是一个独立策略 `JZSearchStrategy`（`binary/agent_cli/tool/JZWebSearchStrategy.{h,cpp}`）：
+**自己解析自己的配置、构造请求、解析响应**，`JZWebSearchTool` 退化为按序调度器（异步发送 /
+失败回退 / 并行安全，不认识任何具体搜索引擎）。新增后端只需加一个策略类并在
+`makeSearchStrategy(type)` 注册；server 不认识各后端专属字段，把整条源 JSON 存进
+`hub_protocol.proto` 的 `SearchSource.config` 下发，由策略自己解析与校验。
 
-1. `JZWebSearchTool` 增加 POST 能力（配置里给 `searchMethod` / `searchBody` / 鉴权头）；
-2. `parseSearch()` 增加 DeepSeek 的返回结构（按其 Schema 取 `results` 数组）。
+`type` 必填（空或未知一律跳过/报错，不默认落到某个后端）：
 
-建议的配置形状（待实现）：
+| type | 策略 | 配置（各自解析） | 请求 / 响应 |
+|---|---|---|---|
+| `"selfhosted"` | 自建服务 | `url`（含 `{q}`/`{n}`）、`user`/`password` | GET + 浏览器头 + Basic Auth；JSON(数组/results/RelatedTopics) 或 RSS |
+| `"deepseek"` | DeepSeek Search API | `token` 必填、`url` 默认 `/v1/tools/search` | POST JSON + Bearer，优先取 `summary`；30s |
+| `"bing"` | 必应 RSS | `url` 默认 `format=rss&setlang=zh-CN&cc=CN` | GET + 浏览器头 + 跟随 302；RSS，`item<5` 判影子结果失败以触发回退（§2.1） |
+| `"baidu"` | 百度 HTML | `url` 默认 `www.baidu.com/s?wd={q}&rn={n}` | GET + 浏览器头；解析 `<h3><a>` 标题/链接/摘要，验证码页判失败 |
+
+server `config.json` 示例（各后端字段自解析，凭据只落 server 配置，不下发到 cli 配置文件）:
 
 ```json
-"network": {
-    "enabled": true,
-    "searchUrl": "https://api.deepseek.com/v1/tools/search",
-    "searchMethod": "POST",
-    "searchToken": "sk-****",                                  // 复用 DeepSeek 的 key
-    "searchBody": "{\"query\":\"{q}\",\"max_results\":8}"
+"search": {
+    "sources": [
+        {"name": "get_info", "type": "selfhosted", "url": "https://.../search?q={q}&n={n}", "user": "...", "password": "..."},
+        {"name": "bing", "type": "bing"},
+        {"name": "baidu", "type": "baidu"},
+        {"name": "deepseek", "type": "deepseek", "token": "<DEEPSEEK_API_KEY>"}
+    ]
 }
 ```
 
-请求体里的 `{q}` 同样按 URL 编码替换；成功判定：HTTP 200 且结果数组非空（空结果不计费）。
+**多源按序回退**：`search.sources[]` 是**有序候选队列**，严格按配置顺序尝试，无 `selected`；
+`JZWebSearchTool::setConfigs` 按序构造策略，某源网络错误 / 非 2xx / 策略判硬错误时切下一个，
+全失败才报错。独立运行 cli 用 `network.searchUrl`（+ `network.searchType`/`searchToken`）。
+本地回归用例：`test_agent_tools code_tools` 里的 `web_search DeepSeek 后端`、
+`web_search 多源按序回退(前失败 -> 后 DeepSeek)`、`web_search 后端策略(各自解析配置 / bing / baidu)`。
 
 ### 4.3 已删除：本地聚合服务（`web_search_server`）
 

@@ -14,6 +14,14 @@
 add_library(agent_tool STATIC
     JZCodeTools.h
     JZCodeTools.cpp
+    # web_search: 联网搜索调度器 + 各后端策略(get / deepseek / bing / baidu), 从 JZCodeTools 独立出来
+    JZWebSearchTool.h
+    JZWebSearchTool.cpp
+    JZWebSearchStrategy.h
+    JZWebSearchStrategy.cpp
+    # web_fetch: 抓取网页正文, 同上独立出来
+    JZWebFetchTool.h
+    JZWebFetchTool.cpp
     # read_document: 结构化读文档(outline/section/search), 薄壳包 JZDocument 的新 API
     JZDocumentTools.h
     JZDocumentTools.cpp

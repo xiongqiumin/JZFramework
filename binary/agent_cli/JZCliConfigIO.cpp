@@ -567,6 +567,12 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         config.hasNetworkTools = true;
     }
     cfg.str("network.searchUrl", config.webSearchUrl);
+    cfg.str("network.searchType", config.webSearchType);
+    cfg.str("network.searchToken", config.webSearchToken);
+    // 独立运行(非 managed)的老配置只写了 network.searchUrl 时补默认 type,
+    // 保证策略工厂 type 必填的约束下仍能启动。
+    if (!config.webSearchUrl.empty() && config.webSearchType.empty())
+        config.webSearchType = "selfhosted";
     cfg.str("network.proxyUrl", config.proxyUrl);
 
     // mcp(连外部 MCP 服务器: 远端工具挂进本 agent; 字段说明见 JZAgentCli.h 的 JZCliMcpServer)

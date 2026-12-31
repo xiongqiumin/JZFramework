@@ -25,6 +25,8 @@
 
 #include "JZApplication.h"
 #include "JZCodeTools.h"
+#include "JZWebSearchTool.h"
+#include "JZWebFetchTool.h"
 #include "JZDir.h"
 #include "JZEventLoop.h"
 #include "JZHttpServer.h"
@@ -149,6 +151,47 @@ public:
     }
 };
 
+// 本地 DeepSeek Search API 模拟端: 记录 POST/Bearer/JSON body, 返回 DeepSeek 形状结果
+class DeepSeekSearchHandler : public JZHttpHandler
+{
+public:
+    string auth;
+    string contentType;
+    Json::Value body;
+    int hits = 0;
+
+    void handle(JZHttpServerClient *client, const JZHttpRequest &req) override
+    {
+        hits++;
+        auth = req.header("Authorization");
+        contentType = req.header("Content-Type");
+        Json::Reader reader;
+        reader.parse(str_fromUtf8(req.body()), body);
+
+        Json::Value root(Json::objectValue);
+        root["type"] = "text";
+        Json::Value item(Json::objectValue);
+        item["rerank_score"] = 2.4;
+        item["title"] = "DS-TITLE";
+        item["url"] = "https://example.com/deepseek-v4";
+        item["snippet"] = "DS-SNIPPET";
+        item["summary"] = "DS-SUMMARY";
+        item["content"] = "";
+        item["site_name"] = Json::Value();
+        item["site_icon"] = Json::Value();
+        item["date"] = "2026-06-01T08:00:00+08:00";
+        item["authority"] = 3;
+        Json::Value results(Json::arrayValue);
+        results.append(item);
+        root["results"] = results;
+
+        const string respBody = Json::FastWriter().write(root);
+        const string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                            to_string(respBody.size()) + "\r\nConnection: close\r\n\r\n" + respBody;
+        client->response(JZByteArray(resp.data(), (int)resp.size()));
+    }
+};
+
 class CodeToolTest
 {
 public:
@@ -217,6 +260,9 @@ public:
         testTextClassifyEdges();
         testSkippedCountOnlyCountsScanned();
         testWebToolsParallel();
+        testWebSearchDeepSeek();
+        testWebSearchFailover();
+        testWebSearchStrategies();
 
         printf("\n%s: fail=%d\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail);
         return g_fail;
@@ -818,6 +864,189 @@ private:
         }
 
         server.close();
+    }
+
+    void testWebSearchDeepSeek()
+    {
+        printf("\n--- web_search DeepSeek 后端(POST JSON + Bearer) ---\n");
+        const int port = 18778;
+        JZHttpServer server;
+        DeepSeekSearchHandler ds;
+        server.addRoute("/v1/tools/search", &ds);
+        if (!server.listen("127.0.0.1", port))
+        {
+            check(false, "本地 DeepSeek 模拟服务起不来(端口被占?)");
+            return;
+        }
+
+        JZNetworkAccessManager net;
+        JZWebSearchTool tool;
+        tool.setDeepSeekBackend("http://127.0.0.1:" + to_string(port) + "/v1/tools/search",
+                                "test-bearer-key");
+        tool.setNetworkAccessManager(&net);
+
+        JZEventLoop loop;
+        Collector col;
+        col.want = 1;
+        col.loop = &loop;
+        connect(&tool.sigResult, [&col](const ToolCallResult &r) { col.onResult(r); });
+        JZTimer guard;
+        guard.setSingleShot(true);
+        connect(&guard.sigTimeout, [&loop]() { loop.quit(); });
+        guard.start(8000);
+
+        ToolCall call = makeCall("{\"query\":\"DeepSeek 搜索\",\"num_results\":7}");
+        call.id = "ds1";
+        tool.call(call);
+        if (col.got.size() < 1)
+            loop.exec();
+
+        check(ds.hits == 1, "发出 1 次 POST 请求");
+        check(ds.auth == "Bearer test-bearer-key", "Authorization 为 Bearer");
+        check(contains(ds.contentType, "application/json"), "Content-Type 为 application/json");
+        check(ds.body.isObject() && ds.body["type"].asString() == "text" &&
+              ds.body["query"].asString() == "DeepSeek 搜索" &&
+              ds.body["count"].asInt() == 7 && ds.body["need_content"].asBool() == false,
+              "POST body 含 type/query/count/need_content");
+        check(col.got.count("ds1") && col.got["ds1"].ok &&
+              contains(col.got["ds1"].text, "DS-TITLE") &&
+              contains(col.got["ds1"].text, "DS-SUMMARY") &&
+              !contains(col.got["ds1"].text, "DS-SNIPPET"),
+              "解析 DeepSeek results[] 并优先展示 summary");
+        server.close();
+    }
+
+    void testWebSearchFailover()
+    {
+        printf("\n--- web_search 多源按序回退(前失败 -> 后 DeepSeek) ---\n");
+        const int port = 18779;
+        JZHttpServer server;
+        class FailHandler : public JZHttpHandler
+        {
+        public:
+            int hits = 0;
+            void handle(JZHttpServerClient *client, const JZHttpRequest &) override
+            {
+                hits++;
+                const string body = "{\"error\":\"upstream down\"}";
+                const string resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n"
+                                    "Content-Length: " + to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                client->response(JZByteArray(resp.data(), (int)resp.size()));
+            }
+        } fail;
+        DeepSeekSearchHandler ds;
+        server.addRoute("/fail", &fail);
+        server.addRoute("/v1/tools/search", &ds);
+        if (!server.listen("127.0.0.1", port))
+        {
+            check(false, "本地回退模拟服务起不来(端口被占?)");
+            return;
+        }
+
+        JZNetworkAccessManager net;
+        JZWebSearchTool tool;
+        const string base = "http://127.0.0.1:" + to_string(port);
+        Json::Value c1(Json::objectValue);
+        c1["type"] = "selfhosted";
+        c1["url"] = base + "/fail?q={q}";
+        Json::Value c2(Json::objectValue);
+        c2["type"] = "deepseek";
+        c2["url"] = base + "/v1/tools/search";
+        c2["token"] = "fallback-key";
+        vector<Json::Value> configs = { c1, c2 };
+        tool.setConfigs(configs);
+        tool.setNetworkAccessManager(&net);
+
+        JZEventLoop loop;
+        Collector col;
+        col.want = 1;
+        col.loop = &loop;
+        connect(&tool.sigResult, [&col](const ToolCallResult &r) { col.onResult(r); });
+        JZTimer guard;
+        guard.setSingleShot(true);
+        connect(&guard.sigTimeout, [&loop]() { loop.quit(); });
+        guard.start(8000);
+
+        ToolCall call = makeCall("{\"query\":\"回退测试\"}");
+        call.id = "fo1";
+        tool.call(call);
+        if (col.got.size() < 1)
+            loop.exec();
+
+        check(fail.hits == 1, "先按序请求第一个源");
+        check(ds.hits == 1 && ds.auth == "Bearer fallback-key", "第一个源失败后回退到 DeepSeek");
+        check(col.got.count("fo1") && col.got["fo1"].ok &&
+              contains(col.got["fo1"].text, "DS-TITLE"),
+              "回退到第二个源后正常返回结果");
+        server.close();
+    }
+
+    void testWebSearchStrategies()
+    {
+        printf("\n--- web_search 后端策略(各自解析配置 / bing / baidu) ---\n");
+        string err;
+
+        // 工厂: 4 种类型都认, type 必填(空/未知返回空)
+        check(makeSearchStrategy("selfhosted") && makeSearchStrategy("deepseek") &&
+              makeSearchStrategy("bing") && makeSearchStrategy("baidu"),
+              "工厂识别 selfhosted/deepseek/bing/baidu");
+        check(!makeSearchStrategy("") && !makeSearchStrategy("get") &&
+              !makeSearchStrategy("unknown_backend"),
+              "空 type / 旧 get / 未知后端均返回空(type 必填)");
+
+        // deepseek: 自己解析 token + 默认端点, 构造 POST JSON
+        auto ds = makeSearchStrategy("deepseek");
+        Json::Value dsCfg(Json::objectValue);
+        dsCfg["token"] = "my-key";
+        check(ds->parseConfig(dsCfg, err), "deepseek 只配 token 即可(默认端点)");
+        auto dsReq = ds->buildRequest("测试 关键词", 7);
+        check(dsReq.method == "POST" && contains(dsReq.url, "api.deepseek.com/v1/tools/search") &&
+              dsReq.headers["Authorization"] == "Bearer my-key", "deepseek 构造 POST + Bearer");
+        Json::Value dsBody;
+        Json::Reader().parse(str_fromUtf8(dsReq.body), dsBody);
+        check(dsBody["query"].asString() == "测试 关键词" && dsBody["count"].asInt() == 7 &&
+              dsBody["need_content"].asBool() == false, "deepseek body 含 query/count/need_content");
+        vector<string> out;
+        check(ds->parseResponse("{\"type\":\"text\",\"results\":[{\"title\":\"T\",\"url\":\"https://e.com\","
+                                "\"snippet\":\"SNIP\",\"summary\":\"SUM\",\"content\":\"\",\"authority\":3}]}",
+                                5, out, err) &&
+              out.size() == 1 && contains(out[0], "SUM") && !contains(out[0], "SNIP"),
+              "deepseek 优先取 summary");
+
+        // bing: 默认 RSS URL, 影子结果识别(item < 5 判失败)
+        auto bing = makeSearchStrategy("bing");
+        Json::Value bingCfg(Json::objectValue);
+        check(bing->parseConfig(bingCfg, err), "bing 空配置即可(自带默认 RSS URL)");
+        auto bingReq = bing->buildRequest("天气", 5);
+        check(bingReq.method == "GET" && contains(bingReq.url, "format=rss") &&
+              contains(bingReq.url, "setlang=zh-CN") && contains(bingReq.headers["User-Agent"], "Chrome"),
+              "bing 构造 GET RSS + 浏览器头");
+        string rssHead = "<rss><channel>";
+        string rssItem = "<item><title>T</title><link>https://e.com</link><description>D</description></item>";
+        string rssTail = "</channel></rss>";
+        string rss3 = rssHead + rssItem + rssItem + rssItem + rssTail;
+        string rss10;
+        for (int i = 0; i < 10; ++i) rss10 += rssItem;
+        check(!bing->parseResponse(rss3, 5, out, err) && contains(err, "影子"),
+              "bing item<5 判降级失败(触发回退)");
+        check(bing->parseResponse(rssHead + rss10 + rssTail, 5, out, err) && out.size() == 10,
+              "bing 正常 10 条解析成功");
+
+        // baidu: 默认 URL, 验证码识别 + HTML 结果解析
+        auto baidu = makeSearchStrategy("baidu");
+        Json::Value baiduCfg(Json::objectValue);
+        check(baidu->parseConfig(baiduCfg, err), "baidu 空配置即可(自带默认 URL)");
+        auto baiduReq = baidu->buildRequest("test", 5);
+        check(baiduReq.method == "GET" && contains(baiduReq.url, "www.baidu.com/s?wd="),
+              "baidu 构造 GET 结果页");
+        check(!baidu->parseResponse("<html><script>location='https://wappass.baidu.com/captcha'</script></html>",
+                                    5, out, err) && contains(err, "验证码"),
+              "baidu 识别验证码页判失败");
+        string html = "<div class='result'><h3 class='t'><a href='https://e.com/a'>B-TITLE</a></h3>"
+                      "<div class='c-abstract'>B-DESC</div></div>";
+        check(baidu->parseResponse(html, 5, out, err) && out.size() == 1 &&
+              contains(out[0], "B-TITLE") && contains(out[0], "B-DESC"),
+              "baidu 解析 HTML 标题/链接/摘要");
     }
 
     string m_ws;

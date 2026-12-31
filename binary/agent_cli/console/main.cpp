@@ -17,18 +17,25 @@
 //            事件上报、上下文增量缓存(这些依赖 server)。
 //   配置里的 server.host/port/token 会被忽略(本程序不连控制面)。
 //
-// 模型配置: 本地不走 server 下发，必须在配置文件的 llm.models[] 里配
-//   name / url / contextWindow (token 可空)，或用 --modelUrl/--modelName/--modelToken/
-//   --contextWindow 临时指定。
+// 模型配置: 本地不走 server 下发，必须从配置文件的 llm.models[] 读
+//   (name / url / contextWindow 必填, token 可空)；命令行不提供模型覆盖选项。
+// Goal 评审模型 / 最大验证轮次同样读配置(verify.model / verify.maxRounds)。
+//
+// 模式(互斥关系):
+//   -i                       交互控制台(默认；逐条输入任务, /exit 退出)
+//   --prompt "..." [--verify "<cmd>"]   跑完退出；--verify 为脚本验证命令(退出码判定),
+//                            与 --goal 互斥(不能同时给)
+//   --goal "..."             跑完退出；Goal 模式(独立评审 sub-agent 按目标逐轮验收),
+//                            不给 --prompt 时把 --goal 文本本身当作任务描述
 //
 // 用法:
-//   agent_cli_console -c agent.json                 # 交互控制台(默认)
-//   agent_cli_console -c agent.json -p "任务内容"    # 单条执行后退出
-//   agent_cli_console -c agent.json --check         # 只校验/打印配置
-//   agent_cli_console -c agent.json --goal "验收标准/目标" --goalRounds 10 -p "任务内容"
-//       # Goal 模式: 独立评审 sub-agent 逐轮验收, 未通过把理由喂回主 agent 继续
-//   agent_cli_console -c agent.json --modelUrl http://host:8000/v1/chat/completions \
-//       --modelName m --modelToken k --prompt "hi"
+//   agent_cli_console -c cli_console.json                       # 交互控制台(默认)
+//   agent_cli_console -c cli_console.json -i                    # 显式交互
+//   agent_cli_console -c cli_console.json -p "任务内容"          # 单条执行后退出
+//   agent_cli_console -c cli_console.json -p "任务内容" --verify "pytest -q"
+//   agent_cli_console -c cli_console.json -p "任务内容" --goal "验收标准/目标"
+//   agent_cli_console -c cli_console.json --goal "验收标准/目标"
+//   agent_cli_console -c cli_console.json --check               # 只校验/打印配置
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +57,7 @@
 #include "JZPlatform.h"
 #include "JZDebug.h"
 #include "JZCliConfigIO.h"
+#include "JZConsoleConfig.h"   // console 自己的配置文件类型(cli_console.json)
 #include "JZStd.h"
 
 using namespace std;
@@ -79,7 +87,7 @@ static string consoleOneLine(const string &text, int maxLen)
 }
 
 static void printCheck(const string &configPath, const JZCliTaskConfig &config,
-                       const string &goal, const string &goalModel, int goalRounds)
+                       const string &goal, const string &verifyCmd)
 {
     printf("配置文件: %s\n", configPath.c_str());
     printf("  代理名      %s v%s\n", config.agentName.c_str(), config.version.c_str());
@@ -93,17 +101,16 @@ static void printCheck(const string &configPath, const JZCliTaskConfig &config,
     printf("  权限档位    %s\n",
            config.profile == PermissionProfile::Strict ? "strict" :
            config.profile == PermissionProfile::Loose ? "loose" : "standard");
+    printf("  验证        mode=%s  maxRounds=%d%s\n",
+           config.verifyMode == JZVerifyMode::Llm ? "llm" : "script",
+           config.verifyMaxRounds,
+           config.verifyModel.empty() ? "" : ("  model=" + config.verifyModel).c_str());
     printf("  运行模式    本地控制台(不连接 server%s)\n",
            config.managed() ? "; 配置里的 server.* 被忽略" : "");
     if (!goal.empty())
-    {
-        string extra;
-        if (goalRounds > 0)
-            extra += " (最多 " + to_string(goalRounds) + " 轮)";
-        if (!goalModel.empty())
-            extra += " (评审模型 " + goalModel + ")";
-        printf("  Goal        %s%s\n", consoleOneLine(goal, 160).c_str(), extra.c_str());
-    }
+        printf("  Goal        %s\n", consoleOneLine(goal, 160).c_str());
+    if (!verifyCmd.empty())
+        printf("  Verify命令  %s\n", consoleOneLine(verifyCmd, 160).c_str());
     printf("  日志        %s\n",
            config.logFile.empty() ? "(不落盘, 只有控制台)" : config.logFile.c_str());
 }
@@ -116,10 +123,8 @@ class LocalConsole : public JZObject
 {
 public:
     LocalConsole(JZAgentCli *cli, const JZCliTaskConfig &config,
-                 const string &goal = string(), const string &goalModel = string(),
-                 int goalRounds = 0)
-        : m_cli(cli), m_config(config), m_goal(goal), m_goalModel(goalModel),
-          m_goalRounds(goalRounds)
+                 const string &goal = string(), const string &verifyCmd = string())
+        : m_cli(cli), m_config(config), m_goal(goal), m_verifyCmd(verifyCmd)
     {
     }
 
@@ -133,8 +138,7 @@ public:
                    m_config.selectedModel.empty() ? "(无)" : m_config.selectedModel.c_str(),
                    m_config.rootDir.c_str());
             if (!m_goal.empty())
-                printf("  Goal  %s%s\n", consoleOneLine(m_goal, 160).c_str(),
-                       m_goalRounds > 0 ? (" (最多 " + to_string(m_goalRounds) + " 轮)").c_str() : "");
+                printf("  Goal  %s\n", consoleOneLine(m_goal, 160).c_str());
             printf("  输入任务内容回车执行；/exit 退出\n");
             fflush(stdout);
         }
@@ -224,16 +228,19 @@ private:
         jz_hub::TaskSubmitBody req;
         req.prompt = prompt;
 
-        // Goal 模式: 本次任务覆盖 verify 配置 —— 独立评审 sub-agent 按目标/验收标准判定,
-        // 不通过时把理由喂回主 agent 继续下一轮(与 server 的 verifyMode=llm 同一条链路)。
+        // 验证方式(与 --goal 互斥, 由 main 校验):
+        //   Goal 模式: 任务级只覆盖评审提示词(verify_mode=llm); 评审模型与最大轮次
+        //              从配置读(verify.model / verify.maxRounds), 不在命令行覆盖。
+        //   --verify : 脚本验证命令(强制 script 模式); 超时/轮次取配置 verify.*。
         if (!m_goal.empty())
         {
             req.verify_mode = JZOptional<string>::Some("llm");
             req.verify_prompt = JZOptional<string>::Some(m_goal);
-            if (!m_goalModel.empty())
-                req.verify_model = JZOptional<string>::Some(m_goalModel);
-            if (m_goalRounds > 0)
-                req.max_verify_rounds = JZOptional<int32_t>::Some(m_goalRounds);
+        }
+        else if (!m_verifyCmd.empty())
+        {
+            req.verify_mode = JZOptional<string>::Some("script");
+            req.verify_cmd = m_verifyCmd;
         }
 
         string submitErr;
@@ -282,9 +289,8 @@ private:
 
     JZAgentCli *m_cli = nullptr;
     JZCliTaskConfig m_config;
-    string m_goal;          // 非空 = Goal 模式(verify_mode=llm + 该提示词)
-    string m_goalModel;     // 评审模型名(空 = 当前模型)
-    int m_goalRounds = 0;   // 最大验证轮次(<=0 = 用配置 verify.maxRounds)
+    string m_goal;          // 非空 = Goal 模式(verify_mode=llm + 该提示词; 评审模型/轮次读配置)
+    string m_verifyCmd;     // 非空 = 脚本验证命令(--verify; 与 m_goal 互斥)
     string m_think;
     string m_say;
     string m_status;
@@ -297,8 +303,8 @@ private:
 int main(int argc, char *argv[])
 {
     JZCommandLineParser parser;
-    parser.setDescription("agent_cli_console - agent_cli 的本地命令行控制台(不连 server)\n"
-                          "                    本地跑任务请在配置里配 llm.models, 或用 --model* 指定\n");
+    parser.setDescription("agent_cli 的本地命令行控制台(不连 server)\n"
+                          "                    模型等参数都从配置文件读(cli_console.json)\n");
 
     string cmdConfig;
     parser.addOption(JZCommandLineOption("--config", "-c",
@@ -314,32 +320,23 @@ int main(int argc, char *argv[])
 
     bool cmdConsole = false;
     parser.addOption(JZCommandLineOption("--console", "-i",
-        "交互式控制台(默认；没给 --prompt 时就是交互)"), &cmdConsole);
+        "交互式控制台(默认；给了 --prompt / --goal 时跑完退出)"), &cmdConsole);
 
     string cmdPrompt;
     parser.addOption(JZCommandLineOption("--prompt", "-p",
-        "执行一条任务后退出(非交互)"), &cmdPrompt);
+        "执行一条任务后退出(非交互, 可配 --verify)"), &cmdPrompt);
 
     // ---- Goal 模式: 独立评审 sub-agent 按目标/验收标准逐轮验收(verify.mode=llm) ----
-    string optGoal, optGoalModel;
-    int optGoalRounds = 0;
+    //      评审模型 / 最大轮次从配置读(verify.model / verify.maxRounds), 不再提供命令行覆盖。
+    string optGoal;
     parser.addOption(JZCommandLineOption("--goal", "",
-        "Goal 模式: 评审 sub-agent 按该目标/验收标准判定, 未通过则把理由喂回继续下一轮"), &optGoal);
-    parser.addOption(JZCommandLineOption("--goalModel", "",
-        "Goal 评审模型名(空 = 当前模型)"), &optGoalModel);
-    parser.addOption(JZCommandLineOption("--goalRounds", "",
-        "Goal 最大验证轮次(默认用配置 verify.maxRounds)"), &optGoalRounds);
+        "Goal 模式: 评审 sub-agent 按该目标/验收标准判定, 未通过则把理由喂回继续下一轮;"
+        " 跑完退出(与 --verify 互斥)"), &optGoal);
 
-    string optModelUrl, optModelName, optModelToken;
-    int optContextWindow = 0;
-    parser.addOption(JZCommandLineOption("--modelUrl", "",
-        "临时覆盖模型端点"), &optModelUrl);
-    parser.addOption(JZCommandLineOption("--modelName", "",
-        "临时覆盖模型名"), &optModelName);
-    parser.addOption(JZCommandLineOption("--modelToken", "",
-        "临时覆盖模型 token"), &optModelToken);
-    parser.addOption(JZCommandLineOption("--contextWindow", "",
-        "模型上下文窗口(覆盖/补全, 默认 160000)"), &optContextWindow);
+    // ---- 脚本验证命令(退出码判定): 配合 --prompt 使用, 跑完退出; 与 --goal 互斥 ----
+    string optVerify;
+    parser.addOption(JZCommandLineOption("--verify", "",
+        "--prompt 任务的脚本验证命令(退出码判定, 跑完退出; 与 --goal 互斥)"), &optVerify);
 
     bool cmdVersion = false;
     parser.addOption(JZCommandLineOption("--version", "-v",
@@ -353,6 +350,24 @@ int main(int argc, char *argv[])
         printf("agent_cli_console %s\n  %s\n", kAgentCliConsoleVersion, jzBuildInfo());
         return 0;
     }
+
+    // 验证方式互斥: --verify(脚本命令) 与 --goal(LLM 评审) 只能选一种。
+    if (!optVerify.empty() && !optGoal.empty())
+    {
+        printf("--verify 与 --goal 互斥: 只能选一种验证方式\n");
+        return 2;
+    }
+    if (!optVerify.empty() && cmdPrompt.empty())
+    {
+        printf("--verify 需要配合 --prompt 使用(--verify 是 --prompt 任务的脚本验证命令)\n");
+        return 2;
+    }
+    // 一次性模式: --prompt / --goal 都是跑完退出(交互模式只在两者都没给时进入)。
+    //   --goal 不给 --prompt 时, 把 goal 文本本身当作任务描述。
+    string runPrompt = cmdPrompt;
+    if (!optGoal.empty() && runPrompt.empty())
+        runPrompt = optGoal;
+    const bool oneShot = !cmdPrompt.empty() || !optGoal.empty();
 
     // 早于所有 jzStdout/jzStderr: JZLogManager 继承 JZObject, 首次构造需要 jzApp 已就绪
     JZApplication app;
@@ -383,41 +398,17 @@ int main(int argc, char *argv[])
     }
     JZCliTaskConfig config = fileConfig.taskConfig;
 
-    // 命令行临时覆盖模型(只在给了才动配置)
-    if (!optModelUrl.empty() || !optModelName.empty() || !optModelToken.empty() || optContextWindow > 0)
-    {
-        JZCliModelEntry entry;
-        if (const JZCliModelEntry *first = config.model.first())
-            entry = *first;
-        if (!optModelUrl.empty())
-            entry.url = optModelUrl;
-        if (!optModelName.empty())
-            entry.name = optModelName;
-        if (!optModelToken.empty())
-            entry.token = optModelToken;
-        if (optContextWindow > 0)
-            entry.contextWindow = optContextWindow;
-        if (entry.contextWindow <= 0)
-            entry.contextWindow = 160000;
-        if (entry.name.empty())
-            entry.name = "local";
-        config.model.models.clear();
-        config.model.models.push_back(entry);
-        config.selectedModel = entry.name;
-    }
-
     if (cmdCheck)
     {
-        printCheck(configPath, config, optGoal, optGoalModel, optGoalRounds);
+        printCheck(configPath, config, optGoal, optVerify);
         return 0;
     }
 
-    // 本地运行: 必须在配置/命令行里有可用模型(server 不下发)
+    // 本地运行: 必须在配置里有可用模型(server 不下发)
     const JZCliModelEntry *model = config.model.find(config.selectedModel);
     if (config.selectedModel.empty() || !model || model->url.empty())
     {
-        jzStdout("本地运行需要模型: 在配置文件的 llm.models[] 写 name/url/contextWindow, "
-                 "或用 --modelUrl/--modelName/--modelToken/--contextWindow 临时指定\n");
+        jzStdout("本地运行需要模型: 在配置文件的 llm.models[] 写 name/url/contextWindow\n");
         return 2;
     }
 
@@ -458,6 +449,6 @@ int main(int argc, char *argv[])
     // MCP 要在首个任务之前发起(见 JZAgentCli::startMcp)
     cli.startMcp();
 
-    LocalConsole console(&cli, config, optGoal, optGoalModel, optGoalRounds);
-    return console.run(cmdPrompt, cmdPrompt.empty());
+    LocalConsole console(&cli, config, optGoal, optVerify);
+    return console.run(runPrompt, !oneShot);
 }

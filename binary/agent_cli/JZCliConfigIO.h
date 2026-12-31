@@ -14,10 +14,12 @@ void operator>>(JZJsonStream &s, JZCliMcpServer &v);
 void operator>>(JZJsonStream &s, JZCliBotConfig &v);
 
 // ---------------------------------------------------------------------------
-// 文件配置类型: agent_cli 与 agent_cli_console 各自一份配置文件(JSON)。
-//   现阶段两者的字段内容都与运行时 JZCliTaskConfig 一致, 只是类型与读写入口分开:
-//     * JZCliConfig     = cli.json / agent.json       (agent_cli / server inproc 托管)
-//     * JZConsoleConfig = cli_console.json            (agent_cli_console 本地控制台)
+// JZCliConfig —— agent_cli 的**配置文件**类型(cli.json / agent.json)。
+//   console 的配置文件类型(JZConsoleConfig / cli_console.json)在
+//   console/JZConsoleConfig.h, 两者各自独立:
+//     * JZCliConfig      = cli.json / agent.json       (agent_cli / server inproc 托管)
+//     * JZConsoleConfig  = cli_console.json            (agent_cli_console 本地控制台)
+//   现阶段两者的字段内容都与运行时 JZCliTaskConfig 一致, 只是类型与读写入口分开。
 //   远期 cli 配置文件只保留连接参数(server.* 等), 其余执行参数全部由 server 下发;
 //   届时只需改 JZCliConfig 的字段与转换, 不影响 console。
 //   运行时的 JZCliTaskConfig 本身不做 JSON 序列化(它是 cli/console 解析后的统一形态,
@@ -37,17 +39,8 @@ struct JZCliConfig
     static bool writeDefault(const std::string &path, std::string &error);
 };
 
-struct JZConsoleConfig
-{
-    JZCliTaskConfig taskConfig;
-
-    static bool load(const std::string &path, JZConsoleConfig &out, std::string &error);
-    static bool parse(const Json::Value &root, JZConsoleConfig &out, std::string &error);
-    static const char *defaultText();
-    static bool writeDefault(const std::string &path, std::string &error);
-};
-
-// 底层: 把已有 JSON 直接解析进运行时配置(agent_cli_test 的用例 config 覆盖等内部路径用)。
+// 底层: 把已有 JSON 直接解析进运行时配置(cli/console 文件配置共用同一套字段解析;
+// agent_cli_test 的用例 config 覆盖等内部路径也用它)。
 bool jzCliParseTaskConfig(const Json::Value &root, JZCliTaskConfig &config, std::string &error);
 
 // 记忆根目录: 统一放在 <rootDir>/.jzagent/memory/ 下面(启动打印与任务共用)。

@@ -740,8 +740,8 @@ static bool loadConfigFile(const string &path, Json::Value &root, string &error)
     return true;
 }
 
-// ---- 配置文件类型(JZCliConfig / JZConsoleConfig): 现阶段都解析同一套字段到 taskConfig;
-//      远期 cli 配置文件只留连接参数时, 这里只改 JZCliConfig 的解析。 ----
+// ---- JZCliConfig(agent_cli 配置文件): 现阶段与运行时字段一致;
+//      远期 cli 配置文件只留连接参数时, 这里只改 JZCliConfig 的解析/转换。 ----
 bool JZCliConfig::load(const std::string &path, JZCliConfig &out, std::string &error)
 {
     Json::Value root;
@@ -761,29 +761,6 @@ const char *JZCliConfig::defaultText()
 }
 
 bool JZCliConfig::writeDefault(const std::string &path, std::string &error)
-{
-    return jzCliWriteDefaultConfig(path, error);
-}
-
-bool JZConsoleConfig::load(const std::string &path, JZConsoleConfig &out, std::string &error)
-{
-    Json::Value root;
-    if (!loadConfigFile(path, root, error))
-        return false;
-    return parse(root, out, error);
-}
-
-bool JZConsoleConfig::parse(const Json::Value &root, JZConsoleConfig &out, std::string &error)
-{
-    return jzCliParseTaskConfig(root, out.taskConfig, error);
-}
-
-const char *JZConsoleConfig::defaultText()
-{
-    return jzCliDefaultConfigText();
-}
-
-bool JZConsoleConfig::writeDefault(const std::string &path, std::string &error)
 {
     return jzCliWriteDefaultConfig(path, error);
 }

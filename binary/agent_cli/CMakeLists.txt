@@ -75,6 +75,7 @@ target_link_libraries(agent_cli PRIVATE agent_cli_core agent_cli_packet agent_to
 # ---------------------------------------------------------------------------
 add_executable(agent_cli_console
     console/main.cpp
+    console/JZConsoleConfig.cpp
 )
 target_link_libraries(agent_cli_console PRIVATE agent_cli_core agent_cli_packet agent_tool)
 

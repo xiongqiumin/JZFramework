@@ -643,12 +643,14 @@ JZRemoteSshTool::JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)
     ToolDefine def;
     def.name = "remote_ssh";
     // ⚠ 语法/无状态/并发/后台/超时说明统一引用 jzTerminalRunNotes()，别在这里另写一套。
+    // ⚠ 节点清单**不写进描述**: 它是本机配置(换机器就变), 统一由 env 工具给一份
+    //   (envNote 的"可用节点"段) —— 两处各写一遍必然漂移。这里只在描述里说"清单见 env"。
     def.description =
         "在远端节点上执行命令(与本地 terminal_run 同一套 shell 语义，只是走网络)。\n"
         + jzTerminalRunNotes() +
-        "可用节点: host 填下面 host= 后的节点名，不是括号里的连接地址。\n" + m_nodeList;
+        "host 填节点名(见 env 的\"可用节点\"), 不是 IP:端口。\n";
 
-    def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 如 nas; 不是 IP:端口)"));
+    def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 见 env 的可用节点; 不是 IP:端口)"));
     def.parameters.push_back(makeSshParam("command", ParamType::String, "要执行的完整 shell 命令"));
     def.parameters.push_back(makeSshParam("timeout_ms", ParamType::Number, "超时毫秒数, 默认 120000, 上限 900000"));
     setToolDefine(def);

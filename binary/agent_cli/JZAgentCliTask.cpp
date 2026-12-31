@@ -174,6 +174,7 @@ static std::string logTextLine(const char *tag, const std::string &text)
 #include "JZTimer.h"          // 重试前的延时(JZTimer::singleShot)
 
 #include "JZTerminalTools.h"  // 本地终端工具(JZTerminalRunTool 等; 池定义在 JZVirtualTerminal.h)
+#include "JZEnvTools.h"       // env: 本机环境说明(工作目录/权限档/程序表/运行时边界)单独一个工具
 #include "JZMcpClient.h"      // MCP 客户端(连外部 MCP 服务器, 把远端工具挂进本 agent)
 
 #include <iostream>
@@ -1581,11 +1582,16 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
     // 判定收在 toolAllowed() 里, runTask 进群挂群工具时用的是同一份规则。
     auto allowedTool = [this](const std::string &name) { return toolAllowed(name); };
 
-    // 本机执行面的**配置**(工作目录 / 权限档 / 授信目录 / 程序表 / TS 运行时边界)全写进
-    // terminal_run 的工具描述 —— 它们都是"设置", 不该出现在 system prompt 里。
-    const string cwdNote = "工作目录(相对路径基准): " + m_config.rootDir + "\n";
-    string termNote = cwdNote;
+    // 本机环境说明(工作目录 / 权限档 / 授信目录 / 程序表 / TS 运行时边界 / 记忆根目录)
+    // 不再逐条拼进 terminal_run 与各文件工具的描述 —— 同一段话在工具表里出现十几遍,
+    // 每轮都白烧 token, 而且"配置"混在"用法"里改起来容易半截。
+    // 改成**单独一个 env 工具**: 描述只说用法(固定文案), 正文由宿主灌进来, 模型按需 read/search。
+    string envNote;
     {
+        envNote += "本机环境说明(相对路径基准 = 下面的工作区; 权限由执行层按它拒绝, 不要靠猜):\n";
+        envNote += "  - 工作区: " + m_config.rootDir + "\n";
+        envNote += "  - 记忆根目录: " + memoryDir() + "\n";
+
         JZVirtualTerminalConfig termCfg;
         termCfg.applyProfile(m_config.profile);
         if (m_config.hasAllowPackageManager)
@@ -1603,57 +1609,54 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
             if (bits & FileAccess::Exec)  s += s.empty() ? "执行" : "+执行";
             return s.empty() ? string("无权限") : s;
         };
-        termNote += "\n权限(来自本机配置, 执行层按它拒绝, 不要靠猜): profile=" +
-                    string(permissionProfileText(termCfg.profile)) + "\n";
-        termNote += "  - 工作区 " + m_config.rootDir + ": " + accessText(termCfg.workspaceAccess) + "\n";
-        termNote += "  - 授信目录(编译器/SDK): " + accessText(termCfg.trustedAccess);
+        envNote += "  - profile=" + string(permissionProfileText(termCfg.profile)) + "\n";
+        envNote += "  - 工作区读写: " + accessText(termCfg.workspaceAccess) + "\n";
+        envNote += "  - 授信目录(编译器/SDK): " + accessText(termCfg.trustedAccess);
         if (!m_config.trustedDirs.empty())
         {
-            termNote += " —— ";
+            envNote += " —— ";
             for (size_t i = 0; i < m_config.trustedDirs.size(); ++i)
             {
                 if (i)
-                    termNote += ", ";
-                termNote += m_config.trustedDirs[i].path;
+                    envNote += ", ";
+                envNote += m_config.trustedDirs[i].path;
                 if (m_config.trustedDirs[i].writable)
-                    termNote += "(可写)";
+                    envNote += "(可写)";
             }
         }
-        termNote += "\n";
-        termNote += "  - 系统临时目录: 读+写(不受区外只读限制)\n";
-        termNote += "  - 工作区与授信目录之外: " + accessText(termCfg.outsideAccess) +
+        envNote += "\n";
+        envNote += "  - 系统临时目录: 读+写(不受区外只读限制)\n";
+        envNote += "  - 工作区与授信目录之外: " + accessText(termCfg.outsideAccess) +
                     "(/dev/null、NUL 等空设备除外)\n";
-        termNote += string("  - 未登记的程序: ") +
+        envNote += string("  - 未登记的程序: ") +
                     (termCfg.allowUnknownPrograms ? "允许运行(黑名单口径)" : "拒绝运行(白名单口径)") + "\n";
-        termNote += string("  - 联网命令: ") + (termCfg.allowNetwork ? "允许" : "禁止") +
+        envNote += string("  - 联网命令: ") + (termCfg.allowNetwork ? "允许" : "禁止") +
                     "; 装/卸依赖: " + (termCfg.allowPackageManager ? "允许" : "拒绝") + "\n";
         if (termCfg.denyUnresolvedProgram || termCfg.denyOutsideProgram)
-            termNote += "  - 程序名带变量/通配符、或按工作区外路径执行程序，会被拒绝。\n";
+            envNote += "  - 程序名带变量/通配符、或按工作区外路径执行程序, 会被拒绝。\n";
+
+        // 远端节点清单(remote_ssh / file_sync 的 host 参数填的就是这里的节点名)。
+        // ⚠ 只写节点名, 不写 IP:端口 —— 地址是连接细节, 模型填不进 host 也用不到它。
+        if (!m_config.nodes.empty())
+        {
+            envNote += "\n可用节点(remote_ssh / file_sync 的 host 填这些节点名, 不是 IP:端口):\n";
+            for (const JZCliNodeConfig &n : m_config.nodes)
+                envNote += "  - " + n.name + "\n";
+        }
         if (!m_config.programPaths.empty())
         {
-            termNote += "\n本机程序(命令名 -> 全路径): 执行时会把命令里的命令名换成全路径, "
+            envNote += "\n本机程序(命令名 -> 全路径): 执行时会把命令里的命令名换成全路径, "
                         "**只写命令名**(写全路径会被路径审核拒):\n";
             for (const auto &kv : m_config.programPaths)
-                termNote += "  " + kv.first + "    " + kv.second + "\n";
+                envNote += "  " + kv.first + "    " + kv.second + "\n";
         }
-        // 配了 code_runtime = 本机就是 JZ 的 TS 运行时: 模块/生命周期边界跟着工具描述走。
+        // 配了 code_runtime = 本机就是 JZ 的 TS 运行时: 模块/生命周期边界属于环境事实。
         if (m_config.programPaths.count("code_runtime"))
-            termNote += "\n" + jzTsRuntimeNotes();
-    }
+            envNote += "\n" + jzTsRuntimeNotes();
 
-    // 记忆说明(原来的 prompt 段): 这里**不写当天日期** —— 日期每天变, 写进 prompt 就会
-    // 让启用记忆的会话每天零点必然"指纹不一致"; 具体日期由 memory 工具默认 scope=daily 决定。
-    const string memoryNote =
-        "记忆用法(纯文本, 全局 + 每日):\n"
-        "  - 每次任务开头消息里可能带 <memory>: <global> 是跨任务长期结论, "
-        "<daily date=...> 是最近一天的工作记录; 先看再用。\n"
-        "  - 每轮收尾前自检一次: 有下次还用得上的结论就 append 一条 —— 当天进展/一次性结论用 "
-        "scope=daily(默认, 自动落到 daily 下今天的文件, 不用自己拼日期); 跨任务长期有效的"
-        "(环境事实: 构建/运行命令、程序路径、依赖版本; 接口/目录约定; 踩过的坑; 最终做法)用 scope=global。\n"
-        "  - 没有就不写(流水账在对话历史里, 记进来只会每轮白烧 token); 一条一句, 写清"
-        "\"是什么\"和\"为什么\", 不要重复已记过的结论; 记忆可能过期, 与代码/文件冲突时以文件为准, "
-        "并用 replace 更正(别只往上堆)。\n"
-        "  - 根目录: " + memoryDir() + "\n";
+        // 记忆怎么用(用法写在 memory 工具自己的描述里, 这里只留"根目录在哪"这类事实,
+        // 上面已经写了)。⚠ 不写当天日期 —— 日期每天变, 写进去会让会话每天零点必然指纹不一致。
+    }
 
     auto addTool = [this, &allowedTool, agent, outTools](const std::string &name, JZAgentTool *tool,
                                         const string &note = string(), bool ignoreWhitelist = false)
@@ -1663,7 +1666,7 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
             delete tool;
             return;
         }
-        appendToolNote(tool, note);       // 用法/配置写进工具描述(不进 system prompt)
+        appendToolNote(tool, note);       // 用法写进工具描述(不进 system prompt)
         // 文件类工具要拿宿主做路径审核; remote_ssh 这类不吃 host, 跳过一个 dynamic_cast 即可。
         if (JZCodeTool *codeTool = dynamic_cast<JZCodeTool *>(tool))
             codeTool->setHost(&m_host);
@@ -1671,6 +1674,20 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         if (outTools)
             outTools->push_back(tool);
     };
+
+    // env: 本机环境说明(工作目录/权限档/程序表/记忆根目录/节点清单...)。挂了终端/文件工具
+    // 却没给 env 的话, 模型就没地方查这些了 —— 所以跟它们同进同出。
+    // ⚠ 也过白名单(bot 的 tools[] 是白名单): 只想给 read_file 的 bot 不该白背一条 env;
+    //   白名单里写了 env 才挂 —— 与 read_file 等同一套规则。
+    if ((m_config.allowTerminal || m_config.allowFileTools) && allowedTool("env"))
+    {
+        auto *envTool = new JZEnvTool();
+        envTool->setup(envNote);
+        envTool->setHost(&m_host);
+        agent->addTool(envTool);
+        if (outTools)
+            outTools->push_back(envTool);
+    }
 
     // 群相关工具(group_info / call_bot)不在这里挂: 它们只对"群聊派活"的任务有意义,
     // 而群(channelId)要等 runTask 拿到请求才知道 —— 挂在 runTask 里, 见 attachGroupTools()。
@@ -1688,48 +1705,40 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         //   没有会话要开/查/关, 那两个工具只是让模型多绕一步。
         //   ⚠ terminal_cancel 也删了：命令跑起来时模型没机会再发一条调用(一轮 tool_calls
         //   同时发出), 停命令靠中断链路(llmEnd -> cancel -> pool->cancelAll)。
-        addTool("terminal_run", new JZTerminalRunTool(m_termPool), termNote);
+        // 工作目录 / 权限 / 本机程序表由 **env 工具**单独给(不在这里重复); 这里只留终端语义。
+        addTool("terminal_run", new JZTerminalRunTool(m_termPool));
     }
 
     if (m_config.allowFileTools)
     {
         // 文件工具: 读带行号/分段、写整文件、局部精确替换(校验唯一匹配)、按名找文件、搜内容、时间。
         // 这些 shell 给不了(sed 不校验唯一匹配), 所以不走终端。
-        addTool("read_file", new JZReadFileTool(), cwdNote +
-                "优先用它而不是 cat/type; 局部精确替换用 modify_file(不要 sed)。\n");
+        // 描述里只留"这个工具怎么用"(固定文案), 路径基准等工作目录信息由 env 工具统一给。
+        addTool("read_file", new JZReadFileTool());     // 优先用它而不是 cat; 局部改动用 modify_file
 
         // read_image: 仅当前模型声明支持 vision 时开放。图片经特殊 user 消息进历史,
         // 不走 tool result(见 JZReadImageTool)。
         const JZCliModelEntry *selectedModel = m_config.model.find(m_config.selectedModel);
         if (selectedModel && selectedModel->vision)
-            addTool("read_image", new JZReadImageTool(), cwdNote);
+            addTool("read_image", new JZReadImageTool());
         // 结构化文档: 大纲 -> 按节读 -> 关键词定位。读 .docx/.pdf/.xlsx/.md 优先用它,
         // 别把整篇塞进 read_file(压缩过的 pdf/html 会直接撑爆上下文)。
-        addTool("read_document", new JZReadDocumentTool(), cwdNote +
-                "docx/xlsx/pdf/txt/md/html 先 outline 看目录, 再 section 读某一节; search 定位关键词。\n");
-        addTool("write_file", new JZWriteFileTool(), cwdNote +
-                "大文件分块写: 先 write_file 写第一段, 再用 append_file 追加后续段;"
-                " 不要一次 write_file 整个大文件(单次 JSON 参数可能被截断)。\n");
-        addTool("append_file", new JZAppendFileTool(), cwdNote);
-        addTool("modify_file", new JZModifyFileTool(), cwdNote);
+        addTool("read_document", new JZReadDocumentTool());
+        addTool("write_file", new JZWriteFileTool());
+        addTool("append_file", new JZAppendFileTool());
+        addTool("modify_file", new JZModifyFileTool());
         // 文件传输: host 留空 = server 公共空间(跨任务/跨群中转), host=节点名 = 本机⇄任意节点。
         // 工具在 cli 侧(不走 ICodeToolHost), 借任务的 hub / nodeLink 通道发 FileTrans。
         // bot 任务换成 bot_file: 只够得到当前群空间, 没有 host, 也不碰节点。
-        const string fileSyncNote = cwdNote +
-            "method=push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/"
-            "check_md5/mkdir/rmdir/rmfile/list_dir。\n"
-            "host 留空(或 public/server) = server 公共空间(任何任务都能读写, 跨任务/跨群中转用它); "
-            "host=节点名 = 本机与该节点互传(与 remote_ssh 同一批节点, 见远端节点清单)。\n"
-            "公共空间 push_* 成功后回包里会给下载链接, **照抄它**写进答复(别自己拼域名)。\n";
         if (m_config.toolGated)
         {
             if (allowedTool("bot_file"))
-                addTool("bot_file", new JZFileSyncTool(this, "bot_file", true), cwdNote);
+                addTool("bot_file", new JZFileSyncTool(this, "bot_file", true));
         }
         else
-            addTool("file_sync", new JZFileSyncTool(this), fileSyncNote);
-        addTool("search_file", new JZSearchFileTool(), cwdNote);      // 按文件名/路径找文件(如 "*.d.ts")
-        addTool("search_context", new JZSearchContextTool(), cwdNote); // 搜文本/正则(原 search_file, 已改名)
+            addTool("file_sync", new JZFileSyncTool(this));
+        addTool("search_file", new JZSearchFileTool());      // 按文件名/路径找文件(如 "*.d.ts")
+        addTool("search_context", new JZSearchContextTool()); // 搜文本/正则(原 search_file, 已改名)
         addTool("get_datetime", new JZGetDateTimeTool());
     }
 
@@ -1784,7 +1793,7 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         if (agent == m_agent)
             m_memory = mem;          // buildMemoryBlock 用主 agent 这一份
         if (allowedTool("memory"))
-            addTool("memory", mem, memoryNote);
+            addTool("memory", mem);      // 用法写在 JZMemoryTool 自己的描述里; 根目录见 env 工具
         else if (agent != m_agent)
             delete mem;              // 评审 agent 不保留未挂载的工具
     }
@@ -1794,12 +1803,12 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         // 远端执行: 多台 node 在模型侧只暴露**一个** remote_ssh 工具(按 host = 节点名 路由)。
         // 反过来"每台 node 一个 MCP server"会让模型看到 node1__run / node2__run 一堆名字、
         // 还要自己挑节点, 也不解决 session 误用 —— 路由收在 cli 侧最省心。
+        //
+        // ⚠ nodeList 只用来给**运行期报错**列可用节点("没有这个节点 X, 可用: …") ——
+        //   不再拼进工具描述: 清单属于本机配置, 描述里那份与 env 工具那份必然漂移。
         std::string list;
         for (const JZCliNodeConfig &n : m_config.nodes)
-        {
-            // 清单本身就说清 host 填什么: 括号里是连接地址, 只是说明, 不能填进 host
-            list += "  - host=\"" + n.name + "\"  (连接地址 " + n.host + ":" + std::to_string(n.port) + ")\n";
-        }
+            list += "  - " + n.name + "\n";
 
         // worker 不自己连 node: 借用 master 的那批连接(host 必填, 没有默认节点)
         auto *ssh = new JZRemoteSshTool(
@@ -2906,23 +2915,18 @@ JZFileSyncTool::JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName
     ToolDefine def;
     def.name = toolName;
     def.description = (groupOnly
-        ? "bot 文件工具: 只作用于当前群空间(群里的人可下载), 没有 host 参数, 够不到公共空间或节点\n"
-        : "文件传输: host 留空 = server 公共空间(跨任务/跨群中转, 任何任务都能读写); "
-          "host=节点名 = 本机与该节点互传(与 remote_ssh 同一批节点)\n")
-        + string("method 决定动作：push_file/pull_file 单文件，push_dir/pull_dir 整目录，"
-                 "push_dir_sync/pull_dir_sync 目录同步（自动删除远端/本地多余文件），"
-                 "check_md5 校验远端与本地是否一致，mkdir/rmdir/rmfile 建/删远端目录或文件，"
-                 "list_dir 列出远端目录内容。local 可传相对路径(相对工作区)或绝对路径\n"
-                 "push_*/pull_*/check_md5 必须给 local, mkdir/rmdir/rmfile/list_dir 不需要。\n");
-    if (!groupOnly)
-    {
-        string nodeList;
-        if (m_task)
-            for (const JZCliNodeConfig &n : m_task->m_config.nodes)
-                nodeList += "  - host=\"" + n.name + "\"\n";
-        def.description += "可用节点(host 填名字, 不是 IP:端口; 留空走公共空间):\n"
-                         + (nodeList.empty() ? string("  (当前无节点)\n") : nodeList);
-    }
+        ? "文件传输(bot 版): 只作用于当前群空间(群里的人可下载), 没有 host 参数, 够不到公共空间或节点\n"
+        : "文件传输(本机 ⇄ 公共空间 / 远端节点)。host 留空 = server 公共空间(跨任务/跨群中转), "
+          "host=节点名 = 本机与该节点互传(节点清单见 env)。\n")
+        + string("method=push_file/pull_file 单文件, push_dir/pull_dir 整目录, "
+                 "push_dir_sync/pull_dir_sync 目录同步(删多余文件), check_md5 校验一致, "
+                 "mkdir/rmdir/rmfile 建/删远端目录或文件, list_dir 列远端目录。"
+                 "push_*/pull_*/check_md5 必须给 local; mkdir/rmdir/rmfile/list_dir 不需要。\n"
+                 "公共空间 push_* 成功后回包会给下载链接, **照抄它**写进答复。\n");
+    // ⚠ 节点清单**不写进描述**: 它是本机配置(换机器/换 bot 就变), 统一由 env 工具给。
+    //   写在这里就会出现"描述里列了、描述外又列一遍"的两份; 而且 file_sync 是 per-task 构造的,
+    //   清单跟着任务变, 写死进描述会让工具表每换一台机器都变一次(上下文指纹也跟着变)。
+    //   没有节点时 host 只能留空(公共空间) —— 这一点在 call() 的报错里说清楚。
     auto param = [](const std::string &name, const std::string &desc) {
         ParamSchema p;
         p.name = name;

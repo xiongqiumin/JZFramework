@@ -129,13 +129,9 @@ JZReadDocumentTool::JZReadDocumentTool()
     params.push_back(makeParam("reload", ParamType::Boolean, "忽略缓存重新解析（默认 false）"));
 
     setToolDefine(makeDef("read_document",
-                          "结构化读取文档：支持 docx / xlsx / pdf / txt / md / html。\n"
-                          "⭐ **先大纲再读节**：mode=outline 拿到每个节点的 id 与字符数，"
-                          "再用 mode=section + target=<id> 只读需要的部分；"
-                          "搜索用 mode=search + query（命中会回 id，可再 section 读上下文）。\n"
-                          "pdf 的页是 p1..pN（页内块 p3.2）；xlsx 的工作表是 sheet:<名字>；"
-                          "docx/md 的章节是 1 / 1.2 / 1.2.3 这种编号。\n"
-                          "⚠ 大文件别用 mode=full：它会按 max_chars 截断；要整篇就分节读。",
+                          "结构化读文档（docx / xlsx / pdf / txt / md / html）。"
+                          "先 mode=outline 看目录，再用 mode=section + target=<id> 读某一节；"
+                          "关键词定位用 mode=search。大文件别用 mode=full。",
                           params, {"path"}));
 }
 

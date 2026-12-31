@@ -601,11 +601,8 @@ JZSearchContextTool::JZSearchContextTool()
 {
     ToolDefine def;
     def.name = "search_context";
-    def.description = "在工作区的代码中搜索文本或正则表达式，返回 \"相对工作区路径:行号:内容\" 形式的匹配列表。" \
-                      "path 可以是目录(递归搜索)也可以是单个文件；regex=true 时 pattern 按正则解析。" \
-                      "file_filters 是文件名过滤数组，每项支持 * ?，逗号是普通字符；默认 [\"*\"]。" \
-                      "默认跳过隐藏目录和 build/out 等生成目录；二进制 / 超过 2MB / 读取失败的文件会跳过并在结果里注明数量，不会静默漏掉。" \
-                      "找**文件名**请用 search_file（本工具是找内容）。";
+    def.description = "在工作区里搜文本或正则，返回 \"相对路径:行号:内容\" 列表。" \
+                      "找**文件名**用 search_file；regex=true 时 pattern 按正则解析。";
     def.parameters.push_back(makeParam("pattern", ParamType::String, "要搜索的文本或正则表达式"));
     def.parameters.push_back(makeParam("path", ParamType::String, "在哪个目录或文件下搜索，默认 \".\" 表示整个工作区"));
     def.parameters.push_back(makeStringArrayParam("file_filters", "文件名过滤数组，每项支持 * ?，如 [\"*.cpp\",\"*.h\"]，默认 [\"*\"]"));
@@ -892,11 +889,9 @@ JZSearchFileTool::JZSearchFileTool()
 {
     ToolDefine def;
     def.name = "search_file";
-    def.description = "按**文件名 / 相对路径**在工作区里找文件，返回相对工作区路径列表(目录带尾 \"/\")。" \
-                      "patterns 是通配符数组，每项用 * ?，逗号是普通字符；命中规则 = 文件名或相对工作区路径任一匹配" \
-                      "(所以既能写 [\"*.d.ts\"]，也能写 [\"js_wrapper/*/types/*.d.ts\"])。" \
-                      "本工具只回路径、不回内容: 找内容用 search_context，看内容用 read_file。" \
-                      "默认跳过隐藏目录和 build/out/bin 等生成目录，跳过与触顶都会在结果末尾注明。";
+    def.description = "按文件名 / 路径通配符找文件，只回路径。" \
+                      "找内容用 search_context，看内容用 read_file。" \
+                      "默认跳过隐藏目录与 build/out 等生成目录（要翻它们就把 path 指进去）。";
     def.parameters.push_back(makeStringArrayParam("patterns", "文件名/路径通配符数组，每项支持 * ?，如 [\"*.d.ts\",\"tsconfig.json\"]"));
     def.parameters.push_back(makeParam("path", ParamType::String, "从哪个目录或文件开始找，默认 \".\" 表示整个工作区"));
     def.parameters.push_back(makeParam("case_sensitive", ParamType::Boolean, "是否区分大小写，默认 false"));
@@ -1082,15 +1077,9 @@ JZReadFileTool::JZReadFileTool()
 {
     ToolDefine def;
     def.name = "read_file";
-    def.description = "读取工作区中某个文本文件的内容，带行号返回。" \
-                      "展示统一按文本语义处理：UTF-8 BOM 不展示，CRLF 显示为 LF；" \
-                      "可以用 start_line / line_count 只读取感兴趣的行范围（行号从 1 开始），" \
-                      "避免把大文件整篇灌进上下文。" \
-                      "⭐ 有字符预算：单次最多返回 2000 行且不超过 max_chars（默认 20000 字符），" \
-                      "超出会被截断并提示下一段从哪读。" \
-                      "⚠ 压缩过的 HTML/JS 常常是**单行几 MB**，这种文件本工具只能看到开头一小段，" \
-                      "先 `wc -c` 看大小，再用 terminal_run 的 `head -c` / `grep -o` / `sed -n` 取需要的片段。" \
-                      "二进制文件会被拒绝。读文件优先用本工具而不是 `cat` —— 行号 / 分段 / 编码判定 shell 都给不了。";
+    def.description = "读文本文件，带行号返回；可用 start_line / line_count 分段，避免整篇灌进上下文。" \
+                      "优先用它而不是 cat；压缩过的 HTML/JS 常是单行几 MB，先用 head -c / grep -o 取片段。" \
+                      "二进制文件会被拒绝。";
     def.parameters.push_back(makeParam("path", ParamType::String, "相对工作区或绝对路径"));
     def.parameters.push_back(makeParam("start_line", ParamType::Number, "起始行号（从 1 开始），默认 1"));
     def.parameters.push_back(makeParam("line_count", ParamType::Number, "读取多少行，0 或省略表示读到文件末尾"));
@@ -1230,10 +1219,8 @@ JZReadImageTool::JZReadImageTool()
     ToolDefine def;
     def.name = "read_image";
     def.description =
-        "读取工作区里的图片文件(png/jpg/jpeg/gif/webp/bmp)，让模型**真的看到这张图**。\n"
-        "图片不作为本工具的回包内容，而是作为一条特殊 user 消息的图片输入加入对话历史，"
-        "模型在下一轮直接看图。工具回包只是一句确认(不含图片字节)。\n"
-        "⚠ 只能用在本模型支持图片输入(vision)时；文件必须在工作区/授信可读目录内，单个文件上限 5MB。";
+        "把图片交给模型看(下一轮直接看图); 工具回包只有一句确认, 不含图片数据。"
+        "要求模型支持 vision，单个文件上限 5MB。";
     def.parameters.push_back(makeParam("path", ParamType::String, "图片路径，相对工作区或绝对路径"));
     def.required_parameters.push_back("path");
     setToolDefine(def);
@@ -1326,8 +1313,8 @@ JZWriteFileTool::JZWriteFileTool()
 {
     ToolDefine def;
     def.name = "write_file";
-    def.description = "创建文件，或整文件覆盖写入（完全重写，局部修改请用 modify_file）。" \
-                      "content 为文件的完整内容；已存在文件会被整体替换。父目录不存在会自动创建。";
+    def.description = "写文件（新建或整份覆盖；父目录自动创建）。" \
+                      "局部修改用 modify_file；大文件先写第一段再用 append_file 续写。";
     def.parameters.push_back(makeParam("path", ParamType::String, "相对工作区或绝对路径"));
     def.parameters.push_back(makeParam("content", ParamType::String, "文件的完整内容（会整体覆盖旧文件）"));
     def.required_parameters.push_back("path");
@@ -1411,9 +1398,7 @@ JZAppendFileTool::JZAppendFileTool()
 {
     ToolDefine def;
     def.name = "append_file";
-    def.description = "向文件末尾追加内容（不覆盖原内容）。文件不存在会自动创建。"
-                      "大文件建议先用 write_file 写第一段，再用 append_file 分段追加，"
-                      "避免单次生成过大的 JSON 参数被截断。";
+    def.description = "向文件末尾追加内容（不覆盖原内容，文件不存在则创建）。";
     def.parameters.push_back(makeParam("path", ParamType::String, "相对工作区或绝对路径"));
     def.parameters.push_back(makeParam("content", ParamType::String, "要追加到文件末尾的文本"));
     def.required_parameters.push_back("path");
@@ -1509,11 +1494,8 @@ JZModifyFileTool::JZModifyFileTool()
     ToolDefine def;
     def.name = "modify_file";
     def.description =
-        "对已有文件做局部片段精确替换（不动其它内容）。\n"
-        "old_str 必须非空，且**默认要求唯一匹配**文件里的原文并替换为 new_str"
-        "(匹配到多处会报错, 这时请补上上下文使它唯一, 或者设 replace_all=true)。\n"
-        "整文件写入 / 新建文件请用 write_file；本工具只做片段级修改。\n"
-        "改代码务必先看清原文: 空格、缩进必须完全一致; 换行 CRLF/LF 等价(内部按文本语义匹配)。";
+        "局部片段精确替换（不动其它内容）。old_str **默认要求唯一匹配**，匹配到多处会报错"
+        "（补上下文或设 replace_all=true）。整文件写入用 write_file，不要用 sed。";
     def.parameters.push_back(makeParam("path", ParamType::String, "文件路径(相对工作区或绝对路径)"));
     def.parameters.push_back(makeParam("old_str", ParamType::String,
                                        "要被替换掉的原文(必须非空; 整文件写入请改用 write_file)"));
@@ -1724,11 +1706,7 @@ JZGetDateTimeTool::JZGetDateTimeTool()
 {
     ToolDefine def;
     def.name = "get_datetime";
-    def.description = "获取当前的日期和时间。模型在需要“今天 / 现在 / 星期几”这类信息时，"
-                      "应优先调用本工具而不是依赖自身训练数据中的时间。"
-                      "默认返回结构化 JSON（含 date/time/weekday/timestamp/datetime 字段）；"
-                      "也可传 format 用 strftime 风格字符串（如 \"%Y-%m-%d %H:%M:%S\"）自定义输出。"
-                      "utc=true 时返回 UTC 时间而非本地时间。";
+    def.description = "当前日期时间。需要\"今天 / 现在 / 星期几\"时用它，不要依赖训练数据里的时间。";
     def.parameters.push_back(makeParam("format", ParamType::String,
         "自定义输出格式（strftime 风格，如 \"%Y-%m-%d %H:%M:%S\"）。"
         "留空则返回包含 date/time/weekday/timestamp/datetime 的结构化 JSON。"));
@@ -2145,10 +2123,8 @@ JZWebSearchTool::JZWebSearchTool()
 {
     ToolDefine def;
     def.name = "web_search";
-    def.description = "联网搜索：给定查询词，返回若干条网页搜索结果（标题、链接、摘要）。" \
-                      "适合查找官方文档、API 用法、报错原因、第三方库等需要实时信息的问题。" \
-                      "query 要用**短关键词**（例如「深圳 天气」「cmake install prefix」），" \
-                      "不要写完整问句——搜索引擎会忽略问句的后半句，只按第一个实体返回。";
+    def.description = "联网搜索，返回若干条结果（标题、链接、摘要）。" \
+                      "query 用**短关键词**，不要写完整问句（搜索引擎只按第一个实体返回）。";
     def.parameters.push_back(makeParam("query", ParamType::String, "搜索关键词"));
     def.parameters.push_back(makeParam("num_results", ParamType::Number, "返回几条结果，默认 5，最多 20"));
     def.required_parameters.push_back("query");
@@ -2466,9 +2442,7 @@ JZWebFetchTool::JZWebFetchTool()
 {
     ToolDefine def;
     def.name = "web_fetch";
-    def.description = "抓取指定网页的正文并以纯文本返回，用于获取搜索结果中某条链接的详细内容、" \
-                      "官方文档、API 说明等。返回的是网页转换后的纯文本（已按 max_chars 截断），" \
-                      "不是原始 HTML。仅支持 http/https。";
+    def.description = "抓取网页正文并以纯文本返回（按 max_chars 截断，不是原始 HTML）。仅 http/https。";
     def.parameters.push_back(makeParam("url", ParamType::String, "要抓取的网页 URL（http/https）"));
     def.parameters.push_back(makeParam("max_chars", ParamType::Number, "返回正文的最大字符数，默认 20000，最多 200000"));
     def.required_parameters.push_back("url");

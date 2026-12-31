@@ -212,7 +212,8 @@ class JZRemoteSshTool : public JZAgentTool
 {
 public:
     // resolver: host(节点名) -> 连接(找不到返回 nullptr);
-    // nodeList: 写在工具描述里的节点清单(构造时生成, 运行期不变)
+    // nodeList: 节点清单, 只在**运行期报错**里用("没有这个节点 X, 可用: …") ——
+    //   不进工具描述(清单是本机配置, 描述里那份与 env 工具那份必然漂移)
     JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)> resolver,
                     const std::string &nodeList, const void *owner);
 

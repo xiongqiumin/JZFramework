@@ -195,7 +195,7 @@ protected:
                 }
                 double v = op(x, y);
                 if (std::isfinite(v) && std::floor(v) == v)
-                    r.result = std::to_string((long long)v);
+                    r.result = std::to_string((int64_t)v);
                 else
                     r.result = std::to_string(v);
                 return r;
@@ -259,7 +259,7 @@ protected:
                 r.isOk = true;
                 double v = x + y;
                 if (std::isfinite(v) && std::floor(v) == v)
-                    r.result = std::to_string((long long)v);
+                    r.result = std::to_string((int64_t)v);
                 else
                     r.result = std::to_string(v);
                 tool->sigResult.emit(r);

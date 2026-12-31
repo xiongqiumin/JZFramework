@@ -335,7 +335,7 @@ void mg_thread_fn(mg_connection *c, int ev, void *ev_data)
     }
     else if (ev == MG_EV_WRITE)
     {        
-        long *bytes_written = (long*)ev_data;
+        int32_t *bytes_written = (int32_t*)ev_data;
         JZDataStream s(&event->binData, JZ::WriteOnly);
         s << (int32_t)(*bytes_written);
 

@@ -27,7 +27,7 @@ class JZThreadPool;
 struct SlowReqGuard
 {
     const char *name;
-    long long t0;
+    int64_t t0;
     JZHttpReqTimer *timer;
     explicit SlowReqGuard(const char *n)
         : name(n), t0(JZPlatform::getTickCountMs()), timer(JZHttpReqTimer::currentTimer())
@@ -37,7 +37,7 @@ struct SlowReqGuard
     }
     ~SlowReqGuard()
     {
-        const long long dt = JZPlatform::getTickCountMs() - t0;
+        const int64_t dt = JZPlatform::getTickCountMs() - t0;
         if (timer)
             timer->endStep(name);
         if (dt >= 500)

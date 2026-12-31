@@ -703,7 +703,7 @@ void JZAgentHttpServer::noteApiTiming(const JZHttpReqTimer &timer)
     const string path = timer.uri().substr(0, timer.uri().find('?'));
     if (path.compare(0, 5, "/api/") != 0)
         return;
-    long long ms = timer.totalMs();
+    int64_t ms = timer.totalMs();
     if (ms < 0)
         ms = 0;
     lock_guard<mutex> lock(m_apiTimingMutex);

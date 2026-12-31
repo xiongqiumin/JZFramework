@@ -249,7 +249,7 @@ std::string resolveTarget(const std::string &baseDir, const std::string &target)
 std::string formatNumber(double v)
 {
     if (v == std::floor(v) && std::fabs(v) < 1e15)
-        return str_asprintf("%lld", (long long)v);
+        return str_asprintf("%lld", (int64_t)v);
     return str_asprintf("%.10g", v);
 }
 

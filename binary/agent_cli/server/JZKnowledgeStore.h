@@ -47,8 +47,8 @@ struct JZKbDoc
     std::string body;      // 本地正文(只有 fetchDoc 会填; listDocs 不填, 省内存)
     int chars = 0;         // body 的字节数(口径与 JZStd 的字符串长度一致)
     int chunks = 0;        // 块数(查询时聚合出来, 不落表)
-    long long createdAt = 0;
-    long long updatedAt = 0;
+    int64_t createdAt = 0;
+    int64_t updatedAt = 0;
 };
 
 // 一条命中(检索结果的一项 = 一个块 + 本词在某处的上下文片段)

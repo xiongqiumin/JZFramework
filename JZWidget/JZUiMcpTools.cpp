@@ -46,7 +46,7 @@ static std::string windowIdText(JZWindow* w)
     if (!w)
         return std::string();
     char buf[32];
-    snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)(uintptr_t)w);
+    snprintf(buf, sizeof(buf), "0x%llx", (uint64_t)(uintptr_t)w);
     return std::string(buf);
 }
 
@@ -153,7 +153,7 @@ static bool parseKeyCode(const std::string& in, uint32_t& key)
     if (!s.empty() && (isdigit((unsigned char)s[0]) ||
         (s[0] == '0' && s.size() > 1 && (s[1] == 'X' || s[1] == 'x')))) {
         char* end = nullptr;
-        unsigned long v = strtoul(s.c_str(), &end, 0);
+        uint32_t v = strtoul(s.c_str(), &end, 0);
         if (end && *end == '\0' && v > 0 && v <= 0xFFFFFFFFu) {
             key = (uint32_t)v;
             return true;

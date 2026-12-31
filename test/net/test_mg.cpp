@@ -42,7 +42,7 @@ struct MgMulti
 
     int port = 9001;
     int runMs = 15000;
-    std::atomic<long long> sent{0};
+    std::atomic<int64_t> sent{0};
 
     struct mg_connection *clientConn = nullptr;
     struct mg_connection *serverConn = nullptr;
@@ -55,13 +55,13 @@ static std::chrono::steady_clock::time_point g_start;
 // 每 1s 打印一次吞吐, 结束算平均
 static void printTps()
 {
-    static long long last = 0;
+    static int64_t last = 0;
     static auto t0 = g_start;
     auto now = std::chrono::steady_clock::now();
     double dt = std::chrono::duration<double>(now - t0).count();
     if (dt >= 1.0)
     {
-        long long cur = g.sent.load();
+        int64_t cur = g.sent.load();
         double tps = (cur - last) / dt;
         printf("[tps] %lld  (%.0f/s)\n", cur, tps);
         fflush(stdout);

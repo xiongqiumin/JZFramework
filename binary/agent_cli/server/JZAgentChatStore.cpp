@@ -211,9 +211,9 @@ const char *kChatDbSchema =
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_endpoints_name ON endpoints(name) WHERE kind='node' AND name <> '';"
     "CREATE INDEX IF NOT EXISTS idx_endpoints_owner ON endpoints(agent_id);";
 
-long long nowMs()
+int64_t nowMs()
 {
-    return (long long)JZDateTime::currentMSecsSinceEpoch();
+    return (int64_t)JZDateTime::currentMSecsSinceEpoch();
 }
 
 JZChatMessage readMessage(const JZSqlQuery &q)
@@ -250,7 +250,7 @@ string jzChatNewId(const char *prefix)
     const int n = ++s_seq;
     char buf[64];
     snprintf(buf, sizeof(buf), "%s%lld-%d", prefix ? prefix : "",
-             (long long)JZDateTime::currentMSecsSinceEpoch(), n);
+             (int64_t)JZDateTime::currentMSecsSinceEpoch(), n);
     return string(buf);
 }
 
@@ -566,7 +566,7 @@ bool JZAgentChatStore::setUserSettings(const std::string &id, const std::string 
 //   · expiresAt=0 表示永不过期: 只有"重新登录(顶号)/退出/改密/删号"才会失效。
 // ---------------------------------------------------------------------------
 bool JZAgentChatStore::createSession(const std::string &tokenHash,
-                                     const std::string &userId, long long expiresAt)
+                                     const std::string &userId, int64_t expiresAt)
 {
     if (!m_db || tokenHash.empty() || userId.empty())
         return false;
@@ -675,7 +675,7 @@ int JZAgentChatStore::countUsers() const
 // 注册邀请
 // ---------------------------------------------------------------------------
 string JZAgentChatStore::createInvite(const std::string &code, const std::string &createdBy,
-                                      long long expiresAt)
+                                      int64_t expiresAt)
 {
     if (!m_db || code.empty())
         return string();
@@ -1466,7 +1466,7 @@ bool JZAgentChatStore::insertEndpoint(JZEndpoint &ep, std::string &error)
         error = "群聊库未打开";
         return false;
     }
-    const long long now = nowMs();
+    const int64_t now = nowMs();
     if (ep.createdAt <= 0)
         ep.createdAt = now;
     ep.updatedAt = now;
@@ -1688,7 +1688,7 @@ bool JZAgentChatStore::addMessage(JZChatMessage &msg, std::string &error)
 }
 
 vector<JZChatMessage> JZAgentChatStore::listMessages(const std::string &channelId,
-                                                     long long afterSeq, long long beforeSeq,
+                                                     int64_t afterSeq, int64_t beforeSeq,
                                                      int limit) const
 {
     vector<JZChatMessage> out;
@@ -1731,7 +1731,7 @@ vector<JZChatMessage> JZAgentChatStore::listMessages(const std::string &channelI
 // 按时刻倒着取聊天记录(bot 的 chat_history 工具): beforeMs 之前的最后 limit 条, 升序返回。
 // keyword 非空 = 正文 LIKE 过滤; excludeBotId 非空 = 排除这个 bot 自己的回复。
 vector<JZChatMessage> JZAgentChatStore::messagesBefore(const std::string &channelId,
-                                                       long long beforeMs, int limit,
+                                                       int64_t beforeMs, int limit,
                                                        const std::string &keyword,
                                                        const std::string &excludeBotId) const
 {
@@ -1846,7 +1846,7 @@ int JZAgentChatStore::messageCount(const std::string &channelId) const
 // ---------------------------------------------------------------------------
 // 未读游标 + 群最新消息
 // ---------------------------------------------------------------------------
-long long JZAgentChatStore::channelReadSeq(const std::string &channelId,
+int64_t JZAgentChatStore::channelReadSeq(const std::string &channelId,
                                            const std::string &userId) const
 {
     if (!m_db || channelId.empty() || userId.empty())
@@ -1862,7 +1862,7 @@ long long JZAgentChatStore::channelReadSeq(const std::string &channelId,
 }
 
 bool JZAgentChatStore::setChannelReadSeq(const std::string &channelId,
-                                         const std::string &userId, long long seq)
+                                         const std::string &userId, int64_t seq)
 {
     if (!m_db || channelId.empty() || userId.empty())
         return false;
@@ -1883,8 +1883,8 @@ bool JZAgentChatStore::setChannelReadSeq(const std::string &channelId,
     return q.isDone();
 }
 
-bool JZAgentChatStore::lastMessageOf(const std::string &channelId, long long &seq,
-                                     long long &createdAt) const
+bool JZAgentChatStore::lastMessageOf(const std::string &channelId, int64_t &seq,
+                                     int64_t &createdAt) const
 {
     seq = 0;
     createdAt = 0;
@@ -1939,7 +1939,7 @@ bool JZAgentChatStore::lastMessagePreview(const std::string &channelId, std::str
     return true;
 }
 
-bool JZAgentChatStore::unreadOf(const std::string &channelId, long long sinceSeq,
+bool JZAgentChatStore::unreadOf(const std::string &channelId, int64_t sinceSeq,
                                 const std::string &meId, int &unread, int &mentions) const
 {
     unread = 0;
@@ -1988,7 +1988,7 @@ bool JZAgentChatStore::createBot(const JZChatBot &b, string &error)
         error = "缺少 bot userId/name";
         return false;
     }
-    const long long now = nowMs();
+    const int64_t now = nowMs();
     // 同一个事务里建 users 行(role='bot', 无密码) + bots 行: 消息/成员/群状态都指向 users.id。
     if (!m_db->exec("BEGIN;"))
     {
@@ -2232,7 +2232,7 @@ bool JZAgentChatStore::upsertChannelState(const JZChatChannelState &st)
 }
 
 bool JZAgentChatStore::setChannelLastSeq(const std::string &channelId, const std::string &userId,
-                                         long long lastMsgSeq)
+                                         int64_t lastMsgSeq)
 {
     if (!m_db || channelId.empty() || userId.empty())
         return false;
@@ -2250,7 +2250,7 @@ bool JZAgentChatStore::setChannelLastSeq(const std::string &channelId, const std
 }
 
 bool JZAgentChatStore::setChannelCtxAt(const std::string &channelId, const std::string &userId,
-                                       long long atMs)
+                                       int64_t atMs)
 {
     if (!m_db || channelId.empty() || userId.empty())
         return false;
@@ -2403,7 +2403,7 @@ string JZAgentChatStore::createSchedule(const JZChatSchedule &s)
     JZChatSchedule in = s;
     if (in.id.empty())
         in.id = nextId("sch");
-    const long long now = nowMs();
+    const int64_t now = nowMs();
     in.createdAt = in.createdAt > 0 ? in.createdAt : now;
     in.updatedAt = now;
 
@@ -2500,7 +2500,7 @@ vector<JZChatSchedule> JZAgentChatStore::listSchedules(const std::string &channe
     return out;
 }
 
-vector<JZChatSchedule> JZAgentChatStore::listDueSchedules(long long nowMs, int limit) const
+vector<JZChatSchedule> JZAgentChatStore::listDueSchedules(int64_t nowMs, int limit) const
 {
     vector<JZChatSchedule> out;
     if (!m_db)
@@ -2519,8 +2519,8 @@ vector<JZChatSchedule> JZAgentChatStore::listDueSchedules(long long nowMs, int l
     return out;
 }
 
-bool JZAgentChatStore::markScheduleRun(const std::string &id, long long lastRunMs,
-                                       long long nextRunMs, const std::string &lastTaskId,
+bool JZAgentChatStore::markScheduleRun(const std::string &id, int64_t lastRunMs,
+                                       int64_t nextRunMs, const std::string &lastTaskId,
                                        const std::string &error)
 {
     if (!m_db || id.empty())

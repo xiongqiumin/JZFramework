@@ -139,7 +139,7 @@ static string stateFromResult(const string &status)
     return kStateUnknown;      // lost / 未知: 结果不确定, 不能当成 completed
 }
 
-static string isoTime(long long ms)
+static string isoTime(int64_t ms)
 {
     if (ms <= 0)
         return string();
@@ -250,25 +250,25 @@ static double chatPeakFactor()
 }
 
 // deepseek 计价(每百万 token 元): 输入未命中 0.50 / 命中 0.01 / 输出 2.00, 再乘高峰系数。
-static double chatCostCny(long long prompt, long long cached, long long completion, double factor)
+static double chatCostCny(int64_t prompt, int64_t cached, int64_t completion, double factor)
 {
     const double kInputUncached = 0.50, kInputCached = 0.01, kOutput = 2.00;
     if (cached > prompt)
         cached = prompt;
-    const long long uncached = prompt - cached;
+    const int64_t uncached = prompt - cached;
     return ((uncached * kInputUncached + cached * kInputCached + completion * kOutput) / 1e6) * factor;
 }
 
 // 单任务 token 总量 = 终态 usage 快照 + 历次 context_compress 事件(与脚本 usage_totals 同口径)。
-static void chatUsageTotals(const JZAgentTaskRecord &rec, long long &prompt, long long &cached,
-                            long long &completion)
+static void chatUsageTotals(const JZAgentTaskRecord &rec, int64_t &prompt, int64_t &cached,
+                            int64_t &completion)
 {
     prompt = cached = completion = 0;
     if (rec.usage.isObject())
     {
-        prompt = (long long)rec.usage.get("prompt_tokens", 0).asInt64();
-        cached = (long long)rec.usage.get("cached_tokens", 0).asInt64();
-        completion = (long long)rec.usage.get("completion_tokens", 0).asInt64();
+        prompt = (int64_t)rec.usage.get("prompt_tokens", 0).asInt64();
+        cached = (int64_t)rec.usage.get("cached_tokens", 0).asInt64();
+        completion = (int64_t)rec.usage.get("completion_tokens", 0).asInt64();
     }
     for (size_t i = 0; i < rec.events.size(); ++i)
     {
@@ -285,9 +285,9 @@ static void chatUsageTotals(const JZAgentTaskRecord &rec, long long &prompt, lon
             continue;
         if (!data.isObject())
             continue;
-        prompt += (long long)data.get("prompt_tokens", 0).asInt64();
-        cached += (long long)data.get("cached_tokens", 0).asInt64();
-        completion += (long long)data.get("completion_tokens", 0).asInt64();
+        prompt += (int64_t)data.get("prompt_tokens", 0).asInt64();
+        cached += (int64_t)data.get("cached_tokens", 0).asInt64();
+        completion += (int64_t)data.get("completion_tokens", 0).asInt64();
     }
 }
 
@@ -1244,7 +1244,7 @@ int JZAgentCliServer::deleteTask(const std::string &taskId)
     return 1;
 }
 
-int JZAgentCliServer::countSubmits(const string &userId, const string &origin, long long sinceMs) const
+int JZAgentCliServer::countSubmits(const string &userId, const string &origin, int64_t sinceMs) const
 {
     return m_taskStore.countSubmits(userId, origin, sinceMs);
 }
@@ -1706,7 +1706,7 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     if (r.modelName.empty() && m_llmConfigProvider)
         r.modelName = m_llmConfigProvider().selected;
 
-    r.startMs = r.statusMs = r.lastUserMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r.startMs = r.statusMs = r.lastUserMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
 
     // 请求里的 A2A Message 原样进 Task.history(补上 id / role / contextId)
     Json::Value msg = body.get("message", Json::Value(Json::objectValue));
@@ -1770,7 +1770,7 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
         return;
     ensureTaskDetail(*r);
     flushOpenSegment(r);        // 上一轮最后那段先落, 别和新一轮搅在一起
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
 
     r->prompt = messageText(body);            // 侧栏/日志显示最新一句
     if (body.isMember("lastMsgSeq"))
@@ -1854,7 +1854,7 @@ void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result
     r->usageTurn = taskUsageTurn(*r);
     // 计费: 任务完成算一次 —— token 总量(终态 usage + 历次 context_compress) + 用户请求数 + 成本。
     {
-        long long p = 0, c = 0, o = 0;
+        int64_t p = 0, c = 0, o = 0;
         chatUsageTotals(*r, p, c, o);
         int requests = 0;
         for (size_t i = 0; i < r->events.size(); ++i)
@@ -1876,7 +1876,7 @@ void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result
         b["requests"] = requests;
         r->billing = b;
     }
-    r->endMs = r->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r->endMs = r->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
 
     // A2A: 结果放 Artifact, 不要用 Message 传输出
     if (!reply.empty())
@@ -1929,7 +1929,7 @@ void JZAgentCliServer::finishVerifyChild(const string &parentTaskId, const strin
         if (!c)
             continue;
         c->state = parentState;
-        c->endMs = c->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+        c->endMs = c->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         Json::Value tail(Json::objectValue);
         tail["state"] = c->state;
         appendTaskEvent(c, "task_end", tail);
@@ -1950,7 +1950,7 @@ void JZAgentCliServer::recordFail(const string &taskId, const string &state, con
     flushOpenSegment(r);
     r->state = state;
     r->error = error;
-    r->endMs = r->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r->endMs = r->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     Json::Value tail(Json::objectValue);
     tail["state"] = state;
     tail["error"] = error;
@@ -1975,7 +1975,7 @@ void JZAgentCliServer::flushOpenSegment(TaskRecord *r)
     e["data"] = d;
     r->events.push_back(toJsonLine(e));
     r->lastEventType = r->openKind;
-    r->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     r->openKind.clear();
     r->openText.clear();
     r->openAt = 0;
@@ -2019,7 +2019,7 @@ void JZAgentCliServer::appendTaskEvent(TaskRecord *r, const string &type, const 
     e["data"] = data;
     r->events.push_back(toJsonLine(e));
     r->lastEventType = type;
-    r->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     // ⚠ payloadJson 是"落盘快照"的缓存; 事件一变就让快照失效, 否则 upsert() 会写旧快照
     r->payloadJson.clear();
 }

@@ -364,7 +364,7 @@ private:
     // 逻辑帧耗时监控 (偶发卡住 = 某帧爆了 -> 固定定时器追不上 -> stopLogic)
     double m_maxFrameMs = 0;
     double m_frameSumMs = 0;
-    long long m_frameCount = 0;
+    int64_t m_frameCount = 0;
     int m_slowFrames = 0;
     // 逻辑拍间隔监控: gap 大而 update 很快 => 消息循环被别的东西占着 (渲染/拖窗口),
     // 不是玩法算得慢。这是"固定定时器追不上"的两种截然不同的根因。

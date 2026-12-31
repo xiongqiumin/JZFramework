@@ -41,7 +41,7 @@ static std::string makeName(const char *tag, const char *ext)
 {
     char path[MAX_PATH] = { 0 };
     snprintf(path, sizeof(path), "%s\\%s_%lu%s", crashDir().c_str(), tag,
-             (unsigned long)GetCurrentProcessId(), ext);
+             (uint32_t)GetCurrentProcessId(), ext);
     return std::string(path);
 }
 
@@ -59,7 +59,7 @@ static std::string rawStack()
     {
         HMODULE mod = nullptr;
         char name[MAX_PATH] = "?";
-        unsigned long long off = (unsigned long long)frames[i];
+        uint64_t off = (uint64_t)frames[i];
         if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                (LPCSTR)frames[i], &mod) && mod)
@@ -68,7 +68,7 @@ static std::string rawStack()
             const char *base = strrchr(name, '\\');
             if (base)
                 memmove(name, base + 1, strlen(base + 1) + 1);
-            off = (unsigned long long)frames[i] - (unsigned long long)mod;
+            off = (uint64_t)frames[i] - (uint64_t)mod;
         }
         snprintf(line, sizeof(line), "#%-2d %s+0x%llX\n", i, name, off);
         out += line;
@@ -145,13 +145,13 @@ static std::string buildStack(EXCEPTION_POINTERS *info)
             if (base)
                 file = base + 1;
             snprintf(line, sizeof(line), "#%-2d 0x%016llX %s+0x%llX  (%s:%lu)\n",
-                     i, (unsigned long long)addr, name, (unsigned long long)disp,
-                     file, (unsigned long)srcLine.LineNumber);
+                     i, (uint64_t)addr, name, (uint64_t)disp,
+                     file, (uint32_t)srcLine.LineNumber);
         }
         else
         {
             snprintf(line, sizeof(line), "#%-2d 0x%016llX %s+0x%llX\n",
-                     i, (unsigned long long)addr, name, (unsigned long long)disp);
+                     i, (uint64_t)addr, name, (uint64_t)disp);
         }
         out += line;
     }
@@ -223,7 +223,7 @@ void JZCrashReportSignalHandler(int sig)
     snprintf(head, sizeof(head), "code=0x%08X addr=%p thread=%lu",
              rec ? (unsigned int)rec->ExceptionCode : 0,
              rec ? (void *)rec->ExceptionAddress : nullptr,
-             (unsigned long)GetCurrentThreadId());
+             (uint32_t)GetCurrentThreadId());
     report.msg = head;
     report.stack = buildStack(info);
 

@@ -65,12 +65,12 @@ size_t JZPlatformWrapperEsp32::fwrite(const void *buf, size_t size, void *fp)
     return ::fwrite(buf, 1, size, (FILE*)fp);
 }
 
-int JZPlatformWrapperEsp32::fseek(void *fp, long pos, int origin)
+int JZPlatformWrapperEsp32::fseek(void *fp, int32_t pos, int origin)
 {
     return ::fseek((FILE*)fp, pos, origin);
 }
 
-long JZPlatformWrapperEsp32::ftell(void *fp)
+int32_t JZPlatformWrapperEsp32::ftell(void *fp)
 {
     return ::ftell((FILE*)fp);
 }

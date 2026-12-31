@@ -65,7 +65,7 @@ std::string tsLiteral(const Json::Value& v)
         double d = v.asDouble();
         if (d == std::floor(d) && !std::isinf(d) && !std::isnan(d)) {
             std::ostringstream oss;
-            oss << (long long)d;
+            oss << (int64_t)d;
             return oss.str();
         }
         std::ostringstream oss;

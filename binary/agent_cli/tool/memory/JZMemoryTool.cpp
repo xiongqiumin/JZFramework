@@ -388,8 +388,8 @@ void JZMemoryTool::call(const ToolCall &params)
             // 这一次"什么才算关键"的取舍, 比继续往上堆有价值。
             string raw;
             readRaw(file, raw);
-            long long hard = (long long)m_maxBytes * 4;
-            if ((long long)raw.size() > hard)
+            int64_t hard = (int64_t)m_maxBytes * 4;
+            if ((int64_t)raw.size() > hard)
             {
                 finish(params, false, "记忆文件已 " + to_string(raw.size()) + " 字节, 超过上限 " +
                                           to_string(hard) + " 字节。请先 read, 再用 memory replace "

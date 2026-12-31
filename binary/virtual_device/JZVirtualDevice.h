@@ -376,7 +376,7 @@ private:
     // 这个摘要没变 ⇒ "世界没动" ⇒ 增量结果与整屏结果必须逐像素一致 (否则就是漏画)。
     // ⚠ 它必须与 takeDirtyRects 读的输入保持一致: 少列一样, verifyCompose 就会把"世界动了"
     //   误判成"没动"、把正常差异报成 bug (反之多列只让它更保守 ⇒ 更容易判"不可判")。
-    std::vector<long long> stateSignature() const;
+    std::vector<int64_t> stateSignature() const;
     // 画布 -> 对外那一帧 (RGBA8888, 物理像素)。**只主线程**能做 (画布的主人; 别人做会失败并留下空图)。
     void snapshotDesktopImage();
     void setScaleValue(float scale);    // setScale / setHostScale 的共同真身 (不做"谁设的"判断)
@@ -395,7 +395,7 @@ private:
     // 主线程可能正拿着它等这个进程(投递输入是同步 RPC), 抢了就是死锁。
     mutable std::mutex m_outputMutex;
     std::deque<std::string> m_outputs;     // 最近 kOutputLines 行 (超了从头弹)
-    long long m_outputTotal = 0;           // 累计产生过的行数 (含已被挤掉的)
+    int64_t m_outputTotal = 0;           // 累计产生过的行数 (含已被挤掉的)
     // **一个节拍预算**: 上一次合成的时刻(帧时钟与"别的线程唤醒"共用)。
     //   谁先到都记同一笔 ⇒ 两个来源叠加也超不过 ~1000/kComposeMs 拍/秒(不会像各管各的那样翻倍)。
     //   ⚠ 原子而非锁: 唤醒那条路径必须无锁(进程线程推帧时主线程可能正等它)。
@@ -409,7 +409,7 @@ private:
     bool m_dirtyAll = true;                    // 首次 / 底色 / 画布重建: 整屏重画
     std::vector<JZVirtualWindow*> m_painted;   // 上次合成时画的窗口表(z 序; 判增删/层序变化)
     JZVirtualWindow* m_paintedActive = nullptr; // 上次合成时的活动窗口 (标题栏配色随它变)
-    std::vector<long long> m_chromeSig;        // 任务栏/开始菜单的输入摘要 (悬停/菜单项数; 标题另算)
+    std::vector<int64_t> m_chromeSig;        // 任务栏/开始菜单的输入摘要 (悬停/菜单项数; 标题另算)
     // 合成/快照耗时与脏块数: 给 /api/desktop 看 —— 用来核"合成真的便宜了没有", 别凭感觉。
     double m_lastComposeMs = 0.0;
     double m_lastSnapshotMs = 0.0;

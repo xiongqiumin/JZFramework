@@ -108,7 +108,7 @@ public:
     // 更早的对话由它按需回查 —— 数据在 chat.db, 所以由聊天模块组回包。
     // beforeMs<=0 = 从现在往前; keyword 空 = 不过滤; excludeBotId 非空 = 排除 bot 自己的回复。
     void onCliChatHistoryReq(uint64_t conn, const std::string &reqId,
-                             const std::string &channelId, long long beforeMs, int limit,
+                             const std::string &channelId, int64_t beforeMs, int limit,
                              const std::string &keyword, const std::string &excludeBotId);
     // cli 回传的插队未命中: taskId -> 待补的文本(任务终态后 recordContinue 补上, 不丢弃)
     void onHubTaskInputMiss(const std::string &taskId, const std::string &text);
@@ -208,7 +208,7 @@ private:
     // 新鲜度窗口就是拿它算的: 之后隔超过 chat.contextFreshHours 才有人说话, 这一代就算过期。
     // atMs<=0 = 用当前时刻。只在派活**成功**后调(没派出去就不该刷新这一代的新鲜度)。
     void chatMarkContextUsed(const std::string &channelId, const std::string &userId,
-                             long long atMs = 0) const;
+                             int64_t atMs = 0) const;
     // 这一代上下文是否已经"过期": 距它对应的最后一条群消息超过 chat.contextFreshHours
     // 就过期 → 下一次派活起一代**全新**上下文(旧代文件保留, 不做压缩)。
     //   过期判定与换代的唯一出口, chatDispatchMentions / fireSchedule 都走 chatContextIdFor,
@@ -218,7 +218,7 @@ private:
     void chatLoadMembers(const std::string &spaceId);
     // 群被解散后清掉"按 channelId 分键"的进程内缓存
     void chatForgetChannel(const std::string &channelId, const std::string &spaceId);
-    long long chatLastDispatchSeq(const std::string &channelId, const std::string &userId) const;
+    int64_t chatLastDispatchSeq(const std::string &channelId, const std::string &userId) const;
     // 群聊同 bot 复用 taskId: 在跑→插队, 空闲→接着说, 无→新建
     std::string chatTaskIdFor(const std::string &channelId, const std::string &userId);
     // 群聊 bot 打断的统一入口(右栏右键 / 输入框 /stop 共用, 不要各写一份)
@@ -226,9 +226,9 @@ private:
                          const std::string &mode, const std::string &byUserId,
                          const std::string &text, std::string &error);
     // 简化版 rrule → 下次触发时刻(epoch ms); 非法/已过期返回 0 并填 error
-    static long long nextScheduleRunMs(const std::string &specJson, long long fromMs,
+    static int64_t nextScheduleRunMs(const std::string &specJson, int64_t fromMs,
                                        std::string &error);
-    void fireSchedule(JZChatSchedule &sch, long long nowMs);
+    void fireSchedule(JZChatSchedule &sch, int64_t nowMs);
     Json::Value scheduleJson(const JZChatSchedule &s) const;
 
     // ---- 进程内状态(按 channelId / taskId 分键, 群被解散或任务收尾时清) ----
@@ -236,13 +236,13 @@ private:
     struct ChatRun
     {
         std::string taskId, channelId, spaceId, botKey, agentId, botName, text;
-        long long startedAt = 0;
-        long long lastTypingMs = 0;
+        int64_t startedAt = 0;
+        int64_t lastTypingMs = 0;
         bool failed = false;
         std::string contextFailed;   // 上下文压缩失败原因(非空 = 需要管理员干预)
         // 已被"停止执行"(右键成员列表): 已给 cli 发过 TaskCancel, 等终态收尾。
         bool stopping = false;
-        long long stopAt = 0;
+        int64_t stopAt = 0;
     };
     std::map<std::string, ChatRun> m_chatRuns;
     // 这一轮是不是"被打断的": taskId -> interrupted / timeout。收尾时写进消息的 status 列。
@@ -251,7 +251,7 @@ private:
     // 已发过单轮超时提示的任务(同一任务只提示一次)
     std::set<std::string> m_turnTimeoutNotified;
     // 兜底已经收过尾、但任务本身还没终态的 taskId -> 收尾时间(避免同一轮落出两条消息)
-    std::map<std::string, long long> m_chatClosedTasks;
+    std::map<std::string, int64_t> m_chatClosedTasks;
     // 群聊 bot 健康状态: key = channelId+\x1f+botKey; 压缩失败后 bot 无法服务, 需管理员干预
     struct ChatBotHealth
     {
@@ -265,7 +265,7 @@ private:
     // 群聊上下文当前代: key = channelId+\x1f+agentId+\x1f+botId, value = 当前 ctxId(带 -e<N>)
     std::map<std::string, std::string> m_chatCtxCurrent;
     // 群聊派活游标: 同上键, value = 上次 @ 时已随提交带给 cli 的群消息 seq
-    std::map<std::string, long long> m_chatLastDispatchSeq;
+    std::map<std::string, int64_t> m_chatLastDispatchSeq;
     // 群聊同 bot 复用 taskId: key = channelId+\x1f+botKey, value = 该链当前任务 taskId
     std::map<std::string, std::string> m_chatTaskIdCurrent;
     // bot 互派: 唤醒父 bot 的状态(幂等 + 重试队列)已搬到 JZTaskService

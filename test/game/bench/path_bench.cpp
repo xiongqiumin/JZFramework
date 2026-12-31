@@ -125,7 +125,7 @@ void runCase(int index, const Case& c, size_t previousPeakKB)
 
     const MemSample mem = sampleMem();
     const size_t dPeak = mem.peakKB > previousPeakKB ? mem.peakKB - previousPeakKB : 0;
-    const long long dPriv = (long long)mem.privKB - (long long)before.privKB;
+    const int64_t dPriv = (int64_t)mem.privKB - (int64_t)before.privKB;
     std::printf("%2d %-22s %6d %5d %9.3f %9.3f %6zu %9lld %9zu\n",
                 index, c.name, c.n * c.n, c.reps, best, total / c.reps,
                 pathSize, dPriv, dPeak);

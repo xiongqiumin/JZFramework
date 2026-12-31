@@ -261,7 +261,7 @@ struct JZCameraDriverDShow::Impl
         HRESULT hr = CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&graph));
         if (FAILED(hr) || !graph)
         {
-            jzWarning() << "JZCameraDriverDShow: create FilterGraph failed, hr=" << (long)hr;
+            jzWarning() << "JZCameraDriverDShow: create FilterGraph failed, hr=" << (int32_t)hr;
             return false;
         }
 
@@ -307,7 +307,7 @@ struct JZCameraDriverDShow::Impl
         hr = CoCreateInstance(sampleGrabberClsid(), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&grabberFilter));
         if (FAILED(hr) || FAILED(static_cast<IUnknown *>(grabberFilter.Get())->QueryInterface(IID_PPV_ARGS(&grabber))) || !grabber)
         {
-            jzWarning() << "JZCameraDriverDShow: create SampleGrabber failed, hr=" << (long)hr;
+            jzWarning() << "JZCameraDriverDShow: create SampleGrabber failed, hr=" << (int32_t)hr;
             releaseGraph();
             return false;
         }
@@ -322,7 +322,7 @@ struct JZCameraDriverDShow::Impl
         hr = CoCreateInstance(nullRendererClsid(), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&nullRenderer));
         if (FAILED(hr) || !nullRenderer)
         {
-            jzWarning() << "JZCameraDriverDShow: create NullRenderer failed, hr=" << (long)hr;
+            jzWarning() << "JZCameraDriverDShow: create NullRenderer failed, hr=" << (int32_t)hr;
             releaseGraph();
             return false;
         }
@@ -400,7 +400,7 @@ bool JZCameraDriverDShow::init(const Config &cfg)
     d->comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (!d->comOk())
     {
-        jzWarning() << "JZCameraDriverDShow: CoInitializeEx failed, hr=" << (long)d->comHr;
+        jzWarning() << "JZCameraDriverDShow: CoInitializeEx failed, hr=" << (int32_t)d->comHr;
         return false;
     }
     d->ownerThread = std::this_thread::get_id();
@@ -488,7 +488,7 @@ std::vector<JZCameraDriver::Resolution> JZCameraDriverDShow::supportedResolution
                 {
                     std::sort(list.begin(), list.end(),
                               [](const Resolution &a, const Resolution &b) {
-                                  return (long long)a.width * a.height < (long long)b.width * b.height;
+                                  return (int64_t)a.width * a.height < (int64_t)b.width * b.height;
                               });
                     return list;
                 }

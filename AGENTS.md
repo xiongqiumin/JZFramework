@@ -12,3 +12,7 @@ python tools/jz_scan_secrets.py
 
 新增文件里不要写本机绝对路径，真实端点/模型名/令牌。
 
+## 整数类型一律用固定宽度，不用 long / long long
+
+新代码不用 long / long long 用 int32_t/int64_t 替代.
+

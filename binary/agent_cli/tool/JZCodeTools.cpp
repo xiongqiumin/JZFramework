@@ -648,14 +648,14 @@ static string workspaceRelPath(ICodeToolHost *host, const string &abs)
 struct SearchStat
 {
     int files = 0;         // 真正读过并搜索过的文件数
-    long long bytes = 0;   // 累计读入的字节数
+    int64_t bytes = 0;   // 累计读入的字节数
     int skipped = 0;       // 因过大 / 二进制 / 读取失败被跳过的文件数
     bool stopped = false;  // 是否因扫描预算(max_files / maxBytes)触顶提前停止
 };
 
 static void searchInDir(const string &absDir, const string &relBase, const string &pattern,
                         const vector<string> &fileFilters, bool caseSensitive, const JZRegExp *regexp,
-                        int maxResults, int maxFiles, long long maxBytes,
+                        int maxResults, int maxFiles, int64_t maxBytes,
                         vector<string> &out, SearchStat &stat, ICodeToolHost *host)
 {
     if (stat.stopped || (int)out.size() >= maxResults)
@@ -711,7 +711,7 @@ static void searchInDir(const string &absDir, const string &relBase, const strin
             continue;
         }
 
-        stat.bytes += (long long)content.size();
+        stat.bytes += (int64_t)content.size();
         vector<string> lines = readLines(content);
         string needle = caseSensitive ? pattern : str_toLower(pattern);
         for (int i = 0; i < (int)lines.size(); i++)
@@ -768,7 +768,7 @@ void JZSearchContextTool::call(const ToolCall &params)
     int maxFiles = params.params.get("max_files", 1000).asInt();
     if (maxFiles < 1)
         maxFiles = 1000;
-    long long maxBytes = 64LL * 1024 * 1024;   // 单次搜索最多扫描约 64MB 文件内容，避免大仓库卡死
+    int64_t maxBytes = 64LL * 1024 * 1024;   // 单次搜索最多扫描约 64MB 文件内容，避免大仓库卡死
 
     // 正则只编译一次(顺带校验): 写错的正则要明确报错, 不能静默变成"没有匹配"
     JZRegExp reg;
@@ -836,7 +836,7 @@ void JZSearchContextTool::call(const ToolCall &params)
             return;
         }
         stat.files = 1;
-        stat.bytes = (long long)content.size();
+        stat.bytes = (int64_t)content.size();
 
         string needle = caseSensitive ? pattern : str_toLower(pattern);
         vector<string> lines = readLines(content);

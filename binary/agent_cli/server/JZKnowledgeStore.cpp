@@ -317,7 +317,7 @@ namespace {
 int insertDoc(JZSqlDatabase *db, const string &kind, const string &title,
               const string &source, const string &url, const string &body, string &error)
 {
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
 
     JZSqlQuery ins;
     if (!ins.prepare(*db, "INSERT INTO kb_doc(kind,title,source,url,body,chars,created_at,updated_at)"

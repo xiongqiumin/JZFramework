@@ -939,7 +939,7 @@ Json::Value JZAgentModule::projectsJson() const
     {
         std::string rootDir;
         bool online = false;
-        std::map<std::string, std::pair<long long, int>> dirs;   // path -> (最近使用, 次数)
+        std::map<std::string, std::pair<int64_t, int>> dirs;   // path -> (最近使用, 次数)
     };
     std::map<std::string, Agg> aggs;
 

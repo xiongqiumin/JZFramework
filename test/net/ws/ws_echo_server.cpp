@@ -56,7 +56,7 @@ int main(int argc, char *argv[])
     int echoes = 0;
     connect(&server.sigAccept, &server, [&](uint64_t id) {
         accepts++;
-        printf("[server] accept conn=%llu\n", (unsigned long long)id);
+        printf("[server] accept conn=%llu\n", (uint64_t)id);
         fflush(stdout);
     });
     connect(&server.sigPacketReceive, &server, [&](uint64_t id, JZNetPackPtr p) {
@@ -66,12 +66,12 @@ int main(int argc, char *argv[])
             return;
         }
         echoes++;
-        printf("[server] echo #%d conn=%llu\n", echoes, (unsigned long long)id);
+        printf("[server] echo #%d conn=%llu\n", echoes, (uint64_t)id);
         fflush(stdout);
         server.sendPacket(id, p.get());   // 原样回声
     });
     connect(&server.sigDisconnected, &server, [&](uint64_t id) {
-        printf("[server] disconnected conn=%llu\n", (unsigned long long)id);
+        printf("[server] disconnected conn=%llu\n", (uint64_t)id);
         fflush(stdout);
     });
 

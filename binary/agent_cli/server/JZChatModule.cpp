@@ -63,7 +63,7 @@ void JZChatModule::chatOpenRun(const string &taskId, const string &channelId,
     run.botKey = botKey;
     run.agentId = agentId;
     run.botName = botName;
-    run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+    run.startedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     m_chatRuns[taskId] = run;
 }
 
@@ -116,7 +116,7 @@ static string jsonQuoteUtf8(const string &s)
 // 群聊历史 -> 结构化文本: 时间相近的发言归为一段, 段头给时间范围,
 // 段内每条一行 JSON(带 user/content), 不同用户各自一条, 模型能按人/按时间读。
 // 相邻两条间隔 <= 1 小时算同一段; 超过就另起一段(纯时间空档不给标记, 空档本身没信息)。
-static const long long kChatHistoryGroupGapMs = 60 * 60 * 1000;
+static const int64_t kChatHistoryGroupGapMs = 60 * 60 * 1000;
 
 // 一条群消息最多挂几个音视频附件。与图片的 8 张同量级但不求一致:
 // 音视频是"大件", 一条消息挂太多既没意义(界面上一堆播放器)也无从一次说完。
@@ -182,8 +182,8 @@ static string formatChatHistory(const vector<JZChatMessage> &msgs,
                msgs[end].createdAt - msgs[end - 1].createdAt <= kChatHistoryGroupGapMs)
             ++end;
 
-        const long long from = msgs[begin].createdAt;
-        const long long to = msgs[end - 1].createdAt;
+        const int64_t from = msgs[begin].createdAt;
+        const int64_t to = msgs[end - 1].createdAt;
         // 段头到秒: 群聊里"我回复前后"常常落在同一分钟, 只给分钟就分不出先后。
         const string fromText = from > 0
             ? JZDateTime::fromMSecsSinceEpoch(from).toString("yyyy-MM-dd HH:mm:ss")
@@ -231,7 +231,7 @@ static string chatDayKey()
 }
 
 // 今天本地 0 点(epoch ms): 群聊配额按任务 start_ms >= 今天算。
-static long long chatDayStartMs()
+static int64_t chatDayStartMs()
 {
     time_t t = time(nullptr);
     struct tm tmv;
@@ -242,7 +242,7 @@ static long long chatDayStartMs()
 #endif
     tmv.tm_sec = tmv.tm_min = tmv.tm_hour = 0;
     const time_t start = mktime(&tmv);
-    return (long long)start * 1000;
+    return (int64_t)start * 1000;
 }
 
 // ---- 与 JZAgentHttpServer.cpp 里同名的几个内部 helper ----
@@ -387,7 +387,7 @@ static string attachmentPromptSuffix(const string &attachmentsJson)
         if (dur > 0)
             snprintf(durBuf, sizeof(durBuf), ", 时长 %.1f 秒", dur);
         char sizeBuf[64] = {0};
-        const long long sz = a.get("size", (Json::Int64)0).asInt64();
+        const int64_t sz = a.get("size", (Json::Int64)0).asInt64();
         if (sz > 0)
             snprintf(sizeBuf, sizeof(sizeBuf), ", %.1f MB", (double)sz / (1024.0 * 1024.0));
         out += "\n  " + to_string((int)i + 1) + ". " + label + ": " + a.get("path", "").asString() +
@@ -792,7 +792,7 @@ void JZChatModule::onApiAdminInvites(JZHttpServerClient *client, const JZHttpReq
 
     if (req.methodString() == "GET")
     {
-        const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+        const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         Json::Value arr(Json::arrayValue);
         vector<JZChatInvite> invs = m_ctx->chat->listInvites(100);
         for (auto &inv : invs)
@@ -826,8 +826,8 @@ void JZChatModule::onApiAdminInvites(JZHttpServerClient *client, const JZHttpReq
     }
     // expiresDays: 0 = 永不过期; 默认 7 天。一次性使用, 用掉即作废。
     const int days = body.get("expiresDays", 7).asInt();
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
-    const long long expiresAt = days > 0 ? now + (long long)days * 86400000LL : 0;
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t expiresAt = days > 0 ? now + (int64_t)days * 86400000LL : 0;
 
     const string code = jzAuthRandomToken(16);   // 32 位十六进制
     if (m_ctx->chat->createInvite(code, m_srv->auth()->sessionOf(req).userId, expiresAt).empty())
@@ -897,7 +897,7 @@ void JZChatModule::onApiAuthRegister(JZHttpServerClient *client, const JZHttpReq
         respondJson(client, req, 400, Json::Value("邀请链接已被使用"));
         return;
     }
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     if (inv.expiresAt > 0 && now > inv.expiresAt)
     {
         respondJson(client, req, 400, Json::Value("邀请链接已过期"));
@@ -1360,7 +1360,7 @@ void JZChatModule::onApiAdminBots(JZHttpServerClient *client, const JZHttpReques
         static int s_seq = 0;
         b.userId = userId;
         if (b.userId.empty())
-            b.userId = "b" + std::to_string((long long)JZDateTime::currentMSecsSinceEpoch()) +
+            b.userId = "b" + std::to_string((int64_t)JZDateTime::currentMSecsSinceEpoch()) +
                        "-" + std::to_string(++s_seq);
         b.createdBy = req.header("X-JZ-User");
     }
@@ -1713,13 +1713,13 @@ void JZChatModule::onApiAdminBilling(JZHttpServerClient *client, const JZHttpReq
     vector<JZAgentTaskRecord> recs;
     m_ctx->cliLink->loadBillingRows(recs);
     const string dayKey = chatDayKey();
-    const long long dayStart = chatDayStartMs();
+    const int64_t dayStart = chatDayStartMs();
 
     struct UserAgg
     {
         std::string userId;
         int todayCount = 0, totalCount = 0, requests = 0;
-        long long prompt = 0, cached = 0, completion = 0;
+        int64_t prompt = 0, cached = 0, completion = 0;
         double cost = 0;
     };
     map<string, UserAgg> agg;
@@ -1738,9 +1738,9 @@ void JZChatModule::onApiAdminBilling(JZHttpServerClient *client, const JZHttpReq
         if (r.billing.isObject())
         {
             a.requests += (int)r.billing.get("requests", 0).asInt();
-            a.prompt += (long long)r.billing.get("prompt", 0).asInt64();
-            a.cached += (long long)r.billing.get("cached", 0).asInt64();
-            a.completion += (long long)r.billing.get("completion", 0).asInt64();
+            a.prompt += (int64_t)r.billing.get("prompt", 0).asInt64();
+            a.cached += (int64_t)r.billing.get("cached", 0).asInt64();
+            a.completion += (int64_t)r.billing.get("completion", 0).asInt64();
             a.cost += r.billing.get("cost", 0.0).asDouble();
         }
         else if (today)
@@ -1986,8 +1986,8 @@ bool JZChatModule::chatContextStale(const string &channelId, const string &userI
     JZChatChannelState st;
     if (!m_ctx->chat->getChannelState(channelId, userId, st) || st.ctxAt <= 0)
         return false;
-    const long long ageMs = (long long)JZDateTime::currentMSecsSinceEpoch() - st.ctxAt;
-    return ageMs > (long long)hours * 60 * 60 * 1000;
+    const int64_t ageMs = (int64_t)JZDateTime::currentMSecsSinceEpoch() - st.ctxAt;
+    return ageMs > (int64_t)hours * 60 * 60 * 1000;
 }
 
 // 群聊上下文当前代 ctxId: 同一代内所有 @bot 复用(连续会话)。
@@ -2032,8 +2032,8 @@ string JZChatModule::chatContextIdFor(const string &channelId, const string &use
 
     // 老数据兜底: 任务记录里该链最新一条 chat 任务的 contextId
     string latest;
-    long long lastMs = 0;
-    long long latestSeq = 0;
+    int64_t lastMs = 0;
+    int64_t latestSeq = 0;
     vector<JZAgentTaskRecord> recs;
     m_ctx->cliLink->loadBillingRows(recs);
     for (size_t i = 0; i < recs.size(); ++i)
@@ -2103,7 +2103,7 @@ string JZChatModule::chatCurrentCtxId(const string &channelId, const string &use
         return st.ctxId;
 
     string latest;
-    long long lastMs = 0;
+    int64_t lastMs = 0;
     vector<JZAgentTaskRecord> recs;
     m_ctx->cliLink->loadBillingRows(recs);
     for (size_t i = 0; i < recs.size(); ++i)
@@ -2126,7 +2126,7 @@ string JZChatModule::chatCurrentCtxId(const string &channelId, const string &use
 }
 
 // 该链上次派活时已随提交带给 cli 的群消息 seq(0 = 还没派过, 从最早就开始补)。
-long long JZChatModule::chatLastDispatchSeq(const string &channelId, const string &userId) const
+int64_t JZChatModule::chatLastDispatchSeq(const string &channelId, const string &userId) const
 {
     const string key = channelId + "\x1f" + userId;
     auto it = m_chatLastDispatchSeq.find(key);
@@ -2159,7 +2159,7 @@ std::string JZChatModule::chatTaskIdFor(const string &channelId, const string &u
     }
 
     string latest;
-    long long lastMs = 0;
+    int64_t lastMs = 0;
     vector<JZAgentTaskRecord> recs;
     m_ctx->cliLink->loadBillingRows(recs);
     for (size_t i = 0; i < recs.size(); ++i)
@@ -2201,7 +2201,7 @@ string JZChatModule::chatResetContextEpoch(const string &channelId, const string
     // 看到旧 prompt 反复嵌套。空串是"已重置, 别再从任务记录恢复旧链"的哨兵。
     m_chatTaskIdCurrent[channelId + "\x1f" + userId] = string();
     // 派活游标也要跟上: 否则新上下文会把它之前的群消息(含 bot 自己的旧回复)再当背景带一遍。
-    long long lastSeq = 0;
+    int64_t lastSeq = 0;
     if (m_ctx->chat)
     {
         vector<JZChatMessage> latest = m_ctx->chat->listMessages(channelId, -1, 0, 1);
@@ -2293,7 +2293,7 @@ bool JZChatModule::chatAgentInDm(const string &channelId, const string &agentId)
 // 刷新这一代上下文的"新鲜度": 记下本轮看到的最后一条群消息时刻。
 // 只更 ctx_at, 不碰 task_id / ctx_id / last_msg_seq —— 那几项由派活/重置各自维护。
 void JZChatModule::chatMarkContextUsed(const string &channelId, const string &userId,
-                                       long long atMs) const
+                                       int64_t atMs) const
 {
     if (!m_ctx->chat || channelId.empty() || userId.empty())
         return;
@@ -2430,12 +2430,12 @@ Json::Value JZChatModule::chatConversationJson(const JZChatChannel &c,
                                                     const string &meId) const
 {
     Json::Value cj = channelJson(c);
-    long long lastSeq = 0, lastAt = 0;
+    int64_t lastSeq = 0, lastAt = 0;
     m_ctx->chat->lastMessageOf(c.id, lastSeq, lastAt);
-    const long long readSeq = m_ctx->chat->channelReadSeq(c.id, meId);
+    const int64_t readSeq = m_ctx->chat->channelReadSeq(c.id, meId);
     int unread = 0, mentions = 0;
     m_ctx->chat->unreadOf(c.id, readSeq, meId, unread, mentions);
-    const long long sortAt = lastAt > 0 ? lastAt : c.createdAt;
+    const int64_t sortAt = lastAt > 0 ? lastAt : c.createdAt;
     cj["messageCount"] = m_ctx->chat->messageCount(c.id);
     cj["lastSeq"] = (Json::Int64)lastSeq;
     cj["lastAt"] = (Json::Int64)sortAt;
@@ -2492,7 +2492,7 @@ void JZChatModule::onApiChannels(JZHttpServerClient *client, const JZHttpRequest
     if (req.methodString() == "GET")
     {
         // 侧栏顺序 = 最后一条消息倒序(活跃的会话浮上来); 没有消息的按创建时间往后排。
-        vector<pair<long long, Json::Value> > flat;
+        vector<pair<int64_t, Json::Value> > flat;
         Json::Value out(Json::arrayValue);
         vector<JZChatSpace> spaces = s.isAdmin() ? m_ctx->chat->listSpaces() : m_ctx->chat->spacesOfUser(s.userId);
         set<string> seen;      // 同一个会话只出一条(单聊不走 spaces 那一路, 这里只是兜底去重)
@@ -2501,7 +2501,7 @@ void JZChatModule::onApiChannels(JZHttpServerClient *client, const JZHttpRequest
             Json::Value o = spaceJson(sp);
             Json::Value chs(Json::arrayValue);
             vector<JZChatChannel> cs = m_ctx->chat->listChannels(sp.id);
-            vector<pair<long long, Json::Value> > items;
+            vector<pair<int64_t, Json::Value> > items;
             for (auto &c : cs)
             {
                 if (c.isDm())
@@ -2512,8 +2512,8 @@ void JZChatModule::onApiChannels(JZHttpServerClient *client, const JZHttpRequest
                     flat.push_back(make_pair(cj["lastAt"].asInt64(), cj));
             }
             std::stable_sort(items.begin(), items.end(),
-                             [](const pair<long long, Json::Value> &a,
-                                const pair<long long, Json::Value> &b) { return a.first > b.first; });
+                             [](const pair<int64_t, Json::Value> &a,
+                                const pair<int64_t, Json::Value> &b) { return a.first > b.first; });
             for (auto &it : items)
                 chs.append(it.second);
             o["channels"] = chs;
@@ -2533,8 +2533,8 @@ void JZChatModule::onApiChannels(JZHttpServerClient *client, const JZHttpRequest
             flat.push_back(make_pair(cj["lastAt"].asInt64(), cj));
         }
         std::stable_sort(flat.begin(), flat.end(),
-                         [](const pair<long long, Json::Value> &a,
-                            const pair<long long, Json::Value> &b) { return a.first > b.first; });
+                         [](const pair<int64_t, Json::Value> &a,
+                            const pair<int64_t, Json::Value> &b) { return a.first > b.first; });
         Json::Value convs(Json::arrayValue);
         for (auto &it : flat)
             convs.append(it.second);
@@ -2625,8 +2625,8 @@ void JZChatModule::onApiChannelsRead(JZHttpServerClient *client, const JZHttpReq
         respondJson(client, req, 403, Json::Value("无权查看该群聊"));
         return;
     }
-    long long seq = body.get("seq", 0).asInt64();
-    long long lastSeq = 0, lastAt = 0;
+    int64_t seq = body.get("seq", 0).asInt64();
+    int64_t lastSeq = 0, lastAt = 0;
     m_ctx->chat->lastMessageOf(cid, lastSeq, lastAt);
     if (seq > lastSeq)
         seq = lastSeq;
@@ -2850,9 +2850,9 @@ void JZChatModule::onApiMessages(JZHttpServerClient *client, const JZHttpRequest
             respondJson(client, req, 403, Json::Value("无权查看该群聊"));
             return;
         }
-        const long long after = req.queryParam("after").empty() ? -1
+        const int64_t after = req.queryParam("after").empty() ? -1
                               : atoll(req.queryParam("after").c_str());
-        const long long before = req.queryParam("before").empty() ? 0
+        const int64_t before = req.queryParam("before").empty() ? 0
                                : atoll(req.queryParam("before").c_str());
         int limit = atoi(req.queryParam("limit").c_str());
         if (limit <= 0)
@@ -3851,7 +3851,7 @@ int JZChatModule::chatInterruptBot(const string &channelId, const string &botKey
     if (!run.stopping)
     {
         run.stopping = true;
-        run.stopAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+        run.stopAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         const uint64_t conn = m_ctx->cliLink->connOf(run.agentId);
         if (conn != 0 && m_ctx->cliLink->hasHub())
         {
@@ -4035,7 +4035,7 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
         const int quota = m_ctx->config.http.chatMemberDailyQuota;
         if (isMember && quota > 0)
         {
-            const long long dayStart = chatDayStartMs();
+            const int64_t dayStart = chatDayStartMs();
             if (m_ctx->cliLink->countSubmits(who.userId, "chat", dayStart) >= quota)
             {
                 Json::Value sys;
@@ -4055,7 +4055,7 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
         // (含历次压缩摘要), server 不改 ctx —— 这段随提交带给 cli, 由 cli 写进上下文。
         const string seqKey = channelId + "\x1f" + key;
         const bool cursorCached = m_chatLastDispatchSeq.find(seqKey) != m_chatLastDispatchSeq.end();
-        long long lastSeq = chatLastDispatchSeq(channelId, key);
+        int64_t lastSeq = chatLastDispatchSeq(channelId, key);
         // 服务重启后游标是空的(缓存/库都没有该链): 别把从 seq 1 开始的全部旧消息当背景回放。
         // 首次派活直接从"当前这条 @ 之前的最新 seq"起步。
         if (!cursorCached && lastSeq == 0 && m_ctx->chat)
@@ -4232,8 +4232,8 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
             // 就是拿它算"这一代是不是已经太旧"。
             st.ctxAt = msg.createdAt > 0
                 ? msg.createdAt
-                : (long long)JZDateTime::currentMSecsSinceEpoch();
-            st.updatedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+                : (int64_t)JZDateTime::currentMSecsSinceEpoch();
+            st.updatedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
             string base;
             int ep = 1;
             chatCtxParseEpoch(ctxId, base, ep);
@@ -4250,7 +4250,7 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
         run.botKey = key;
         run.agentId = agentId;
         run.botName = bot.get("name", key).asString();
-        run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+        run.startedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         m_chatRuns[taskId] = run;
 
         chatTyping(spaceId, channelId, key, run.botName, true);
@@ -4282,7 +4282,7 @@ void JZChatModule::chatOnTaskEvent(const string &taskId, const string &type,
             return;
         run.text += text;
         // typing 心跳: 2s 一次, 让群里看到"还在写"
-        const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+        const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         if (now - run.lastTypingMs > 2000)
         {
             run.lastTypingMs = now;
@@ -4295,7 +4295,7 @@ void JZChatModule::chatOnTaskEvent(const string &taskId, const string &type,
         type == "task_start" || type == "round_start")
     {
         // 群里**不显示**思考与工具调用, 只把它当成"它在忙"的心跳
-        const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+        const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         if (now - run.lastTypingMs > 3000)
         {
             run.lastTypingMs = now;
@@ -4472,7 +4472,7 @@ void JZChatModule::chatFinishRun(const string &taskId)
     {
         JZAgentCliServer::TaskRecord *r2 = m_ctx->cliLink->findTask(taskId);
         if (r2 && r2->endMs == 0)
-            m_chatClosedTasks[taskId] = (long long)JZDateTime::currentMSecsSinceEpoch();
+            m_chatClosedTasks[taskId] = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     }
 }
 
@@ -4536,9 +4536,9 @@ std::string JZChatModule::chatContextualPrompt(const std::string &taskId, const 
         return string();
 
     // 只补"上次 @ 之后"的群聊消息(与 chatDispatchMentions 同一游标口径)
-    const long long lastSeq = r->billing.get("lastMsgSeq", (Json::Int64)0).asInt64();
+    const int64_t lastSeq = r->billing.get("lastMsgSeq", (Json::Int64)0).asInt64();
     vector<JZChatMessage> recent = (m_ctx->chat && lastSeq > 0)
-        ? m_ctx->chat->listMessages(channelId, lastSeq, (long long)0x7FFFFFFFFFFFFFFFLL, 2000)
+        ? m_ctx->chat->listMessages(channelId, lastSeq, (int64_t)0x7FFFFFFFFFFFFFFFLL, 2000)
         : vector<JZChatMessage>();
     const string history = formatChatHistory(recent, r->billing.get("botKey", "").asString());
     string prompt;
@@ -4721,7 +4721,7 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
     note.channelId = channelId;
     note.senderKind = "system";
     note.text = "「" + fromName + "」把一件事交给了「" + targetName + "」：" + clip(text, 120);
-    long long noteSeq = 0;
+    int64_t noteSeq = 0;
     {
         string err;
         if (m_ctx->chat->addMessage(note, err))
@@ -4788,7 +4788,7 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
         st.ctxId = ctxId;
         st.taskId = childTaskId;
         st.lastMsgSeq = noteSeq;
-        st.updatedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+        st.updatedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         string base;
         int ep = 1;
         chatCtxParseEpoch(ctxId, base, ep);
@@ -4804,7 +4804,7 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
     run.botKey = targetBotKey;
     run.agentId = targetAgentId;
     run.botName = targetName;
-    run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+    run.startedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     m_chatRuns[childTaskId] = run;
 
     chatTyping(spaceId, channelId, targetBotKey, targetName, true);
@@ -4991,7 +4991,7 @@ void JZChatModule::onCliTaskCancelReq(uint64_t conn, const string &reqId, const 
 //   · 多取一条判 hasEarlier —— 告诉模型"还有更早的", 它才能继续往前翻。
 // ---------------------------------------------------------------------------
 void JZChatModule::onCliChatHistoryReq(uint64_t conn, const string &reqId,
-                                       const string &channelId, long long beforeMs, int limit,
+                                       const string &channelId, int64_t beforeMs, int limit,
                                        const string &keyword, const string &excludeBotId)
 {
     JZHubPackChatHistoryAck ack;
@@ -5175,7 +5175,7 @@ void JZChatModule::flushTaskMissInputs(const string &taskId, const string &onlyT
 //   同源静态, 响应头强制 CSP sandbox —— 页面跑在不透明源里, 读不到 cookie,
 //   也拿不到 /api/* 的响应(跨源且无 CORS)。这是不开独立端口的唯一理由。
 // ---------------------------------------------------------------------------
-long long JZChatModule::nextScheduleRunMs(const std::string &specJson, long long fromMs,
+int64_t JZChatModule::nextScheduleRunMs(const std::string &specJson, int64_t fromMs,
                                                std::string &error)
 {
     error.clear();
@@ -5195,7 +5195,7 @@ long long JZChatModule::nextScheduleRunMs(const std::string &specJson, long long
             mins = 1;
         if (mins > 7 * 24 * 60)
             mins = 7 * 24 * 60;      // 上限一周: 再长直接改用 daily/weekly
-        return fromMs + (long long)mins * 60 * 1000;
+        return fromMs + (int64_t)mins * 60 * 1000;
     }
 
     if (kind == "daily" || kind == "weekly")
@@ -5209,7 +5209,7 @@ long long JZChatModule::nextScheduleRunMs(const std::string &specJson, long long
         }
         // 今天的目标时刻; <= from 就往后挪(日任务 +1 天, 周任务找下一个同日)
         JZDateTime cand(from.year(), from.month(), from.day(), hour, minute, 0);
-        long long ms = cand.toMSecsSinceEpoch();
+        int64_t ms = cand.toMSecsSinceEpoch();
         if (kind == "daily")
             return ms > fromMs ? ms : cand.addDays(1).toMSecsSinceEpoch();
 
@@ -5227,7 +5227,7 @@ long long JZChatModule::nextScheduleRunMs(const std::string &specJson, long long
 
     if (kind == "once")
     {
-        const long long atMs = (long long)spec.get("atMs", (Json::Int64)0).asInt64();
+        const int64_t atMs = (int64_t)spec.get("atMs", (Json::Int64)0).asInt64();
         if (atMs <= 0)
         {
             error = "once 缺少 atMs(epoch 毫秒)";
@@ -5286,14 +5286,14 @@ void JZChatModule::runDueSchedules()
 {
     if (!m_ctx->chat || !m_ctx->cliLink)
         return;
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     // 一次最多 8 条: 服务停机一天后重启, 不能一口气把几十条计划全补跑一遍。
     vector<JZChatSchedule> due = m_ctx->chat->listDueSchedules(now, 8);
     for (size_t i = 0; i < due.size(); ++i)
         fireSchedule(due[i], now);
 }
 
-void JZChatModule::fireSchedule(JZChatSchedule &sch, long long nowMs)
+void JZChatModule::fireSchedule(JZChatSchedule &sch, int64_t nowMs)
 {
     Json::Value spec;
     if (!parseJsonText(sch.specJson, spec) || !spec.isObject())
@@ -5308,7 +5308,7 @@ void JZChatModule::fireSchedule(JZChatSchedule &sch, long long nowMs)
 
     // 先算下次触发(一次性任务跑完即 nextRun=0); 后面任何一次跳过都写这一份。
     string specError;
-    const long long nextRun = once ? 0 : JZChatModule::nextScheduleRunMs(sch.specJson, nowMs, specError);
+    const int64_t nextRun = once ? 0 : JZChatModule::nextScheduleRunMs(sch.specJson, nowMs, specError);
     if (!once && nextRun <= 0)
     {
         m_ctx->chat->setScheduleEnabled(sch.id, false);
@@ -5449,7 +5449,7 @@ void JZChatModule::fireSchedule(JZChatSchedule &sch, long long nowMs)
         st.ctxId = ctxId;
         st.taskId = taskId;
         st.lastMsgSeq = chatLastDispatchSeq(sch.channelId, sch.userId);
-        st.updatedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+        st.updatedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         string base;
         int ep = 1;
         chatCtxParseEpoch(ctxId, base, ep);
@@ -5465,7 +5465,7 @@ void JZChatModule::fireSchedule(JZChatSchedule &sch, long long nowMs)
     run.botKey = sch.userId;
     run.agentId = b.agentId;
     run.botName = b.name;
-    run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+    run.startedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     m_chatRuns[taskId] = run;
 
     chatTyping(spaceId, sch.channelId, sch.userId, run.botName, true);
@@ -5536,10 +5536,10 @@ void JZChatModule::onApiAdminSchedules(JZHttpServerClient *client, const JZHttpR
         const bool enabled = body.get("enabled", !s.enabled).asBool();
         // 停用再启用: 到点时刻若已过去, 从"现在"重新算一次, 避免一启用就补跑旧时刻。
         if (enabled && s.nextRunMs > 0 &&
-            s.nextRunMs <= (long long)JZDateTime::currentMSecsSinceEpoch())
+            s.nextRunMs <= (int64_t)JZDateTime::currentMSecsSinceEpoch())
         {
             string err;
-            const long long next =
+            const int64_t next =
                 JZChatModule::nextScheduleRunMs(s.specJson, JZDateTime::currentMSecsSinceEpoch(), err);
             s.nextRunMs = next > 0 ? next : 0;
             m_ctx->chat->updateSchedule(s);
@@ -5563,7 +5563,7 @@ void JZChatModule::onApiAdminSchedules(JZHttpServerClient *client, const JZHttpR
         }
         // "立即执行" = 把下次触发时刻改成现在, 交给 5s 巡检走同一条触发路径
         // (不在这里直接派活: 校验/失败处理/留痕只有一份)。
-        s.nextRunMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+        s.nextRunMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         s.enabled = true;
         m_ctx->chat->updateSchedule(s);
         Json::Value j(Json::objectValue);
@@ -5643,8 +5643,8 @@ void JZChatModule::onApiAdminSchedules(JZHttpServerClient *client, const JZHttpR
         return;
     }
     string specError;
-    const long long next = JZChatModule::nextScheduleRunMs(toJsonLine(spec),
-                                             (long long)JZDateTime::currentMSecsSinceEpoch(),
+    const int64_t next = JZChatModule::nextScheduleRunMs(toJsonLine(spec),
+                                             (int64_t)JZDateTime::currentMSecsSinceEpoch(),
                                              specError);
     if (next <= 0)
     {

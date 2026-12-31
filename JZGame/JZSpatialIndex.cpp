@@ -34,9 +34,9 @@ void JZSpatialIndex::insert(const void* payload, const JZRectF& box)
     const int r0 = cellIndexOf(box.y(), m_cell);
     const int r1 = cellIndexOf(box.y() + box.height(), m_cell);
 
-    const long long spanX = (long long)c1 - c0 + 1;
-    const long long spanY = (long long)r1 - r0 + 1;
-    if (spanX * spanY > (long long)kMaxCellsPerItem) {
+    const int64_t spanX = (int64_t)c1 - c0 + 1;
+    const int64_t spanY = (int64_t)r1 - r0 + 1;
+    if (spanX * spanY > (int64_t)kMaxCellsPerItem) {
         m_large.push_back(payload);     // 巨型对象: 不进格子, 每次查询兜底附加
         return;
     }

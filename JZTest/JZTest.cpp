@@ -172,7 +172,7 @@ JZTestResult JZTest::runAllSuites() const
         JZElapsedTimer timer;
         timer.start();
         bool result = item.suitePtr->runTest(item.testName);
-        long long elapsedMs = timer.elapsed();  // 假设返回毫秒数
+        int64_t elapsedMs = timer.elapsed();  // 假设返回毫秒数
 
         if (result)
             ++passed;

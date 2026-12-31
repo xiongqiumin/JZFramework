@@ -358,8 +358,8 @@ void JZNetFileTrans::dealHello(uint64_t net_id, JZNetPackFileOperatorReq *req)
             changed |= learnInto(m_store->routes, id, from);
 
     LOG_FMT_I("FileTrans hello: peer=%lld routes=%u changed=%d (self=%lld, conn=%llu)",
-              (long long)req->srcId, (unsigned)req->routeIds.size(), changed ? 1 : 0,
-              (long long)self, (unsigned long long)net_id);
+              (int64_t)req->srcId, (unsigned)req->routeIds.size(), changed ? 1 : 0,
+              (int64_t)self, (uint64_t)net_id);
 
     // 仅在学到新路由时扩散, 避免广播风暴; 排除来源连接防止原路回灌。
     if (changed)
@@ -519,7 +519,7 @@ void JZNetFileTrans::forwardPack(const JZNetPackFileBase *base, const JZNetPack 
     if (it == m_store->routes.end() || !it->second.node)
     {
         LOG_FMT_W("JZNetFileTrans no route to %lld (from conn=%llu)",
-                  (long long)base->dstId, (unsigned long long)fromConn);
+                  (int64_t)base->dstId, (uint64_t)fromConn);
         return;
     }
     Route r = it->second;
@@ -532,7 +532,7 @@ void JZNetFileTrans::forwardPack(const JZNetPackFileBase *base, const JZNetPack 
     if (sameHop)
     {
         LOG_FMT_W("JZNetFileTrans drop loop to %lld on conn=%llu",
-                  (long long)base->dstId, (unsigned long long)fromConn);
+                  (int64_t)base->dstId, (uint64_t)fromConn);
         return;
     }
     if (auto *c = dynamic_cast<JZNetClient*>(r.node))
@@ -1105,7 +1105,7 @@ void JZNetFileTrans::dealPack(uint64_t net_id, JZNetPackPtr pack)
                     ok = false;
                     task->error = "读文件不完整(短读)";
                     LOG_FMT_W("FileTrans read file short: offset = %lld, fileSize = %lld",
-                              (long long)task->offset, (long long)task->fileSize);
+                              (int64_t)task->offset, (int64_t)task->fileSize);
                 }
             }
             

@@ -88,16 +88,16 @@ string convertBashPathArg(const string &a)
 
 // ---- 动态变量用的两个时钟 ----
 // 单调钟: $SECONDS 不能因为系统时间被调整而跳变
-long long steadyMsec()
+int64_t steadyMsec()
 {
     using namespace chrono;
-    return (long long)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    return (int64_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 // 墙上钟(微秒): $EPOCHSECONDS / $EPOCHREALTIME
-long long wallUsec()
+int64_t wallUsec()
 {
     using namespace chrono;
-    return (long long)duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
+    return (int64_t)duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
 }
 
 int currentPid()
@@ -285,7 +285,7 @@ string printfUnescape(const string &s, bool *stop = nullptr)
 //   支持 bash 那套: \a \b \e \f \n \r \t \v \\ \' \" \? \NNN(八进制) \xHH \uHHHH \UHHHHHHHH
 //   其它未知转义按"原样保留反斜杠 + 字符"处理(bash 也这样)。
 // ---------------------------------------------------------------------------
-static void appendUtf8(string &out, unsigned long cp)
+static void appendUtf8(string &out, uint32_t cp)
 {
     if (cp < 0x80)
         out += (char)cp;
@@ -362,11 +362,11 @@ static string ansiCUnescape(const string &s, size_t &i)
     case 'U':
     {
         int maxd = (c == 'u') ? 4 : 8;
-        unsigned long v = 0;
+        uint32_t v = 0;
         int n = 0;
         while (i < s.size() && n < maxd && hexDigit(s[i]) >= 0)
         {
-            v = v * 16 + (unsigned long)hexDigit(s[i]);
+            v = v * 16 + (uint32_t)hexDigit(s[i]);
             i++;
             n++;
         }
@@ -433,9 +433,9 @@ static bool braceRangeExpand(const string &body, vector<string> &out)
     bool numHi = hi.find_first_not_of("-0123456789") == string::npos;
     if (numLo && numHi)
     {
-        long long a = atoll(lo.c_str());
-        long long b = atoll(hi.c_str());
-        long long step = 1;
+        int64_t a = atoll(lo.c_str());
+        int64_t b = atoll(hi.c_str());
+        int64_t step = 1;
         if (!stepStr.empty())
             step = atoll(stepStr.c_str());
         if (step == 0)
@@ -444,7 +444,7 @@ static bool braceRangeExpand(const string &body, vector<string> &out)
             step = -step;
         if (a > b)
             step = -step;
-        for (long long v = a; (step > 0) ? (v <= b) : (v >= b); v += step)
+        for (int64_t v = a; (step > 0) ? (v <= b) : (v >= b); v += step)
             out.push_back(to_string(v));
         return !out.empty();
     }
@@ -452,7 +452,7 @@ static bool braceRangeExpand(const string &body, vector<string> &out)
     {
         char a = lo[0];
         char b = hi[0];
-        long long step = 1;
+        int64_t step = 1;
         if (!stepStr.empty())
             step = atoll(stepStr.c_str());
         if (step == 0)
@@ -461,7 +461,7 @@ static bool braceRangeExpand(const string &body, vector<string> &out)
             step = -step;
         if (a > b)
             step = -step;
-        for (long long v = a; (step > 0) ? (v <= b) : (v >= b); v += step)
+        for (int64_t v = a; (step > 0) ? (v <= b) : (v >= b); v += step)
             out.push_back(string(1, (char)v));
         return !out.empty();
     }
@@ -1058,7 +1058,7 @@ vector<string> JZShell::expandWord(const Word &w, string *error, bool splitField
                     {
                         // `$((...))` 先当算术; 算不出来就退回命令替换 —— bash 也是这个口径
                         // (`$((echo a);(echo b))` 是 `$(` + 子 shell, 不是算术)
-                        long long v = 0;
+                        int64_t v = 0;
                         if (arithEval(inner, v, nullptr))
                         {
                             sub = to_string(v);
@@ -1262,7 +1262,7 @@ vector<string> JZShell::expandWord(const Word &w, string *error, bool splitField
             bool isArith = false;
             if (!inner.empty() && inner[0] == '(')
             {
-                long long v = 0;
+                int64_t v = 0;
                 if (arithEval(inner, v, nullptr))
                 {
                     sub = to_string(v);
@@ -1718,7 +1718,7 @@ std::string JZShell::arrayElemValue(const std::string &base, const std::string &
 {
     if (raw.empty() || m_intVars.find(base) == m_intVars.end())
         return raw;
-    long long v = 0;
+    int64_t v = 0;
     if (!arithEval(raw, v, nullptr))
         return "0";
     return to_string(v);
@@ -1755,9 +1755,9 @@ std::string JZShell::dynamicVar(const string &name, bool &found) const
     if (name == "EPOCHREALTIME")
     {
         // bash 的格式: "秒.微秒", 微秒固定 6 位(`1700000000.000123`)
-        long long us = wallUsec() + m_epochRealBase;
-        long long sec = us / 1000000;
-        long long frac = us % 1000000;
+        int64_t us = wallUsec() + m_epochRealBase;
+        int64_t sec = us / 1000000;
+        int64_t frac = us % 1000000;
         if (frac < 0)
         {
             frac += 1000000;
@@ -1844,7 +1844,7 @@ void JZShell::storeVar(const string &name, const string &value)
     }
     if (name == "EPOCHREALTIME")
     {
-        m_epochRealBase = (long long)(atof(value.c_str()) * 1000000.0) - wallUsec();
+        m_epochRealBase = (int64_t)(atof(value.c_str()) * 1000000.0) - wallUsec();
         return;
     }
     if (name == "BASH_ARGV0")
@@ -1860,7 +1860,7 @@ void JZShell::storeVar(const string &name, const string &value)
     // `declare -i x` 之后: 赋值按算术处理(`x=1+2` -> 3)
     if (m_intVars.find(name) != m_intVars.end())
     {
-        long long v = 0;
+        int64_t v = 0;
         if (arithEval(value, v, nullptr))
         {
             m_env[name] = to_string(v);
@@ -2062,7 +2062,7 @@ bool JZShell::expandBraced(const string &expr, vector<string> &out)
                     string v;
                     if (ai != m_arrays.end())
                     {
-                        long long k = atoll(ix.c_str());
+                        int64_t k = atoll(ix.c_str());
                         if (k >= 0 && (size_t)k < ai->second.size())
                             v = arrayElemValue(b, ai->second[(size_t)k]);
                     }
@@ -2082,7 +2082,7 @@ bool JZShell::expandBraced(const string &expr, vector<string> &out)
             const string offStr = colon == string::npos ? spec : spec.substr(0, colon);
             const string lenStr = colon == string::npos ? string() : spec.substr(colon + 1);
 
-            auto toInt = [this](const string &s) -> long long
+            auto toInt = [this](const string &s) -> int64_t
             {
                 string t;
                 for (char c : s)
@@ -2092,22 +2092,22 @@ bool JZShell::expandBraced(const string &expr, vector<string> &out)
                 }
                 if (t.empty())
                     return 0;
-                long long v = 0;
+                int64_t v = 0;
                 if (arithEval(t, v, nullptr))
                     return v;
                 return atoll(t.c_str());
             };
 
-            const long long n = charMode ? (long long)elems[0].size() : (long long)elems.size();
-            long long off = toInt(offStr);
-            long long len = lenStr.empty() ? -1 : toInt(lenStr);
+            const int64_t n = charMode ? (int64_t)elems[0].size() : (int64_t)elems.size();
+            int64_t off = toInt(offStr);
+            int64_t len = lenStr.empty() ? -1 : toInt(lenStr);
             if (off < 0)
                 off += n;               // 负数从尾部算(`${@: -1}` 是最后一个)
             if (off < 0)
                 off = 0;
             if (off > n)
                 off = n;
-            long long take;
+            int64_t take;
             if (len < 0)
                 take = (len == -1) ? (n - off) : (n + len - off);   // 负长度=留尾部
             else
@@ -2121,7 +2121,7 @@ bool JZShell::expandBraced(const string &expr, vector<string> &out)
                 out.push_back(elems[0].substr((size_t)off, (size_t)take));
             else
             {
-                for (long long k = 0; k < take; k++)
+                for (int64_t k = 0; k < take; k++)
                     out.push_back(elems[(size_t)(off + k)]);
             }
             return true;
@@ -2182,16 +2182,16 @@ bool JZShell::expandBraced(const string &expr, vector<string> &out)
             size_t colon = spec.find(':');
             string offStr = colon == string::npos ? spec : spec.substr(0, colon);
             string lenStr = colon == string::npos ? string() : spec.substr(colon + 1);
-            long long off = atoll(offStr.c_str());
-            long long len = lenStr.empty() ? -1 : atoll(lenStr.c_str());
-            long long n = (long long)val.size();
+            int64_t off = atoll(offStr.c_str());
+            int64_t len = lenStr.empty() ? -1 : atoll(lenStr.c_str());
+            int64_t n = (int64_t)val.size();
             if (off < 0)
                 off += n;
             if (off < 0)
                 off = 0;
             if (off > n)
                 off = n;
-            long long take = (len < 0) ? (n - off) : len;
+            int64_t take = (len < 0) ? (n - off) : len;
             if (off + take > n)
                 take = n - off;
             out.push_back(val.substr((size_t)off, (size_t)take));
@@ -2280,7 +2280,7 @@ bool JZShell::expandBraced(const string &expr, vector<string> &out)
     }
     if (subscript)
     {
-        long long n = -1;
+        int64_t n = -1;
         if (!idx.empty())
         {
             bool digits = true;
@@ -2415,8 +2415,8 @@ bool JZShell::condEval(const NodePtr &n, bool &out, string &error)
         else if (op == "-eq" || op == "-ne" || op == "-lt" || op == "-le" ||
                  op == "-gt" || op == "-ge")
         {
-            long long x = atoll(a.c_str());
-            long long y = atoll(b.c_str());
+            int64_t x = atoll(a.c_str());
+            int64_t y = atoll(b.c_str());
             if (op == "-eq") result = (x == y);
             else if (op == "-ne") result = (x != y);
             else if (op == "-lt") result = (x < y);
@@ -2517,7 +2517,7 @@ struct Arith
         }
         return false;
     }
-    long long atom()
+    int64_t atom()
     {
         ws();
         if (i >= s.size())
@@ -2544,7 +2544,7 @@ struct Arith
         i = s.size();
         return 0;
     }
-    long long unary()
+    int64_t unary()
     {
         if (eat("!"))
             return !unary();
@@ -2556,40 +2556,40 @@ struct Arith
             return unary();
         if (eat("("))
         {
-            long long v = ternary();
+            int64_t v = ternary();
             if (!eat(")"))
                 err = "syntax error: missing `)' in arithmetic expression";
             return v;
         }
         return atom();
     }
-    long long power()
+    int64_t power()
     {
-        long long v = unary();
+        int64_t v = unary();
         if (eat("**"))
         {
-            long long e = power();
-            long long r = 1;
-            for (long long k = 0; k < e; k++)
+            int64_t e = power();
+            int64_t r = 1;
+            for (int64_t k = 0; k < e; k++)
                 r *= v;
             return r;
         }
         return v;
     }
-    long long mul()
+    int64_t mul()
     {
-        long long v = power();
+        int64_t v = power();
         for (;;)
         {
             if (eat("*")) v *= power();
-            else if (eat("/")) { long long d = power(); v = d ? v / d : 0; }
-            else if (eat("%")) { long long d = power(); v = d ? v % d : 0; }
+            else if (eat("/")) { int64_t d = power(); v = d ? v / d : 0; }
+            else if (eat("%")) { int64_t d = power(); v = d ? v % d : 0; }
             else return v;
         }
     }
-    long long add()
+    int64_t add()
     {
-        long long v = mul();
+        int64_t v = mul();
         for (;;)
         {
             if (eat("+")) v += mul();
@@ -2597,9 +2597,9 @@ struct Arith
             else return v;
         }
     }
-    long long shift()
+    int64_t shift()
     {
-        long long v = add();
+        int64_t v = add();
         for (;;)
         {
             if (eat("<<")) v <<= add();
@@ -2607,9 +2607,9 @@ struct Arith
             else return v;
         }
     }
-    long long rel()
+    int64_t rel()
     {
-        long long v = shift();
+        int64_t v = shift();
         for (;;)
         {
             if (eat("<=")) v = (v <= shift());
@@ -2619,9 +2619,9 @@ struct Arith
             else return v;
         }
     }
-    long long eq()
+    int64_t eq()
     {
-        long long v = rel();
+        int64_t v = rel();
         for (;;)
         {
             if (eat("==")) v = (v == rel());
@@ -2629,43 +2629,43 @@ struct Arith
             else return v;
         }
     }
-    long long band() { long long v = eq(); while (eat1('&')) v &= eq(); return v; }
-    long long bxor() { long long v = band(); while (eat1('^')) v ^= band(); return v; }
-    long long bor() { long long v = bxor(); while (eat1('|')) v |= bxor(); return v; }
-    long long land()
+    int64_t band() { int64_t v = eq(); while (eat1('&')) v &= eq(); return v; }
+    int64_t bxor() { int64_t v = band(); while (eat1('^')) v ^= band(); return v; }
+    int64_t bor() { int64_t v = bxor(); while (eat1('|')) v |= bxor(); return v; }
+    int64_t land()
     {
-        long long v = bor();
+        int64_t v = bor();
         for (;;)
         {
             ws();
-            if (s.compare(i, 2, "&&") == 0) { i += 2; long long r = bor(); v = (v && r); }
+            if (s.compare(i, 2, "&&") == 0) { i += 2; int64_t r = bor(); v = (v && r); }
             else return v;
         }
     }
-    long long lor()
+    int64_t lor()
     {
-        long long v = land();
+        int64_t v = land();
         for (;;)
         {
             ws();
-            if (s.compare(i, 2, "||") == 0) { i += 2; long long r = land(); v = (v || r); }
+            if (s.compare(i, 2, "||") == 0) { i += 2; int64_t r = land(); v = (v || r); }
             else return v;
         }
     }
-    long long ternary()
+    int64_t ternary()
     {
-        long long c = lor();
+        int64_t c = lor();
         if (eat("?"))
         {
-            long long a = ternary();
+            int64_t a = ternary();
             if (!eat(":"))
                 err = "syntax error: missing `:' in arithmetic expression";
-            long long b = ternary();
+            int64_t b = ternary();
             return c ? a : b;
         }
         return c;
     }
-    bool run(long long &out)
+    bool run(int64_t &out)
     {
         out = ternary();
         ws();
@@ -2676,7 +2676,7 @@ struct Arith
 };
 } // namespace
 
-bool JZShell::arithEval(const string &expr, long long &out, string *error)
+bool JZShell::arithEval(const string &expr, int64_t &out, string *error)
 {
     auto var = [this](const string &name) -> string
     {
@@ -2697,7 +2697,7 @@ bool JZShell::arithEval(const string &expr, long long &out, string *error)
 // (( )) 与 for (( )) 用: 在 arithEval 之上补"赋值 + 自增自减", 并把结果写回变量表。
 //   i=0 / i+=2 / i++ / ++i / i-- / --i / 逗号分隔的多条
 // 变量表就是 m_env(与 export 同一个), 所以循环变量的生命周期与 shell 变量一致。
-bool JZShell::arithRun(const string &expr, long long &out, string *error)
+bool JZShell::arithRun(const string &expr, int64_t &out, string *error)
 {
     out = 0;
 
@@ -2739,12 +2739,12 @@ bool JZShell::arithRun(const string &expr, long long &out, string *error)
             p++;
         string name = s.substr(nameStart, p - nameStart);
 
-        auto getVar = [&]() -> long long
+        auto getVar = [&]() -> int64_t
         {
             string v = envVar(name);
             return v.empty() ? 0 : strtoll(v.c_str(), nullptr, 0);
         };
-        auto setVar = [&](long long v) { m_env[name] = to_string(v); };
+        auto setVar = [&](int64_t v) { m_env[name] = to_string(v); };
 
         bool done = false;
         if (!name.empty())
@@ -2788,11 +2788,11 @@ bool JZShell::arithRun(const string &expr, long long &out, string *error)
                     else
                         rhs = rhs.substr(ra2);
 
-                    long long v = 0;
+                    int64_t v = 0;
                     if (!rhs.empty() && !arithEval(rhs, v, error))
                         return false;
 
-                    long long cur = getVar();
+                    int64_t cur = getVar();
                     if (!strcmp(op, "="))
                         cur = v;
                     else if (!strcmp(op, "+="))
@@ -2826,7 +2826,7 @@ bool JZShell::arithRun(const string &expr, long long &out, string *error)
         if (done)
             continue;
 
-        long long v = 0;
+        int64_t v = 0;
         if (!arithEval(s, v, error))
             return false;
         out = v;
@@ -3771,7 +3771,7 @@ JZShell::StageResult JZShell::runBuiltin(const string &name, const vector<string
         for (size_t i = 1; i < args.size(); i++)
         {
             string err;
-            long long one = 0;
+            int64_t one = 0;
             if (!arithRun(args[i], one, &err))
             {
                 r.status = 1;
@@ -4333,11 +4333,11 @@ JZShell::StageResult JZShell::runBuiltin(const string &name, const vector<string
                 case 'c': piece = v.empty() ? string() : string(1, v[0]); break;
                 case 'd':
                 case 'i': piece = to_string(atoll(v.c_str())); break;
-                case 'u': piece = to_string((unsigned long long)atoll(v.c_str())); break;
+                case 'u': piece = to_string((uint64_t)atoll(v.c_str())); break;
                 case 'o':
                 {
                     char buf[40];
-                    snprintf(buf, sizeof(buf), "%llo", (unsigned long long)atoll(v.c_str()));
+                    snprintf(buf, sizeof(buf), "%llo", (uint64_t)atoll(v.c_str()));
                     piece = buf;
                     break;
                 }
@@ -4346,7 +4346,7 @@ JZShell::StageResult JZShell::runBuiltin(const string &name, const vector<string
                 {
                     char buf[40];
                     snprintf(buf, sizeof(buf), conv == 'x' ? "%llx" : "%llX",
-                             (unsigned long long)atoll(v.c_str()));
+                             (uint64_t)atoll(v.c_str()));
                     piece = buf;
                     break;
                 }
@@ -4447,7 +4447,7 @@ JZShell::StageResult JZShell::runBuiltin(const string &name, const vector<string
             if (op == 'd') return info.isDir();
             return false;
         };
-        auto cmpNum = [](const string &op, long x, long y) -> bool
+        auto cmpNum = [](const string &op, int32_t x, int32_t y) -> bool
         {
             if (op == "-eq") return x == y;
             if (op == "-ne") return x != y;
@@ -4768,7 +4768,7 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
         for (const ElemAssign &ea : elemAssigns)
         {
             vector<string> &arr = m_arrays[ea.name];
-            long long iv = 0;
+            int64_t iv = 0;
             const bool ok = arithEval(ea.index, iv, nullptr);
             size_t pos = (ok && iv >= 0) ? (size_t)iv : arr.size();
             while (arr.size() <= pos)
@@ -4778,7 +4778,7 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
                 // `typeset -i x` 之后 `x[4]+=7` 是加法(5+7=12), 不是字符串拼接
                 if (m_intVars.find(ea.name) != m_intVars.end())
                 {
-                    long long v = 0;
+                    int64_t v = 0;
                     // 空元素当 0(`typeset -i x` 之后 `x[2]+=7` -> 7)
                     const string old = arr[pos].empty() ? string("0") : arr[pos];
                     if (!arithEval(old + "+(" + ea.value + ")", v, nullptr))
@@ -4823,7 +4823,7 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
                         const size_t cut = isApp ? ra : rb;
                         if (cut != string::npos && cut > 1)
                         {
-                            long long iv = 0;
+                            int64_t iv = 0;
                             if (arithEval(v.substr(1, cut - 1), iv, nullptr) && iv >= 0)
                             {
                                 const size_t pos = (size_t)iv;
@@ -4834,7 +4834,7 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
                                 {
                                     if (m_intVars.find(name) != m_intVars.end())
                                     {
-                                        long long sum = 0;
+                                        int64_t sum = 0;
                                         const string oldv = arr[pos].empty() ? string("0") : arr[pos];
                                         if (!arithEval(oldv + "+(" + val + ")", sum, nullptr))
                                             sum = 0;
@@ -4884,7 +4884,7 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
                 if (m_intVars.find(n) != m_intVars.end())
                 {
                     // `declare -i n` 之后 `n+=x` 是加法, 不是字符串拼接
-                    long long v = 0;
+                    int64_t v = 0;
                     if (!arithEval(varValue(n) + "+(" + kv.second + ")", v, nullptr))
                         v = 0;
                     storeVar(n, to_string(v));
@@ -5024,7 +5024,7 @@ JZShell::StageResult JZShell::runSimple(const SimpleCmd &cmd, const string &stdi
                 saved[n] = it->second;
             if (m_intVars.find(n) != m_intVars.end())
             {
-                long long v = 0;
+                int64_t v = 0;
                 if (!arithEval(varValue(n) + "+(" + kv.second + ")", v, nullptr))
                     v = 0;
                 m_env[n] = to_string(v);
@@ -6038,7 +6038,7 @@ int JZShell::remainingTimeoutMs() const
 {
     if (m_deadlineMsec <= 0)
         return 0;
-    const long long left = m_deadlineMsec - steadyMsec();
+    const int64_t left = m_deadlineMsec - steadyMsec();
     if (left <= 0)
         return -1;
     return left > 0x7fffffff ? 0x7fffffff : (int)left;
@@ -6503,7 +6503,7 @@ JZShell::StageResult JZShell::runNode(const NodePtr &n)
 
     case Node::Arith:
     {
-        long long v = 0;
+        int64_t v = 0;
         string aerr;
         if (!arithRun(n->var, v, &aerr))
         {
@@ -6523,7 +6523,7 @@ JZShell::StageResult JZShell::runNode(const NodePtr &n)
         string cond = parts.size() > 1 ? parts[1] : string();
         string step = parts.size() > 2 ? parts[2] : string();
 
-        long long v = 0;
+        int64_t v = 0;
         string aerr;
         if (!init.empty() && !arithRun(init, v, &aerr))
         {
@@ -6881,7 +6881,7 @@ JZShell::Result JZShell::exec(const string &line, bool keepCancel)
     {
         JZShell *s;
         bool nested;
-        long long prevDeadline;
+        int64_t prevDeadline;
         ~ExecScopeGuard()
         {
             s->m_inExec = nested;
@@ -6903,7 +6903,7 @@ JZShell::Result JZShell::exec(const string &line, bool keepCancel)
     // 以前是"每个外部命令各算一遍 timeout", `for d in a b c; do du -s "$d"; done` 就能
     // 跑到 3×timeout, 把调用方的任务超时(server 侧 15min)撞掉 —— 20:20 那条任务就是这么挂的。
     {
-        long long d = (m_timeoutMs > 0) ? (steadyMsec() + m_timeoutMs) : 0;
+        int64_t d = (m_timeoutMs > 0) ? (steadyMsec() + m_timeoutMs) : 0;
         if (nested && m_deadlineMsec > 0 && (d == 0 || m_deadlineMsec < d))
             d = m_deadlineMsec;      // 嵌套: 取更早的那个截止时间, 不允许"续命"
         m_deadlineMsec = d;

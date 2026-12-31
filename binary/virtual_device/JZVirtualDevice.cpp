@@ -352,35 +352,35 @@ void JZVirtualDevice::snapshotDesktopImage()
 
 // 自检用摘要: 脏区判据读到的全部输入 (见 takeDirtyRects)。⚠ 这里只收**输入**, 不收合成自己
 //   维护的 paint* 记忆 —— 那些在整屏重放里会被改掉, 收进来就永远"世界动了"。
-std::vector<long long> JZVirtualDevice::stateSignature() const
+std::vector<int64_t> JZVirtualDevice::stateSignature() const
 {
-    auto hashStr = [](const std::string& s) -> long long {
+    auto hashStr = [](const std::string& s) -> int64_t {
         // FNV-1a 32: 只当"变没变"的指纹用, 不要求抗碰撞
         unsigned h = 2166136261u;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= (unsigned char)s[i];
             h *= 16777619u;
         }
-        return (long long)h;
+        return (int64_t)h;
     };
-    std::vector<long long> s;
-    s.push_back((long long)m_desktopW);
-    s.push_back((long long)m_desktopH);
-    s.push_back((long long)(intptr_t)m_active);
-    s.push_back((long long)m_startMenuOpen);
-    s.push_back((long long)m_hoverTask);
-    s.push_back((long long)m_hoverStartItem);
-    s.push_back((long long)m_startItems.size());
-    s.push_back((long long)m_windows.size());
+    std::vector<int64_t> s;
+    s.push_back((int64_t)m_desktopW);
+    s.push_back((int64_t)m_desktopH);
+    s.push_back((int64_t)(intptr_t)m_active);
+    s.push_back((int64_t)m_startMenuOpen);
+    s.push_back((int64_t)m_hoverTask);
+    s.push_back((int64_t)m_hoverStartItem);
+    s.push_back((int64_t)m_startItems.size());
+    s.push_back((int64_t)m_windows.size());
     for (size_t i = 0; i < m_windows.size(); ++i) {
         JZVirtualWindow* w = m_windows[i];
         const JZRect f = w->frameGeometry();
-        s.push_back((long long)(intptr_t)w);        // 顺序(层序)也进摘要
-        s.push_back((long long)w->frameSeq());      // 内容版本
+        s.push_back((int64_t)(intptr_t)w);        // 顺序(层序)也进摘要
+        s.push_back((int64_t)w->frameSeq());      // 内容版本
         s.push_back(w->isVisible() ? 1 : 0);
         s.push_back(w->isMinimized() ? 1 : 0);
-        s.push_back((long long)f.x()); s.push_back((long long)f.y());
-        s.push_back((long long)f.width()); s.push_back((long long)f.height());
+        s.push_back((int64_t)f.x()); s.push_back((int64_t)f.y());
+        s.push_back((int64_t)f.width()); s.push_back((int64_t)f.height());
         s.push_back(hashStr(w->title()));
     }
     return s;
@@ -400,7 +400,7 @@ int JZVirtualDevice::verifyCompose()
     // ① 世界的样子 + 画布现状
     //   ⚠ 画布可能还停在**上一拍**(比如刚刚改过窗口状态、那一拍的合成还没跑) ⇒ 不能拿它当基准,
     //     否则"世界动过"会被误算成"漏画"。所以先跑一次**普通(增量)**合成把画布追平。
-    std::vector<long long> sig0;
+    std::vector<int64_t> sig0;
     JZImage mid, after;
     {
         std::lock_guard<std::recursive_mutex> lk(m_mutex);
@@ -614,7 +614,7 @@ void JZVirtualDevice::pruneWindows()
             endDrag();
         if (m_pressed == w)
             m_pressed = nullptr;
-        m_windows.erase(m_windows.begin() + (long)i);
+        m_windows.erase(m_windows.begin() + (int32_t)i);
         delete w;                    // 客户区已死: 本类的析构不会再 delete 一次
     }
     if (!m_active && !m_windows.empty())
@@ -626,7 +626,7 @@ void JZVirtualDevice::pruneWindows()
             ++i;
             continue;
         }
-        m_detached.erase(m_detached.begin() + (long)i);
+        m_detached.erase(m_detached.begin() + (int32_t)i);
         delete w;                    // 同上: 客户区已死, 只收外框
     }
 }
@@ -1267,11 +1267,11 @@ bool JZVirtualDevice::takeDirtyRects(std::vector<JZRect>& out, bool& full)
     // ③ 任务栏/开始菜单: 只列它们**真正读到**、又不会被 ① 覆盖的那些输入(悬停、菜单项数)。
     //    ⚠ 用"输入摘要"而不是"给每个改 chrome 的入口挂个 dirty 钩子": 摘要能自我证明 ——
     //      它列的就是 paintTaskbar/paintStartMenu 读的东西; 钩子则要人去把调用点找全。
-    std::vector<long long> sig;
-    sig.push_back((long long)m_startMenuOpen);
-    sig.push_back((long long)m_hoverTask);
-    sig.push_back((long long)m_hoverStartItem);
-    sig.push_back((long long)m_startItems.size());
+    std::vector<int64_t> sig;
+    sig.push_back((int64_t)m_startMenuOpen);
+    sig.push_back((int64_t)m_hoverTask);
+    sig.push_back((int64_t)m_hoverStartItem);
+    sig.push_back((int64_t)m_startItems.size());
     if (sig != m_chromeSig) {
         m_chromeSig = sig;
         chromeDirty = true;
@@ -1677,15 +1677,15 @@ int JZVirtualDevice::outputTotal() const
 int JZVirtualDevice::outputFirst() const
 {
     std::lock_guard<std::mutex> lock(m_outputMutex);
-    return (int)(m_outputTotal - (long long)m_outputs.size());   // 已被挤掉的行数 == 现存第一行的行号
+    return (int)(m_outputTotal - (int64_t)m_outputs.size());   // 已被挤掉的行数 == 现存第一行的行号
 }
 
 std::vector<std::string> JZVirtualDevice::outputLines(int offset, int size) const
 {
     std::lock_guard<std::mutex> lock(m_outputMutex);
     std::vector<std::string> out;
-    const long long first = m_outputTotal - (long long)m_outputs.size();
-    long long from = (offset > 0) ? offset : 0;
+    const int64_t first = m_outputTotal - (int64_t)m_outputs.size();
+    int64_t from = (offset > 0) ? offset : 0;
     if (from < first)
         from = first;                     // 给得太早(或默认 0): 从最老的还留着的那行开始
     if (from >= m_outputTotal)

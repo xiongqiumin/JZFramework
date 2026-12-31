@@ -1417,7 +1417,7 @@ bool JZFsModule::buildGroupInfo(const std::string &channelId, Json::Value &info,
         o["senderName"] = msgs[i].senderName;
         o["text"] = msgs[i].text;
         // 用 string 传时间: JZJsonStream 的 int64 严格模式不认 JsonCpp 的 uintValue(大正数)
-        o["createdAt"] = to_string((long long)msgs[i].createdAt);
+        o["createdAt"] = to_string((int64_t)msgs[i].createdAt);
         messages.append(o);
     }
     info["messages"] = messages;
@@ -1638,8 +1638,8 @@ void JZFsModule::onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &re
     if (isMedia)
     {
         const string range = req.header("Range");
-        const long long total = (long long)data.size();
-        long long rstart = 0, rend = total - 1;
+        const int64_t total = (int64_t)data.size();
+        int64_t rstart = 0, rend = total - 1;
         int rc = 0;
         if (range.size() >= 6 && range.compare(0, 6, "bytes=") == 0)
         {
@@ -1654,14 +1654,14 @@ void JZFsModule::onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &re
                     if (sStart.empty())
                     {
                         // "bytes=-N": 最后 N 字节
-                        const long long last = atoll(sEnd.c_str());
+                        const int64_t last = atoll(sEnd.c_str());
                         if (last <= 0)
                         {
                             rc = 2;
                         }
                         else
                         {
-                            rstart = (long long)max(0LL, total - last);
+                            rstart = (int64_t)max(0LL, total - last);
                             rend = total - 1;
                             rc = 1;
                         }

@@ -202,7 +202,7 @@ public:
     typedef std::function<void(bool ok, const jz_hub::ChatHistoryResult &result,
                                const std::string &error)>
         ChatHistoryHandler;
-    bool requestChatHistory(const std::string &channelId, long long beforeMs, int limit,
+    bool requestChatHistory(const std::string &channelId, int64_t beforeMs, int limit,
                             const std::string &keyword, const std::string &excludeBotId,
                             ChatHistoryHandler cb);
 

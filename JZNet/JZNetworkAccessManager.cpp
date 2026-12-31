@@ -47,7 +47,7 @@ static size_t jzFindHeaderEnd(const char *buf, int len)
 }
 
 // 安全解析十进制整数（Content-Length 等）
-static long long jzParseInt(const std::string &s)
+static int64_t jzParseInt(const std::string &s)
 {
     try { return std::stoll(s); } catch (...) { return 0; }
 }
@@ -843,7 +843,7 @@ void JZNetworkConnect::onNetEvent(JZNetResEvent* event)
 
             // 非 chunked：按 Content-Length 等待 body 完整
             struct mg_str *clh = mg_http_get_header(&hm, "Content-Length");
-            long long bodyLen = 0;
+            int64_t bodyLen = 0;
             if (clh != nullptr)
                 bodyLen = jzParseInt(std::string(clh->buf, clh->len));
             if (bodyLen < 0) bodyLen = 0;
@@ -871,7 +871,7 @@ void JZNetworkConnect::onNetEvent(JZNetResEvent* event)
                 return;
             }
 
-            if ((long long)m_buffer.size() < (long long)headerEnd + bodyLen)
+            if ((int64_t)m_buffer.size() < (int64_t)headerEnd + bodyLen)
                 return;                     // body 未完整，继续等
 
             JZByteArray body(m_buffer.data() + headerEnd, (int)bodyLen);

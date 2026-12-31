@@ -745,7 +745,7 @@ struct JZD2DBackend::Impl
         const HRESULT hr = factory->CreateWicBitmapRenderTarget(wicBitmap.Get(), props,
                                                                 wicRt.GetAddressOf());
         if (FAILED(hr)) {
-            std::fprintf(stderr, "[d2d] CreateWicBitmapRenderTarget hr=0x%08lX\n", (unsigned long)hr);
+            std::fprintf(stderr, "[d2d] CreateWicBitmapRenderTarget hr=0x%08lX\n", (uint32_t)hr);
             return false;
         }
         dpi = -1.0f;    // 新 target 默认 96 DPI, 标记让下一帧重新 SetDpi
@@ -1360,7 +1360,7 @@ void JZD2DBackend::render(JZLayer* layer)
 
     const HRESULT hr = rt->EndDraw();
     if (FAILED(hr) && d.offscreen)
-        std::fprintf(stderr, "[d2d] EndDraw(offscreen) hr=0x%08lX\n", (unsigned long)hr);
+        std::fprintf(stderr, "[d2d] EndDraw(offscreen) hr=0x%08lX\n", (uint32_t)hr);
     if (hr == D2DERR_RECREATE_TARGET) {
         d.dpi = -1.0f;            // 重建出来的 target 回到 96 DPI, 强制下一帧重设
         d.vertexBitmap.Reset();   // 目标级资源随 target 一起失效
@@ -1520,8 +1520,8 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
             return;
         if ((t->vertexCount % 3) != 0)
             return;
-        const long long need = (long long)t->vertexCount * (long long)sizeof(JZVertex);
-        if (need <= 0 || (long long)t->vertex.size() < need)
+        const int64_t need = (int64_t)t->vertexCount * (int64_t)sizeof(JZVertex);
+        if (need <= 0 || (int64_t)t->vertex.size() < need)
             return;
 
         const int w = (int)d.physW;

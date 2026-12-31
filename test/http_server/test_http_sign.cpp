@@ -157,8 +157,8 @@ static string verifyRequest(const JZHttpRequest &req)
     if (sign.empty() || ts.empty() || nonce.empty())
         return "missing-header";
 
-    long long t = atoll(ts.c_str());
-    long long now = (long long)time(nullptr);
+    int64_t t = atoll(ts.c_str());
+    int64_t now = (int64_t)time(nullptr);
     if (t <= 0 || llabs(now - t) > 300)
         return "ts-expired";
 
@@ -424,7 +424,7 @@ private:
     // ---------- A. 自检(纯 C++ 客户端, 确定性)
     void buildSelfCases()
     {
-        long long now = (long long)time(nullptr);
+        int64_t now = (int64_t)time(nullptr);
         string ts = to_string(now);
         string nonceOk = "self-nonce-1";
 
@@ -603,10 +603,10 @@ private:
         int seq = ++g_runSeq;
 #ifdef _WIN32
         snprintf(buf, sizeof(buf), "%s\\r%d_%d_%lld", profileRoot().c_str(), i, seq,
-                 (long long)time(nullptr));
+                 (int64_t)time(nullptr));
 #else
         snprintf(buf, sizeof(buf), "%s/r%d_%d_%lld", profileRoot().c_str(), i, seq,
-                 (long long)time(nullptr));
+                 (int64_t)time(nullptr));
 #endif
         return buf;
     }

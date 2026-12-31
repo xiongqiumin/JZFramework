@@ -91,7 +91,7 @@ static int   g_throttleMs = 50;
 // 发送灌数据定时器间隔: 限速时用较长的 throttle 周期(避免每 tick 只发几百字节), 否则用 --interval
 static int txIntervalMs() { return g_rateBps > 0.0 ? g_throttleMs : g_sendIntervalMs; }
 
-static long long nowMs();   // 前向声明(定义在下方)
+static int64_t nowMs();   // 前向声明(定义在下方)
 
 // 限速预算器: 按 g_rateBps 累计可用字节预算
 class RateBudget
@@ -104,18 +104,18 @@ public:
         m_lastMs = nowMs();
     }
     // 返回当前可用预算(字节), 取后清零待 spend
-    long long take()
+    int64_t take()
     {
         if (m_rateBps <= 0.0) return LLONG_MAX;   // 不限速
-        long long now = nowMs();
-        long long dt = now - m_lastMs;
+        int64_t now = nowMs();
+        int64_t dt = now - m_lastMs;
         if (dt > 0)
         {
             m_budget += m_rateBps * dt / 1000.0;
             m_lastMs = now;
             if (m_budget > m_rateBps) m_budget = m_rateBps;   // 预算上限=1秒配额, 防积压
         }
-        long long v = (long long)m_budget;
+        int64_t v = (int64_t)m_budget;
         m_budget -= v;
         if (v < 0) v = 0;
         return v;
@@ -126,10 +126,10 @@ public:
 private:
     double m_rateBps = 0.0;
     double m_budget = 0.0;
-    long long m_lastMs = 0;
+    int64_t m_lastMs = 0;
 };
 
-static long long nowMs()
+static int64_t nowMs()
 {
     return chrono::duration_cast<chrono::milliseconds>(
         chrono::steady_clock::now().time_since_epoch()).count();
@@ -138,26 +138,26 @@ static long long nowMs()
 // ---------------- 吞吐统计 ----------------
 struct Throughput
 {
-    atomic<long long> bytes{0};
-    long long beginMs = 0;
+    atomic<int64_t> bytes{0};
+    int64_t beginMs = 0;
 
     void start() { beginMs = nowMs(); }
-    void add(long long n) { bytes += n; }
+    void add(int64_t n) { bytes += n; }
     // 当前平均速率 B/s
     double rateBps() const
     {
-        long long el = nowMs() - beginMs;
+        int64_t el = nowMs() - beginMs;
         if (el <= 0) return 0.0;
         return (double)bytes.load() / (el / 1000.0);
     }
     // 结束后的整段平均
     double finalBps() const
     {
-        long long el = nowMs() - beginMs;
+        int64_t el = nowMs() - beginMs;
         if (el <= 0) return 0.0;
         return (double)bytes.load() / (el / 1000.0);
     }
-    long long total() const { return bytes.load(); }
+    int64_t total() const { return bytes.load(); }
 };
 
 static string fmtRate(double bps)
@@ -200,16 +200,16 @@ protected:
     JZTimer *m_txTimer = nullptr;
 
     // 发送 n 字节(限速), 返回实际允许发送的字节数
-    long long txBudget(long long n)
+    int64_t txBudget(int64_t n)
     {
-        long long allow = m_txBudget.take();
+        int64_t allow = m_txBudget.take();
         if (allow < 0) allow = 0;
         return n < allow ? n : allow;
     }
     // 接收统计限速: 返回配额内应计入 m_rx 的字节数
-    long long rxBudget(long long n)
+    int64_t rxBudget(int64_t n)
     {
-        long long allow = m_rxBudget.take();
+        int64_t allow = m_rxBudget.take();
         if (allow < 0) allow = 0;
         return n < allow ? n : allow;
     }
@@ -221,8 +221,8 @@ protected:
         connect(&t->sigTimeout, owner, [this]() {
             jzDebug() << "  [TX] " << fmtRate(m_tx.rateBps())
                       << "  [RX] " << fmtRate(m_rx.rateBps())
-                      << "  (累计 TX=" << (long long)m_tx.total()
-                      << "B RX=" << (long long)m_rx.total() << "B)";
+                      << "  (累计 TX=" << (int64_t)m_tx.total()
+                      << "B RX=" << (int64_t)m_rx.total() << "B)";
         });
         t->start(1000);
     }
@@ -258,7 +258,7 @@ public:
     // 灌数据: 按限速预算决定每 tick 发多少
     void onTxTick()
     {
-        long long n = txBudget(g_chunkSize);
+        int64_t n = txBudget(g_chunkSize);
         if (n <= 0) return;   // 预算不足, 下个 tick 再发
         writeChunk(n);
     }
@@ -285,9 +285,9 @@ public:
     virtual void printSummary() override
     {
         jzDebug() << "  client 发送(TX): " << fmtRate(m_tx.finalBps())
-                  << "  总 " << (long long)m_tx.total() << "B";
+                  << "  总 " << (int64_t)m_tx.total() << "B";
         jzDebug() << "  client 接收(RX): " << fmtRate(m_rx.finalBps())
-                  << "  总 " << (long long)m_rx.total() << "B";
+                  << "  总 " << (int64_t)m_rx.total() << "B";
     }
 
 private:
@@ -300,9 +300,9 @@ private:
     }
 
     // 用固定大小块写满, 不足一块时补零
-    void writeChunk(long long n)
+    void writeChunk(int64_t n)
     {
-        long long written = 0;
+        int64_t written = 0;
         while (written < n)
         {
             int take = (int)((n - written) < g_chunkSize ? (n - written) : g_chunkSize);
@@ -436,9 +436,9 @@ public:
     virtual void printSummary() override
     {
         jzDebug() << "  client 发送(TX): " << fmtRate(m_tx.finalBps())
-                  << "  总 " << (long long)m_tx.total() << "B";
+                  << "  总 " << (int64_t)m_tx.total() << "B";
         jzDebug() << "  client 接收(RX): " << fmtRate(m_rx.finalBps())
-                  << "  总 " << (long long)m_rx.total() << "B";
+                  << "  总 " << (int64_t)m_rx.total() << "B";
     }
 
     // 测试结束时: 通过控制连接发 TEST_END, 让 iperf3 server 正常收尾
@@ -527,9 +527,9 @@ private:
 
     void onTxTick()
     {
-        long long n = txBudget(g_chunkSize);
+        int64_t n = txBudget(g_chunkSize);
         if (n <= 0) return;   // 预算不足, 下个 tick 再发
-        long long written = 0;
+        int64_t written = 0;
         while (written < n)
         {
             int take = (int)((n - written) < g_chunkSize ? (n - written) : g_chunkSize);
@@ -609,9 +609,9 @@ public:
     virtual void printSummary() override
     {
         jzDebug() << "  client 发送(TX): " << fmtRate(m_tx.finalBps())
-                  << "  总 " << (long long)m_tx.total() << "B";
+                  << "  总 " << (int64_t)m_tx.total() << "B";
         jzDebug() << "  client 接收(RX): " << fmtRate(m_rx.finalBps())
-                  << "  总 " << (long long)m_rx.total() << "B";
+                  << "  总 " << (int64_t)m_rx.total() << "B";
     }
 
     void sendTestEnd()
@@ -659,7 +659,7 @@ private:
     // 上行 UDP 发送: 构造 iperf UDP 头 + payload
     void onTxTick()
     {
-        long long n = txBudget(g_chunkSize);
+        int64_t n = txBudget(g_chunkSize);
         if (n <= 0 || !m_udp || !m_udpConnected) return;
         // 每包一个 iperf 数据报: 头(16B) + 数据(不超过 max 有效载荷)
         while (n > 0)
@@ -672,7 +672,7 @@ private:
             pkt.append((const char *)&sec, 4);
             pkt.append((const char *)&usec, 4);
             pkt.append((const char *)&pcount, 8);
-            int payload = (int)(n < (long long)(g_chunkSize - 16) ? n : (long long)(g_chunkSize - 16));
+            int payload = (int)(n < (int64_t)(g_chunkSize - 16) ? n : (int64_t)(g_chunkSize - 16));
             if (payload < 0) payload = 0;
             pkt.append(m_txData.data(), payload);
             m_udp->writeDatagram(g_host, m_port, pkt);
@@ -788,9 +788,9 @@ int main(int argc, char **argv)
     quit->setSingleShot(true);
     quit->start(g_seconds * 1000);
 
-    long long begin = nowMs();
+    int64_t begin = nowMs();
     loop.exec();
-    long long elMs = nowMs() - begin;
+    int64_t elMs = nowMs() - begin;
 
     // iperf 协议: 发送 TEST_END 让 iperf3 server 正常收尾
     if (g_iperfProto)

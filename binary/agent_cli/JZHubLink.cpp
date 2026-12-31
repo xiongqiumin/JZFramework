@@ -763,7 +763,7 @@ bool JZHubLink::requestTaskCancel(const std::string &taskId, const std::string &
     return true;
 }
 
-bool JZHubLink::requestChatHistory(const std::string &channelId, long long beforeMs, int limit,
+bool JZHubLink::requestChatHistory(const std::string &channelId, int64_t beforeMs, int limit,
                                    const std::string &keyword, const std::string &excludeBotId,
                                    ChatHistoryHandler cb)
 {

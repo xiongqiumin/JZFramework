@@ -20,8 +20,8 @@ class JZHttpServer;
 struct JZHttpReqStep
 {
     std::string name;
-    long long ms = 0;        // 该步耗时
-    long long totalMs = 0;   // 到该步结束的累计耗时
+    int64_t ms = 0;        // 该步耗时
+    int64_t totalMs = 0;   // 到该步结束的累计耗时
 };
 
 class JZFRAMEWORK_API JZHttpReqTimer
@@ -38,7 +38,7 @@ public:
     void finish();
     bool finished() const { return m_finished; }
 
-    long long totalMs() const;
+    int64_t totalMs() const;
     const std::string &uri() const { return m_uri; }
     const std::vector<JZHttpReqStep> &steps() const { return m_steps; }
     std::string stepsSummary() const;   // "api/tasks=3ms,serialize=12ms"
@@ -51,13 +51,13 @@ public:
     static void setCurrentTimer(JZHttpReqTimer *timer);
 
 private:
-    struct OpenStep { std::string name; long long t0; };
-    void addStep(const std::string &name, long long ms, long long now);
+    struct OpenStep { std::string name; int64_t t0; };
+    void addStep(const std::string &name, int64_t ms, int64_t now);
 
     std::string m_uri;
-    long long m_t0;
-    long long m_last;
-    long long m_totalMs = -1;
+    int64_t m_t0;
+    int64_t m_last;
+    int64_t m_totalMs = -1;
     bool m_finished = false;
     std::vector<JZHttpReqStep> m_steps;
     std::vector<OpenStep> m_open;   // 进行中的 step 栈

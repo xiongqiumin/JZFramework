@@ -160,7 +160,7 @@ static void runBatch(int n, const JZPixmap& glow, int mode, Row& out)
         double best = 1e30;
         for (int r = 0; r < 10; r++) {
             t0 = nowMs();
-            long hits = 0;
+            int32_t hits = 0;
             scene.forEachOverlap(body, [&](JZSprite&) { hits++; });
             (void)hits;
             const double ms = nowMs() - t0;
@@ -635,7 +635,7 @@ int main(int argc, char** argv)
             std::printf("%-24s %8.2f ms  %7.3f us/call\n", "addTask(move)", best, best * 1000.0 / N);
             layer.clearTasks();
         }
-        std::printf("(sink=%llu)\n", (unsigned long long)sink);
+        std::printf("(sink=%llu)\n", (uint64_t)sink);
         std::fflush(stdout);
     }
 

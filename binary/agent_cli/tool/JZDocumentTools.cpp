@@ -145,7 +145,7 @@ shared_ptr<jzdoc::Document> JZReadDocumentTool::acquire(const string &abs, bool 
     }
 
     const int size = info.size();
-    const long long mtime = info.lastModified();
+    const int64_t mtime = info.lastModified();
     ++m_tick;
 
     auto it = m_cache.find(abs);

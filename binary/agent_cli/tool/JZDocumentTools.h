@@ -33,16 +33,16 @@ private:
     struct CacheEntry
     {
         std::shared_ptr<jzdoc::Document> doc;
-        long long lastModified = 0;
+        int64_t lastModified = 0;
         int size = 0;
-        long long usedAt = 0;
+        int64_t usedAt = 0;
     };
 
     std::shared_ptr<jzdoc::Document> acquire(const std::string &abs, bool reload, std::string &error);
     void release(const std::string &abs, const std::shared_ptr<jzdoc::Document> &doc);
 
     std::map<std::string, CacheEntry> m_cache;
-    long long m_tick = 0;   // 简易 LRU 计数
+    int64_t m_tick = 0;   // 简易 LRU 计数
 };
 
 #endif // !JZ_DOCUMENT_TOOLS_H_

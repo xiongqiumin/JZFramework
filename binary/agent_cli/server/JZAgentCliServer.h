@@ -132,7 +132,7 @@ struct JZCliEvent
     std::string parentTaskId;         // BotCallReq
     std::string target;               // BotCallReq: 目标 bot
     // ChatHistoryReq 的查询条件(与 group_info 不同, 它只要 channelId)
-    long long beforeMs = 0;
+    int64_t beforeMs = 0;
     int limit = 0;
     std::string keyword;
     std::string excludeBotId;
@@ -305,7 +305,7 @@ public:
     int deleteTask(const std::string &taskId);
     int deleteTasksOfAgent(const std::string &agentId);
     // 计费统计(群聊配额/管理后台): 轻量查任务库, 不读 payload_json
-    int countSubmits(const std::string &userId, const std::string &origin, long long sinceMs) const;
+    int countSubmits(const std::string &userId, const std::string &origin, int64_t sinceMs) const;
     bool loadBillingRows(std::vector<TaskRecord> &out) const;
 
 jz_signals:

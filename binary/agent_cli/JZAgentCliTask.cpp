@@ -1094,7 +1094,7 @@ static std::string fmtDurationMs(int64_t ms)
         snprintf(buf, sizeof(buf), "%.1fs", ms / 1000.0);
     else
         snprintf(buf, sizeof(buf), "%lldm%02llds",
-                 (long long)(ms / 60000), (long long)((ms / 1000) % 60));
+                 (int64_t)(ms / 60000), (int64_t)((ms / 1000) % 60));
     return buf;
 }
 
@@ -3214,7 +3214,7 @@ static string formatGroupInfo(const jz_hub::GroupInfo &info)
         for (const auto &m : info.messages)
         {
             string ts;
-            const long long created = str_toInt64(m.createdAt);
+            const int64_t created = str_toInt64(m.createdAt);
             if (created > 0)
                 ts = "[" + JZDateTime::fromMSecsSinceEpoch(created).toString("MM-dd HH:mm") + "] ";
             // 逐条限长: 50 条全文可能上万字节, 工具结果会整段进上下文
@@ -3632,7 +3632,7 @@ void JZChatHistoryTool::call(const ToolCall &params)
     // before: 时间文本 -> epoch ms。
     //   纯数字 = epoch 毫秒; 其余按 "yyyy-MM-dd[ HH:mm[:ss]]" 解析(时间部分可省)。
     //   空 = 从现在往前(0)。JZDateTime 只有 fromMSecsSinceEpoch(没有 fromString), 所以自己拆。
-    long long beforeMs = 0;
+    int64_t beforeMs = 0;
     const string before = str_trimmed(params.params.get("before", "").asString());
     if (!before.empty())
     {

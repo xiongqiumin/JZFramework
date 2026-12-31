@@ -77,8 +77,8 @@ static inline int64_t min_int64(int64_t a, int64_t b)
 static inline int clz32(unsigned int a)
 {
 #if defined(_MSC_VER) && !defined(__clang__)
-    unsigned long index;
-    _BitScanReverse(&index, a);
+    uint32_t index;
+    _BitScanReverse((unsigned long *)&index, a); // MSVC 内建函数签名强制 unsigned long*
     return 31 - index;
 #else
 return __builtin_clz(a);
@@ -90,8 +90,8 @@ static inline int clz64(uint64_t a)
 {
 #if defined(_MSC_VER) && !defined(__clang__)
 #if INTPTR_MAX == INT64_MAX
-    unsigned long index;
-    _BitScanReverse64(&index, a);
+    uint32_t index;
+    _BitScanReverse64((unsigned long *)&index, a);
     return 63 - index;
 #else
     if (a >> 32)
@@ -108,8 +108,8 @@ return __builtin_clzll(a);
 static inline int ctz32(unsigned int a)
 {
 #if defined(_MSC_VER) && !defined(__clang__)
-    unsigned long index;
-    _BitScanForward(&index, a);
+    uint32_t index;
+    _BitScanForward((unsigned long *)&index, a);
     return index;
 #else
 return __builtin_ctz(a);
@@ -120,8 +120,8 @@ return __builtin_ctz(a);
 static inline int ctz64(uint64_t a)
 {
 #if defined(_MSC_VER) && !defined(__clang__)
-    unsigned long index;
-    _BitScanForward64(&index, a);
+    uint32_t index;
+    _BitScanForward64((unsigned long *)&index, a);
     return index;
 #else
 return __builtin_ctzll(a);

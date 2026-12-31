@@ -35,10 +35,10 @@
 namespace
 {
 
-long long siteNowMs()
+int64_t siteNowMs()
 {
     using namespace std::chrono;
-    return (long long)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    return (int64_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
 std::string readTextFile(const std::string &path)
@@ -132,11 +132,11 @@ std::string randomToken()
 {
     static const char *kHex = "0123456789abcdef";
     std::random_device rd;
-    std::mt19937_64 gen(((long long)rd() << 32) ^ (long long)siteNowMs());
+    std::mt19937_64 gen(((int64_t)rd() << 32) ^ (int64_t)siteNowMs());
     std::string s;
     for (int i = 0; i < 8; ++i)
     {
-        unsigned long long v = gen();
+        uint64_t v = gen();
         for (int j = 0; j < 8; ++j)
             s.push_back(kHex[(v >> (j * 4)) & 0xF]);
     }
@@ -200,15 +200,15 @@ std::string sitePlainPath(const std::string &dir)
 // 源码(server.ts / 手写 server.js)里最新的 mtime。
 // ⚠ 只算**源**, 不算产物 dist/server.js: 编译失败时 tsc 往往也会写产物(除非 noEmitOnError),
 //   把产物算进来会让"源没变"看起来变了 ⇒ 每个访问者都触发一次重编译。
-long long siteSourceStamp(const std::string &dir)
+int64_t siteSourceStamp(const std::string &dir)
 {
-    long long stamp = 0;
+    int64_t stamp = 0;
     const std::string files[] = {dir + "/server.ts", sitePlainPath(dir)};
     for (const std::string &f : files)
     {
         if (!JZFile::exists(f))
             continue;
-        const long long t = JZFileInfo(f).lastModified();
+        const int64_t t = JZFileInfo(f).lastModified();
         if (t > stamp)
             stamp = t;
     }
@@ -570,7 +570,7 @@ struct JZSiteRuntime::Impl
     struct Entry
     {
         std::shared_ptr<JZSiteApp> app;
-        long long lastUsed = 0;
+        int64_t lastUsed = 0;
         int refs = 0;
         // 编译成功后置位: 下次空闲时重装这个 app(旧实例还跑着上一版 JS)
         bool reloadPending = false;
@@ -597,7 +597,7 @@ struct JZSiteRuntime::Impl
         JZTimer *timer = nullptr;
         bool running = true;
         bool ok = false;
-        long long stamp = 0;
+        int64_t stamp = 0;
         std::string log;
     };
 
@@ -634,13 +634,13 @@ struct JZSiteRuntime::Impl
     void sweep()
     {
         std::vector<std::shared_ptr<JZSiteApp>> dead;
-        const long long now = siteNowMs();
+        const int64_t now = siteNowMs();
         {
             std::lock_guard<std::mutex> lock(mutex);
             for (auto it = apps.begin(); it != apps.end();)
             {
                 Entry &e = it->second;
-                if (e.refs == 0 && now - e.lastUsed >= (long long)limits.idleMs)
+                if (e.refs == 0 && now - e.lastUsed >= (int64_t)limits.idleMs)
                 {
                     dead.push_back(e.app);
                     it = apps.erase(it);
@@ -979,7 +979,7 @@ struct JZSiteRuntime::Impl
                 job = it->second;
         }
 
-        const long long stamp = siteSourceStamp(dir);
+        const int64_t stamp = siteSourceStamp(dir);
         if (!job || (!job->running && job->stamp != stamp))
         {
             startCompile(appKey, dir);

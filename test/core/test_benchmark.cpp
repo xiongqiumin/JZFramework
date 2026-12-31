@@ -372,7 +372,7 @@ static void benchmark_datastream_endian()
         for (uint32_t v : out) sink += v;
     });
 
-    printf("  [sink] %lld\n", (long long)sink);
+    printf("  [sink] %lld\n", (int64_t)sink);
     printf("-----------------------------------------------------\n\n");
 }
 
@@ -439,7 +439,7 @@ void print_lock_bench(const char *title, const char *desc,
     double sec = double(elapsedNs) / 1e9;
     double opsPerSec = sec > 0 ? double(ops) / sec : 0.0;
     printf("  %-42s : %10.0f ops/s  (%d threads, %lld ops, %.3f s)\n",
-           title, opsPerSec, threads, (long long)ops, sec);
+           title, opsPerSec, threads, (int64_t)ops, sec);
     (void)desc;
 }
 
@@ -489,7 +489,7 @@ static void benchmark_rwlock()
         for (int64_t v : perOps) totalOps += v;
         print_lock_bench("RWLock (4读+2写)", "多读多写", totalOps, elapsed, readThreads + writeThreads);
         printf("  [check] reads=%lld writes=%lld (写者优先下写者不会饿死)\n",
-               (long long)wc.reads, (long long)wc.writes);
+               (int64_t)wc.reads, (int64_t)wc.writes);
     }
 
     // ---- 场景 2: 普通 mutex, 同线程数 ----

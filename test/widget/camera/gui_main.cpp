@@ -116,7 +116,7 @@ protected:
         {
             int w = width(), h = height();
             // 等比放进预览区
-            if ((long long)m_frame.width() * h > (long long)w * m_frame.height())
+            if ((int64_t)m_frame.width() * h > (int64_t)w * m_frame.height())
                 h = m_frame.height() * w / m_frame.width();
             else
                 w = m_frame.width() * h / m_frame.height();

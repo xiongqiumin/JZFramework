@@ -305,7 +305,7 @@ void JZVirtualDeviceHttp::replyError(JZHttpServerClient* client, const JZHttpReq
 std::string windowHandleOf(const JZVirtualWindow* w)
 {
     char buf[32];
-    snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)(uintptr_t)w);
+    snprintf(buf, sizeof(buf), "0x%llx", (uint64_t)(uintptr_t)w);
     return std::string(buf);
 }
 

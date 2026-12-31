@@ -425,7 +425,7 @@ int str_toInt(const string& str, bool* ok, int base)
     // 统一用 strtoll: Windows 的 long 只有 32 位, 用 strtol 会在 64 位平台上行为不一致
     errno = 0;
     char* end_ptr = nullptr;
-    long long value = strtoll(s.c_str(), &end_ptr, base);
+    int64_t value = strtoll(s.c_str(), &end_ptr, base);
     if (errno != 0 || !str_numberDone(s, end_ptr))
         return 0;
     if (value < INT_MIN || value > INT_MAX)
@@ -451,7 +451,7 @@ unsigned int str_toUInt(const string& str, bool* ok, int base)
 
     errno = 0;
     char* end_ptr = nullptr;
-    unsigned long long value = strtoull(s.c_str(), &end_ptr, base);
+    uint64_t value = strtoull(s.c_str(), &end_ptr, base);
     if (errno != 0 || !str_numberDone(s, end_ptr))
         return 0;
     if (value > UINT_MAX)
@@ -473,7 +473,7 @@ int64_t str_toInt64(const string& str, bool* ok, int base)
 
     errno = 0;
     char* end_ptr = nullptr;
-    long long value = strtoll(s.c_str(), &end_ptr, base);
+    int64_t value = strtoll(s.c_str(), &end_ptr, base);
     if (errno != 0 || !str_numberDone(s, end_ptr))
         return 0;   // 越界由 ERANGE 兜住
 
@@ -497,7 +497,7 @@ uint64_t str_toUInt64(const string& str, bool* ok, int base)
 
     errno = 0;
     char* end_ptr = nullptr;
-    unsigned long long value = strtoull(s.c_str(), &end_ptr, base);
+    uint64_t value = strtoull(s.c_str(), &end_ptr, base);
     if (errno != 0 || !str_numberDone(s, end_ptr))
         return 0;
 

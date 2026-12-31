@@ -45,7 +45,7 @@ static bool isWorkingState(const string &s)
            s == "TASK_STATE_INPUT_REQUIRED" || s == "TASK_STATE_AUTH_REQUIRED";
 }
 
-static string isoTime(long long ms)
+static string isoTime(int64_t ms)
 {
     if (ms <= 0)
         return string();
@@ -610,7 +610,7 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
             if (dur > 0)
                 snprintf(durBuf, sizeof(durBuf), ", 时长 %.1f 秒", dur);
             char sizeBuf[64] = {0};
-            const long long sz = a.get("size", (Json::Int64)0).asInt64();
+            const int64_t sz = a.get("size", (Json::Int64)0).asInt64();
             if (sz > 0)
                 snprintf(sizeBuf, sizeof(sizeBuf), ", %.1f MB", (double)sz / (1024.0 * 1024.0));
             mediaBlock += "\n  " + to_string((int)i + 1) + ". " + label + ": " +
@@ -1139,7 +1139,7 @@ void JZTaskService::wakeParentOf(const string &childTaskId)
         ChildWakeup &w = m_childWakes[childTaskId];
         if (++w.tries <= 20)
         {
-            w.nextMs = (long long)JZDateTime::currentMSecsSinceEpoch() + 3000;
+            w.nextMs = (int64_t)JZDateTime::currentMSecsSinceEpoch() + 3000;
             return;
         }
         m_childWakes.erase(childTaskId);
@@ -1166,7 +1166,7 @@ void JZTaskService::retryChildWakes()
 {
     if (m_childWakes.empty())
         return;
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     vector<string> due;
     for (auto &kv : m_childWakes)
         if (kv.second.nextMs <= now)
@@ -1390,7 +1390,7 @@ Json::Value JZTaskService::agentCardJson(const string &id) const
     Json::Value card(Json::objectValue);
     string name = id, version = "?", rootDir, modelName, description = "JZAgent 远端执行体";
     bool online = false, builtin = false, busy = false;
-    long long firstSeen = 0, lastSeen = 0;
+    int64_t firstSeen = 0, lastSeen = 0;
     int connects = 0, round = 0;
     string taskId;
     std::vector<jz_hub::NodeInfo> onlineNodes;

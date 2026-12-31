@@ -63,7 +63,7 @@ public:
     {
         if (FAILED(errorCode)) {
             fwprintf(stderr, L"[desktop] WebView2 environment failed: 0x%08lX\n",
-                     static_cast<unsigned long>(errorCode));
+                     static_cast<uint32_t>(errorCode));
         } else if (m_host) {
             m_host->onEnvironmentCreated(result);
         }
@@ -90,7 +90,7 @@ public:
     {
         if (FAILED(errorCode)) {
             fwprintf(stderr, L"[desktop] WebView2 controller failed: 0x%08lX\n",
-                     static_cast<unsigned long>(errorCode));
+                     static_cast<uint32_t>(errorCode));
         } else if (m_host) {
             m_host->onControllerCreated(result);
         }
@@ -224,7 +224,7 @@ bool JZWebView2Host::createWindow(const std::string &url)
         nullptr, dataDir.c_str(), nullptr, new EnvironmentCreatedHandler(this));
     if (FAILED(hr)) {
         fwprintf(stderr, L"[desktop] CreateCoreWebView2EnvironmentWithOptions failed: 0x%08lX\n",
-                 static_cast<unsigned long>(hr));
+                 static_cast<uint32_t>(hr));
         return false;
     }
     return true;
@@ -250,7 +250,7 @@ HRESULT JZWebView2Host::onEnvironmentCreated(ICoreWebView2Environment *env)
         m_hwnd, new ControllerCreatedHandler(this));
     if (FAILED(hr)) {
         fwprintf(stderr, L"[desktop] CreateCoreWebView2Controller failed: 0x%08lX\n",
-                 static_cast<unsigned long>(hr));
+                 static_cast<uint32_t>(hr));
     }
     return hr;
 }
@@ -282,7 +282,7 @@ HRESULT JZWebView2Host::onControllerCreated(ICoreWebView2Controller *controller)
     if (FAILED(hr)) {
         navHandler->Release();
         fwprintf(stderr, L"[desktop] add_NavigationCompleted failed: 0x%08lX\n",
-                 static_cast<unsigned long>(hr));
+                 static_cast<uint32_t>(hr));
         return hr;
     }
     navHandler->Release(); // 事件注册自身已 AddRef, 这里放下我们的那份引用。
@@ -290,7 +290,7 @@ HRESULT JZWebView2Host::onControllerCreated(ICoreWebView2Controller *controller)
     hr = m_webview->Navigate(m_navigateUrl.c_str());
     if (FAILED(hr)) {
         fwprintf(stderr, L"[desktop] Navigate failed: 0x%08lX\n",
-                 static_cast<unsigned long>(hr));
+                 static_cast<uint32_t>(hr));
         return hr;
     }
 

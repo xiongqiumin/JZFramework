@@ -41,7 +41,7 @@ int JZNET_MAX_RECV = -1;
 static const int kPayloadLen = 1024;
 static std::string g_payload;   // 初始化在 main
 
-static std::atomic<long long> g_sent{0};
+static std::atomic<int64_t> g_sent{0};
 static std::atomic<bool> g_running{true};
 static std::atomic<bool> g_posting{true};   // 关闭连接期间禁止再 postEvent(jzApp 即将析构)
 static int g_pollMs = 20;
@@ -306,7 +306,7 @@ int main(int argc, char **argv)
         test_time++;
 
         double sec = test_time;
-        long long cnt = g_sent.load();
+        int64_t cnt = g_sent.load();
 
         printf("[mg_postevent poll=%dms heavy=%d] TPS = %.0f  (sent=%lld, %.2fs)\n",
            g_pollMs, g_heavy ? 1 : 0, sec > 0 ? cnt / sec : 0.0, cnt, sec);
@@ -325,7 +325,7 @@ int main(int argc, char **argv)
     mg_mgr_free(&net.m_mgr);  // 此时 jzApp/appObj 仍存活, 回调不再 postEvent, 安全
 
     double sec = runMs / 1000.0;
-    long long cnt = g_sent.load();
+    int64_t cnt = g_sent.load();
     printf("[mg_postevent poll=%dms heavy=%d] TPS = %.0f  (sent=%lld, %.2fs)\n",
            g_pollMs, g_heavy ? 1 : 0, sec > 0 ? cnt / sec : 0.0, cnt, sec);
     return 0;

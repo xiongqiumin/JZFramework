@@ -23,7 +23,7 @@ JZHttpReqTimer::JZHttpReqTimer(std::string uri)
 {
 }
 
-void JZHttpReqTimer::addStep(const std::string &name, long long ms, long long now)
+void JZHttpReqTimer::addStep(const std::string &name, int64_t ms, int64_t now)
 {
     JZHttpReqStep s;
     s.name = name;
@@ -37,7 +37,7 @@ void JZHttpReqTimer::mark(const std::string &name)
 {
     if (m_finished)
         return;
-    const long long now = JZPlatform::getTickCountMs();
+    const int64_t now = JZPlatform::getTickCountMs();
     addStep(name, now - m_last, now);
 }
 
@@ -57,14 +57,14 @@ void JZHttpReqTimer::endStep(const std::string &name)
     {
         if (m_open[i].name != name)
             continue;
-        const long long now = JZPlatform::getTickCountMs();
+        const int64_t now = JZPlatform::getTickCountMs();
         addStep(name, now - m_open[i].t0, now);
         m_open.erase(m_open.begin() + i);
         return;
     }
 }
 
-long long JZHttpReqTimer::totalMs() const
+int64_t JZHttpReqTimer::totalMs() const
 {
     return m_totalMs >= 0 ? m_totalMs : (JZPlatform::getTickCountMs() - m_t0);
 }
@@ -85,7 +85,7 @@ void JZHttpReqTimer::finish()
 {
     if (m_finished)
         return;
-    const long long now = JZPlatform::getTickCountMs();
+    const int64_t now = JZPlatform::getTickCountMs();
     // 结算还没 end 的步(如 handler 内 respondJson 触发 sendFinished 早于 SlowReqGuard 析构)
     for (const auto &s : m_open)
         addStep(s.name, now - s.t0, now);

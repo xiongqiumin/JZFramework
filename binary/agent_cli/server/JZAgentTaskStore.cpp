@@ -173,7 +173,7 @@ bool JZAgentTaskStore::load(std::vector<JZAgentTaskRecord> &records, std::string
         return false;
     }
 
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     while (q.step()) {
         JZAgentTaskRecord r;
         r.taskId = q.columnText(0);
@@ -356,7 +356,7 @@ void JZAgentTaskStore::prune(const std::set<std::string> &liveIds)
 }
 
 int JZAgentTaskStore::countSubmits(const std::string &userId, const std::string &origin,
-                                   long long sinceMs) const
+                                   int64_t sinceMs) const
 {
     if (!m_db || userId.empty())
         return 0;

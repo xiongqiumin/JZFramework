@@ -45,7 +45,7 @@ struct JZChildSpec
     std::string submitter;      // 记在谁头上(配额/计费; 空 = 父任务的提交人)
     std::string verifyMode;     // 非空 = 这是一条 Goal 验证任务(前端据此亮「验证中」)
     std::string contTaskId;     // 复用一条已有记录(群聊链: 同一个 bot 的 taskId 链接着说)
-    long long lastMsgSeq = 0;   // 群里留痕那条系统消息的 seq(0 = 不记)
+    int64_t lastMsgSeq = 0;   // 群里留痕那条系统消息的 seq(0 = 不记)
     bool wakeup = false;        // 终态时把子任务结果回喂父任务(走 recordContinue)
     bool reusable = false;      // 复用父任务同一条子任务记录(verify 用; 派活是一次性)
 };
@@ -156,7 +156,7 @@ private:
     struct ChildWakeup
     {
         int tries = 0;
-        long long nextMs = 0;
+        int64_t nextMs = 0;
     };
     std::map<std::string, ChildWakeup> m_childWakes;   // childTaskId -> 待重试
     // 已发过"单轮超时提示"的任务(同一任务只提示一次)

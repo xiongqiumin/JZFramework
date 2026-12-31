@@ -27,8 +27,8 @@ struct JZChatUser
     std::string name;
     std::string role;        // admin / member
     std::string status;      // active / disabled
-    long long createdAt = 0;
-    long long lastLoginAt = 0;
+    int64_t createdAt = 0;
+    int64_t lastLoginAt = 0;
     std::string createdBy;
     std::string settingsJson;   // 用户设置(JSON 对象文本, 如 recentDirs)
 };
@@ -40,10 +40,10 @@ struct JZChatInvite
     std::string id;
     std::string code;
     std::string createdBy;
-    long long createdAt = 0;
-    long long expiresAt = 0;
+    int64_t createdAt = 0;
+    int64_t expiresAt = 0;
     std::string usedBy;
-    long long usedAt = 0;
+    int64_t usedAt = 0;
 };
 
 struct JZChatSpace
@@ -51,7 +51,7 @@ struct JZChatSpace
     std::string id;
     std::string name;
     std::string ownerId;
-    long long createdAt = 0;
+    int64_t createdAt = 0;
 };
 
 struct JZChatChannel
@@ -62,7 +62,7 @@ struct JZChatChannel
     // 群简介/群信息: 由建群人填写, 会作为背景知识注入该群 bot 的派活提示词
     std::string description;
     std::string kind;        // group / dm (老库里的 default/topic 一律按 group 看待)
-    long long createdAt = 0;
+    int64_t createdAt = 0;
 
     // 是不是单聊(两人会话)。单聊没有 space, 成员在 channel_members 里。
     bool isDm() const { return kind == "dm"; }
@@ -80,7 +80,7 @@ struct JZChatMessage
 {
     std::string id;
     std::string channelId;
-    long long seq = 0;
+    int64_t seq = 0;
     std::string senderKind;  // user / bot / system  (库里列名 user_kind)
     std::string senderId;    // users.id (bot 也是 users 一行)
     std::string senderName;
@@ -103,7 +103,7 @@ struct JZChatMessage
     //   timeout       单轮超时后 bot 被强制收尾, 内容是"总结当前进度"那一轮
     // 打断类的正文照样入库(不白跑), 但界面上要能看出来不是完整答复。
     std::string status;
-    long long createdAt = 0;
+    int64_t createdAt = 0;
     bool deleted = false;
 };
 
@@ -129,8 +129,8 @@ struct JZChatBot
     // edit = 只在 server 上(还没下发); deployed = 定义已下发到它那台 cli。
     // 只有 cli 在线才能部署 —— 离线时保存只会更新 server, 等它上线自动同步。
     std::string phase = "edit";
-    long long createdAt = 0;
-    long long updatedAt = 0;
+    int64_t createdAt = 0;
+    int64_t updatedAt = 0;
     std::string createdBy;
 };
 
@@ -142,12 +142,12 @@ struct JZChatChannelState
     int currentEpoch = 1;
     std::string taskId;
     std::string ctxId;
-    long long lastMsgSeq = 0;
+    int64_t lastMsgSeq = 0;
     // 当前这一代上下文对应的**最后一条群消息时刻**(epoch ms)。
     // 新鲜度窗口(chatContextFreshHours)就是拿"现在 - 它"算的: 超过窗口, 下一次 @bot
     // 起一代全新上下文(见 JZChatModule::chatContextIdFor)。0 = 还没有这一代。
-    long long ctxAt = 0;
-    long long updatedAt = 0;
+    int64_t ctxAt = 0;
+    int64_t updatedAt = 0;
 };
 
 // 定时任务: 一个群里的一个 bot 按周期自动跑一轮。
@@ -163,12 +163,12 @@ struct JZChatSchedule
     // {"kind":"once","atMs":N} / {"kind":"interval","minutes":N}
     // {"kind":"daily","hour":H,"minute":M} / {"kind":"weekly","weekday":W,"hour":H,"minute":M}
     std::string specJson;
-    long long nextRunMs = 0;  // 下次触发(epoch ms); 0 = 不再触发
+    int64_t nextRunMs = 0;  // 下次触发(epoch ms); 0 = 不再触发
     bool enabled = true;
     std::string createdBy;
-    long long createdAt = 0;
-    long long updatedAt = 0;
-    long long lastRunMs = 0;
+    int64_t createdAt = 0;
+    int64_t updatedAt = 0;
+    int64_t lastRunMs = 0;
     std::string lastTaskId;
     std::string lastError;    // 上次跳过的原因(离线/正忙/配置失效), 只给人看
     int runCount = 0;
@@ -183,9 +183,9 @@ struct JZChatEpoch
     std::string taskId;
     std::string ctxId;
     std::string reason;          // init / compress / manual
-    long long seqFrom = 0;
-    long long seqTo = 0;
-    long long createdAt = 0;
+    int64_t seqFrom = 0;
+    int64_t seqTo = 0;
+    int64_t createdAt = 0;
 };
 
 // 端点注册表的一行(cli 或 node, 同表)。id 由 server 分配(AUTOINCREMENT),
@@ -202,9 +202,9 @@ struct JZEndpoint
     bool enabled = true;
     // cli 档案(hello 抄回, node 行留空)
     std::string version, rootDir, project, modelName, modelWindowsJson;
-    long long firstSeen = 0, lastSeen = 0;
+    int64_t firstSeen = 0, lastSeen = 0;
     int connects = 0;
-    long long createdAt = 0, updatedAt = 0;
+    int64_t createdAt = 0, updatedAt = 0;
 };
 
 class JZAgentChatStore
@@ -242,7 +242,7 @@ public:
     // 单会话: 同一账号只保留一条有效会话(新登录会把旧设备顶下线)。
     // expiresAt=0 = 永不过期; 失效只有四条路: 重新登录 / 退出 / 改密 / 删号。
     bool createSession(const std::string &tokenHash, const std::string &userId,
-                       long long expiresAt);
+                       int64_t expiresAt);
     // 查 token 对应的有效用户; 过期/禁用都返回 false
     bool findSessionUser(const std::string &tokenHash, JZChatUser &out) const;
     bool deleteSession(const std::string &tokenHash);
@@ -251,7 +251,7 @@ public:
 
     // ---- 注册邀请 ----
     std::string createInvite(const std::string &code, const std::string &createdBy,
-                             long long expiresAt);
+                             int64_t expiresAt);
     bool findInvite(const std::string &code, JZChatInvite &out) const;
     bool consumeInvite(const std::string &code, const std::string &userId);
     std::vector<JZChatInvite> listInvites(int limit) const;
@@ -326,9 +326,9 @@ public:
                                         const std::string &userId) const;
     // 只更新派活游标(热路径, 不碰其它列)
     bool setChannelLastSeq(const std::string &channelId, const std::string &userId,
-                           long long lastMsgSeq);
+                           int64_t lastMsgSeq);
     // 只更新"这一代上下文对应的最后一条群消息时刻"(新鲜度窗口用它)。行不存在则不插。
-    bool setChannelCtxAt(const std::string &channelId, const std::string &userId, long long atMs);
+    bool setChannelCtxAt(const std::string &channelId, const std::string &userId, int64_t atMs);
     bool deleteChannelStates(const std::string &channelId);
 
     // ---- 定时任务(channelId × bot) ----
@@ -340,17 +340,17 @@ public:
     // channelId 空 = 全部(管理台列表)
     std::vector<JZChatSchedule> listSchedules(const std::string &channelId = std::string()) const;
     // 到点且启用的前 limit 条(按 next_run_ms 升序)
-    std::vector<JZChatSchedule> listDueSchedules(long long nowMs, int limit) const;
+    std::vector<JZChatSchedule> listDueSchedules(int64_t nowMs, int limit) const;
     // 触发后回写: 上次触发 / 下次触发 / 上次任务 / 跳过原因(run_count 自增)
-    bool markScheduleRun(const std::string &id, long long lastRunMs, long long nextRunMs,
+    bool markScheduleRun(const std::string &id, int64_t lastRunMs, int64_t nextRunMs,
                          const std::string &lastTaskId, const std::string &error);
     bool setScheduleEnabled(const std::string &id, bool enabled);
 
     // 追加一条消息: 内部按 channel 取 max(seq)+1, 返回带 id/seq/createdAt 的完整记录
     bool addMessage(JZChatMessage &msg, std::string &error);
     // afterSeq >= 0: 增量; beforeSeq > 0: 往前翻; 都是升序返回
-    std::vector<JZChatMessage> listMessages(const std::string &channelId, long long afterSeq,
-                                            long long beforeSeq, int limit) const;
+    std::vector<JZChatMessage> listMessages(const std::string &channelId, int64_t afterSeq,
+                                            int64_t beforeSeq, int limit) const;
     bool findMessage(const std::string &channelId, const std::string &id,
                      JZChatMessage &out) const;
     bool deleteMessage(const std::string &channelId, const std::string &id);
@@ -358,15 +358,15 @@ public:
     // ---- 未读(一个 (channelId, userId) 一条读游标) ----
     // 单独一张 channel_reads, 不塞进 channel_meta: 后者的行是"群 × bot 的任务链状态",
     // 混进人的读游标会让 chatTaskIdFor / listChannelStates 多出一批无主行。
-    long long channelReadSeq(const std::string &channelId, const std::string &userId) const;
-    bool setChannelReadSeq(const std::string &channelId, const std::string &userId, long long seq);
+    int64_t channelReadSeq(const std::string &channelId, const std::string &userId) const;
+    bool setChannelReadSeq(const std::string &channelId, const std::string &userId, int64_t seq);
     // 最后一条(未删)消息的 seq / 时间; 没有消息返回 false(seq/at 保持 0)
-    bool lastMessageOf(const std::string &channelId, long long &seq, long long &createdAt) const;
+    bool lastMessageOf(const std::string &channelId, int64_t &seq, int64_t &createdAt) const;
     // 最后一条(未删)消息的发送者与摘要(会话列表里那行 "张三: 你好"): 没有消息返回 false
     bool lastMessagePreview(const std::string &channelId, std::string &senderName,
                             std::string &text) const;
     // sinceSeq 之后的未读数 + 其中 "@我" 的条数(自己发的不算)
-    bool unreadOf(const std::string &channelId, long long sinceSeq, const std::string &meId,
+    bool unreadOf(const std::string &channelId, int64_t sinceSeq, const std::string &meId,
                   int &unread, int &mentions) const;
     // ---- 聊天记录查询(bot 的 chat_history 工具) ----
     // 按**时刻**取某个会话的记录: beforeMs 之前的最后 limit 条, 升序返回。
@@ -374,7 +374,7 @@ public:
     //   excludeBotId 非空 = 排除这个 bot 自己的回复(它已经在本轮上下文里, 再给一遍就是重复)。
     // 与 listMessages 的区别: listMessages 按 seq 游标翻页(给前端增量拉用), 这里按时间
     // 倒着找 —— "把上周那段对话调出来"是模型的需求, 它只知道时间不知道 seq。
-    std::vector<JZChatMessage> messagesBefore(const std::string &channelId, long long beforeMs,
+    std::vector<JZChatMessage> messagesBefore(const std::string &channelId, int64_t beforeMs,
                                               int limit, const std::string &keyword,
                                               const std::string &excludeBotId) const;
     // 回填这条消息触发的任务(派活成功后调)

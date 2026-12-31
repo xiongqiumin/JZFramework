@@ -36,7 +36,7 @@ struct JZAgentTaskRecord
     std::string verifyContextId;
     std::string lastEventType;
     int rounds = 0, round = 0;
-    long long startMs = 0, endMs = 0, statusMs = 0;
+    int64_t startMs = 0, endMs = 0, statusMs = 0;
     // 用户最后一次发请求的时间(创建/接着说): 控制台任务列表排序只看它,
     // 不受 reply/thinking/tool 等回复事件刷新影响; 随 payload meta 持久化。
     int64_t lastUserMs = 0;
@@ -48,7 +48,7 @@ struct JZAgentTaskRecord
     std::vector<std::string> events;
     std::string openKind;
     std::string openText;
-    long long openAt = 0;
+    int64_t openAt = 0;
     std::vector<std::string> artifacts;
     std::vector<std::string> history;
 
@@ -82,7 +82,7 @@ public:
     void prune(const std::set<std::string> &liveIds);
     // 某用户从 sinceMs 起提交过多少条指定来源的任务(群聊配额按 origin='chat' 计)
     int countSubmits(const std::string &userId, const std::string &origin,
-                     long long sinceMs) const;
+                     int64_t sinceMs) const;
     // 轻量计费行: 只取 taskId/agentId/state/contextId/origin/startMs/submitterId/billing,
     // 不读 payload_json(计费统计不需要详情, 全量 load() 太重)
     bool loadBillingRows(std::vector<JZAgentTaskRecord> &out) const;

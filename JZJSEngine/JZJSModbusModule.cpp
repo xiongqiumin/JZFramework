@@ -39,7 +39,7 @@ int jzInt(const Json::Value &v, int def)
         std::string s = v.asString();
         const char *begin = s.c_str();
         char *end = nullptr;
-        long n = strtol(begin, &end, 10);
+        int32_t n = strtol(begin, &end, 10);
         if (end && end != begin)
             return (int)n;
     }

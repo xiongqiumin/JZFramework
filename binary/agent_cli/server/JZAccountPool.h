@@ -55,18 +55,18 @@ struct JZPoolAccount
     double usedDaily = 0;
     double quotaMonthly = 0;
     double usedMonthly = 0;
-    long long quotaDayStamp = 0;   // yyyyMMdd(本地时区), 跨天归零 usedDaily
-    long long quotaMonthStamp = 0; // yyyyMM, 跨月归零 usedMonthly
+    int64_t quotaDayStamp = 0;   // yyyyMMdd(本地时区), 跨天归零 usedDaily
+    int64_t quotaMonthStamp = 0; // yyyyMM, 跨月归零 usedMonthly
 
-    long long coolUntilMs = 0;
-    long long lastUsedMs = 0;
+    int64_t coolUntilMs = 0;
+    int64_t lastUsedMs = 0;
     int totalRequests = 0;
     int failedRequests = 0;
     double totalCost = 0;
     std::string lastError;
 
-    long long createdAt = 0;
-    long long updatedAt = 0;
+    int64_t createdAt = 0;
+    int64_t updatedAt = 0;
 };
 
 // 借到的号。accountName 就是 settle() 要传回去的代号。
@@ -79,7 +79,7 @@ struct JZAccountLease
     std::string sessionKey;
     std::string model;
     JZPoolModel modelInfo;       // 借到的号对这次模型的声明(上下文/思考/图片)
-    long long borrowedAtMs = 0;
+    int64_t borrowedAtMs = 0;
     std::string url;             // 端点 + token, 只对 server 内部可见
     std::string token;
     std::vector<std::string> candidates;  // 还有哪些号支持该模型(排障/换号提示用)
@@ -135,7 +135,7 @@ public:
     JZResult<bool> settle(const std::string &accountName, const JZAccountUsage &usage);
 
 private:
-    void rollover(JZPoolAccount &a, long long nowMs) const;
+    void rollover(JZPoolAccount &a, int64_t nowMs) const;
     static bool supportsModel(const JZPoolAccount &a, const std::string &model);
     static const JZPoolModel *findModel(const JZPoolAccount &a, const std::string &model);
     static double usageRatio(const JZPoolAccount &a);
@@ -143,12 +143,12 @@ private:
     static uint64_t newId();
 
     // 租约表: accName -> 每次借出的时间戳(过期的直接丢掉, 防漏 settle 永久占在途)
-    int inflightOf(const std::string &accName, long long nowMs);
-    void dropLease(const std::string &accName, long long nowMs);
+    int inflightOf(const std::string &accName, int64_t nowMs);
+    void dropLease(const std::string &accName, int64_t nowMs);
 
     mutable std::mutex m_mutex;
     std::vector<JZPoolAccount> m_accounts;
-    std::map<std::string, std::vector<long long> > m_leases;
+    std::map<std::string, std::vector<int64_t> > m_leases;
     std::map<std::string, std::string> m_sticky;  // sessionKey -> accName(上次成功的号)
     std::string m_defaultModel;
 };

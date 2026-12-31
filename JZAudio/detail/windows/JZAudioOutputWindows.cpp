@@ -127,7 +127,7 @@ struct JZAudioOutputWindows::Impl
                 CoTaskMemFree(mix);
         }
         if (FAILED(hr) || !client) {
-            jzWarning() << "JZAudioOutputWindows: IAudioClient::Initialize failed, hr=" << (long)hr;
+            jzWarning() << "JZAudioOutputWindows: IAudioClient::Initialize failed, hr=" << (int32_t)hr;
             finishInit(false);
             return;
         }

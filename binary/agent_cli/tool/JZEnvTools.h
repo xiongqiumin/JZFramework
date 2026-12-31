@@ -15,9 +15,16 @@
 // ⚠ 只有 read / search, 没有 replace: 正文完全由宿主算出(见 JZAgentCliTask::registerTaskTools
 //   的 envNote), 模型改它改不出新事实, 只会与配置漂移 —— 与 memory(模型自己攒的结论)相反。
 //
+// ⚠ 正文里的**动态事实**(节点在线/离线)不在 setup 时定死: 注册工具时节点往往还没连上,
+//   之后才连上/掉线, 而任务对象是每条任务新建的 —— 用 provider 现取, 模型 read 到的一定是
+//   它此刻看到的连接状态(见 JZAgentCliTask 里挂 env 的那段)。
+//
 // 与其它工具的分工: 权限的**执行**仍在执行层(JZShellPolicy / zoneCheckAccess), env 只是
 // 让模型在执行前能自己看到规则, 不必撞了拒绝回包才猜。
 // ---------------------------------------------------------------------------
+
+#include <functional>
+#include <string>
 
 #include "JZCodeTools.h"      // JZCodeTool / ToolCall / ParamType
 
@@ -29,10 +36,18 @@ public:
     // 一次性把环境说明灌满(宿主在注册时调用; 之后模型可以自己 read / search)
     void setup(const std::string &text);
 
+    // 动态事实(节点在线/离线等)走这个: 每次 read / search 现算一遍, 覆盖 setup 灌的那份。
+    // 两者可以并用 —— provider 为空时就用 setup 的静态正文。
+    void setProvider(const std::function<std::string()> &provider);
+
     void call(const ToolCall &params) override;
 
 private:
+    // 取正文: provider 优先(现算), 没有 provider 就用 setup 灌的静态文本
+    std::string text() const;
+
     std::string m_text;
+    std::function<std::string()> m_provider;
 };
 
 #endif // !JZ_ENV_TOOLS_H_

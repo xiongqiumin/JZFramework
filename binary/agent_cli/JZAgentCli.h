@@ -80,6 +80,11 @@ public:
     // remote_ssh 的 host(节点名) -> 连接(名字为空或找不到返回 nullptr); 供工具与自检使用
     JZNodeLink *nodeLink(const std::string &name) const;
 
+    // 节点名 -> 它**实际上报的**工作目录(helloAck.rootDir)。节点没连上/还没回 ack 时返回空串。
+    // env 工具的"可用节点"用它: 相对路径以节点的工作目录为基准, 只有实际上报的值才靠得住
+    // (节点侧配置留空会回落到进程当前目录, 配置里那份可能与之不符)。
+    std::string nodeRootDir(const std::string &name) const;
+
     // 起 MCP 客户端: 按配置(mcp.servers)逐个**异步**连接外部 MCP 服务器, 连上后把
     // 远端工具登记进 agent(见 JZMcpClient / JZAgent::addMcp)。
     // 要在事件循环起来前调用(越早发起越好), 连接结果异步到达: 失败只记日志, 不影响启动;

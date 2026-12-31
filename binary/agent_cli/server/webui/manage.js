@@ -738,6 +738,8 @@
         '" placeholder="127.0.0.1" style="width:130px">' +
       '<input class="jz-input" data-f="port" value="' + (n.port || 7500) +
         '" placeholder="7500" style="width:74px">' +
+      '<input class="jz-input" data-f="rootDir" value="' + JZ.esc(n.rootDir || '') +
+        '" placeholder="节点工作目录(可空)" style="flex:1">' +
       '<input class="jz-input" data-f="token" value="" placeholder="' +
         (n.hasToken ? '已设置（留空不改）' : 'token') + '" style="flex:1">' +
       '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-row-del="1">删</button></div>';
@@ -770,7 +772,8 @@
         };
         return {
           name: val('name'), host: val('host'),
-          port: parseInt(val('port'), 10) || 0, token: val('token')
+          port: parseInt(val('port'), 10) || 0,
+          rootDir: val('rootDir'), token: val('token')
         };
       }).filter(function (n) { return n.name || n.host; });
       JZ.api('/api/admin/clis', { method: 'POST', body: { agentId: c.agentId, nodes: out } })

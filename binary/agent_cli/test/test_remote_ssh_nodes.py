@@ -154,6 +154,10 @@ def write_json(path: str, value: dict) -> None:
 # mock 模型: 只回 3 轮(两次 remote_ssh + 一次收尾), 与真实模型"决定用工具"的
 # 行为形状一致, 但不含任何随机性 —— 这样这条链路能进快速回归。
 # ---------------------------------------------------------------------------
+# probe_env.py 用: 打开后把每轮的 tool 结果抄出来(它要打印给**人**看, 不做断言)
+JZ_MOCK_DUMP = {"on": False, "text": "", "tools": ""}
+
+
 class MockLlm(BaseHTTPRequestHandler):
     # 由 main 注入: [(kind, payload), ...]; kind = "tool" / "text"
     rounds: list = []
@@ -217,6 +221,13 @@ class MockLlm(BaseHTTPRequestHandler):
                 last_tool = tools[-1].get("content") or ""
         except Exception:                                 # noqa: BLE001
             pass
+        if JZ_MOCK_DUMP["on"]:
+            JZ_MOCK_DUMP["text"] = last_tool
+            try:
+                JZ_MOCK_DUMP["tools"] = json.dumps(
+                    [m.get("function", {}).get("name") for m in (req.get("tools") or [])])
+            except Exception:                             # noqa: BLE001
+                pass
 
         with MockLlm.lock:
             idx = min(MockLlm.hits, len(MockLlm.rounds) - 1)
@@ -615,8 +626,10 @@ def main(argv=None) -> int:
             log("FAIL: cli 没在 server 上线(token / hub 端口 / hello 失败)")
             return 1
         set_cli_nodes(base, agent_id, [
-            {"name": "nodeA", "host": "127.0.0.1", "port": port_a, "token": token_a},
-            {"name": "nodeB", "host": "127.0.0.1", "port": port_b, "token": token_b},
+            {"name": "nodeA", "host": "127.0.0.1", "port": port_a, "token": token_a,
+             "rootDir": fwd(ws_a)},
+            {"name": "nodeB", "host": "127.0.0.1", "port": port_b, "token": token_b,
+             "rootDir": fwd(ws_b)},
         ])
 
         info = wait_server_nodes_online(base, agent_id, 20)

@@ -190,8 +190,10 @@ def main(argv=None) -> int:
 
         # 节点清单由后台下发(hello 之后/改动时 nodeConfig 包), 空配置时 cli 不挂 remote_ssh
         set_cli_nodes(base, agent_id, [
-            {"name": "nodeA", "host": "127.0.0.1", "port": port_a, "token": token_a},
-            {"name": "nodeB", "host": "127.0.0.1", "port": port_b, "token": token_b},
+            {"name": "nodeA", "host": "127.0.0.1", "port": port_a, "token": token_a,
+             "rootDir": fwd(ws_a)},
+            {"name": "nodeB", "host": "127.0.0.1", "port": port_b, "token": token_b,
+             "rootDir": fwd(ws_b)},
         ])
         online = wait_server_nodes_online(base, agent_id, 20)
         nodes = online.get("nodes") or []

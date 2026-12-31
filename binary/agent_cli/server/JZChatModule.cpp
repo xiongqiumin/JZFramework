@@ -1483,6 +1483,7 @@ void JZChatModule::onApiAdminClis(JZHttpServerClient *client, const JZHttpReques
                 jn["name"] = n.name;
                 jn["host"] = n.host;
                 jn["port"] = n.port;
+                jn["rootDir"] = n.rootDir;
                 jn["hasToken"] = !n.token.empty();
                 nodes.append(jn);
             }
@@ -1627,6 +1628,8 @@ void JZChatModule::onApiAdminClis(JZHttpServerClient *client, const JZHttpReques
         n.name = str_trimmed(item.get("name", "").asString());
         n.host = str_trimmed(item.get("host", "").asString());
         n.port = item.get("port", 7500).asInt();
+        // 节点工作目录(可空): 下发给 cli, env 工具的"可用节点"会把它打给模型看
+        n.rootDir = str_trimmed(item.get("rootDir", "").asString());
         if (n.name.empty() || n.host.empty())
         {
             respondJson(client, req, 400, Json::Value("节点的 name / host 都不能为空"));

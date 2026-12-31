@@ -1543,6 +1543,47 @@ static void appendToolNote(JZAgentTool *tool, const string &note)
     tool->setToolDefine(def);
 }
 
+// env 的"可用节点"段。**每次调用现算**(不是注册时定死): 节点是异步连的, 建任务那一刻
+// 多半还没连上; 模型 read env 时看到的必须是它此刻的状态。
+// 每台节点一行:
+//   - <节点名>    <ip>:<端口>    [已连接 | 连接中 | 离线: <原因>]    工作目录 <绝对路径>
+string JZAgentCliTask::envNodeNote() const
+{
+    string text = "\n可用节点(remote_ssh / file_sync 的 host 填这些节点名, 不是 IP:端口):\n";
+    for (const JZCliNodeConfig &n : m_config.nodes)
+    {
+        text += "  - " + n.name + "    " + n.host + ":" + to_string(n.port);
+
+        JZNodeLink *link = m_cli ? m_cli->nodeLink(n.name) : nullptr;
+        if (link && link->online())
+        {
+            text += "    [已连接]";
+            if (link->busy())
+                text += " 忙";
+            // 工作目录取**节点实际上报的**(helloAck 里的 rootDir): 节点侧配置留空会回落到
+            // 进程当前目录, 所以一定有值 —— 配置里那份只是期望值, 以实际为准才对得上。
+            if (!link->rootDir().empty())
+                text += "    工作目录 " + link->rootDir();
+        }
+        else if (link)
+        {
+            // 连上 TCP 但还没收到 helloAck = 正在连; 收到 ack 而 ok=false = 节点自己拒了
+            // (token 不匹配 / 没开终端等), lastError 里有原因。
+            const string why = link->lastError();
+            text += why.empty()
+                ? string("    [连接中]")
+                : "    [离线: " + why + "]";
+            if (!n.rootDir.empty())
+                text += "    工作目录 " + n.rootDir + "(配置值, 节点还没上报)";
+        }
+        else
+            text += "    [离线: cli 没有这条连接]";
+
+        text += "\n";
+    }
+    return text;
+}
+
 void JZAgentCliTask::setupAgent()
 {
     // 终端池: 一条任务一个池, 池里每台终端一次跑一条命令 —— 并发就多发几台
@@ -1618,14 +1659,8 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         if (termCfg.denyUnresolvedProgram || termCfg.denyOutsideProgram)
             envNote += "  - 程序名带变量/通配符、或按工作区外路径执行程序, 会被拒绝。\n";
 
-        // 远端节点清单(remote_ssh / file_sync 的 host 参数填的就是这里的节点名)。
-        // ⚠ 只写节点名, 不写 IP:端口 —— 地址是连接细节, 模型填不进 host 也用不到它。
-        if (!m_config.nodes.empty())
-        {
-            envNote += "\n可用节点(remote_ssh / file_sync 的 host 填这些节点名, 不是 IP:端口):\n";
-            for (const JZCliNodeConfig &n : m_config.nodes)
-                envNote += "  - " + n.name + "\n";
-        }
+        // 远端节点清单(remote_ssh / file_sync 的 host 参数填的就是这里的节点名)由
+        // envNodeNote() 生成, **不进**这份静态正文 —— 它带连接状态, 必须现算(见下面挂 env 处)。
         if (!m_config.programPaths.empty())
         {
             envNote += "\n本机程序(命令名 -> 全路径): 执行时会把命令里的命令名换成全路径, "
@@ -1637,8 +1672,8 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         if (m_config.programPaths.count("code_runtime"))
             envNote += "\n" + jzTsRuntimeNotes();
 
-        // 记忆怎么用(用法写在 memory 工具自己的描述里, 这里只留"根目录在哪"这类事实,
-        // 上面已经写了)。⚠ 不写当天日期 —— 日期每天变, 写进去会让会话每天零点必然指纹不一致。
+        // ⚠ 节点段**不拼进 envNote**(它含连接状态, 是异步连的): 见下面挂 env 处, 由 provider
+        //   在模型 read 那一刻现算。这份静态正文只有上面那些"不会中途变"的事实。
     }
 
     auto addTool = [this, &allowedTool, agent, outTools](const std::string &name, JZAgentTool *tool,
@@ -1665,6 +1700,12 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
     if ((m_config.allowTerminal || m_config.allowFileTools) && allowedTool("env"))
     {
         auto *envTool = new JZEnvTool();
+        // ⚠ 正文**整体**走 provider(不是注册时算一次就定死): envNote 是建任务那一刻的快照,
+        //   而节点是异步连的 —— 注册工具时多半还没连上, 模型中途 read env 就该看到它此刻的
+        //   连接状态与实际上报的工作目录。哪些节点(清单本身)仍是配置, 不参与现算。
+        //   闭包只捕 this —— 任务对象活到任务结束, provider 也在同一对象上调用, 不捕工具指针。
+        const JZAgentCliTask *self = this;
+        envTool->setProvider([self, envNote]() { return envNote + self->envNodeNote(); });
         envTool->setup(envNote);
         envTool->setHost(&m_host);
         agent->addTool(envTool);

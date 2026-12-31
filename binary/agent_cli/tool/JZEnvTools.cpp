@@ -27,6 +27,23 @@ void JZEnvTool::setup(const string &text)
     m_text = text;
 }
 
+void JZEnvTool::setProvider(const function<string()> &provider)
+{
+    m_provider = provider;
+}
+
+// provider 现算的正文优先; 它抛不出异常但可能返回空 —— 空就退回静态文本, 别让模型读到空白。
+string JZEnvTool::text() const
+{
+    if (m_provider)
+    {
+        string live = m_provider();
+        if (!live.empty())
+            return live;
+    }
+    return m_text;
+}
+
 void JZEnvTool::call(const ToolCall &params)
 {
     string action = str_toLower(str_trimmed(params.params.get("action", "").asString()));
@@ -41,7 +58,8 @@ void JZEnvTool::call(const ToolCall &params)
         return;
     }
 
-    if (m_text.empty())
+    const string full = text();
+    if (full.empty())
     {
         finish(params, false, "这个任务没有配环境说明(宿主没给)");
         return;
@@ -56,7 +74,7 @@ void JZEnvTool::call(const ToolCall &params)
             if (!q.empty())
                 words = str_split(q, " ", JZ::SkipEmptyParts);
         }
-        vector<string> lines = str_split(m_text, "\n");
+        vector<string> lines = str_split(full, "\n");
         vector<string> hits;
         for (size_t i = 0; i < lines.size(); ++i)
         {
@@ -82,11 +100,11 @@ void JZEnvTool::call(const ToolCall &params)
         if (hits.empty())
             // 没命中就把全文一并给: 环境说明本来就不长, 让模型为一次没命中的 search
             // 再补一次 read 是白绕一步(与 memory search 不同 —— 那份可能很大)。
-            finish(params, true, "没有匹配的行, 下面是全文:\n" + m_text);
+            finish(params, true, "没有匹配的行, 下面是全文:\n" + full);
         else
             finish(params, true, str_join(hits, "\n"));
         return;
     }
 
-    finish(params, true, m_text);
+    finish(params, true, full);
 }

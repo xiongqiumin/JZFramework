@@ -25,9 +25,10 @@ message CliNode
 {
     int64 id;         // endpoints 表分配的全局路由 id(>0; 0 = 老版本未分配)
     string name;      // 节点名(= remote_ssh 的 host 参数, 全局唯一)
-    string host;
+    string host;      // 节点地址(ip 或域名)
     int32 port;
     string token;     // 与 node 侧 JZNetServer::setToken 一致
+    string rootDir;   // 节点的工作目录(相对路径基准); 空 = 用 node 自己配置里的
 }
 
 // 一个可选模型 = 名字 + 完整端点 + token + 上下文窗口 + 能力(思考/图片)。

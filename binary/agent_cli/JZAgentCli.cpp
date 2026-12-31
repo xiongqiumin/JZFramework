@@ -1135,10 +1135,12 @@ void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
         c.host = n.host;
         c.port = n.port > 0 ? n.port : 7500;
         c.token = n.token;
+        c.rootDir = n.rootDir;      // 空 = 用 node 自己配置里的(节点 helloAck 会上报真实值)
         want.push_back(c);
     }
 
-    // 与现有连接做差集: 名字/地址/端口/token 全同才算"没变"(改了 token 必须重连才生效)
+    // 与现有连接做差集: 名字/地址/端口/token/rootDir 全同才算"没变"(改了 token 或 rootDir
+    // 必须重连才生效)
     std::vector<JZNodeLink *> keep;
     std::vector<JZCliNodeConfig> create;
     std::vector<JZNodeLink *> stale;
@@ -1152,8 +1154,11 @@ void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
         for (std::vector<JZNodeLink *>::iterator it = stale.begin(); it != stale.end(); ++it)
         {
             const JZNodeLink::Config &old = (*it)->config();
+            // ⚠ rootDir 比的是**节点实际在用的**(*it->rootDir(), 来自 helloAck)与这份配置的
+            //   期望值: node 自己改了 config.json 而 server 那份没跟着改时也要重连, 否则
+            //   env 里打给模型的工作目录一直是旧的。两边都空 = 还没上报, 等价于旧行为。
             if (old.name == w.name && old.host == w.host && old.port == w.port &&
-                old.token == w.token)
+                old.token == w.token && (*it)->rootDir() == w.rootDir)
             {
                 reuse = *it;
                 stale.erase(it);
@@ -1662,6 +1667,12 @@ JZNodeLink *JZAgentCli::nodeLink(const std::string &name) const
             return link;
     }
     return nullptr;
+}
+
+std::string JZAgentCli::nodeRootDir(const std::string &name) const
+{
+    JZNodeLink *link = nodeLink(name);
+    return link ? link->rootDir() : string();
 }
 
 

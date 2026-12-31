@@ -52,9 +52,10 @@ struct JZCliNodeConfig
 {
     int64_t id = 0;        // endpoints 表分配的全局路由 id
     std::string name;      // 节点名(= remote_ssh 的 host 参数, 必填)
-    std::string host;
+    std::string host;      // 节点地址(ip 或域名)
     int port = 7500;
     std::string token;
+    std::string rootDir;   // 节点的工作目录(相对路径基准); 空 = 用 node 自己配置里的
 };
 
 struct JZCliServerLinkConfig
@@ -551,6 +552,10 @@ protected:
     void setupAgent();
     // 把任务工具注册到指定 agent(主 agent 与 LLM 评审 sub-agent 共用同一套工具/工作区, 各自持有工具对象)
     void registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *> *outTools);
+    // env 的"可用节点"段(节点名 / ip:端口 / **连接状态** / 工作目录)。单独成函数: env 工具用
+    // provider 在模型 read 的那一刻现算, 拿到的才是当下状态, 而不是建任务时的快照
+    // (节点是异步连的, 注册工具时多半还没连上)。
+    std::string envNodeNote() const;
     // 给 LLM 评审 sub-agent 装配与主 agent 一致的工具/工作区, 并记录评审自己的工具调用日志
     void prepareVerifyAgent(JZAgent *agent);
     // 构造 goal agent 的模型配置(验证模型; 未配置则回退主模型)

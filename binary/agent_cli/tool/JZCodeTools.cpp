@@ -1083,9 +1083,9 @@ JZReadFileTool::JZReadFileTool()
     def.parameters.push_back(makeParam("path", ParamType::String, "相对工作区或绝对路径"));
     def.parameters.push_back(makeParam("start_line", ParamType::Number, "起始行号（从 1 开始），默认 1"));
     def.parameters.push_back(makeParam("line_count", ParamType::Number, "读取多少行，0 或省略表示读到文件末尾"));
-    def.parameters.push_back(makeParam("max_chars", ParamType::Number,
-                                       "本次返回的最大字符数（默认 20000，范围 500~200000）；"
-                                       "大文件超过就分段，别一次全读"));
+    def.parameters.push_back(makeParam("max_bytes", ParamType::Number,
+                                       "本次返回的最大字节数（UTF-8 字节，默认 20000，范围 500~200000）；"
+                                       "中文 1 字 3 字节。大文件超过就分段，别一次全读"));
     def.required_parameters.push_back("path");
     setToolDefine(def);
 }
@@ -1100,15 +1100,16 @@ void JZReadFileTool::call(const ToolCall &params)
     }
     int startLine = params.params.get("start_line", 1).asInt();
     int lineCount = params.params.get("line_count", 0).asInt();
-    int maxChars = params.params.get("max_chars", 20000).asInt();
+    int maxBytes = params.params.get("max_bytes", 20000).asInt();
     if (startLine < 1)
         startLine = 1;
-    // 字符预算: 单行几 MB 的压缩 HTML/JS 靠"行数上限"完全挡不住 —— 3.2MB 只有 5 行时
+    // 字节预算: 单行几 MB 的压缩 HTML/JS 靠"行数上限"完全挡不住 —— 3.2MB 只有 5 行时
     // 整篇会被塞进上下文, 下一轮请求体超端点网关上限就是 413(2026-12-11 实测)。
-    if (maxChars < 500)
-        maxChars = 500;
-    if (maxChars > 200000)
-        maxChars = 200000;
+    // 口径是**字节**(中文 1 字 3 字节): 真正受限的是上下文/请求体的字节数。
+    if (maxBytes < 500)
+        maxBytes = 500;
+    if (maxBytes > 200000)
+        maxBytes = 200000;
 
     string abs = fullPath(rel);
     DenyReason ret = checkPathPermission(ToolOperator::Read, abs);
@@ -1172,16 +1173,17 @@ void JZReadFileTool::call(const ToolCall &params)
     {
         const string head = to_string(i + 1) + ": ";
         const string one = head + lines[i] + "\n";
-        const int room = maxChars - (int)text.size();
+        const int room = maxBytes - (int)text.size();
         if ((int)one.size() <= room)
         {
             text += one;
             continue;
         }
-        // 这一行放不下: 能放多少放多少(压缩过的单行 HTML/JS 就靠这里截)
+        // 这一行放不下: 能放多少放多少(压缩过的单行 HTML/JS 就靠这里截)。
+        // 落点必须退回码点边界 —— 直接 substr 会留半个汉字, 进 json/模型就是 U+FFFD 乱码。
         const int take = room - (int)head.size() - 1;   // 留一个换行
         if (take > 0)
-            text += head + lines[i].substr(0, (size_t)take) + "\n";
+            text += head + str_utf8_truncate(lines[i], (size_t)take) + "\n";
         nextLine = i + 1;
         charCut = true;
         break;
@@ -1190,8 +1192,8 @@ void JZReadFileTool::call(const ToolCall &params)
         text += "... 单次最多返回 " + to_string(kMaxLines) + " 行，请用 start_line / line_count 分段读取\n";
     if (charCut)
     {
-        text += "... 本次已达字符上限 " + to_string(maxChars) + "，从第 " + to_string(nextLine) + " 行起被截断；"
-                "继续读用 start_line=" + to_string(nextLine) + "（必要时调大 max_chars）；"
+        text += "... 本次已达字节上限 " + to_string(maxBytes) + "，从第 " + to_string(nextLine) + " 行起被截断；"
+                "继续读用 start_line=" + to_string(nextLine) + "（必要时调大 max_bytes）；"
                 "单行超大的压缩文件请改用 terminal_run：`wc -c 文件` 看大小，`head -c 4000 文件` / `grep -o` 取片段\n";
     }
 

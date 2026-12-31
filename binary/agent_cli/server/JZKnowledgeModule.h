@@ -62,7 +62,7 @@ private:
     // cli 回包与 HTTP 回包共用同一份取值口径, 免得"网页上搜到的"和"模型搜到的"两处各写一套字段。
     void fillSearchResult(const std::string &query, int limit,
                           jz_hub::KnowledgeResult &out) const;
-    void fillFetchResult(int docId, int seq, int maxChars,
+    void fillFetchResult(int docId, int seq, int maxBytes,
                          jz_hub::KnowledgeResult &out) const;
 
     // 网页入库: 没给正文时由 server 自己抓一次再存(存的是"入库那一刻的正文")。

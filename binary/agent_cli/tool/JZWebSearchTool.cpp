@@ -41,12 +41,18 @@ static string searchErrorText(const string &body)
     return string();
 }
 
-JZWebSearchTool::JZWebSearchTool()
+JZWebSearchTool::JZWebSearchTool(int maxUses)
+    : m_maxUses(maxUses)
 {
     ToolDefine def;
     def.name = "web_search";
     def.description = "联网搜索，返回若干条结果（标题、链接、摘要）。" \
                       "query 用**短关键词**，不要写完整问句（搜索引擎只按第一个实体返回）。";
+    // 额度写进描述: 模型看得见"这次能搜几次"，才会一次把关键词想好、少撞墙。
+    //   <=0(不限流) 不写这句 —— 免得凭空给它一个不存在的约束。
+    if (m_maxUses > 0)
+        def.description += "每次用户请求最多搜 " + to_string(m_maxUses) +
+                           " 次；额度用尽后要换关键词重搜，就改用 web_fetch 抓已找到的链接。";
     def.parameters.push_back(makeParam("query", ParamType::String, "搜索关键词"));
     def.parameters.push_back(makeParam("num_results", ParamType::Number, "返回几条结果，默认 5，最多 20"));
     def.required_parameters.push_back("query");
@@ -128,6 +134,18 @@ void JZWebSearchTool::call(const ToolCall &params)
                "（独立运行时配 cli 的 network.searchUrl）");
         return;
     }
+    // 额度限流: 一次用户请求最多 m_maxUses 次搜索(<=0 = 不限)。用尽后**不再发请求**,
+    // 直接回文案告诉模型还剩什么路(换词重搜 / web_fetch 已有链接 / 凭已有信息作答)。
+    // ⚠ 被拒那次**不计数** —— 它没发出请求, 扣了就是白扣额度(而且模型再试还是被拒,
+    //   used 会一直涨, 日志里看不出"真正搜了几次")。
+    if (m_maxUses > 0 && m_used >= m_maxUses)
+    {
+        finish(params, false, "本次请求的搜索额度已用尽（已搜 " + to_string(m_used) + "/" +
+               to_string(m_maxUses) + " 次）。请改用别的关键词继续，或直接 web_fetch 已找到的链接，"
+               "也可以基于现有结果作答。");
+        return;
+    }
+    ++m_used;   // 计一次调用: 多源回退算**一次**(回退是额度内的重试, 不该多扣)
     // ⚠ 这些状态放在**本次调用的 ctx** 里，不放成员变量 —— 同一工具会被并行调用
     auto ctx = std::make_shared<SearchCall>();
     ctx->ctxId = ++m_ctxIdGen;

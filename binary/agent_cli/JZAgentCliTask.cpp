@@ -1833,9 +1833,13 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         }
         if (!searchConfigs.empty())
         {
-            auto *searchTool = new JZWebSearchTool();
+            // 额度: 一次用户请求最多搜几次(network.maxSearchUses / server 的 search.maxUses;
+            //   <=0 = 不限)。建工具时传进去、之后不可改 —— 额度是配置项, 运行期没有调节场景。
+            //   额度写进工具描述, 模型才看得见上限, 不必撞墙才知道。
+            auto *searchTool = new JZWebSearchTool(m_config.webSearchMaxUses);
             searchTool->setConfigs(searchConfigs);
             searchTool->setNetworkAccessManager(m_netMan);
+            m_webSearch = searchTool;   // 留一份: runTask 复位额度要用(见 m_webSearch->resetUsed)
             addTool("web_search", searchTool);
         }
 
@@ -2352,6 +2356,11 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     m_interrupted = false;
     if (m_agent)
         m_agent->enableToolCall();
+    // web_search 额度: 一次用户请求 = 一份额度, 新任务从 0 开始算。
+    // 不复位就会把上一个任务用掉的次数带过来 —— 表现是"第二个任务一次都搜不了"。
+    // 用 m_webSearch 而不是 m_agent->tool("web_search"): 后者返回 const 指针, 复位得 const_cast。
+    if (m_webSearch)
+        m_webSearch->resetUsed();
     m_lastError.clear();
     m_lastErrorCode = JZAgent::None;
     m_errorRetries = 0;
@@ -3875,7 +3884,7 @@ JZKnowledgeFetchTool::JZKnowledgeFetchTool(JZAgentCliTask *task)
     def.name = "knowledge_fetch";
     def.description =
         "从知识库取一篇文档的**完整正文**(或其中某一块)。docId 用 knowledge_search "
-        "结果里给的那个; 不给 seq = 取整篇(按 max_chars 截断), 给了 seq = 只取那一块。\n"
+        "结果里给的那个; 不给 seq = 取整篇(按 max_bytes 截断), 给了 seq = 只取那一块。\n"
         "什么时候用: search 的命中片段不够回答(需要看上下文/整节/原文细节)时。"
         "先 search 再用它 —— 没有 docId 就没法 fetch, 不要凭空猜文件名/id。";
     auto param = [](const std::string &name, const std::string &desc, ParamType type) {
@@ -3888,7 +3897,7 @@ JZKnowledgeFetchTool::JZKnowledgeFetchTool(JZAgentCliTask *task)
     def.parameters.push_back(param("docId", "文档 id(来自 knowledge_search 的命中)", ParamType::Number));
     def.parameters.push_back(param("seq", "块序号(来自 knowledge_search 的命中); 不给 = 整篇",
                                    ParamType::Number));
-    def.parameters.push_back(param("max_chars", "返回正文的最大字符数(默认 8000, 最多 200000)",
+    def.parameters.push_back(param("max_bytes", "返回正文的最大字节数(UTF-8 字节, 默认 8000, 最多 200000); 中文 1 字 3 字节",
                                    ParamType::Number));
     def.required_parameters.push_back("docId");
     setToolDefine(def);
@@ -3920,14 +3929,14 @@ void JZKnowledgeFetchTool::call(const ToolCall &params)
     int seq = -1;
     if (params.params.isMember("seq") && !params.params["seq"].isNull())
         seq = params.params.get("seq", -1).asInt();
-    int maxChars = params.params.get("max_chars", 0).asInt();
-    if (maxChars < 0) maxChars = 0;
+    int maxBytes = params.params.get("max_bytes", 0).asInt();
+    if (maxBytes < 0) maxBytes = 0;
 
     jz_hub::KnowledgeReq req;
     req.action = "fetch";
     req.docId = docId;
     req.seq = seq;
-    req.maxChars = maxChars;
+    req.maxBytes = maxBytes;
     bool started = m_task->m_cli->hub()->requestKnowledge(req,
         [this, params](bool ok, const jz_hub::KnowledgeResult &res, const string &error)
         {

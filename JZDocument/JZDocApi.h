@@ -76,7 +76,10 @@ struct JZFRAMEWORK_API Outline
 
 struct JZFRAMEWORK_API SectionOptions
 {
-    int maxChars = 20000;        // 字符预算(与 read_file 的 max_chars 同口径)
+    // 单次返回的**字节**预算(UTF-8 字节, 与 read_file / web_fetch 的 max_bytes 同口径)。
+    // 为什么按字节: 真正的约束是上下文/请求体的字节数(中文 1 字 3 字节), 而且是整数可验证的
+    // 硬边界 —— 按"字符"计会把它藏起来。截断永远切在码点边界上(见 str_utf8_truncate)。
+    int maxBytes = 20000;
 };
 
 struct JZFRAMEWORK_API Section

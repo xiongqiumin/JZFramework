@@ -12,7 +12,7 @@ class JZNetworkReply;
 
 // ------------------------------------------------------------------
 // web_fetch: 抓取网页正文
-//   给定 URL，GET 后把 HTML 转成纯文本返回（截断到 max_chars），
+//   给定 URL，GET 后把 HTML 转成纯文本返回（截断到 max_bytes），
 //   与 web_search 配合：search 给摘要 + 链接，fetch 取某条链接的正文。
 //   仅允许 http/https；网络访问管理器由调用方注入（与 web_search 共享同一个，
 //   代理统一在管理器上设置一次），工具本身不持有所有权、不单独配置代理。
@@ -36,7 +36,7 @@ private:
     {
         int ctxId = 0;
         ToolCall call;
-        int maxChars = 20000;
+        int maxBytes = 20000;
         JZNetworkReply *reply = nullptr;
     };
 

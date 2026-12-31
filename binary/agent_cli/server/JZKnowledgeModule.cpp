@@ -221,7 +221,7 @@ void JZKnowledgeModule::fillSearchResult(const string &query, int limit,
     }
 }
 
-void JZKnowledgeModule::fillFetchResult(int docId, int seq, int maxChars,
+void JZKnowledgeModule::fillFetchResult(int docId, int seq, int maxBytes,
                                         jz_hub::KnowledgeResult &out) const
 {
     out = jz_hub::KnowledgeResult();
@@ -236,10 +236,10 @@ void JZKnowledgeModule::fillFetchResult(int docId, int seq, int maxChars,
         out.error = "docId 必须给(检索结果里的 docId)";
         return;
     }
-    if (maxChars <= 0)
-        maxChars = 8000;
-    if (maxChars > 200000)
-        maxChars = 200000;
+    if (maxBytes <= 0)
+        maxBytes = 8000;
+    if (maxBytes > 200000)
+        maxBytes = 200000;
 
     JZKbDoc d;
     if (!m_store->fetchDoc(docId, d))
@@ -277,9 +277,10 @@ void JZKnowledgeModule::fillFetchResult(int docId, int seq, int maxChars,
 
     // 截断: 回包要过控制面(单包 10MB), 而且工具结果会整段进上下文 ——
     // 必须给模型一个"看到的就是全部"的确定边界, 而不是偶尔被包大小静默掐掉。
-    if ((int)out.text.size() > maxChars)
+    // 按**字节**截, 但落点退回码点边界(直接 substr 会留半个汉字 ⇒ json 里变成 U+FFFD 乱码)。
+    if ((int)out.text.size() > maxBytes)
     {
-        out.text = out.text.substr(0, (size_t)maxChars);
+        out.text = str_utf8_truncate(out.text, (size_t)maxBytes);
         out.truncated = true;
     }
 }
@@ -313,7 +314,7 @@ void JZKnowledgeModule::onCliKnowledgeReq(uint64_t conn, const string &reqId,
     }
     else if (action == "fetch")
     {
-        fillFetchResult(req.docId, req.seq, req.maxChars, ack.result);
+        fillFetchResult(req.docId, req.seq, req.maxBytes, ack.result);
     }
     else
     {
@@ -400,7 +401,7 @@ void JZKnowledgeModule::onApiKnowledgeFetch(JZHttpServerClient *client, const JZ
     int docId = str_toInt(req.queryParam("docId"));
     // 不给 seq = 取全文(seq 默认 -1); 给了 0 才是"取第 0 块"
     int seq = req.queryParam("seq").empty() ? -1 : str_toInt(req.queryParam("seq"));
-    int maxChars = str_toInt(req.queryParam("maxChars"));
+    int maxBytes = str_toInt(req.queryParam("maxBytes"));
     if (req.methodString() == "POST" && !bodyText(req).empty())
     {
         Json::Value body;
@@ -410,13 +411,13 @@ void JZKnowledgeModule::onApiKnowledgeFetch(JZHttpServerClient *client, const JZ
                 docId = body.get("docId", 0).asInt();
             if (body.isMember("seq"))
                 seq = body.get("seq", -1).asInt();
-            if (maxChars <= 0)
-                maxChars = body.get("maxChars", 0).asInt();
+            if (maxBytes <= 0)
+                maxBytes = body.get("maxBytes", 0).asInt();
         }
     }
 
     jz_hub::KnowledgeResult r;
-    fillFetchResult(docId, seq, maxChars, r);
+    fillFetchResult(docId, seq, maxBytes, r);
     if (!r.found)
     {
         respondJson(client, req, 404, Json::Value(r.error));

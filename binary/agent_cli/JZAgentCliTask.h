@@ -16,6 +16,9 @@
 #include "JZVirtualTerminal.h"
 #include "jz_hub_protocol_pb.h"   // 任务请求/事件/回包的强类型载荷(线上与控制面同一套)
 
+class JZNetworkAccessManager;
+class JZWebSearchTool;   // 只为下面那个 m_webSearch 指针(完整定义在 tool/JZWebSearchTool.h)
+
 class JZAgentTool;
 class JZVirtualTerminal;
 class JZMemoryTool;
@@ -246,6 +249,11 @@ struct JZCliConfig
     // 默认/宽松档注册; 配置里显式写了 network.enabled 才以配置为准(hasNetworkTools)。
     bool allowNetworkTools = true;
     bool hasNetworkTools = false;
+    // web_search 额度限流: **一次用户请求(runTask)** 最多允许多少次 web_search。
+    //   默认 10; <=0 = 不限流。计数在工具侧(每次 call 计 1, 多源回退算一次),
+    //   每次 runTask 开头 resetUsed() —— 任务对象池化复用, 不复位会带走上个任务的额度。
+    //   配置: server 下发 search.maxUses(managed) / cli 配置文件 network.maxSearchUses。
+    int webSearchMaxUses = 10;
     // web_search 源: managed 模式下由 server 的 searchConfig 包整体替换(定义真源在 server),
     // 按 sources[] 顺序依次尝试(前面的失败才回退到后面);
     // 独立运行时才用 cli 配置文件里的 network.searchUrl。
@@ -645,6 +653,9 @@ protected:
     // 终端池: 每次 terminal_run 借一台、跑完归还, 并发调用各占一台
     JZTerminalPool *m_termPool = nullptr;
     JZNetworkAccessManager *m_netMan = nullptr;
+    // web_search 工具(非拥有, 归 m_agent): 留指针只为 runTask 复位它的搜索额度。
+    // 不复位的话 —— 任务对象是池化复用的 —— 第二个任务会直接继承上一个任务用掉的额度。
+    JZWebSearchTool *m_webSearch = nullptr;
     std::vector<JZAgentTool *> m_tools;
     JZMemoryTool *m_memory = nullptr;
     int m_systemPromptBytes = 0;

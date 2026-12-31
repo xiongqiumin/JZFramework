@@ -589,7 +589,7 @@ def cmd_knowledge(sess: Session, a, out: Out) -> int:
     elif a.action == "add":
         out.emit(sess.client.knowledge_add(title=a.title, body=a.body, kind=a.kind))
     elif a.action == "fetch":
-        out.emit(sess.client.knowledge_fetch(int(a.query), max_chars=a.limit))
+        out.emit(sess.client.knowledge_fetch(int(a.query), max_bytes=a.limit))
     elif a.action == "delete":
         out.emit(sess.client.knowledge_delete(int(a.query)))
     else:

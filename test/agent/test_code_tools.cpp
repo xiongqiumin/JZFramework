@@ -53,6 +53,35 @@ static bool contains(const string &text, const string &needle)
     return text.find(needle) != string::npos;
 }
 
+// 整串是不是合法 UTF-8(不允许末尾留下半个字符)。
+// 用来抓"字节截断切碎多字节字符 ⇒ 落到模型那儿是 U+FFFD 乱码"这类回归。
+static bool isValidUtf8(const string &s)
+{
+    size_t i = 0;
+    while (i < s.size())
+    {
+        const unsigned char c = (unsigned char)s[i];
+        size_t need = 0;
+        if (c < 0x80)
+            need = 1;
+        else if ((c & 0xE0) == 0xC0)
+            need = 2;
+        else if ((c & 0xF0) == 0xE0)
+            need = 3;
+        else if ((c & 0xF8) == 0xF0)
+            need = 4;
+        else
+            return false;                       // 续字节出现在首字节位置 / 非法首字节
+        if (i + need > s.size())
+            return false;                       // 尾部不足一个完整字符
+        for (size_t k = 1; k < need; ++k)
+            if (((unsigned char)s[i + k] & 0xC0) != 0x80)
+                return false;                   // 续字节不合法
+        i += need;
+    }
+    return true;
+}
+
 // test 里的参数要带 \n / 尾随空格 / 引号, 走一遍 JSON 转义再交给工具。
 static string jsonString(const string &s)
 {
@@ -192,6 +221,32 @@ public:
     }
 };
 
+// 只数请求次数、返回一条通用结果的 GET 搜索端(额度限流用例用):
+//   hits 用来断言"超出额度那次没发请求" —— 这是额度是否真生效的唯一机械证据。
+class CountingSearchHandler : public JZHttpHandler
+{
+public:
+    int hits = 0;
+
+    void handle(JZHttpServerClient *client, const JZHttpRequest &) override
+    {
+        hits++;
+        Json::Value root(Json::objectValue);
+        Json::Value item(Json::objectValue);
+        item["title"] = "Q-TITLE";
+        item["url"] = "https://example.com/q";
+        item["snippet"] = "Q-SNIPPET";
+        Json::Value results(Json::arrayValue);
+        results.append(item);
+        root["results"] = results;
+
+        const string respBody = Json::FastWriter().write(root);
+        const string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                            to_string(respBody.size()) + "\r\nConnection: close\r\n\r\n" + respBody;
+        client->response(JZByteArray(resp.data(), (int)resp.size()));
+    }
+};
+
 class CodeToolTest
 {
 public:
@@ -257,12 +312,14 @@ public:
         testSearchContent();
         testSearchEdges();
         testModifyFileTextSemantics();
+        testReadFileByteBudget();
         testTextClassifyEdges();
         testSkippedCountOnlyCountsScanned();
         testWebToolsParallel();
         testWebSearchDeepSeek();
         testWebSearchFailover();
         testWebSearchStrategies();
+        testWebSearchQuota();
 
         printf("\n%s: fail=%d\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail);
         return g_fail;
@@ -501,6 +558,41 @@ private:
               "写回后换行仍是 CRLF, 没被模型写的 LF 改掉");
         check(contains(out, "alpha = 9\r\nbeta = 3\r\n"), "替换内容按原文件风格写成 CRLF");
         check(out.find("beta = 2") == string::npos, "旧内容确实被替换了");
+    }
+
+    // read_file 的 max_bytes 是**字节**预算, 且截断不能切出半个汉字(否则模型看到 U+FFFD 乱码)。
+    // 构造: 单行 1000 个"中"(3000 字节)。预算 500 字节 ⇒ 500 不是 3 的倍数,
+    // 直接 substr(0,500) 会留半个字; 正确结果是 166 个字(498 字节)。
+    void testReadFileByteBudget()
+    {
+        printf("read_file: max_bytes 字节预算 + 不切半个汉字\n");
+        string line;
+        for (int i = 0; i < 1000; i++)
+            line += "\xE4\xB8\xAD";
+        makeFile("src/zh_line.txt", line + "\n");
+
+        runRead("{\"path\":\"src/zh_line.txt\",\"max_bytes\":500}");
+        check(m_readRes.ok, "read_file 按 max_bytes 读取成功");
+        check(isValidUtf8(m_readRes.text), "回包整体是合法 UTF-8(没切碎多字节字符)");
+        // 正文行(第 1 行)必须是完整的"中"字重复: 长度能被 3 整除
+        const size_t at = m_readRes.text.find("\xE4\xB8\xAD");
+        check(at != string::npos, "正文里能读到中文");
+        if (at != string::npos)
+        {
+            size_t end = m_readRes.text.find('\n', at);
+            const size_t bytes = end == string::npos ? 0 : end - at;
+            check(bytes > 0 && bytes % 3 == 0, "被截断的那一行仍是整字(字节数是 3 的倍数)");
+            check(bytes <= 500, "正文不超过 max_bytes 字节预算");
+        }
+        // 截断提示里应指向新参数名
+        check(contains(m_readRes.text, "max_bytes"), "截断提示指向 max_bytes");
+
+        // 工具 schema 里的参数名也得是新名字(模型看的是这个)
+        bool hasMaxBytes = false;
+        for (const auto &p : m_read.toolDefine().parameters)
+            if (p.name == "max_bytes")
+                hasMaxBytes = true;
+        check(hasMaxBytes, "read_file 的 schema 里参数名是 max_bytes");
     }
 
     // ---- 文本/二进制判定与"跳过"统计 ----
@@ -1047,6 +1139,78 @@ private:
         check(baidu->parseResponse(html, 5, out, err) && out.size() == 1 &&
               contains(out[0], "B-TITLE") && contains(out[0], "B-DESC"),
               "baidu 解析 HTML 标题/链接/摘要");
+    }
+
+    // web_search 额度限流: 一次用户请求最多搜 N 次, 用尽即拒; resetUsed 归零后可再用。
+    void testWebSearchQuota()
+    {
+        printf("\n--- web_search 额度限流(每次用户请求最多 N 次) ---\n");
+        const int port = 18780;
+        JZHttpServer server;
+        CountingSearchHandler handler;
+        server.addRoute("/search", &handler);
+        if (!server.listen("127.0.0.1", port))
+        {
+            check(false, "本地额度模拟服务起不来(端口被占?)");
+            return;
+        }
+
+        JZNetworkAccessManager net;
+        const string url = "http://127.0.0.1:" + std::to_string(port) + "/search?q={q}";
+
+        // 额度在**构造时**定死(没有 setter): 额度是配置项, 运行期没有调节场景。
+        JZWebSearchTool tool(2);
+        tool.setSearchUrlTemplate(url);
+        tool.setNetworkAccessManager(&net);
+
+        // 额度写进工具描述(模型看得见上限, 不必撞墙才知道)
+        check(tool.maxUses() == 2, "maxUses 由构造函数传入");
+        check(contains(tool.toolDefine().description, "最多搜 2 次"),
+              "额度进工具描述(模型知道上限)");
+
+        // 不限流(<=0): 描述里不写额度句 —— 不给模型一个不存在的约束
+        {
+            JZWebSearchTool unlimited(0);
+            check(!contains(unlimited.toolDefine().description, "最多搜"),
+                  "maxUses<=0 时描述里不写额度(不给模型一个不存在的约束)");
+        }
+
+        JZEventLoop loop;
+        Collector col;
+        col.want = 3;      // 前 2 次成功 + 第 3 次被拒 = 3 个回包
+        col.loop = &loop;
+        connect(&tool.sigResult, [&col](const ToolCallResult &r) { col.onResult(r); });
+        JZTimer guard;
+        guard.setSingleShot(true);
+        connect(&guard.sigTimeout, [&loop]() { loop.quit(); });
+        guard.start(8000);
+
+        ToolCall a = makeCall("{\"query\":\"one\"}");
+        a.id = "q1";
+        ToolCall b = makeCall("{\"query\":\"two\"}");
+        b.id = "q2";
+        ToolCall c = makeCall("{\"query\":\"three\"}");
+        c.id = "q3";
+        tool.call(a);
+        tool.call(b);
+        tool.call(c);      // 超出额度: 应立刻回错误, 不发请求
+        if (col.got.size() < 3)
+            loop.exec();
+
+        check(handler.hits == 2, "第 3 次调用被拒, 没有多发请求(只发了 2 次)");
+        check(col.got.count("q1") && col.got["q1"].ok && contains(col.got["q1"].text, "Q-TITLE"),
+              "额度内第 1 次正常返回");
+        check(col.got.count("q2") && col.got["q2"].ok && contains(col.got["q2"].text, "Q-TITLE"),
+              "额度内第 2 次正常返回");
+        check(col.got.count("q3") && !col.got["q3"].ok && contains(col.got["q3"].text, "额度已用尽"),
+              "超出额度时回\"额度已用尽\"错误");
+        check(tool.usedCount() == 2, "被拒那次不计数(used=2, 只算真发出去的两条)");
+
+        // resetUsed: 新任务(池化复用同一个工具对象)从 0 开始, 又能搜
+        tool.resetUsed();
+        check(tool.usedCount() == 0, "resetUsed 归零(任务对象复用时不会带上个任务的额度)");
+
+        server.close();
     }
 
     string m_ws;

@@ -92,32 +92,19 @@ struct IndexedNode
 };
 
 // ---------------------------------------------------------------------------
-// 字符数一律按**码点**算, 不按字节 —— 中文一个字 3 字节, 用 .size() 当"字符数"会:
-//   ① 大纲里把中文文档的规模报大 3 倍(模型据此判断要不要分节读);
-//   ② maxChars 预算虚高(20000 名义字符实际只给 6600 字);
-//   ③ substr(0, maxChars) 从中间切断一个汉字。
-// JZUtf8Iterator 是框架里现成的码点迭代器, 这里只包一层。
+// 两种度量, 别混:
+//   · **展示规模**(NodeRef::chars / Outline::charCount / Document::charCount)按**码点**算 ——
+//     模型看大纲判断"这文档多大、要不要分节读", 报字节数对中文文档会大 3 倍, 误判。
+//   · **预算**(SectionOptions::maxBytes)按**字节**算 —— 真正的约束是上下文/请求体的字节数,
+//     名字上就得写清单位。
+// 无论哪种口径, 截断落点都必须在码点边界上: substr(0, n) 直接切会留半个汉字,
+// 传给 json/模型/终端都是乱码(U+FFFD)。按字节切用 str_utf8_truncate(JZStd)。
 // ---------------------------------------------------------------------------
 
 // UTF-8 字符串的码点数(= 人眼看到的字符数)
 int charCountOf(const std::string &s)
 {
     return JZUtf8Iterator::countCodepoints(s);
-}
-
-// 按码点数截断, 落点必在码点边界上(不会留半个字)
-std::string cutAtChars(const std::string &s, int chars)
-{
-    if (chars <= 0)
-        return std::string();
-    JZUtf8Iterator it(s);
-    int n = 0;
-    while (it.isValid() && n < chars)
-    {
-        ++it;
-        ++n;
-    }
-    return s.substr(0, (size_t)it.byteIndex());
 }
 
 size_t blockCharCount(const JZDocBlock &b)
@@ -205,8 +192,8 @@ private:
     int findNode(const std::string &id) const;
     std::string nodeIdOfBlock(int sec, int block) const;
     std::string renderBlock(const JZDocBlock &b) const;
-    // 渲染 [first,last) 的块, 受 maxChars 约束; 返回 true = 被截断
-    bool renderRange(int sec, int first, int last, int maxChars, std::string &out,
+    // 渲染 [first,last) 的块, 受 maxBytes(字节)约束; 返回 true = 被截断
+    bool renderRange(int sec, int first, int last, int maxBytes, std::string &out,
                      std::vector<std::string> &nextIds) const;
     Section sectionOfNode(int nodeIdx, const SectionOptions &opt) const;
     // txt 的伪章节: 第 g 组 = 根下第 (g-1)*kGroup 段开始的 kGroup 个段落节点
@@ -434,7 +421,7 @@ std::string SnapshotDocument::renderBlock(const JZDocBlock &b) const
     return headingMarks(b.level) + rightTrimmed(b.text) + "\n\n";
 }
 
-bool SnapshotDocument::renderRange(int sec, int first, int last, int maxChars, std::string &out,
+bool SnapshotDocument::renderRange(int sec, int first, int last, int maxBytes, std::string &out,
                                    std::vector<std::string> &nextIds) const
 {
     out.clear();
@@ -449,27 +436,26 @@ bool SnapshotDocument::renderRange(int sec, int first, int last, int maxChars, s
     for (int b = std::max(0, first); b < last; ++b)
     {
         const std::string piece = renderBlock(blocks[b]);
-        const int pieceChars = charCountOf(piece);
-        if (used + pieceChars <= maxChars)
+        const int pieceBytes = (int)piece.size();
+        if (used + pieceBytes <= maxBytes)
         {
             out += piece;
-            used += pieceChars;
+            used += pieceBytes;
             continue;
         }
 
         if (out.empty())
         {
-            // 第一个块就超预算(压缩单行 HTML 那种): 按**码点**切, 并明确告诉调用方
-            std::string body = (pieceChars > maxChars) ? cutAtChars(piece, maxChars) : piece;
-            out = body;
-            out += "\n... 本块超过单次上限(" + std::to_string(maxChars) + " 字符), 已截断\n";
+            // 第一个块就超预算(压缩单行 HTML 那种): 按**字节**切, 但落点退回码点边界(不留半个汉字)
+            out = str_utf8_truncate(piece, (size_t)maxBytes);
+            out += "\n... 本块超过单次上限(" + std::to_string(maxBytes) + " 字节), 已截断\n";
         }
         else
         {
             const std::string id = nodeIdOfBlock(sec, b);
             if (!id.empty())
                 nextIds.push_back(id);
-            out += "... 已达字符上限 " + std::to_string(maxChars) + ", 从 " +
+            out += "... 已达字节上限 " + std::to_string(maxBytes) + ", 从 " +
                    (id.empty() ? std::string("下一块") : id) + " 继续\n";
         }
         return true;
@@ -503,14 +489,12 @@ Section SnapshotDocument::sectionOfNode(int nodeIdx, const SectionOptions &opt) 
         {
             std::string part;
             std::vector<std::string> next;
-            const int budget = opt.maxChars - used;
+            const int budget = opt.maxBytes - used;
             if (budget <= 0)
             {
                 out.truncated = true;
                 break;
             }
-            SectionOptions sub = opt;
-            sub.maxChars = budget;
             const bool cut = renderRange((int)s, 0, (int)m_doc.sections[s].blocks.size(), budget, part, next);
             out.text += part;
             used += (int)part.size();
@@ -524,7 +508,7 @@ Section SnapshotDocument::sectionOfNode(int nodeIdx, const SectionOptions &opt) 
         return out;
     }
 
-    out.truncated = renderRange(n.section, n.first, n.last, opt.maxChars, out.text, out.nextIds);
+    out.truncated = renderRange(n.section, n.first, n.last, opt.maxBytes, out.text, out.nextIds);
     return out;
 }
 
@@ -644,7 +628,7 @@ JZResult<Section> SnapshotDocument::section(const std::string &id, const Section
         // 分组内每段都是独立节点: 从第一段到最后一行的范围(a.section 相同)
         const int lastIdx = lastNode;
         const IndexedNode &z = m_nodes[lastIdx];
-        out.truncated = renderRange(a.section, a.first, z.last, opt.maxChars, out.text, out.nextIds);
+        out.truncated = renderRange(a.section, a.first, z.last, opt.maxBytes, out.text, out.nextIds);
         return JZResult<Section>::Ok(out);
     }
 
@@ -752,26 +736,26 @@ JZResult<Section> SnapshotDocument::fullText(const SectionOptions &opt) const
     out.node.title = m_doc.title;
 
     int used = 0;
-    const int maxChars = opt.maxChars > 0 ? opt.maxChars : 20000;
+    const int maxBytes = opt.maxBytes > 0 ? opt.maxBytes : 20000;
     for (size_t s = 0; s < m_doc.sections.size(); ++s)
     {
         const std::vector<JZDocBlock> &blocks = m_doc.sections[s].blocks;
         for (int b = 0; b < (int)blocks.size(); ++b)
         {
             const std::string piece = renderBlock(blocks[b]);
-            const int pieceChars = charCountOf(piece);
-            if (used + pieceChars > maxChars)
+            const int pieceBytes = (int)piece.size();
+            if (used + pieceBytes > maxBytes)
             {
                 const std::string id = nodeIdOfBlock((int)s, b);
                 if (!id.empty())
                     out.nextIds.push_back(id);
                 out.truncated = true;
-                out.text += "... 已达字符上限 " + std::to_string(maxChars) +
+                out.text += "... 已达字节上限 " + std::to_string(maxBytes) +
                             ", 从 " + (id.empty() ? std::string("下一块") : id) + " 继续\n";
                 return JZResult<Section>::Ok(out);
             }
             out.text += piece;
-            used += pieceChars;
+            used += pieceBytes;
         }
     }
     return JZResult<Section>::Ok(out);

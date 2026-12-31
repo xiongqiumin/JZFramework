@@ -43,9 +43,11 @@ JZWebFetchTool::JZWebFetchTool()
 {
     ToolDefine def;
     def.name = "web_fetch";
-    def.description = "抓取网页正文并以纯文本返回（按 max_chars 截断，不是原始 HTML）。仅 http/https。";
+    def.description = "抓取网页正文并以纯文本返回（按 max_bytes 截断，不是原始 HTML）。仅 http/https。";
     def.parameters.push_back(makeParam("url", ParamType::String, "要抓取的网页 URL（http/https）"));
-    def.parameters.push_back(makeParam("max_chars", ParamType::Number, "返回正文的最大字符数，默认 20000，最多 200000"));
+    def.parameters.push_back(makeParam("max_bytes", ParamType::Number,
+                                       "返回正文的最大字节数（UTF-8 字节），默认 20000，最多 200000；"
+                                       "中文 1 字 3 字节"));
     def.required_parameters.push_back("url");
     setToolDefine(def);
 }
@@ -79,9 +81,9 @@ void JZWebFetchTool::call(const ToolCall &params)
         return;
     }
 
-    int maxChars = params.params.get("max_chars", 20000).asInt();
-    if (maxChars < 500) maxChars = 500;
-    if (maxChars > 200000) maxChars = 200000;
+    int maxBytes = params.params.get("max_bytes", 20000).asInt();
+    if (maxBytes < 500) maxBytes = 500;
+    if (maxBytes > 200000) maxBytes = 200000;
 
     // 每次调用一份上下文（并行安全）。⚠ 以前这里是"取消上一次仍在进行中的请求"：
     //   模型一轮里并发抓多个链接时，后一个会把前一个的请求 close 掉 ⇒ 前一个的结果丢了
@@ -89,7 +91,7 @@ void JZWebFetchTool::call(const ToolCall &params)
     auto ctx = std::make_shared<FetchCall>();
     ctx->ctxId = ++m_ctxIdGen;
     ctx->call = params;
-    ctx->maxChars = maxChars;
+    ctx->maxBytes = maxBytes;
     m_calls[ctx->ctxId] = ctx;
 
     // 共享管理器必须由调用方注入（setNetworkAccessManager），未注入属于非法使用
@@ -208,8 +210,14 @@ void JZWebFetchTool::handleReply(const std::shared_ptr<FetchCall> &ctx, JZNetwor
     if (isHtml)
         text = JZHtmlText::toText(text);   // 清洗实现见 JZHtmlText(注释/script 丢弃 + JZXml 取文本)
 
-    if ((int)text.size() > ctx->maxChars)
-        text = text.substr(0, (size_t)ctx->maxChars);
+    // 截断: 按**字节**, 但落点必须退回码点边界 —— 直接 substr 会留半个汉字,
+    // 进 json/模型就是 U+FFFD(显示成 ? 或 �)。str_utf8_truncate 就是干这个的。
+    bool cut = false;
+    if ((int)text.size() > ctx->maxBytes)
+    {
+        text = str_utf8_truncate(text, (size_t)ctx->maxBytes);
+        cut = true;
+    }
 
     if (text.empty())
     {
@@ -218,6 +226,8 @@ void JZWebFetchTool::handleReply(const std::shared_ptr<FetchCall> &ctx, JZNetwor
     }
 
     string header = "网页正文（来自 " + ctx->call.params.get("url", "").asString() +
-                    "，约 " + to_string(text.size()) + " 字符）:\n";
+                    "，约 " + to_string(text.size()) + " 字节）:\n";
+    if (cut)
+        header += "（已达 max_bytes 上限 " + to_string(ctx->maxBytes) + " 字节，后面还有内容未取）\n";
     finishFetch(ctx, true, header + text);
 }

@@ -643,9 +643,9 @@ bool jzdoc_api_outline_search()
     JZ_TEST_TRUE(sec.value().text.find("二级标题") != std::string::npos);
     JZ_TEST_TRUE(!sec.value().truncated);
 
-    // 预算截断 + nextIds
+    // 预算截断 + nextIds(预算单位是字节)
     jzdoc::SectionOptions small;
-    small.maxChars = 16;
+    small.maxBytes = 16;
     JZResult<jzdoc::Section> cut = doc->section("1", small);
     JZ_TEST_TRUE(cut.isOk());
     JZ_TEST_TRUE(cut.value().truncated);
@@ -814,11 +814,12 @@ bool jzdoc_csv_document()
     return true;
 }
 
-// 字符预算按**码点**算: 中文一个字算 1, 不算 3 字节; 截断也不切断汉字
+// 预算按**字节**算(SectionOptions::maxBytes), 但截断落点必须在码点边界上;
+// 展示规模(charCount)仍按**码点**算 —— 两者别混
 bool jzdoc_char_budget()
 {
     const std::string path = "jzdoc_budget.md";
-    // 6 个汉字 + 换行; 预算 3 字符 → 只给前 3 个汉字, 且不出现半个字
+    // 6 个汉字 + 换行 = 19 字节; 预算 9 字节 → 只给前 3 个汉字(各 3 字节), 不留半个字
     const char *text = "一二三四五六\n";
     FILE *f = fopen(path.c_str(), "wb");
     JZ_TEST_TRUE(f != nullptr);
@@ -831,19 +832,27 @@ bool jzdoc_char_budget()
     JZ_TEST_TRUE(ret.isOk());
     std::shared_ptr<jzdoc::Document> doc = ret.value();
 
-    // charCount 是码点数(6), 不是字节数(19)
+    // 展示规模 charCount 是码点数(6), 不是字节数(18)
     JZ_TEST_EQ(6, doc->charCount());
     JZResult<jzdoc::Outline> out = doc->outline(jzdoc::OutlineOptions());
     JZ_TEST_TRUE(out.isOk());
     JZ_TEST_EQ(6, out.value().charCount);
 
-    // 预算 3 字符: 截断后 text 里恰好 3 个汉字(9 字节), 末字完整
+    // 预算 9 字节: 截断后 text 里恰好 3 个汉字(9 字节), 末字完整
     jzdoc::SectionOptions small;
-    small.maxChars = 3;
+    small.maxBytes = 9;
     JZResult<jzdoc::Section> sec = doc->section("p1", small);
     JZ_TEST_TRUE(sec.isOk());
     const std::string body = sec.value().text.substr(0, sec.value().text.find('\n'));
     JZ_TEST_EQ(std::string("一二三"), body);
+
+    // 预算不是 3 的倍数(10 字节)也不能切出半个汉字: 退回到 3 个字(9 字节)
+    jzdoc::SectionOptions odd;
+    odd.maxBytes = 10;
+    JZResult<jzdoc::Section> sec2 = doc->section("p1", odd);
+    JZ_TEST_TRUE(sec2.isOk());
+    const std::string body2 = sec2.value().text.substr(0, sec2.value().text.find('\n'));
+    JZ_TEST_EQ(std::string("一二三"), body2);
 
     JZFile::remove(path);
     return true;

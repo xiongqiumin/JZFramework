@@ -442,7 +442,7 @@ message KnowledgeReq
     int32 docId;              // fetch: 文档 id
     int32 seq;                // fetch: 块序号; <0 = 取全文
     int32 limit;              // search: 最多几条(<=0 走默认)
-    int32 maxChars;           // fetch: 全文返回的字符上限(<=0 走默认)
+    int32 maxBytes;           // fetch: 全文返回的**字节**上限(<=0 走默认; 中文 1 字 3 字节)
 }
 // 一条检索命中
 message KnowledgeHit
@@ -470,6 +470,6 @@ message KnowledgeResult
     string kind;
     string source;
     string chunkTitle;        // 取的是某一块时的块标题
-    string text;              // 正文(全文, 已按 maxChars 截断; 或某一块)
+    string text;              // 正文(全文, 已按 maxBytes 截断; 或某一块)
     bool truncated;
 }

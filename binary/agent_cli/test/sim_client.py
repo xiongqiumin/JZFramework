@@ -659,9 +659,9 @@ class AgentServerClient:
                                   query={"query": query, "limit": limit})
 
     async def knowledge_fetch(self, doc_id: int, seq: Optional[int] = None,
-                              max_chars: Optional[int] = None) -> JSON:
+                              max_bytes: Optional[int] = None) -> JSON:
         return await self.request("GET", "/api/knowledge/fetch",
-                                  query={"docId": doc_id, "seq": seq, "maxChars": max_chars})
+                                  query={"docId": doc_id, "seq": seq, "maxBytes": max_bytes})
 
     async def knowledge_add(self, *, kind: str = "text", title: str = "", body: str = "",
                             source: str = "", url: str = "") -> JSON:
@@ -1295,8 +1295,8 @@ class SyncAgentServerClient:
     def knowledge_search(self, query, limit=None):
         return self.call(self._async.knowledge_search(query, limit))
 
-    def knowledge_fetch(self, doc_id, seq=None, max_chars=None):
-        return self.call(self._async.knowledge_fetch(doc_id, seq, max_chars))
+    def knowledge_fetch(self, doc_id, seq=None, max_bytes=None):
+        return self.call(self._async.knowledge_fetch(doc_id, seq, max_bytes))
 
     def knowledge_add(self, **kw):
         return self.call(self._async.knowledge_add(**kw))

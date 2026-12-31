@@ -65,7 +65,7 @@ struct Row {
     double createMs = 0;   // 创建 N 个 (含 N 次堆分配)
     double updateMs = 0;   // 一次全量 forEach 更新
     double queryMs = 0;    // 一次 forEachOverlap (200x200 查询框)
-    double drawMs = 0;     // 一帧绘制 (离屏 800x600)
+    double drawMs = 0;     // 一帧绘制 (离屏 800x600; **含** empty painter 固定开销)
     double perSpriteUs = 0;
 };
 
@@ -430,27 +430,23 @@ int main(int argc, char** argv)
 
     std::printf("sizeof(JZSprite) = %zu bytes (+ unique_ptr node ~ %zu bytes with malloc overhead)\n",
                 sizeof(JZSprite), sizeof(JZSprite) + 16);
+#ifdef NDEBUG
+    std::printf("config = Release (NDEBUG)\n");
+#else
+    std::printf("config = Debug (NDEBUG 未定义)\n");
+#endif
 
     // ---- 微探针放最前面 (干净的分配器/缓存状态; 也各测多次取 min) ----
     // 绕开 JZSprite 机制 (每精灵 save/restore => Push/Pop 任务), 直接推裸图元,
     // 分离"机制开销"与"图元开销"。
+    // ⚠ 每一条都同时给 "净"(已扣 empty painter 的固定开销) 与 "含固定开销" 两个口径:
+    //   只有"净"才是 per-call 成本 (除一次固定开销), "含固定"才是实际拿到的时间。
     std::printf("--- raw painter probes @10000 (no sprite machinery, min of 5) ---\n");
     {
         JZImage img = JZImage::create(800, 600);
         const int N = 10000;
         double best = 1e30;
-        for (int f = 0; f < 5; f++) {
-            const double t0 = nowMs();
-            {
-                JZPainter p(img);
-                for (int i = 0; i < N; i++)
-                    p.drawPixmap(glow, (i * 37) % 800, (i * 53) % 600, 22, 22);
-            }
-            const double ms = nowMs() - t0;
-            if (ms < best) best = ms;
-        }
         // 空 painter: 只构造/析构 (含 renderToImage 的固定开销)。所有 per-call 数字都要减掉它。
-        best = 1e30;
         for (int f = 0; f < 5; f++) {
             const double t0 = nowMs();
             {
@@ -459,7 +455,15 @@ int main(int argc, char** argv)
             const double ms = nowMs() - t0;
             if (ms < best) best = ms;
         }
-        std::printf("empty painter:   %8.3f ms  (fixed, subtract before dividing by N)\n", best);
+        const double fixedMs = best;   // 一条绘制都不发也要付的固定开销
+        std::printf("empty painter:   %8.3f ms  (fixed: per-call 数字要减掉它)\n", fixedMs);
+
+        // 打一行: "含固定" 与 "净"。net = max(含 - 固定, 0) / N
+        auto report = [&](const char* name, double ms) {
+            const double netMs = ms - fixedMs > 0.0 ? ms - fixedMs : 0.0;
+            std::printf("%-16s %8.2f ms   %7.3f us/call  | 含固定 %7.3f us/call\n",
+                        name, ms, netMs * 1000.0 / N, ms * 1000.0 / N);
+        };
 
         best = 1e30;
         for (int f = 0; f < 5; f++) {
@@ -472,7 +476,7 @@ int main(int argc, char** argv)
             const double ms = nowMs() - t0;
             if (ms < best) best = ms;
         }
-        std::printf("raw drawPixmap:  %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+        report("raw drawPixmap", best);
 
         best = 1e30;
         for (int f = 0; f < 5; f++) {
@@ -485,7 +489,7 @@ int main(int argc, char** argv)
             const double ms = nowMs() - t0;
             if (ms < best) best = ms;
         }
-        std::printf("raw fillRect  : %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+        report("raw fillRect", best);
 
         best = 1e30;
         for (int f = 0; f < 5; f++) {
@@ -501,7 +505,7 @@ int main(int argc, char** argv)
             const double ms = nowMs() - t0;
             if (ms < best) best = ms;
         }
-        std::printf("save/restore : %8.2f ms  (%.3f us/pair)\n", best, best * 1000.0 / N);
+        report("save/restore", best);
 
         // 单次变换切换: 1 个 Change 任务 + 1 次 apply (只做 SetTransform, 无绘制)。
         best = 1e30;
@@ -518,7 +522,7 @@ int main(int argc, char** argv)
             const double ms = nowMs() - t0;
             if (ms < best) best = ms;
         }
-        std::printf("raw setTransform: %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+        report("raw setTransform", best);
 
         // 同一个矩阵重复设: 若成本只是"内存拷贝", 应该和不同矩阵一样快;
         // 若明显来自 D2D 的批处理刷新, 两者也会一样 —— 用来区分"矩阵值"与"调用次数"。
@@ -535,7 +539,7 @@ int main(int argc, char** argv)
             const double ms = nowMs() - t0;
             if (ms < best) best = ms;
         }
-        std::printf("setTransform(same): %8.2f ms  (%.3f us/call)\n", best, best * 1000.0 / N);
+        report("setTransform(same)", best);
 
         // 状态结构体拷贝: backend 每次 Push/Pop 都整份拷 StreamState (≈ PushTask 的字段)。
         std::uintptr_t sink = 0;

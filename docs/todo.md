@@ -44,7 +44,29 @@
 
 ## T7 离屏绘制的固定开销 + 精灵命令数（性能）
 
-**现状**（2026-11-30，Debug，本机）
+**现状**（2026-12-30 更新：① 已做；③ 待做）
+
+- ① **已完成**（2026-12-30）：`jzRenderLayerToImage` 按线程缓存一份离屏 `JZD2DBackend`
+  （`JZWidget/windows/JZD2DBackend.cpp` 末尾的 `offscreenReuse()`），尺寸变了才 `destroy()+init()`；
+  顺带把"image RGBA -> WIC BGRA 预乘"的逐像素 float 乘加换成 256x256 预乘查表（与 float 逐像素一致，
+  已用脚本核对 65536 组合 0 差异）。`sprite_bench` 的 `empty painter`（= 每次 `JZPainter(JZImage&)`
+  的固定开销）：
+  | 配置 | 改前 | 改后 |
+  |---|---|---|
+  | Debug 800x600 | 14.6 ms | **3.0 ms** |
+  | Release 800x600 | （未测） | **0.97 ms** |
+  剩下 3.0ms 全在 `renderToImage` 自己的两趟像素转换（预乘 + 反预乘各 1.35ms，Debug）和一次
+  WIC bitmap Lock/Unlock —— 也就是"每次调用都要把整张 image 读进来再写回去"，不是后端初始化。
+  ⚠ **踩坑**：缓存对象**不能**是带析构的 `thread_local` —— 它会在 main 返回后的 CRT 收尾阶段
+  释放 D2D/WIC/COM（还 `CoUninitialize`），把进程 stdio 收尾弄坏：`test_widget_image.exe > out.txt`
+  从输出 3.9KB 变成 0 字节（进程 rc 仍是 0，只是最后一轮 stdout flush 没发生）。所以现在是
+  `thread_local JZD2DBackendReuse* = new ...`（故意不析构，由进程结束回收）。
+  回归用例在 `test/widget/image/test_painter.cpp` 末尾（"离屏后端复用的语义安全"7 条：
+  底色保留 / 逐像素可复现 / 换尺寸重建 / 换回原尺寸 / 不串像素 / 半透明叠加）。
+- ② 待做：bench 输出增加「已扣固定开销」一列，并注明 Release 配置。
+- ③ 待做（现在才有意义——固定开销已经不再是主导）：精灵压平变换，见下表。
+
+**原始现状**（2026-11-30，Debug，本机）
 
 - `sprite_bench` 新增的 `empty painter` 探针：只 `JZPainter p(img);`（一条绘制都不发）就要 **17.9ms**。
 - 根因：`jzRenderLayerToImage()` 每次都 `JZD2DBackend backend;` **新建一个后端**（D2D factory + WIC + 渲染目标），
@@ -68,7 +90,7 @@
 
 | 步 | 内容 | 预期 |
 |---|---|---|
-| ① | 复用离屏后端：`jzRenderLayerToImage` 用 `thread_local` 缓存一个 `JZD2DBackend`，只有尺寸/缩放/像素格式变化才 re-init | 17.9ms → 百 µs 级；**每帧多次 `JZPainter(JZImage)` 才有可能**（chunk 预合成的前提） |
+| ① | ~~复用离屏后端~~ **已做**（2026-12-30） | 14.6ms → Debug 3.0ms / Release 0.97ms |
 | ② | bench 输出增加「已扣固定开销」一列，并注明 Release 配置 | 数字可横向比较 |
 | ③ | 精灵压平变换：`JZSprite::draw` 在 `rotation==0 && scale==1 && !flipX && painter 矩阵轴对齐` 时走 `onDrawDirect(p, body())`，不产生 Push/Change/Pop | 每精灵 4 条命令 → 1 条 |
 | ④ | （最后）任务池化 / 轻量 Push（去掉 font/brush），只省 C++ 的 1~1.6µs | 收益最小 |
@@ -82,7 +104,7 @@
 
 **验收**
 
-- `sprite_bench` 的 `empty painter` < 1ms；
+- `sprite_bench` 的 `empty painter` < 1ms（**已达标**：Release 0.97ms；Debug 3.0ms）；
 - 1000 个纹理精灵在 Release 下 `draw` < 3µs/sprite；
 - 三个小游戏行为不变（`danmaku` 掉血、`mario` 吃币、`war` 交战）。
 

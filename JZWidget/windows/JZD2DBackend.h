@@ -94,6 +94,9 @@ private:
     struct Impl;
     // 任务回放 (状态机 + 图元); rt 是窗口目标或离屏 DC 目标, 两者同属 ID2D1RenderTarget
     void replay(JZLayer* layer, ID2D1RenderTarget* rt);
+    // 离屏合成的实现体: this 必须是**已 init 成 image 同尺寸**的离屏后端。
+    // 供 renderToImage (窗口实例上的旁路) 与 jzRenderLayerToImage (线程级复用后端) 共用。
+    bool renderLayerIntoImage(JZImage& image, JZLayer* layer, float scale);
     // 帧缓冲的裸指针 (BGRA 预乘, stride = w*4); 仅本类内部用, 对外只给 JZPixmap
     const uint8_t* targetMemory(int& w, int& h, int& stride) const;
     std::unique_ptr<Impl> m_d;

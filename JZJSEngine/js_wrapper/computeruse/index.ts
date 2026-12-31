@@ -12,7 +12,7 @@ import type {
   Rect, Point, MouseBtn, Presence, Locator, ExploreOptions,
   ComputerUseBackend, ICuNode, IButton, ITab, IMenu, IToolbar, IGroup, IWindow,
   ICanvas, ILabel, IEdit, IComboBox, ICheckBox, ISlider, ILink, IApp,
-  Perception, PerceptionElement, ScreenInfo,
+  Perception, PerceptionElement, ScreenInfo, WindowInfo, WindowStateOptions,
   LayoutPath, LayoutNode, PageFingerprint, AttachResult, NodeState, ExpectMatcher,
   LayoutTreeOptions, SyncOptions, LaunchOptions, Diagnosis, DiagnoseContext, CuErrorCode,
 } from './types';
@@ -111,7 +111,60 @@ export let backend: ComputerUseBackend = {
     if (o.title instanceof RegExp) o.title = String(o.title.source);
     return !!cuu.launch(JSON.stringify(o));
   },
-  // 模型固化在 JS 侧(序列化本树 JSON), 经 __jz.core 落盘。
+  // —— 进程操作：startProcess / terminateProcess / focusProcess ——
+  // ⚠ 三个都是 **bool**("起来了 / 停了 / 成了前台没有"), **不是 pid** —— C++ 侧
+  //   jsStartProcess 就返回 bool: 虚拟桌面下它给不出系统 pid, 这里也**不编一个**。
+  //   要跨后端稳定就**按名字**调 terminateProcess / focusProcess(pid 版在虚拟桌面下恒 false)。
+  // ⚠ 缺函数(老后端)时**报错**而不是返回 false —— "后端没这个能力"与"调用失败了"
+  //   是两回事, 混在一起脚本会以为"程序起了但没窗口"。
+  // ⚠ C++ 侧 jsStartProcess 是 **单参** 绑定(path) —— 传两个参数会报"需要1个参数"。
+  //   args 只有一条路: 拼在 path 后面(与 C++ startProcess 的 `path + " " + args` 同形)。
+  startProcess: async (path, args) => {
+    const fn = __jz && __jz.computeruse ? __jz.computeruse.startProcess : undefined;
+    if (!fn) throw new CuError('unsupported', '[CU] 后端没有 startProcess(打开一个程序)');
+    const cmd = (args === undefined || args === null || args === '')
+      ? String(path) : (String(path) + ' ' + String(args));
+    return !!fn(cmd);
+  },
+  terminateProcess: async (target) => {
+    const fn = __jz && __jz.computeruse ? __jz.computeruse.terminateProcess : undefined;
+    if (!fn) throw new CuError('unsupported', '[CU] 后端没有 terminateProcess(停掉一个进程)');
+    return !!fn(target);
+  },
+  focusProcess: async (target) => {
+    const fn = __jz && __jz.computeruse ? __jz.computeruse.focusProcess : undefined;
+    if (!fn) throw new CuError('unsupported', '[CU] 后端没有 focusProcess(把进程窗口提到前台)');
+    return !!fn(target);
+  },
+  // —— 窗口操作：windows / windowState / focusWindow / switchToDesktop ——
+  // ⚠ windows 的 null **原样带回来**(不折成空数组): 虚拟桌面下"抢不到桌面的锁而超时"
+  //   与"这块桌面上真没有窗口"是两回事, 折成 [] 会让脚本以为"程序没建出窗口"。
+  windows: async (opts) => {
+    const fn = __jz && __jz.computeruse ? __jz.computeruse.windows : undefined;
+    if (!fn) throw new CuError('unsupported', '[CU] 后端没有 windows(窗口表)');
+    const raw = fn(JSON.stringify(opts || {}));
+    if (raw === null || raw === undefined) return null;
+    const o: any = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(o) ? (o as WindowInfo[]) : null;
+  },
+  windowState: async (opts) => {
+    const fn = __jz && __jz.computeruse ? __jz.computeruse.windowState : undefined;
+    if (!fn) throw new CuError('unsupported', '[CU] 后端没有 windowState(改窗口)');
+    const raw = fn(JSON.stringify(opts));
+    if (!raw) return null;                                   // 找不到 / 参数不对 ⇒ 不假装成功
+    const o: any = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return (o && typeof o === 'object') ? (o as WindowInfo) : null;
+  },
+  focusWindow: async (title) => {
+    const fn = __jz && __jz.computeruse ? __jz.computeruse.focusWindow : undefined;
+    if (!fn) throw new CuError('unsupported', '[CU] 后端没有 focusWindow(按标题提前台)');
+    return !!fn(String(title));
+  },
+  switchToDesktop: async () => {
+    const fn = __jz && __jz.computeruse ? __jz.computeruse.switchToDesktop : undefined;
+    if (!fn) throw new CuError('unsupported', '[CU] 后端没有 switchToDesktop(显示桌面)');
+    fn();
+  },
   // ⚠ `__jz.core.writeFile(path, data, append)` 是**三参**原生绑定 ⇒ 少传 append 会报
   //   "参数错误:需要3个参数"(只有真跑过保存路径才会暴露 —— 离线后端不走它)。
   saveModel: async (app, path) => {
@@ -541,7 +594,54 @@ export class App extends CuNode implements IApp {
 
 // ————————————————————————————————————————————————
 // 底层 primitive（通用 OS 动作，非树内控件）
+//
+// ⭐ 这一组是 **backend 的薄壳**：脚本要用进程/窗口能力就走这里，
+//   不要在脚本里写 `__jz.computeruse.windows(...)` —— 那等于绕过包
+//   (换后端 / 离线测试桩时就绕不过去了)。
 // ————————————————————————————————————————————————
+
+/**
+ * 打开一个程序（如 `startProcess('C:/Windows/System32/calc.exe')`）。
+ * ⚠ 返回 **bool**（"起来了没有"），**不是 pid** —— 虚拟桌面下它给不出系统 pid，
+ *   这一层也**不编一个**。要 pid 就直接调 `__jz.computeruse.startProcess`。
+ * ⚠ **投递即返回**：窗口要自己等（`wait()` 之后 `windows({title})` 查，或走 `App.launch()`）。
+ * `args` 是一条命令行样的字符串，按空白切成 argv（程序里读 `process.argv`）。
+ */
+export async function startProcess(path: string, args?: string): Promise<boolean> {
+  return backend.startProcess!(path, args);
+}
+/** 停掉一个进程：按**进程名**（带不带 .exe 都行）或系统 pid。⚠ 虚拟桌面只认名字。 */
+export async function terminateProcess(target: string | number): Promise<boolean> {
+  return backend.terminateProcess!(target);
+}
+/** 把某个进程的窗口提到前台。返回"它真是活动窗口吗"。⚠ 虚拟桌面只认**虚拟进程**。 */
+export async function focusProcess(target: string | number): Promise<boolean> {
+  return backend.focusProcess!(target);
+}
+
+/**
+ * 窗口表（**z 序：从下到上**）。`{title}` 是标题**片段**过滤。
+ * ⚠ 虚拟桌面下拿不到时返回 **null**（"没拿到" ≠ "没有窗口"），别当空数组用。
+ */
+export async function windows(opts?: { title?: string }): Promise<WindowInfo[] | null> {
+  return backend.windows!(opts);
+}
+/**
+ * 改窗口：摆位 / 改大小 / 激活 / 最小化 / 最大化 / 还原 / 关闭 / 改标题。
+ * 返回**改完的那个窗口对象**；找不到或参数不对 ⇒ **null**（不假装成功）。
+ */
+export async function windowState(opts: WindowStateOptions): Promise<WindowInfo | null> {
+  return backend.windowState!(opts);
+}
+/** 按标题**片段**把窗口提到前台（最小化会先还原）。返回"它真是活动窗口吗"。 */
+export async function focusWindow(title: string): Promise<boolean> {
+  return backend.focusWindow!(title);
+}
+/** 显示桌面（真桌面 = MinimizeAll；虚拟桌面 = 最小化桌面上所有窗口）。 */
+export async function switchToDesktop(): Promise<void> {
+  return backend.switchToDesktop!();
+}
+
 export async function key(name: string): Promise<void> { return backend.key(name); }
 // 键盘**状态**: 要"按住"就用这两个（按住多久由脚本决定）—— 游戏的移动/开火都是按帧轮询按键的，
 // 一次 key() 敲击未必被看见，而 keyDown + 稍后 keyUp 一定被看见，且不占调用方的循环。
@@ -691,6 +791,8 @@ export type {
   Perception, PerceptionElement, VlmOptions,
   ComputerUseBackend, ICuNode, IButton, ITab, IMenu, IToolbar, IGroup, IWindow,
   ICanvas, ILabel, IEdit, IComboBox, ICheckBox, ISlider, ILink, IApp,
+  // 窗口 / 进程（windows / windowState / startProcess 那一组的类型）
+  WindowInfo, WindowStateOptions,
   // ⭐ 布局通道 / 运行期寻址 / 本地分级（docs/compute-use-design.md §4.1、§1.3）
   LayoutPath, LayoutNode, PageFingerprint, AttachResult, NodeState, ExpectMatcher,
   LayoutTreeOptions, SyncOptions, LaunchOptions, PerceptionReview, CuErrorCode,

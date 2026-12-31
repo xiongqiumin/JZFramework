@@ -57,7 +57,7 @@ struct MgMulti
     std::condition_variable readCv;
 
     std::atomic<bool> running{true};
-    std::atomic<long long> sent{0};
+    std::atomic<int64_t> sent{0};
 
     int port = 9001;
     int runMs = 15000;
@@ -77,13 +77,13 @@ static std::chrono::steady_clock::time_point g_start;
 // 每 1s 打印一次吞吐, 结束算平均
 static void printTps()
 {
-    static long long last = 0;
+    static int64_t last = 0;
     static auto t0 = g_start;
     auto now = std::chrono::steady_clock::now();
     double dt = std::chrono::duration<double>(now - t0).count();
     if (dt >= 1.0)
     {
-        long long cur = g.sent.load();
+        int64_t cur = g.sent.load();
         double tps = (cur - last) / dt;
         printf("[tps] %lld  (%.0f/s)\n", cur, tps);
         fflush(stdout);
@@ -266,7 +266,7 @@ int main(int argc, char **argv)
     g.appThread.join();
 
     auto sec = g.runMs / 1000.0;
-    long long cnt = g.sent.load();
+    int64_t cnt = g.sent.load();
     printf("[mg_multi %s poll=%dms] TPS = %.0f  (sent=%lld, %.2fs)\n",
            g.useWake ? "wake" : "nowake", g.pollMs, sec > 0 ? cnt / sec : 0.0, cnt, sec);
 

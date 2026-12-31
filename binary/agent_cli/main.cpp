@@ -147,6 +147,8 @@ static void printConfig(const string &configPath, const JZCliConfig &config)
         string proxy = config.proxyUrl;   // 完整代理 URL(http/socks5/socks5h)
         jzStdout("  搜索源    %s\n",
                 config.webSearchUrl.empty() ? "(未配置, web_search 不注册)" : config.webSearchUrl.c_str());
+        jzStdout("  搜索额度  每次用户请求最多 %d 次%s\n", config.webSearchMaxUses,
+                config.webSearchMaxUses > 0 ? "" : "  (不限流)");
         jzStdout("  网络代理  %s\n", proxy.empty() ? "(不用)" : proxy.c_str());
     }
     // MCP(连外部 MCP 服务器: 远端工具在启动时挂进 agent; 任务开跑之后再连上的挂不进去)

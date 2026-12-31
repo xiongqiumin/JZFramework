@@ -24,18 +24,15 @@ static int64_t jzAgentNowMs()
     return (int64_t)JZDateTime::currentMSecsSinceEpoch();
 }
 
-// 上下文压缩的预留余量: maxToken 填模型真实窗口, 这里按窗口的 5% 预留给"本轮增量 + 生成输出",
-// 下限 2048、上限 16384, 且不超过窗口的 1/4(保证小窗口下阈值仍为正且留有余地)。
-// 触发压缩的判定阈值 = maxToken - contextTokenReserve(maxToken), 调用方无需配置预留值。
-// 例: 262144 -> 预留 13107 -> 阈值 249037 (与原手工 250000 基本持平)。
+// 上下文压缩的预留余量: maxToken 填模型真实窗口, 这里预留 20% 给"本轮增量 + 生成输出",
+// 即触发压缩的判定阈值 = maxToken 的 80%(windowTokens() > maxToken - contextTokenReserve(maxToken)),
+// 调用方无需配置预留值。
+// 例: 150000 -> 阈值 120000; 262144 -> 阈值 209715。
 static int contextTokenReserve(int maxToken)
 {
     if (maxToken <= 0)
         return 0;
-    int reserve = maxToken / 20;                       // 5%
-    reserve = std::max(2048, std::min(16384, reserve));
-    reserve = std::min(reserve, maxToken / 4);
-    return reserve;
+    return maxToken / 5;                               // 20%
 }
 
 // 紧凑 JSON 的 sha256(hex, 64 字符)。用 FastWriter: 同一份 Value 序列化结果稳定(键按字典序),
@@ -868,7 +865,7 @@ void JZAgent::llmRequest()
     m_errorCode = AgentError::None;
     m_error.clear();
     m_currentRound++;
-    if (m_config.maxRounds != -1 && m_currentRound >= m_config.maxRounds)
+    if (m_config.maxRounds != -1 && m_currentRound > m_config.maxRounds)
     {
         if (m_config.maxRoundPolicy == JZAgentConfig::MaxRoundError)
         {

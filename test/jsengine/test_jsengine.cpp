@@ -731,7 +731,7 @@ int test_jsengine(int argc, char *argv[])
     //     统计每秒引擎被驱动(execOnce 实际泵一轮)次数 与 每秒 loopback 圈数(cppTick 被回调次数)。
     //     注意: 宿主短 timer 有 ~1s 固定延迟, 本链不依赖任何 timer(纯 wakeUp 事件驱动)。
     {
-        long long cpp_calls = 0;              // C++ 异步函数被 JS 回调次数 = loopback 圈数
+        int64_t cpp_calls = 0;              // C++ 异步函数被 JS 回调次数 = loopback 圈数
         bool chain_done = false;
         auto t0 = std::chrono::steady_clock::now();
 
@@ -774,7 +774,7 @@ int test_jsengine(int argc, char *argv[])
         
         jzDebug() << "[loopback] 持续 " << secs << "s:"
                   << " loopback 圈数=" << cpp_calls
-                  << " (" << (long long)(cpp_calls / secs) << " 圈/s, 每圈=C++ 异步被回调一次)"                  
+                  << " (" << (int64_t)(cpp_calls / secs) << " 圈/s, 每圈=C++ 异步被回调一次)"                  
                   << " (微任务在单轮 pump 内自再生, 空闲不唤醒)";
         check("async loopback keeps driving", cpp_calls >= 100);
     }

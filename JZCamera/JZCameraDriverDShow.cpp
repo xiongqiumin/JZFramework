@@ -186,20 +186,23 @@ struct JZCameraDriverDShow::Impl
         width = height = stride = 0;
     }
 
-    // 让 capture pin 输出接近请求尺寸的 RGB24；失败就保留摄像头默认档位。
-    void selectCaptureFormat(int wantW, int wantH)
+    // 从 capture pin 的 capability 表里挑"最接近 wantW×wantH"的一档并 SetFormat。
+    // 在 Connect 之后调用才生效(实测图跑起来后直接 SetFormat 返回 VFW_E_INVALIDMEDIATYPE,
+    // 所以换分辨率走的是整图重建, 见 setResolution)。失败就保留摄像头默认档位。
+    // 返回 true = SetFormat 成功。
+    bool selectCaptureFormat(int wantW, int wantH)
     {
         ComPtr<IPin> pin = findPin(captureFilter.Get(), PINDIR_OUTPUT);
         if (!pin)
-            return;
+            return false;
         ComPtr<IAMStreamConfig> sc;
         if (FAILED(static_cast<IUnknown *>(pin.Get())->QueryInterface(IID_PPV_ARGS(&sc))) || !sc)
-            return;
+            return false;
 
         int count = 0, capSize = 0;
         if (FAILED(sc->GetNumberOfCapabilities(&count, &capSize)) || count <= 0 ||
             capSize < static_cast<int>(sizeof(VIDEO_STREAM_CONFIG_CAPS)))
-            return;
+            return false;
 
         AM_MEDIA_TYPE *best = nullptr;
         int bestDiff = (std::numeric_limits<int>::max)();
@@ -215,10 +218,16 @@ struct JZCameraDriverDShow::Impl
             bool td = false;
             bool isVideoInfo = (mt->formattype == FORMAT_VideoInfo && mt->cbFormat >= sizeof(VIDEOINFOHEADER)) ||
                                (mt->formattype == FORMAT_VideoInfo2 && mt->cbFormat >= sizeof(JZVideoInfoHeader2));
-            if (isVideoInfo && videoInfoOf(*mt, w, h, s, td) &&
-                IsEqualGUID(mt->subtype, MEDIASUBTYPE_RGB24))
+            // 不再只挑 RGB24: 现代摄像头(UVC)原生只报 YUY2/NV12/MJPG, RGB24 是 graph 里
+            // SmartTelevision 插的转换格式, capability 表里根本没有 —— 旧代码因此永远
+            // 选不中(best 恒为 null), SetFormat 从未被调用, 请求的分辨率被无视。
+            // 现在全枚举: diff 最小者胜, RGB24 档给一个巨大的加权优先(省一次转换)。
+            // 选中非 RGB24 档也没关系: grabber 那头仍要求 RGB24, graph 会自己插转换器。
+            if (isVideoInfo && videoInfoOf(*mt, w, h, s, td))
             {
                 int diff = diffResolution(w, h, wantW, wantH);
+                if (IsEqualGUID(mt->subtype, MEDIASUBTYPE_RGB24))
+                    diff -= 1000000;   // 同尺寸下 RGB24 优先
                 if (diff < bestDiff)
                 {
                     if (best)
@@ -237,10 +246,12 @@ struct JZCameraDriverDShow::Impl
 
         if (best)
         {
-            sc->SetFormat(best);
+            const HRESULT hrSet = sc->SetFormat(best);
             freeMediaType(*best);
             CoTaskMemFree(best);
+            return SUCCEEDED(hrSet);
         }
+        return false;
     }
 
     bool build(const Config &c)
@@ -250,22 +261,39 @@ struct JZCameraDriverDShow::Impl
         HRESULT hr = CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&graph));
         if (FAILED(hr) || !graph)
         {
-            jzWarning() << "JZCameraDriverDShow: create FilterGraph failed, hr=" << (long)hr;
+            jzWarning() << "JZCameraDriverDShow: create FilterGraph failed, hr=" << (int32_t)hr;
             return false;
         }
 
-        // 系统视频输入设备枚举，取第一台。cfg 里没有设备选择字段，默认设备即 first。
+        // 系统视频输入设备枚举。deviceIndex < 0 = 第一台(默认); >= 0 = 第 N 台。
+        // 多摄像头(外接 USB / 虚拟摄像头)时上层可以指定, 不再只能拿到第一台。
         ComPtr<ICreateDevEnum> devEnum;
         ComPtr<IEnumMoniker> enumMoniker;
         ComPtr<IMoniker> moniker;
         ULONG fetched = 0;
         if (FAILED(CoCreateInstance(CLSID_SystemDeviceEnum, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&devEnum))) ||
             FAILED(devEnum->CreateClassEnumerator(CLSID_VideoInputDeviceCategory, &enumMoniker, 0)) ||
-            !enumMoniker || enumMoniker->Next(1, &moniker, &fetched) != S_OK || !moniker)
+            !enumMoniker)
         {
             jzWarning() << "JZCameraDriverDShow: no video capture device";
             releaseGraph();
             return false;
+        }
+        {
+            int idx = c.deviceIndex >= 0 ? c.deviceIndex : 0;
+            bool found = false;
+            while (enumMoniker->Next(1, &moniker, &fetched) == S_OK)
+            {
+                if (idx == 0) { found = true; break; }
+                moniker.Reset();
+                --idx;
+            }
+            if (!found || !moniker)
+            {
+                jzWarning() << "JZCameraDriverDShow: deviceIndex " << c.deviceIndex << " out of range";
+                releaseGraph();
+                return false;
+            }
         }
         if (FAILED(moniker->BindToObject(nullptr, nullptr, IID_PPV_ARGS(&captureFilter))) || !captureFilter)
         {
@@ -274,13 +302,12 @@ struct JZCameraDriverDShow::Impl
             return false;
         }
         graph->AddFilter(captureFilter.Get(), L"JZCamera Capture");
-        selectCaptureFormat(c.frameWidth, c.frameHeight);
 
         ComPtr<IBaseFilter> grabberFilter;
         hr = CoCreateInstance(sampleGrabberClsid(), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&grabberFilter));
         if (FAILED(hr) || FAILED(static_cast<IUnknown *>(grabberFilter.Get())->QueryInterface(IID_PPV_ARGS(&grabber))) || !grabber)
         {
-            jzWarning() << "JZCameraDriverDShow: create SampleGrabber failed, hr=" << (long)hr;
+            jzWarning() << "JZCameraDriverDShow: create SampleGrabber failed, hr=" << (int32_t)hr;
             releaseGraph();
             return false;
         }
@@ -295,7 +322,7 @@ struct JZCameraDriverDShow::Impl
         hr = CoCreateInstance(nullRendererClsid(), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&nullRenderer));
         if (FAILED(hr) || !nullRenderer)
         {
-            jzWarning() << "JZCameraDriverDShow: create NullRenderer failed, hr=" << (long)hr;
+            jzWarning() << "JZCameraDriverDShow: create NullRenderer failed, hr=" << (int32_t)hr;
             releaseGraph();
             return false;
         }
@@ -313,6 +340,10 @@ struct JZCameraDriverDShow::Impl
             releaseGraph();
             return false;
         }
+
+        // 先连好图再换档: 实测 UVC 的 SetFormat 在 pin 未连接时返回 VFW_E_INVALIDMEDIATYPE,
+        // 连好之后才生效。换不上就保留驱动默认档(不算失败 —— 上层仍能拿到帧, 只是尺寸不对)。
+        selectCaptureFormat(c.frameWidth, c.frameHeight);
 
         AM_MEDIA_TYPE connected = {};
         if (FAILED(grabber->GetConnectedMediaType(&connected)) ||
@@ -369,7 +400,7 @@ bool JZCameraDriverDShow::init(const Config &cfg)
     d->comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (!d->comOk())
     {
-        jzWarning() << "JZCameraDriverDShow: CoInitializeEx failed, hr=" << (long)d->comHr;
+        jzWarning() << "JZCameraDriverDShow: CoInitializeEx failed, hr=" << (int32_t)d->comHr;
         return false;
     }
     d->ownerThread = std::this_thread::get_id();
@@ -404,13 +435,67 @@ bool JZCameraDriverDShow::setResolution(int width, int height)
     if (!isInit())
         return false;
     // 改分辨率要重建 Filter Graph：停旧图 -> 用新尺寸重新协商 capture pin -> Run。
+    // 注意 build() 开头就 releaseGraph(), 失败后摄像头会留在"无图"状态 —— 这里把旧
+    // 尺寸恢复回去再试一次, 尽量不让一次失败的换档把整台摄像头弄死。
+    const int oldW = d->cfg.frameWidth;
+    const int oldH = d->cfg.frameHeight;
     d->cfg.frameWidth = width;
     d->cfg.frameHeight = height;
-    return d->build(d->cfg);
+    if (d->build(d->cfg))
+        return true;
+    d->cfg.frameWidth = oldW;
+    d->cfg.frameHeight = oldH;
+    d->build(d->cfg);   // 回退失败也认了: 至少 cfg 和实际状态一致
+    return false;
 }
 
 std::vector<JZCameraDriver::Resolution> JZCameraDriverDShow::supportedResolutions()
 {
+    // 真枚举: 已建图时从 capture pin 的 capability 表里把档位读出来(去重, 按面积排序)。
+    // 没开摄像头/枚举失败就退回硬编码表 —— 上层总得有个东西可显示。
+    if (isInit() && d->captureFilter)
+    {
+        ComPtr<IPin> pin = findPin(d->captureFilter.Get(), PINDIR_OUTPUT);
+        ComPtr<IAMStreamConfig> sc;
+        if (pin && SUCCEEDED(static_cast<IUnknown *>(pin.Get())->QueryInterface(IID_PPV_ARGS(&sc))) && sc)
+        {
+            int count = 0, capSize = 0;
+            if (SUCCEEDED(sc->GetNumberOfCapabilities(&count, &capSize)) && count > 0)
+            {
+                std::vector<Resolution> list;
+                std::vector<std::pair<int, int>> seen;
+                for (int i = 0; i < count; ++i)
+                {
+                    VIDEO_STREAM_CONFIG_CAPS caps = {};
+                    AM_MEDIA_TYPE *mt = nullptr;
+                    if (FAILED(sc->GetStreamCaps(i, &mt, reinterpret_cast<BYTE *>(&caps))) || !mt)
+                        continue;
+                    int w = 0, h = 0, s = 0;
+                    bool td = false;
+                    bool isVideoInfo = (mt->formattype == FORMAT_VideoInfo && mt->cbFormat >= sizeof(VIDEOINFOHEADER)) ||
+                                       (mt->formattype == FORMAT_VideoInfo2 && mt->cbFormat >= sizeof(JZVideoInfoHeader2));
+                    if (isVideoInfo && videoInfoOf(*mt, w, h, s, td))
+                    {
+                        bool dup = false;
+                        for (const auto &p : seen)
+                            if (p.first == w && p.second == h) { dup = true; break; }
+                        if (!dup) { seen.emplace_back(w, h); list.push_back({ w, h }); }
+                    }
+                    freeMediaType(*mt);
+                    CoTaskMemFree(mt);
+                }
+                if (!list.empty())
+                {
+                    std::sort(list.begin(), list.end(),
+                              [](const Resolution &a, const Resolution &b) {
+                                  return (int64_t)a.width * a.height < (int64_t)b.width * b.height;
+                              });
+                    return list;
+                }
+            }
+        }
+    }
+    // 回退表(和 ESP32 驱动保持一致的常见档位)
     return {
         { 160, 120 }, { 320, 240 }, { 640, 480 },
         { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1920, 1080 }

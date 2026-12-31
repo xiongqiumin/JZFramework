@@ -511,10 +511,16 @@ bool JZShellPolicy::isDeleteCommand(const string &programLower) const
 
 bool JZShellPolicy::isWithinWorkspace(const string &absPath) const
 {
-    string root = codeNormalizePath(m_config.zone.workspace);
+    // ⚠ 两侧都走 zoneCheckPath(而非裸 codeNormalizePath): Windows 上 `cd /c/...` 后
+    //   base 是 bash 风格路径, 只 codeNormalizePath 会得到 "/c/..." 而 root 是 "C:/...",
+    //   前缀比对必然失败 —— `cd /c/... && rm -rf tmp_jzcli_demo` 被误判成"工作区外"。
+    //   见 2026-12-28 的复现。zoneCheckPath 把 bash 路径翻成真实盘符, 与 zoneOfPath 同口径。
+    string root = zoneCheckPath(m_config.zone.workspace);
+    while (root.size() > 2 && str_endsWith(root, "/"))
+        str_chop(root, 1);
     if (root.empty())
         return true;   // 没配工作区: 无法界定"区外", 按信任档放行
-    string abs = codeNormalizePath(absPath);
+    string abs = zoneCheckPath(absPath);
     // ⚠ codeIsSubPath(path, root) 的第一个参数是**子路径**, 第二个是根。
     //   这里曾经写成 codeIsSubPath(root, abs): 于是"abs 在工作区内"变成
     //   "工作区是 abs 的子目录", 除了直接删工作区根, 其余一律判区外 ——
@@ -554,7 +560,9 @@ JZShellPolicy::Verdict JZShellPolicy::checkCriticalFloor(const jzsh::AuditComman
             if (a.empty() || a[0] == '-')
                 continue;   // 选项(-r / -rf ...), 不是路径
             bool isAbs = (a[0] == '/') || (a.size() > 1 && a[1] == ':');
-            string abs = codeNormalizePath(isAbs ? a : (cwd + "/" + a));
+            // 走 zoneCheckPath: 让 base / 参数里的 bash 风格路径(/c/...)翻成真实盘符,
+            // 与 isWithinWorkspace 的工作区根同口径
+            string abs = zoneCheckPath(isAbs ? a : (cwd + "/" + a));
             // 根目录本身: 即便工作区是 "/", 也不许 rm -rf /
             string fsRoot = (abs.size() > 1 && abs[1] == ':') ? abs.substr(0, 3) : string("/");
             if (abs == fsRoot)

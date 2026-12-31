@@ -7,6 +7,7 @@
 
 #include "JZJson.h"
 #include "jz_hub_protocol_pb.h"     // 控制面载荷结构
+#include "JZAgentHubPacket.h"       // JZHubPackTaskStatusAck(TaskStatusHandler 的参数需要完整类型)
 #include "JZNet/JZNetFileTrans.h"   // 文件同步通道(与任务控制面共用同一条 TCP)
 #include "JZNet/JZNetPacket.h"      // JZNetPackPtr(onPacket 的入参)
 #include "JZObject.h"
@@ -137,10 +138,15 @@ public:
                        const jz_hub::TaskEventData &data);
     void sendTaskEnd(const std::string &taskId, const jz_hub::TaskEndResult &result);
     void sendTaskInputMiss(const std::string &taskId, const std::string &text);
+    void sendContextMiss(const std::string &taskId);
 
     // 文件同步通道: 与任务控制面共用同一条 TCP(文件包在 onPacket 里按 isFilePack 分流)。
     // 工具/宿主用它 pushFile/pullFile 等, 完成走 sigTaskFinished 信号。
     JZNetFileTrans *fileTrans() { return &m_fileTrans; }
+    std::shared_ptr<JZNetFileTrans::RouteStore> routeStore() const
+    {
+        return m_fileTrans.routeStore();
+    }
 
     // 群信息查询(cli -> server 请求-回包): bot 想知道当前群(群名/成员/最近记录/文件空间)时用。
     // 数据在 server 的聊天库, cli 拿不到, 所以走控制面问 server, 回包异步回调。
@@ -158,6 +164,47 @@ public:
         BotCallHandler;
     bool requestBotCall(const std::string &parentTaskId, const std::string &target,
                         const std::string &text, BotCallHandler cb);
+
+    // 知识库查询(cli -> server 请求-回包): knowledge_search / knowledge_fetch 共用一条通道。
+    // 知识库在 server 端(data/knowledge.db), cli 拿不到。同样承诺恰好回调一次。
+    typedef std::function<void(bool ok, const jz_hub::KnowledgeResult &result,
+                               const std::string &error)>
+        KnowledgeHandler;
+    bool requestKnowledge(const jz_hub::KnowledgeReq &req, KnowledgeHandler cb);
+
+    // 为 Goal 验证申请独立子任务(cli -> server 请求-回包): server 分配 taskId/contextId 并建
+    // origin=verify 的 TaskRecord; 之后 goal 的上下文/事件都以这个 taskId 上报, 落到独立 ctx。
+    // 承诺恰好回调一次(回包 / 超时 / 断线)。
+    typedef std::function<void(bool ok, const std::string &taskId,
+                               const std::string &contextId, const std::string &error)>
+        VerifyTaskHandler;
+    bool requestVerifyTask(const std::string &parentTaskId, const std::string &prompt,
+                           VerifyTaskHandler cb);
+
+    // ---- 任务进度 / 中止(cli -> server 请求-回包; 前台 bot 的 task_status / task_cancel) ----
+    // 任务记录与"在跑的 run"都在 server 侧, cli 自己看不到 —— 前台 bot(只路由)也要能
+    // 回答"做到哪了""别做了"。同样承诺恰好回调一次(回包 / 超时 / 断线)。
+    typedef std::function<void(bool ok, const JZHubPackTaskStatusAck &ack,
+                               const std::string &error)>
+        TaskStatusHandler;
+    bool requestTaskStatus(const std::string &taskId, TaskStatusHandler cb);
+
+    typedef std::function<void(bool ok, const std::string &mode, const std::string &error)>
+        TaskCancelHandler;
+    // mode: stop = 硬停这一轮(已产出正文仍落成消息); steer = 语义打断(不取消任务, 只收尾说明)。
+    bool requestTaskCancel(const std::string &taskId, const std::string &mode,
+                           const std::string &text, TaskCancelHandler cb);
+
+    // 聊天记录查询(cli -> server 请求-回包; bot 的 chat_history 工具)。
+    // bot 的上下文只装最近这一代(隔太久会自动起新一代), 更早的对话由它按需回查 ——
+    // 数据在 server 的 chat.db, cli 拿不到。beforeMs<=0 = 从现在往前算; keyword 空 = 不过滤;
+    // excludeBotId 非空 = 排除这个 bot 自己的回复。同样承诺恰好回调一次。
+    typedef std::function<void(bool ok, const jz_hub::ChatHistoryResult &result,
+                               const std::string &error)>
+        ChatHistoryHandler;
+    bool requestChatHistory(const std::string &channelId, int64_t beforeMs, int limit,
+                            const std::string &keyword, const std::string &excludeBotId,
+                            ChatHistoryHandler cb);
 
 protected:
     // 异步提交前先预检: 超限不让 formatPacket 触发 FATAL, 直接断开让 cli 重连。
@@ -199,6 +246,21 @@ protected:
 
     std::map<std::string, BotCallHandler> m_botCallWaits;      // reqId -> 回调
     int m_botCallSeq = 0;
+
+    std::map<std::string, KnowledgeHandler> m_knowledgeWaits;  // reqId -> 回调
+    int m_knowledgeSeq = 0;
+
+    std::map<std::string, VerifyTaskHandler> m_verifyTaskWaits;  // reqId -> 回调
+    int m_verifyTaskSeq = 0;
+
+    std::map<std::string, TaskStatusHandler> m_taskStatusWaits;  // reqId -> 回调
+    int m_taskStatusSeq = 0;
+
+    std::map<std::string, TaskCancelHandler> m_taskCancelWaits;  // reqId -> 回调
+    int m_taskCancelSeq = 0;
+
+    std::map<std::string, ChatHistoryHandler> m_chatHistoryWaits;  // reqId -> 回调
+    int m_chatHistorySeq = 0;
 
     std::function<std::vector<jz_hub::NodeInfo>()> m_nodesProvider;
     NodeConfigHandler m_onNodes;

@@ -1,11 +1,11 @@
 #include "JZMemoryTool.h"
 
-#include <ctime>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "JZByteArray.h"
+#include "JZDateTime.h"
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFileInfo.h"
@@ -16,35 +16,18 @@ using namespace std;
 namespace {
 
 // 记忆条目时间戳(本地时间)。每日文件按天分, 片内只写时分; 全局文件写完整日期。
+// 走 JZDateTime::toString(Qt 风格格式串), 不再自己 localtime_s/strftime。
 string memoryStamp(bool withDate)
 {
-    time_t t = time(nullptr);
-    struct tm tm_buf;
-#ifdef _WIN32
-    localtime_s(&tm_buf, &t);
-#else
-    localtime_r(&t, &tm_buf);
-#endif
-    char buf[64] = {0};
-    strftime(buf, sizeof(buf), withDate ? "%Y-%m-%d %H:%M" : "%H:%M", &tm_buf);
-    return string(buf);
+    const JZDateTime now = JZDateTime::currentDateTime();
+    return now.toString(withDate ? "yyyy-MM-dd HH:mm" : "HH:mm");
 }
 
 } // namespace
 
 string JZMemoryTool::dateText(int dayOffset)
 {
-    time_t t = time(nullptr);
-    t += (time_t)dayOffset * 86400;
-    struct tm tm_buf;
-#ifdef _WIN32
-    localtime_s(&tm_buf, &t);
-#else
-    localtime_r(&t, &tm_buf);
-#endif
-    char buf[32] = {0};
-    strftime(buf, sizeof(buf), "%Y-%m-%d", &tm_buf);
-    return string(buf);
+    return JZDateTime::currentDateTime().addDays(dayOffset).toString("yyyy-MM-dd");
 }
 
 JZMemoryTool::JZMemoryTool()
@@ -52,17 +35,9 @@ JZMemoryTool::JZMemoryTool()
     ToolDefine def;
     def.name = "memory";
     def.description =
-        "纯文本长期记忆(agent 开工时会被自动带进上下文, 所以只记\"下次还用得上\"的结论, 不记流水账)。\n"
-        "scope=global 跨任务的长期结论(环境事实: 构建/运行命令、程序路径、依赖版本; 接口/目录约定; "
-        "踩过的坑; 最终做法)。\n"
-        "scope=daily  当天的进展与一次性结论(默认)。按天自动分文件, 不会和旧日子混在一起。\n"
-        "action=read    : 看记忆内容(scope 缺省 all = 全局 + 今天; 可加 date 看某一天)。\n"
-        "action=search  : 在记忆里按关键词找(全量扫描, 不建索引; 返回 文件:行号: 内容)。"
-        "query 空格分隔多个词 = 都要命中, 不区分大小写。scope 缺省 all = 全局 + 所有每日文件; "
-        "加 date 只看某一天; limit 限制返回行数(默认 20)。旧结论没被自动注入时, 用这个找。\n"
-        "action=append  : 追加一条(自动带时间戳)。收尾前自检: 这次有没有值得下次复用的结论? "
-        "有就写, 没有就不写。\n"
-        "action=replace : 整份重写。只在需要精简/纠正过时结论时用, 重写前先 read, 别丢内容。";
+        "纯文本长期记忆（开工时自动带进上下文，所以只记\"下次还用得上\"的结论，不记流水账）。\n"
+        "action=read / search / append / replace。scope=global 跨任务长期结论，scope=daily 当天进展"
+        "（默认，按天分文件，不用自己拼日期）。收尾前自检一次：有值得复用的结论就 append 一条。";
     def.parameters.push_back(makeParam("action", ParamType::String, "read / search / append / replace"));
     def.parameters.push_back(makeParam("scope", ParamType::String,
         "global(跨任务长期) / daily(当天, 默认); read/search 时还可用 all"));
@@ -396,8 +371,8 @@ void JZMemoryTool::call(const ToolCall &params)
             // 这一次"什么才算关键"的取舍, 比继续往上堆有价值。
             string raw;
             readRaw(file, raw);
-            long long hard = (long long)m_maxBytes * 4;
-            if ((long long)raw.size() > hard)
+            int64_t hard = (int64_t)m_maxBytes * 4;
+            if ((int64_t)raw.size() > hard)
             {
                 finish(params, false, "记忆文件已 " + to_string(raw.size()) + " 字节, 超过上限 " +
                                           to_string(hard) + " 字节。请先 read, 再用 memory replace "

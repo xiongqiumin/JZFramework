@@ -23,6 +23,8 @@ declare module 'computeruse' {
         ExploreOptions, ModelSnapshot, NodeOpts, PerceptionReview,
         Perception, PerceptionElement, VlmOptions,
         ComputerUseBackend,
+        // ⭐ 窗口 / 进程(windows / windowState / startProcess 那一组的类型)
+        WindowInfo, WindowStateOptions,
         ICuNode, IButton, IMenu, ITab, IToolbar, IGroup, IWindow, ILabel,
         ICanvas, IEdit, IComboBox, ICheckBox, ISlider, ILink, IApp,
     } from './index';
@@ -31,6 +33,10 @@ declare module 'computeruse' {
         CuNode, Button, Link, Tab, Menu, Toolbar, Group, Window, Label,
         Canvas, Edit, ComboBox, CheckBox, Slider, App,
         key, keyDown, keyUp, type, wait,
+        // ⭐ 进程操作
+        startProcess, terminateProcess, focusProcess,
+        // ⭐ 窗口操作
+        windows, windowState, focusWindow, switchToDesktop,
         perceive, buildPrompt, setVlmConfig, vlmConfig,
         flatten, nodeAt, parentPath, fingerprintOf, fingerprintMatch, samePage, extraTopPaths,
         claimLayout, layoutCoverRatio,

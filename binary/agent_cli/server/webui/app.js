@@ -152,7 +152,12 @@ function shortTime(ms) {
 /* ---- Task 访问器: 只走 A2A 形状 ---- */
 const meta = (t) => (t && t.metadata) || {};
 const stateOf = (t) => (t && t.status && t.status.state) || S.UNSPECIFIED;
-const stateText = (t) => STATE_LABEL[stateOf(t)] || stateOf(t);
+// Goal 任务进入 LLM 验证阶段时, cli 推 verify_start 并带上 server 分配的独立验证子任务 id;
+// 直到 verify 事件回来, 主任务的 lastEventType 都停在 verify_start —— 据此显示「验证中」
+// 而不是「执行中」, 并给出跳转验证上下文的入口。
+const verifyTaskOf = (t) => meta(t).verifyTaskId || '';
+const isVerifying = (t) => !!(isRunning(t) && meta(t).lastEventType === 'verify_start' && verifyTaskOf(t));
+const stateText = (t) => (isVerifying(t) ? '验证中' : (STATE_LABEL[stateOf(t)] || stateOf(t)));
 const isRunning = (t) => WORKING.indexOf(stateOf(t)) >= 0;
 const isTerminal = (t) => !!t && !isRunning(t);
 const taskId = (t) => (t && t.id) || '';
@@ -194,8 +199,8 @@ const taskOrigin = (t) => meta(t).origin || 'user';
 const taskRounds = (t) => meta(t).rounds || 0;
 function taskCost(t) {
   const m = meta(t);
-  if (m.costMs > 0) return (m.costMs / 1000).toFixed(1) + 's';
-  if (isRunning(t) && m.startMs) return Math.max(0, (Date.now() - m.startMs) / 1000).toFixed(0) + 's';
+  if (m.costMs > 0) return JZ.fmtDuration(m.costMs);
+  if (isRunning(t) && m.startMs) return JZ.fmtDuration(Math.max(0, Date.now() - m.startMs), 0);
   return '-';
 }
 /* 本次提交的耗时: 从最后一个 user_msg 到任务结束。
@@ -207,7 +212,7 @@ function taskCostLast(t) {
   for (let i = evs.length - 1; i >= 0; i--) {
     if (evs[i] && evs[i].type === 'user_msg') { start = Number(evs[i].at) || 0; break; }
   }
-  if (start && m.endMs && m.endMs >= start) return ((m.endMs - start) / 1000).toFixed(1) + 's';
+  if (start && m.endMs && m.endMs >= start) return JZ.fmtDuration(m.endMs - start);
   return taskCost(t);            // 老记录没有 user_msg 事件: 退回总耗时
 }
 /* 任务结束回包里的 token 用量: 只算"最后一次提交"(最后一条 user_msg 之后)。
@@ -624,7 +629,7 @@ function sealLiveText(tid, anchorSeq) {
 function groupEvents(t) {
   // 过程事件不是对话内容: 每次"继续"都会追加一条 system_prompt,
   // 之前没过滤, 直接在历史里铺出几大段系统提示词, 看起来就是历史错乱。
-  const HIDDEN_EVENTS = ['submitted', 'start', 'task_start', 'task_end', 'system_prompt'];
+  const HIDDEN_EVENTS = ['submitted', 'start', 'task_start', 'task_end', 'system_prompt', 'context_compress'];
   const evs = taskEvents(t).filter(e => e && HIDDEN_EVENTS.indexOf(e.type) < 0);
   const out = [];
   for (let i = 0; i < evs.length; i++) {
@@ -687,11 +692,23 @@ function groupEvents(t) {
       const v = (d && d.verify) || {};
       out.push({ kind: 'verify', round: Number(v.round) || 0,
                  passed: v.passed === true, exit: v.exit_code,
-                 output: v.output || '', key: key || ('s' + e.seq) });
+                 output: v.output || '',
+                 verifyTaskId: v.verify_task_id || d.verify_task_id || '',
+                 key: key || ('s' + e.seq) });
       continue;
     }
-    // 取消在底层就是一条 error(error 分类 = "cancel"), 显示成"取消"
-    const et = (type === 'error' && d && d.canceled) ? 'canceled' : type;
+    if (type === 'verify_start') {
+      // 验证进行中的可点击入口: 跳到 server 分配的独立验证子任务上下文
+      out.push({ kind: 'verify_start',
+                 verifyTaskId: d.verify_task_id || '',
+                 key: key || ('s' + e.seq) });
+      continue;
+    }
+    // 取消在底层就是一条 error(error 分类 = "cancel"), 显示成"取消"。
+    // 实时事件的 canceled 嵌在 d.error.canceled(EventErrorData), ctx 历史重建则是扁平 d.canceled;
+    // 两处都要认, 否则「任务已被 server 取消」这类实时取消会漏判、仍显示成「错误」。
+    const isCancel = !!(d && (d.canceled || (d.error && d.error.canceled)));
+    const et = (type === 'error' && isCancel) ? 'canceled' : type;
     out.push({ kind: 'sys', type: et, text: stepText(e), key: key || ('s' + e.seq) });
   }
   // 正在生成的那一段: 事件要等整段结束才落盘, 期间用 SSE 带来的分片文本补在末尾。
@@ -813,7 +830,22 @@ async function loadInfo() {
     // 打开链接就落在会话页(任务页); 目录只记下来, 不把桌面切到文件 tab
     // (手机本来就只记住工作区, 落地仍是主机页)
   }
-  // 打开控制台就把上次选的工作区告诉 cli, 不必等用户再切一次
+  // 深链 ?task=<id>(管理台「去控制台」/群聊「去控制台继续」/查看验证上下文): 目标任务
+  // 可能属于与当前记住的不同的工作区。控制台按 workdir() 过滤列表, 不先对齐就把目标滤掉,
+  // 落地后选不中它(看着像"没把任务显示出来")。先查一次详情拿它的工作区, 对齐到那个目录。
+  const deepId = QS.get('task');
+  if (deepId && deepId !== NEW_TASK_MARK) {
+    try {
+      const t = await getJson(api('tasks/detail?id=' + encodeURIComponent(deepId)));
+      if (t && taskId(t) === deepId) AG.deepTask = t;
+      const p = (t && (meta(t) || {}).project) || '';
+      if (isAbsPath(p)) {
+        workdirMemSet(AG.id, p);
+        noteRecentDir(AG.id, p);
+      }
+    } catch (e) { /* 详情拿不到就按原工作区落地, 不阻断打开 */ }
+  }
+  // 打开控制台就把(对齐后的)工作区告诉 cli, 不必等用户再切一次
   const savedWd = workdirMem(AG.id);
   if (savedWd) notifyWorkspace(AG.id, savedWd);
 }
@@ -832,16 +864,24 @@ async function loadTasks(fresh) {
     const data = await getJson(api('tasks?' + q.join('&')));
     const prev = {};
     AG.tasks.forEach(t => { prev[taskId(t)] = t; });
-    // 列表已带回末尾 200 条事件; 把本机上拉加载过的更早页和本地封存段合回去,
-    // 免得定时刷新把已展开的历史冲掉。
+    // 列表只回摘要(标题/状态/时间/用量), 不带事件/详情。已加载详情的任务保留
+    // 本地事件表、上拉展开的更早页与 open 残片, 免得定时刷新把正在看的对话冲掉;
+    // 其余任务等选中时按需 loadChatDetail 拉详情。
     AG.tasks = (data.tasks || [])
       .filter(t => !wd || (meta(t) || {}).project === wd)
-      .map(t => mergeExpanded(t, prev[taskId(t)]));
-    AG.tasks.forEach(t => {
-      const id = taskId(t);
-      AG.detailLoaded[id] = true;
-      AG.renderedSeq[id] = Math.max(Number(AG.renderedSeq[id]) || 0, maxEventSeq(t));
-    });
+      .map(t => {
+        const id = taskId(t);
+        const p = prev[id];
+        if (p && AG.detailLoaded[id] === true) {
+          const pf = meta(p), nf = meta(t);
+          nf.events = pf.events || [];
+          nf.eventsOffset = pf.eventsOffset || 0;
+          nf.eventsTotal = pf.eventsTotal || 0;
+          if (pf.open) nf.open = pf.open;
+          AG.renderedSeq[id] = Math.max(Number(AG.renderedSeq[id]) || 0, maxEventSeq(t));
+        }
+        return t;
+      });
   } catch (e) {
     AG.tasksLoading = false;
     if (wasEmpty) UI.renderSide();     // 失败时也把"读取中"撤掉, 交回"还没有任务"
@@ -850,6 +890,14 @@ async function loadTasks(fresh) {
   }
   AG.tasksLoading = false;
   AG.busy = AG.tasks.some(isRunning);
+  // 深链兜底: 目标任务的 project 为空、或超出本页 limit=50 时, 它不在按工作区筛出的列表里。
+  // 用 loadInfo 已拉到的详情补进列表一次, 保证深链一定能选中它; 选中后清掉避免反复插入。
+  const deepWant = QS.get('task');
+  if (AG.deepTask && deepWant && taskId(AG.deepTask) === deepWant &&
+      !AG.tasks.some(t => taskId(t) === deepWant)) {
+    AG.tasks.push(AG.deepTask);
+    delete AG.deepTask;
+  }
   if (fresh) {
     // 切换工作区 = 新会话: 不把上一条任务捡回来(否则聊天区还是旧目录的对话)
     AG.sel = '';
@@ -886,6 +934,8 @@ async function loadTasks(fresh) {
   }
 
   UI.renderHead(); UI.renderTask(false, scrollMode); UI.renderSide(); UI.renderSendQueue(); UI.syncComposer();
+  // 选中任务的详情(事件页)按需拉, 列表瘦身不带它们。
+  if (AG.sel && AG.detailLoaded[AG.sel] !== true) loadChatDetail(AG.sel);
 }
 
 async function loadDetail(id) {

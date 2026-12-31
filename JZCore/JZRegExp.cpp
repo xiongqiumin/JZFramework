@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <stdarg.h>
 #include "JZRegExp.h"
-#include "JZUtf8Iterator.h"
 
 namespace
 {
@@ -78,8 +77,8 @@ static inline int64_t min_int64(int64_t a, int64_t b)
 static inline int clz32(unsigned int a)
 {
 #if defined(_MSC_VER) && !defined(__clang__)
-    unsigned long index;
-    _BitScanReverse(&index, a);
+    uint32_t index;
+    _BitScanReverse((unsigned long *)&index, a); // MSVC 内建函数签名强制 unsigned long*
     return 31 - index;
 #else
 return __builtin_clz(a);
@@ -91,8 +90,8 @@ static inline int clz64(uint64_t a)
 {
 #if defined(_MSC_VER) && !defined(__clang__)
 #if INTPTR_MAX == INT64_MAX
-    unsigned long index;
-    _BitScanReverse64(&index, a);
+    uint32_t index;
+    _BitScanReverse64((unsigned long *)&index, a);
     return 63 - index;
 #else
     if (a >> 32)
@@ -109,8 +108,8 @@ return __builtin_clzll(a);
 static inline int ctz32(unsigned int a)
 {
 #if defined(_MSC_VER) && !defined(__clang__)
-    unsigned long index;
-    _BitScanForward(&index, a);
+    uint32_t index;
+    _BitScanForward((unsigned long *)&index, a);
     return index;
 #else
 return __builtin_ctz(a);
@@ -121,8 +120,8 @@ return __builtin_ctz(a);
 static inline int ctz64(uint64_t a)
 {
 #if defined(_MSC_VER) && !defined(__clang__)
-    unsigned long index;
-    _BitScanForward64(&index, a);
+    uint32_t index;
+    _BitScanForward64((unsigned long *)&index, a);
     return index;
 #else
 return __builtin_ctzll(a);
@@ -479,6 +478,108 @@ static inline int from_hex(int c)
         return -1;
 }
 
+// UTF-8 编解码 (引擎的字符缓冲是 UTF-8 字节, 但模式/匹配都按码点语义):
+// 与 quickjs cutils.h 的 utf8_decode/utf8_encode 同语义 —— 非法序列按 U+FFFD
+// 只吃掉 1 个字节, 这样 GBK/二进制行不会整串变"永不匹配"。
+#define UTF8_CHAR_LEN_MAX 4
+
+static uint32_t utf8_decode(const uint8_t *p, const uint8_t **pp)
+{
+    uint32_t c = *p;
+    if (c < 0x80)
+    {
+        *pp = p + 1;
+        return c;
+    }
+    else if ((c >> 5) == 0x6)
+    {
+        uint32_t c2 = *(p + 1);
+        if ((c2 >> 6) != 0x2)
+            goto bad_encoding;
+        *pp = p + 2;
+        return ((c & 0x1F) << 6) | (c2 & 0x3F);
+    }
+    else if ((c >> 4) == 0xE)
+    {
+        uint32_t c2 = *(p + 1);
+        uint32_t c3 = *(p + 2);
+        if (((c2 >> 6) != 0x2) || ((c3 >> 6) != 0x2))
+            goto bad_encoding;
+        *pp = p + 3;
+        return ((c & 0x0F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F);
+    }
+    else if ((c >> 3) == 0x1E)
+    {
+        uint32_t c2 = *(p + 1);
+        uint32_t c3 = *(p + 2);
+        uint32_t c4 = *(p + 3);
+        if (((c2 >> 6) != 0x2) || ((c3 >> 6) != 0x2) || ((c4 >> 6) != 0x2))
+            goto bad_encoding;
+        *pp = p + 4;
+        return ((c & 0x07) << 18) | ((c2 & 0x3F) << 12) | ((c3 & 0x3F) << 6) | (c4 & 0x3F);
+    }
+bad_encoding:
+    *pp = p + 1;
+    return 0xFFFD;
+}
+
+static uint32_t utf8_decode_len(const uint8_t *p, size_t max_len, const uint8_t **pp)
+{
+    switch (max_len)
+    {
+        case 0:
+            *pp = p;
+            return 0xFFFD;
+        case 1:
+            if (*p < 0x80)
+                return utf8_decode(p, pp);
+            break;
+        case 2:
+            if (*p < 0xE0)
+                return utf8_decode(p, pp);
+            break;
+        case 3:
+            if (*p < 0xF0)
+                return utf8_decode(p, pp);
+            break;
+        default:
+            return utf8_decode(p, pp);
+    }
+    *pp = p + 1;
+    return 0xFFFD;
+}
+
+// 把码点 c 编码进 p (至少 UTF8_CHAR_LEN_MAX 字节), 返回写入字节数
+static int utf8_encode(uint8_t *p, uint32_t c)
+{
+    if (c < 0x80)
+    {
+        p[0] = c;
+        return 1;
+    }
+    else if (c < 0x800)
+    {
+        p[0] = 0xC0 | (c >> 6);
+        p[1] = 0x80 | (c & 0x3F);
+        return 2;
+    }
+    else if (c < 0x10000)
+    {
+        p[0] = 0xE0 | (c >> 12);
+        p[1] = 0x80 | ((c >> 6) & 0x3F);
+        p[2] = 0x80 | (c & 0x3F);
+        return 3;
+    }
+    else
+    {
+        p[0] = 0xF0 | (c >> 18);
+        p[1] = 0x80 | ((c >> 12) & 0x3F);
+        p[2] = 0x80 | ((c >> 6) & 0x3F);
+        p[3] = 0x80 | (c & 0x3F);
+        return 4;
+    }
+}
+
 static inline uint8_t is_upper_ascii(uint8_t c)
 {
     return c >= 'A' && c <= 'Z';
@@ -789,15 +890,15 @@ int lre_canonicalize(uint32_t c, bool is_unicode)
 #define LRE_RET_MEMORY_ERROR (-1)
 #define LRE_RET_TIMEOUT (-2)
 
-uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size, const char32_t *buf, size_t buf_len, int re_flags,
+uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size, const uint8_t *buf, size_t buf_len, int re_flags,
                      void *opaque);
 int lre_get_capture_count(const uint8_t *bc_buf);
 int lre_get_flags(const uint8_t *bc_buf);
 const char *lre_get_groupnames(const uint8_t *bc_buf);
-int lre_exec(uint8_t **capture, const uint8_t *bc_buf, const char32_t *cbuf, int cindex, int clen, int cbuf_type,
+int lre_exec(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen,
              void *opaque);
 
-int lre_parse_escape(const char32_t **pp, int allow_utf16);
+int lre_parse_escape(const uint8_t **pp, int allow_utf16);
 bool lre_is_space(int c);
 
 void lre_byte_swap(uint8_t *buf, size_t len, bool is_byte_swapped);
@@ -859,9 +960,9 @@ typedef enum
 struct REParseState
 {
     DynBuf byte_code;
-    const char32_t *buf_ptr;
-    const char32_t *buf_end;
-    const char32_t *buf_start;
+    const uint8_t *buf_ptr;
+    const uint8_t *buf_end;
+    const uint8_t *buf_start;
     int re_flags;
     bool is_unicode;
     bool unicode_sets;
@@ -1221,9 +1322,9 @@ static int re_parse_out_of_memory(REParseState *s)
 
 /* If allow_overflow is false, return -1 in case of
    overflow. Otherwise return INT32_MAX. */
-static int parse_digits(const char32_t **pp, bool allow_overflow)
+static int parse_digits(const uint8_t **pp, bool allow_overflow)
 {
-    const char32_t *p;
+    const uint8_t *p;
     uint64_t v;
     int c;
 
@@ -1248,9 +1349,9 @@ static int parse_digits(const char32_t **pp, bool allow_overflow)
     return v;
 }
 
-static int re_parse_expect(REParseState *s, const char32_t **pp, int c)
+static int re_parse_expect(REParseState *s, const uint8_t **pp, int c)
 {
-    const char32_t *p;
+    const uint8_t *p;
     p = *pp;
     if (*p != c)
         return re_parse_error(s, "expecting '%c'", c);
@@ -1269,9 +1370,9 @@ static int re_parse_expect(REParseState *s, const char32_t **pp, int c)
    Return the unicode char and update *pp if recognized,
    return -1 if malformed escape,
    return -2 otherwise. */
-int lre_parse_escape(const char32_t **pp, int allow_utf16)
+int lre_parse_escape(const uint8_t **pp, int allow_utf16)
 {
-    const char32_t *p;
+    const uint8_t *p;
     uint32_t c;
 
     p = *pp;
@@ -1407,17 +1508,39 @@ static bool is_unicode_char(int c)
     return ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c == '_'));
 }
 
-static int parse_unicode_property(REParseState *s, CharRange *cr, const char32_t **pp, bool is_inv)
+// \p{...} / \P{...} 需要 libunicode 的 Unicode 属性表 (这个移植版没带)。
+// 以前这里是空实现 (return 0 且不消耗输入) —— 解析器会原地打转/越界崩溃,
+// 所以改成**明确报错**: "\p{...} 不支持", 让调用方拿到 isValid()==false
+// 而不是崩掉。
+static int parse_unicode_property(REParseState *s, CharRange *cr, const uint8_t **pp, bool is_inv)
 {
-    return 0;
+    (void)cr;
+    (void)is_inv;
+    const uint8_t *p = *pp;
+    if (*p != '{')
+        return re_parse_error(s, "expecting '{' after \\p");
+    p++;
+    while (is_unicode_char(*p))
+        p++;
+    if (*p == '=')
+    {
+        p++;
+        while (is_unicode_char(*p))
+            p++;
+    }
+    if (*p != '}')
+        return re_parse_error(s, "expecting '}'");
+    p++;
+    *pp = p;
+    return re_parse_error(s, "unicode property escapes (\\p{...}) are not supported");
 }
 
 /* return -1 if error otherwise the character or a class range
    (CLASS_RANGE_BASE). In case of class range, 'cr' is
    initialized. Otherwise, it is ignored. */
-static int get_class_atom(REParseState *s, CharRange *cr, const char32_t **pp, bool inclass)
+static int get_class_atom(REParseState *s, CharRange *cr, const uint8_t **pp, bool inclass)
 {
-    const char32_t *p, *p_next;
+    const uint8_t *p, *p_next;
     uint32_t c;
     int ret;
 
@@ -1525,6 +1648,17 @@ static int get_class_atom(REParseState *s, CharRange *cr, const char32_t **pp, b
         default:
         normal_char:
             p++;
+            if (c >= 0x80)
+            {
+                c = utf8_decode(p - 1, &p_next);
+                if (p_next == p)
+                    return re_parse_error(s, "invalid UTF-8 sequence");
+                p = p_next;
+                if (c > 0xFFFF && !s->is_unicode)
+                {
+                    return re_parse_error(s, "malformed unicode char");
+                }
+            }
             break;
     }
     *pp = p;
@@ -1579,13 +1713,13 @@ static int re_emit_range(REParseState *s, const CharRange *cr)
 
 // s->unicode turns patterns like []] into syntax errors
 // s->unicode_sets turns more patterns into errors, like [a-] or [[]
-static int re_parse_char_class(REParseState *s, const char32_t **pp)
+static int re_parse_char_class(REParseState *s, const uint8_t **pp)
 {
-    const char32_t *p;
+    const uint8_t *p;
     uint32_t c1, c2;
     CharRange cr_s, *cr = &cr_s;
     CharRange cr1_s, *cr1 = &cr1_s;
-    const char32_t *p0 = nullptr;
+    const uint8_t *p0 = nullptr;
     bool invert;
 
     cr_init(cr, s->opaque, lre_realloc);
@@ -1818,9 +1952,9 @@ static int re_is_simple_quantifier(const uint8_t *bc_buf, int bc_buf_len)
 }
 
 /* '*pp' is the first char after '<' */
-static int re_parse_group_name(char *buf, int buf_size, const char32_t **pp)
+static int re_parse_group_name(char *buf, int buf_size, const uint8_t **pp)
 {
-    const char32_t *p, *p_next;
+    const uint8_t *p, *p_next;
     uint32_t c, d;
     char *q;
 
@@ -1843,9 +1977,32 @@ static int re_parse_group_name(char *buf, int buf_size, const char32_t **pp)
         }
         else if (c >= 0x80)
         {
+            // 模式是 UTF-8 字节: 非 ASCII 必须先解成码点再重新编码, 否则
+            // 半个字符就被截断 (组名是按 '\0' 分隔的 UTF-8 串存进 bytecode 的)
+            c = utf8_decode(p - 1, &p_next);
+            if (p_next == p)
+                return -1;
+            p = p_next;
+            if (is_hi_surrogate(c))
+            {
+                d = utf8_decode(p, &p_next);
+                if (is_lo_surrogate(d))
+                {
+                    c = from_surrogate(c, d);
+                    p = p_next;
+                }
+            }
         }
-
-        *q++ = c;
+        if ((q - buf + UTF8_CHAR_LEN_MAX + 1) > buf_size)
+            return -1;
+        if (c < 0x80)
+        {
+            *q++ = c;
+        }
+        else
+        {
+            q += utf8_encode((uint8_t *)q, c);
+        }
     }
     if (q == buf)
         return -1;
@@ -1859,7 +2016,7 @@ static int re_parse_group_name(char *buf, int buf_size, const char32_t **pp)
    or -1 if none */
 static int re_parse_captures(REParseState *s, int *phas_named_captures, const char *capture_name)
 {
-    const char32_t *p;
+    const uint8_t *p;
     int capture_index;
     char name[TMP_BUF_SIZE];
 
@@ -1959,7 +2116,7 @@ static int re_parse_disjunction(REParseState *s, bool is_backward_dir);
 
 static int re_parse_term(REParseState *s, bool is_backward_dir)
 {
-    const char32_t *p;
+    const uint8_t *p;
     int c, last_atom_start, quant_min, quant_max, last_capture_count;
     bool greedy, add_zero_advance_check, is_neg, is_backward_lookahead;
     CharRange cr_s, *cr = &cr_s;
@@ -2001,7 +2158,7 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
             }
             else
             {
-                const char32_t *p1 = p + 1;
+                const uint8_t *p1 = p + 1;
                 /* Annex B: error if it is like a repetition count */
                 parse_digits(&p1, true);
                 if (*p1 == ',')
@@ -2120,7 +2277,7 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
             break;
         case '\\':
         {
-            const char32_t *q = nullptr;
+            const uint8_t *q = nullptr;
             switch (p[1])
             {
                 case 'b':
@@ -2130,7 +2287,7 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                     break;
                 case 'k':
                 {
-                    const char32_t *p1;
+                    const uint8_t *p1;
                     int dummy_res;
 
                     p1 = p;
@@ -2317,7 +2474,7 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                 goto quantifier;
             case '{':
             {
-                const char32_t *p1 = p;
+                const uint8_t *p1 = p;
                 /* As an extension (see ES6 annex B), we accept '{' not
                    followed by digits as a normal atom */
                 if (!lre_is_digit(p[1]))
@@ -2525,7 +2682,7 @@ out_of_memory:
 
 static int re_parse_alternative(REParseState *s, bool is_backward_dir)
 {
-    const char32_t *p;
+    const uint8_t *p;
     int ret;
     size_t start, term_start, end, term_size;
 
@@ -2644,7 +2801,7 @@ static int lre_compute_stack_size(const uint8_t *bc_buf, int bc_buf_len)
    Return NULL if error and allocate an error message in *perror_msg,
    otherwise the compiled bytecode and its length in plen.
 */
-uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size, const char32_t *buf, size_t buf_len, int re_flags,
+uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size, const uint8_t *buf, size_t buf_len, int re_flags,
                      void *opaque)
 {
     REParseState s_s, *s = &s_s;
@@ -2653,7 +2810,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size, const char3
 
     memset(s, 0, sizeof(*s));
     s->opaque = opaque;
-    s->buf_ptr = (const char32_t *)buf;
+    s->buf_ptr = (const uint8_t *)buf;
     s->buf_end = s->buf_ptr + buf_len;
     s->buf_start = s->buf_ptr;
     s->re_flags = re_flags;
@@ -2750,35 +2907,96 @@ static bool is_word_char(uint32_t c)
     return ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c == '_'));
 }
 
-#define GET_CHAR(c, cptr, cbuf_end, cbuf_type) \
-    do                                         \
-    {                                          \
-        c = *cptr++;                           \
+/* 字符缓冲是 UTF-8 字节: 一个"字符"= 一个码点, cptr 是字节指针。
+   读一个码点时 cptr 前进到下一个码点起点 (ASCII 走快路径), 所以
+   capture[] 里存的指针天然就是字节下标 —— 不需要再建 码点->字节 表。 */
+static inline uint32_t lre_get_char(const uint8_t **pcptr, const uint8_t *cbuf_end)
+{
+    const uint8_t *p = *pcptr, *p_next;
+    uint32_t c;
+
+    if (p >= cbuf_end)
+    {
+        *pcptr = p;
+        return 0xFFFD;
+    }
+    c = *p;
+    if (c < 0x80)
+    {
+        *pcptr = p + 1;
+        return c;
+    }
+    c = utf8_decode_len(p, (size_t)(cbuf_end - p), &p_next);
+    *pcptr = p_next;
+    return c;
+}
+
+/* 从 cptr 往回读一个码点 (cptr 移到该码点起点)。
+   先跳过续字节回到首字节, 再校验"从该首字节解码正好在 cptr 结束" ——
+   不成立说明串是非法 UTF-8 (孤立续字节/截断序列), 这时和前进方向
+   (一次吃掉 1 字节) 保持一致: 退回 1 字节当 U+FFFD。 */
+static inline uint32_t lre_get_prev_char(const uint8_t **pcptr, const uint8_t *cbuf_start, const uint8_t *cbuf_end)
+{
+    const uint8_t *end = *pcptr;
+    const uint8_t *p = end, *p_next;
+    uint32_t c;
+
+    if (end <= cbuf_start)
+    {
+        *pcptr = cbuf_start;
+        return 0xFFFD;
+    }
+    p--;
+    while (p > cbuf_start && ((*p & 0xC0) == 0x80))
+        p--;   /* 跳过续字节, 回到该码点的首字节 */
+
+    c = *p;
+    if (c < 0x80)
+    {
+        *pcptr = p;
+        return c;
+    }
+    c = utf8_decode_len(p, (size_t)(cbuf_end - p), &p_next);
+    if (p_next != end)
+    {
+        /* 不构成一个完整码点 -> 非法字节, 只退 1 字节 */
+        *pcptr = end - 1;
+        return 0xFFFD;
+    }
+    *pcptr = p;
+    return c;
+}
+
+#define GET_CHAR(c, cptr, cbuf_end)                        \
+    do                                                     \
+    {                                                      \
+        c = lre_get_char(&(cptr), cbuf_end);               \
     } while (0)
 
-#define PEEK_CHAR(c, cptr, cbuf_end, cbuf_type) \
-    do                                          \
-    {                                           \
-        c = cptr[0];                            \
+#define PEEK_CHAR(c, cptr, cbuf_end)                       \
+    do                                                     \
+    {                                                      \
+        const uint8_t *_peek_p = (cptr);                   \
+        c = lre_get_char(&_peek_p, cbuf_end);              \
     } while (0)
 
-#define PEEK_PREV_CHAR(c, cptr, cbuf_start, cbuf_type) \
-    do                                                 \
-    {                                                  \
-        c = cptr[-1];                                  \
+#define PEEK_PREV_CHAR(c, cptr, cbuf_start)                \
+    do                                                     \
+    {                                                      \
+        const uint8_t *_peek_p = (cptr);                   \
+        c = lre_get_prev_char(&_peek_p, cbuf_start, cbuf_end); \
     } while (0)
 
-#define GET_PREV_CHAR(c, cptr, cbuf_start, cbuf_type) \
-    do                                                \
-    {                                                 \
-        cptr--;                                       \
-        c = cptr[0];                                  \
+#define GET_PREV_CHAR(c, cptr, cbuf_start)                 \
+    do                                                     \
+    {                                                      \
+        c = lre_get_prev_char(&(cptr), cbuf_start, cbuf_end); \
     } while (0)
 
-#define PREV_CHAR(cptr, cbuf_start, cbuf_type) \
-    do                                         \
-    {                                          \
-        cptr--;                                \
+#define PREV_CHAR(cptr, cbuf_start)                        \
+    do                                                     \
+    {                                                      \
+        (void)lre_get_prev_char(&(cptr), cbuf_start, cbuf_end); \
     } while (0)
 
 typedef uintptr_t StackInt;
@@ -2796,17 +3014,15 @@ typedef struct REExecState
     REExecStateEnum type : 8;
     uint8_t stack_len;
     size_t count; /* only used for RE_EXEC_STATE_GREEDY_QUANT */
-    const char32_t *cptr;
+    const uint8_t *cptr;
     const uint8_t *pc;
     void **buf;
 } REExecState;
 
 typedef struct
 {
-    const char32_t *cbuf;
-    const char32_t *cbuf_end;
-    /* 0 = 8 bit chars, 1 = 16 bit chars, 2 = 16 bit chars, UTF-16 */
-    int cbuf_type;
+    const uint8_t *cbuf;
+    const uint8_t *cbuf_end;
     int capture_count;
     int stack_size_max;
     bool multi_line;
@@ -2822,7 +3038,7 @@ typedef struct
 } REExecContext;
 
 static int push_state(REExecContext *s, uint8_t **capture, StackInt *stack, size_t stack_len, const uint8_t *pc,
-                      const char32_t *cptr, REExecStateEnum type, size_t count)
+                      const uint8_t *cptr, REExecStateEnum type, size_t count)
 {
     REExecState *rs;
     uint8_t *new_stack;
@@ -2871,14 +3087,12 @@ static int lre_poll_timeout(REExecContext *s)
 
 /* return 1 if match, 0 if not match or < 0 if error. */
 static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt *stack, int stack_len,
-                                   const uint8_t *pc, const char32_t *cptr, bool no_recurse)
+                                   const uint8_t *pc, const uint8_t *cptr, bool no_recurse)
 {
     int opcode, ret;
-    int cbuf_type;
     uint32_t val, c;
-    const char32_t *cbuf_end;
+    const uint8_t *cbuf_end;
 
-    cbuf_type = s->cbuf_type;
     cbuf_end = s->cbuf_end;
 
     for (;;)
@@ -2936,7 +3150,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                             char_count = get_u32(pc + 12);
                             for (i = 0; i < char_count; i++)
                             {
-                                PREV_CHAR(cptr, s->cbuf, cbuf_type);
+                                PREV_CHAR(cptr, s->cbuf);
                             }
                             pc = (pc + 16) + (int)get_u32(pc);
                             rs->cptr = cptr;
@@ -2979,7 +3193,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
             test_char:
                 if (cptr >= cbuf_end)
                     goto no_match;
-                GET_CHAR(c, cptr, cbuf_end, cbuf_type);
+                GET_CHAR(c, cptr, cbuf_end);
                 if (s->ignore_case)
                 {
                     c = lre_canonicalize(c, s->is_unicode);
@@ -3029,7 +3243,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                     break;
                 if (!s->multi_line)
                     goto no_match;
-                PEEK_PREV_CHAR(c, cptr, s->cbuf, cbuf_type);
+                PEEK_PREV_CHAR(c, cptr, s->cbuf);
                 if (!is_line_terminator(c))
                     goto no_match;
                 break;
@@ -3038,21 +3252,21 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                     break;
                 if (!s->multi_line)
                     goto no_match;
-                PEEK_CHAR(c, cptr, cbuf_end, cbuf_type);
+                PEEK_CHAR(c, cptr, cbuf_end);
                 if (!is_line_terminator(c))
                     goto no_match;
                 break;
             case REOP_dot:
                 if (cptr == cbuf_end)
                     goto no_match;
-                GET_CHAR(c, cptr, cbuf_end, cbuf_type);
+                GET_CHAR(c, cptr, cbuf_end);
                 if (is_line_terminator(c))
                     goto no_match;
                 break;
             case REOP_any:
                 if (cptr == cbuf_end)
                     goto no_match;
-                GET_CHAR(c, cptr, cbuf_end, cbuf_type);
+                GET_CHAR(c, cptr, cbuf_end);
                 break;
             case REOP_save_start:
             case REOP_save_end:
@@ -3111,7 +3325,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                 }
                 else
                 {
-                    PEEK_PREV_CHAR(c, cptr, s->cbuf, cbuf_type);
+                    PEEK_PREV_CHAR(c, cptr, s->cbuf);
                     v1 = is_word_char(c);
                 }
                 /* current char */
@@ -3121,7 +3335,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                 }
                 else
                 {
-                    PEEK_CHAR(c, cptr, cbuf_end, cbuf_type);
+                    PEEK_CHAR(c, cptr, cbuf_end);
                     v2 = is_word_char(c);
                 }
                 if (v1 ^ v2 ^ (REOP_not_word_boundary - opcode))
@@ -3148,8 +3362,8 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                     {
                         if (cptr >= cbuf_end)
                             goto no_match;
-                        GET_CHAR(c1, cptr1, cptr1_end, cbuf_type);
-                        GET_CHAR(c2, cptr, cbuf_end, cbuf_type);
+                        GET_CHAR(c1, cptr1, cptr1_end);
+                        GET_CHAR(c2, cptr, cbuf_end);
                         if (s->ignore_case)
                         {
                             c1 = lre_canonicalize(c1, s->is_unicode);
@@ -3166,8 +3380,8 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                     {
                         if (cptr == s->cbuf)
                             goto no_match;
-                        GET_PREV_CHAR(c1, cptr1, cptr1_start, cbuf_type);
-                        GET_PREV_CHAR(c2, cptr, s->cbuf, cbuf_type);
+                        GET_PREV_CHAR(c1, cptr1, cptr1_start);
+                        GET_PREV_CHAR(c2, cptr, s->cbuf);
                         if (s->ignore_case)
                         {
                             c1 = lre_canonicalize(c1, s->is_unicode);
@@ -3188,7 +3402,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                 pc += 2;
                 if (cptr >= cbuf_end)
                     goto no_match;
-                GET_CHAR(c, cptr, cbuf_end, cbuf_type);
+                GET_CHAR(c, cptr, cbuf_end);
                 if (s->ignore_case)
                 {
                     c = lre_canonicalize(c, s->is_unicode);
@@ -3230,7 +3444,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                 pc += 2;
                 if (cptr >= cbuf_end)
                     goto no_match;
-                GET_CHAR(c, cptr, cbuf_end, cbuf_type);
+                GET_CHAR(c, cptr, cbuf_end);
                 if (s->ignore_case)
                 {
                     c = lre_canonicalize(c, s->is_unicode);
@@ -3264,7 +3478,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                 /* go to the previous char */
                 if (cptr == s->cbuf)
                     goto no_match;
-                PREV_CHAR(cptr, s->cbuf, cbuf_type);
+                PREV_CHAR(cptr, s->cbuf);
                 break;
             case REOP_simple_greedy_quant:
             {
@@ -3290,7 +3504,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
                         return res;
                     if (!res)
                         break;
-                    cptr = (char32_t *)res;
+                    cptr = (uint8_t *)res;
                     q++;
                     if (q >= quant_max && quant_max != INT32_MAX)
                         break;
@@ -3316,8 +3530,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture, StackInt
 /* Return 1 if match, 0 if not match or < 0 if error (see LRE_RET_x). cindex is the
    starting position of the match and must be such as 0 <= cindex <=
    clen. */
-int lre_exec(uint8_t **capture, const uint8_t *bc_buf, const char32_t *cbuf, int cindex, int clen, int cbuf_type,
-             void *opaque)
+int lre_exec(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen, void *opaque)
 {
     REExecContext s_s, *s = &s_s;
     int re_flags, i, alloca_size, ret;
@@ -3330,10 +3543,7 @@ int lre_exec(uint8_t **capture, const uint8_t *bc_buf, const char32_t *cbuf, int
     s->capture_count = bc_buf[RE_HEADER_CAPTURE_COUNT];
     s->stack_size_max = bc_buf[RE_HEADER_STACK_SIZE];
     s->cbuf = cbuf;
-    s->cbuf_end = cbuf + (clen << cbuf_type);
-    s->cbuf_type = cbuf_type;
-    if (s->cbuf_type == 1 && s->is_unicode)
-        s->cbuf_type = 2;
+    s->cbuf_end = cbuf + clen;   /* 字节缓冲: clen 就是字节数 */
     s->interrupt_counter = INTERRUPT_COUNTER_INIT;
     s->opaque = opaque;
 
@@ -3347,7 +3557,7 @@ int lre_exec(uint8_t **capture, const uint8_t *bc_buf, const char32_t *cbuf, int
         capture[i] = NULL;
     alloca_size = s->stack_size_max * sizeof(stack_buf[0]);
     stack_buf = (StackInt*)alloca(alloca_size);
-    ret = lre_exec_backtrack(s, capture, stack_buf, 0, bc_buf + RE_HEADER_LEN, cbuf + (cindex << cbuf_type), false);
+    ret = lre_exec_backtrack(s, capture, stack_buf, 0, bc_buf + RE_HEADER_LEN, cbuf + cindex, false);
     lre_realloc(s->opaque, s->state_stack, 0);
     return ret;
 }
@@ -3450,63 +3660,6 @@ void lre_byte_swap(uint8_t *buf, size_t len, bool is_byte_swapped)
     }
 }
 
-}
-
-namespace
-{
-
-// UTF-8 -> 码点序列。
-// offsets 非空时同时建"码点起点 -> 字节下标"表, 末尾多一项 = 字节总长,
-// 用于把 libegexp 给出的码点下标换回 UTF-8 字节下标。
-// 非法字节(截断/超长/孤立续字节)按 U+FFFD + 前进 1 字节兜底 —— 绝不能像
-// 以前那样整串变空, 否则 GBK/二进制文件的行对正则表现为"永不匹配"。
-void utf8ToCodepoints(const std::string& text, std::u32string& out, std::vector<int>* offsets)
-{
-    out.clear();
-    out.reserve(text.size());
-    if (offsets)
-    {
-        offsets->clear();
-        offsets->reserve(text.size() + 1);
-    }
-
-    std::size_t pos = 0;
-    while (pos < text.size())
-    {
-        char32_t cp = 0;
-        int len = 1;
-        const std::size_t at = pos;
-        if (!JZUtf8Iterator::decode(text.data(), text.size(), pos, cp, len))
-        {
-            cp = 0xFFFD;
-            len = 1;
-        }
-
-        if (offsets)
-            offsets->push_back(static_cast<int>(at));
-
-        out.push_back(cp);
-        pos += static_cast<std::size_t>(len);
-    }
-
-    if (offsets)
-        offsets->push_back(static_cast<int>(text.size()));
-}
-
-// 码点下标 -> UTF-8 字节下标 (cpIndex 允许等于码点数 = 串尾)
-int codepointToByte(const std::vector<int>& offsets, int cpIndex)
-{
-    if (cpIndex <= 0)
-        return 0;
-    if (offsets.empty())
-        return 0;
-
-    const int last = static_cast<int>(offsets.size()) - 1;
-    if (cpIndex >= last)
-        return offsets[static_cast<std::size_t>(last)];
-    return offsets[static_cast<std::size_t>(cpIndex)];
-}
-
 } // namespace
 
 //JZRegExpMatch
@@ -3556,17 +3709,15 @@ bool JZRegExp::compile(const std::string &pattern, int re_flags)
 {
     clear();
 
-    // 引擎只吃 char32_t: 模式在这里解一次, 之后不再碰 UTF-8。
-    std::u32string cbuf;
-    utf8ToCodepoints(pattern, cbuf, nullptr);
-
+    // 引擎直接吃 UTF-8 字节缓冲 (u8): 模式原样传进去, 不再转码。
     char error_message[128];
     int plen;
     // opaque 传 nullptr: libregexp 的 realloc/timeout 钩子都不用它,
     // 千万不要再传 this (旧实现把 this 捕获进删除器, 拷贝过的
     // JZRegExp 析构后会留下悬空指针)。
     uint8_t *byteCode = lre_compile(&plen, error_message, sizeof(error_message),
-                                    cbuf.data(), cbuf.size(), re_flags, nullptr);
+                                    reinterpret_cast<const uint8_t *>(pattern.data()),
+                                    pattern.size(), re_flags, nullptr);
     if (!byteCode)
         m_error = error_message;
     else
@@ -3602,26 +3753,16 @@ JZRegExpMatch JZRegExp::exec(const std::string &input, int startIndex) const
         return match_ret;
 
     uint8_t *bc_buf = m_byteCode.get();
+    const uint8_t *buf = reinterpret_cast<const uint8_t *>(input.data());
+    const int bufLen = static_cast<int>(input.size());
 
-    std::u32string cbuf;
-    std::vector<int> cpToByte;
-    utf8ToCodepoints(input, cbuf, &cpToByte);
-
-    // 字节下标 -> 码点下标: 落在码点中间时向下取到该码点起点
-    int cpStart = 0;
-    if (startIndex > 0)
-    {
-        const std::vector<int>::const_iterator it =
-            std::lower_bound(cpToByte.begin(), cpToByte.end(), startIndex);
-        cpStart = static_cast<int>(it - cpToByte.begin());
-        const bool onBoundary = (it != cpToByte.end() && *it == startIndex);
-        if (!onBoundary && cpStart > 0)
-            --cpStart;      // 落在码点内部 -> 归到该码点
-    }
-    cpStart = std::min(cpStart, static_cast<int>(cbuf.size()));
+    // 引擎的 cindex 是字节下标; 落在码点中间时向下取到该码点起点。
+    int start = std::max(0, std::min(startIndex, bufLen));
+    while (start > 0 && start < bufLen && ((buf[start] & 0xC0) == 0x80))
+        --start;
 
     uint8_t *capture[CAPTURE_COUNT_MAX * 2];
-    int ret = lre_exec(capture, bc_buf, cbuf.data(), cpStart, static_cast<int>(cbuf.size()), 0, nullptr);
+    int ret = lre_exec(capture, bc_buf, buf, start, bufLen, nullptr);
     if (ret == 1)
     {
         match_ret.matched = true;
@@ -3635,14 +3776,12 @@ JZRegExpMatch JZRegExp::exec(const std::string &input, int startIndex) const
                 continue;
             }
 
-            const uint8_t *base = reinterpret_cast<const uint8_t *>(cbuf.data());
-            const int c_start = static_cast<int>((capture[i] - base) / sizeof(char32_t));
-            const int c_end = capture[i + 1]
-                ? static_cast<int>((capture[i + 1] - base) / sizeof(char32_t))
-                : c_start;
-
-            const int b_start = codepointToByte(cpToByte, c_start);
-            const int b_end = codepointToByte(cpToByte, c_end);
+            // cbuf_type = 0: capture[] 里的指针就是 UTF-8 字节下标,
+            // 不必再经过 码点->字节 换算 (probe 直接就是可 substr 的坐标)。
+            const int b_start = static_cast<int>(capture[i] - buf);
+            const int b_end = capture[i + 1]
+                ? static_cast<int>(capture[i + 1] - buf)
+                : b_start;
 
             if (i == 0)
             {
@@ -3661,11 +3800,8 @@ bool JZRegExp::test(const std::string &input) const
     if (!m_byteCode)
         return false;
 
-    // 只判真假时不需要建码点->字节表 (省一次 vector 分配)。
-    std::u32string cbuf;
-    utf8ToCodepoints(input, cbuf, nullptr);
-
     uint8_t *capture[CAPTURE_COUNT_MAX * 2];
-    return lre_exec(capture, m_byteCode.get(), cbuf.data(), 0,
-                    static_cast<int>(cbuf.size()), 0, nullptr) == 1;
+    return lre_exec(capture, m_byteCode.get(),
+                    reinterpret_cast<const uint8_t *>(input.data()), 0,
+                    static_cast<int>(input.size()), nullptr) == 1;
 }

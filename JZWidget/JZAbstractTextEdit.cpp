@@ -121,7 +121,7 @@ bool isWordChar(char32_t c)
 }
 
 // 单调时钟毫秒数, 用于自建双击检测 / 撤销合并时间窗
-long long nowMs()
+int64_t nowMs()
 {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
@@ -129,7 +129,7 @@ long long nowMs()
 
 // 连续编辑合并时间窗: 5 秒内的相邻编辑 (输入/删除/IME 上屏) 记为一撤销步,
 // 超过 5 秒另起一步 (2026-09-03 约定)。
-const long long kUndoMergeWindowMs = 5000;
+const int64_t kUndoMergeWindowMs = 5000;
 
 // 所属原生窗口句柄; 窗口尚未创建 (惰性) 时返回 nullptr。
 // 浏览器里没有 HWND(后端给的 handle 是 canvas id), 一律 nullptr —— 于是 IME 位置会走
@@ -283,7 +283,7 @@ public:
 
     EditCommand(JZAbstractTextEdit* owner,
                 int pos, const std::string& removed, const std::string& inserted,
-                bool isolated, long long timeMs,
+                bool isolated, int64_t timeMs,
                 int cursorBefore, int anchorBefore,
                 int cursorAfter, int anchorAfter)
         : m_owner(owner)
@@ -307,7 +307,7 @@ public:
         if (!o || o->m_isolated || o->m_owner != m_owner)
             return false;
         // 时间窗: 新命令发生时刻与栈顶命令最后编辑时刻相隔 <= 5 秒
-        const long long dt = o->m_timeMs - m_timeMs;
+        const int64_t dt = o->m_timeMs - m_timeMs;
         return dt >= 0 && dt <= kUndoMergeWindowMs;
     }
 
@@ -342,7 +342,7 @@ private:
     JZAbstractTextEdit* m_owner = nullptr;
     std::vector<Patch> m_patches;
     bool m_isolated = false;            // true = 粘贴等独立操作, 不与相邻命令合并
-    long long m_timeMs = 0;             // 最近一次编辑的单调时钟毫秒
+    int64_t m_timeMs = 0;             // 最近一次编辑的单调时钟毫秒
     int m_cursorBefore = 0, m_anchorBefore = 0;
     int m_cursorAfter  = 0, m_anchorAfter  = 0;
 };
@@ -1285,7 +1285,7 @@ void JZAbstractTextEdit::replaceRangeWithUndo(int pos, int removeLen,
     const int beforeCursor = m_cursor;
     const int beforeAnchor = m_anchor;
     const int afterCursor  = pos + cpCountOf(after);
-    const long long now = nowMs();
+    const int64_t now = nowMs();
 
     EditCommand* cmd = new EditCommand(this, pos, removed, after, isolated, now,
                                        beforeCursor, beforeAnchor,
@@ -1786,7 +1786,7 @@ void JZAbstractTextEdit::mousePressEvent(JZMouseEvent* event)
 
     const int x = event->localPos().x();
     const int y = event->localPos().y();
-    const long long now = nowMs();
+    const int64_t now = nowMs();
 
     // 自建双击检测: 不依赖消息层是否转发 WM_LBUTTONDBLCLK
     // (JZMouseEvent 目前没有 DoubleClick 类型)

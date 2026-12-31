@@ -379,7 +379,7 @@ private:
     bool m_dragging = false;
     JZTimer* m_cursorTimer = nullptr;
 
-    long long m_lastClickMs = 0;                  // 双击检测 (不依赖消息层)
+    int64_t m_lastClickMs = 0;                  // 双击检测 (不依赖消息层)
     int  m_lastClickX = 0;
 
     // 撤销/重做历史 (仿 QUndoStack); 编辑入口统一走 replaceRangeWithUndo

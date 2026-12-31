@@ -54,6 +54,8 @@ public:
     // hello 之后的档案更新: **只更新已注册的那一条**, 永不新建
     void touchKnown(const JZKnownAgent &info);
     Json::Value knownAgentsJson() const;     // 含离线 + 内置 agent
+    // 本机 inproc agent 实例的运维视图(server_status 工具用): 与 /api/status 的 agents[] 同形状
+    Json::Value agentInstancesJson() const;
     void loadAgentStore();                   // 开控制面前必须载盘(否则谁都被拒)
     void saveAgentStore();
 

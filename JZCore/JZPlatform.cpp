@@ -16,6 +16,21 @@
 #include <rtthread.h>
 #endif
 
+// 关掉模态错误框(disableErrorDialogs)需要:
+//   windows.h (SetErrorMode) + crtdbg.h (_CrtSetReportMode) + crt 的 _set_error_mode。
+// ⚠ NOMINMAX 必须早于第一处 <windows.h>: 否则 min/max 宏会把 std::min/std::max 顶掉,
+//   本文件后面用 std::string/std::vector 的地方会编译失败。
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <crtdbg.h>
+#endif
+
 static JZPlatformWrapper *g_inst = nullptr;
 JZPlatformWrapper::~JZPlatformWrapper()
 {
@@ -143,6 +158,36 @@ bool JZPlatform::setEnv(const std::string &name, const std::string &value)
 }
 
 // ==================== 平台信息 ====================
+
+// 关掉模态错误框(见头文件里的说明)。Windows 专用, 其它平台空操作。
+//
+// 做三件事:
+//   1) SetErrorMode: 系统级错误框(非法指令/访问违例的 GPF 框、找不到文件框)不弹,
+//      SEM_FAILCRITICALERRORS 让这类错误直接返回失败码;
+//   2) CRT 断言(_CRT_ASSERT)与运行时错误(_CRT_ERROR)的报告模式改成
+//      "写文件 + 走 debug", 文件指向 stderr;
+//   3) _set_error_mode(_OUT_TO_STDERR): ASSERT 的"Abort/Retry/Ignore"对话框改成写 stderr。
+// ⚠ 2)/3) 只对 Debug CRT 有意义: Release CRT 下 _CrtSetReportMode/_CrtSetReportFile 是
+//   直接展开成 0 的空宏, 调了也无害(所以不做 _DEBUG 分支, 和原来测试里那段保持一致)。
+// ⚠ 环境变量 JZ_ASSERT_MODE=window|dialog(不区分大小写): 保留 CRT 默认(弹窗), 给本地调试用。
+void JZPlatform::disableErrorDialogs()
+{
+#ifdef _WIN32
+    const std::string mode = str_toLower(JZPlatform::getEnv("JZ_ASSERT_MODE"));
+    if (mode == "window" || mode == "dialog")
+        return;   // 显式要求弹窗: 保持系统/CRT 默认
+
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+
+    _set_error_mode(_OUT_TO_STDERR);
+
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+#endif
+    // 其它平台: 没有"模态错误框"这回事, 空操作。
+}
 
 std::string JZPlatform::platform()
 {

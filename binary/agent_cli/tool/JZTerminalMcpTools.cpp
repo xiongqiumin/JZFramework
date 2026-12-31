@@ -89,12 +89,13 @@ void JZTerminalRunMcpTool::run(const Json::Value &id, const Json::Value &args)
     // fired 用来避免"同步回调(命令被拒) + 下面再回一次"发两遍结果。
     auto fired = std::make_shared<bool>(false);
     JZResult<void> started = term->run(command, timeoutMs,
-                                       [this, id, fired, term](bool ok, const std::string &out, const std::string &err)
+                                       [this, id, fired, term](bool ok, const std::string &out,
+                                                                const std::string &err, int exitCode)
                                        {
                                            *fired = true;
                                            if (m_pool)
                                                m_pool->release(term);   // 先还再用: 回调之后这台就归别人了
-                                           onRunDone(id, ok, out, err);
+                                           onRunDone(id, ok, out, err, exitCode);
                                        });
     if (started.isError())
     {
@@ -109,7 +110,7 @@ void JZTerminalRunMcpTool::run(const Json::Value &id, const Json::Value &args)
 }
 
 void JZTerminalRunMcpTool::onRunDone(const Json::Value &id, bool ok, const std::string &out,
-                                     const std::string &err)
+                                     const std::string &err, int exitCode)
 {
     m_inflight.erase(id.asString());
 
@@ -122,6 +123,14 @@ void JZTerminalRunMcpTool::onRunDone(const Json::Value &id, bool ok, const std::
     }
     if (text.empty())
         text = ok ? "(无输出)" : err;
+    // 命令层非 0 退出码: 与本地 terminal_run 同口径, 在输出末尾附一行中性的 `[退出码 N]`
+    // (ok 仍为 true —— 命令跑起来了就不算工具失败)
+    else if (ok && exitCode != 0)
+    {
+        if (text.empty() || text.back() != '\n')
+            text += "\n";
+        text += "[退出码 " + std::to_string(exitCode) + "]";
+    }
 
     sigFinished.emit(id, mcpTextResult(text, !ok));
 }

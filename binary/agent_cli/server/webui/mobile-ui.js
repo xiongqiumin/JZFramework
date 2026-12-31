@@ -4,7 +4,7 @@
      L1 主机（选择主机与工作区） → L2 会话（该工作区的任务与对话）
    通用数据在 app.js，对话流/编辑器/附件/弹窗等端无关组件在 shared-view.js。
    ========================================================================== */
-const MOBILE = { screen: 'hosts', agentId: '', dir: '' };
+const MOBILE = { screen: 'hosts', agentId: '', dir: '', histOpen: false };
 const HOSTS = { list: [], loaded: false, busy: false, collapsed: {}, sel: '', projects: null };
 
 function on(id, fn) {
@@ -87,6 +87,10 @@ function renderHosts() {
           <span class="dir-row__path">${esc(d.path)}</span>
         </button>`;
       }).join('') : ''}
+      <!-- ＋ 新增工作区: 首次使用时 recentDirs 是空的, 只有 rootDir 一项 ——
+           没有这个按钮就再也加不出第二个目录(桌面有, 手机端以前漏了)。 -->
+      <button class="host-add" type="button" data-add="${esc(h.agentId)}"
+        title="在 ${esc(h.agentId)} 上打开文件夹" aria-label="新增工作区">＋</button>
     </div>`;
   }).join('');
 
@@ -102,6 +106,23 @@ function renderHosts() {
   // 点工作区整行 = 直接进入该主机的会话
   box.querySelectorAll('.dir-row[data-dir]').forEach(b => {
     b.onclick = () => enterWorkspace(b.dataset.agent, b.dataset.dir, false);
+  });
+  // ＋ 新增工作区: 手机端没有桌面的目录选择弹窗(输入路径 + 候选列表), 用最省事的办法 ——
+  // 直接问一句路径。留空/取消就不动。存进 recentDirs, 下次这台主机就有它了。
+  box.querySelectorAll('.host-add[data-add]').forEach(b => {
+    b.onclick = async (ev) => {
+      ev.stopPropagation();
+      const id = b.dataset.add;
+      const p = (window.prompt ? window.prompt('在 ' + id + ' 上打开哪个文件夹？\n输入绝对路径，例如 C:/work/pro', '') : '');
+      const path = String(p || '').trim();
+      if (!path || !isAbsPath(path)) {
+        if (path) JzUI.toast('不是绝对路径：' + path, 'warn');
+        return;
+      }
+      b.disabled = true;
+      try { await noteRecentDir(id, path.replace(/[\/\\]+$/, '')); } catch (e) {}
+      enterWorkspace(id, path.replace(/[\/\\]+$/, ''), false);
+    };
   });
 }
 
@@ -158,10 +179,28 @@ function showHistory() {
   $('chatPane').hidden = true;
   $('historyScreen').hidden = false;
   renderSide();
+  // ⚠ 压一条历史项: 不然系统返回键会跳过"会话记录"直接回主机(用户以为返回键坏了)。
+  //   已经开着历史时再点一次不重复压。
+  if (!MOBILE.histOpen) {
+    MOBILE.histOpen = true;
+    history.pushState({ hist: 1 }, '', location.href);
+  }
 }
 function showChatPane() {
+  const wasHist = MOBILE.histOpen;
   $('historyScreen').hidden = true;
   $('chatPane').hidden = false;
+  MOBILE.histOpen = false;
+  // 从历史页回到对话: showHistory 压的那条要退掉, 否则下一次返回先退一条看不见的
+  // 历史项(按了像没反应)。back() 会再触发一次 popstate —— 那时 histOpen 已是 false,
+  // 不会绕圈。
+  if (wasHist) history.back();
+}
+/* 顶栏「新建」: 清空选中 → 输入框写新任务。与历史页里的「＋ 新建」同一件事,
+   但常用流程(看完一个任务顺手开新的)不该逼用户先绕进历史页。 */
+function newTaskHere() {
+  startNewTask();
+  showChatPane();
 }
 
 /* ---- 头部 / 输入区 / 历史列表（手机布局） ---- */
@@ -173,7 +212,9 @@ function renderHead() {
   document.body.dataset.state = !online ? 'offline'
     : (AG.busy || AG.tasks.some(isRunning)) ? 'busy' : 'idle';
 
-  const running = AG.tasks.filter(isRunning).sort((a, b) => meta(b).startMs - meta(a).startMs)[0];
+  // 取消跟着当前选中的任务(AG.sel)走, 切换任务时按钮显隐与目标都跟着变
+  const cur = AG.sel ? taskById(AG.sel) : null;
+  const running = cur && isRunning(cur) ? cur : null;
   const acts = $('headActs');
   if (acts) {
     acts.innerHTML = running
@@ -192,7 +233,10 @@ function renderHead() {
 function syncGoalHint() {
   const el = $('goalHint');
   if (!el) return;
-  el.classList.toggle('hidden', !AG.tasks.some(t => isRunning(t) && (meta(t) || {}).verifyMode === 'llm'));
+  // 跟随当前选中任务(AG.sel), 切任务时随之消失, 与「取消任务」按钮同口径
+  const cur = AG.sel ? taskById(AG.sel) : null;
+  const on = !!(cur && isRunning(cur) && (meta(cur) || {}).verifyMode === 'llm');
+  el.classList.toggle('hidden', !on);
 }
 
 function syncComposer() {
@@ -226,12 +270,14 @@ function renderSide() {
     box.innerHTML = '<div class="jz-empty">还没有任务。<br>写一句，点「发送」。</div>';
     return;
   }
-  // 按天分组: 今天 / 昨天 / 更早
+  // 正在运行的置顶(不受日期分组限制), 其余按天分组: 今天 / 昨天 / 更早, 组内按提交时间倒序
   const now = new Date();
   const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const today = startOf(now), yest = today - 86400000;
-  const groups = { '今天': [], '昨天': [], '更早': [] };
-  list.forEach(t => {
+  const groups = { '运行中': [], '今天': [], '昨天': [], '更早': [] };
+  const bySubmit = (a, b) => (Number(meta(b).startMs) || 0) - (Number(meta(a).startMs) || 0);
+  list.filter(isRunning).sort(bySubmit).forEach(t => groups['运行中'].push(t));
+  list.filter(t => !isRunning(t)).sort(bySubmit).forEach(t => {
     const ms = Number(meta(t).startMs) || 0;
     const key = ms >= today ? '今天' : ms >= yest ? '昨天' : '更早';
     groups[key].push(t);
@@ -260,17 +306,68 @@ function renderSide() {
   });
 }
 
+/* ---- ⋯ 更多菜单(底部抽屉) ----------------------------------------------
+   手机隐藏了顶部页头(app.html 的 #siteHeader 在 is-mobile 下不显示), 于是
+   「退出 / 管理后台 / 我是谁」在手机上没有入口 —— 这些收进顶栏的 ⋯。
+   以前 ⋯ 直接开 Goal 弹窗: 图标写着"更多"、内容只有一个功能, 语义也不对。
+   两个 section 各有一份 sheet(#moreSheet / #moreSheet2), bindMoreSheet 各自绑。 */
+function bindMoreSheet(btnId, sheetId, nameId) {
+  const btn = $(btnId), sheet = $(sheetId);
+  if (!btn || !sheet) return;
+  // 当前用户来自 spa.js 拿到的 /api/auth/me(window.JZ_ME)。
+  // ⚠ 视图是懒加载的: me 请求可能还没回来脚本就跑了 —— 所以 paint 要能在
+  //   JZ_ME 到位后再调一次(openMoreSheet 里也调), 否则菜单里一直写着"当前用户"。
+  const paint = () => {
+    const me = window.JZ_ME;
+    const n = $(nameId);
+    if (!n) return;
+    n.textContent = (me && me.name)
+      ? (me.name + (me.role === 'superadmin' ? ' · 超级管理员'
+                      : (me.role === 'admin' ? ' · 管理员' : '')))
+      : '当前用户';
+    const mg = sheet.querySelector('[data-more="manage"]');
+    if (mg) mg.hidden = !(me && (me.role === 'admin' || me.role === 'superadmin'));
+  };
+  const open = () => { paint(); sheet.classList.remove('hidden'); btn.setAttribute('aria-expanded', 'true'); };
+  const close = () => { sheet.classList.add('hidden'); btn.setAttribute('aria-expanded', 'false'); };
+  btn.onclick = () => { sheet.classList.contains('hidden') ? open() : close(); };
+  sheet.addEventListener('click', (ev) => {
+    const it = ev.target && ev.target.closest ? ev.target.closest('[data-more]') : null;
+    if (it) {
+      close();
+      const act = it.dataset.more;
+      if (act === 'goal') openSettings();
+      else if (act === 'manage') navTo('/manage');
+      else if (act === 'logout') logout();
+      return;
+    }
+    if (ev.target && ev.target.closest && ev.target.closest('[data-more-close]')) close();
+  });
+  paint();
+}
+async function logout() {
+  try { await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch (e) {}
+  location.replace('/login');
+}
+/* 站内跳转: spa.js 在 window 上挂了 JZNavigate(客户端路由, 不重载文档);
+   它没就绪(或将来改名)就退回整页导航 —— 别点了没反应。 */
+function navTo(p) {
+  if (window.JZNavigate) window.JZNavigate(p);
+  else location.href = p;
+}
+
 /* ---- 通用控件与页面绑定 ---- */
 function initMobileUI() {
   on('btnHostsRefresh', () => loadHosts(true));
-  on('btnHostsMore', openSettings);
-  on('btnMore', openSettings);
+  bindMoreSheet('btnHostsMore', 'moreSheet', 'moreUserName');
+  bindMoreSheet('btnMore', 'moreSheet2', 'moreUserName2');
   on('btnSettings', openSettings);
   on('btnSetClose', closeSettings);
   on('btnSetSave', saveSettings);
   on('btnBackHosts', leaveWorkspace);
   on('btnHistory', showHistory);
-  on('btnNewTask', () => { startNewTask(); showChatPane(); });
+  on('btnNewTask', newTaskHere);
+  on('btnNewTaskHead', newTaskHere);   // 会话页顶栏的「＋」: 不必先进历史页
   on('btnJumpLatest', jumpToLatest);
 
   const dlg = $('dlgSettings');
@@ -355,8 +452,11 @@ function initMobileUI() {
     syncKb();
   }
 
-  // 返回键: 历史/会话 → 回主机
+  // 返回键: 会话记录 → 回对话; 会话 → 回主机。
+  // ⚠ 顺序不能反: 会话页开着历史时, 返回键要先把历史收回去(showChatPane),
+  //   不能一路跳到主机 —— 那是用户没想到的。
   window.addEventListener('popstate', () => {
+    if (MOBILE.histOpen) { MOBILE.histOpen = false; showChatPane(); return; }
     if (MOBILE.screen === 'workspace') leaveWorkspace();
   });
   document.addEventListener('visibilitychange', () => {

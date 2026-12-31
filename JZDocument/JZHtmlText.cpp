@@ -177,7 +177,32 @@ struct HtmlTextStat
 {
     int total = 0;
     int link = 0;
+
+    // 非链接文本量。
+    // ⚠ 只用"链接占比"判定会把**整页容器**一并杀掉: div.main / div#app / div#root /
+    //   div#js_single_page_container 这类容器里装着"全站导航 + 正文", 链接占比天然
+    //   60%~90%(实测 www.gov.cn 0.74 / csdn 0.62 / qq 0.75 / open.work.weixin 0.82),
+    //   用它判定 ⇒ 整块 continue ⇒ 正文全丢 ⇒ web_fetch 只能报"未解析出可读文本"。
+    //   所以要再要求"几乎没有非链接文本"(就是纯链接堆), 才认定它是样板块。
+    int prose() const { return total - link; }
 };
+
+// 判定要保留多少"非链接文本"才算有正文。取 40: 低于这个数的链接密集块基本就是
+// 导航 / 标签云 / 目录页, 丢掉不影响正文; 一旦超过, 说明里面夹着真句子, 必须保留。
+const int kLinkDenseMinProse = 40;
+
+// 严格结果短于这么多字时, 怀疑是链接密度规则误杀了整页, 放宽重跑一次(见 toText)
+const int kLooseRetryTextLen = 500;
+
+bool htmlIsLinkDenseBlock(const HtmlTextStat &st)
+{
+    if (st.prose() >= kLinkDenseMinProse)
+        return false;
+    // 两档: 长块看 50%, 短块要求 80%(短导航常常只有几十个字, 用 50% 兜不住;
+    // 但短块阈值放松又会误杀"一句话里带两个链接"的正文段落)
+    return (st.total >= 100 && st.link * 2 >= st.total) ||
+           (st.total >= 40 && st.link * 5 >= st.total * 4);
+}
 
 void htmlStatText(const JZDomNode &node, HtmlTextStat &st, bool inLink, int depth, int maxDepth)
 {
@@ -311,10 +336,11 @@ string htmlSqueeze(const string &s)
 }
 
 // 只取文本节点: 注释 / 处理指令 / DOCTYPE 本来就不算正文, 块级元素进出补换行。
-// 两道样板过滤(只作用于块级元素; 命中也**不做"结果太短就退回不过滤"的兜底**, 直接丢):
+// 两道样板过滤(只作用于块级元素):
 //   ① class / id / role 命中噪声词表 -> 整块丢(广告位、侧栏、订阅框、评论区、页脚导航)
-//   ② 链接密度 >= 0.5 且文本 >= 100 字 -> 整块丢(导航、推荐位、标签云、目录)
-void htmlCollectText(const JZDomNode &node, string &out, int depth, int maxDepth)
+//   ② 链接密度 >= 0.5 且文本 >= 100 字 **且几乎没有非链接文本** -> 整块丢(导航/推荐位/标签云)
+//      skipLinkDensity=true 时关掉 ②(宽松重跑用, 见 toText 的兜底分支); ① 始终生效。
+void htmlCollectText(const JZDomNode &node, string &out, int depth, int maxDepth, bool skipLinkDensity)
 {
     if (depth > maxDepth)
         return;
@@ -336,17 +362,17 @@ void htmlCollectText(const JZDomNode &node, string &out, int depth, int maxDepth
         {
             if (isHtmlNoiseElement(el))
                 continue;
-            HtmlTextStat st;
-            htmlStatText(c, st, false, 0, maxDepth);
-            // 两档: 长块看 50%, 短块要求 80%(短导航常常只有几十个字, 用 50% 兜不住;
-            // 但短块阈值放松又会误杀"一句话里带两个链接"的正文段落)
-            if ((st.total >= 100 && st.link * 2 >= st.total) ||
-                (st.total >= 40 && st.link * 5 >= st.total * 4))
-                continue;
+            if (!skipLinkDensity)
+            {
+                HtmlTextStat st;
+                htmlStatText(c, st, false, 0, maxDepth);
+                if (htmlIsLinkDenseBlock(st))
+                    continue;
+            }
         }
         if (blk)
             out += '\n';
-        htmlCollectText(c, out, depth + 1, maxDepth);
+        htmlCollectText(c, out, depth + 1, maxDepth, skipLinkDensity);
         if (blk)
             out += '\n';
     }
@@ -738,11 +764,28 @@ string JZHtmlText::toText(const string &html, const Options &opt)
         string err;
         if (doc.setContent(xml, &err) && !doc.isEmpty())
         {
+            const int maxDepth = opt.maxDepth > 0 ? opt.maxDepth : 256;
+
             string text;
-            htmlCollectText(doc.documentElement(), text, 0, opt.maxDepth > 0 ? opt.maxDepth : 256);
+            htmlCollectText(doc.documentElement(), text, 0, maxDepth, /*skipLinkDensity*/ false);
             // JZXml 只解标准实体; 网页里满地都是的 &nbsp; 会原样留下, 这里补最常见的一个
             htmlReplaceAll(text, "&nbsp;", " ");
-            return htmlSqueeze(text);
+            string strict = htmlSqueeze(text);
+            if (htmlUtf8Len(strict) >= kLooseRetryTextLen)
+                return strict;
+
+            // 严格结果过短 ⇒ 怀疑链接密度规则把整页当导航杀空了(门户首页、把内容写在
+            //   <a> 里的目录页/帮助中心: 整页容器 + 每个子块都是链接密集, 逐层 continue
+            //   ⇒ 只剩几个字 ⇒ web_fetch 直接报"未解析出可读文本")。
+            // 宽松重跑: 关掉 ②, class/id/role 噪声过滤仍然生效, 只保留"更长的那个"结果 ——
+            //   短的 strict 本来就没有信息量, 用宽松结果不会比空手更差。
+            string loose;
+            htmlCollectText(doc.documentElement(), loose, 0, maxDepth, /*skipLinkDensity*/ true);
+            htmlReplaceAll(loose, "&nbsp;", " ");
+            string looseText = htmlSqueeze(loose);
+            if (htmlUtf8Len(looseText) > htmlUtf8Len(strict))
+                return looseText;
+            return strict;
         }
     }
     return fallback(html);
@@ -779,7 +822,7 @@ void htmlPushBlock(vector<JZHtmlText::Block> &out, int level, const string &raw)
     out.push_back(b);
 }
 
-void htmlWalkBlocks(const JZDomNode &node, vector<JZHtmlText::Block> &out, int depth, int maxDepth)
+void htmlWalkBlocks(const JZDomNode &node, vector<JZHtmlText::Block> &out, int depth, int maxDepth, bool skipLinkDensity)
 {
     if (depth > maxDepth)
         return;
@@ -812,13 +855,13 @@ void htmlWalkBlocks(const JZDomNode &node, vector<JZHtmlText::Block> &out, int d
         if (level > 0 || isHtmlParaTag(tag))
         {
             string text;
-            htmlCollectText(c, text, depth + 1, maxDepth);
+            htmlCollectText(c, text, depth + 1, maxDepth, skipLinkDensity);
             htmlPushBlock(out, level, text);
             continue;
         }
 
         // 容器: 继续向下(section / article / div / main / header / table / ul ...)
-        htmlWalkBlocks(c, out, depth + 1, maxDepth);
+        htmlWalkBlocks(c, out, depth + 1, maxDepth, skipLinkDensity);
     }
 
     if (!pending.empty())
@@ -839,7 +882,21 @@ vector<JZHtmlText::Block> JZHtmlText::toBlocks(const string &html, const Options
         string err;
         if (doc.setContent(xml, &err) && !doc.isEmpty())
         {
-            htmlWalkBlocks(doc.documentElement(), blocks, 0, maxDepth);
+            htmlWalkBlocks(doc.documentElement(), blocks, 0, maxDepth, /*skipLinkDensity*/ false);
+            // 与 toText 同口径: 严格结果过短 ⇒ 链接密度规则可能把整页杀空, 宽松重跑一次
+            int strictChars = 0;
+            for (const Block &b : blocks)
+                strictChars += htmlUtf8Len(b.text);
+            if (strictChars < kLooseRetryTextLen)
+            {
+                vector<Block> loose;
+                htmlWalkBlocks(doc.documentElement(), loose, 0, maxDepth, /*skipLinkDensity*/ true);
+                int looseChars = 0;
+                for (const Block &b : loose)
+                    looseChars += htmlUtf8Len(b.text);
+                if (looseChars > strictChars)
+                    blocks.swap(loose);
+            }
             if (!blocks.empty())
             {
                 for (size_t i = 0; i < blocks.size(); ++i)

@@ -116,7 +116,7 @@ protected:
         {
             int w = width(), h = height();
             // 等比放进预览区
-            if ((long long)m_frame.width() * h > (long long)w * m_frame.height())
+            if ((int64_t)m_frame.width() * h > (int64_t)w * m_frame.height())
                 h = m_frame.height() * w / m_frame.width();
             else
                 w = m_frame.width() * h / m_frame.height();
@@ -288,7 +288,7 @@ private:
 
 JZ_OBJECT_IMPL(MainWin, JZWindow)
 
-int app_main(int argc, char *argv[])
+int main(int argc, char *argv[])
 {
     (void)argc;
     (void)argv;
@@ -299,7 +299,3 @@ int app_main(int argc, char *argv[])
     return app.exec();
 }
 
-int main(int argc, char *argv[])
-{
-    return app_main(argc, argv);
-}

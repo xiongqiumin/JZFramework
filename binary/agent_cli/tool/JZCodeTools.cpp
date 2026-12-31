@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "JZByteArray.h"
+#include "JZDateTime.h"
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFileInfo.h"
@@ -13,7 +14,6 @@
 #include "JZRegExp.h"
 #include "JZStd.h"
 #include "JZTextStream.h"
-#include "JZHtmlText.h"
 #include "JZNetworkAccessManager.h"
 #include "JZNetworkRequest.h"
 #include "JZAgent.h"   // read_image: addPendingRequest 注入多模态 user 消息
@@ -601,11 +601,8 @@ JZSearchContextTool::JZSearchContextTool()
 {
     ToolDefine def;
     def.name = "search_context";
-    def.description = "在工作区的代码中搜索文本或正则表达式，返回 \"相对工作区路径:行号:内容\" 形式的匹配列表。" \
-                      "path 可以是目录(递归搜索)也可以是单个文件；regex=true 时 pattern 按正则解析。" \
-                      "file_filters 是文件名过滤数组，每项支持 * ?，逗号是普通字符；默认 [\"*\"]。" \
-                      "默认跳过隐藏目录和 build/out 等生成目录；二进制 / 超过 2MB / 读取失败的文件会跳过并在结果里注明数量，不会静默漏掉。" \
-                      "找**文件名**请用 search_file（本工具是找内容）。";
+    def.description = "在工作区里搜文本或正则，返回 \"相对路径:行号:内容\" 列表。" \
+                      "找**文件名**用 search_file；regex=true 时 pattern 按正则解析。";
     def.parameters.push_back(makeParam("pattern", ParamType::String, "要搜索的文本或正则表达式"));
     def.parameters.push_back(makeParam("path", ParamType::String, "在哪个目录或文件下搜索，默认 \".\" 表示整个工作区"));
     def.parameters.push_back(makeStringArrayParam("file_filters", "文件名过滤数组，每项支持 * ?，如 [\"*.cpp\",\"*.h\"]，默认 [\"*\"]"));
@@ -651,14 +648,14 @@ static string workspaceRelPath(ICodeToolHost *host, const string &abs)
 struct SearchStat
 {
     int files = 0;         // 真正读过并搜索过的文件数
-    long long bytes = 0;   // 累计读入的字节数
+    int64_t bytes = 0;   // 累计读入的字节数
     int skipped = 0;       // 因过大 / 二进制 / 读取失败被跳过的文件数
     bool stopped = false;  // 是否因扫描预算(max_files / maxBytes)触顶提前停止
 };
 
 static void searchInDir(const string &absDir, const string &relBase, const string &pattern,
                         const vector<string> &fileFilters, bool caseSensitive, const JZRegExp *regexp,
-                        int maxResults, int maxFiles, long long maxBytes,
+                        int maxResults, int maxFiles, int64_t maxBytes,
                         vector<string> &out, SearchStat &stat, ICodeToolHost *host)
 {
     if (stat.stopped || (int)out.size() >= maxResults)
@@ -714,7 +711,7 @@ static void searchInDir(const string &absDir, const string &relBase, const strin
             continue;
         }
 
-        stat.bytes += (long long)content.size();
+        stat.bytes += (int64_t)content.size();
         vector<string> lines = readLines(content);
         string needle = caseSensitive ? pattern : str_toLower(pattern);
         for (int i = 0; i < (int)lines.size(); i++)
@@ -771,7 +768,7 @@ void JZSearchContextTool::call(const ToolCall &params)
     int maxFiles = params.params.get("max_files", 1000).asInt();
     if (maxFiles < 1)
         maxFiles = 1000;
-    long long maxBytes = 64LL * 1024 * 1024;   // 单次搜索最多扫描约 64MB 文件内容，避免大仓库卡死
+    int64_t maxBytes = 64LL * 1024 * 1024;   // 单次搜索最多扫描约 64MB 文件内容，避免大仓库卡死
 
     // 正则只编译一次(顺带校验): 写错的正则要明确报错, 不能静默变成"没有匹配"
     JZRegExp reg;
@@ -839,7 +836,7 @@ void JZSearchContextTool::call(const ToolCall &params)
             return;
         }
         stat.files = 1;
-        stat.bytes = (long long)content.size();
+        stat.bytes = (int64_t)content.size();
 
         string needle = caseSensitive ? pattern : str_toLower(pattern);
         vector<string> lines = readLines(content);
@@ -892,11 +889,9 @@ JZSearchFileTool::JZSearchFileTool()
 {
     ToolDefine def;
     def.name = "search_file";
-    def.description = "按**文件名 / 相对路径**在工作区里找文件，返回相对工作区路径列表(目录带尾 \"/\")。" \
-                      "patterns 是通配符数组，每项用 * ?，逗号是普通字符；命中规则 = 文件名或相对工作区路径任一匹配" \
-                      "(所以既能写 [\"*.d.ts\"]，也能写 [\"js_wrapper/*/types/*.d.ts\"])。" \
-                      "本工具只回路径、不回内容: 找内容用 search_context，看内容用 read_file。" \
-                      "默认跳过隐藏目录和 build/out/bin 等生成目录，跳过与触顶都会在结果末尾注明。";
+    def.description = "按文件名 / 路径通配符找文件，只回路径。" \
+                      "找内容用 search_context，看内容用 read_file。" \
+                      "默认跳过隐藏目录与 build/out 等生成目录（要翻它们就把 path 指进去）。";
     def.parameters.push_back(makeStringArrayParam("patterns", "文件名/路径通配符数组，每项支持 * ?，如 [\"*.d.ts\",\"tsconfig.json\"]"));
     def.parameters.push_back(makeParam("path", ParamType::String, "从哪个目录或文件开始找，默认 \".\" 表示整个工作区"));
     def.parameters.push_back(makeParam("case_sensitive", ParamType::Boolean, "是否区分大小写，默认 false"));
@@ -1082,21 +1077,15 @@ JZReadFileTool::JZReadFileTool()
 {
     ToolDefine def;
     def.name = "read_file";
-    def.description = "读取工作区中某个文本文件的内容，带行号返回。" \
-                      "展示统一按文本语义处理：UTF-8 BOM 不展示，CRLF 显示为 LF；" \
-                      "可以用 start_line / line_count 只读取感兴趣的行范围（行号从 1 开始），" \
-                      "避免把大文件整篇灌进上下文。" \
-                      "⭐ 有字符预算：单次最多返回 2000 行且不超过 max_chars（默认 20000 字符），" \
-                      "超出会被截断并提示下一段从哪读。" \
-                      "⚠ 压缩过的 HTML/JS 常常是**单行几 MB**，这种文件本工具只能看到开头一小段，" \
-                      "先 `wc -c` 看大小，再用 terminal_run 的 `head -c` / `grep -o` / `sed -n` 取需要的片段。" \
-                      "二进制文件会被拒绝。读文件优先用本工具而不是 `cat` —— 行号 / 分段 / 编码判定 shell 都给不了。";
+    def.description = "读文本文件，带行号返回；可用 start_line / line_count 分段，避免整篇灌进上下文。" \
+                      "优先用它而不是 cat；压缩过的 HTML/JS 常是单行几 MB，先用 head -c / grep -o 取片段。" \
+                      "二进制文件会被拒绝。";
     def.parameters.push_back(makeParam("path", ParamType::String, "相对工作区或绝对路径"));
     def.parameters.push_back(makeParam("start_line", ParamType::Number, "起始行号（从 1 开始），默认 1"));
     def.parameters.push_back(makeParam("line_count", ParamType::Number, "读取多少行，0 或省略表示读到文件末尾"));
-    def.parameters.push_back(makeParam("max_chars", ParamType::Number,
-                                       "本次返回的最大字符数（默认 20000，范围 500~200000）；"
-                                       "大文件超过就分段，别一次全读"));
+    def.parameters.push_back(makeParam("max_bytes", ParamType::Number,
+                                       "本次返回的最大字节数（UTF-8 字节，默认 20000，范围 500~200000）；"
+                                       "中文 1 字 3 字节。大文件超过就分段，别一次全读"));
     def.required_parameters.push_back("path");
     setToolDefine(def);
 }
@@ -1111,15 +1100,16 @@ void JZReadFileTool::call(const ToolCall &params)
     }
     int startLine = params.params.get("start_line", 1).asInt();
     int lineCount = params.params.get("line_count", 0).asInt();
-    int maxChars = params.params.get("max_chars", 20000).asInt();
+    int maxBytes = params.params.get("max_bytes", 20000).asInt();
     if (startLine < 1)
         startLine = 1;
-    // 字符预算: 单行几 MB 的压缩 HTML/JS 靠"行数上限"完全挡不住 —— 3.2MB 只有 5 行时
+    // 字节预算: 单行几 MB 的压缩 HTML/JS 靠"行数上限"完全挡不住 —— 3.2MB 只有 5 行时
     // 整篇会被塞进上下文, 下一轮请求体超端点网关上限就是 413(2026-12-11 实测)。
-    if (maxChars < 500)
-        maxChars = 500;
-    if (maxChars > 200000)
-        maxChars = 200000;
+    // 口径是**字节**(中文 1 字 3 字节): 真正受限的是上下文/请求体的字节数。
+    if (maxBytes < 500)
+        maxBytes = 500;
+    if (maxBytes > 200000)
+        maxBytes = 200000;
 
     string abs = fullPath(rel);
     DenyReason ret = checkPathPermission(ToolOperator::Read, abs);
@@ -1183,16 +1173,17 @@ void JZReadFileTool::call(const ToolCall &params)
     {
         const string head = to_string(i + 1) + ": ";
         const string one = head + lines[i] + "\n";
-        const int room = maxChars - (int)text.size();
+        const int room = maxBytes - (int)text.size();
         if ((int)one.size() <= room)
         {
             text += one;
             continue;
         }
-        // 这一行放不下: 能放多少放多少(压缩过的单行 HTML/JS 就靠这里截)
+        // 这一行放不下: 能放多少放多少(压缩过的单行 HTML/JS 就靠这里截)。
+        // 落点必须退回码点边界 —— 直接 substr 会留半个汉字, 进 json/模型就是 U+FFFD 乱码。
         const int take = room - (int)head.size() - 1;   // 留一个换行
         if (take > 0)
-            text += head + lines[i].substr(0, (size_t)take) + "\n";
+            text += head + str_utf8_truncate(lines[i], (size_t)take) + "\n";
         nextLine = i + 1;
         charCut = true;
         break;
@@ -1201,8 +1192,8 @@ void JZReadFileTool::call(const ToolCall &params)
         text += "... 单次最多返回 " + to_string(kMaxLines) + " 行，请用 start_line / line_count 分段读取\n";
     if (charCut)
     {
-        text += "... 本次已达字符上限 " + to_string(maxChars) + "，从第 " + to_string(nextLine) + " 行起被截断；"
-                "继续读用 start_line=" + to_string(nextLine) + "（必要时调大 max_chars）；"
+        text += "... 本次已达字节上限 " + to_string(maxBytes) + "，从第 " + to_string(nextLine) + " 行起被截断；"
+                "继续读用 start_line=" + to_string(nextLine) + "（必要时调大 max_bytes）；"
                 "单行超大的压缩文件请改用 terminal_run：`wc -c 文件` 看大小，`head -c 4000 文件` / `grep -o` 取片段\n";
     }
 
@@ -1230,10 +1221,8 @@ JZReadImageTool::JZReadImageTool()
     ToolDefine def;
     def.name = "read_image";
     def.description =
-        "读取工作区里的图片文件(png/jpg/jpeg/gif/webp/bmp)，让模型**真的看到这张图**。\n"
-        "图片不作为本工具的回包内容，而是作为一条特殊 user 消息的图片输入加入对话历史，"
-        "模型在下一轮直接看图。工具回包只是一句确认(不含图片字节)。\n"
-        "⚠ 只能用在本模型支持图片输入(vision)时；文件必须在工作区/授信可读目录内，单个文件上限 5MB。";
+        "把图片交给模型看(下一轮直接看图); 工具回包只有一句确认, 不含图片数据。"
+        "要求模型支持 vision，单个文件上限 5MB。";
     def.parameters.push_back(makeParam("path", ParamType::String, "图片路径，相对工作区或绝对路径"));
     def.required_parameters.push_back("path");
     setToolDefine(def);
@@ -1326,8 +1315,8 @@ JZWriteFileTool::JZWriteFileTool()
 {
     ToolDefine def;
     def.name = "write_file";
-    def.description = "创建文件，或整文件覆盖写入（完全重写，局部修改请用 modify_file）。" \
-                      "content 为文件的完整内容；已存在文件会被整体替换。父目录不存在会自动创建。";
+    def.description = "写文件（新建或整份覆盖；父目录自动创建）。" \
+                      "局部修改用 modify_file；大文件先写第一段再用 append_file 续写。";
     def.parameters.push_back(makeParam("path", ParamType::String, "相对工作区或绝对路径"));
     def.parameters.push_back(makeParam("content", ParamType::String, "文件的完整内容（会整体覆盖旧文件）"));
     def.required_parameters.push_back("path");
@@ -1411,9 +1400,7 @@ JZAppendFileTool::JZAppendFileTool()
 {
     ToolDefine def;
     def.name = "append_file";
-    def.description = "向文件末尾追加内容（不覆盖原内容）。文件不存在会自动创建。"
-                      "大文件建议先用 write_file 写第一段，再用 append_file 分段追加，"
-                      "避免单次生成过大的 JSON 参数被截断。";
+    def.description = "向文件末尾追加内容（不覆盖原内容，文件不存在则创建）。";
     def.parameters.push_back(makeParam("path", ParamType::String, "相对工作区或绝对路径"));
     def.parameters.push_back(makeParam("content", ParamType::String, "要追加到文件末尾的文本"));
     def.required_parameters.push_back("path");
@@ -1509,11 +1496,8 @@ JZModifyFileTool::JZModifyFileTool()
     ToolDefine def;
     def.name = "modify_file";
     def.description =
-        "对已有文件做局部片段精确替换（不动其它内容）。\n"
-        "old_str 必须非空，且**默认要求唯一匹配**文件里的原文并替换为 new_str"
-        "(匹配到多处会报错, 这时请补上上下文使它唯一, 或者设 replace_all=true)。\n"
-        "整文件写入 / 新建文件请用 write_file；本工具只做片段级修改。\n"
-        "改代码务必先看清原文: 空格、缩进必须完全一致; 换行 CRLF/LF 等价(内部按文本语义匹配)。";
+        "局部片段精确替换（不动其它内容）。old_str **默认要求唯一匹配**，匹配到多处会报错"
+        "（补上下文或设 replace_all=true）。整文件写入用 write_file，不要用 sed。";
     def.parameters.push_back(makeParam("path", ParamType::String, "文件路径(相对工作区或绝对路径)"));
     def.parameters.push_back(makeParam("old_str", ParamType::String,
                                        "要被替换掉的原文(必须非空; 整文件写入请改用 write_file)"));
@@ -1724,11 +1708,7 @@ JZGetDateTimeTool::JZGetDateTimeTool()
 {
     ToolDefine def;
     def.name = "get_datetime";
-    def.description = "获取当前的日期和时间。模型在需要“今天 / 现在 / 星期几”这类信息时，"
-                      "应优先调用本工具而不是依赖自身训练数据中的时间。"
-                      "默认返回结构化 JSON（含 date/time/weekday/timestamp/datetime 字段）；"
-                      "也可传 format 用 strftime 风格字符串（如 \"%Y-%m-%d %H:%M:%S\"）自定义输出。"
-                      "utc=true 时返回 UTC 时间而非本地时间。";
+    def.description = "当前日期时间。需要\"今天 / 现在 / 星期几\"时用它，不要依赖训练数据里的时间。";
     def.parameters.push_back(makeParam("format", ParamType::String,
         "自定义输出格式（strftime 风格，如 \"%Y-%m-%d %H:%M:%S\"）。"
         "留空则返回包含 date/time/weekday/timestamp/datetime 的结构化 JSON。"));
@@ -1739,31 +1719,40 @@ JZGetDateTimeTool::JZGetDateTimeTool()
 
 void JZGetDateTimeTool::call(const ToolCall &params)
 {
-    bool utc = params.params.get("utc", false).asBool();
-    string fmt = str_trimmed(params.params.get("format", "").asString());
+    const bool utc = params.params.get("utc", false).asBool();
+    const string fmt = str_trimmed(params.params.get("format", "").asString());
 
-    time_t t = time(nullptr);
-    struct tm tm_buf;
-    if (utc)
-    {
-#ifdef _WIN32
-        gmtime_s(&tm_buf, &t);
-#else
-        gmtime_r(&t, &tm_buf);
-#endif
-    }
-    else
-    {
-#ifdef _WIN32
-        localtime_s(&tm_buf, &t);
-#else
-        localtime_r(&t, &tm_buf);
-#endif
-    }
+    // 一律走 JZDateTime: utc=true 给 JZTimeZone::utc(), 否则本地档。
+    // 原来这里是 time(nullptr) + gmtime_s/localtime_s 双分支 + strftime,
+    // 现在平台差异都收在 JZDateTime 里了。
+    const int64_t nowMs = JZDateTime::currentMSecsSinceEpoch();
+    const JZDateTime now = JZDateTime::fromMSecsSinceEpoch(
+        nowMs, utc ? JZTimeZone::utc() : JZTimeZone::local());
 
-    // 自定义格式：直接返回 strftime 结果（单行）
+    // 自定义格式：对外契约是 strftime 风格("%Y-%m-%d %H:%M:%S"), 所以这里
+    // 保留 strftime —— 它是**工具参数**, 不是框架内部的格式串。
+    // tm 从 toString 的中间产物拿不到, 所以直接用 C 的 localtime/gmtime
+    // (JZDateTime 没暴露 tm, 要暴露就等于把平台差异又撒出来了)。
     if (!fmt.empty())
     {
+        const time_t t = (time_t)(nowMs / 1000);
+        struct tm tm_buf;
+        if (utc)
+        {
+#ifdef _WIN32
+            gmtime_s(&tm_buf, &t);
+#else
+            gmtime_r(&t, &tm_buf);
+#endif
+        }
+        else
+        {
+#ifdef _WIN32
+            localtime_s(&tm_buf, &t);
+#else
+            localtime_r(&t, &tm_buf);
+#endif
+        }
         char buf[256] = {0};
         strftime(buf, sizeof(buf), fmt.c_str(), &tm_buf);
         finish(params, true, string(buf));
@@ -1771,20 +1760,16 @@ void JZGetDateTimeTool::call(const ToolCall &params)
     }
 
     // 默认：结构化 JSON
-    char dateBuf[32] = {0}, timeBuf[32] = {0}, isoBuf[64] = {0};
-    strftime(dateBuf, sizeof(dateBuf), "%Y-%m-%d", &tm_buf);
-    strftime(timeBuf, sizeof(timeBuf), "%H:%M:%S", &tm_buf);
-    strftime(isoBuf, sizeof(isoBuf), "%Y-%m-%dT%H:%M:%S", &tm_buf);
-    // 星期：本地化中文（tm_wday 0=周日）
-    static const char *kWeekday[] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
-    int wd = tm_buf.tm_wday % 7;
-
     Json::Value root;
-    root["date"] = dateBuf;
-    root["time"] = timeBuf;
-    root["weekday"] = kWeekday[wd];
-    root["timestamp"] = (Json::Int64)t;
-    root["datetime"] = isoBuf;
+    root["date"]     = now.toString("yyyy-MM-dd");
+    root["time"]     = now.toString("HH:mm:ss");
+    root["datetime"] = now.toString("yyyy-MM-ddTHH:mm:ss");
+    // 星期：本地化中文。dayOfWeek() 是 Qt 口径(1=周一…7=周日), 所以周日=7。
+    static const char *kWeekday[] = {"星期一", "星期二", "星期三", "星期四",
+                                     "星期五", "星期六", "星期日"};
+    const int wday = now.dayOfWeek();                  // 1..7
+    root["weekday"] = kWeekday[(wday >= 1 && wday <= 7) ? wday - 1 : 0];
+    root["timestamp"] = (Json::Int64)(nowMs / 1000);
     Json::FastWriter writer;
     finish(params, true, writer.write(root));
 }
@@ -1919,731 +1904,3 @@ bool splitCommandStrict(const string &cmd, vector<string> &argv, string &error)
         argv.push_back(cur);
     return true;
 }
-
-// ==================== JZWebSearchTool ====================
-// 查询词 URL 编码（application/x-www-form-urlencoded 风格）
-static string urlEncodeQuery(const string &s)
-{
-    static const char *hex = "0123456789ABCDEF";
-    string out;
-    for (unsigned char c : s)
-    {
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.' || c == '~')
-            out.push_back((char)c);
-        else if (c == ' ')
-            out.push_back('+');
-        else
-        {
-            out.push_back('%');
-            out.push_back(hex[c >> 4]);
-            out.push_back(hex[c & 0xF]);
-        }
-    }
-    return out;
-}
-
-// 在 JSON 对象里按多个候选 key 取第一个非空字符串
-static string searchField(const Json::Value &obj, const std::vector<string> &keys)
-{
-    for (const auto &k : keys)
-    {
-        if (obj.isMember(k) && obj[k].isString())
-        {
-            string v = obj[k].asString();
-            if (!v.empty())
-                return v;
-        }
-    }
-    return string();
-}
-
-// 接近浏览器的 UA，提高无 key 网页搜索接口的放行率
-static const char *kSearchUserAgent =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0 Safari/537.36";
-
-// 全量替换子串（from 为空时原样返回）
-static void replaceAllStr(string &s, const string &from, const string &to)
-{
-    if (from.empty())
-        return;
-    size_t pos = 0;
-    while ((pos = s.find(from, pos)) != string::npos)
-    {
-        s.replace(pos, from.size(), to);
-        pos += to.size();
-    }
-}
-
-// HTML 实体反转义（注意 &amp; 最后替换，避免二次转义）
-static string htmlUnescapeStr(const string &s)
-{
-    string out = s;
-    replaceAllStr(out, "&lt;", "<");
-    replaceAllStr(out, "&gt;", ">");
-    replaceAllStr(out, "&quot;", "\"");
-    replaceAllStr(out, "&apos;", "'");
-    replaceAllStr(out, "&#39;", "'");
-    replaceAllStr(out, "&#x27;", "'");
-    replaceAllStr(out, "&nbsp;", " ");
-    replaceAllStr(out, "&amp;", "&");
-    return out;
-}
-
-// 去掉 HTML 标签并按空白折叠（description 片段用）
-static string stripHtmlTags(const string &s)
-{
-    string out;
-    out.reserve(s.size());
-    bool inTag = false;
-    for (unsigned char c : s)
-    {
-        if (c == '<')
-            inTag = true;
-        else if (c == '>')
-            inTag = false;
-        else if (!inTag)
-            out.push_back((char)c);
-    }
-    string folded;
-    folded.reserve(out.size());
-    bool prevSpace = false;
-    for (unsigned char c : out)
-    {
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
-        {
-            if (!prevSpace)
-                folded.push_back(' ');
-            prevSpace = true;
-        }
-        else
-        {
-            folded.push_back((char)c);
-            prevSpace = false;
-        }
-    }
-    return str_trimmed(folded);
-}
-
-// 取 <tag>..</tag> 的内容（无属性元素；支持 <![CDATA[ .. ]]>）
-static string rssTagContent(const string &xml, const string &tag)
-{
-    string open = "<" + tag + ">";
-    string close = "</" + tag + ">";
-    size_t b = xml.find(open);
-    if (b == string::npos)
-        return string();
-    b += open.size();
-    size_t e = xml.find(close, b);
-    if (e == string::npos)
-        return string();
-    string v = xml.substr(b, e - b);
-    const string CD = "<![CDATA[";
-    if (v.find(CD) == 0 && v.size() >= CD.size() + 3 && v.rfind("]]>") == v.size() - 3)
-        v = v.substr(CD.size(), v.size() - CD.size() - 3);
-    return v;
-}
-
-// 是否 RSS/Atom 类 XML（含 <rss> 或 <feed>）
-static bool looksRssFeed(const string &body)
-{
-    return body.find("<rss") != string::npos || body.find("<feed") != string::npos;
-}
-
-// 从 RSS/Atom body 里收集 <item>/<entry> 结果（与 JSON 源共用输出格式）
-static void collectRssResults(const string &body, vector<string> &out)
-{
-    size_t pos = 0;
-    while (pos < body.size())
-    {
-        size_t itemBeg = body.find("<item", pos);
-        if (itemBeg == string::npos)
-            break;
-        size_t itemEnd = body.find("</item>", itemBeg);
-        if (itemEnd == string::npos)
-            break;
-        string block = body.substr(itemBeg, itemEnd - itemBeg);
-        pos = itemEnd + 7;
-
-        string title = htmlUnescapeStr(rssTagContent(block, "title"));
-        string link  = htmlUnescapeStr(rssTagContent(block, "link"));
-        string desc  = stripHtmlTags(htmlUnescapeStr(rssTagContent(block, "description")));
-        if (title.empty() && link.empty() && desc.empty())
-            continue;
-
-        string line;
-        if (!title.empty())
-            line += title + "\n";
-        if (!link.empty())
-            line += "  " + link + "\n";
-        if (!desc.empty())
-            line += "  " + desc + "\n";
-        if (!line.empty())
-            out.push_back(line);
-    }
-}
-
-// 把收集到的条目拼成最终返回文本（0 条时给出友好提示）
-static string formatSearchResults(const vector<string> &results, int num)
-{
-    if (results.empty())
-        return "未从搜索服务获取到结果（可能无匹配，或服务返回了空列表）。";
-
-    int n = min(num, (int)results.size());
-    string text = "网络搜索结果（共 " + to_string(results.size()) + " 条，以下展示前 " +
-                  to_string(n) + " 条）:\n";
-    for (int i = 0; i < n; i++)
-        text += to_string(i + 1) + ". " + results[i] + "\n";
-    return text;
-}
-
-// 从 JSON 数组里收集条目（兼容数组 / results / RelatedTopics 结构，DuckDuckGo 特判 Topics 嵌套）
-static void collectJsonResults(const Json::Value &arr, vector<string> &out)
-{
-    for (int i = 0; i < (int)arr.size(); i++)
-    {
-        const Json::Value &it = arr[i];
-        if (!it.isObject())
-            continue;
-
-        // DuckDuckGo 的 RelatedTopics 里还嵌套了 Topics，跳过只有子列表的项
-        if (it.isMember("Topics") && it["Topics"].isArray() && !it.isMember("FirstURL") && !it.isMember("Text"))
-            continue;
-
-        string title   = searchField(it, {"title", "Title", "heading", "result"});
-        string url     = searchField(it, {"url", "URL", "href", "link", "FirstURL"});
-        string snippet = searchField(it, {"content", "snippet", "summary", "description", "body", "Text"});
-        if (title.empty() && !snippet.empty())
-        {
-            // DuckDuckGo RelatedTopics.Text 形如 "标题 - 摘要"
-            size_t dash = snippet.find(" - ");
-            if (dash != string::npos)
-            {
-                title = snippet.substr(0, dash);
-                snippet = snippet.substr(dash + 3);
-            }
-            else
-                title = "(无标题)";
-        }
-        if (url.empty() && title.empty())
-            continue;
-
-        string line;
-        if (!title.empty())
-            line += title + "\n";
-        if (!url.empty())
-            line += "  " + url + "\n";
-        if (!snippet.empty())
-            line += "  " + snippet + "\n";
-        if (!line.empty())
-            out.push_back(line);
-    }
-}
-
-JZWebSearchTool::JZWebSearchTool()
-{
-    ToolDefine def;
-    def.name = "web_search";
-    def.description = "联网搜索：给定查询词，返回若干条网页搜索结果（标题、链接、摘要）。" \
-                      "适合查找官方文档、API 用法、报错原因、第三方库等需要实时信息的问题。" \
-                      "query 要用**短关键词**（例如「深圳 天气」「cmake install prefix」），" \
-                      "不要写完整问句——搜索引擎会忽略问句的后半句，只按第一个实体返回。";
-    def.parameters.push_back(makeParam("query", ParamType::String, "搜索关键词"));
-    def.parameters.push_back(makeParam("num_results", ParamType::Number, "返回几条结果，默认 5，最多 20"));
-    def.required_parameters.push_back("query");
-    setToolDefine(def);
-    // 搜索源只由调用方 setSearchUrlTemplate 注入（server 的 search.sources 或独立运行的 network.searchUrl）；
-    // 没配置就是空，不回退到硬编码默认源。
-}
-
-void JZWebSearchTool::setSearchUrlTemplate(const string &urlTemplate)
-{
-    m_searchUrlTemplate = urlTemplate;
-}
-
-void JZWebSearchTool::setBasicAuth(const string &user, const string &password)
-{
-    if (user.empty() && password.empty())
-    {
-        m_authHeader.clear();
-        return;
-    }
-    const string cred = user + ":" + password;
-    const JZByteArray b64 = JZByteArray(cred.data(), (int64_t)cred.size()).toBase64();
-    m_authHeader = "Basic " + string(b64.constData(), (size_t)b64.size());
-}
-
-void JZWebSearchTool::setNetworkAccessManager(JZNetworkAccessManager *net)
-{
-    m_net = net;
-}
-
-void JZWebSearchTool::call(const ToolCall &params)
-{
-    string query = str_trimmed(params.params.get("query", "").asString());
-    if (query.empty())
-    {
-        finish(params, false, "参数 query 不能为空");
-        return;
-    }
-    int num = params.params.get("num_results", 5).asInt();
-    if (num < 1)
-        num = 5;
-    if (num > 20)
-        num = 20;
-
-    if (m_searchUrlTemplate.empty())
-    {
-        finish(params, false, "未配置 web_search 搜索源：请在 server 的 config.json 配 search.sources"
-               "（独立运行时配 cli 的 network.searchUrl）");
-        return;
-    }
-    // ⚠ 这些状态放在**本次调用的 ctx** 里，不放成员变量 —— 同一工具会被并行调用(模型一轮里
-    //   可能同时发多个查询)，共享成员会互相覆盖(见头文件 SearchCall 的说明)。
-    auto ctx = std::make_shared<SearchCall>();
-    ctx->ctxId = ++m_ctxIdGen;
-    ctx->call = params;
-    ctx->query = query;
-    ctx->num = num;
-    ctx->queue.push_back(m_searchUrlTemplate);
-    m_calls[ctx->ctxId] = ctx;
-
-    runNextSearch(ctx);
-}
-
-// 取消某次调用：只关掉它自己的在途请求（别的调用/别的源不受影响）
-void JZWebSearchTool::cancel(const std::string &id)
-{
-    for (auto it = m_calls.begin(); it != m_calls.end(); ++it)
-    {
-        if (it->second->call.id != id)
-            continue;
-        auto ctx = it->second;
-        m_calls.erase(it);
-        if (ctx->reply)
-        {
-            auto reply = ctx->reply;
-            ctx->reply = nullptr;
-            reply->close();
-        }
-        return;
-    }
-    JZCodeTool::cancel(id);
-}
-
-void JZWebSearchTool::finishSearch(const std::shared_ptr<SearchCall> &ctx, bool ok, const std::string &text)
-{
-    finish(ctx->call, ok, text);
-    m_calls.erase(ctx->ctxId);   // 本次调用结束, 摘掉上下文
-}
-
-void JZWebSearchTool::runNextSearch(const std::shared_ptr<SearchCall> &ctx)
-{
-    if (ctx->queue.empty())
-    {
-        string detail = ctx->errors.empty() ? string() : ("\n各源失败详情:\n" + ctx->errors);
-        finishSearch(ctx, false, "网络搜索失败: 候选搜索源均不可用。"
-               "请在 server 的 config.json 配 search.sources（独立运行时配 cli 的 network.searchUrl，返回 JSON 或 RSS）。" + detail);
-        return;
-    }
-
-    string url = ctx->queue.front();
-    ctx->queue.erase(ctx->queue.begin());
-    ctx->currentUrl = url;
-
-    // 展开 {q} 占位符：**传原始文本，不预编码**。
-    // JZUrl 会对 query 值统一做一次 urlEncode（见 JZUrlQuery::toString），
-    // 若这里先编码成 %E6%B7%B1，JZUrl 会把 '%' 再编码成 %25 ⇒ 服务端收到的是字面
-    // "%E6%B7%B1..." 串，查询完全失效（必应会返回一批随机热点结果，看着像"源降级"）。
-    // 2026-11-12 实测：这就是"搜索结果与查询无关"的真正原因。
-    // 只清掉会破坏 query 结构的字符（搜索场景下它们等价于空白）。
-    string enc;
-    enc.reserve(ctx->query.size());
-    for (char c : ctx->query)
-    {
-        if (c == '&' || c == '=' || c == '#' || c == '?' || c == '%' || c == '+')
-            enc.push_back(' ');
-        else
-            enc.push_back(c);
-    }
-    enc = str_trimmed(enc);
-    for (;;)
-    {
-        size_t pos = url.find("{q}");
-        if (pos == string::npos)
-            break;
-        url.replace(pos, 3, enc);
-    }
-    // {n} = 本次模型要的条数（自建服务按它控制返回条数）
-    replaceAllStr(url, "{n}", to_string(ctx->num));
-
-    // 共享管理器必须由调用方注入（setNetworkAccessManager），未注入属于非法使用
-    JZ_ASSERT(m_net);
-
-    JZNetworkRequest req(url);
-    if (!m_authHeader.empty())
-        req.setRawHeader("Authorization", m_authHeader);
-    req.setHeader(JZNetworkRequest::UserAgentHeader, kSearchUserAgent);
-    // 必应按 Accept-Language 决定结果语言；不带时中文查询也可能返回英文/无关结果
-    req.setRawHeader("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-    // 浏览器会带的常规头：必应的 bot 检测会看这几个，缺了容易拿到"随机热点结果"
-    req.setHeader(JZNetworkRequest::AcceptHeader,
-                  "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-    req.setRawHeader("Accept-Encoding", "gzip, deflate");
-    req.setRawHeader("Upgrade-Insecure-Requests", "1");
-    req.setRawHeader("Sec-Fetch-Dest", "document");
-    req.setRawHeader("Sec-Fetch-Mode", "navigate");
-    req.setRawHeader("Sec-Fetch-Site", "none");
-    req.setRawHeader("Sec-Fetch-User", "?1");
-    JZNetworkReply *reply = m_net->get(req);
-    if (!reply)
-    {
-        failOverSearch(ctx, ctx->currentUrl + ": 创建网络请求失败");
-        return;
-    }
-    // 本调用独占这条请求：并行调用各有各的 ctx->reply，谁也不取消谁（旧实现是共享 m_reply +
-    // "新调用 close 掉上一次"，并发时会把对方的结果吃掉）
-    ctx->reply = reply;
-
-    // 单源 15s 超时：超时按失败处理，自动切到下一个候选源
-    // 重定向策略必须显式放宽：必应对 www.bing.com 的搜索请求会 **302 到 cn.bing.com(跨主机)**，
-    // 默认策略是 SameOrigin(JZNetworkReply 构造)，**不会跟随** ⇒ 拿到的只是 302 的 HTML 占位页，
-    // 而 parseSearch 只认 JSON / RSS ⇒ 一律判"返回内容无法识别" ⇒ 队列里只剩这一个源就报
-    // "候选搜索源均不可用"。这里与 web_fetch(下面同类位置) 对齐：允许跨主机跳转，上限 5 跳。
-    reply->setFollowRedirects(true);
-    reply->setRedirectPolicy(JZNetworkReply::AllAllowed);
-    reply->setMaxRedirects(5);
-    reply->setTimeOut(15000);
-    connect(&reply->sigFinished, this, [this, ctx, reply]()
-    {
-        if (ctx->reply != reply)   // 本次调用已被取消 / 已换到下一个源：忽略这条旧回调
-            return;
-        ctx->reply = nullptr;
-        handleReply(ctx, reply);
-    });
-}
-
-void JZWebSearchTool::failOverSearch(const std::shared_ptr<SearchCall> &ctx, const string &reason)
-{
-    if (!ctx->errors.empty())
-        ctx->errors += "\n";
-    ctx->errors += reason;
-    runNextSearch(ctx);
-}
-
-void JZWebSearchTool::handleReply(const std::shared_ptr<SearchCall> &ctx, JZNetworkReply *reply)
-{
-    JZNetworkReply::NetworkError err = reply->error();
-    const int code = reply->httpStatusCode();
-    if (err != JZNetworkReply::NoError && err != JZNetworkReply::None)
-    {
-        // 非 2xx 时 JZNetworkReply 先报 HttpError, 不会走到下面的状态码分支;
-        // 响应体里可能带自建源的 {"error": "..."} 原因, 读出来一起报, 别只显示 HttpError 503。
-        string detail = reply->errorString();
-        if (code >= 400)
-        {
-            Json::Value errRoot;
-            Json::Reader errReader;
-            const string errBody = str_fromUtf8(reply->readAll());
-            if (errReader.parse(errBody, errRoot) && errRoot.isObject() &&
-                errRoot.isMember("error") && errRoot["error"].isString() &&
-                !errRoot["error"].asString().empty())
-                detail += " " + errRoot["error"].asString();
-        }
-        failOverSearch(ctx, ctx->currentUrl + ": " + detail);
-        return;
-    }
-    if (code < 200 || code >= 300)
-    {
-        string extra = (code == 0) ? "（无法连接，请检查网络/代理设置）" : string();
-        if (code != 0)
-        {
-            // 自建搜索源在上游被反爬时会回 503 + {"error": "上游反爬挑战..."},
-            // 把原因带出来, 避免只报 HTTP 503 看不出根因。
-            Json::Value errRoot;
-            Json::Reader errReader;
-            const string errBody = str_fromUtf8(reply->readAll());
-            if (errReader.parse(errBody, errRoot) && errRoot.isObject() &&
-                errRoot.isMember("error") && errRoot["error"].isString())
-                extra = " " + errRoot["error"].asString();
-        }
-        failOverSearch(ctx, ctx->currentUrl + ": HTTP " + to_string(code) + extra);
-        return;
-    }
-
-    string body = str_fromUtf8(reply->readAll());
-    parseSearch(ctx, body);
-}
-
-void JZWebSearchTool::parseSearch(const std::shared_ptr<SearchCall> &ctx, const string &body)
-{
-    vector<string> results;
-
-    // 收尾：解析出来了就当成功返回。
-    // ⚠ 这里**不做相关性启发式判断**（曾经按"查询词是否出现在结果里"判源降级，实测两头挨骂：
-    //   「深圳 明天 天气 温度」命中"深圳"就放行、返回深圳市百科；「深圳天气 11月13日 预报 温度」
-    //   因整串词不常见被判无关而误报不可用）。真正的失败信号是硬错误：连接失败 / 非 2xx /
-    //   验证页 / 解析不出条目（见 handleReply 与本函数末尾的 failOverSearch），那些才该报错。
-    //   结果与查询的相关程度交给模型自己看标题判断。
-    // ---------- JSON 源（数组 / results / RelatedTopics） ----------
-    string trimmed = str_trimmed(body);
-    if (!trimmed.empty() && (trimmed[0] == '{' || trimmed[0] == '['))
-    {
-        Json::Value root;
-        Json::Reader reader;
-        if (reader.parse(body, root))
-        {
-            const Json::Value *arr = nullptr;
-            if (root.isArray())
-                arr = &root;
-            else if (root.isObject())
-            {
-                if (root.isMember("results") && root["results"].isArray())
-                    arr = &root["results"];
-                else if (root.isMember("RelatedTopics") && root["RelatedTopics"].isArray())
-                    arr = &root["RelatedTopics"];
-            }
-            if (arr)
-            {
-                collectJsonResults(*arr, results);
-                // 源显式回 error 且无结果（如 200 + {"error": "...", "results": []}）：
-                // 按失败处理, 不让模型把"源被限流"误当成"关键词无匹配"。
-                if (results.empty() && root.isObject() && root.isMember("error") &&
-                    root["error"].isString() && !root["error"].asString().empty())
-                {
-                    failOverSearch(ctx, ctx->currentUrl + ": " + root["error"].asString());
-                    return;
-                }
-                finishSearch(ctx, true, formatSearchResults(results, ctx->num));
-                return;
-            }
-        }
-    }
-
-    // ---------- RSS/Atom 源（如必应 format=rss / 自建 RSS 服务） ----------
-    if (looksRssFeed(body))
-    {
-        collectRssResults(body, results);
-        finishSearch(ctx, true, formatSearchResults(results, ctx->num));
-        return;
-    }
-
-    // ---------- 无法识别（可能是登录页 / 验证码页 / 错误页）：回退下一个候选源 ----------
-    // 必应限流/验证页就是走到这里：200 + 一个几 KB 的提示页，解析不出 <item>。
-    string snippet = body.size() > 300 ? body.substr(0, 300) : body;
-    failOverSearch(ctx, ctx->currentUrl + ": 返回内容无法识别（非 JSON/RSS，前 300 字符: " + snippet + "）");
-}
-
-// ==================== JZWebFetchTool ====================
-// 把一段响应字节按声明的字符集转成 UTF-8：
-//   - utf-8 / 未声明：直接按 UTF-8 解码
-//   - 其它（gbk / gb2312 / big5 等）：经 str_local_to_utf8 按系统本地代码页转 UTF-8
-//     （中文系统本地代码页为 936，可正确解 gbk；非中文系统为尽力而为）
-// 注：本文件包含 JZAgentTool.h（其枚举已改为 enum class ParamType::Boolean，原先与 <winnt.h>
-//     的 BOOLEAN 冲突已消除）；这里仍复用 JZStd 的 str_local_to_utf8（windows 调用在独立 TU）。
-static string fetchDecode(const JZByteArray &body, const string &charset)
-{
-    int n = body.size();
-    if (n == 0)
-        return string();
-
-    string lower = charset;
-    for (char &c : lower)
-        c = (char)::tolower((unsigned char)c);
-
-    bool utf8 = lower.empty() || lower.find("utf-8") != string::npos ||
-                lower.find("utf8") != string::npos;
-    if (utf8)
-        return str_fromUtf8(JZByteArray(body.data(), n));
-
-    // 非 UTF-8：按系统本地代码页尽力转换（中文系统可正确解 gbk）
-    string local((const char *)body.data(), n);
-    return str_local_to_utf8(local);
-}
-
-JZWebFetchTool::JZWebFetchTool()
-{
-    ToolDefine def;
-    def.name = "web_fetch";
-    def.description = "抓取指定网页的正文并以纯文本返回，用于获取搜索结果中某条链接的详细内容、" \
-                      "官方文档、API 说明等。返回的是网页转换后的纯文本（已按 max_chars 截断），" \
-                      "不是原始 HTML。仅支持 http/https。";
-    def.parameters.push_back(makeParam("url", ParamType::String, "要抓取的网页 URL（http/https）"));
-    def.parameters.push_back(makeParam("max_chars", ParamType::Number, "返回正文的最大字符数，默认 20000，最多 200000"));
-    def.required_parameters.push_back("url");
-    setToolDefine(def);
-}
-
-void JZWebFetchTool::setNetworkAccessManager(JZNetworkAccessManager *net)
-{
-    m_net = net;
-}
-
-void JZWebFetchTool::call(const ToolCall &params)
-{
-    string url = str_trimmed(params.params.get("url", "").asString());
-    if (url.empty())
-    {
-        finish(params, false, "参数 url 不能为空");
-        return;
-    }
-
-    JZUrl u(url);
-    if (!u.isValid())
-    {
-        finish(params, false, "url:\"" + url + "\" 无效");
-        return;
-    }
-
-    string scheme = u.scheme();
-    for (char &c : scheme) c = (char)::tolower((unsigned char)c);
-    if (scheme != "http" && scheme != "https")
-    {
-        finish(params, false, "仅支持 http/https 链接，不支持: " + (scheme.empty() ? "(无协议)" : scheme));
-        return;
-    }
-
-    int maxChars = params.params.get("max_chars", 20000).asInt();
-    if (maxChars < 500) maxChars = 500;
-    if (maxChars > 200000) maxChars = 200000;
-
-    // 每次调用一份上下文（并行安全）。⚠ 以前这里是"取消上一次仍在进行中的请求"：
-    //   模型一轮里并发抓多个链接时，后一个会把前一个的请求 close 掉 ⇒ 前一个的结果丢了
-    //   ⇒ agent 一直等它 ⇒ 整轮停住。现在各调用各有各的 ctx/reply, 谁也不取消谁。
-    auto ctx = std::make_shared<FetchCall>();
-    ctx->ctxId = ++m_ctxIdGen;
-    ctx->call = params;
-    ctx->maxChars = maxChars;
-    m_calls[ctx->ctxId] = ctx;
-
-    // 共享管理器必须由调用方注入（setNetworkAccessManager），未注入属于非法使用
-    JZ_ASSERT(m_net);
-
-    JZNetworkRequest req(url);
-    req.setHeader(JZNetworkRequest::UserAgentHeader, "JZCodeAgent/1.0");
-    req.setHeader(JZNetworkRequest::AcceptHeader, "text/html,application/xhtml+xml,application/xml,text/plain;q=0.9,*/*;q=0.8");
-
-    JZNetworkReply *reply = m_net->get(req);
-    if (!reply)
-    {
-        finishFetch(ctx, false, "创建网络请求失败");
-        return;
-    }
-    ctx->reply = reply;
-    reply->setFollowRedirects(true);
-    reply->setRedirectPolicy(JZNetworkReply::AllAllowed);
-    reply->setMaxRedirects(5);
-    reply->setTimeOut(30000);
-
-    connect(&reply->sigFinished, this, [this, ctx, reply]()
-    {
-        if (ctx->reply != reply)   // 本次调用已被取消：忽略这条旧回调
-            return;
-        ctx->reply = nullptr;
-        handleReply(ctx, reply);
-    });
-}
-
-// 取消某次调用：只关掉它自己的在途请求
-void JZWebFetchTool::cancel(const std::string &id)
-{
-    for (auto it = m_calls.begin(); it != m_calls.end(); ++it)
-    {
-        if (it->second->call.id != id)
-            continue;
-        auto ctx = it->second;
-        m_calls.erase(it);
-        if (ctx->reply)
-        {
-            auto reply = ctx->reply;
-            ctx->reply = nullptr;
-            reply->close();
-        }
-        return;
-    }
-    JZCodeTool::cancel(id);
-}
-
-void JZWebFetchTool::finishFetch(const std::shared_ptr<FetchCall> &ctx, bool ok, const std::string &text)
-{
-    finish(ctx->call, ok, text);
-    m_calls.erase(ctx->ctxId);
-}
-
-void JZWebFetchTool::handleReply(const std::shared_ptr<FetchCall> &ctx, JZNetworkReply *reply)
-{
-    JZNetworkReply::NetworkError err = reply->error();
-    if (err != JZNetworkReply::NoError && err != JZNetworkReply::None)
-    {
-        finishFetch(ctx, false, "网页抓取失败: " + reply->errorString());
-        return;
-    }
-    int code = reply->httpStatusCode();
-    if (code < 200 || code >= 300)
-    {
-        finishFetch(ctx, false, "网页返回 HTTP " + to_string(code) +
-               (code == 0 ? "（无法连接，请检查网络/代理设置）" : string()));
-        return;
-    }
-
-    string ctype = reply->header("content-type");
-    string mime = ctype;
-    size_t sc = mime.find(';');
-    if (sc != string::npos)
-        mime = mime.substr(0, sc);
-    for (char &c : mime) c = (char)::tolower((unsigned char)c);
-
-    if (!mime.empty())
-    {
-        bool binary = mime.find("image/") == 0 || mime.find("audio/") == 0 ||
-                      mime.find("video/") == 0 || mime == "application/pdf" ||
-                      mime == "application/zip" || mime == "application/octet-stream" ||
-                      mime.find("font/") == 0;
-        if (binary)
-        {
-            finishFetch(ctx, false, "不支持抓取该类型的资源: " + mime);
-            return;
-        }
-    }
-
-    JZByteArray raw = reply->readAll();
-    const int kMaxRaw = 5 * 1024 * 1024;   // 5MB 上限，避免大文件撑爆内存
-    if (raw.size() > kMaxRaw)
-        raw = raw.left(kMaxRaw);
-
-    // 取 charset（去除首尾引号）
-    string charset;
-    size_t cpos = ctype.find("charset=");
-    if (cpos != string::npos)
-        charset = ctype.substr(cpos + 8);
-    charset = str_trimmed(charset);
-    if (!charset.empty() && (charset.front() == '"' || charset.front() == '\''))
-        charset = charset.substr(1);
-    if (!charset.empty() && (charset.back() == '"' || charset.back() == '\''))
-        charset.pop_back();
-
-    string text = fetchDecode(raw, charset);
-
-    // 仅对 html/xml 做标签清洗；纯文本/json 等原样返回
-    bool isHtml = mime.find("html") != string::npos ||
-                  mime.find("xml") != string::npos ||
-                  text.find("<!doctype") != string::npos ||
-                  text.find("<html") != string::npos;
-    if (isHtml)
-        text = JZHtmlText::toText(text);   // 清洗实现见 JZHtmlText(注释/script 丢弃 + JZXml 取文本)
-
-    if ((int)text.size() > ctx->maxChars)
-        text = text.substr(0, (size_t)ctx->maxChars);
-
-    if (text.empty())
-    {
-        finishFetch(ctx, true, "页面未解析出可读文本内容（可能是纯脚本页面或需要登录）。");
-        return;
-    }
-
-    string header = "网页正文（来自 " + ctx->call.params.get("url", "").asString() +
-                    "，约 " + to_string(text.size()) + " 字符）:\n";
-    finishFetch(ctx, true, header + text);
-}
-

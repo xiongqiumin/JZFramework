@@ -48,6 +48,53 @@ enum
     HubPack_workspace,                    // server -> cli: 控制台当前工作区(空 = 停止监视)
     HubPack_workspaceFiles,               // cli -> server: 工作区文件变动(合并上报, 尽力而为)
     HubPack_searchConfig,                 // server -> cli: 下发搜索源配置(端点/鉴权), 唯一搜索源真源
+    HubPack_knowledgeReq,                 // cli -> server: knowledge_search / knowledge_fetch 查询知识库
+    HubPack_knowledgeAck,                 // server -> cli: 上述结果
+    HubPack_contextMiss,                  // cli -> server: 增量上下文未命中, 请 server 全量推一次
+    // 追加在末尾: 已有包的编号不要动(两端版本不同会错位)
+    HubPack_verifyTaskReq,                // cli -> server: 为 Goal 验证申请独立子任务 id/上下文
+    HubPack_verifyTaskAck,                // server -> cli: 上述回应(server 分配 taskId/contextId)
+    // 追加在末尾: 同上
+    HubPack_taskStatusReq,                // cli -> server: 查当前任务的状态/进度/子任务(task_status)
+    HubPack_taskStatusAck,                // server -> cli: 上述结果
+    HubPack_taskCancelReq,                // cli -> server: 中止当前这一轮(task_cancel)
+    HubPack_taskCancelAck,                // server -> cli: 上述结果
+    // 追加在末尾: 同上
+    HubPack_chatHistoryReq,               // cli -> server: 翻这个会话的聊天记录(chat_history)
+    HubPack_chatHistoryAck,               // server -> cli: 上述结果(命中的消息列表)
+};
+
+// cli -> server: 翻这个会话的聊天记录(chat_history 工具)。
+// bot 的上下文只有"最近这一代"(隔太久会起新一代), 更早的对话由它按需回查 —— 数据在
+// server 的 chat.db, cli 侧拿不到, 所以与 group_info 同一条 reqId 请求-回包通道。
+class JZHubPackChatHistoryReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    std::string channelId;        // 当前任务的会话(群聊/单聊)
+    int64_t beforeMs = 0;         // <=0 = 从现在往前算; 用 int64_t(不是 long long)对齐 JZDataStream 重载, Linux 下 long!=long long
+    int limit = 30;               // 最多几条
+    std::string keyword;          // 正文模糊过滤(空 = 不过滤)
+    std::string excludeBotId;     // 排除这个 bot 自己的回复(空 = 不排除)
+};
+
+class JZHubPackChatHistoryAck : public JZNetPack
+{
+public:
+    JZHubPackChatHistoryAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    jz_hub::ChatHistoryResult result;
 };
 
 // cli -> server: 上线
@@ -87,6 +134,7 @@ public:
     std::string error;        // ok=false 时给原因(token 不对 / agentId 未登记 / 维护模式)
     bool acceptTasks = true;  // false = 只上报不接任务(维护模式)
     int64_t serverTimeMs = 0;
+    int64_t endpointId = 0;   // endpoints 表分配给这台 cli 的全局路由 id
 };
 
 // cli -> server: 心跳 + 状态快照
@@ -243,6 +291,18 @@ public:
     std::string text;
 };
 
+// cli -> server: 增量上下文(server 只发了 contextId + contextHash, 未发全量历史)在 cli 本地
+// 缓存未命中或 hash 校验不过 —— 不判任务失败, 请 server 退回全量推一次(同 taskId)。
+class JZHubPackContextMiss : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string taskId;
+};
+
 // server -> cli: 打断在跑任务 —— cli 收到后立刻 abortRun(关在途 LLM/工具) + 禁工具 +
 // 用 text 起一个收尾轮(基于当前上下文总结), 不取消任务、不结束会话。
 // 两个触发源共用: 用户语义打断(/stop)与群聊单轮超时; 提示词由 server 下发, cli 不写死。
@@ -393,6 +453,131 @@ public:
     std::string error;
     std::string taskId;        // 子任务 id(受理才有)
     std::string botName;       // 目标 bot 展示名
+};
+
+// cli -> server: 查询知识库(knowledge_search / knowledge_fetch)。
+// 知识库在 server 端(data/knowledge.db), cli 拿不到; 与群信息同一条 reqId 请求-回包通道,
+// **承诺恰好回调一次**(回包 / 超时 / 断线), 工具层靠它回包给模型。
+class JZHubPackKnowledgeReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;        // cli 生成, 回包对应
+    jz_hub::KnowledgeReq body;
+};
+
+class JZHubPackKnowledgeAck : public JZNetPack
+{
+public:
+    JZHubPackKnowledgeAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    jz_hub::KnowledgeResult result;
+};
+
+// cli -> server: Goal 验证申请独立子任务。server 分配 taskId/contextId 并建一条
+// origin=verify 的 TaskRecord, 之后 goal 的上下文/事件都以这个 taskId 上报, 落到独立 ctx。
+// 与 botCallReq 同一套 reqId 请求-回包通道, 承诺恰好回调一次(回包/超时/断线)。
+class JZHubPackVerifyTaskReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;         // cli 生成, 回包对应
+    std::string parentTaskId;  // 所属主任务
+    std::string prompt;        // 验证子任务的展示标题(如「验证：<主任务首句>」)
+};
+
+class JZHubPackVerifyTaskAck : public JZNetPack
+{
+public:
+    JZHubPackVerifyTaskAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    std::string taskId;        // server 分配的验证子任务 id
+    std::string contextId;     // 独立上下文 id
+};
+
+// cli -> server: 查**当前任务**的状态与进度(task_status)。
+// 任务记录/在跑的 run 都在 server 侧, cli 看不到 —— 前台 bot(只路由)也要能回答
+// "那件事做到哪了"。无参数: 查的就是本任务(taskId 由 cli 从任务上下文取)。
+class JZHubPackTaskStatusReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;         // cli 生成, 回包对应
+    std::string taskId;        // 当前任务
+};
+
+// 一条任务的进度快照(状态 + 已产出的正文 + 它派出去的子任务)。
+class JZHubPackTaskStatusAck : public JZNetPack
+{
+public:
+    JZHubPackTaskStatusAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    std::string taskId;
+    std::string state;         // TASK_STATE_* (排队/执行中/已完成/失败/已取消)
+    std::string prompt;        // 这轮在做什么(首句)
+    std::string reply;         // 已产出的正文(可能不完整: 还在跑)
+    std::string childSummary;  // 它派出去的子任务: 每条一行(名字 + 状态 + 首句)
+};
+
+// cli -> server: 中止**当前这一轮**(task_cancel)。
+// mode=stop  硬停(发 TaskCancel, 已产出的正文仍会落成一条消息);
+// mode=steer 语义打断(cli 立刻 abortRun + 禁工具 + 跑一个收尾轮说明进度, 任务不取消)。
+class JZHubPackTaskCancelReq : public JZNetPack
+{
+public:
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    std::string taskId;        // 当前任务
+    std::string mode;          // stop / steer
+    std::string text;          // steer 时插进当前这一轮的话(空 = 用默认收尾提示)
+};
+
+class JZHubPackTaskCancelAck : public JZNetPack
+{
+public:
+    JZHubPackTaskCancelAck();
+
+    virtual int packetType() const;
+    virtual void saveToStream(JZDataStream &s) const;
+    virtual void loadFromStream(JZDataStream &s);
+
+    std::string reqId;
+    bool ok = false;
+    std::string error;
+    std::string mode;          // 回显: 实际执行的是哪一种
 };
 
 // 发包前预检: JZNetPackManager 上限内的包才交给 JZNetClient/JZNetServer 异步提交。

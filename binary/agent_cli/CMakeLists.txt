@@ -28,6 +28,8 @@ add_library(agent_cli_core STATIC
     JZNodeLink.cpp
     JZHubLink.h
     JZHubLink.cpp
+    JZContextCache.h
+    JZContextCache.cpp
     JZCliConfigIO.h
     JZCliConfigIO.cpp
 )

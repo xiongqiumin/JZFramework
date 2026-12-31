@@ -8,7 +8,26 @@
       <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnHostsRefresh" type="button"
         aria-label="刷新" title="刷新">↻</button>
       <button class="jz-btn jz-btn--sm jz-btn--ghost" id="btnHostsMore" type="button"
-        aria-label="Goal" title="Goal">⋯</button>
+        aria-label="更多" title="更多" aria-haspopup="menu" aria-expanded="false">⋯</button>
+      <!-- ⋯ 的菜单: 底部抽屉(sheet), 见 mobile-ui.js::openMoreMenu。
+           ⚠ 以前 ⋯ 直接开 Goal 弹窗 —— 图标是「更多」而内容是「一个功能」, 语义对不上,
+           而且手机隐藏了顶部页头, 退出/管理后台就没有入口了。 -->
+      <div class="m-sheet hidden" id="moreSheet" role="menu" aria-label="更多">
+        <div class="m-sheet__scrim" data-more-close></div>
+        <div class="m-sheet__panel">
+          <div class="m-sheet__hd"><span class="m-sheet__title">更多</span></div>
+          <div class="m-sheet__body">
+            <button class="m-sheet__item" type="button" data-more="goal" role="menuitem">
+              <span class="m-sheet__ic">🎯</span>Goal 目标（持续运行 + verify 验收）</button>
+            <button class="m-sheet__item" type="button" data-more="manage" role="menuitem" hidden>
+              <span class="m-sheet__ic">⚙️</span>管理后台</button>
+            <button class="m-sheet__item" type="button" data-more="user" role="menuitem">
+              <span class="m-sheet__ic">👤</span><span id="moreUserName">当前用户</span></button>
+            <button class="m-sheet__item m-sheet__item--danger" type="button" data-more="logout" role="menuitem">
+              <span class="m-sheet__ic">↩</span>退出登录</button>
+          </div>
+        </div>
+      </div>
     </header>
     <div class="hosts-body" id="hostsList"><div class="jz-empty">加载中…</div></div>
   </section>
@@ -23,10 +42,31 @@
         <div class="cs-head__sub" id="headSub">加载中…</div>
       </div>
       <div class="cs-head__acts" id="headActs"></div>
+      <!-- ＋ 新建: 常用流程是"看完一个任务顺手开新的", 不该逼用户先进 ☰ 历史页。 -->
+      <button class="jz-btn jz-btn--sm jz-btn--ghost m-more" id="btnNewTaskHead" type="button"
+        aria-label="新建任务" title="新建任务">＋</button>
       <button class="jz-btn jz-btn--sm jz-btn--ghost m-more" id="btnHistory" type="button"
         aria-label="历史" title="历史">☰</button>
       <button class="jz-btn jz-btn--sm jz-btn--ghost m-more" id="btnMore" type="button"
-        aria-label="Goal" title="Goal">⋯</button>
+        aria-label="更多" title="更多" aria-haspopup="menu" aria-expanded="false">⋯</button>
+      <!-- 与会话页共用同一个 sheet(#moreSheet), 这里再放一份: 两个 section 各自独立,
+           免得跨 section 找 DOM。开合逻辑在 mobile-ui.js::bindMoreSheet。 -->
+      <div class="m-sheet hidden" id="moreSheet2" role="menu" aria-label="更多">
+        <div class="m-sheet__scrim" data-more-close></div>
+        <div class="m-sheet__panel">
+          <div class="m-sheet__hd"><span class="m-sheet__title">更多</span></div>
+          <div class="m-sheet__body">
+            <button class="m-sheet__item" type="button" data-more="goal" role="menuitem">
+              <span class="m-sheet__ic">🎯</span>Goal 目标（持续运行 + verify 验收）</button>
+            <button class="m-sheet__item" type="button" data-more="manage" role="menuitem" hidden>
+              <span class="m-sheet__ic">⚙️</span>管理后台</button>
+            <button class="m-sheet__item" type="button" data-more="user" role="menuitem">
+              <span class="m-sheet__ic">👤</span><span id="moreUserName2">当前用户</span></button>
+            <button class="m-sheet__item m-sheet__item--danger" type="button" data-more="logout" role="menuitem">
+              <span class="m-sheet__ic">↩</span>退出登录</button>
+          </div>
+        </div>
+      </div>
     </header>
 
     <div class="conn-bar hidden" id="connBar" role="status" aria-live="polite">
@@ -51,10 +91,8 @@
         </button>
       </div>
 
-      <details class="ag-term hidden" id="termBox">
-        <summary>终端（后台命令）<span class="muted" id="termHint"></span></summary>
-        <div class="ag-term__body" id="termList"></div>
-      </details>
+      <!-- 终端面板(后台命令)不在这个文件里: 手机端 loadTerminal() 是空实现,
+           留着就是一个永远打不开的 <details>(死元素)。桌面版 agent.frag.html 才有。 -->
 
       <details class="cs-queue hidden" id="sendQueue">
         <summary>Queue (<span id="sendQueueCount">0</span>)</summary>

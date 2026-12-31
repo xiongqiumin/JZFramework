@@ -25,11 +25,16 @@
 
 #include "JZApplication.h"
 #include "JZCodeTools.h"
+#include "JZWebSearchTool.h"
+#include "JZWebFetchTool.h"
 #include "JZDir.h"
 #include "JZEventLoop.h"
 #include "JZHttpServer.h"
 #include "JZNetworkAccessManager.h"
+#include "JZShell/JZShellAudit.h"
+#include "JZShell/JZShellPolicy.h"
 #include "JZTimer.h"
+#include "JZVirtualTerminalConfig.h"
 #include "json/json.h"
 
 using namespace std;
@@ -46,6 +51,35 @@ static void check(bool ok, const string &what)
 static bool contains(const string &text, const string &needle)
 {
     return text.find(needle) != string::npos;
+}
+
+// 整串是不是合法 UTF-8(不允许末尾留下半个字符)。
+// 用来抓"字节截断切碎多字节字符 ⇒ 落到模型那儿是 U+FFFD 乱码"这类回归。
+static bool isValidUtf8(const string &s)
+{
+    size_t i = 0;
+    while (i < s.size())
+    {
+        const unsigned char c = (unsigned char)s[i];
+        size_t need = 0;
+        if (c < 0x80)
+            need = 1;
+        else if ((c & 0xE0) == 0xC0)
+            need = 2;
+        else if ((c & 0xF0) == 0xE0)
+            need = 3;
+        else if ((c & 0xF8) == 0xF0)
+            need = 4;
+        else
+            return false;                       // 续字节出现在首字节位置 / 非法首字节
+        if (i + need > s.size())
+            return false;                       // 尾部不足一个完整字符
+        for (size_t k = 1; k < need; ++k)
+            if (((unsigned char)s[i + k] & 0xC0) != 0x80)
+                return false;                   // 续字节不合法
+        i += need;
+    }
+    return true;
 }
 
 // test 里的参数要带 \n / 尾随空格 / 引号, 走一遍 JSON 转义再交给工具。
@@ -146,6 +180,73 @@ public:
     }
 };
 
+// 本地 DeepSeek Search API 模拟端: 记录 POST/Bearer/JSON body, 返回 DeepSeek 形状结果
+class DeepSeekSearchHandler : public JZHttpHandler
+{
+public:
+    string auth;
+    string contentType;
+    Json::Value body;
+    int hits = 0;
+
+    void handle(JZHttpServerClient *client, const JZHttpRequest &req) override
+    {
+        hits++;
+        auth = req.header("Authorization");
+        contentType = req.header("Content-Type");
+        Json::Reader reader;
+        reader.parse(str_fromUtf8(req.body()), body);
+
+        Json::Value root(Json::objectValue);
+        root["type"] = "text";
+        Json::Value item(Json::objectValue);
+        item["rerank_score"] = 2.4;
+        item["title"] = "DS-TITLE";
+        item["url"] = "https://example.com/deepseek-v4";
+        item["snippet"] = "DS-SNIPPET";
+        item["summary"] = "DS-SUMMARY";
+        item["content"] = "";
+        item["site_name"] = Json::Value();
+        item["site_icon"] = Json::Value();
+        item["date"] = "2026-06-01T08:00:00+08:00";
+        item["authority"] = 3;
+        Json::Value results(Json::arrayValue);
+        results.append(item);
+        root["results"] = results;
+
+        const string respBody = Json::FastWriter().write(root);
+        const string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                            to_string(respBody.size()) + "\r\nConnection: close\r\n\r\n" + respBody;
+        client->response(JZByteArray(resp.data(), (int)resp.size()));
+    }
+};
+
+// 只数请求次数、返回一条通用结果的 GET 搜索端(额度限流用例用):
+//   hits 用来断言"超出额度那次没发请求" —— 这是额度是否真生效的唯一机械证据。
+class CountingSearchHandler : public JZHttpHandler
+{
+public:
+    int hits = 0;
+
+    void handle(JZHttpServerClient *client, const JZHttpRequest &) override
+    {
+        hits++;
+        Json::Value root(Json::objectValue);
+        Json::Value item(Json::objectValue);
+        item["title"] = "Q-TITLE";
+        item["url"] = "https://example.com/q";
+        item["snippet"] = "Q-SNIPPET";
+        Json::Value results(Json::arrayValue);
+        results.append(item);
+        root["results"] = results;
+
+        const string respBody = Json::FastWriter().write(root);
+        const string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                            to_string(respBody.size()) + "\r\nConnection: close\r\n\r\n" + respBody;
+        client->response(JZByteArray(resp.data(), (int)resp.size()));
+    }
+};
+
 class CodeToolTest
 {
 public:
@@ -203,6 +304,7 @@ public:
 
         testBashPathTranslate();
         testZoneResolveRelativeParent();
+        testCheckCriticalFloorBashCd();
         testFindByName();
         testFindByPathPattern();
         testFindScopeAndOptions();
@@ -210,9 +312,14 @@ public:
         testSearchContent();
         testSearchEdges();
         testModifyFileTextSemantics();
+        testReadFileByteBudget();
         testTextClassifyEdges();
         testSkippedCountOnlyCountsScanned();
         testWebToolsParallel();
+        testWebSearchDeepSeek();
+        testWebSearchFailover();
+        testWebSearchStrategies();
+        testWebSearchQuota();
 
         printf("\n%s: fail=%d\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail);
         return g_fail;
@@ -453,6 +560,41 @@ private:
         check(out.find("beta = 2") == string::npos, "旧内容确实被替换了");
     }
 
+    // read_file 的 max_bytes 是**字节**预算, 且截断不能切出半个汉字(否则模型看到 U+FFFD 乱码)。
+    // 构造: 单行 1000 个"中"(3000 字节)。预算 500 字节 ⇒ 500 不是 3 的倍数,
+    // 直接 substr(0,500) 会留半个字; 正确结果是 166 个字(498 字节)。
+    void testReadFileByteBudget()
+    {
+        printf("read_file: max_bytes 字节预算 + 不切半个汉字\n");
+        string line;
+        for (int i = 0; i < 1000; i++)
+            line += "\xE4\xB8\xAD";
+        makeFile("src/zh_line.txt", line + "\n");
+
+        runRead("{\"path\":\"src/zh_line.txt\",\"max_bytes\":500}");
+        check(m_readRes.ok, "read_file 按 max_bytes 读取成功");
+        check(isValidUtf8(m_readRes.text), "回包整体是合法 UTF-8(没切碎多字节字符)");
+        // 正文行(第 1 行)必须是完整的"中"字重复: 长度能被 3 整除
+        const size_t at = m_readRes.text.find("\xE4\xB8\xAD");
+        check(at != string::npos, "正文里能读到中文");
+        if (at != string::npos)
+        {
+            size_t end = m_readRes.text.find('\n', at);
+            const size_t bytes = end == string::npos ? 0 : end - at;
+            check(bytes > 0 && bytes % 3 == 0, "被截断的那一行仍是整字(字节数是 3 的倍数)");
+            check(bytes <= 500, "正文不超过 max_bytes 字节预算");
+        }
+        // 截断提示里应指向新参数名
+        check(contains(m_readRes.text, "max_bytes"), "截断提示指向 max_bytes");
+
+        // 工具 schema 里的参数名也得是新名字(模型看的是这个)
+        bool hasMaxBytes = false;
+        for (const auto &p : m_read.toolDefine().parameters)
+            if (p.name == "max_bytes")
+                hasMaxBytes = true;
+        check(hasMaxBytes, "read_file 的 schema 里参数名是 max_bytes");
+    }
+
     // ---- 文本/二进制判定与"跳过"统计 ----
 
     // isTextFile 只采样前 16KB 判 UTF-8 合法性, 而采样边界**可能正好切在一个多字节字符中间** ——
@@ -625,6 +767,58 @@ private:
               "strict=false 不检查越界(宽松档)");
     }
 
+    // ---- 安全底线: `cd /c/... && rm -rf <工作区内相对路径>` 不误判区外(2026-12-28) ----
+    // 回归: cd 用 bash 风格路径时 base 是 "/c/..." 形式, 若 isWithinWorkspace 只走
+    // codeNormalizePath, 与 Windows 盘符工作区根 "C:/..." 前缀比对必然失败, 误拒区外。
+    void testCheckCriticalFloorBashCd()
+    {
+        printf("\n--- checkCriticalFloor: cd /c/... 后 rm 相对路径按工作区判 ---\n");
+
+        JZVirtualTerminalConfig cfg;
+        cfg.zone.workspace = m_ws;
+        JZShellPolicy policy;
+        policy.setConfig(cfg);
+
+        // 复现 JZVirtualTerminal 的 cd: zoneResolvePath 返回的 absPath(未翻盘符的 bash 路径)
+        // 作为后续命令的判定基准 base
+        string bashWs = m_ws;
+#ifdef WIN32
+        if (bashWs.size() >= 2 && bashWs[1] == ':')
+        {
+            char d = bashWs[0];
+            if (d >= 'A' && d <= 'Z')
+                d = (char)(d - 'A' + 'a');
+            bashWs = "/" + string(1, d) + bashWs.substr(2);
+        }
+#endif
+        string base, err;
+        Zone zone = Zone::Outside;
+        check(zoneResolvePath(cfg.zone, m_ws, bashWs, base, zone, err, true) &&
+              zone == Zone::Workspace && base == bashWs,
+              "cd /c/... 解析成功, base 保留 bash 风格路径");
+
+        auto rm = [](const string &arg) {
+            jzsh::AuditCommand c;
+            c.argv = {"rm", "-rf", arg};
+            return c;
+        };
+
+        JZShellPolicy::Verdict v1 = policy.checkCriticalFloor(rm("tmp_jzcli_demo"), base);
+        check(v1.allowed(), "cd /c/... 后 rm -rf tmp_jzcli_demo 不误判区外");
+
+        JZShellPolicy::Verdict v2 = policy.checkCriticalFloor(rm(bashWs + "/tmp_jzcli_demo"), base);
+        check(v2.allowed(), "cd /c/... 后 rm -rf /c/.../tmp_jzcli_demo 不误判区外");
+
+        const string outside = codeNormalizePath(m_ws + "/../outside_probe");
+        JZShellPolicy::Verdict v3 = policy.checkCriticalFloor(rm(outside), base);
+        check(!v3.allowed() && contains(v3.detail, "禁止删除工作区外的文件"),
+              "工作区外 rm 仍被安全底线拒绝");
+
+        JZShellPolicy::Verdict v4 = policy.checkCriticalFloor(rm("/"), base);
+        check(!v4.allowed() && contains(v4.detail, "禁止删除根目录"),
+              "rm -rf / 仍被安全底线拒绝");
+    }
+
     // ---- web_search / web_fetch: 同一工具被**并行调用** ----
     // 回归(2026-10-15 aime25 实测三连撞): 这两个工具以前把"本轮状态"放成员变量里
     // (web_search 还会 close 掉"上一次"在途请求, web_fetch 同样)。模型一轮里同时发两个查询时
@@ -760,6 +954,261 @@ private:
             if (col.got.count("f2"))
                 check(contains(col.got["f2"].text, "PAGE-two"), "f2 抓的是自己那条链接");
         }
+
+        server.close();
+    }
+
+    void testWebSearchDeepSeek()
+    {
+        printf("\n--- web_search DeepSeek 后端(POST JSON + Bearer) ---\n");
+        const int port = 18778;
+        JZHttpServer server;
+        DeepSeekSearchHandler ds;
+        server.addRoute("/v1/tools/search", &ds);
+        if (!server.listen("127.0.0.1", port))
+        {
+            check(false, "本地 DeepSeek 模拟服务起不来(端口被占?)");
+            return;
+        }
+
+        JZNetworkAccessManager net;
+        JZWebSearchTool tool;
+        tool.setDeepSeekBackend("http://127.0.0.1:" + to_string(port) + "/v1/tools/search",
+                                "test-bearer-key");
+        tool.setNetworkAccessManager(&net);
+
+        JZEventLoop loop;
+        Collector col;
+        col.want = 1;
+        col.loop = &loop;
+        connect(&tool.sigResult, [&col](const ToolCallResult &r) { col.onResult(r); });
+        JZTimer guard;
+        guard.setSingleShot(true);
+        connect(&guard.sigTimeout, [&loop]() { loop.quit(); });
+        guard.start(8000);
+
+        ToolCall call = makeCall("{\"query\":\"DeepSeek 搜索\",\"num_results\":7}");
+        call.id = "ds1";
+        tool.call(call);
+        if (col.got.size() < 1)
+            loop.exec();
+
+        check(ds.hits == 1, "发出 1 次 POST 请求");
+        check(ds.auth == "Bearer test-bearer-key", "Authorization 为 Bearer");
+        check(contains(ds.contentType, "application/json"), "Content-Type 为 application/json");
+        check(ds.body.isObject() && ds.body["type"].asString() == "text" &&
+              ds.body["query"].asString() == "DeepSeek 搜索" &&
+              ds.body["count"].asInt() == 7 && ds.body["need_content"].asBool() == false,
+              "POST body 含 type/query/count/need_content");
+        check(col.got.count("ds1") && col.got["ds1"].ok &&
+              contains(col.got["ds1"].text, "DS-TITLE") &&
+              contains(col.got["ds1"].text, "DS-SUMMARY") &&
+              !contains(col.got["ds1"].text, "DS-SNIPPET"),
+              "解析 DeepSeek results[] 并优先展示 summary");
+        server.close();
+    }
+
+    void testWebSearchFailover()
+    {
+        printf("\n--- web_search 多源按序回退(前失败 -> 后 DeepSeek) ---\n");
+        const int port = 18779;
+        JZHttpServer server;
+        class FailHandler : public JZHttpHandler
+        {
+        public:
+            int hits = 0;
+            void handle(JZHttpServerClient *client, const JZHttpRequest &) override
+            {
+                hits++;
+                const string body = "{\"error\":\"upstream down\"}";
+                const string resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n"
+                                    "Content-Length: " + to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                client->response(JZByteArray(resp.data(), (int)resp.size()));
+            }
+        } fail;
+        DeepSeekSearchHandler ds;
+        server.addRoute("/fail", &fail);
+        server.addRoute("/v1/tools/search", &ds);
+        if (!server.listen("127.0.0.1", port))
+        {
+            check(false, "本地回退模拟服务起不来(端口被占?)");
+            return;
+        }
+
+        JZNetworkAccessManager net;
+        JZWebSearchTool tool;
+        const string base = "http://127.0.0.1:" + to_string(port);
+        Json::Value c1(Json::objectValue);
+        c1["type"] = "selfhosted";
+        c1["url"] = base + "/fail?q={q}";
+        Json::Value c2(Json::objectValue);
+        c2["type"] = "deepseek";
+        c2["url"] = base + "/v1/tools/search";
+        c2["token"] = "fallback-key";
+        vector<Json::Value> configs = { c1, c2 };
+        tool.setConfigs(configs);
+        tool.setNetworkAccessManager(&net);
+
+        JZEventLoop loop;
+        Collector col;
+        col.want = 1;
+        col.loop = &loop;
+        connect(&tool.sigResult, [&col](const ToolCallResult &r) { col.onResult(r); });
+        JZTimer guard;
+        guard.setSingleShot(true);
+        connect(&guard.sigTimeout, [&loop]() { loop.quit(); });
+        guard.start(8000);
+
+        ToolCall call = makeCall("{\"query\":\"回退测试\"}");
+        call.id = "fo1";
+        tool.call(call);
+        if (col.got.size() < 1)
+            loop.exec();
+
+        check(fail.hits == 1, "先按序请求第一个源");
+        check(ds.hits == 1 && ds.auth == "Bearer fallback-key", "第一个源失败后回退到 DeepSeek");
+        check(col.got.count("fo1") && col.got["fo1"].ok &&
+              contains(col.got["fo1"].text, "DS-TITLE"),
+              "回退到第二个源后正常返回结果");
+        server.close();
+    }
+
+    void testWebSearchStrategies()
+    {
+        printf("\n--- web_search 后端策略(各自解析配置 / bing / baidu) ---\n");
+        string err;
+
+        // 工厂: 4 种类型都认, type 必填(空/未知返回空)
+        check(makeSearchStrategy("selfhosted") && makeSearchStrategy("deepseek") &&
+              makeSearchStrategy("bing") && makeSearchStrategy("baidu"),
+              "工厂识别 selfhosted/deepseek/bing/baidu");
+        check(!makeSearchStrategy("") && !makeSearchStrategy("get") &&
+              !makeSearchStrategy("unknown_backend"),
+              "空 type / 旧 get / 未知后端均返回空(type 必填)");
+
+        // deepseek: 自己解析 token + 默认端点, 构造 POST JSON
+        auto ds = makeSearchStrategy("deepseek");
+        Json::Value dsCfg(Json::objectValue);
+        dsCfg["token"] = "my-key";
+        check(ds->parseConfig(dsCfg, err), "deepseek 只配 token 即可(默认端点)");
+        auto dsReq = ds->buildRequest("测试 关键词", 7);
+        check(dsReq.method == "POST" && contains(dsReq.url, "api.deepseek.com/v1/tools/search") &&
+              dsReq.headers["Authorization"] == "Bearer my-key", "deepseek 构造 POST + Bearer");
+        Json::Value dsBody;
+        Json::Reader().parse(str_fromUtf8(dsReq.body), dsBody);
+        check(dsBody["query"].asString() == "测试 关键词" && dsBody["count"].asInt() == 7 &&
+              dsBody["need_content"].asBool() == false, "deepseek body 含 query/count/need_content");
+        vector<string> out;
+        check(ds->parseResponse("{\"type\":\"text\",\"results\":[{\"title\":\"T\",\"url\":\"https://e.com\","
+                                "\"snippet\":\"SNIP\",\"summary\":\"SUM\",\"content\":\"\",\"authority\":3}]}",
+                                5, out, err) &&
+              out.size() == 1 && contains(out[0], "SUM") && !contains(out[0], "SNIP"),
+              "deepseek 优先取 summary");
+
+        // bing: 默认 RSS URL, 影子结果识别(item < 5 判失败)
+        auto bing = makeSearchStrategy("bing");
+        Json::Value bingCfg(Json::objectValue);
+        check(bing->parseConfig(bingCfg, err), "bing 空配置即可(自带默认 RSS URL)");
+        auto bingReq = bing->buildRequest("天气", 5);
+        check(bingReq.method == "GET" && contains(bingReq.url, "format=rss") &&
+              contains(bingReq.url, "setlang=zh-CN") && contains(bingReq.headers["User-Agent"], "Chrome"),
+              "bing 构造 GET RSS + 浏览器头");
+        string rssHead = "<rss><channel>";
+        string rssItem = "<item><title>T</title><link>https://e.com</link><description>D</description></item>";
+        string rssTail = "</channel></rss>";
+        string rss3 = rssHead + rssItem + rssItem + rssItem + rssTail;
+        string rss10;
+        for (int i = 0; i < 10; ++i) rss10 += rssItem;
+        check(!bing->parseResponse(rss3, 5, out, err) && contains(err, "影子"),
+              "bing item<5 判降级失败(触发回退)");
+        check(bing->parseResponse(rssHead + rss10 + rssTail, 5, out, err) && out.size() == 10,
+              "bing 正常 10 条解析成功");
+
+        // baidu: 默认 URL, 验证码识别 + HTML 结果解析
+        auto baidu = makeSearchStrategy("baidu");
+        Json::Value baiduCfg(Json::objectValue);
+        check(baidu->parseConfig(baiduCfg, err), "baidu 空配置即可(自带默认 URL)");
+        auto baiduReq = baidu->buildRequest("test", 5);
+        check(baiduReq.method == "GET" && contains(baiduReq.url, "www.baidu.com/s?wd="),
+              "baidu 构造 GET 结果页");
+        check(!baidu->parseResponse("<html><script>location='https://wappass.baidu.com/captcha'</script></html>",
+                                    5, out, err) && contains(err, "验证码"),
+              "baidu 识别验证码页判失败");
+        string html = "<div class='result'><h3 class='t'><a href='https://e.com/a'>B-TITLE</a></h3>"
+                      "<div class='c-abstract'>B-DESC</div></div>";
+        check(baidu->parseResponse(html, 5, out, err) && out.size() == 1 &&
+              contains(out[0], "B-TITLE") && contains(out[0], "B-DESC"),
+              "baidu 解析 HTML 标题/链接/摘要");
+    }
+
+    // web_search 额度限流: 一次用户请求最多搜 N 次, 用尽即拒; resetUsed 归零后可再用。
+    void testWebSearchQuota()
+    {
+        printf("\n--- web_search 额度限流(每次用户请求最多 N 次) ---\n");
+        const int port = 18780;
+        JZHttpServer server;
+        CountingSearchHandler handler;
+        server.addRoute("/search", &handler);
+        if (!server.listen("127.0.0.1", port))
+        {
+            check(false, "本地额度模拟服务起不来(端口被占?)");
+            return;
+        }
+
+        JZNetworkAccessManager net;
+        const string url = "http://127.0.0.1:" + std::to_string(port) + "/search?q={q}";
+
+        // 额度在**构造时**定死(没有 setter): 额度是配置项, 运行期没有调节场景。
+        JZWebSearchTool tool(2);
+        tool.setSearchUrlTemplate(url);
+        tool.setNetworkAccessManager(&net);
+
+        // 额度写进工具描述(模型看得见上限, 不必撞墙才知道)
+        check(tool.maxUses() == 2, "maxUses 由构造函数传入");
+        check(contains(tool.toolDefine().description, "最多搜 2 次"),
+              "额度进工具描述(模型知道上限)");
+
+        // 不限流(<=0): 描述里不写额度句 —— 不给模型一个不存在的约束
+        {
+            JZWebSearchTool unlimited(0);
+            check(!contains(unlimited.toolDefine().description, "最多搜"),
+                  "maxUses<=0 时描述里不写额度(不给模型一个不存在的约束)");
+        }
+
+        JZEventLoop loop;
+        Collector col;
+        col.want = 3;      // 前 2 次成功 + 第 3 次被拒 = 3 个回包
+        col.loop = &loop;
+        connect(&tool.sigResult, [&col](const ToolCallResult &r) { col.onResult(r); });
+        JZTimer guard;
+        guard.setSingleShot(true);
+        connect(&guard.sigTimeout, [&loop]() { loop.quit(); });
+        guard.start(8000);
+
+        ToolCall a = makeCall("{\"query\":\"one\"}");
+        a.id = "q1";
+        ToolCall b = makeCall("{\"query\":\"two\"}");
+        b.id = "q2";
+        ToolCall c = makeCall("{\"query\":\"three\"}");
+        c.id = "q3";
+        tool.call(a);
+        tool.call(b);
+        tool.call(c);      // 超出额度: 应立刻回错误, 不发请求
+        if (col.got.size() < 3)
+            loop.exec();
+
+        check(handler.hits == 2, "第 3 次调用被拒, 没有多发请求(只发了 2 次)");
+        check(col.got.count("q1") && col.got["q1"].ok && contains(col.got["q1"].text, "Q-TITLE"),
+              "额度内第 1 次正常返回");
+        check(col.got.count("q2") && col.got["q2"].ok && contains(col.got["q2"].text, "Q-TITLE"),
+              "额度内第 2 次正常返回");
+        check(col.got.count("q3") && !col.got["q3"].ok && contains(col.got["q3"].text, "额度已用尽"),
+              "超出额度时回\"额度已用尽\"错误");
+        check(tool.usedCount() == 2, "被拒那次不计数(used=2, 只算真发出去的两条)");
+
+        // resetUsed: 新任务(池化复用同一个工具对象)从 0 开始, 又能搜
+        tool.resetUsed();
+        check(tool.usedCount() == 0, "resetUsed 归零(任务对象复用时不会带上个任务的额度)");
 
         server.close();
     }

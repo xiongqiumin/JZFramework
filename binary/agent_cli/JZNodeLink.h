@@ -4,9 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <set>
 #include <string>
-#include <vector>
 
 #include "JZAgentTool.h"
 #include "JZNet/JZNetFileTrans.h"   // 文件传输(与本连接的执行面共用同一条 TCP)
@@ -16,7 +14,6 @@
 class JZNetClient;
 class JZNetPack;
 class JZTimer;
-struct JZVirtualTerminalConfig;
 
 // ---------------------------------------------------------------------------
 // JZNodeLink —— cli 侧到一台 link 模式 agent_node 的连接
@@ -36,6 +33,7 @@ class JZNodeLink : public JZObject
 public:
     struct Config
     {
+        int64_t id = 0;        // endpoints 表分配的全局路由 id
         std::string name;      // 节点名(= remote_ssh 的 host 参数)
         std::string host;      // node 地址
         int port = 7500;
@@ -93,6 +91,10 @@ public:
     // 文件传输通道: 与执行面共用这条 TCP(文件包在 onPacket 里按 isFilePack 分流)。
     // 工具的 pushFile/pullFile 等直接用它, 完成走 sigTaskFinished 信号。
     JZNetFileTrans *fileTrans() { return &m_fileTrans; }
+    void shareRouteStore(const std::shared_ptr<JZNetFileTrans::RouteStore> &store)
+    {
+        m_fileTrans.setRouteStore(store);
+    }
 
     // 建立连接(异步; 失败只记状态, 由退避定时器继续重连)
     void connectToNode();
@@ -199,8 +201,10 @@ protected:
 // ---------------------------------------------------------------------------
 // JZRemoteSshTool —— 模型侧唯一的远端执行入口
 //
-//   remote_ssh(host, command, timeout_ms?) -> "exit=..时..\n<输出>"
+//   remote_ssh(host, command, timeout_ms?) -> "[node <名>] exit=0 <耗时>ms  cwd=..\n<输出>"
 //   （没有 action/session/cwd: 工作目录固定是节点工作区根, 执行无状态, cd/export 不跨命令保留）
+//   命令层退出码非 0 **不算工具失败**: 首行仍 exit=0, 另附一行 `[退出码 N]`
+//   (与本地 terminal_run 同一口径, 见 JZVirtualTerminal::finishRun)。
 //
 // 多台 node 靠 host(= 节点名, 必填)路由, 所以模型工具表里永远只有一条。
 // ---------------------------------------------------------------------------
@@ -208,7 +212,8 @@ class JZRemoteSshTool : public JZAgentTool
 {
 public:
     // resolver: host(节点名) -> 连接(找不到返回 nullptr);
-    // nodeList: 写在工具描述里的节点清单(构造时生成, 运行期不变)
+    // nodeList: 节点清单, 只在**运行期报错**里用("没有这个节点 X, 可用: …") ——
+    //   不进工具描述(清单是本机配置, 描述里那份与 env 工具那份必然漂移)
     JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)> resolver,
                     const std::string &nodeList, const void *owner);
 
@@ -218,34 +223,6 @@ private:
     std::function<JZNodeLink *(const std::string &)> m_resolver;
     std::string m_nodeList;
     const void *m_owner = nullptr;   // 所属任务队列(固定身份, 不是每轮状态)
-};
-
-// ---------------------------------------------------------------------------
-// JZNodeFileTool —— 本机 <-> 远端节点的文件传输(按 host 路由到对应节点连接)
-//
-//   node_file(host, method, local?, remote?) -> 一句结果
-//
-// 走的是和执行面同一条 TCP 上的 JZNetFileTrans 通道(NetPack_file* 那一族),
-// 不新增协议包。local/remote 各按自己那一端的区域权限审(与 remote_ssh 同口径):
-// 工作区读写执行, 区外只读, 授信目录按配置。方法集与 file_sync 一致, 便于模型复用经验。
-// ---------------------------------------------------------------------------
-class JZNodeFileTool : public JZAgentTool
-{
-public:
-    JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> resolver,
-                   const std::string &nodeList, const JZVirtualTerminalConfig *policy);
-
-    void call(const ToolCall &params) override;
-
-private:
-    std::function<JZNodeLink *(const std::string &)> m_resolver;
-    std::string m_nodeList;
-    const JZVirtualTerminalConfig *m_policy = nullptr;  // 本机区域权限(与 terminal_run 同一份)
-    std::set<JZNodeLink *> m_connected;   // 已接过 sigTaskFinished 的节点(每条连接只连一次)
-    // (节点, FileTrans taskId) -> done(ok, ListDir 结果, 失败原因); 收尾/超时后移除。
-    // ⚠ 每条连接的 FileTrans 各自从 0 计 taskId, 跨节点并发会撞号 —— 必须带上节点作 key。
-    std::map<std::pair<JZNodeLink *, int>,
-             std::function<void(bool, const std::vector<std::string> &, const std::string &)>> m_waits;
 };
 
 #endif // !JZ_NODE_LINK_H_

@@ -1,7 +1,15 @@
-// JZDateEdit —— 日期编辑框。**接口先落地, 实现留空**(见 JZDateEdit.h 的说明)。
-// 下面这些是"能安全做的最小实现": 日期模型 + 范围夹取 + 按格式写文本 + 发信号。
-// 明确留 TODO 的: 文本->日期解析、键盘/滚轮微调、弹出日历。
+// JZDateEdit —— 日期编辑框(对齐 Qt QDateEdit)。见 JZDateEdit.h 顶部说明。
+//
+// 已实现: setDate/date、范围夹取、setDisplayFormat、stepBy、dateChanged 信号;
+//         **文本 -> 日期解析**(回车/失焦时走 JZDateTime::fromString);
+//         **键盘上下微调**(Key_Up/Key_Down => stepBy ±1);
+//         **滚轮微调**(wheelEvent => stepBy ±wheelDelta)。
+// 仍缺: 弹出日历(要 JZCalendarWidget)。
 #include "JZDateEdit.h"
+
+#include "JZDateTime.h"
+#include "JZKeyEvent.h"
+#include "JZMouseEvent.h"
 
 JZ_OBJECT_IMPL(JZDateEdit, JZLineEdit)
 
@@ -12,6 +20,14 @@ JZDateEdit::JZDateEdit(JZWidget* parent)
     // Qt 的 QDateEdit 默认带一个初始日期(这里是"今天"); 调用方一般会显式 setDate。
     m_date = JZDateTime::currentDateTime();
     applyTextFromDate();
+
+    // 单行框的回车/失焦都会发 sigEditingFinished => 在那里把文本解析回日期。
+    connect(&sigEditingFinished, [this]() { commitEditText(); });
+
+    // 用户每敲一个字符就尝试解析(Qt 的 QDateEdit 也是"边敲边校验")。
+    // applyTextFromDate 写文本时 m_applyingText=true, onTextChanged 会跳过 ——
+    // 否则 setDate -> setText -> sigTextChanged -> 解析 -> setDate 会成环。
+    connect(&sigTextChanged, [this](const std::string& text) { onTextChanged(text); });
 }
 
 JZSize JZDateEdit::sizeHint() const
@@ -130,11 +146,82 @@ void JZDateEdit::stepBy(int days)
 }
 
 // ---------------------------------------------------------------------------
+// 事件: 键盘上下 / 滚轮 / 失焦解析
+// ---------------------------------------------------------------------------
+void JZDateEdit::keyPressEvent(JZKeyEvent* event)
+{
+    if (event->isPress() && !event->ctrl() && !event->alt())
+    {
+        // Qt 的 QDateEdit: 上下键就是 ±1 天(Shift+上下 = ±1 月, 这里先不做)
+        if (event->key() == JZKey::Key_Up)
+        {
+            stepBy(event->shift() ? -1 : 1);
+            event->accept();
+            return;
+        }
+        if (event->key() == JZKey::Key_Down)
+        {
+            stepBy(event->shift() ? 1 : -1);
+            event->accept();
+            return;
+        }
+    }
+    JZLineEdit::keyPressEvent(event);
+}
+
+void JZDateEdit::wheelEvent(JZMouseEvent* event)
+{
+    if (event->wheelDelta() != 0)
+    {
+        stepBy(event->wheelDelta() > 0 ? 1 : -1);
+        event->accept();   // 已消费, 不向父链冒泡(与 JZSpinBox 同口径)
+        return;
+    }
+    JZLineEdit::wheelEvent(event);
+}
+
+void JZDateEdit::focusOutEvent(JZEvent* event)
+{
+    commitEditText();      // 失焦先把文本解析回日期
+    JZLineEdit::focusOutEvent(event);
+}
+
+// ---------------------------------------------------------------------------
 // 内部
 // ---------------------------------------------------------------------------
 void JZDateEdit::applyTextFromDate()
 {
-    // TODO(实现): 与 displayFormat 对应的 Qt 字母表要跟 JZDateTime::toString 对齐核一遍;
-    //   另外文本框应当是"只读文本 + 上下微调"的观感(Qt 的 QDateEdit 其实可编辑, 但键入要走解析)。
+    m_applyingText = true;
     setText(m_date.toString(m_format));
+    m_applyingText = false;
+}
+
+void JZDateEdit::commitEditText()
+{
+    const std::string text = this->text();
+    if (text.empty())
+        return;
+
+    bool ok = false;
+    const JZDateTime parsed = JZDateTime::fromString(text, m_format, &ok);
+    if (!ok)
+    {
+        // 解析不出来(键入了乱七八糟的内容): 把文本改回 m_date 的显示, 不发信号。
+        applyTextFromDate();
+        return;
+    }
+
+    // 只取日期部分: 用户键入的时分秒对"日期框"没意义(QDateEdit 也只存日期)。
+    // 做法: 用解析出的 y/m/d 重建一个 00:00:00 的对象。
+    const JZDateTime dayOnly(parsed.year(), parsed.month(), parsed.day(), 0, 0, 0);
+    setDate(dayOnly);
+}
+
+void JZDateEdit::onTextChanged(const std::string& text)
+{
+    if (m_applyingText)
+        return;                       // applyTextFromDate 写的, 不是用户敲的
+    if (text.empty())
+        return;                       // 清空时不动日期(Qt 同口径)
+    commitEditText();
 }

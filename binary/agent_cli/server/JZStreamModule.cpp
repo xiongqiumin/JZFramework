@@ -89,6 +89,11 @@ void JZStreamModule::openPageStream(JZHttpServerClient *client, const JZHttpRequ
     hello["agents"] = s.isAdmin() ? m_ctx->cliLink->onlineAgentsJson() : Json::Value(Json::arrayValue);
     const string chunk = sseChunk(makeSseFrame("hello", toJsonLine(hello)));
     client->write(chunk.data(), (int)chunk.size(), false);
+
+    // SSE 常连不会走 sendFinished(靠连接关闭析构), 别把整条长连存活时长记成慢请求:
+    // 握手帧下发即视为本次请求完成, 主动让 server 收尾并删除计时器(只记建连耗时)。
+    if (JZHttpServer *srv = jzobject_cast<JZHttpServer *>(client->parent()))
+        srv->finishReqTimer(client);
 }
 
 void JZStreamModule::removePageStream(JZHttpServerClient *client)

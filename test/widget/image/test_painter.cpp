@@ -313,6 +313,78 @@ int test_widget_painter()
         check(y1 - y0 > 20, "折行: 墨迹高度跨越多行");
     }
 
+    // ================= 离屏后端复用的语义安全 =================
+    // jzRenderLayerToImage 现在按线程缓存一份离屏 D2D 后端 (docs/todo.md T7 ①):
+    // 消除"每次 JZPainter(JZImage&) 都新建 D2D/WIC 全套 ~15ms"的固定开销。
+    // 复用引入的风险是"上一次的状态/像素内容串到下一次", 下面逐条钉住:
+    //   (a) 后画的只叠加, 不会把已有底色冲掉 (SourceOver + 每次重写源像素);
+    //   (b) 每次重置 DPI/scale, 缩放不会沿用上一次;
+    //   (c) 尺寸变化会重建后端, 并且换回原尺寸也照样正确;
+    //   (d) 同一块 image 连续画两次是叠加 (与一次性后端同口径)。
+    {
+        const int W = 120, H = 80;
+
+        // (a) 底色保留
+        JZImage img = JZImage::create(W, H);
+        {
+            JZPainter p(img);
+            p.fillRect(0, 0, W, H, JZColor(10, 200, 30, 255));
+        }
+        {
+            JZPainter p(img);
+            p.fillRect(20, 20, 40, 30, JZColor(255, 0, 0, 255));
+        }
+        const Px bg = at(img, 4, 4);
+        const Px fg = at(img, 40, 35);
+        check(bg.g > 180 && bg.r < 40, "复用后端: 后画的块不影响已有底色");
+        check(fg.r > 240 && fg.g < 20, "复用后端: 新块覆盖旧底色");
+
+        // (b) 连续两次同样的绘制, 结果必须一致 (状态不残留)
+        JZImage again = JZImage::create(W, H);
+        {
+            JZPainter p(again);
+            p.fillRect(0, 0, W, H, JZColor(10, 200, 30, 255));
+        }
+        {
+            JZPainter p(again);
+            p.fillRect(20, 20, 40, 30, JZColor(255, 0, 0, 255));
+        }
+        const Px bg2 = at(again, 4, 4);
+        const Px fg2 = at(again, 40, 35);
+        check(bg2.g == bg.g && bg2.r == bg.r && fg2.r == fg.r,
+              "复用后端: 同样的绘制得到逐像素相同的结果 (无状态残留)");
+
+        // (c) 尺寸变化 (触发后端重建) 后, 换回原尺寸也正确
+        JZImage big = JZImage::create(200, 100);
+        {
+            JZPainter p(big);
+            p.fillRect(0, 0, 200, 100, JZColor(0, 0, 255, 255));
+        }
+        check(at(big, 150, 80).b > 240, "复用后端: 换尺寸后新尺寸绘制正确");
+        JZImage back = JZImage::create(W, H);
+        {
+            JZPainter p(back);
+            p.fillRect(80, 50, 30, 20, JZColor(255, 255, 0, 255));
+        }
+        const Px y = at(back, 95, 60);
+        check(y.r > 240 && y.g > 240 && y.b < 20, "复用后端: 换回原尺寸仍绘制正确");
+        check(at(back, 2, 2).a == 0, "复用后端: 换尺寸重建后不会把上一张的像素带过来");
+
+        // (d) 半透明叠加 (预乘/反预乘查表口径; 与 float 逐像素一致)
+        JZImage blend = JZImage::create(8, 8);
+        {
+            JZPainter p(blend);
+            p.fillRect(0, 0, 8, 8, JZColor(255, 255, 255, 255));
+        }
+        {
+            JZPainter p(blend);
+            p.fillRect(0, 0, 8, 8, JZColor(255, 0, 0, 128));
+        }
+        const Px b = at(blend, 4, 4);
+        check(std::abs(b.r - 255) <= 3 && std::abs(b.g - 127) <= 3 && std::abs(b.b - 127) <= 3,
+              "复用后端: 50% 半透明叠加仍是预期的混合色");
+    }
+
     std::printf("\n%s (%d failed)\n", g_failed == 0 ? "ALL PASS" : "FAILED", g_failed);
     return g_failed == 0 ? 0 : 1;
 }

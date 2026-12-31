@@ -335,6 +335,15 @@ a.kpi { text-decoration: none; color: inherit; }
 .prev-body.is-empty {
   display: flex; align-items: center; justify-content: center;
 }
+/* 图片预览: 居中、等比缩放铺满可用区, 去掉行号/等宽相关样式 */
+.prev-body.is-image {
+  display: flex; align-items: center; justify-content: center;
+  overflow: auto;
+}
+.prev-body.is-image .prev-img {
+  display: block; max-width: 100%; max-height: 100%;
+  object-fit: contain; border-radius: var(--jz-r-2);
+}
 .prev-body {
   flex: 1; min-height: 0;
   margin: var(--jz-sp-2) var(--jz-sp-3) var(--jz-sp-3);
@@ -691,6 +700,8 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 .cs-step--error .jz-step__tag { color: var(--jz-fail); }
 .cs-verify { display: flex; flex-direction: column; gap: var(--jz-sp-3); }
 .cs-verify-out { margin: var(--jz-sp-1) 0 0 var(--jz-sp-3); }
+.cs-verify__link { color: var(--jz-accent, var(--jz-info)); text-decoration: none; font-weight: 500; }
+.cs-verify__link:hover { text-decoration: underline; }
 
 /* 状态圆点 */
 .cs-dot {
@@ -1068,3 +1079,27 @@ details.cs-tool[open] > summary .cs-tool__chev::before {
 .jz-math { max-width: 100%; overflow-x: auto; overflow-y: hidden; margin: .35em 0; }
 .jz-bubble .katex-display { margin: 0; }
 .jz-bubble code { font-family: var(--jz-mono, ui-monospace, monospace); }
+
+/* ===========================================================================
+   图片放大层(.m-zoom): 点会话里的缩略图看大图 —— 两端共用(shared-view.js
+   ::openImageZoom)。缩略图只有 130px, agent 发回来的截图不放大就看不清。
+   与手机底部的 .m-sheet 同一思路: 从下往上升, 不做居中弹窗。
+   =========================================================================== */
+.m-zoom {
+  position: fixed; inset: 0; z-index: 90;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: var(--jz-sp-2);
+  padding: var(--jz-sp-3);
+}
+.m-zoom.hidden { display: none; }
+.m-zoom__scrim { position: absolute; inset: 0; background: rgba(16, 20, 24, .82); }
+.m-zoom__img {
+  position: relative; max-width: 100%; max-height: 78dvh; object-fit: contain;
+  border-radius: var(--jz-r-2); background: var(--jz-panel);
+}
+.m-zoom__cap {
+  position: relative; max-width: 100%; font-size: var(--jz-fs-1); color: #fff;
+  opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 缩略图看着能点(手机上没有 hover, 边框就是"可点"的唯一提示) */
+.cs-inline-img { cursor: zoom-in; }

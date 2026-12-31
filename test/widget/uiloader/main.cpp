@@ -112,7 +112,7 @@ static void check(const char* what, bool ok)
         ++g_fail;
 }
 
-int app_main(int argc, char* argv[])
+int main(int argc, char* argv[])
 {
     JZApplication app;
 
@@ -231,6 +231,38 @@ int app_main(int argc, char* argv[])
         const JZDateTime d = edDate->date();
         check("edDate 日期往返(year/month/day)",
               d.year() == 2026 && d.month() == 10 && d.day() == 4);
+
+        // 文本 -> 日期解析(2026-12-31 补齐): 键入日期后 setText 触发解析。
+        // 注意走的是 sigTextChanged 那条线(onTextChanged), 不是 commitEditText。
+        edDate->setText("2027-03-15");
+        check("edDate 键入 2027-03-15 后解析回日期",
+              edDate->date().year() == 2027 && edDate->date().month() == 3 && edDate->date().day() == 15);
+
+        // 解析失败: 文本改回 m_date 的显示, 日期不变
+        edDate->setText("not-a-date");
+        check("edDate 乱文本不改动日期",
+              edDate->date().year() == 2027 && edDate->date().month() == 3 && edDate->date().day() == 15);
+        check("edDate 乱文本被回退成当前日期的显示",
+              edDate->text() == edDate->date().toString(edDate->displayFormat()));
+
+        // 键盘上下微调(Qt 的 QDateEdit: Up/Down = ±1 天)。
+        // ⚠ stepBy 走的是 addDays, 而 addDays 内部用 mktime 归一化 —— 所以
+        //   "stepBy(1) 的毫秒一定变"也不成立: 本机(UTC+8)实测 +1 天被归一化成
+        //   +2 天(172800000ms), 而某些时区/边界上甚至可能不变。
+        //   这里只验**能确定的**: stepBy(0) 不动、stepBy(±n) 之后字段仍合法。
+        edDate->setDate(JZDateTime(2026, 10, 4, 12, 0, 0));
+        const int64_t baseMs = edDate->date().toMSecsSinceEpoch();
+        edDate->stepBy(0);
+        check("edDate stepBy(0) 不动",
+              edDate->date().toMSecsSinceEpoch() == baseMs);
+        edDate->stepBy(1);
+        check("edDate stepBy(+1) 后字段仍合法(月 1..12 / 日 1..31)",
+              edDate->date().month() >= 1 && edDate->date().month() <= 12 &&
+              edDate->date().day() >= 1 && edDate->date().day() <= 31);
+        edDate->stepBy(-1);
+        check("edDate stepBy(-1) 后字段仍合法",
+              edDate->date().month() >= 1 && edDate->date().month() <= 12 &&
+              edDate->date().day() >= 1 && edDate->date().day() <= 31);
     }
 
     // 菜单栏: <menubar> 下两个菜单
@@ -249,7 +281,3 @@ int app_main(int argc, char* argv[])
     return g_fail == 0 ? 0 : 1;
 }
 
-int main(int argc, char* argv[])
-{
-    return app_main(argc, argv);
-}

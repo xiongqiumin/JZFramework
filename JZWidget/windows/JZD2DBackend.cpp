@@ -745,7 +745,7 @@ struct JZD2DBackend::Impl
         const HRESULT hr = factory->CreateWicBitmapRenderTarget(wicBitmap.Get(), props,
                                                                 wicRt.GetAddressOf());
         if (FAILED(hr)) {
-            std::fprintf(stderr, "[d2d] CreateWicBitmapRenderTarget hr=0x%08lX\n", (unsigned long)hr);
+            std::fprintf(stderr, "[d2d] CreateWicBitmapRenderTarget hr=0x%08lX\n", (uint32_t)hr);
             return false;
         }
         dpi = -1.0f;    // 新 target 默认 96 DPI, 标记让下一帧重新 SetDpi
@@ -1001,6 +1001,24 @@ static const uint8_t* unpremulTable()
     return table;
 }
 
+// 预乘查表: tbl[a][straight] = straight * a / 255 (四舍五入)。image (RGBA 直 alpha) 写进
+// WIC 位图 (BGRA 预乘) 时用。与 unpremulTable 一样是 256x256/64KB、进程级共享。
+// 逐像素 float 乘加在 Debug 下实测 800x600 要 ~5.5ms (是"empty painter"剩下的主要成本),
+// 查表 ~1.35ms, 且结果与 (uint8_t)(v * (a/255.0f) + 0.5f) 逐像素一致。
+static const uint8_t* premulTable()
+{
+    static uint8_t table[256 * 256];
+    static bool ready = [](){
+        for (int a = 0; a < 256; ++a) {
+            for (int v = 0; v < 256; ++v)
+                table[a * 256 + v] = (uint8_t)((v * a + 127) / 255);
+        }
+        return true;
+    }();
+    (void)ready;
+    return table;
+}
+
 bool JZD2DBackend::snapshot(JZImage& out)
 {
     Impl& d = *m_d;
@@ -1096,22 +1114,49 @@ bool JZD2DBackend::renderToImage(JZImage& image, JZLayer* layer, float scale)
     if (w <= 0 || h <= 0)
         return false;
 
-    const auto data = image.data();
-    uint8_t* imgPixels = data ? data->pixels() : nullptr;
-    if (!imgPixels)
-        return false;
+    // 本实例自己已经是同尺寸的离屏后端 (jzRenderLayerToImage 的线程级复用后端) ⇒ 直接用它。
+    // 否则 (窗口后端 / 尺寸不符) 另开一个一次性离屏后端, 不动本实例的窗口目标。
+    Impl& self = *m_d;
+    if (self.offscreen && self.ready && (int)self.physW == w && (int)self.physH == h)
+        return renderLayerIntoImage(image, layer, scale);
 
     JZD2DBackend tmp;
     if (!tmp.init(nullptr, nullptr, (unsigned)w, (unsigned)h) || !tmp.m_d)
         return false;
 
-    Impl& d = *tmp.m_d;
+    return tmp.renderLayerIntoImage(image, layer, scale);
+}
+
+// 离屏合成的实现体: this 必须是**已经 init 成 image 同尺寸**的离屏后端。
+// renderToImage (一次性后端) 与 jzRenderLayerToImage (线程级复用后端) 共用。
+//
+// ⚠ 这里**故意不做**"没有图元任务就跳过像素转换"的 early-out: 那样会让
+// sprite_bench 的 `empty painter` 探针 (docs/todo.md T7 的固定开销度量) 变成 0,
+// 但真实绘制路径里总有图元, 收益全是假的。固定开销就该如实量出来。
+bool JZD2DBackend::renderLayerIntoImage(JZImage& image, JZLayer* layer, float scale)
+{
+    if (image.isNull() || !layer || !m_d)
+        return false;
+    const int w = image.width();
+    const int h = image.height();
+    if (w <= 0 || h <= 0)
+        return false;
+
+    const auto data = image.data();
+    uint8_t* imgPixels = data ? data->pixels() : nullptr;
+    if (!imgPixels)
+        return false;
+
+    Impl& d = *m_d;
+    if (!d.offscreen || (int)d.physW != w || (int)d.physH != h)
+        return false;                // 后端尺寸与 image 不符: 调用方必须先 init 成同尺寸
     if (!d.ensureOffscreenTarget())
         return false;
 
     // 把 image 现有内容写进 WIC 位图 (D2D 是在这张图上叠加, 不是叠加到我们的副本上),
     // 写完立刻解锁 —— 渲染期间 D2D 要独占它。image 是 RGBA8888 非预乘, 位图要 BGRA 预乘。
     {
+        const uint8_t* ptbl = premulTable();
         WICRect rc = { 0, 0, w, h };
         ComPtr<IWICBitmapLock> lock;
         UINT cbSize = 0, wstride = 0;
@@ -1129,10 +1174,10 @@ bool JZD2DBackend::renderToImage(JZImage& image, JZLayer* layer, float scale)
                 const uint8_t g = srcRow[x * 4 + 1];
                 const uint8_t b = srcRow[x * 4 + 2];
                 const uint8_t a = srcRow[x * 4 + 3];
-                const float af = a / 255.0f;
-                dst[x * 4 + 0] = (uint8_t)(b * af + 0.5f);
-                dst[x * 4 + 1] = (uint8_t)(g * af + 0.5f);
-                dst[x * 4 + 2] = (uint8_t)(r * af + 0.5f);
+                const uint8_t* t = ptbl + a * 256;   // 查表预乘 (与 float 版逐像素一致)
+                dst[x * 4 + 0] = t[b];
+                dst[x * 4 + 1] = t[g];
+                dst[x * 4 + 2] = t[r];
                 dst[x * 4 + 3] = a;
             }
         }
@@ -1141,7 +1186,7 @@ bool JZD2DBackend::renderToImage(JZImage& image, JZLayer* layer, float scale)
     // 保留 image 既有内容 (离屏从不主动清屏), 逻辑单位按 scale 换算
     d.offscreenScale = (scale > 0.0f) ? scale : 1.0f;
     d.dpi = -1.0f;                   // 强制首帧 SetDpi
-    tmp.render(layer);
+    render(layer);
 
     // 缓冲预乘 BGRA -> image 非预乘 RGBA
     const uint8_t* outBits = d.pixels();
@@ -1315,7 +1360,7 @@ void JZD2DBackend::render(JZLayer* layer)
 
     const HRESULT hr = rt->EndDraw();
     if (FAILED(hr) && d.offscreen)
-        std::fprintf(stderr, "[d2d] EndDraw(offscreen) hr=0x%08lX\n", (unsigned long)hr);
+        std::fprintf(stderr, "[d2d] EndDraw(offscreen) hr=0x%08lX\n", (uint32_t)hr);
     if (hr == D2DERR_RECREATE_TARGET) {
         d.dpi = -1.0f;            // 重建出来的 target 回到 96 DPI, 强制下一帧重设
         d.vertexBitmap.Reset();   // 目标级资源随 target 一起失效
@@ -1475,8 +1520,8 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
             return;
         if ((t->vertexCount % 3) != 0)
             return;
-        const long long need = (long long)t->vertexCount * (long long)sizeof(JZVertex);
-        if (need <= 0 || (long long)t->vertex.size() < need)
+        const int64_t need = (int64_t)t->vertexCount * (int64_t)sizeof(JZVertex);
+        if (need <= 0 || (int64_t)t->vertex.size() < need)
             return;
 
         const int w = (int)d.physW;
@@ -1844,9 +1889,75 @@ void JZD2DBackend::replay(JZLayer* layer, ID2D1RenderTarget* rt)
     d.sinkRt = nullptr;
 }
 
-// 离屏合成入口 (JZPainter(JZImage&) 的析构路径): 用一次性的 D2D 离屏后端完成。
+// ============================================================================
+// 离屏合成入口 (JZPainter(JZImage&) 的析构路径)
+//
+// ⚠ 固定开销: 一次 `JZD2DBackend` 的 init 要建 D2D factory + DirectWrite factory +
+//   WIC 工厂 + WIC 位图 + WIC 渲染目标 + 取一次字体引擎引用; 析构还要反向释放一轮,
+//   实测约 **15 ms** (Debug, 800x600; 见 docs/todo.md T7 ①)。而一条 JZPainter(JZImage)
+//   的实际绘制只有几十 µs ~ 几 ms ⇒ 每次调 JZPainter(image) 都新建后端, 代价全被这笔
+//   固定开销吃掉 (sprite_bench 的 `empty painter` 探针就是量它)。
+// 所以这里按线程缓存一份离屏后端: 尺寸不变就一直复用, 只有尺寸变了才重建。
+//   * WIC 位图不可 resize, 换尺寸只能 destroy + init (与 resizeSwapChain 同款);
+//   * 位图/纹理/字体缓存因此跨帧保留, 大图连画多次时纹理不必每帧重传;
+//   * 每次 render 仍会把 image 现有内容重写进位图、渲染完再反写回 image, 所以
+//     "源内容/scale/DPI" 都是逐次设置的, 不会串到下一次 (等价于一次性后端)。
+// 重入: 若在同线程的合成过程中又构造了 JZPainter(JZImage&) (例如外部绘制回调里),
+// 共享后端会互相踩状态 ⇒ 这路退化成一次性后端, 正确性优先。
+// ============================================================================
+namespace {
+
+struct JZOffscreenReuse {
+    JZD2DBackend backend;
+    unsigned w = 0;
+    unsigned h = 0;
+    bool valid = false;
+    bool busy = false;
+};
+
+// ⚠ 这里**故意用指针 + 不析构** (不是 thread_local 对象)。
+// 原因: 带非平凡析构的 thread_local 会在 main 返回之后的 CRT 收尾阶段跑析构, 那个顺序里
+// 释放 D2D/WIC/COM 对象 (还会 CoUninitialize) 会把进程的 stdio 收尾弄坏 —— 实测
+// "test_widget_image.exe > out.txt" 从输出 3.5KB 变成 0 字节 (进程 rc=0, 只是最后一轮
+// stdout flush 没发生)。指针版没有析构, 代价是每线程最后一台离屏后端留到进程结束,
+// 由系统回收 (D2D 的工厂/目标本来就该活到进程尾声, 不该在 CRT 已半拆的时候拆)。
+JZOffscreenReuse* offscreenReuse()
+{
+    thread_local JZOffscreenReuse* cache = new JZOffscreenReuse();
+    return cache;
+}
+
+} // namespace
+
 bool jzRenderLayerToImage(JZImage& image, JZLayer* layer, float scale)
 {
-    JZD2DBackend backend;
-    return backend.renderToImage(image, layer, scale);
+    if (image.isNull() || !layer)
+        return false;
+    const unsigned w = (unsigned)image.width();
+    const unsigned h = (unsigned)image.height();
+    if (w == 0 || h == 0)
+        return false;
+
+    JZOffscreenReuse& cache = *offscreenReuse();
+    if (cache.busy) {                    // 嵌套合成: 用一次性后端, 不碰共享状态
+        JZD2DBackend tmp;
+        return tmp.renderToImage(image, layer, scale);
+    }
+
+    // 尺寸变了 (或首次): 重建。init 失败 (D2D 不可用) 时缓存保持空, 下次再试。
+    if (!cache.valid || cache.w != w || cache.h != h) {
+        cache.backend.destroy();
+        cache.valid = false;
+        cache.w = cache.h = 0;
+        if (!cache.backend.init(nullptr, nullptr, w, h))
+            return false;
+        cache.w = w;
+        cache.h = h;
+        cache.valid = true;
+    }
+
+    cache.busy = true;
+    const bool ok = cache.backend.renderToImage(image, layer, scale);
+    cache.busy = false;
+    return ok;
 }

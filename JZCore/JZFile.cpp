@@ -244,7 +244,7 @@ int64_t JZFile::size()
     return sz;
 #else
     auto *inst = JZPlatform::instance();
-    long cur = inst->ftell(m_fp);
+    int32_t cur = inst->ftell(m_fp);
     if (cur == -1)
     {
         jzWarning() << "JZFile::size failed: ftell error";
@@ -255,7 +255,7 @@ int64_t JZFile::size()
         jzWarning() << "JZFile::size failed: fseek error";
         return 0;
     }
-    long sz = inst->ftell(m_fp);
+    int32_t sz = inst->ftell(m_fp);
     inst->fseek(m_fp, cur, SEEK_SET);
     return (int64_t)sz;
 #endif
@@ -291,7 +291,7 @@ void JZFile::seek(int64_t pos)
 #ifdef JZ_OS_NORMAL
     JZ_FSEEK(m_fp, pos, SEEK_SET);
 #else
-    JZPlatform::instance()->fseek(m_fp, (long)pos, SEEK_SET);
+    JZPlatform::instance()->fseek(m_fp, (int32_t)pos, SEEK_SET);
 #endif
 }
 
@@ -314,7 +314,7 @@ void JZFile::seek(int64_t pos, int origin)
 #ifdef JZ_OS_NORMAL
     JZ_FSEEK(m_fp, pos, origin);
 #else
-    JZPlatform::instance()->fseek(m_fp, (long)pos, origin);
+    JZPlatform::instance()->fseek(m_fp, (int32_t)pos, origin);
 #endif
 }
 

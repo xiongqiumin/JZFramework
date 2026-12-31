@@ -504,9 +504,9 @@ private:
     // 跑一整段文本并只取它的 stdout(去掉尾部换行), 期间的状态改动全部回滚 = 子 shell 语义
     bool captureCommand(const std::string &text, std::string &out, std::string *error);
     // $(( )) 整数算术求值
-    bool arithEval(const std::string &expr, long long &out, std::string *error);
+    bool arithEval(const std::string &expr, int64_t &out, std::string *error);
     // (( )) / for (( )) 用: 允许赋值与自增自减(i=0、i++、i+=2、j=1,k=2), 写回变量表
-    bool arithRun(const std::string &expr, long long &out, std::string *error);
+    bool arithRun(const std::string &expr, int64_t &out, std::string *error);
     std::string resolveProgram(const std::string &name) const;
     // 是否对"启动原生程序"的参数做 Git Bash 式路径转换(盘符挂载 `/c/x` -> `C:/x`)。
     // `MSYS_NO_PATHCONV=1` 关掉(与 MSYS 同名)。
@@ -592,7 +592,7 @@ private:
     std::atomic<bool> m_cancelRequested{ false };    // 见 requestCancel()
     // 整条命令行的截止时间(steady clock 毫秒; 0 = 不限)。exec() 进来按 m_timeoutMs 记一次,
     // 之后所有外部命令等待 / 每进入一个节点都按**剩余时间**算, 到点整条以 124 收尾。
-    long long m_deadlineMsec = 0;
+    int64_t m_deadlineMsec = 0;
     bool m_inExec = false;          // 嵌套 exec(`source`)判据: 不重置截止时间/取消信号
 
     // ---- 函数 ----
@@ -610,10 +610,10 @@ private:
 
     // ---- 动态变量(见 dynamicVar) ----
     int m_bashPid = 0;               // $BASHPID: 子 shell / $( ) 里递增, 真进程没变
-    long long m_startMsec = 0;       // 构造时刻(steady clock, 毫秒) —— $SECONDS 的零点
-    long long m_secondsBase = 0;     // SECONDS 被赋值时记下的基准
-    long long m_epochBase = 0;       // EPOCHSECONDS 的偏移(秒)
-    long long m_epochRealBase = 0;   // EPOCHREALTIME 的偏移(微秒)
+    int64_t m_startMsec = 0;       // 构造时刻(steady clock, 毫秒) —— $SECONDS 的零点
+    int64_t m_secondsBase = 0;     // SECONDS 被赋值时记下的基准
+    int64_t m_epochBase = 0;       // EPOCHSECONDS 的偏移(秒)
+    int64_t m_epochRealBase = 0;   // EPOCHREALTIME 的偏移(微秒)
     std::string m_argv0;             // BASH_ARGV0(空 = 沿用 $0)
     std::string m_currentCmd;        // BASH_COMMAND: 正在执行的简单命令原文(未展开)
     int m_lineno = 1;                // $LINENO: 当前正在执行的语句行

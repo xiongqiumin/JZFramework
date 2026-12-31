@@ -123,6 +123,22 @@ window.JZ = (function () {
       p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
+  // 任务耗时格式化: 秒数太长(如 59072.0s)不好读, 逐级换算成 m/h/d。
+  //   <60s 保留小数(短任务精度), 之后 XmXXs / XhXXm / XdXh, 与后端 fmtDurationMs 风格一致。
+  //   dec 可选: 执行中实时跳动的秒数传 0, 避免小数位不停抖。
+  function fmtDuration(ms, dec) {
+    const s = Math.max(0, Number(ms) || 0) / 1000;
+    if (s < 60) return s.toFixed(dec == null ? 1 : dec) + 's';
+    const p = function (n) { return n < 10 ? '0' + n : '' + n; };
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = Math.floor(s % 60);
+    if (d > 0) return d + 'd' + h + 'h';
+    if (h > 0) return h + 'h' + p(m) + 'm';
+    return m + 'm' + p(sec) + 's';
+  }
+
   function toast(text, kind) {
     // jz-ui.js 已在 app.html 里全局先加载(在 common.js 之前), 这里只转发参数 ——
     // 不再维护第二份 toast 实现; 没加载时静默(不影响主流程)。
@@ -683,7 +699,7 @@ window.JZ = (function () {
     top.hidden = true;
   });
 
-  return { api: api, esc: esc, fmtTime: fmtTime, toast: toast, md: md, mdHtml: mdHtml, pageLinks: pageLinks,
+  return { api: api, esc: esc, fmtTime: fmtTime, fmtDuration: fmtDuration, toast: toast, md: md, mdHtml: mdHtml, pageLinks: pageLinks,
     fileMenuHtml: fileMenuHtml, fileAcceptOf: fileAcceptOf, FILE_KINDS: FILE_KINDS,
     kindMeta: kindMeta,
     splitImgTokens: splitImgTokens, insertImgToken: insertImgToken,

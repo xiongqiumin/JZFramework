@@ -45,6 +45,6 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     for (std::string& arg : args)
         argv.push_back(&arg[0]);
 
-    return app_main((int)argv.size(), argv.data());
+    return main((int)argv.size(), argv.data());
 }
 #endif

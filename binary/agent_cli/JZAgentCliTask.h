@@ -6,6 +6,7 @@
 #include <functional>
 #include <string>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "JZObject.h"
@@ -14,6 +15,9 @@
 #include "JZCodeTools.h"      // ICodeToolHost / JZVirtualTerminalConfig / TrustedDir
 #include "JZVirtualTerminal.h"
 #include "jz_hub_protocol_pb.h"   // 任务请求/事件/回包的强类型载荷(线上与控制面同一套)
+
+class JZNetworkAccessManager;
+class JZWebSearchTool;   // 只为下面那个 m_webSearch 指针(完整定义在 tool/JZWebSearchTool.h)
 
 class JZAgentTool;
 class JZVirtualTerminal;
@@ -26,6 +30,7 @@ class JZProcess;
 class JZNodeLink;
 class JZAgentCli;
 class JZGoalAgent;
+class JZNetFileTrans;         // FileTrans 通道(定义在 JZNet/JZNetFileTrans.h)
 struct JZNetFileTaskResult;   // FileTrans 回执(定义在 JZNetFileTrans.h)
 
 // ---------------------------------------------------------------------------
@@ -48,10 +53,12 @@ struct JZCliMcpServer
 // 随控制面 nodeConfig 包下发, cli 配置文件里没有这一项(见 JZAgentCli::applyNodeConfig)。
 struct JZCliNodeConfig
 {
+    int64_t id = 0;        // endpoints 表分配的全局路由 id
     std::string name;      // 节点名(= remote_ssh 的 host 参数, 必填)
-    std::string host;
+    std::string host;      // 节点地址(ip 或域名)
     int port = 7500;
     std::string token;
+    std::string rootDir;   // 节点的工作目录(相对路径基准); 空 = 用 node 自己配置里的
 };
 
 struct JZCliServerLinkConfig
@@ -147,6 +154,10 @@ struct JZCliBotConfig
     //   关掉时两条路一起断: 开工不注入 <memory>(buildMemoryBlock) + 不注册 memory 工具。
     //   适合纯执行/对外 bot —— 记忆只进不出会每轮白烧 token, 也可能把旧结论带进无关任务。
     int memoryOverride = 0;
+    // 前台 bot(只做路由, 不做任务): 能一句话答完就直接答, 要动手的活用 call_bot
+    //   交给后台的 bot。true 时 cli 侧**不挂**终端/文件/联网工具(见 JZAgentCli::acquireTask),
+    //   system prompt 里也会写明这个定位。
+    bool routeOnly = false;
 };
 
 struct JZCliConfig
@@ -158,6 +169,9 @@ struct JZCliConfig
     // 由 acquireTask 按 bot.tools 填, setupAgent 按名字过滤。
     std::vector<std::string> toolAllow;
     bool toolGated = false;
+    // 前台 bot: 只做路由(能答就答, 要动手就 call_bot), 不挂终端/文件/联网工具。
+    // 运行时覆盖用(不来自配置文件): 由 JZAgentCli::acquireTask 按 bot.routeOnly 置位。
+    bool routeOnly = false;
     std::string version = "1.0.0";
 
     // 配置驱动的额外工具名(extraTools[] / agents[].tools[])。
@@ -168,7 +182,7 @@ struct JZCliConfig
     JZCliModelConfig model;
     // 当前任务选中的模型名; 默认 = model.models 第一项, 任务可用 modelName 临时覆盖。
     std::string selectedModel;
-    int maxRounds = 100;
+    int maxRounds = 200;
     // maxRounds 用尽时的策略: "error"(默认, 报错终止) / "wrapUp"(禁工具+总结收尾, 群聊超时同款)
     JZAgentConfig::MaxRoundPolicy maxRoundPolicy = JZAgentConfig::MaxRoundError;
     std::string maxRoundWrapUpPrompt;
@@ -235,13 +249,22 @@ struct JZCliConfig
     // 默认/宽松档注册; 配置里显式写了 network.enabled 才以配置为准(hasNetworkTools)。
     bool allowNetworkTools = true;
     bool hasNetworkTools = false;
+    // web_search 额度限流: **一次用户请求(runTask)** 最多允许多少次 web_search。
+    //   默认 10; <=0 = 不限流。计数在工具侧(每次 call 计 1, 多源回退算一次),
+    //   每次 runTask 开头 resetUsed() —— 任务对象池化复用, 不复位会带走上个任务的额度。
+    //   配置: server 下发 search.maxUses(managed) / cli 配置文件 network.maxSearchUses。
+    int webSearchMaxUses = 10;
     // web_search 源: managed 模式下由 server 的 searchConfig 包整体替换(定义真源在 server),
+    // 按 sources[] 顺序依次尝试(前面的失败才回退到后面);
     // 独立运行时才用 cli 配置文件里的 network.searchUrl。
-    std::string webSearchSourceName;
-    std::string webSearchUrl;
-    std::string webSearchUser;         // HTTP Basic Auth 用户名(空 = 不鉴权)
-    std::string webSearchPassword;     // HTTP Basic Auth 密码
-    bool webSearchInsecure = false;    // 跳过服务端证书校验(自建服务的自签名证书)
+    std::vector<jz_hub::SearchSource> webSearchSources;
+    std::string webSearchSourceName;   // 首选源名(日志打印用)
+    std::string webSearchType;         // 首选源后端类型: 空/"get"=GET 模板, "deepseek"=DeepSeek Search API
+    std::string webSearchUrl;          // 首选源 URL(独立运行 / 启动打印用)
+    std::string webSearchUser;         // 首选源 HTTP Basic Auth 用户名(空 = 不鉴权)
+    std::string webSearchPassword;     // 首选源 HTTP Basic Auth 密码
+    std::string webSearchToken;        // 首选源 deepseek 后端的 Bearer API Key
+    bool webSearchInsecure = false;    // 任一源需跳过服务端证书校验(自建服务的自签名证书)
     std::string proxyUrl;      // 完整代理 URL: http[s]:// / socks5:// / socks5h://[user:pass@]host:port
 
     bool mcpEnabled = true;
@@ -321,22 +344,24 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// JZFileSyncTool —— 群文件空间同步工具(agent_cli 侧, 不走 ICodeToolHost)
+// JZFileSyncTool —— 文件传输工具(agent_cli 侧, 不走 ICodeToolHost)
 //
 // method:  push_file / pull_file / push_dir / pull_dir / push_dir_sync /
 //          pull_dir_sync / check_md5 / mkdir / rmdir / rmfile / list_dir
-// local:   本地相对路径(workspace 内; push/check_md5 用)
-// remote:  远端相对路径(群空间内, 禁 ../ 绝对路径; 工具自动拼当前群的 channelId 前缀)
+// local:   本机路径(相对工作区或绝对路径; push/pull/check_md5 用)
+// remote:  远端路径; 落在 server 公共空间时自动拼 "public/" 前缀, 落在节点时原样透传
+// host:    可选节点名; 留空 = server 公共空间, 填节点名 = 本机 ⇄ 该节点
 //
 // 同步语义: call 发起 FileTrans 任务后立即返回, 完成走 sigTaskFinished 信号回调
 // (task 侧 onPublishFinished 触发); 工具用 sigResult 回给 agent。list_dir 的结果
-// (相对路径列表)原样返回, push/pull 成功回产物在空间里的相对路径。
+// (相对路径列表)原样返回, push/pull 成功回结果说明。
 // ---------------------------------------------------------------------------
 class JZFileSyncTool : public JZAgentTool
 {
 public:
-    // groupOnly=true 即 bot_file: 工具名/描述换成 bot_file, space 固定当前群,
-    // 没有群的任务直接报错(不回退 public)。local 侧仍按工作区限制, 不放开区外读。
+    // groupOnly=true 即 bot_file: 工具名/描述换成 bot_file, 固定当前群空间,
+    // 没有群的任务直接报错(不回退 public), 也不碰节点; local 侧仍按工作区限制。
+    // groupOnly=false 即 file_sync: host 留空 = server 公共空间, host = 节点名 = 任意节点。
     explicit JZFileSyncTool(JZAgentCliTask *task, const std::string &toolName = "file_sync",
                             bool groupOnly = false);
     virtual void call(const ToolCall &params) override;
@@ -344,7 +369,7 @@ public:
 private:
     void finish(const ToolCall &call, bool ok, const std::string &text);
 
-    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / channelId(不拥有)
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub / nodeLink 通道 / channelId(不拥有)
     bool m_groupOnly = false;
 };
 
@@ -385,6 +410,103 @@ private:
     void finish(const ToolCall &call, bool ok, const std::string &text);
 
     JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / taskId / channelId(不拥有)
+};
+
+// ---------------------------------------------------------------------------
+// JZTaskStatusTool / JZTaskCancelTool —— 前台 bot 的"查当前任务 / 中止任务"
+//
+// 为什么要有: 前台 bot 只做路由(不挂终端/文件工具), 但用户会追问"那件事做到哪了"
+// "别做了"。这两条信息在 server 侧(任务记录 + 在跑的 run), cli 自己看不到 ——
+// 与 group_info / call_bot 同一条路: 走控制面请求-回包, 恰好回调一次。
+//
+//   task_status: 当前任务的状态(排队/执行中/已完成/失败/已取消)、已产出的正文、
+//                以及**它派出去的子任务**各自的状态 —— 前台 bot 据此回答进度。
+//   task_cancel: 停掉当前这一轮(等价于网页右栏的「停止执行」): 已产出的正文仍会
+//                落成一条消息(不白跑), 之后要它再做重新 @ 一次即可。
+//                mode=steer 是语义打断: 不取消任务, 只让它立刻停机并说明进度。
+// ---------------------------------------------------------------------------
+class JZTaskStatusTool : public JZAgentTool
+{
+public:
+    explicit JZTaskStatusTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / taskId(不拥有)
+};
+
+class JZTaskCancelTool : public JZAgentTool
+{
+public:
+    explicit JZTaskCancelTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 同上
+};
+
+// ---------------------------------------------------------------------------
+// JZChatHistoryTool —— 翻这个会话的聊天记录(只给 bot)
+//
+// 为什么需要它: bot 的上下文只有"最近这一代" —— 隔太久(超过 chat.contextFreshHours)
+// 就会起一代全新的, 更早的对话不再随上下文送进来。用户问"上周我们聊的那个 X"时,
+// 模型得自己去 chat.db 里翻, 而那份库在 server 侧 ⇒ 与 group_info 同一条 reqId 通道。
+//
+// 参数: before(可选, "yyyy-MM-dd HH:mm" 或 epoch 毫秒, 默认现在) / limit / keyword /
+//       beforeSeq(可选, 与 hasEarlier 配套往前翻)。
+// 返回: 命中的消息(带时间与说话人), 以及"还有更早的"提示。
+// ---------------------------------------------------------------------------
+class JZChatHistoryTool : public JZAgentTool
+{
+public:
+    explicit JZChatHistoryTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道 / channelId / botKey(不拥有)
+};
+
+// ---------------------------------------------------------------------------
+// JZKnowledgeSearchTool / JZKnowledgeFetchTool —— 知识库检索与取全文
+//
+// 知识库在 server 端(data/knowledge.db, 见 JZKnowledgeStore), cli 拿不到, 所以走
+// 控制面 requestKnowledge 问一次(同一个 reqId 通道, 两个工具共用, 只是 action 不同)。
+//
+// 为什么是"检索 + 取全文"两个工具而不是一个:
+//   检索(memory 同口径的关键词全命中)返回的是**命中片段**, 足够回答"有没有、在哪";
+//   要真读某一块/整篇才 fetch —— 这样模型不必为了看一眼就把几万字塞进上下文。
+//
+// ⚠ 检索结果不能进 system prompt: contextHash = sha256(messages + tools), 会立刻让
+//   在聊会话下一轮"上下文校验失败"。知识只能由模型按需调这两个工具取(与 group_info 同路)。
+// ---------------------------------------------------------------------------
+class JZKnowledgeSearchTool : public JZAgentTool
+{
+public:
+    explicit JZKnowledgeSearchTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道(不拥有)
+};
+
+class JZKnowledgeFetchTool : public JZAgentTool
+{
+public:
+    explicit JZKnowledgeFetchTool(JZAgentCliTask *task);
+    virtual void call(const ToolCall &params) override;
+
+private:
+    void finish(const ToolCall &call, bool ok, const std::string &text);
+
+    JZAgentCliTask *m_task = nullptr;   // 借它的 hub 通道(不拥有)
 };
 
 // ---------------------------------------------------------------------------
@@ -432,11 +554,20 @@ public:
     friend class JZFileSyncTool;   // 群文件空间同步工具: 借 task 的 hub 通道发 FileTrans
     friend class JZGroupInfoTool;  // 群信息工具: 借 task 的 hub 通道 + 当前 channelId
     friend class JZBotCallTool;    // bot 互派工具: 借 task 的 hub 通道 + taskId + channelId
+    friend class JZTaskStatusTool; // 查当前任务: 同上(状态/产物/子任务都在 server 侧)
+    friend class JZTaskCancelTool; // 中止当前任务: 同上
+    friend class JZChatHistoryTool; // 翻聊天记录: 同上(记录在 server 的 chat.db)
+    friend class JZKnowledgeSearchTool;   // 知识库检索: 借 task 的 hub 通道
+    friend class JZKnowledgeFetchTool;    // 知识库取全文: 同上(同一个 reqId 通道)
 
 protected:
     void setupAgent();
     // 把任务工具注册到指定 agent(主 agent 与 LLM 评审 sub-agent 共用同一套工具/工作区, 各自持有工具对象)
     void registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *> *outTools);
+    // env 的"可用节点"段(节点名 / ip:端口 / **连接状态** / 工作目录)。单独成函数: env 工具用
+    // provider 在模型 read 的那一刻现算, 拿到的才是当下状态, 而不是建任务时的快照
+    // (节点是异步连的, 注册工具时多半还没连上)。
+    std::string envNodeNote() const;
     // 给 LLM 评审 sub-agent 装配与主 agent 一致的工具/工作区, 并记录评审自己的工具调用日志
     void prepareVerifyAgent(JZAgent *agent);
     // 构造 goal agent 的模型配置(验证模型; 未配置则回退主模型)
@@ -494,21 +625,26 @@ protected:
     void onFinished();
     void onContextCompress(const JZAgentTokenUsage &u);
     void onLLMHistory(std::shared_ptr<LLMHistory> h);
-    // Goal 独立上下文落 ctx(goal_* kind, 不覆盖主 agent 的 contextHash)
-    void pushGoalContext(const std::string &kind, const std::string &text);
+    // 向 server 申请独立验证子任务 id/contextId(首轮进入 LLM 验证时一次)
+    void requestVerifyTask();
 
     // 出错自动重试
     enum RetryMode { RetryNone = 0, RetryTransient = 1, RetryFix = 2 };
     static RetryMode classifyError(JZAgent::AgentError code, const std::string &err);
+    static bool isNetworkError(JZAgent::AgentError code);
+    void recordNetError();                     // 记一次网络错误时间戳并淘汰窗口外旧记录
+    int netErrorCountInWindow() const;         // 滑动窗口内的网络错误次数
+    bool canRetryError(RetryMode mode, JZAgent::AgentError code) const;
     std::string buildRetryPrompt(RetryMode mode, JZAgent::AgentError code, const std::string &err) const;
-    void scheduleErrorRetry(RetryMode mode);
+    // netSelfRecovery=true: 网络自恢复重试, 按时间窗口计数, 不消耗失败预算 m_errorRetries
+    void scheduleErrorRetry(RetryMode mode, bool netSelfRecovery = false);
 
     // 事件出口: 统一交给宿主(控制面 / 日志), 任务自己不持有订阅者。
     void pushEvent(const std::string &type, const jz_hub::TaskEventData &data);
 
     // FileTrans 完成信号: 触发对应 file_sync 工具的 done 回调。
-    // 结果用 JZNetFileTaskResult 一次带全; error 目前 file_sync 不区分, 留给 node_file 细化。
-    void onPublishFinished(const JZNetFileTaskResult &r);
+    // 结果用 JZNetFileTaskResult 一次带全; ft 用来区分 hub / 各 nodeLink 的通道(各自从 0 计 taskId)。
+    void onPublishFinished(JZNetFileTrans *ft, const JZNetFileTaskResult &r);
 
     JZAgentCli *m_cli = nullptr;      // 宿主(通信出口; 不拥有)
     JZCliConfig m_config;             // 进程配置的副本, 任务自足
@@ -517,6 +653,9 @@ protected:
     // 终端池: 每次 terminal_run 借一台、跑完归还, 并发调用各占一台
     JZTerminalPool *m_termPool = nullptr;
     JZNetworkAccessManager *m_netMan = nullptr;
+    // web_search 工具(非拥有, 归 m_agent): 留指针只为 runTask 复位它的搜索额度。
+    // 不复位的话 —— 任务对象是池化复用的 —— 第二个任务会直接继承上一个任务用掉的额度。
+    JZWebSearchTool *m_webSearch = nullptr;
     std::vector<JZAgentTool *> m_tools;
     JZMemoryTool *m_memory = nullptr;
     int m_systemPromptBytes = 0;
@@ -531,14 +670,20 @@ protected:
     // 这是**环境说明**而不是用户的请求: 以前 server 把它拼在用户消息开头, 每轮都进对话
     // 历史(还只在首轮给); 现在进 system prompt, 每轮都在、又不占对话历史。
     std::string m_groupContext;
+    // 当前任务的 bot 的 users.id(随 req.botConfig 下发)。chat_history 用它排除
+    // "bot 自己的回复"(那些已经在这一代上下文里, 再给一遍就是重复)。控制台任务为空。
+    std::string m_botUserId;
 
-    // ---- server 文件空间(file_sync 工具) ----
-    // FileTrans taskId -> done(taskId, ok, ListDir 结果); 由 file_sync 工具注册、onPublishFinished 触发
-    std::map<int, std::function<void(bool, const std::vector<std::string> &)>> m_publishWaits;
-    bool m_publishConnected = false;                // FileTrans 完成信号是否已连
+    // ---- 文件传输(file_sync / bot_file 工具) ----
+    // (FileTrans 通道, taskId) -> done(ok, ListDir 结果, 失败原因);
+    // 由 file_sync 工具注册、onPublishFinished 触发。hub 与各 nodeLink 各自从 0 计 taskId, 必须带通道区分。
+    std::map<std::pair<JZNetFileTrans *, int>,
+             std::function<void(bool, const std::vector<std::string> &, const std::string &)>> m_publishWaits;
+    std::set<JZNetFileTrans *> m_publishConnectedFts;   // 已连 sigTaskFinished 的通道(去重)
 
     // ---- 任务池状态 ----
     std::string m_taskId;             // 控制面任务 id; HTTP 任务为空
+    std::string m_contextId;          // 会话上下文 id(增量提交优化: cli 缓存键)
     int64_t m_idleSinceMs = 0;        // 空闲起点(ms); 0 = 忙/刚创建
     std::atomic<bool> m_busy{false};
     std::function<void(const jz_hub::TaskEndResult &)> m_respond;
@@ -550,6 +695,11 @@ protected:
     JZAgent::AgentError m_lastErrorCode = JZAgent::None;
     int m_errorRetries = 0;
     int m_maxErrorRetries = 0;
+    // 网络错误滑动时间窗口: 窗口内达到 kNetErrorLimit 次即视为恢复失败(计入 m_errorRetries),
+    // 否则一律自恢复("等会继续执行"), 不消耗失败预算。
+    static const int64_t kNetErrorWindowMs = 10 * 60 * 1000;   // 10 分钟
+    static const int kNetErrorLimit = 3;                       // 窗口内错误达到 3 次就算真失败
+    std::deque<int64_t> m_netErrorTimes;   // 最近网络错误的时间戳(ms)
     int m_fixRetries = 0;
     int m_maxFixRetries = 0;
     int m_retryDelayMs = 1000;
@@ -596,7 +746,12 @@ protected:
     // Goal/LLM 验证: 随 task 创建, 与主 agent 同生命周期; 工具只装配一次, 跨轮复用保留独立上下文。
     JZGoalAgent *m_verifyAgent = nullptr;
     JZAgentConfig m_verifyAgentCfg;   // goal agent 创建时的模型配置(模型未变则复用, 不重建)
-    bool m_goalSeeded = false;   // 首轮已把主 agent 上下文压缩摘要灌进 goal agent
+    bool m_goalSeeded = false;   // 首轮已把用户请求+最终回复灌进 goal agent
+    // server 分配的独立验证子任务 id/contextId: goal 的上下文与事件都以它上报,
+    // 落到独立 ctx(不污染主任务会话)。空 = 还没向 server 申请到(首轮异步)。
+    std::string m_verifyTaskId;
+    std::string m_verifyContextId;
+    bool m_verifyTaskRequested = false;
 
     // 状态快照 / 日志
     std::string m_currentPrompt;

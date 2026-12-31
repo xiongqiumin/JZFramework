@@ -68,6 +68,22 @@ body {
 }
 .m-tabbar__ico { width: 22px; height: 22px; }
 .m-tabbar__item.is-active { color: var(--jz-accent); }
+/* 未读角标: 贴在图标右上角, 只有有未读时才出现(chat.js 写文本 + 去 hidden)。
+   图标要 position:relative 才能定位角标, 所以套一层 wrap。 */
+.m-tabbar__ico-wrap { position: relative; display: inline-flex; }
+.m-tabbar__badge {
+  position: absolute; top: -4px; right: -8px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 8px; background: var(--jz-fail); color: #fff;
+  font-size: 10px; font-weight: 700; line-height: 16px; text-align: center;
+}
+.m-tabbar__badge.hidden { display: none; }
+.m-tabbar__badge:empty { display: none; }
+/* 只有普通未读(没有 @ 我): 一个小点, 不占字数 */
+.m-tabbar__badge.is-dot {
+  min-width: 8px; height: 8px; padding: 0; right: -4px;
+  border-radius: 50%; font-size: 0;
+}
 
 /* ===========================================================================
    产品专用控件(只服务 agent_cli_server 的页面, 不属于通用视觉层 web/ui)

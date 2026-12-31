@@ -753,7 +753,7 @@ protected:
     bool m_interrupt;    
 
     // 抢占式中断(见 setInterruptDeadline): 0 = 没设时限。只在 init 里挂的 quickjs 中断回调读。
-    std::atomic<long long> m_interruptDeadline{0};
+    std::atomic<int64_t> m_interruptDeadline{0};
     std::atomic<bool> m_abortRequested{false};
 
     // process.exit / process.exitCode 的状态(见 requestProcessExit)

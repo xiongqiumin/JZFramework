@@ -1,7 +1,11 @@
 #include "JZDocApi.h"
 
+#include "JZCsv.h"
+#include "JZCore/JZDir.h"
+#include "JZCore/JZFile.h"
 #include "JZCore/JZFileInfo.h"
 #include "JZCore/JZStd.h"
+#include "JZCore/JZUtf8Iterator.h"
 
 #include <algorithm>
 #include <cctype>
@@ -55,6 +59,14 @@ std::string headingMarks(int level)
     return std::string((size_t)level, '#') + " ";
 }
 
+// Image 块的 style 形如 "image@B2:D6"(xlsx: 图锚在哪个单元格区域)。
+// 没有 '@' 时返回空串 = docx/pdf 那种无锚点的图。
+std::string anchorOfStyle(const std::string &style)
+{
+    const size_t at = style.find('@');
+    return (at == std::string::npos) ? std::string() : style.substr(at + 1);
+}
+
 bool isDigits(const std::string &s)
 {
     if (s.empty())
@@ -79,11 +91,80 @@ struct IndexedNode
     std::string title;
 };
 
+// ---------------------------------------------------------------------------
+// 两种度量, 别混:
+//   · **展示规模**(NodeRef::chars / Outline::charCount / Document::charCount)按**码点**算 ——
+//     模型看大纲判断"这文档多大、要不要分节读", 报字节数对中文文档会大 3 倍, 误判。
+//   · **预算**(SectionOptions::maxBytes)按**字节**算 —— 真正的约束是上下文/请求体的字节数,
+//     名字上就得写清单位。
+// 无论哪种口径, 截断落点都必须在码点边界上: substr(0, n) 直接切会留半个汉字,
+// 传给 json/模型/终端都是乱码(U+FFFD)。按字节切用 str_utf8_truncate(JZStd)。
+// ---------------------------------------------------------------------------
+
+// UTF-8 字符串的码点数(= 人眼看到的字符数)
+int charCountOf(const std::string &s)
+{
+    return JZUtf8Iterator::countCodepoints(s);
+}
+
 size_t blockCharCount(const JZDocBlock &b)
 {
     if (b.type == JZDocBlockType::Image)
         return 0;
-    return b.text.size();
+    return (size_t)charCountOf(b.text);
+}
+
+// ---------------------------------------------------------------------------
+// 图片落盘: 后端把图片字节读进内存(JZDocImage::data), 但 read_image 要的是**磁盘路径**。
+// open 时顺手写出去, images[].path 才有值 —— 模型才能真的看图。
+//
+// 目录: opt.imageDir 或 <cwd>/jzdoc_images/<文档名>/; 文件名用包内路径的 basename
+// ("word/media/image1.png" → image1.png), 同名不同目录的图靠包内目录前缀区分。
+// 写失败只留空 path(退回包内路径), 不让整篇文档失败 —— 图看不到比读不了整篇好。
+// ---------------------------------------------------------------------------
+void materializeImages(JZDocSnapshot &snap, const std::string &docPath, const std::string &imageDirOpt)
+{
+    if (snap.images.empty())
+        return;
+
+    std::string dir = imageDirOpt;
+    if (dir.empty())
+        dir = JZDir::currentPath() + "/jzdoc_images/" + JZFileInfo(docPath).baseName();
+
+    JZDir d;
+    if (!d.mkpath(dir))
+        return;
+
+    std::map<std::string, std::string> written;   // 磁盘路径 → 已写(同名图只写一次)
+    for (size_t i = 0; i < snap.images.size(); i++)
+    {
+        JZDocImage &image = snap.images[i];
+        if (image.data.isEmpty())
+            continue;
+
+        std::string name = image.name;
+        const size_t slash = name.find_last_of('/');
+        if (slash != std::string::npos)
+            name = name.substr(slash + 1);
+        if (name.empty())
+            name = str_asprintf("image%zu.%s", i, image.ext.empty() ? "bin" : image.ext.c_str());
+
+        const std::string path = dir + "/" + name;
+        std::map<std::string, std::string>::const_iterator seen = written.find(path);
+        if (seen != written.end())
+        {
+            image.path = seen->second;   // 同一路径已被前一张图写出, 复用
+            continue;
+        }
+
+        JZFile file;
+        if (!file.open(path, "wb"))
+            continue;
+        file.write(image.data);
+        file.close();
+        written[path] = path;
+        image.path = path;
+    }
 }
 
 class SnapshotDocument final : public Document
@@ -111,8 +192,8 @@ private:
     int findNode(const std::string &id) const;
     std::string nodeIdOfBlock(int sec, int block) const;
     std::string renderBlock(const JZDocBlock &b) const;
-    // 渲染 [first,last) 的块, 受 maxChars 约束; 返回 true = 被截断
-    bool renderRange(int sec, int first, int last, int maxChars, std::string &out,
+    // 渲染 [first,last) 的块, 受 maxBytes(字节)约束; 返回 true = 被截断
+    bool renderRange(int sec, int first, int last, int maxBytes, std::string &out,
                      std::vector<std::string> &nextIds) const;
     Section sectionOfNode(int nodeIdx, const SectionOptions &opt) const;
     // txt 的伪章节: 第 g 组 = 根下第 (g-1)*kGroup 段开始的 kGroup 个段落节点
@@ -326,15 +407,21 @@ std::string SnapshotDocument::renderBlock(const JZDocBlock &b) const
         return b.text.empty() ? std::string() : (b.text + "\n\n");
     if (b.type == JZDocBlockType::Image)
     {
+        // 落盘过就用磁盘路径(read_image 打得开), 否则退回包内路径
         std::string name = b.text;
-        if (b.image >= 0 && b.image < (int)m_doc.images.size())
-            name = m_doc.images[b.image].name;
-        return "[图片: " + name + "]\n\n";
+        if (b.image >= 0 && b.image < (int)m_doc.images.size() && !m_doc.images[b.image].path.empty())
+            name = m_doc.images[b.image].path;
+        // xlsx 的图还带单元格锚点(style = "image@B2:D6"): 一并给出来,
+        // 模型才知道这张图讲的是表里哪块内容。
+        const std::string anchor = anchorOfStyle(b.style);
+        if (anchor.empty())
+            return "[图片: " + name + "]\n\n";
+        return "[图片: " + name + " @ " + anchor + "]\n\n";
     }
     return headingMarks(b.level) + rightTrimmed(b.text) + "\n\n";
 }
 
-bool SnapshotDocument::renderRange(int sec, int first, int last, int maxChars, std::string &out,
+bool SnapshotDocument::renderRange(int sec, int first, int last, int maxBytes, std::string &out,
                                    std::vector<std::string> &nextIds) const
 {
     out.clear();
@@ -348,28 +435,27 @@ bool SnapshotDocument::renderRange(int sec, int first, int last, int maxChars, s
 
     for (int b = std::max(0, first); b < last; ++b)
     {
-        std::string piece = renderBlock(blocks[b]);
-        if (used + (int)piece.size() <= maxChars)
+        const std::string piece = renderBlock(blocks[b]);
+        const int pieceBytes = (int)piece.size();
+        if (used + pieceBytes <= maxBytes)
         {
             out += piece;
-            used += (int)piece.size();
+            used += pieceBytes;
             continue;
         }
 
         if (out.empty())
         {
-            // 第一个块就超预算(压缩单行 HTML 那种): 按字符切, 并明确告诉调用方
-            if ((int)piece.size() > maxChars)
-                piece = piece.substr(0, (size_t)maxChars);
-            out = piece;
-            out += "\n... 本块超过单次上限(" + std::to_string(maxChars) + " 字符), 已截断\n";
+            // 第一个块就超预算(压缩单行 HTML 那种): 按**字节**切, 但落点退回码点边界(不留半个汉字)
+            out = str_utf8_truncate(piece, (size_t)maxBytes);
+            out += "\n... 本块超过单次上限(" + std::to_string(maxBytes) + " 字节), 已截断\n";
         }
         else
         {
             const std::string id = nodeIdOfBlock(sec, b);
             if (!id.empty())
                 nextIds.push_back(id);
-            out += "... 已达字符上限 " + std::to_string(maxChars) + ", 从 " +
+            out += "... 已达字节上限 " + std::to_string(maxBytes) + ", 从 " +
                    (id.empty() ? std::string("下一块") : id) + " 继续\n";
         }
         return true;
@@ -403,14 +489,12 @@ Section SnapshotDocument::sectionOfNode(int nodeIdx, const SectionOptions &opt) 
         {
             std::string part;
             std::vector<std::string> next;
-            const int budget = opt.maxChars - used;
+            const int budget = opt.maxBytes - used;
             if (budget <= 0)
             {
                 out.truncated = true;
                 break;
             }
-            SectionOptions sub = opt;
-            sub.maxChars = budget;
             const bool cut = renderRange((int)s, 0, (int)m_doc.sections[s].blocks.size(), budget, part, next);
             out.text += part;
             used += (int)part.size();
@@ -424,7 +508,7 @@ Section SnapshotDocument::sectionOfNode(int nodeIdx, const SectionOptions &opt) 
         return out;
     }
 
-    out.truncated = renderRange(n.section, n.first, n.last, opt.maxChars, out.text, out.nextIds);
+    out.truncated = renderRange(n.section, n.first, n.last, opt.maxBytes, out.text, out.nextIds);
     return out;
 }
 
@@ -544,7 +628,7 @@ JZResult<Section> SnapshotDocument::section(const std::string &id, const Section
         // 分组内每段都是独立节点: 从第一段到最后一行的范围(a.section 相同)
         const int lastIdx = lastNode;
         const IndexedNode &z = m_nodes[lastIdx];
-        out.truncated = renderRange(a.section, a.first, z.last, opt.maxChars, out.text, out.nextIds);
+        out.truncated = renderRange(a.section, a.first, z.last, opt.maxBytes, out.text, out.nextIds);
         return JZResult<Section>::Ok(out);
     }
 
@@ -652,25 +736,26 @@ JZResult<Section> SnapshotDocument::fullText(const SectionOptions &opt) const
     out.node.title = m_doc.title;
 
     int used = 0;
-    const int maxChars = opt.maxChars > 0 ? opt.maxChars : 20000;
+    const int maxBytes = opt.maxBytes > 0 ? opt.maxBytes : 20000;
     for (size_t s = 0; s < m_doc.sections.size(); ++s)
     {
         const std::vector<JZDocBlock> &blocks = m_doc.sections[s].blocks;
         for (int b = 0; b < (int)blocks.size(); ++b)
         {
             const std::string piece = renderBlock(blocks[b]);
-            if (used + (int)piece.size() > maxChars)
+            const int pieceBytes = (int)piece.size();
+            if (used + pieceBytes > maxBytes)
             {
                 const std::string id = nodeIdOfBlock((int)s, b);
                 if (!id.empty())
                     out.nextIds.push_back(id);
                 out.truncated = true;
-                out.text += "... 已达字符上限 " + std::to_string(maxChars) +
+                out.text += "... 已达字节上限 " + std::to_string(maxBytes) +
                             ", 从 " + (id.empty() ? std::string("下一块") : id) + " 继续\n";
                 return JZResult<Section>::Ok(out);
             }
             out.text += piece;
-            used += (int)piece.size();
+            used += pieceBytes;
         }
     }
     return JZResult<Section>::Ok(out);
@@ -691,6 +776,7 @@ std::vector<std::string> Factory::supportedFormats()
     formats.push_back("txt");
     formats.push_back("md");
     formats.push_back("html");
+    formats.push_back("csv");
     return formats;
 }
 
@@ -732,6 +818,29 @@ JZResult<std::shared_ptr<Document>> Factory::open(const std::string &path, const
         ret = jzReadTextFile(path);
         format = "txt";
     }
+    else if (ext == "csv")
+    {
+        // CSV 没有"文档结构"(无标题/无节): 整份文件当成**一张表**, 首行是表头。
+        // 走 JZCsv 的严格 RFC 4180 解析, 错误(列数不一致/引号未闭合)原样上抛。
+        JZResult<std::vector<std::vector<std::string>>> rows = jzReadCsv(path);
+        if (rows.isError())
+            return JZResult<std::shared_ptr<Document>>::Error(rows.errorMessage());
+
+        ret = JZResult<JZDocSnapshot>::Ok(JZDocSnapshot());
+        JZDocSnapshot &snap = ret.value();
+        snap.format = "csv";
+        snap.title = JZFileInfo(path).baseName();
+        JZDocSection sec;
+        sec.name = "table";
+        JZDocBlock block;
+        block.type = JZDocBlockType::Table;
+        block.style = "csv";
+        block.table.rows = rows.value();
+        block.text = block.table.toMarkdown();
+        sec.blocks.push_back(block);
+        snap.sections.push_back(sec);
+        format = "csv";
+    }
     else
         return JZResult<std::shared_ptr<Document>>::Error("unsupported document format: " + path);
 
@@ -741,6 +850,7 @@ JZResult<std::shared_ptr<Document>> Factory::open(const std::string &path, const
     JZDocSnapshot snap = ret.value();
     if (snap.format.empty())
         snap.format = format;
+    materializeImages(snap, path, opt.imageDir);
     std::shared_ptr<Document> doc(new SnapshotDocument(snap, format));
     return JZResult<std::shared_ptr<Document>>::Ok(doc);
 }

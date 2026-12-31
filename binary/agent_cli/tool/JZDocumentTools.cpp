@@ -47,7 +47,7 @@ string numText(int n)
     return to_string(n);
 }
 
-string outlineText(const jzdoc::Outline &out, int maxChars)
+string outlineText(const jzdoc::Outline &out, int maxBytes)
 {
     string text;
     text += "文档: ";
@@ -77,10 +77,10 @@ string outlineText(const jzdoc::Outline &out, int maxChars)
         line += " · " + numText(n.chars) + " 字符";
         line += "\n";
 
-        if ((int)(text.size() + line.size()) > maxChars)
+        if ((int)(text.size() + line.size()) > maxBytes)
         {
-            text += "... 大纲已达字符上限(" + numText(maxChars) + "), 共 " + numText((int)out.flat.size()) +
-                    " 项; 用 max_chars 调大或直接 section 读已知 id\n";
+            text += "... 大纲已达字节上限(" + numText(maxBytes) + "), 共 " + numText((int)out.flat.size()) +
+                    " 项; 用 max_bytes 调大或直接 section 读已知 id\n";
             return text;
         }
         text += line;
@@ -122,20 +122,17 @@ JZReadDocumentTool::JZReadDocumentTool()
                                "outline(默认)=大纲 / section=读某一节 / search=搜关键词 / full=整篇"));
     params.push_back(makeParam("target", ParamType::String, "mode=section 时要读的节点 id（来自 outline）"));
     params.push_back(makeParam("query", ParamType::String, "mode=search 时的关键词"));
-    params.push_back(makeParam("max_chars", ParamType::Number,
-                               "本次返回的最大字符数（默认 20000，范围 500~200000）"));
+    params.push_back(makeParam("max_bytes", ParamType::Number,
+                               "本次返回的最大字节数（UTF-8 字节，默认 20000，范围 500~200000）；"
+                               "中文 1 字 3 字节"));
     params.push_back(makeParam("max_depth", ParamType::Number, "outline 的最大层级（默认 9）"));
     params.push_back(makeParam("regex", ParamType::Boolean, "search 时把 query 当正则（默认 false）"));
     params.push_back(makeParam("reload", ParamType::Boolean, "忽略缓存重新解析（默认 false）"));
 
     setToolDefine(makeDef("read_document",
-                          "结构化读取文档：支持 docx / xlsx / pdf / txt / md / html。\n"
-                          "⭐ **先大纲再读节**：mode=outline 拿到每个节点的 id 与字符数，"
-                          "再用 mode=section + target=<id> 只读需要的部分；"
-                          "搜索用 mode=search + query（命中会回 id，可再 section 读上下文）。\n"
-                          "pdf 的页是 p1..pN（页内块 p3.2）；xlsx 的工作表是 sheet:<名字>；"
-                          "docx/md 的章节是 1 / 1.2 / 1.2.3 这种编号。\n"
-                          "⚠ 大文件别用 mode=full：它会按 max_chars 截断；要整篇就分节读。",
+                          "结构化读文档（docx / xlsx / pdf / txt / md / html）。"
+                          "先 mode=outline 看目录，再用 mode=section + target=<id> 读某一节；"
+                          "关键词定位用 mode=search。大文件别用 mode=full。",
                           params, {"path"}));
 }
 
@@ -149,7 +146,7 @@ shared_ptr<jzdoc::Document> JZReadDocumentTool::acquire(const string &abs, bool 
     }
 
     const int size = info.size();
-    const long long mtime = info.lastModified();
+    const int64_t mtime = info.lastModified();
     ++m_tick;
 
     auto it = m_cache.find(abs);
@@ -210,11 +207,11 @@ void JZReadDocumentTool::call(const ToolCall &params)
         return;
     }
 
-    int maxChars = params.params.get("max_chars", 20000).asInt();
-    if (maxChars < 500)
-        maxChars = 500;
-    if (maxChars > 200000)
-        maxChars = 200000;
+    int maxBytes = params.params.get("max_bytes", 20000).asInt();
+    if (maxBytes < 500)
+        maxBytes = 500;
+    if (maxBytes > 200000)
+        maxBytes = 200000;
     int maxDepth = params.params.get("max_depth", 9).asInt();
     if (maxDepth < 1)
         maxDepth = 1;
@@ -243,7 +240,7 @@ void JZReadDocumentTool::call(const ToolCall &params)
             finish(params, false, out.errorMessage());
             return;
         }
-        finish(params, true, outlineText(out.value(), maxChars));
+        finish(params, true, outlineText(out.value(), maxBytes));
         release(abs, doc);
         return;
     }
@@ -257,7 +254,7 @@ void JZReadDocumentTool::call(const ToolCall &params)
             return;
         }
         jzdoc::SectionOptions opt;
-        opt.maxChars = maxChars;
+        opt.maxBytes = maxBytes;
         JZResult<jzdoc::Section> sec = doc->section(target, opt);
         if (sec.isError())
         {
@@ -300,9 +297,9 @@ void JZReadDocumentTool::call(const ToolCall &params)
         for (size_t i = 0; i < list.size(); ++i)
         {
             string line = "[" + list[i].id + "] @" + numText(list[i].offset) + "  " + list[i].snippet + "\n";
-            if ((int)(used + line.size()) > maxChars)
+            if ((int)(used + line.size()) > maxBytes)
             {
-                text += "... 命中太多, 已达本次字符上限; 缩小关键词或调大 max_chars\n";
+                text += "... 命中太多, 已达本次字节上限; 缩小关键词或调大 max_bytes\n";
                 break;
             }
             text += line;
@@ -317,7 +314,7 @@ void JZReadDocumentTool::call(const ToolCall &params)
     if (mode == "full")
     {
         jzdoc::SectionOptions opt;
-        opt.maxChars = maxChars;
+        opt.maxBytes = maxBytes;
         JZResult<jzdoc::Section> sec = doc->fullText(opt);
         if (sec.isError())
         {

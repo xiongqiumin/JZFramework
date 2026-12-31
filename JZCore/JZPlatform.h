@@ -33,8 +33,8 @@ public:
 	virtual size_t fwrite(const void *buf, size_t size, void *fp) = 0;
 	// 刷盘: 句柄就是 FILE* 的平台不用重写(默认实现走标准 fflush)
 	virtual int fflush(void *fp);
-	virtual int fseek(void *fp, long pos, int origin) = 0;
-	virtual long ftell(void *fp) = 0;
+	virtual int fseek(void *fp, int32_t pos, int origin) = 0;
+	virtual int32_t ftell(void *fp) = 0;
 	virtual int feof(void *fp) = 0;
 
 	// === 文件系统操作 ===
@@ -72,6 +72,13 @@ public:
 	// ⚠ OS 的 getenv/setenv 本身不是线程安全的, 只在启动阶段读写; 运行中要频繁改请自己加锁。
 	static std::string getEnv(const std::string &name);
 	static bool setEnv(const std::string &name, const std::string &value);
+
+	// 关掉 CRT / 系统的**模态错误框**(Windows): 断言、运行时错误、致命崩溃只写 stderr,
+	// 进程直接退出 —— 否则自动化(ctest / 脚本 / 后台服务进程)会被弹窗卡死,
+	// 而且没人点的时候连报告都看不到。
+	// 由 JZApplication 构造时自动调一次, 业务代码不用自己调; 其它平台是空操作。
+	// 本地调试想恢复 Abort/Retry/Ignore 弹窗: 设环境变量 JZ_ASSERT_MODE=window(dialog)。
+	static void disableErrorDialogs();
 
 	static std::string platform();
 	static std::string applicationFilePath();

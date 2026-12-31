@@ -273,6 +273,12 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     // 群聊单轮时长限制(毫秒): chat 任务超时仍在进行 → 发超时提示(禁工具+总结); <=0 不限
     readInt(root, "http", "chat.turnTimeoutMs", "httpChatTurnTimeoutMs",
             config.http.chatTurnTimeoutMs);
+    // bot 上下文新鲜度窗口(小时): 距上一条群消息超过它 → 下一次 @bot 起一代全新上下文;
+    // <=0 = 不按时间换(旧行为: 一直累到压缩/手动重置)
+    readInt(root, "http", "chat.contextFreshHours", "httpChatContextFreshHours",
+            config.http.chatContextFreshHours);
+    if (config.http.chatContextFreshHours < 0)
+        config.http.chatContextFreshHours = 0;
     // 单聊文件留存天数: dm 空间目录最后一次改动超过这么多天就整目录删掉; <=0 = 永不清理
     readInt(root, "http", "chat.dmFileTtlDays", "httpChatDmFileTtlDays",
             config.http.chatDmFileTtlDays);
@@ -371,8 +377,11 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
     }
 
     // search: 搜索源配置(**唯一真源**, hello 之后经 searchConfig 包下发)。
-    //   sources[] 每源一条: name / url(含 {q} 与可选 {n}) / user / password / insecure;
-    //   selected 指定当前源名(空 = 第一条)。鉴权凭据只落 server 配置, 不下发到 cli 配置文件。
+    //   sources[] 每源一条: name / type + 该后端自己的任意键; server 不认识各后端专属字段,
+    //   把整条源 JSON 文本存进 s.config 下发, **由 cli 端对应后端策略自己解析与校验**
+    //   (如 deepseek 的 token、bing 的 setlang/cc、baidu 的 rn 等)。
+    //   type 必填: "selfhosted" / "deepseek" / "bing" / "baidu"; sources[] 顺序即尝试顺序。
+    //   鉴权凭据只落 server 配置, 不下发到 cli 配置文件。
     {
         const Json::Value *search = findMember(root, "", "search", "search");
         if (search && search->isObject())
@@ -392,15 +401,19 @@ static bool loadConfig(const string &path, JZCliServerConfig &config, string &er
                     ms.readMemberDefault("user", s.user, string());
                     ms.readMemberDefault("password", s.password, string());
                     ms.readMemberDefault("insecure", s.insecure, false);
-                    if (s.name.empty() || s.url.empty())
+                    ms.readMemberDefault("type", s.type, string());
+                    ms.readMemberDefault("token", s.token, string());
+                    if (s.name.empty() || s.type.empty())
                     {
-                        error = "search.sources[" + to_string((int)i) + "] 必须含 name、url";
+                        error = "search.sources[" + to_string((int)i) + "] 必须含 name、type"
+                                "（selfhosted / deepseek / bing / baidu）";
                         return false;
                     }
+                    Json::FastWriter fw;
+                    s.config = fw.write(it);   // 整条源 JSON 交后端策略自己解析
                     config.search.sources.push_back(s);
                 }
             }
-            readString(root, "search", "selected", "searchSelected", config.search.selected);
         }
     }
 
@@ -540,28 +553,14 @@ static void printConfig(const string &configPath, const JZCliServerConfig &confi
 
 // Debug CRT 的断言默认是**弹窗**(Abort/Retry/Ignore): 服务进程没人去点, 弹出来就是"卡住",
 // 也看不到报告。这里默认改成写 stderr(会进 Server 日志), 需要弹窗时设 JZ_ASSERT_MODE=window。
-#ifdef _WIN32
-#include <crtdbg.h>
-#endif
-static void jzInstallAssertReporter()
-{
-#ifdef _WIN32
-    const char *mode = getenv("JZ_ASSERT_MODE");
-    if (mode && (_stricmp(mode, "window") == 0 || _stricmp(mode, "dialog") == 0))
-        return;   // 显式要求弹窗: 保持 CRT 默认
-#if defined(_DEBUG)
-    _set_error_mode(_OUT_TO_STDERR);
-    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
-    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
-    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
-    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
-#endif
-#endif
-}
-
+// (2026-12 起改由 JZPlatform::disableErrorDialogs() 统一做: JZApplication 构造时已自动调用,
+//  server 不需要再自己装一遍。)
 int main(int argc, char *argv[])
 {
-    jzInstallAssertReporter();
+    // JZApplication 构造时已经会自动调一次(见 JZPlatform::disableErrorDialogs), 这里提前再调一次
+    // 是为覆盖"JZApplication 还没构造"的那一段: main 开头的命令行解析/版本打印若断言,
+    // 服务进程也只会写 stderr 退出, 不弹窗卡住(幂等, 多调一次无害)。
+    JZPlatform::disableErrorDialogs();
 
     JZCommandLineParser parser;
     parser.setDescription("JZAgentHttpServer - agent_cli 管理服务器(控制面 + 管理台)\n");

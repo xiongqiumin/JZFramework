@@ -412,11 +412,11 @@ void extractImages(FPDF_DOCUMENT doc, FPDF_PAGE page, int pageIndex, double page
         std::string data;
         if (jpeg || jp2)
         {
-            unsigned long need = FPDFImageObj_GetImageDataRaw(obj, nullptr, 0);
+            uint32_t need = FPDFImageObj_GetImageDataRaw(obj, nullptr, 0);
             if (need > 0)
             {
                 data.resize(need);
-                unsigned long got = FPDFImageObj_GetImageDataRaw(obj, &data[0], need);
+                uint32_t got = FPDFImageObj_GetImageDataRaw(obj, &data[0], need);
                 if (got > 0 && got <= need)
                 {
                     data.resize(got);
@@ -484,7 +484,7 @@ void extractImages(FPDF_DOCUMENT doc, FPDF_PAGE page, int pageIndex, double page
     }
 }
 
-const char *lastErrorText(unsigned long code)
+const char *lastErrorText(uint32_t code)
 {
     switch (code)
     {
@@ -553,11 +553,11 @@ int main(int argc, char **argv)
     root["format"] = "pdf";
 
     // 标题: 元数据 Title, 没有就留空(JZDocument 侧会退回首个文本块)
-    unsigned long titleLen = FPDF_GetMetaText(doc, "Title", nullptr, 0);
+    uint32_t titleLen = FPDF_GetMetaText(doc, "Title", nullptr, 0);
     if (titleLen > 2)
     {
         std::vector<char> buf(titleLen + 2, 0);
-        if (FPDF_GetMetaText(doc, "Title", &buf[0], (unsigned long)buf.size()) > 0)
+        if (FPDF_GetMetaText(doc, "Title", &buf[0], (uint32_t)buf.size()) > 0)
         {
             std::string title(&buf[0]);
             title = str_trimmed(title);

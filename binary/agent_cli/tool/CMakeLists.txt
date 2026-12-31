@@ -14,6 +14,14 @@
 add_library(agent_tool STATIC
     JZCodeTools.h
     JZCodeTools.cpp
+    # web_search: 联网搜索调度器 + 各后端策略(get / deepseek / bing / baidu), 从 JZCodeTools 独立出来
+    JZWebSearchTool.h
+    JZWebSearchTool.cpp
+    JZWebSearchStrategy.h
+    JZWebSearchStrategy.cpp
+    # web_fetch: 抓取网页正文, 同上独立出来
+    JZWebFetchTool.h
+    JZWebFetchTool.cpp
     # read_document: 结构化读文档(outline/section/search), 薄壳包 JZDocument 的新 API
     JZDocumentTools.h
     JZDocumentTools.cpp
@@ -30,6 +38,10 @@ add_library(agent_tool STATIC
     # 记忆工具: 全局(跨任务长期) + 每日(按天分文件) 两个作用域, 纯文本
     memory/JZMemoryTool.h
     memory/JZMemoryTool.cpp
+    # 环境说明工具: 工作目录/权限档/程序表/运行时边界等"本机配置"单独一个工具,
+    # 不再逐条拼进 terminal_run 与各文件工具的描述
+    JZEnvTools.h
+    JZEnvTools.cpp
     # JZShell 整个模块都在子目录里: 解释器(词法/语法/主体) + 审核解析器 + 策略 + 演示程序
     JZShell/JZShell.h
     JZShell/JZShellLex.cpp

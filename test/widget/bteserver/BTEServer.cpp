@@ -1012,8 +1012,8 @@ void initHeartTimer(BTEServer& ui)
             {
                 logLine("[网络] netId=" + std::to_string(d.netId)
                                      + " 心跳超时(" + std::to_string((int)((now - d.heartMs) / 1000))
-                                     + "s; now=" + std::to_string((long long)now)
-                                     + " heart=" + std::to_string((long long)d.heartMs)
+                                     + "s; now=" + std::to_string((int64_t)now)
+                                     + " heart=" + std::to_string((int64_t)d.heartMs)
                                      + "), 按离线处理");
                 d.online = false;
                 std::fill(d.alarmFlag.begin(), d.alarmFlag.end(), 0);

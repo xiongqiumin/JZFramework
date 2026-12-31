@@ -558,24 +558,24 @@ void JZThread::processEvents()
 
                     JZObject* sender = signal_event->sender;
                     if (sender)
-                        m_thread->pushSender(sender);
+                        pushSender(sender);   // 压到"正在派发的线程"(this), 不是 m_thread
 
                     signal_event->callback->invoke(recv, signal_event->args);
                     
                     if (sender)
-                        m_thread->popSender();
+                        popSender();
                 }
             }
             else
             {
                 JZObject* sender = signal_event->sender;
                 if (sender)
-                    m_thread->pushSender(sender);
+                    pushSender(sender);   // 同上: 无 recv 的投递(如 runOnThread)也压当前线程
 
                 signal_event->callback->invoke(nullptr, signal_event->args);
 
                 if (sender)
-                    m_thread->popSender();
+                    popSender();
             }
         }
         else if (event.event->type() == JZEvent_deleteObject)

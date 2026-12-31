@@ -76,7 +76,10 @@ struct JZFRAMEWORK_API Outline
 
 struct JZFRAMEWORK_API SectionOptions
 {
-    int maxChars = 20000;        // 字符预算(与 read_file 的 max_chars 同口径)
+    // 单次返回的**字节**预算(UTF-8 字节, 与 read_file / web_fetch 的 max_bytes 同口径)。
+    // 为什么按字节: 真正的约束是上下文/请求体的字节数(中文 1 字 3 字节), 而且是整数可验证的
+    // 硬边界 —— 按"字符"计会把它藏起来。截断永远切在码点边界上(见 str_utf8_truncate)。
+    int maxBytes = 20000;
 };
 
 struct JZFRAMEWORK_API Section
@@ -105,8 +108,11 @@ struct JZFRAMEWORK_API Hit
 
 struct JZFRAMEWORK_API OpenOptions
 {
-    bool loadImages = false;     // 默认不读图片字节(只留元信息)
-    std::string pdfCliPath;      // 空 = 自动找 jzpdf
+    // 图片字节落盘目录(空 = <cwd>/jzdoc_images/<文档名>/)。落盘后 images[].path 非空,
+    // read_image 才打得开 —— 包内路径("word/media/image1.png")模型是拿不到的。
+    std::string imageDir;
+    // pdf 后端 exe(空 = 自动找: 环境变量 JZDOC_PDF_CLI → exe 同目录 → PATH)
+    std::string pdfCliPath;
 };
 
 // ---------------------------------------------------------------------------
@@ -137,7 +143,7 @@ class JZFRAMEWORK_API Factory
 public:
     static JZResult<std::shared_ptr<Document>> open(const std::string &path,
                                                     const OpenOptions &opt = OpenOptions());
-    static std::vector<std::string> supportedFormats();   // docx/xlsx/pdf/txt/md
+    static std::vector<std::string> supportedFormats();   // docx/xlsx/pdf/txt/md/html/csv
 };
 
 }  // namespace jzdoc

@@ -229,8 +229,9 @@ void JZLogManager::setModuleConfig(int id, JZLogModuleConfig config)
     if (config.type & JZLogModuleConfig::File)
     {
         // 文件名由模块名决定(模块名就是配置里给的名字, 如 Server / Agent / Node)
+        // 追加模式("at"): 重启/重配不清空已有日志, 保留历史
         m_modules[id]->openDay = m_config.rotateDaily ? dailyStamp() : std::string();
-        m_modules[id]->file.open(logFilePathOf(m_config, config.name, m_modules[id]->openDay), "wt");
+        m_modules[id]->file.open(logFilePathOf(m_config, config.name, m_modules[id]->openDay), "at");
     }
     else
     {
@@ -305,7 +306,8 @@ void JZLogManager::flushFile()
         {
             it->second->file.close();
             it->second->openDay = today;
-            it->second->file.open(logFilePathOf(m_config, it->second->config.name, today), "wt");
+            // 同 setModuleConfig: 追加模式, 不覆盖当天已有日志
+            it->second->file.open(logFilePathOf(m_config, it->second->config.name, today), "at");
         }
         // 文件没开(File 被关掉了 / 路径打不开): 写不进去就丢掉, 别攒着涨内存
         if (it->second->file.isOpen())

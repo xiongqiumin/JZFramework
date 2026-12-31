@@ -17,8 +17,8 @@ public:
     int fclose(void *fp) override;
     size_t fread(void *buf, size_t size, void *fp) override;
     size_t fwrite(const void *buf, size_t size, void *fp) override;
-    int fseek(void *fp, long pos, int origin) override;
-    long ftell(void *fp) override;
+    int fseek(void *fp, int32_t pos, int origin) override;
+    int32_t ftell(void *fp) override;
     int feof(void *fp) override;
 
     // === 文件系统操作 ===

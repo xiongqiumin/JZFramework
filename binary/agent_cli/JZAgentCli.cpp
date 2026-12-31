@@ -11,6 +11,7 @@
 #include "JZPlatform.h"
 #include "JZProcess.h"       // 验证命令的异步执行(超时/进程树收尾)
 #include "JZStd.h"           // str_toLower / str_trimmed
+#include "JZTimer.h"
 #include "JZVirtualTerminal.h"
 #include "JZFileOps.h"          // 远端文件操作(管理台文件树): 与本机 /api/fs 同一份实现
 #include "JZLog.h"              // JZLogManager / LogModule_Agent / LOG_INFO
@@ -251,6 +252,21 @@ bool JZAgentCli::init(const JZCliConfig &config, std::string &error)
     m_recycleTimer = new JZTimer(this);
     connect(&m_recycleTimer->sigTimeout, this, [this]() { recycleIdleTasks(); });
     m_recycleTimer->start(5000);
+
+    // 会话上下文缓存: <exeDir>/data/context_cache, 每小时清一次超过 7 天的文件。
+    // 目录建不出来就禁用缓存(增量提交会自动退回全量, 不影响功能)。
+    const std::string cacheDir = JZPlatform::applicationDirPath() + "/data/context_cache";
+    JZDir mkCache(cacheDir);
+    if (mkCache.exists() || mkCache.mkpath(cacheDir))
+    {
+        m_contextCache.setDir(cacheDir);
+        m_contextCache.cleanupExpired(7LL * 24 * 3600 * 1000);
+        m_ctxCacheTimer = new JZTimer(this);
+        connect(&m_ctxCacheTimer->sigTimeout, this, [this]() {
+            m_contextCache.cleanupExpired(7LL * 24 * 3600 * 1000);
+        });
+        m_ctxCacheTimer->start(3600 * 1000);
+    }
     error.clear();
     return true;
 }
@@ -317,6 +333,8 @@ bool JZAgentCli::resolveBot(const jz_hub::TaskSubmitBody &req, JZCliBotConfig &o
         out.tools = b.tools;
         out.model = b.model;
         out.memoryOverride = b.memoryOverride;
+        // 前台接待 bot: 只做路由(不挂终端/文件/联网工具), 由 acquireTask 按它裁剪工具表
+        out.routeOnly = b.routeOnly;
         out.id = id;    // id 以任务里的 bot 名为准(botConfig.id 只是冗余)
         // dir / model 必填(管理台保证非空): 这里不再兜底成 bots/<id> 或 selectedModel,
         // 缺项由 acquireTask 直接报错 —— 宁可这条任务失败, 也别悄悄继承 cli 的配置。
@@ -398,6 +416,17 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
         cfg.toolAllow = bot->tools;
         cfg.selectedModel = bot->model;   // 上面已保证非空
         cfg.memoryEnabled = (bot->memoryOverride == 1);   // 记忆默认关
+        // 前台 bot 只做路由: 一句话能答的直接答, 要动手的活 call_bot 交给后台。
+        // 所以前台**不挂**终端/文件/联网那些重工具, 只保留派活要用的那几个
+        // (group_info 在 attachGroupTools 里无条件挂, call_bot 必须在白名单里)。
+        if (bot->routeOnly)
+        {
+            cfg.allowTerminal = false;
+            cfg.allowFileTools = false;
+            cfg.allowNetworkTools = false;
+            cfg.memoryEnabled = false;          // 路由 bot 不攒长期记忆(每轮白烧 token)
+            cfg.routeOnly = true;               // system prompt 里写明"你是前台接待"
+        }
     }
     // 任务级模型端点(server 号池借号后下发): 端点/token/上下文/能力全部以它为准,
     // cli 与 bot 都不再持有这些。同名条目直接替换 —— 模型名就是表里的 key。
@@ -1051,38 +1080,47 @@ void JZAgentCli::applySearchConfig(const jz_hub::SearchConfig &search)
     // 只影响之后拿到的任务; 正在跑的任务各自持有自己的 JZAgent, 不会被改到一半。
     if (search.sources.empty())
     {
+        m_config.webSearchSources.clear();
         m_config.webSearchSourceName.clear();
+        m_config.webSearchType.clear();
         m_config.webSearchUrl.clear();
         m_config.webSearchUser.clear();
         m_config.webSearchPassword.clear();
+        m_config.webSearchToken.clear();
         m_config.webSearchInsecure = false;
         agentLog("搜索源(server 下发): 空清单, 停用 web_search");
         return;
     }
-    const jz_hub::SearchSource *want = nullptr;
+    // 严格按 sources[] 顺序保留所有候选源(前面的失败才回退到后面)，不做重排。
+    // ⚠ 不再要求 url 非空: bing/baidu/deepseek 后端可在策略自带默认端点, 配置由后端自己解析；
+    //   但 type 必填(server 已校验, 这里再兜底过滤一次)。
+    vector<jz_hub::SearchSource> ordered;
     for (const auto &s : search.sources)
+        if (!s.name.empty() && !s.type.empty())
+            ordered.push_back(s);
+    if (ordered.empty())
     {
-        if (!search.selected.empty() && s.name == search.selected)
-        {
-            want = &s;
-            break;
-        }
-    }
-    if (!want)
-        want = &search.sources.front();
-    if (want->name.empty() || want->url.empty())
-    {
-        jzWarning() << "server 下发的搜索源缺 name/url, 已忽略";
+        jzWarning() << "server 下发的搜索源缺 name/type, 已忽略";
         return;
     }
 
-    m_config.webSearchSourceName = want->name;
-    m_config.webSearchUrl = want->url;
-    m_config.webSearchUser = want->user;
-    m_config.webSearchPassword = want->password;
-    m_config.webSearchInsecure = want->insecure;
-    agentLog("搜索源(server 下发): name=" + want->name + "  url=" + want->url
-             + "  auth=" + (want->user.empty() ? "无" : "Basic"));
+    m_config.webSearchSources = ordered;
+    const jz_hub::SearchSource &first = ordered.front();
+    m_config.webSearchSourceName = first.name;
+    m_config.webSearchType = first.type;
+    m_config.webSearchUrl = first.url;
+    m_config.webSearchUser = first.user;
+    m_config.webSearchPassword = first.password;
+    m_config.webSearchToken = first.token;
+    m_config.webSearchInsecure = false;
+    string names;
+    for (const auto &s : ordered)
+    {
+        names += (names.empty() ? "" : " -> ") + s.name + "(" + s.type + ")";
+        if (s.insecure)
+            m_config.webSearchInsecure = true;
+    }
+    agentLog("搜索源(server 下发, 按序回退): " + names);
 }
 
 void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
@@ -1101,14 +1139,17 @@ void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
             continue;
         }
         JZCliNodeConfig c;
+        c.id = n.id;
         c.name = n.name;
         c.host = n.host;
         c.port = n.port > 0 ? n.port : 7500;
         c.token = n.token;
+        c.rootDir = n.rootDir;      // 空 = 用 node 自己配置里的(节点 helloAck 会上报真实值)
         want.push_back(c);
     }
 
-    // 与现有连接做差集: 名字/地址/端口/token 全同才算"没变"(改了 token 必须重连才生效)
+    // 与现有连接做差集: 名字/地址/端口/token/rootDir 全同才算"没变"(改了 token 或 rootDir
+    // 必须重连才生效)
     std::vector<JZNodeLink *> keep;
     std::vector<JZCliNodeConfig> create;
     std::vector<JZNodeLink *> stale;
@@ -1122,8 +1163,11 @@ void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
         for (std::vector<JZNodeLink *>::iterator it = stale.begin(); it != stale.end(); ++it)
         {
             const JZNodeLink::Config &old = (*it)->config();
+            // ⚠ rootDir 比的是**节点实际在用的**(*it->rootDir(), 来自 helloAck)与这份配置的
+            //   期望值: node 自己改了 config.json 而 server 那份没跟着改时也要重连, 否则
+            //   env 里打给模型的工作目录一直是旧的。两边都空 = 还没上报, 等价于旧行为。
             if (old.name == w.name && old.host == w.host && old.port == w.port &&
-                old.token == w.token)
+                old.token == w.token && (*it)->rootDir() == w.rootDir)
             {
                 reuse = *it;
                 stale.erase(it);
@@ -1148,17 +1192,21 @@ void JZAgentCli::applyNodeConfig(const std::vector<jz_hub::CliNode> &nodes)
     for (const JZCliNodeConfig &nc : create)
     {
         JZNodeLink::Config cfg;
+        cfg.id = nc.id;
         cfg.name = nc.name;
         cfg.host = nc.host;
         cfg.port = nc.port;
         cfg.token = nc.token;
 
         auto *link = new JZNodeLink(cfg, m_config.agentName, this);
+        // 同一台 cli 的 hub 与各 nodeLink 共属一个逻辑端点, 共享同一张全局路由表
+        if (m_hub && m_hub->fileTrans())
+            link->shareRouteStore(m_hub->routeStore());
         m_nodeLinks.push_back(link);
         link->connectToNode();
     }
 
-    // 任务层按 m_config.nodes 决定挂不挂 remote_ssh / node_file: 下一个任务就生效
+    // 任务层按 m_config.nodes 决定挂不挂 remote_ssh: 下一个任务就生效
     // (改配置时正在跑的会话不受影响, 它手里的工具已按旧清单建好)
     m_config.nodes = want;
 
@@ -1337,6 +1385,42 @@ void JZAgentCli::syncHubState()
 
 void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSubmitBody &body)
 {
+    // 增量上下文优化: server 先只发 contextId + contextHash, 不带全量历史。
+    // 命中本地缓存 → 把缓存快照填进 body.context, 后面走与全量相同的加载 + hash 校验;
+    // 未命中/指纹不符 → 回 contextMiss 请 server 全量推一次, **不建任务对象也不判失败**。
+    // 放在这里(而不是 runTask 里)是因为 runTask 的 respond 回调负责释放任务对象,
+    // 提前 return 会漏掉 releaseTask 占死队列槽位。
+    jz_hub::TaskSubmitBody resolved = body;
+    if (body.contextIncremental)
+    {
+        jz_hub::TaskContext cached;
+        const bool hit = m_contextCache.load(body.contextId, cached) &&
+                         !cached.contextHash.empty() && cached.contextHash == body.contextHash;
+        if (hit)
+        {
+            resolved.context = JZOptional<jz_hub::TaskContext>::Some(cached);
+            // 保持 contextIncremental=true: 标记这份 context 来自本地缓存而非 server 全量。
+            // 若 runTask 加载后重算 hash 仍不符(缓存基线被污染), 回 contextMiss 让 server
+            // 全量兜底, 而不是直接判失败 —— 这样也能自愈旧版本遗留的残缺缓存。
+            agentLog("增量上下文: 命中本地缓存, 历史 " +
+                     std::to_string(cached.history.size()) + " 条");
+        }
+        else
+        {
+            agentLog("增量上下文: 本地缓存未命中/指纹不符, 请求 server 全量: " + body.contextId);
+            if (m_hub)
+                m_hub->sendContextMiss(taskId);
+            return;
+        }
+    }
+    else if (!body.contextId.empty() && body.context.isSome() &&
+             !body.context.value().history.empty())
+    {
+        // 全量下发(server 权威快照): 重建本地缓存基线, 使缓存 history 与末尾 contextHash 自洽。
+        // 否则之后 onLLMHistory 只追加增量, 缓存会缺基线而 hash 仍是完整的 → 下次增量命中必失败。
+        m_contextCache.replace(body.contextId, body.context.value());
+    }
+
     // 提交统一走 submitTask 调度: 有空闲队列立即跑, 全忙进 FIFO 排队(maxPending 上限)。
     // ⚠ submitTask 的"排队已满/参数错"是**同步**回调的, 那时在跑的任务还没结束 ——
     //   所以失败时要把 m_currentTaskId 恢复成上一个值, 否则在跑任务的事件会丢 id。
@@ -1344,8 +1428,18 @@ void JZAgentCli::onHubTaskSubmit(const std::string &taskId, const jz_hub::TaskSu
     m_currentTaskId = taskId;
 
     const std::string tid = taskId;
-    submitTask(body, [this, tid, prev](const jz_hub::TaskEndResult &res)
+    submitTask(resolved, [this, tid, prev](const jz_hub::TaskEndResult &res)
     {
+        // 增量命中后 runTask 重算校验不过的内部哨兵: 回 contextMiss 请 server 全量重发,
+        // 不发 taskEnd / 不判失败。respond 已被调用, 任务对象照常释放, 不漏队列槽位。
+        if (res.status == "__context_miss__")
+        {
+            if (m_hub)
+                m_hub->sendContextMiss(tid);
+            m_currentTaskId = prev;
+            syncHubState();
+            return;
+        }
         if (m_hub)
             m_hub->sendTaskEnd(tid, res);
 
@@ -1558,6 +1652,7 @@ std::vector<jz_hub::NodeInfo> JZAgentCli::nodesStruct() const
     for (JZNodeLink *link : m_nodeLinks)
     {
         jz_hub::NodeInfo n;
+        n.id = link->config().id;
         n.name = link->config().name;
         n.target = link->config().host + ":" + std::to_string(link->config().port);
         n.online = link->online();
@@ -1581,6 +1676,12 @@ JZNodeLink *JZAgentCli::nodeLink(const std::string &name) const
             return link;
     }
     return nullptr;
+}
+
+std::string JZAgentCli::nodeRootDir(const std::string &name) const
+{
+    JZNodeLink *link = nodeLink(name);
+    return link ? link->rootDir() : string();
 }
 
 

@@ -277,7 +277,7 @@ private:
     bool m_started = false;
 };
 
-int app_main(int argc, char* argv[])
+int main(int argc, char* argv[])
 {
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--auto") && i + 1 < argc) {
@@ -301,7 +301,3 @@ int app_main(int argc, char* argv[])
     return app.exec();
 }
 
-int main(int argc, char* argv[])
-{
-    return app_main(argc, argv);
-}

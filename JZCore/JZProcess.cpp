@@ -1894,7 +1894,7 @@ void startZombieReaper()
                 int st = 0;
                 pid_t r = ::waitpid(zombieQueue()[i], &st, WNOHANG);
                 if (r == zombieQueue()[i] || r == -1)   // -1: 已经被别人收走了
-                    zombieQueue().erase(zombieQueue().begin() + (long)i);
+                    zombieQueue().erase(zombieQueue().begin() + (int32_t)i);
                 else
                     ++i;
             }

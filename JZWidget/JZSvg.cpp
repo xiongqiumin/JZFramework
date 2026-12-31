@@ -64,7 +64,7 @@ std::string decodeEntities(const std::string& v)
             const bool hex = e.size() > 2 && (e[1] == 'x' || e[1] == 'X');
             const char* num = e.c_str() + (hex ? 2 : 1);
             char* end = nullptr;
-            long cp = std::strtol(num, &end, hex ? 16 : 10);
+            int32_t cp = std::strtol(num, &end, hex ? 16 : 10);
             if (end != num && cp > 0 && cp <= 0x10FFFF) {
                 if (cp < 0x80) out.push_back((char)cp);
                 else if (cp < 0x800) {

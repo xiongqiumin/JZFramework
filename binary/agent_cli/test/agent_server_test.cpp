@@ -58,17 +58,17 @@
 
 #ifdef _WIN32
 extern "C" {
-__declspec(dllimport) void *__stdcall GetStdHandle(unsigned long nStdHandle);
-__declspec(dllimport) int  __stdcall GetConsoleMode(void *hConsoleHandle, unsigned long *lpMode);
-__declspec(dllimport) int  __stdcall SetConsoleMode(void *hConsoleHandle, unsigned long dwMode);
+__declspec(dllimport) void *__stdcall GetStdHandle(uint32_t nStdHandle);
+__declspec(dllimport) int  __stdcall GetConsoleMode(void *hConsoleHandle, uint32_t *lpMode);
+__declspec(dllimport) int  __stdcall SetConsoleMode(void *hConsoleHandle, uint32_t dwMode);
 }
 #endif
 
 namespace
 {
 
-const unsigned long kStdOutputHandle = (unsigned long)-11;
-const unsigned long kVirtualTerminal = 0x0004;
+const uint32_t kStdOutputHandle = (uint32_t)-11;
+const uint32_t kVirtualTerminal = 0x0004;
 bool g_colorEnabled = false;
 
 bool enableConsoleColor()
@@ -76,7 +76,7 @@ bool enableConsoleColor()
 #ifdef _WIN32
     void *out = GetStdHandle(kStdOutputHandle);
     if (!out) return false;
-    unsigned long mode = 0;
+    uint32_t mode = 0;
     if (!GetConsoleMode(out, &mode)) return false;
     if (!SetConsoleMode(out, mode | kVirtualTerminal)) return false;
     return true;
@@ -1100,7 +1100,7 @@ private:
                     return;
                 }
                 const Json::Value &m = j["message"];
-                m_replySeq = m.isObject() ? (long long)m.get("seq", (Json::Int64)0).asInt64() : 0;
+                m_replySeq = m.isObject() ? (int64_t)m.get("seq", (Json::Int64)0).asInt64() : 0;
                 m_pollPhase = 1;
                 m_pollDeadline = JZPlatform::getTickCountMs() + m_case.timeoutMs;
                 m_pollTimer->start(500);
@@ -1566,7 +1566,7 @@ private:
 
     std::string m_adminToken, m_customerToken, m_inviteCode;
     std::string m_channelId, m_spaceId, m_botKey, m_botName, m_customerId, m_customerName;
-    long long m_replySeq = 0;
+    int64_t m_replySeq = 0;
     bool m_botReplySeen = false;
     std::string m_replyText;
 

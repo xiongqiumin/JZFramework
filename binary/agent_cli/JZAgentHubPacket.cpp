@@ -43,12 +43,12 @@ int JZHubPackHelloAck::packetType() const
 
 void JZHubPackHelloAck::saveToStream(JZDataStream &s) const
 {
-    s << ok << error << acceptTasks << serverTimeMs;
+    s << ok << error << acceptTasks << serverTimeMs << endpointId;
 }
 
 void JZHubPackHelloAck::loadFromStream(JZDataStream &s)
 {
-    s >> ok >> error >> acceptTasks >> serverTimeMs;
+    s >> ok >> error >> acceptTasks >> serverTimeMs >> endpointId;
 }
 
 // ---- heartbeat ----
@@ -233,6 +233,22 @@ void JZHubPackTaskInputMiss::loadFromStream(JZDataStream &s)
     s >> taskId >> text;
 }
 
+// ---- contextMiss(cli -> server: 增量上下文未命中, 请全量推一次) ----
+int JZHubPackContextMiss::packetType() const
+{
+    return HubPack_contextMiss;
+}
+
+void JZHubPackContextMiss::saveToStream(JZDataStream &s) const
+{
+    s << taskId;
+}
+
+void JZHubPackContextMiss::loadFromStream(JZDataStream &s)
+{
+    s >> taskId;
+}
+
 // ---- taskInterrupt(server -> cli: 打断在跑任务, 下发收尾提示词) ----
 int JZHubPackTaskInterrupt::packetType() const
 {
@@ -411,6 +427,188 @@ void JZHubPackBotCallAck::loadFromStream(JZDataStream &s)
     s >> reqId >> ok >> error >> taskId >> botName;
 }
 
+// ---- knowledgeReq(cli -> server: 知识库查询) ----
+int JZHubPackKnowledgeReq::packetType() const
+{
+    return HubPack_knowledgeReq;
+}
+
+void JZHubPackKnowledgeReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << body;
+}
+
+void JZHubPackKnowledgeReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> body;
+}
+
+// ---- knowledgeAck ----
+JZHubPackKnowledgeAck::JZHubPackKnowledgeAck()
+{
+    ok = false;
+}
+
+int JZHubPackKnowledgeAck::packetType() const
+{
+    return HubPack_knowledgeAck;
+}
+
+void JZHubPackKnowledgeAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << result;
+}
+
+void JZHubPackKnowledgeAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> result;
+}
+
+// ---- verifyTaskReq(cli -> server) ----
+int JZHubPackVerifyTaskReq::packetType() const
+{
+    return HubPack_verifyTaskReq;
+}
+
+void JZHubPackVerifyTaskReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << parentTaskId << prompt;
+}
+
+void JZHubPackVerifyTaskReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> parentTaskId >> prompt;
+}
+
+// ---- verifyTaskAck ----
+JZHubPackVerifyTaskAck::JZHubPackVerifyTaskAck()
+{
+    ok = false;
+}
+
+int JZHubPackVerifyTaskAck::packetType() const
+{
+    return HubPack_verifyTaskAck;
+}
+
+void JZHubPackVerifyTaskAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << taskId << contextId;
+}
+
+void JZHubPackVerifyTaskAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> taskId >> contextId;
+}
+
+// ---- taskStatus(查当前任务的进度) ----
+int JZHubPackTaskStatusReq::packetType() const
+{
+    return HubPack_taskStatusReq;
+}
+
+void JZHubPackTaskStatusReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << taskId;
+}
+
+void JZHubPackTaskStatusReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> taskId;
+}
+
+JZHubPackTaskStatusAck::JZHubPackTaskStatusAck()
+{
+    ok = false;
+}
+
+int JZHubPackTaskStatusAck::packetType() const
+{
+    return HubPack_taskStatusAck;
+}
+
+void JZHubPackTaskStatusAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << taskId << state << prompt << reply << childSummary;
+}
+
+void JZHubPackTaskStatusAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> taskId >> state >> prompt >> reply >> childSummary;
+}
+
+// ---- taskCancel(中止当前这一轮) ----
+int JZHubPackTaskCancelReq::packetType() const
+{
+    return HubPack_taskCancelReq;
+}
+
+void JZHubPackTaskCancelReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << taskId << mode << text;
+}
+
+void JZHubPackTaskCancelReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> taskId >> mode >> text;
+}
+
+JZHubPackTaskCancelAck::JZHubPackTaskCancelAck()
+{
+    ok = false;
+}
+
+int JZHubPackTaskCancelAck::packetType() const
+{
+    return HubPack_taskCancelAck;
+}
+
+void JZHubPackTaskCancelAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << mode;
+}
+
+void JZHubPackTaskCancelAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> mode;
+}
+
+// ---- chatHistory(聊天记录查询) ----
+int JZHubPackChatHistoryReq::packetType() const
+{
+    return HubPack_chatHistoryReq;
+}
+
+void JZHubPackChatHistoryReq::saveToStream(JZDataStream &s) const
+{
+    s << reqId << channelId << beforeMs << limit << keyword << excludeBotId;
+}
+
+void JZHubPackChatHistoryReq::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> channelId >> beforeMs >> limit >> keyword >> excludeBotId;
+}
+
+JZHubPackChatHistoryAck::JZHubPackChatHistoryAck()
+{
+    ok = false;
+}
+
+int JZHubPackChatHistoryAck::packetType() const
+{
+    return HubPack_chatHistoryAck;
+}
+
+void JZHubPackChatHistoryAck::saveToStream(JZDataStream &s) const
+{
+    s << reqId << ok << error << result;
+}
+
+void JZHubPackChatHistoryAck::loadFromStream(JZDataStream &s)
+{
+    s >> reqId >> ok >> error >> result;
+}
+
 bool hubPackSendable(const JZNetPack *pack)
 {
     if (!pack)
@@ -457,5 +655,16 @@ void JZAgentHubPacketInit()
         m->registPack<JZHubPackWorkspace>(HubPack_workspace);
         m->registPack<JZHubPackWorkspaceFiles>(HubPack_workspaceFiles);
         m->registPack<JZHubPackSearchConfig>(HubPack_searchConfig);
+        m->registPack<JZHubPackKnowledgeReq>(HubPack_knowledgeReq);
+        m->registPack<JZHubPackKnowledgeAck>(HubPack_knowledgeAck);
+        m->registPack<JZHubPackContextMiss>(HubPack_contextMiss);
+        m->registPack<JZHubPackVerifyTaskReq>(HubPack_verifyTaskReq);
+        m->registPack<JZHubPackVerifyTaskAck>(HubPack_verifyTaskAck);
+        m->registPack<JZHubPackTaskStatusReq>(HubPack_taskStatusReq);
+        m->registPack<JZHubPackTaskStatusAck>(HubPack_taskStatusAck);
+        m->registPack<JZHubPackTaskCancelReq>(HubPack_taskCancelReq);
+        m->registPack<JZHubPackTaskCancelAck>(HubPack_taskCancelAck);
+        m->registPack<JZHubPackChatHistoryReq>(HubPack_chatHistoryReq);
+        m->registPack<JZHubPackChatHistoryAck>(HubPack_chatHistoryAck);
     });
 }

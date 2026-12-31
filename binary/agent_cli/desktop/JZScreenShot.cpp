@@ -7,10 +7,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <ctime>
 
 #include "JZApplication.h"
 #include "JZBrush.h"
+#include "JZDateTime.h"
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFont.h"
@@ -222,16 +222,7 @@ JZImage JZScreenShot::decodeDataUrl(const std::string& dataUrl)
 // 默认文件名: 本地时间 shot_yyyyMMdd_HHmmss
 static string screenshotDefaultName()
 {
-    time_t now = time(nullptr);
-    tm t;
-#ifdef _WIN32
-    localtime_s(&t, &now);
-#else
-    localtime_r(&now, &t);
-#endif
-    char buf[40] = { 0 };
-    strftime(buf, sizeof(buf), "shot_%Y%m%d_%H%M%S", &t);
-    return string(buf);
+    return "shot_" + JZDateTime::currentDateTime().toString("yyyyMMdd_HHmmss");
 }
 
 std::string JZScreenShot::save(const JZImage& img, const std::string& dir,

@@ -11,7 +11,7 @@ namespace {
 
 // 一条租约最多占多久: 调用方漏 settle(cli 崩了/任务被杀)时自动回收,
 // 否则那个号会永远带着 +1 的在途数被"在途最少"排序冷落。
-const long long kLeaseTtlMs = 6LL * 3600 * 1000;
+const int64_t kLeaseTtlMs = 6LL * 3600 * 1000;
 
 bool validateAccount(const JZPoolAccount &a, string &error)
 {
@@ -102,11 +102,11 @@ bool JZAccountPool::exhausted(const JZPoolAccount &a)
            (a.quotaMonthly > 0 && a.usedMonthly >= a.quotaMonthly);
 }
 
-void JZAccountPool::rollover(JZPoolAccount &a, long long nowMs) const
+void JZAccountPool::rollover(JZPoolAccount &a, int64_t nowMs) const
 {
     JZDateTime now = JZDateTime::fromMSecsSinceEpoch(nowMs);
-    const long long day = now.year() * 10000 + now.month() * 100 + now.day();
-    const long long month = now.year() * 100 + now.month();
+    const int64_t day = now.year() * 10000 + now.month() * 100 + now.day();
+    const int64_t month = now.year() * 100 + now.month();
     if (a.quotaDayStamp != day)
     {
         a.quotaDayStamp = day;
@@ -129,12 +129,12 @@ uint64_t JZAccountPool::newId()
     return ++seq;
 }
 
-int JZAccountPool::inflightOf(const string &accName, long long nowMs)
+int JZAccountPool::inflightOf(const string &accName, int64_t nowMs)
 {
-    map<string, vector<long long> >::iterator it = m_leases.find(accName);
+    map<string, vector<int64_t> >::iterator it = m_leases.find(accName);
     if (it == m_leases.end())
         return 0;
-    vector<long long> &v = it->second;
+    vector<int64_t> &v = it->second;
     size_t keep = 0;
     for (size_t i = 0; i < v.size(); ++i)
         if (nowMs - v[i] < kLeaseTtlMs)
@@ -148,17 +148,17 @@ int JZAccountPool::inflightOf(const string &accName, long long nowMs)
     return (int)v.size();
 }
 
-void JZAccountPool::dropLease(const string &accName, long long nowMs)
+void JZAccountPool::dropLease(const string &accName, int64_t nowMs)
 {
-    map<string, vector<long long> >::iterator it = m_leases.find(accName);
+    map<string, vector<int64_t> >::iterator it = m_leases.find(accName);
     if (it == m_leases.end())
         return;
-    vector<long long> &v = it->second;
+    vector<int64_t> &v = it->second;
     for (size_t i = 0; i < v.size(); ++i)
     {
         if (nowMs - v[i] < kLeaseTtlMs)
         {
-            v.erase(v.begin() + (long)i);
+            v.erase(v.begin() + (int32_t)i);
             break;
         }
     }
@@ -169,7 +169,7 @@ void JZAccountPool::dropLease(const string &accName, long long nowMs)
 bool JZAccountPool::setAccounts(const vector<JZPoolAccount> &accounts, string &error)
 {
     lock_guard<mutex> lock(m_mutex);
-    const long long now = JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = JZDateTime::currentMSecsSinceEpoch();
 
     // 先整体校验, 全过再替换(不能改到一半)
     vector<JZPoolAccount> in;
@@ -235,7 +235,7 @@ bool JZAccountPool::setAccounts(const vector<JZPoolAccount> &accounts, string &e
         else
             ++it;
     }
-    for (map<string, vector<long long> >::iterator it = m_leases.begin(); it != m_leases.end(); )
+    for (map<string, vector<int64_t> >::iterator it = m_leases.begin(); it != m_leases.end(); )
     {
         if (alive.find(it->first) == alive.end())
             it = m_leases.erase(it);
@@ -254,6 +254,23 @@ vector<JZPoolAccount> JZAccountPool::snapshot() const
 {
     lock_guard<mutex> lock(m_mutex);
     return m_accounts;
+}
+
+map<string, int> JZAccountPool::inflightSnapshot() const
+{
+    lock_guard<mutex> lock(m_mutex);
+    const int64_t now = JZDateTime::currentMSecsSinceEpoch();
+    map<string, int> out;
+    for (map<string, vector<int64_t> >::const_iterator it = m_leases.begin(); it != m_leases.end(); ++it)
+    {
+        int n = 0;
+        for (size_t i = 0; i < it->second.size(); ++i)
+            if (now - it->second[i] < kLeaseTtlMs)
+                ++n;   // 过期租约(漏 settle)不算在途
+        if (n > 0)
+            out[it->first] = n;
+    }
+    return out;
 }
 
 bool JZAccountPool::hasModel(const string &model) const
@@ -306,7 +323,7 @@ JZAccountLease JZAccountPool::borrow(const string &botId, const string &sessionK
                                      const string &model, int maxInflight, string &error)
 {
     lock_guard<mutex> lock(m_mutex);
-    const long long now = JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = JZDateTime::currentMSecsSinceEpoch();
     if (maxInflight <= 0)
         maxInflight = 4;
 
@@ -341,7 +358,7 @@ JZAccountLease JZAccountPool::borrow(const string &botId, const string &sessionK
     size_t best = m_accounts.size();
     vector<pair<double, double> > bestKey;
     int cooling = 0, exhaustedCnt = 0, disabled = 0;
-    long long soonestCoolMs = 0;
+    int64_t soonestCoolMs = 0;
     vector<string> candidates;
 
     for (size_t i = 0; i < m_accounts.size(); ++i)
@@ -366,7 +383,7 @@ JZAccountLease JZAccountPool::borrow(const string &botId, const string &sessionK
         if (a.coolUntilMs > now)
         {
             ++cooling;
-            const long long left = a.coolUntilMs - now;
+            const int64_t left = a.coolUntilMs - now;
             if (soonestCoolMs == 0 || left < soonestCoolMs)
                 soonestCoolMs = left;
             continue;
@@ -450,7 +467,7 @@ JZResult<bool> JZAccountPool::settle(const string &accountName, const JZAccountU
     if (!a)
         return JZResult<bool>::Error("结算失败: 号不存在: " + accountName);
 
-    const long long now = JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = JZDateTime::currentMSecsSinceEpoch();
     dropLease(accountName, now);
     rollover(*a, now);
     a->lastUsedMs = now;
@@ -488,7 +505,7 @@ JZResult<bool> JZAccountPool::settle(const string &accountName, const JZAccountU
             int sec = usage.statusCode == 429 ? usage.retryAfterSec : 0;
             if (sec <= 0)
                 sec = usage.statusCode == 429 ? 60 : 30;
-            a->coolUntilMs = now + (long long)sec * 1000;
+            a->coolUntilMs = now + (int64_t)sec * 1000;
         }
         for (map<string, string>::iterator it = m_sticky.begin(); it != m_sticky.end(); )
         {

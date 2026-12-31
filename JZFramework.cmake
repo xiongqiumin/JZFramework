@@ -80,8 +80,8 @@ else()
     add_library(JZFramework STATIC "")
 endif()
 
-# Windows GUI 子系统入口库 (类似 Qt 的 qtmain): 提供 WinMain -> app_main 转发。
-# 静态库形式链接到窗口 exe; exe 的 main/app_main 写法保持不变。
+# Windows GUI 子系统入口库 (类似 Qt 的 qtmain): 提供 WinMain -> main 转发。
+# 静态库形式链接到窗口 exe; exe 一律写 main, 不再需要 app_main 转发。
 if(WIN32)
     add_library(JZAppMain STATIC
         "${CMAKE_CURRENT_LIST_DIR}/JZCore/JZAppMain.cpp"

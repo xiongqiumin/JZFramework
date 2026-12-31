@@ -100,7 +100,7 @@ struct JZAudioInputWindows::Impl
                 CoTaskMemFree(mix);
         }
         if (FAILED(hr) || !client) {
-            jzWarning() << "JZAudioInputWindows: IAudioClient::Initialize failed, hr=" << (long)hr;
+            jzWarning() << "JZAudioInputWindows: IAudioClient::Initialize failed, hr=" << (int32_t)hr;
             finishInit(false);
             return;
         }

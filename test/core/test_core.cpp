@@ -2,6 +2,9 @@
 #include "JZCommandLineParser.h"
 #include "JZStd.h"
 #include "JZRegExp.h"
+#ifdef JZ_HAVE_REGEXP_U8
+#include "JZRegExpU8.h"   // build/regex_bench/JZRegExpU8/ (实验产物, 可选)
+#endif
 #include "JZByteArray.h"
 #include "JZByteArrayView.h"
 #include "JZElapsedTimer.h"
@@ -10,10 +13,12 @@
 #include "JZObject.h"
 #include "JZThread.h"
 #include "test_thread.h"
+#include "test_sender_repro.h"
 #include "test_mutexpointer.h"
 #include "test_rwlock.h"
 
 void test_JZProcess(JZTest* test);
+void test_JZDateTime(JZTest* test);
 #include <cstdio>
 #include <cstring>
 #include "JZDebug.h"
@@ -372,6 +377,253 @@ bool jzregexp_invalid_pattern()
     JZ_TEST_TRUE(empty.test(""));
     return true;
 }
+
+// 引擎是 u8 缓冲 (UTF-8 字节) 但**按码点**匹配: 一个汉字算一个字符
+bool jzregexp_utf8_codepoint()
+{
+    const std::string zh = "零一二";      // 9 字节 / 3 码点
+
+    // dot 吃一个码点 (3 字节), 不是 1 个字节
+    JZ_TEST_TRUE(JZRegExp("^零.$").test("零一"));
+    JZ_TEST_FALSE(JZRegExp("^零.$").test("零一二"));
+
+    // 捕获组给的是字节下标 (能直接 substr)
+    JZRegExp cap("(.)(.)(.)");
+    JZRegExpMatch m = cap.exec(zh);
+    JZ_TEST_TRUE(m.matched);
+    JZ_TEST_EQ(m.start, 0);
+    JZ_TEST_EQ(m.end, 9);
+    JZ_TEST_EQ(m.captured(zh, 1), "零");
+    JZ_TEST_EQ(m.captured(zh, 2), "一");
+    JZ_TEST_EQ(m.captured(zh, 3), "二");
+
+    // 字符类范围 (unicode 模式)
+    JZ_TEST_TRUE(JZRegExp("^[\\u4e00-\\u9fff]+$", JZRegExp::Unicode).test(zh));
+    JZ_TEST_FALSE(JZRegExp("^[\\u4e00-\\u9fff]+$", JZRegExp::Unicode).test("abc"));
+
+    // \u 转义
+    JZ_TEST_TRUE(JZRegExp("\\u4e2d", JZRegExp::Unicode).test("中"));
+    return true;
+}
+
+// 反向引用 (\1) —— u32 老实现里 cptr1 的指针算术是错的, 这里锁住
+bool jzregexp_backreference()
+{
+    JZRegExp re("(\\w+) \\1");
+    JZ_TEST_TRUE(re.isValid());
+    JZ_TEST_TRUE(re.test("foo foo"));
+    JZ_TEST_TRUE(re.test("aa aa"));
+    JZ_TEST_FALSE(re.test("foo bar"));
+    return true;
+}
+
+// \p{...} 需要 libunicode 的属性表 (这个移植版没带): 必须编译失败,
+// 不能像空实现那样让解析器原地打转/越界崩溃
+bool jzregexp_unicode_property_unsupported()
+{
+    JZRegExp re("\\p{L}+", JZRegExp::Unicode);
+    JZ_TEST_FALSE(re.isValid());
+    JZ_TEST_FALSE(re.errorString().empty());
+    return true;
+}
+
+#ifdef JZ_HAVE_REGEXP_U8
+// ============================================================================
+// JZRegExpU8: 与上面同一套用例, 但引擎按 **u8**(一个字节 = 一个字符)工作。
+//
+// 大部分行为与 JZRegExp 一致(ASCII 语义、ignorecase、dotall、字节下标、
+// 反向引用、编译错误), 差别集中在"多字节字符"那几条 —— 下面每条都注明
+// u8 口径下的结果, 别照抄 JZRegExp 的期望就完事。
+// ============================================================================
+
+bool jzregexp_u8_ascii()
+{
+    JZRegExpU8 re("(\\w+)@(\\w+)");
+    JZ_TEST_TRUE(re.isValid());
+    JZ_TEST_TRUE(re.test("mail: user@host"));
+    JZ_TEST_FALSE(re.test("no at sign"));
+
+    const std::string subject = "mail: user@host";
+    JZRegExpMatchU8 m = re.exec(subject);
+    JZ_TEST_TRUE(m.matched);
+    // "user@host" 从字节 6 开始, 长 9 —— 与 JZRegExp 一样是字节下标
+    JZ_TEST_EQ(m.start, 6);
+    JZ_TEST_EQ(m.end, 15);
+    JZ_TEST_EQ(m.captured(subject), "user@host");
+    JZ_TEST_EQ(m.captured(subject, 1), "user");
+    JZ_TEST_EQ(m.captured(subject, 2), "host");
+    return true;
+}
+
+bool jzregexp_u8_start_index()
+{
+    // startIndex 是字节下标, 直接传给引擎 —— u8 版省掉了 JZRegExp 那层
+    // "码点下标 <-> 字节下标"换算(这正是它更快的原因)。
+    const std::string subject = "xxabcyy";
+    JZRegExpU8 re("\\w+");
+    JZRegExpMatchU8 m = re.exec(subject, 2);
+    JZ_TEST_TRUE(m.matched);
+    JZ_TEST_EQ(m.start, 2);
+    JZ_TEST_EQ(m.end, 7);     // \w+ 贪吃到串尾
+
+    // 越界的 startIndex 被夹到 [0, size]
+    JZ_TEST_FALSE(JZRegExpU8("\\w+").exec(subject, 99).matched);
+    JZ_TEST_TRUE(JZRegExpU8("\\w+").exec(subject, -5).matched);
+    return true;
+}
+
+bool jzregexp_u8_ignorecase_dotall()
+{
+    JZ_TEST_TRUE(JZRegExpU8("hello", JZRegExpU8::IgnoreCase).test("HELLO"));
+    JZ_TEST_FALSE(JZRegExpU8("hello").test("HELLO"));
+    JZ_TEST_TRUE(JZRegExpU8("a.b", JZRegExpU8::DotAll).test("a\nb"));
+    JZ_TEST_FALSE(JZRegExpU8("a.b").test("a\nb"));
+    // 字符类里的 ignorecase 在**编译期**折叠成 char_i/range_i
+    JZ_TEST_TRUE(JZRegExpU8("[a-c]+", JZRegExpU8::IgnoreCase).test("ABC"));
+    JZ_TEST_TRUE(JZRegExpU8("[A-C]+", JZRegExpU8::IgnoreCase).test("abc"));
+    return true;
+}
+
+bool jzregexp_u8_invalid_pattern()
+{
+    JZRegExpU8 re("(");
+    JZ_TEST_FALSE(re.isValid());
+    JZ_TEST_FALSE(re.errorString().empty());
+    JZ_TEST_FALSE(re.test("anything"));
+    JZ_TEST_EQ(re.captureCount(), 0);
+
+    // 空 pattern 合法: 匹配任何串(含空串)
+    JZRegExpU8 empty("");
+    JZ_TEST_TRUE(empty.isValid());
+    JZ_TEST_TRUE(empty.test(""));
+    return true;
+}
+
+// ⚠ u8 口径的核心差异: . 与 \w 都只看**字节**, 不认多字号码点。
+// 这三条与 JZRegExp 的 utf8_codepoint 用例结果不同, 是刻意的。
+bool jzregexp_u8_byte_semantics()
+{
+    const std::string zh = "零一二";      // 9 字节 / 3 码点
+    JZRegExpU8 re;
+    bool r;
+
+#define U8_T(name, pat, input, expect)                              \
+    do {                                                            \
+        printf("  .. %s\n", name); fflush(stdout);                  \
+        re.compile(pat, 0);                                         \
+        r = re.test(input);                                         \
+        JZ_TEST_EQ(r, (expect));                                    \
+    } while (0)
+
+    // dot 吃 1 个**字节**: "^零.$" 在 "零一"(6 字节)上 = 3 + 1 字节,
+    // 剩下 2 字节没被吃掉 -> $ 不成立 -> 不匹配。"^.{6}$"(整串字节数)才匹配。
+    U8_T("dot-byte ^零.$", "^零.$", "零一", false);
+    U8_T("dot-byte ^.{6}$", "^.{6}$", "零一", true);
+    U8_T("dot-byte ^.{9}$", "^.{9}$", "零一二", true);
+    U8_T("dot-byte ^.{3}$", "^.{3}$", "零一二", false);
+
+    // ⚠ 模式里的**多字节字面量**在 u8 口径下匹配不上: get_class_atom 遇到
+    //   c >= 0x80 会 utf8_decode_len 解成**一个码点**并编成 char16, 而输入
+    //   缓冲按字节比 —— 3 字节的码点永远等不上 1 个字节。这是 u8 口径的
+    //   固有结果(JZRegExp 的 char32_t 缓冲没这个问题)。要匹配多字节字符就
+    //   用 .{n} 数字节, 或改用 JZRegExp。
+    U8_T("literal 零", "零", "零一二", false);
+    U8_T("literal ^零一二$", "^零一二$", "零一二", false);
+    U8_T("literal \\xe9..", "\xe9\x9b\xb6", zh, false);
+
+    // \w 不认 >= 0x80 的字节
+    U8_T("w-utf8", "\\w", zh, false);
+    U8_T("w-ascii", "\\w", "a", true);
+    U8_T("w-underscore", "\\w", "_", true);
+
+#undef U8_T
+    return true;
+}
+
+bool jzregexp_u8_backreference()
+{
+    JZRegExpU8 re("(\\w+) \\1");
+    JZ_TEST_TRUE(re.isValid());
+    JZ_TEST_TRUE(re.test("foo foo"));
+    JZ_TEST_TRUE(re.test("aa aa"));
+    JZ_TEST_FALSE(re.test("foo bar"));
+    return true;
+}
+
+bool jzregexp_u8_lookaround()
+{
+    JZ_TEST_TRUE(JZRegExpU8("a(?=b)").test("ab"));
+    JZ_TEST_FALSE(JZRegExpU8("a(?=b)").test("ac"));
+    JZ_TEST_TRUE(JZRegExpU8("a(?!b)").test("ac"));
+    JZ_TEST_TRUE(JZRegExpU8("(?<=a)b").test("ab"));
+    JZ_TEST_TRUE(JZRegExpU8("(?<!a)b").test("cb"));
+    return true;
+}
+
+bool jzregexp_u8_named_group()
+{
+    JZRegExpU8 re("(?<word>\\w+)");
+    JZ_TEST_TRUE(re.isValid());
+    JZ_TEST_EQ(re.groupName(1), "word");
+    JZ_TEST_EQ(re.groupName(2), std::string());   // 没有第 2 个命名组
+
+    JZRegExpMatchU8 m = re.exec("abc");
+    JZ_TEST_TRUE(m.matched);
+    JZ_TEST_EQ(m.captured("abc", 1), "abc");
+    return true;
+}
+
+bool jzregexp_u8_invalid_utf8()
+{
+    // 非法 UTF-8 字节在 u8 口径下**就是普通字节**, 不需要 U+FFFD 兜底:
+    // 这正是它比 JZRegExp 简单的地方(那边要建码点表 + 兜底)。
+    std::string bad = "ab";
+    bad.push_back(static_cast<char>(0xFF));
+    bad += "cd";
+    JZ_TEST_TRUE(JZRegExpU8("cd").test(bad));
+    JZ_TEST_TRUE(JZRegExpU8("ab").test(bad));
+
+    // 截断的多字节序列也不吃后面的内容
+    std::string truncated = "x";
+    truncated.push_back(static_cast<char>(0xE4));
+    truncated += "yz";
+    JZ_TEST_TRUE(JZRegExpU8("yz").test(truncated));
+    return true;
+}
+
+bool jzregexp_u8_backtrack_stress()
+{
+    // (a+)+b 在 "aaaaaaaaab" 上是经典回溯炸弹 —— 必须能跑完不爆栈。
+    JZRegExpU8 re("(a+)+b");
+    JZ_TEST_TRUE(re.isValid());
+    JZ_TEST_TRUE(re.test("aaaaaaaaab"));
+    JZ_TEST_FALSE(re.test("aaaaaaaaa"));
+
+    // 死循环守卫: lre_check_timeout 不能恒返回 0(.{6} 的 loop 会来回跳),
+    // 也不能用文件级静态预算(第一次 exec 用光后后续全超时)。
+    JZRegExpU8 q(".{6}");
+    JZ_TEST_TRUE(q.test("\xe6\xbc\xa2\xe5\xad\x97"));   // "漢字" = 6 字节
+    JZ_TEST_TRUE(q.test("abcdef"));
+    JZ_TEST_FALSE(q.test("abcde"));
+    // 连跑多次: 预算必须是 per-exec 的
+    for (int i = 0; i < 5; i++)
+        JZ_TEST_TRUE(q.test("abcdef"));
+    return true;
+}
+
+bool jzregexp_u8_copy_semantics()
+{
+    // 旧实现把 this 捕获进删除器, 拷贝过的 JZRegExp 析构后留悬空指针。
+    JZRegExpU8 re1("a+");
+    JZRegExpU8 re2 = re1;
+    JZRegExpU8 re3;
+    re3 = re1;
+    JZ_TEST_TRUE(re2.test("aaa"));
+    JZ_TEST_TRUE(re3.test("aaa"));
+    return true;
+}
+
+#endif // JZ_HAVE_REGEXP_U8
 
 bool jzbytearray_basic()
 {
@@ -829,6 +1081,25 @@ void test_JZCore(JZTest *test)
     regExpSuite->addTestCase("ignorecase_dotall", jzregexp_ignorecase_dotall);
     regExpSuite->addTestCase("invalid_utf8", jzregexp_invalid_utf8);
     regExpSuite->addTestCase("invalid_pattern", jzregexp_invalid_pattern);
+    regExpSuite->addTestCase("utf8_codepoint", jzregexp_utf8_codepoint);
+    regExpSuite->addTestCase("backreference", jzregexp_backreference);
+    regExpSuite->addTestCase("unicode_property_unsupported", jzregexp_unicode_property_unsupported);
+
+#ifdef JZ_HAVE_REGEXP_U8
+    auto regExpU8Suite = std::make_shared<JZTestSuite>("JZRegExpU8");
+    test->addSuite(regExpU8Suite);
+    regExpU8Suite->addTestCase("ascii", jzregexp_u8_ascii);
+    regExpU8Suite->addTestCase("start_index", jzregexp_u8_start_index);
+    regExpU8Suite->addTestCase("ignorecase_dotall", jzregexp_u8_ignorecase_dotall);
+    regExpU8Suite->addTestCase("invalid_pattern", jzregexp_u8_invalid_pattern);
+    regExpU8Suite->addTestCase("byte_semantics", jzregexp_u8_byte_semantics);
+    regExpU8Suite->addTestCase("backreference", jzregexp_u8_backreference);
+    regExpU8Suite->addTestCase("lookaround", jzregexp_u8_lookaround);
+    regExpU8Suite->addTestCase("named_group", jzregexp_u8_named_group);
+    regExpU8Suite->addTestCase("invalid_utf8", jzregexp_u8_invalid_utf8);
+    regExpU8Suite->addTestCase("backtrack_stress", jzregexp_u8_backtrack_stress);
+    regExpU8Suite->addTestCase("copy_semantics", jzregexp_u8_copy_semantics);
+#endif // JZ_HAVE_REGEXP_U8
 
     auto bytearraySuite = std::make_shared<JZTestSuite>("JZByteArray");
     test->addSuite(bytearraySuite);
@@ -891,7 +1162,9 @@ int main(int argc,char *argv[])
     jzDebug() << jzVersion();
     smoke_debug_optional_result();
     test_JZCore(&test);
+    test_JZDateTime(&test);
     test_JZThread(&test);
+    test_JZSenderRepro(&test);
     test_JZMutexPointer(&test);
     test_JZReadWriteLock(&test);
     test_JZProcess(&test);

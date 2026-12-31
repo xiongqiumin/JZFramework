@@ -77,7 +77,7 @@ bool parseSetCookie(const std::string& header, const std::string& host,
     out.expiresAt = 0;
 
     bool hasMaxAge = false;
-    long long maxAge = 0;
+    int64_t maxAge = 0;
     bool hasExpires = false;
     int64_t expiresAt = 0;
 

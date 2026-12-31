@@ -141,7 +141,7 @@ void runChecks(JZWindow* win)
     }
 }
 
-int app_main(int argc, char* argv[])
+int runSelfTest(int argc, char* argv[])
 {
     JZApplication app;
 
@@ -168,5 +168,5 @@ int app_main(int argc, char* argv[])
 int main(int argc, char* argv[])
 {
     setvbuf(stdout, nullptr, _IONBF, 0);   // 卡住时也要能看到进度
-    return app_main(argc, argv);
+    return runSelfTest(argc, argv);
 }

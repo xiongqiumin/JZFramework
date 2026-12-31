@@ -334,6 +334,38 @@ packet 里换名字只会让两套 UI 对不上。
 
 铁律：`timeout/lost/cancelled` 等终态一旦形成，迟到的 `taskEnd` 不得覆盖。
 
+### 5.4 子任务（verify / delegate 同构）
+
+一条任务可以**把活交给另一条任务链**去做，结果异步回收。两种子任务走**同一条链路**：
+
+| | 评审子任务（Goal/LLM 验证） | bot 互派（`call_bot`） |
+| --- | --- | --- |
+| `origin` | `"verify"` | `"chat"` |
+| 发起方 | cli 的 `requestVerifyTask()`（`HubPack_verifyTaskReq`） | cli 工具 `call_bot`（`HubPack_botCallReq`） |
+| 执行体 | cli 进程内的 goal agent（`JZAgentCliTask::m_verifyAgent`） | 目标 bot 那台 cli 上的普通任务 |
+| **是否派发** | **不派发**（只给 taskId + 落记录 + 回 ack） | 派发（`taskSubmit`） |
+| 独立工作区 | 沿用父任务的 `project` | `bot.dir`（`botWorkspaceOf`） |
+| 独立上下文 | `verifyContextId`（同一父任务**跨轮复用**） | 群聊链 `chatContextIdFor` |
+| 回收 | 结论经 `evaluate` 回调回喂主 agent；父终态时 `finishVerifyChild` 兜底 | `wakeParentOf` 把回复回喂父 bot（`recordContinue`） |
+
+唯一入口是 **`JZTaskService::submitChild(spec, extraBody, ack, error)`**：
+解析目标 cli（`spec.agentId` 空 = 跟父任务，**跨 cli 本来就支持**）→ 组 A2A body →
+合并调用方的 `extraBody`（群专属字段 `channelId`/`groupContext`/`bot`/`botConfig`）→
+走同一个 `submitTask()`（借号、落记录、下发、事件回流一行不重复）。
+
+⚠ 三条必须知道的：
+
+1. **verify 子任务不派发**。派下去 cli 会把它当普通任务（建任务对象 + `setTaskId`），
+   于是 `m_taskId` 变成子任务 id，下一轮 `requestVerifyTask` 就把上一条子任务当父任务传上来
+   —— `verifyContextId` 永远复用不上，评审 prompt 越攒越长（2026-12-30 实测过）。
+   同理在线表的 `busy/taskId` 也不能改：那台 cli 正在跑的是**主任务**。
+2. **verify 的 ctx 跨轮复用**。goal agent 是跨轮保留的（它的历史一轮一轮往上长），
+   每轮新建 ctx 就等于把上一轮的评测依据丢掉。首次为空时按 `ctx-<子任务id>` 占位，
+   真 id 回填到父任务的 `verifyContextId`，之后每轮显式带它。
+3. **回收是任务链路的一部分**，不归群聊：`wakeParentOf` / `retryChildWakes` 在
+   `JZTaskService` 里（原先在 `JZChatModule::chatWakeParent`）。群专属的收尾
+   （ChatRun / typing / bot 状态广播）照样做，走 `m_srv->chat()`。
+
 ---
 
 ## 6. node（`mcp` / `link` 两种模式）与 `remote_ssh`
@@ -446,7 +478,12 @@ remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/
 ...
 ```
 
-前台失败时首行变成 `失败(exit=1)` 或 `超时`，并附 `error` 原因。`query` 的游标推进在 node 侧
+前台失败时首行变成 `失败(...)` 或 `超时`，并附 `error` 原因。
+**退出码非 0 不算失败**（2026-12-30 起与本地 `terminal_run` 对齐）：首行仍 `exit=0`，
+后面附一行中性的 `[退出码 N]`（`grep` 0 匹配退出 1 就是典型，不该被读成"工具调用失败"）。
+为此 `JZVirtualTerminal::RunCallback` 多带一个 `exitCode` 参数，`JZAgentNode` 也把它填进
+`JZNodePackExecResult::exitCode`（以前一直是 -1，cli 只能打印笼统的"失败"）。
+`query` 的游标推进在 node 侧
 （`advanceRunReadPos`），所以 `incremental=true` 轮询不会把同一段日志反复灌进上下文。
 **没有常驻 shell**，`cd`/`export` 不跨命令（与 node 现有语义一致，见 `JZAgentNode::buildInstructions`）。
 
@@ -459,9 +496,9 @@ remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/
 
 `link` 模式下 node 只实现 `exec`，所以工具语义天然对齐；`mcp` 模式的工具面**保持不变**（给别的 MCP 客户端用）。
 
-> 2026-12-08：另加了**第二个**工具 `node_file`（本机 ⇄ 节点传文件，同样按 `host` 路由）。理由不是"多一个入口"，
-> 而是 `remote_ssh` 只能靠 `cat`/`echo` 拼字符串搬运，二进制/大文件/整目录根本走不通。它和方法集与 `file_sync`
-> （cli ⇄ server 群空间）完全一致，见 §6.7。
+> 2026-12-08：曾加过**第二个**工具 `node_file`（本机 ⇄ 节点传文件，按 `host` 路由），方法集与 `file_sync`
+> 一致，见 §6.7。2026-12-29 已移除该工具入口（保留底层 `JZNetFileTrans` mesh 通道），文件传输工具只留
+> `file_sync` / `bot_file`。
 
 **代价（要认）**：`background` / `query` / `cancel` 已经有（走同一个工具的 `action`），但**没有流式**：
 `terminal_run` 的 `stream=true` 靠 MCP 的逐块通知，JZNet 侧没接 `onChunk`，所以长命令只能
@@ -623,28 +660,24 @@ remote_ssh(host, command, timeout_ms?)   // 2026-12-11 起没有 action/session/
 | 扩充 `/info` | `JZAgentCli::makeInfo` |
 | 单测 | 扩 `test/test_remote_ssh_nodes.py`：断言 `/info` 里有 `platform`、`running=0`、`diskFreeMB>0`，且工具描述里出现"禁装包/禁联网" |
 
-### 6.7 cli ⇄ node 文件传输（`node_file`，2026-12-08）
+### 6.7 cli ⇄ node 文件传输通道（2026-12-08 建，`node_file` 工具 2026-12-29 移除）
 
-**不是新协议**：直接复用 `JZNetFileTrans`（`NetPack_fileTransReq/Res`、`fileDataReq/Res`、`fileResult`），
+**不是新协议**：直接复用 `JZNetFileTrans`（全局 endpoint id + `srcId/dstId` 路由头 + hello 路由学习，见 §6.6 mesh 化），
 与执行面共用 cli↔node 那条 TCP，收包时按 `JZNetFileTrans::isFilePack()` 先行分流。
 
 | 侧 | 接线 |
 | --- | --- |
-| cli | `JZNodeLink` 持有 `JZNetFileTrans`：`connectToNode` 里 `setClient(m_client)`（重连会重建 client）、`onPacket` 里 `recvPack(0, pack)`、`onDisconnected` 里 `closeConn(0)`（在途任务判失败） |
-| node | `JZAgentNode` 持有 `JZNetFileTrans`：`startLinkServer` 里 `setServer` + `setRootDir(m_config.rootDir)` + `setPathPolicy(...)`（注入节点自己的 zone 权限，与 `remote_ssh` 共用 `m_host.toolTerminalConfig()`）、`onLinkPacket` 里 `recvPack(conn, pack)`（net_id = 连接）、`dropLinkClient` 里 `closeConn(conn)` |
+| cli | `JZNodeLink` 持有 `JZNetFileTrans`：`connectToNode` 里 `setId(id, m_client)`、`onPacket` 里 `recvPack(0, pack)`、`onDisconnected` 里 `closeConn(0)`（在途任务判失败） |
+| node | `JZAgentNode` 持有 `JZNetFileTrans`：`startLinkServer` 里 `setId(0, m_linkServer)` + `setRootDir(m_config.rootDir)` + `setPathPolicy(...)`（注入节点自己的 zone 权限，与 `remote_ssh` 共用 `m_host.toolTerminalConfig()`）、`onLinkPacket` 里 `recvPack(conn, pack)`（net_id = 连接）、`dropLinkClient` 里 `closeConn(conn)` |
 
-工具面：`node_file(host, method, local?, remote?)`，`method` 与 `file_sync` 完全一致
-（`push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir`）。
-`push_dir_sync` 与 `pull_dir_sync` 双向都支持：服务端回目录清单+md5，发起方删自己多余文件后按需拉差异文件。
-bot 任务不注册 `node_file`，改用只作用于当前群空间的 `bot_file`（`JZFileSyncTool` 的 `groupOnly` 形态）。
+工具面：曾提供 `node_file(host, method, local?, remote?)`，**2026-12-29 删除该入口**，并把能力并入
+`file_sync`：模型侧文件传输工具只保留 `file_sync`（普通任务）与 `bot_file`（bot 任务，`JZFileSyncTool`
+的 `groupOnly` 形态，只作用于当前群空间）。`file_sync` 加可选 `host`：留空 = server 公共空间，
+`host`=节点名 = 本机 ⇄ 该节点（走 `JZNetFileTrans` mesh 按 `dstId` 路由，借该 `nodeLink` 的通道，
+remote 原样透传由节点按自己的区域权限审）；server 面只保留公共空间（不再有 `space=group`）。
 
-两条边界（两端各按自己的策略，口径与 `remote_ssh` 一致）：
-
-- `local` 由 cli 按**本机** `JZVirtualTerminalConfig` 判（`zoneResolvePath` + `zoneCheckAccess`）：工作区读写执行，
-  区外只读（临时目录可写），按 method 要 Read/Write；`remote` 交给节点，节点用同一套 zone 工具按自己的
-  `rootDir/trustedDirs` 判。区外可读取系统头/库，但区外写/删工作区外文件被拒；服务端角色的路径策略必须显式配置，没配就拒绝（客户端只解析自己的本地路径）。
-- 单任务兜底超时 10 分钟（`FileTrans` 自己只有"连接断开"一种失败信号，节点卡住时会一直 Running），
-  超时只收口这一格工具，提示用 `list_dir`/`check_md5` 复核实际状态。
+两端各按自己的策略（口径与 `remote_ssh` 一致）：服务端角色的路径策略必须显式配置，没配就拒绝
+（客户端只解析自己的本地路径）。
 
 ---
 
@@ -935,10 +968,19 @@ server 不再有 `JZServerAgent` / `selfAgent`。本机执行体只有一种：`
 | --- | --- | --- |
 | `server_agents` | 集群视图：在线 cli（忙闲/节点/工作区）+ 任务计数 | 已实现（async 代理） |
 | `server_task_query` | 查任务记录（列表/单条，可按 agent/status 过滤） | 已实现（async 代理） |
+| `server_status` | **进程运维视图**：uptime、http/hub 监听、inproc/在线/档案 agent 数、任务总数与非终态数（按 state/agent 分布）、号池（在途/额度/冷却/失败数，**不输出 token**）、网页常连数、同步等待方数、配置要点 | 已实现（async 代理） |
+| `server_running_tasks` | **当前在跑哪些任务**（非终态）：taskId/agentId/state/轮次/`elapsedMs`（已跑多久）/`idleMs`（距上次活动多久，大 = 可能卡住）/`lastEventType`/prompt 摘要；按 `elapsedMs` 倒序 | 已实现（async 代理） |
+| `server_task_stats` | **任务耗时**：窗口（`window_hours`，按开始时间）内已终态任务的 count/failed/avg/max/p50/p90/token/cost，按 state、agent、origin 分组 + 最慢 `top_n` 条 | 已实现（async 代理） |
+| `server_api_stats` | 各 `/api/*` 耗时（count/avg/max/last + 分步），`details=true` 附最近请求明细 | 已实现（async 代理） |
 | `server_task_submit` | 派任务给其他 agentId | 未迁移（唯一 worker 场景容易派给自己） |
 | `server_agent_control` | 启停/重启本机 agent | 未迁移（self-target 有 self-join 风险） |
 
 工具在 cli 线程 `call()` 只投递请求；server 线程执行 snapshot 并回投结果，避免跨线程直接读 server 状态。
+四个运维视图工具都是**只读快照**，并声明 `isPollTool()=true`（同参数反复查是正常运维用法，不该被循环检测当原地打转）。
+
+服务端实现：`JZAgentHttpServer::snapshotStatus / snapshotRunningTasks / snapshotTaskStats / snapshotApiStats`
+（数据来自 `m_sctx` 各模块的公开入口：cliLink 在线表与任务记录、`JZAccountPool`、`JZAgentModule`、
+`JZStreamModule`、`m_apiTiming`；号池在途数经 `JZAccountPool::inflightSnapshot()`）。
 
 ### 11.4 边界
 
@@ -1119,8 +1161,8 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 - **必须恰好回调一次**：正常回包 / 15s 超时 / 连接断开三选一（断线时 hub 清理全部在途等待），
   否则工具不回包 → 整轮静默挂在那一格。
 - **派活提示词**：`chatDispatchMentions()` 在 prompt 开头常驻两行——"你所在的群: <群名>（channelId=…）"
-  和"群文件空间: file_sync 的 remote 是群空间内相对路径（如 `default/report.html`）; 下载链接 =
-  `http://<host>/space/<channelId>/<remote>`"。后者必须常驻：`file_sync` 是纯透传（只回 `已同步: <remote>`，
+  和"群文件空间: bot_file 的 remote 是群空间内相对路径（如 `default/report.html`）; 下载链接 =
+  `http://<host>/space/<channelId>/<remote>`"。后者必须常驻：`bot_file` 是纯透传（只回 `已同步: <remote>`，
   不拼 URL），链接得模型自己拼，而"文件放哪 / 链接怎么写"每次交付都用得上。
 - **下载链接必须是绝对地址**（2026-12-08）：站内相对路径 `/space/...` 出了浏览器就没法还原成全地址，
   而回复还可能被转发/被别的客户端渲染，所以直接给 `scheme://host/space/...`。`host` 取**本次 @ 请求的
@@ -1176,12 +1218,14 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
   上传走 JSON + base64（没有 multipart 流式），单文件 24MB 上限，更大的产物用 `file_sync`。
   前端：群聊右栏「成员 / 群文件」两个 tab，输入框 📎 上传到当前目录，文件行 hover 出
   改名/删除，点文件直接开 `/space/...` 下载，面包屑可回上级。
-- **公共空间（2026-12-08，`space=public`）**：`spaces/public`，**不绑群**，任何登录用户都能读写，
-  用来做文件中转（一边 push、另一边 pull；控制台/脚本任务也靠它）。
-  - cli：`file_sync` 加 `space` 参数（`group` 默认 / `public`）；**无 `channelId` 的任务不指定 space 时自动走 public**
-    （以前是直接拒绝，等于"没有群就没法传文件"）。拼出来的 remote 前缀是 `public/<remote>`。
-  - bot 任务用 `bot_file`（`JZFileSyncTool` 的 `groupOnly` 形态）：没有 `space` 参数，固定当前群；
-    非群任务直接报错、不回退 public，也不注册 `node_file`（bot 的文件面只在群空间）。
+- **公共空间（2026-12-08 建，2026-12-29 起 `file_sync` 的 server 面只保留公共空间）**：
+  `spaces/public`，**不绑群**，任何登录用户都能读写，用来做文件中转（一边 push、另一边 pull；
+  控制台/脚本任务也靠它）。
+  - cli：`file_sync` 可传可选 `host` 参数——留空（或 `public`/`server`）= server 公共空间，
+    remote 前缀 `public/<remote>`；`host`=节点名 = 本机 ⇄ 该节点（走 mesh 按 `dstId` 路由，
+    remote 原样透传由节点按自己的区域权限审）。**server 面不再有 `space=group` 群空间**。
+  - bot 任务用 `bot_file`（`JZFileSyncTool` 的 `groupOnly` 形态）：没有 `host` 参数，固定当前群空间；
+    非群任务直接报错、不回退 public（bot 的文件面只在群空间）。
   - server：群文件那几个接口的鉴权从 `chatCanSeeChannel` 换成 `chatCanSeeSpace` —— `channelId=public`
     时只要求登录（伪空间，不在 `channels` 表里，没有成员概念），其余照旧按群成员判定。
     下载 `/space/public/<space>/<name>` 同理；未登录仍 302/401。
@@ -1304,13 +1348,13 @@ cli 侧不是另写一套执行逻辑：`JZAgentCli::onApi*` 只把「当前任�
 | `binary/agent_cli/JZAgentHubPacket.{h,cpp}` | 控制面协议：`HubPack_*` + `JZAgentHubPacketInit()`（包号 `NetPack_user+101…`，与 node 的 `1000…` 不冲突） |
 | `binary/agent_cli/node/JZAgentNode.{h,cpp}` | `initLink()`（只建一台终端，**不建 JZMcpServer**）+ `startLinkServer()` + `onLinkPacket()` + `runLinkExec()` + 文件通道（`JZNetFileTrans`，rootDir = 节点工作区） |
 | `binary/agent_cli/node/main.cpp` | 按 `config.mode` 分支：`link` → `initLink/startLinkServer`；否则原 MCP 路径 |
-| `binary/agent_cli/JZNodeLink.{h,cpp}` | `JZNodeLink`（`JZNetClient` 连接 + 重连 + 单条在飞 + 超时收口 + `JZNetFileTrans` 文件通道）+ `JZRemoteSshTool` + `JZNodeFileTool`（`node_file`） |
+| `binary/agent_cli/JZNodeLink.{h,cpp}` | `JZNodeLink`（`JZNetClient` 连接 + 重连 + 单条在飞 + 超时收口 + `JZNetFileTrans` 文件通道）+ `JZRemoteSshTool` |
 | `binary/agent_cli/JZHubLink.{h,cpp}` | `JZHubLink`（`JZNetClient` 连接 + hello/心跳 + 重连退避 + 事件/回包上行 + 任务下行回调 + 包大小裁剪） |
 | `binary/agent_cli/JZAgentCli.{h,cpp}` | 配置结构 / `managed()` / `applyNodeConfig()`（nodeConfig 下发后建连/断连） / `startServerLink()` / 多队列调度 / `nodesStruct()` / `makeInfo` |
 | `binary/agent_cli/main.cpp` | 解析 `server.*`；`--check` 打印运行模式；只走 managed 启动分支（独立 HTTP 已禁用） |
 | `binary/agent_cli/server/JZAgentHttpServer.{h,cpp}` | `startHub()`（`JZNetServer`）+ 在线注册表 + 任务记录/store + `/api/*` + 网页 |
 | `binary/agent_cli/server/JZInprocCli.{h,cpp}` | 本机 inproc worker：同进程线程跑完整 cli，仍走本机 hub |
-| `binary/agent_cli/server/JZServerExtraTools.{h,cpp}` | `server_agents` / `server_task_query` 的 async 工具代理 |
+| `binary/agent_cli/server/JZServerExtraTools.{h,cpp}` | `server_agents` / `server_task_query` / `server_status` / `server_running_tasks` / `server_task_stats` / `server_api_stats` 的 async 工具代理 |
 | `binary/agent_cli/server/main.cpp` | 解析 `http.*` / `hub.*` / `agents[]`（含 `tools`），默认配置模板，`--check` |
 | `binary/agent_cli/server/webui/*` | 唯一网页源，构建到 `<exeDir>/server_web`，样式走 `web/ui` 的 jz-ui |
 | `binary/agent_cli/test/fake_llm.py` | 固定返回「任务已成功」的假 LLM（OpenAI 兼容 SSE），离线跑全链路用 |

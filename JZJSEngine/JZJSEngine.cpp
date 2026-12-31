@@ -456,8 +456,8 @@ public:
         const bool hit = engine && engine->interruptExpired();
         if (getenv("JZ_JS_INTERRUPT_DEBUG"))
         {
-            static std::atomic<long long> calls{0};
-            const long long n = calls.fetch_add(1) + 1;
+            static std::atomic<int64_t> calls{0};
+            const int64_t n = calls.fetch_add(1) + 1;
             if (n <= 3 || (n % 5000) == 0 || hit)
             {
                 char buf[160];
@@ -795,10 +795,10 @@ void JZJSEngine::setInterruption(bool flag)
     m_interrupt = flag;
 }
 
-static long long jz_js_now_ms()
+static int64_t jz_js_now_ms()
 {
     using namespace std::chrono;
-    return (long long)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    return (int64_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
 void JZJSEngine::setInterruptDeadline(int msFromNow)
@@ -809,7 +809,7 @@ void JZJSEngine::setInterruptDeadline(int msFromNow)
         m_interruptDeadline.store(jz_js_now_ms() + msFromNow);
     if (getenv("JZ_JS_INTERRUPT_DEBUG"))
         fprintf(stderr, "[jzjs] deadline set: +%dms -> %lld (now %lld)\n",
-                msFromNow, (long long)m_interruptDeadline.load(), jz_js_now_ms());
+                msFromNow, (int64_t)m_interruptDeadline.load(), jz_js_now_ms());
 }
 
 void JZJSEngine::abortSoon()
@@ -826,11 +826,11 @@ void JZJSEngine::clearInterrupt()
 bool JZJSEngine::interruptExpired() const
 {
     const bool abort = m_abortRequested.load();
-    const long long deadline = m_interruptDeadline.load();
-    const long long now = jz_js_now_ms();
+    const int64_t deadline = m_interruptDeadline.load();
+    const int64_t now = jz_js_now_ms();
     if (getenv("JZ_JS_INTERRUPT_DEBUG"))
     {
-        static std::atomic<long long> lastSeen{-1};
+        static std::atomic<int64_t> lastSeen{-1};
         if (deadline != lastSeen.exchange(deadline))
         {
             char buf[256];

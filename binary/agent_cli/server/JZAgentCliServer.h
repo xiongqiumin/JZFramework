@@ -26,6 +26,7 @@
 #include "JZNet/JZNetPacket.h"
 #include "JZAgentHubPacket.h"   // 控制面包类型(信号参数需要完整类型)
 #include "JZAgentTaskStore.h"   // 任务历史: SQLite 摘要库(JZAgentTaskRecord)
+#include "JZServerContext.h"    // JZChildSubmitter(子任务创建回调, 定义在 server 侧)
 #include "jz_hub_protocol_pb.h" // 控制面载荷 + ctx 结构(jz_proto.py 生成)
 #include "json/json.h"
 
@@ -89,11 +90,16 @@ struct JZCliEvent
         KindTaskEnd,          // 正常收尾(已 recordEnd): SSE 终态 + 群聊回帖 + 挂起请求回包
         KindTaskFailed,       // 判失败(已 recordFail): SSE 终态(不群聊回帖)
         KindTaskInputMiss,    // cli 插队未命中: 终态后要补 recordContinue
+        KindContextMiss,      // cli 增量上下文未命中: 要补一次全量下发
         // ---- 其它 ----
         KindWorkspaceFiles,   // 工作区文件变动(cli 的尽力而为提示)
         KindFsResult,         // 远端文件操作回包: 载荷 = JZHubPackFsRes
         KindGroupInfoReq,     // cli 要当前群信息: 查聊天库后回 ack
         KindBotCallReq,       // cli 要派活给同群另一个 bot: 校验 + 建子任务 + 回 ack
+        KindTaskStatusReq,    // cli 要查当前任务的状态/进度(task_status): http 域组回包
+        KindTaskCancelReq,    // cli 要中止当前这一轮(task_cancel): 同上
+        KindKnowledgeReq,     // cli 要查知识库(search/fetch): 查 knowledge.db 后回 ack
+        KindChatHistoryReq,   // cli 要翻这个会话的聊天记录(chat_history): 查 chat.db 后回 ack
     };
 
     Kind kind = KindNone;
@@ -122,9 +128,14 @@ struct JZCliEvent
     // ---- cli 请求类(载荷是控制面结构, 直接持共享指针) ----
     JZNetPackPtr pack;                 // Hello / FsRes: 整个包交出去(订阅方按 kind 向下转型)
     std::string reqId;                // GroupInfoReq / BotCallReq 的回包关联 id
-    std::string channelId;            // GroupInfoReq
+    std::string channelId;            // GroupInfoReq / ChatHistoryReq
     std::string parentTaskId;         // BotCallReq
     std::string target;               // BotCallReq: 目标 bot
+    // ChatHistoryReq 的查询条件(与 group_info 不同, 它只要 channelId)
+    int64_t beforeMs = 0;
+    int limit = 0;
+    std::string keyword;
+    std::string excludeBotId;
 };
 
 class JZAgentCliServer : public JZObject
@@ -158,6 +169,10 @@ public:
     // 主动断开一条 cli 连接(心跳回收 / 顶掉同 agentId 旧连接)
     void closeConnection(uint64_t conn);
 
+    // endpoints 表分配的全局路由 id: 给 server 自己(群空间)以及每台注册 cli 查 id。
+    typedef std::function<int64_t(const std::string &agentId)> EndpointIdProvider;
+    void setEndpointIdProvider(EndpointIdProvider p) { m_endpointIdProvider = std::move(p); }
+
     // ---- 远端节点清单(定义真源在 server, 见「CLI」后台页/agents.json) ----
     // 本类不认识节点配置存储: 只问 provider 要"这个 agent 该连哪些 node"(措辞与取数在 http 域)。
     typedef std::function<std::vector<jz_hub::CliNode>(const std::string &agentId)> NodeConfigProvider;
@@ -183,6 +198,26 @@ public:
     void setBotConfigProvider(BotConfigProvider p) { m_botConfigProvider = std::move(p); }
     // 后台新建/改动/部署 bot 后: 在线就立刻推一份(离线则等它下次 hello)。
     void pushBotConfig(const std::string &agentId);
+
+    // ---- bot 路由: 群里 @ 到这个 bot 时, 这一轮由**谁**承接 ----
+    //   空 / "bot:<id>" = bot 自己接待(前台: 不挂终端/文件/联网工具, 能答就答,
+    //                     要动手的活由它 call_bot 交给后台);
+    //   "user:<userId>" = 委托后台 —— 群里显示的仍是 bot 的名字, 实际由那台 cli 上
+    //                     以这个人的身份开的任务来做(带全套工具)。
+    // 真源在 http 域(bots 表的 route 列, 管理台可改), 这里只存回调: cli 域不查库。
+    typedef std::function<std::string(const std::string &botKey)> BotRouteProvider;
+    void setBotRouteProvider(BotRouteProvider p) { m_botRouteProvider = std::move(p); }
+    // 取某个 bot 的路由; 没接线 / 没配 = 空串(按"bot 自己接待"处理)。
+    std::string botRouteOf(const std::string &botKey) const;
+
+    // ---- 子任务创建(verify 子任务): 组 body / 借号 / 落记录都在 http 域的 TaskService ----
+    // cli 域只负责"cli 要一条子任务"这件事, 怎么建交给回调(与其它 provider 同一做法)。
+    // 接线在 JZAgentHttpServer::wireModules(m_task 已建好之后)。
+    void setChildSubmitter(JZChildSubmitter s) { m_childSubmitter = std::move(s); }
+    bool hasChildSubmitter() const { return static_cast<bool>(m_childSubmitter); }
+    // 建一条子任务; 返回 http 状态码(>=400 = 失败, error 有原因)。没接线 = 400。
+    int submitChild(const JZChildSpec &spec, const Json::Value &extraBody,
+                    Json::Value &ack, std::string &error) const;
 
     // ---- 控制台当前工作区(某用户此刻在看哪个目录, 与任务 rootDir 无关) ----
     // ⚠ 一台 cli 上可能有多个用户各看各的目录, 真源按 (agentId, userId) 两份存;
@@ -220,6 +255,8 @@ public:
     void recordContinue(const std::string &taskId, const Json::Value &body);
     void recordEnd(const std::string &taskId, const Json::Value &result);
     void recordFail(const std::string &taskId, const std::string &state, const std::string &error);
+    // 主任务终态时收尾它的独立验证子任务(否则子任务卡在「验证中」)
+    void finishVerifyChild(const std::string &parentTaskId, const std::string &parentState);
     void recordEvent(const std::string &taskId, const std::string &type, const Json::Value &data);
     // summaryOnly=true: 只回摘要, 不重建 ctx 事件(列表接口用)。history/artifacts 仍从
     // payload_json 解析, 事件留空由详情/events 接口按需加载。
@@ -235,6 +272,9 @@ public:
     std::string contextFile(const std::string &contextId) const;
     // 读整档合成结构: history 为空 = 没有可继续的上下文。业务侧只见结构, 不见 Json::Value。
     TaskContext loadContextFile(const std::string &contextId) const;
+    // 只读会话最后一条上下文指纹(增量提交优化): 不反序列化历史, 文件大时也只扫记录头。
+    // 返回空 = 没有可校验的指纹(新会话 / 已忽略指纹 / 存档损坏), 调用方应退回全量。
+    std::string loadContextHash(const std::string &contextId) const;
     // ctxHash 是"这条之后模型会看到的上下文指纹"(只落 CtxHash 记录, 不进历史)
     void applyContextMessage(const std::string &taskId, const ContextMessage &msg,
                              const std::string &ctxHash);
@@ -265,7 +305,7 @@ public:
     int deleteTask(const std::string &taskId);
     int deleteTasksOfAgent(const std::string &agentId);
     // 计费统计(群聊配额/管理后台): 轻量查任务库, 不读 payload_json
-    int countSubmits(const std::string &userId, const std::string &origin, long long sinceMs) const;
+    int countSubmits(const std::string &userId, const std::string &origin, int64_t sinceMs) const;
     bool loadBillingRows(std::vector<TaskRecord> &out) const;
 
 jz_signals:
@@ -289,8 +329,14 @@ private:
     CliTokenProvider m_cliTokenProvider;
     // 节点清单取自 http 域(agents.json): 本类只在 hello/后台改动时问它要一份。
     NodeConfigProvider m_nodeConfigProvider;
+    EndpointIdProvider m_endpointIdProvider;
     // bot 包取自 http 域(chat.db bots 表): 本类只在 hello/后台改动时问它要一份。
     BotConfigProvider m_botConfigProvider;
+    // bot 路由(见 JZChatModule::botRouteOf): "群里 @ 到这个 bot 时, 这一轮由哪条任务链承接"。
+    // 与上面几个 provider 同一用法: http 域接线时赋值, cli 域只调不查库。
+    BotRouteProvider m_botRouteProvider;
+    // 子任务创建(verify): 真源在 http 域的 JZTaskService, cli 域只调不组 body。
+    JZChildSubmitter m_childSubmitter;
     // 模型清单取自 server 配置(config.json llm 段): 同上, 只在 hello 时问一次。
     LlmConfigProvider m_llmConfigProvider;
     // 搜索源配置取自 server 配置(config.json search 段): 同上, 只在 hello 时问一次。

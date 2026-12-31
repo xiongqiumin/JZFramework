@@ -22,6 +22,8 @@ set(JZCORE_SOURCES
     JZStd.cpp
     JZThread.h
     JZThread.cpp
+    JZThreadPool.h
+    JZThreadPool.cpp
     JZDir.h
     JZDir.cpp
     JZFileInfo.h

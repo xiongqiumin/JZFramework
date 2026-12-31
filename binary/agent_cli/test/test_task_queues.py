@@ -33,8 +33,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    free_port, fwd, http_json, kill_all, log, start_proc, wait_tcp, write_json,
+    client_of, free_port, fwd, kill_all, log, start_proc, wait_tcp, write_json,
 )
+import sim_client  # noqa: E402
 
 # 每个请求都会睡这么久: 并行/串行的差别由它放大, 断言才稳
 DELAY = 1.5
@@ -90,9 +91,13 @@ class SlowLlm(BaseHTTPRequestHandler):
 
 
 def submit(url: str, prompt: str, out: dict, key: str) -> None:
+    """提交一条任务(阻塞到终态)。url 形如 http://127.0.0.1:PORT/task ——
+    ⚠ 这条是 cli 的 standalone HTTP(/task, 非 /api/*), 服务端已把独立入口禁用,
+      用例保留只为记录旧口径, 不进 ctest; 走 server 的版本见 sim_client.submit_task。
+    """
     t0 = time.time()
     try:
-        out[key] = http_json(url, {"prompt": prompt, "use_memory": False}, 120.0)
+        out[key] = sim_client.http_json(url, {"prompt": prompt, "use_memory": False}, 120.0)
     except Exception as e:                    # noqa: BLE001
         out[key] = {"error": repr(e)}
     out[key + "_elapsed"] = time.time() - t0
@@ -150,7 +155,8 @@ def main(argv=None) -> int:
             log("FAIL: agent_cli 没起来(看 logs/cli.out.txt)")
             return 1
 
-        info = http_json("http://127.0.0.1:%d/info" % port, None, 5.0)
+        cli_c = client_of("http://127.0.0.1:%d" % port)   # cli standalone HTTP(/info)
+        info = cli_c.request("GET", "/info", timeout=5.0)
         queues = info.get("queues") or []
         if info.get("pendingTasks") or any(q.get("busy") for q in queues):
             log("FAIL: 启动时就有在跑/排队的任务: " + json.dumps(info, ensure_ascii=False)[:300])
@@ -173,7 +179,7 @@ def main(argv=None) -> int:
         last = {}
         for _ in range(30):
             time.sleep(0.1)
-            last = http_json("http://127.0.0.1:%d/info" % port, None, 5.0)
+            last = cli_c.request("GET", "/info", timeout=5.0)
             busy = sum(1 for q in (last.get("queues") or []) if q.get("busy"))
             if busy >= 2:
                 break
@@ -194,7 +200,7 @@ def main(argv=None) -> int:
         th_c = threading.Thread(target=submit, args=(url, "TASK-C 请直接答复", out, "c"))
         th_c.start()
         time.sleep(0.4)
-        st = http_json("http://127.0.0.1:%d/info" % port, None, 5.0)
+        st = cli_c.request("GET", "/info", timeout=5.0)
         if not st.get("pendingTasks"):
             log("FAIL: 全忙时提交的任务没有进排队(pendingTasks=0)")
             return 1
@@ -220,7 +226,7 @@ def main(argv=None) -> int:
         log("总耗时 %.1fs(< %.1fs, 串行应为 %.1fs) —— 队列并发生效" %
             (cost, limit, DELAY * 3))
 
-        st = http_json("http://127.0.0.1:%d/info" % port, None, 5.0)
+        st = cli_c.request("GET", "/info", timeout=5.0)
         if st.get("pendingTasks"):
             log("FAIL: 结束后仍有排队任务")
             return 1

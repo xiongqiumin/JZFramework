@@ -178,7 +178,7 @@ void JZFrpServer::onRecvPacket(uint64_t c, JZNetPackPtr packet)
     auto frp = getFrpClient(c);
     if (!frp)
     {
-        LOG_FMT_W("JZFrpServer invalid frp client %llu", (unsigned long long)c);
+        LOG_FMT_W("JZFrpServer invalid frp client %llu", (uint64_t)c);
         m_server->closeClient(c);
         return;
     }

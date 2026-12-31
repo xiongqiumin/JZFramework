@@ -163,7 +163,7 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
     std::string rootDir;
     int contextWindow = 160000;
     int netTimeout = 120000;
-    int maxRounds = 100;
+    int maxRounds = 200;
 
     const Json::Value &self = root["selfAgent"];
     if (self.isObject()) {
@@ -248,7 +248,8 @@ static bool buildDesktopServerConfig(const std::string &exeDir,
     worker.enabled = true;
     worker.dir = exeDir;
     worker.args = {"-c", cliCfgPath};
-    worker.tools = {"server_agents", "server_task_query"};
+    worker.tools = {"server_agents", "server_task_query", "server_status",
+                    "server_running_tasks", "server_task_stats", "server_api_stats"};
     config.agents.push_back(worker);
 
     jzStdout("[desktop] server http=%d hub=%d cli_config=%s\n",

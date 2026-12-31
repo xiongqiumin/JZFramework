@@ -57,7 +57,7 @@ public:
     // 本站对外基址 "scheme://host": 按本次请求的 Host 现拼(反代一般保留 Host,
     // 成员用什么域名访问它就是什么)。只有显式 trustProxy 才采信 X-Forwarded-Proto。
     std::string chatPublicBase(const JZHttpRequest &req) const;
-    // 群文件空间: file_sync 的 remote 前缀("default/")
+    // 群文件空间: bot_file 的 remote 前缀("default/")
     std::string chatSpaceRemoteBase() const;
     // 群成员下载前缀: <publicBase>/space/<channelId>/(publicBase 空 = 退回站内相对路径)
     std::string chatSpaceDownloadBase(const std::string &channelId,

@@ -81,7 +81,7 @@ int main(int argc, char **argv)
         check(!dup.errorString().empty(), "重复 create 有可读原因: " + dup.errorString());
     }
     {
-        JZSharedMemory none("jz_test_sharedmem_不存在_" + std::to_string((long long)&app));
+        JZSharedMemory none("jz_test_sharedmem_不存在_" + std::to_string((int64_t)&app));
         check(!none.attach(), "attach 不存在的 key 应失败");
         check(!none.errorString().empty(), "attach 失败有可读原因: " + none.errorString());
     }

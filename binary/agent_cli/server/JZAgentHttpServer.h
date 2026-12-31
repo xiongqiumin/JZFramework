@@ -10,6 +10,7 @@
 //   JZTaskService   提交任务(唯一入口) / 号池借还 / 任务事件与终态
 //   JZAgentModule   本机 inproc agent 启停 / cli 接入注册表(agents.json) / 档案
 //   JZFsModule      目录浏览与读写 / 远端文件转发 / 群文件空间 / group_info
+//   JZKnowledgeModule  知识库(检索/取全文 + 入库/列表/删除)
 //   JZStreamModule  网页常连(SSE)与各域事件的过滤推送
 //   JZSiteModule    体验页(静态/动态/数据 API) + 404 与页面壳
 //   JZChatModule    账号 / 协作空间 / 群聊 / 单聊 / 定时任务
@@ -22,6 +23,7 @@
 #ifndef JZ_AGENT_HTTP_SERVER_H_
 #define JZ_AGENT_HTTP_SERVER_H_
 
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
@@ -33,6 +35,8 @@
 #include "JZAuthModule.h"
 #include "JZChatModule.h"
 #include "JZFsModule.h"
+#include "JZHttpServer.h"       // JZHttpReqTimer
+#include "JZKnowledgeModule.h"
 #include "JZObject.h"
 #include "JZServerContext.h"
 #include "JZSiteModule.h"
@@ -72,6 +76,7 @@ public:
     JZTaskService *task() const { return m_task; }
     JZAgentModule *agent() const { return m_agent; }
     JZFsModule *fs() const { return m_fs; }
+    JZKnowledgeModule *knowledge() const { return m_knowledge; }
     JZStreamModule *stream() const { return m_stream; }
     JZSiteModule *site() const { return m_site; }
     JZChatModule *chat() const { return m_chatMod; }
@@ -86,6 +91,14 @@ public:
     Json::Value snapshotTasks(const std::string &agentId, const std::string &state,
                               int limit) const;
     Json::Value snapshotTask(const std::string &taskId) const;   // 不存在返回 null
+    // 运维视图: 进程整体健康(端口/在线数/任务分布/号池/常连/等待方)
+    Json::Value snapshotStatus() const;
+    // 运维视图: 正在跑的任务(非终态) + 已跑时长 + 距上次活动的空闲时长
+    Json::Value snapshotRunningTasks(int limit) const;
+    // 运维视图: 任务耗时与成本统计(窗口内; 按 state / agent / origin 分组 + 最慢 N 条)
+    Json::Value snapshotTaskStats(const std::string &agentId, int64_t windowMs, int topN) const;
+    // 运维视图: 各 /api/* 的耗时统计(与 /api/admin/stats 同形状; 不含 reset 语义)
+    Json::Value snapshotApiStats(bool wantDetails, int detailLimit) const;
     // 供工具调用: 与 POST /api/tasks 同一套逻辑, 但不等回包(waiter=nullptr)
     int submitTaskForTool(const Json::Value &body, Json::Value &ack, std::string &error);
 
@@ -160,6 +173,18 @@ public:
     void onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_fs->onSpaceFile(client, req); }
 
+    // ---- 知识库 ----
+    void onApiKnowledge(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledge(client, req); }
+    void onApiKnowledgeSearch(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledgeSearch(client, req); }
+    void onApiKnowledgeFetch(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledgeFetch(client, req); }
+    void onApiKnowledgeAdd(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledgeAdd(client, req); }
+    void onApiKnowledgeDelete(JZHttpServerClient *client, const JZHttpRequest &req)
+    { m_knowledge->onApiKnowledgeDelete(client, req); }
+
     void onApiEvents(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_stream->onApiEvents(client, req); }
 
@@ -232,8 +257,8 @@ public:
     void onApiChatBotInterrupt(JZHttpServerClient *client, const JZHttpRequest &req)
     { m_chatMod->onApiChatBotInterrupt(client, req); }
 
-    // API 耗时统计(admin /api/admin/stats): 框架 hook 每次请求回调一次
-    void noteApiTiming(const std::string &uri, long long ms);
+    // API 耗时统计(admin /api/admin/stats): 框架 hook 每次请求回调一次, 带多步明细
+    void noteApiTiming(const JZHttpReqTimer &timer);
     // 各 API 耗时统计(admin)
     void onApiAdminStats(JZHttpServerClient *client, const JZHttpRequest &req);
 
@@ -271,13 +296,16 @@ private:
     JZTaskService *m_task = nullptr;
     JZAgentModule *m_agent = nullptr;
     JZFsModule *m_fs = nullptr;
+    JZKnowledgeModule *m_knowledge = nullptr;
     JZSiteModule *m_site = nullptr;
     JZChatModule *m_chatMod = nullptr;
     JZAgentChatStore *m_chat = nullptr;    // 见 m_sctx.chat(所有权也在门面)
 
     // API 耗时统计: key = 去掉 query 的路径, 只聚合数字, 不影响任何业务状态
     std::map<std::string, JZApiTimingStat> m_apiTiming;
-    std::mutex m_apiTimingMutex;
+    std::deque<JZApiRequestDetail> m_recentRequests;   // 最近 1000 条单次请求明细
+    mutable std::mutex m_apiTimingMutex;   // mutable: snapshotApiStats() 是 const(只读快照也要上锁)
+    int m_apiTimingDay = 0;         // 上次统计所属日期(yyyymmdd), 跨天清零
 };
 
 #endif // !JZ_AGENT_CLI_SERVER_H_

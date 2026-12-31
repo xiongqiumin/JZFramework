@@ -2,11 +2,19 @@
 #include "JZHttpUtil.h"
 
 #include "JZStd.h"            // str_toLower / str_trimmed
+#include "JZApplication.h"
+#include "JZObjectPointer.h"
+#include "JZThread.h"
+#include "JZThreadPool.h"
 
 #include <fstream>
 #include <sstream>
 
 using namespace std;
+
+// 动态 JSON 响应的 gzip 等级: 高并发下 CPU 争用主要来自每个响应各自 gzip,
+// level 3 走 tdefl 贪心解析、吞吐约翻倍而体积仅略增, 只降 server 回包不影响其它模块。
+static const int kJsonGzipLevel = 3;
 
 // ---------------------------------------------------------------------------
 // 回包
@@ -29,7 +37,8 @@ void respondJson(JZHttpServerClient *client, const JZHttpRequest &req, int code,
     resp.setJson(Json::FastWriter().write(body));
     if (cookie)
         resp.setCookie(*cookie);
-    client->response(resp, req);
+    resp.applyContentEncoding(req.header("Accept-Encoding"), kJsonGzipLevel);
+    client->response(resp.toByteArray());
 }
 
 void respondJsonAsync(JZHttpServerClient *client, int code, const Json::Value &v,
@@ -40,8 +49,50 @@ void respondJsonAsync(JZHttpServerClient *client, int code, const Json::Value &v
     JZHttpRespone resp;
     resp.setStatusCode(code);
     resp.setJson(Json::FastWriter().write(v));
-    resp.applyContentEncoding(acceptEncoding);
+    resp.applyContentEncoding(acceptEncoding, kJsonGzipLevel);
     client->response(resp.toByteArray());
+}
+
+void respondJsonPooled(JZThreadPool *pool, JZHttpServerClient *client,
+                       const string &acceptEncoding, int code,
+                       const Json::Value &v, const JZHttpCookie *cookie)
+{
+    if (!pool || !client)
+    {
+        respondJsonAsync(client, code, v, acceptEncoding);
+        return;
+    }
+    // 主线程拷走所有需要的不可变数据(Json::Value 已构造完, 不再碰共享状态)
+    JZObjectPointer guard = client->guardPointer();   // client 中途断开则跳过回包
+    JZHttpReqTimer *timer = client->reqTimer();
+    Json::Value body = v;
+    if (code >= 400 && body.isString())
+    {
+        Json::Value e(Json::objectValue);
+        e["error"] = body.asString();
+        body = e;
+    }
+    JZHttpRespone resp;
+    resp.setStatusCode(code);
+    if (cookie)
+        resp.setCookie(*cookie);
+
+    // worker: 纯 CPU 的 FastWriter + gzip, 不碰任何 server 共享状态 / JZHttpServerClient
+    pool->start([guard, timer, resp, body, acceptEncoding]() {
+        JZHttpRespone r = resp;
+        r.setJson(Json::FastWriter().write(body));
+        r.applyContentEncoding(acceptEncoding, kJsonGzipLevel);
+        JZByteArray bytes = r.toByteArray();
+        // socket 写入和计时打点必须回主线程(client 线程亲和; timer 无锁)
+        runOnThread(jzApp->mainThread(), [guard, timer, bytes]() {
+            if (!guard)
+                return;
+            if (timer)
+                timer->mark("serialize");
+            JZHttpServerClient *c = static_cast<JZHttpServerClient *>(guard.object());
+            c->response(bytes);   // -> write(...,true) -> sendFinished -> finishReqTimer
+        });
+    });
 }
 
 void respondText(JZHttpServerClient *client, const JZHttpRequest &req, int code,

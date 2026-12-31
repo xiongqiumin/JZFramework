@@ -95,11 +95,11 @@ int meanBrightness(const std::vector<uint8_t> &rgba)
 {
     if (rgba.empty())
         return 0;
-    long long sum = 0;
+    int64_t sum = 0;
     const size_t pixels = rgba.size() / 4;
     for (size_t i = 0; i < pixels; ++i)
         sum += rgba[i * 4 + 0] + rgba[i * 4 + 1] + rgba[i * 4 + 2];
-    return (int)(sum / (long long)pixels / 3);
+    return (int)(sum / (int64_t)pixels / 3);
 }
 
 // ---- 用例 1: 驱动单例已装好 ----

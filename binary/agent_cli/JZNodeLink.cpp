@@ -1,14 +1,13 @@
 #include "JZNodeLink.h"
 
 #include <algorithm>
+#include <set>
 #include <utility>   // std::move
 
 #include "JZAgentNodePacket.h"
-#include "JZCodeTools.h"   // jzTerminalRunNotes: 终端口径与本地 terminal_run 共用一份; codeResolvePath
+#include "JZCodeTools.h"   // jzTerminalRunNotes: 终端口径与本地 terminal_run 共用一份
 #include "JZDateTime.h"
 #include "JZDebug.h"
-#include "JZDir.h"         // node_file: 本地目录是否存在
-#include "JZFileInfo.h"    // node_file: 本地文件是否存在
 #include "JZNet/JZNetClient.h"
 #include "JZTimer.h"
 
@@ -46,8 +45,11 @@ void JZNodeLink::connectToNode()
     if (!m_config.token.empty())
         m_client->setToken(m_config.token);
 
-    // 文件传输与执行面共用同一条 TCP: 重连会重建 client, 所以每次都重新绑一次。
-    m_fileTrans.setClient(m_client);
+    // 文件传输与执行面共用同一条 TCP: 重连会重建 client, 每次重绑;
+    // 本端 id 由 hub helloAck 统一设定, 这里绑定传输对象 + 登记"本节点id -> 这条连接"。
+    m_fileTrans.setId(m_fileTrans.id(), m_client);
+    if (m_config.id > 0)
+        m_fileTrans.addRoute(m_config.id, m_client, 0);
 
     connect(&m_client->sigConnected, this, &JZNodeLink::onConnected);
     connect(&m_client->sigDisconnected, this, &JZNodeLink::onDisconnected);
@@ -78,6 +80,7 @@ void JZNodeLink::onConnected()
     JZNodePackHello hello;
     hello.clientId = m_clientId;
     hello.cliVersion = "1.0.0";
+    hello.nodeId = m_config.id;   // 告诉节点 server 分配给它的全局路由 id
     if (m_client)
         m_client->sendPacket(&hello);
 
@@ -105,7 +108,7 @@ void JZNodeLink::onDisconnected()
     if (m_pingTimer)
         m_pingTimer->stop();
 
-    // 在途文件任务全部判失败(FileTrans 逐个发 sigTaskFinished), 否则 node_file 会一直挂着等回包
+    // 在途文件任务全部判失败(FileTrans 逐个发 sigTaskFinished), 否则对端会一直挂着等回包
     m_fileTrans.closeConn(0);
 
     // 逐条收口: 断线时所有在飞的命令都拿不到结果, 别让它们的工具调用永久挂着
@@ -640,12 +643,14 @@ JZRemoteSshTool::JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)
     ToolDefine def;
     def.name = "remote_ssh";
     // ⚠ 语法/无状态/并发/后台/超时说明统一引用 jzTerminalRunNotes()，别在这里另写一套。
+    // ⚠ 节点清单**不写进描述**: 它是本机配置(换机器就变), 统一由 env 工具给一份
+    //   (envNote 的"可用节点"段) —— 两处各写一遍必然漂移。这里只在描述里说"清单见 env"。
     def.description =
         "在远端节点上执行命令(与本地 terminal_run 同一套 shell 语义，只是走网络)。\n"
         + jzTerminalRunNotes() +
-        "可用节点: host 填下面 host= 后的节点名，不是括号里的连接地址。\n" + m_nodeList;
+        "host 填节点名(见 env 的\"可用节点\"), 不是 IP:端口。\n";
 
-    def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 如 nas; 不是 IP:端口)"));
+    def.parameters.push_back(makeSshParam("host", ParamType::String, "节点名(必填, 见 env 的可用节点; 不是 IP:端口)"));
     def.parameters.push_back(makeSshParam("command", ParamType::String, "要执行的完整 shell 命令"));
     def.parameters.push_back(makeSshParam("timeout_ms", ParamType::Number, "超时毫秒数, 默认 120000, 上限 900000"));
     setToolDefine(def);
@@ -654,12 +659,22 @@ JZRemoteSshTool::JZRemoteSshTool(std::function<JZNodeLink *(const std::string &)
 static string formatRun(const string &node, const JZNodeLink::ExecResult &r)
 {
     string text = "[node " + node + "] ";
-    if (r.ok)
-        text += "exit=0";
-    else if (r.timedOut)
+    if (r.timedOut)
         text += "超时";
-    else
+    else if (!r.ok)
         text += "失败" + (r.exitCode >= 0 ? ("(exit=" + to_string(r.exitCode) + ")") : string());
+    else if (r.exitCode == 0)
+        text += "exit=0";
+    else if (r.exitCode > 0)
+    {
+        // 与本地 terminal_run 同一口径(2026-12-29 起): 命令跑完了、只是退出码非 0
+        // (无匹配 / 测试失败 / 语法错) **不算工具失败** —— 首行照旧 exit=0, 后面附一行
+        // 中性的 `[退出码 N]`。模型看得到退出码, 但不会把一条正常执行的命令读成
+        // "工具调用失败了"(grep 0 匹配退出 1 就是典型)。
+        text += "exit=0\n[退出码 " + to_string(r.exitCode) + "]";
+    }
+    else
+        text += "exit=?";     // 没有退出码(节点没回 / 结果未知), 看 error
     if (r.durationMs > 0)
         text += " " + to_string(r.durationMs) + "ms";
     if (!r.cwd.empty())
@@ -731,236 +746,3 @@ void JZRemoteSshTool::call(const ToolCall &call)
         fail(error);
 }
 
-// ===========================================================================
-// JZNodeFileTool
-// ===========================================================================
-
-// 单个传输任务的兜底超时。FileTrans 自己只有"连接断开"这一种失败信号 ——
-// 节点卡住/网络黑洞时任务会一直停在 Running, 这一轮工具就永远不回包了。
-static const int kNodeFileTimeoutMs = 10 * 60 * 1000;
-
-JZNodeFileTool::JZNodeFileTool(std::function<JZNodeLink *(const std::string &)> resolver,
-                               const std::string &nodeList, const JZVirtualTerminalConfig *policy)
-    : m_resolver(std::move(resolver))
-    , m_nodeList(nodeList)
-    , m_policy(policy)
-{
-    ToolDefine def;
-    def.name = "node_file";
-    def.description =
-        "本机与远端节点之间的文件传输(host = 节点名)。\n"
-        "method: push_file/pull_file 单文件, push_dir/pull_dir 整目录, "
-        "push_dir_sync/pull_dir_sync 目录同步(自动删除对端多余的文件), "
-        "check_md5 校验两端是否一致, mkdir/rmdir/rmfile 建/删远端目录或文件, "
-        "list_dir 列出远端目录内容。\n"
-        "local/remote 各按自己那一端的区域权限审(与 terminal_run / remote_ssh 同口径): "
-        "工作区可读写, 区外只读(系统临时目录可写), 越界写会被拒。\n"
-        "二进制/大文件/整目录只能用它搬, 不要靠命令里拼文本输出。\n"
-        "可用节点: host 填下面 host= 后的节点名, 不是括号里的连接地址。\n" + m_nodeList;
-    auto param = [](const std::string &name, const std::string &desc) {
-        ParamSchema p;
-        p.name = name;
-        p.description = desc;
-        p.type = ParamType::String;
-        return p;
-    };
-    def.parameters.push_back(param("host", "节点名(必填, 如 nas; 不是 IP:端口)"));
-    def.parameters.push_back(param("method",
-        "push_file/pull_file/push_dir/pull_dir/push_dir_sync/pull_dir_sync/check_md5/mkdir/rmdir/rmfile/list_dir"));
-    def.parameters.push_back(param("local", "本机路径(相对路径以任务工作区为基准; 区外只读)"));
-    def.parameters.push_back(param("remote", "节点路径(相对路径以节点工作区为基准; 区外只读)"));
-    def.required_parameters.push_back("host");
-    def.required_parameters.push_back("method");
-    setToolDefine(def);
-}
-
-// 本机侧的 local 路径与 terminal_run 共用一份区域配置: 相对路径按工作区解析,
-// 区外只读(系统临时目录可写), 工作区可读写。与原来的 codeResolvePath 严格工作区沙箱不同。
-static int nodeFileLocalAccess(const string &method)
-{
-    if (method == "pull_file" || method == "pull_dir" || method == "pull_dir_sync")
-        return FileAccess::Write;
-    return FileAccess::Read;   // push_* 读本机, check_md5 也只读
-}
-
-static bool resolveNodeFileLocal(const JZVirtualTerminalConfig *cfg, const string &input,
-                                 int access, string &abs, string &error)
-{
-    if (!cfg)
-    {
-        error = "本机终端策略未就绪";
-        return false;
-    }
-    Zone zone = Zone::Outside;
-    if (!zoneResolvePath(cfg->zone, cfg->zone.workspace, input, abs, zone, error, true))
-        return false;
-    if (!zoneCheckAccess(*cfg, abs, access, error))
-        return false;
-    return true;
-}
-
-void JZNodeFileTool::call(const ToolCall &params)
-{
-    // 回调是异步的(要等对端回包), call.id 必须按值拷走
-    const string callId = params.id;
-    auto finish = [this, callId](bool ok, const string &text)
-    {
-        ToolCallResult res;
-        res.id = callId;
-        res.isOk = ok;
-        res.result = text;
-        sigResult.emit(res);
-    };
-
-    const string host = params.params.get("host", "").asString();
-    if (host.empty())
-    {
-        finish(false, "host 必填(就是节点名)。\n" + m_nodeList);
-        return;
-    }
-    JZNodeLink *link = m_resolver ? m_resolver(host) : nullptr;
-    if (!link)
-    {
-        finish(false, "没有这个节点: \"" + host + "\"。\n" + m_nodeList);
-        return;
-    }
-    if (!link->online())
-    {
-        const string why = link->lastError().empty() ? string("还没连上") : link->lastError();
-        finish(false, "节点 " + host + " 离线(" + why + "), 无法传文件");
-        return;
-    }
-
-    const string method = params.params.get("method", "").asString();
-    const string local = params.params.get("local", "").asString();
-    const string remote = params.params.get("remote", "").asString();
-
-    // local 在 push/pull/check_md5 都要(pull 是落盘目标): 按本机区域权限解析。
-    // 远端那一侧由节点按自己的区域权限审, 这里原样透传。
-    string localAbs;
-    const bool needLocal = (method == "push_file" || method == "push_dir" ||
-                            method == "push_dir_sync" || method == "pull_file" ||
-                            method == "pull_dir" || method == "pull_dir_sync" ||
-                            method == "check_md5");
-    if (needLocal)
-    {
-        if (local.empty())
-        {
-            finish(false, "缺少 local 参数: " + method + " 必须提供本机路径");
-            return;
-        }
-        string error;
-        if (!resolveNodeFileLocal(m_policy, local, nodeFileLocalAccess(method), localAbs, error))
-        {
-            finish(false, "local 解析失败: " + error);
-            return;
-        }
-        if (method == "push_file" && !JZFileInfo(localAbs).exists())
-        {
-            finish(false, "本地文件不存在: " + local);
-            return;
-        }
-        if ((method == "push_dir" || method == "push_dir_sync" ||
-             method == "pull_dir" || method == "pull_dir_sync") && !JZDir(localAbs).exists())
-        {
-            finish(false, "本地目录不存在: " + local);
-            return;
-        }
-    }
-
-    JZNetFileTrans *ft = link->fileTrans();
-    JZNetFileTaskPtr task;
-    if (method == "push_file")           task = ft->pushFile(0, localAbs, remote);
-    else if (method == "pull_file")      task = ft->pullFile(0, remote, localAbs);
-    else if (method == "push_dir")       task = ft->pushDir(0, localAbs, remote);
-    else if (method == "pull_dir")       task = ft->pullDir(0, remote, localAbs);
-    else if (method == "push_dir_sync")  task = ft->pushDirSync(0, localAbs, remote);
-    else if (method == "pull_dir_sync")  task = ft->pullDirSync(0, remote, localAbs);
-    else if (method == "check_md5")      task = ft->checkMd5(0, localAbs, remote);
-    else if (method == "mkdir")          task = ft->mkdir(0, remote);
-    else if (method == "rmdir")          task = ft->rmdir(0, remote);
-    else if (method == "rmfile")         task = ft->rmfile(0, remote);
-    else if (method == "list_dir")       task = ft->listDir(0, remote);
-    else
-    {
-        finish(false, "未知 method: " + method);
-        return;
-    }
-    if (!task)
-    {
-        finish(false, "文件传输启动失败(method=" + method + ", remote=" + remote + ")");
-        return;
-    }
-
-    // 完成信号: 每条节点连接只连一次(this 销毁时连接自动断开)。
-    // 同一节点上可能有多个任务在传, 靠 taskId 找回各自的回调。
-    if (m_connected.insert(link).second)
-    {
-        connect(&ft->sigTaskFinished, this,
-                [this, link](const JZNetFileTaskResult &r)
-                {
-                    // 每条连接的 taskId 都从 0 起, 必须带节点身份才能区分并发的跨节点传输
-                    auto it = m_waits.find(std::make_pair(link, r.taskId));
-                    if (it == m_waits.end())
-                        return;
-                    std::function<void(bool, const std::vector<std::string> &, const std::string &)> done = it->second;
-                    m_waits.erase(it);
-                    if (done)
-                        done(r.ok, r.fileList, r.error);
-                });
-    }
-
-    const int taskId = task->taskId;
-    m_waits[std::make_pair(link, taskId)] = [finish, host, method, local, remote, needLocal](
-                          bool ok, const std::vector<std::string> &list, const std::string &error)
-    {
-        // check_md5 的 ok=false 是"两端不一致"(不是传输失败), 得分开说, 否则模型会去查网络
-        if (method == "check_md5")
-        {
-            if (ok)
-                finish(true, "[node " + host + "] MD5 一致(remote=" + remote + ")");
-            else
-                finish(false, "[node " + host + "] MD5 不一致(remote=" + remote +
-                                  "): 两端文件不同, 需要重新 push_file / push_dir");
-            return;
-        }
-        if (!ok)
-        {
-            const string prefix = "文件传输失败(node " + host + ", method=" + method +
-                                  ", remote=" + remote + ")：";
-            if (error == "连接中断")
-                finish(false, prefix + "连接中断, 任务未完成(重连后可重试)");
-            else if (!error.empty())
-                finish(false, prefix + "节点侧拒绝: " + error);
-            else
-                finish(false, prefix + "节点侧拒绝(越界/不存在)");
-            return;
-        }
-        if (method == "list_dir")
-        {
-            string text = "[node " + host + "] 目录内容(" + remote + "):\n";
-            if (list.empty()) text += "（空）";
-            else for (const string &p : list) text += "  " + p + "\n";
-            finish(true, text);
-            return;
-        }
-        if (method == "mkdir")
-            finish(true, "[node " + host + "] 已创建远端目录: " + remote);
-        else if (method == "rmdir" || method == "rmfile")
-            finish(true, "[node " + host + "] 已删除远端目标: " + remote);
-        else
-            finish(true, "[node " + host + "] 已同步: " + method + " remote=" + remote +
-                             (needLocal ? (" local=" + local) : string()));
-    };
-
-    // 兜底超时: 把这一格工具收口, 免得整轮静默挂在文件传输上
-    JZTimer::singleShot(kNodeFileTimeoutMs, this, [this, finish, link, taskId, host]()
-    {
-        auto it = m_waits.find(std::make_pair(link, taskId));
-        if (it == m_waits.end())
-            return;   // 已经正常结束
-        m_waits.erase(it);
-        finish(false, "[node " + host + "] 文件传输超时(10 分钟无结果), 远端/本机可能只传了一部分, "
-                      "请用 list_dir / check_md5 确认实际状态");
-    });
-}

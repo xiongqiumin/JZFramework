@@ -32,6 +32,17 @@ std::string buildSystemPrompt(const std::string &userPrompt, bool hasTools)
     return userPrompt;
 }
 
+// 本轮材料(评审 prompt)在历史里的标记: 每轮都带一个自增序号, 让每轮的 user 消息
+// **互不相同**。goal agent 跨轮复用同一个 JZAgent, 而 JZAgent 的循环检测按"一次连续
+// 工作"计窗口 —— 评审"交一次 verdict 就结束"恰好走 llmEnd(清窗口), 于是窗口跨轮累积:
+//   · 文本循环: 每轮一模一样的材料 => 同一段重复 3 次 => LoopError, 整轮评测被中止;
+//   · 工具循环: 签名 = 工具名 + 参数(不含 id) => 每轮同样的 verdict 参数连续 5 次 => LoopError。
+// 真模型的 comment 每轮本来就不同, 所以 mock/真实两条路都得让每轮材料有差别。
+std::string tagEvidence(int64_t seq)
+{
+    return "[verify-round " + std::to_string(seq) + "]\n";
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -240,7 +251,9 @@ bool JZGoalAgent::evaluate(const std::string &evidence, Done done)
         m_verdictTool->clear();
     // 上一轮可能因超轮次被 disableToolCall 过 —— 不复位的话这轮连 verdict 都调不了。
     m_agent->enableToolCall();
-    m_agent->request(evidence);
+    // 每轮材料加一个自增标记(见 tagEvidence): 否则跨轮累积的循环检测会把"每轮同样的材料"
+    // 判成原地打转, 第 3 轮起整轮评测被 LoopError 中止。
+    m_agent->request(tagEvidence(++m_evidenceSeq) + evidence);
     return true;
 }
 

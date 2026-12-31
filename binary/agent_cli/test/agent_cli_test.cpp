@@ -74,17 +74,17 @@
 // ---------------------------------------------------------------------------
 #ifdef _WIN32
 extern "C" {
-__declspec(dllimport) void *__stdcall GetStdHandle(unsigned long nStdHandle);
-__declspec(dllimport) int  __stdcall GetConsoleMode(void *hConsoleHandle, unsigned long *lpMode);
-__declspec(dllimport) int  __stdcall SetConsoleMode(void *hConsoleHandle, unsigned long dwMode);
+__declspec(dllimport) void *__stdcall GetStdHandle(uint32_t nStdHandle);
+__declspec(dllimport) int  __stdcall GetConsoleMode(void *hConsoleHandle, uint32_t *lpMode);
+__declspec(dllimport) int  __stdcall SetConsoleMode(void *hConsoleHandle, uint32_t dwMode);
 }
 #endif
 
 namespace
 {
 
-const unsigned long kStdOutputHandle = (unsigned long)-11;
-const unsigned long kVirtualTerminal = 0x0004;
+const uint32_t kStdOutputHandle = (uint32_t)-11;
+const uint32_t kVirtualTerminal = 0x0004;
 
 bool g_colorEnabled = false;
 
@@ -94,7 +94,7 @@ bool enableConsoleColor()
     void *out = GetStdHandle(kStdOutputHandle);
     if (!out)
         return false;
-    unsigned long mode = 0;
+    uint32_t mode = 0;
     if (!GetConsoleMode(out, &mode))
         return false;
     if (!SetConsoleMode(out, mode | kVirtualTerminal))

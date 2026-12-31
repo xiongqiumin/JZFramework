@@ -52,13 +52,13 @@ std::vector<int> distributeAxis(int avail,
     int delta = avail - usedFixed - usedFlex;   // >0 待增长, <0 待收缩
     const int n = (int)size.size();
 
-    auto floor = [](long long num, long long den) -> int {  // 保证非负
+    auto floor = [](int64_t num, int64_t den) -> int {  // 保证非负
         return (num <= 0) ? 0 : (int)(num / den);
     };
 
     // 把 delta 个像素按 weight 比例补/扣到各弹性项。逐轮逼近直到分完:
     // 每轮内先按比例整分, 余下的零星像素逐个消化, 因此不会超分配。
-    auto distribute = [&](long long need, bool grow) -> void {
+    auto distribute = [&](int64_t need, bool grow) -> void {
         if (need <= 0) return;
         for (int guard = 0; need > 0 && guard < 65536; ++guard) {
             int wsum = 0;
@@ -71,9 +71,9 @@ std::vector<int> distributeAxis(int avail,
             for (int i = 0; i < n; ++i) {
                 bool ok = grow ? (size[i] < mx[i]) : (size[i] > mn[i]);
                 if (!(weight[i] > 0 && ok)) continue;
-                long long g = floor(need * (long long)weight[i], wsum);
-                long long room = grow ? (long long)mx[i] - size[i]
-                                      : (long long)size[i] - mn[i];
+                int64_t g = floor(need * (int64_t)weight[i], wsum);
+                int64_t room = grow ? (int64_t)mx[i] - size[i]
+                                      : (int64_t)size[i] - mn[i];
                 if (g > room) g = room;
                 if (g > 0) {
                     size[i] += grow ? (int)g : -(int)g;
@@ -93,20 +93,20 @@ std::vector<int> distributeAxis(int avail,
     };
 
     if (delta > 0)
-        distribute((long long)delta, true);
+        distribute((int64_t)delta, true);
     else if (delta < 0)
-        distribute(-(long long)delta, false);
+        distribute(-(int64_t)delta, false);
 
     // 硬上限: **容器是硬边界**。上面那轮收缩只动"弹性项且 size>min"的项 —— 固定项、以及
     // 已经贴到最小尺寸的项, 会把合计顶出容器(表现就是子控件画到父控件外面/盖住邻栏)。
     // 这里兜底: 合计超出 avail 就按当前尺寸等比削到 avail(削到 0 也认), 保证加起来不超。
-    long long total = 0;
+    int64_t total = 0;
     for (int i = 0; i < n; ++i)
         total += size[i];
     if (total > avail && total > 0) {
         int used = 0;
         for (int i = 0; i < n; ++i) {
-            size[i] = (int)((long long)size[i] * avail / total);
+            size[i] = (int)((int64_t)size[i] * avail / total);
             used += size[i];
         }
         // 等比取整剩下的零星像素: 逐个补回(rest < n), 让合计恰好落在 avail 内

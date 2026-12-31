@@ -2,7 +2,7 @@
 #include "JZWindow.h"
 #include "main_window.h"
 
-int app_main(int argc, char* argv[])
+int main(int argc, char* argv[])
 {
     JZApplication app;
 
@@ -12,7 +12,3 @@ int app_main(int argc, char* argv[])
     return app.exec();
 }
 
-int main(int argc, char* argv[])
-{
-    return app_main(argc, argv);
-}

@@ -279,7 +279,7 @@ static void benchmark_fixed_timer()
         printf("  [bench] JZFixedTimer 实际拍间隔 (%d 拍, 目标 %dms; 忙轮询)\n", kTicks, kIntervalMs);
         printf("    total : %s\n", JZBenchmark::formatNs(ns).c_str());
         printf("    avg   : %s\n", JZBenchmark::formatNs(ns / kTicks).c_str());
-        printf("    frameCount : %lld (含补帧)\n", (long long)t.frameCount());
+        printf("    frameCount : %lld (含补帧)\n", (int64_t)t.frameCount());
     }
 
     // 唤醒精度: 用 JZEventLoop 跑**真实事件循环**(不是忙轮询 —— 走的是 JZWin32Thread::pumpOnce
@@ -342,7 +342,7 @@ static void benchmark_fixed_timer()
             printf("    %-8d %-10d %-10d %-10.1f %-10lld %-10lld %-8lld %d\n",
                    interval, kRunMs / interval, (int)n,
                    n ? sum / (double)n : 0.0,
-                   (long long)mn, (long long)mx, (long long)(mx - mn), catchUps);
+                   (int64_t)mn, (int64_t)mx, (int64_t)(mx - mn), catchUps);
 
             // 还原"每次 tick 实际发射了几帧": 时间戳几乎相同(间隔远小于一个步长)的连续几帧
             // 就是同一次 tick 补出来的。这一行直接回答"会不会一次调用发两帧"。
@@ -426,7 +426,7 @@ static void benchmark_thread_pingpong()
 
     int64_t n = hops.load(std::memory_order_relaxed);
     printf("  [bench] ping-pong A<->B: target %d ms, %lld hops (1 在途)\n",
-           kRunMs, (long long)n);
+           kRunMs, (int64_t)n);
     printf("    total : %s\n", JZBenchmark::formatNs(ns).c_str());
     printf("    avg   : %.2f us/hop (%.0f posts/s)\n",
            n > 0 ? double(ns) / n / 1000.0 : 0.0,
@@ -508,7 +508,7 @@ static void benchmark_raw_thread_pingpong()
 
     int64_t n = hops.load(std::memory_order_relaxed);
     printf("  [bench] std::thread+cv ping-pong: target %d ms, %lld hops\n",
-           kRunMs, (long long)n);
+           kRunMs, (int64_t)n);
     printf("    total : %s\n", JZBenchmark::formatNs(ns).c_str());
     printf("    avg   : %.2f us/hop (%.0f posts/s)\n",
            n > 0 ? double(ns) / n / 1000.0 : 0.0,
@@ -617,7 +617,7 @@ static void benchmark_raw_queue_pingpong()
 
     int64_t n = hops.load(std::memory_order_relaxed);
     printf("  [bench] thread+queue+event ping-pong: target %d ms, %lld hops\n",
-           kRunMs, (long long)n);
+           kRunMs, (int64_t)n);
     printf("    total : %s\n", JZBenchmark::formatNs(ns).c_str());
     printf("    avg   : %.2f us/hop (%.0f posts/s)\n",
            n > 0 ? double(ns) / n / 1000.0 : 0.0,
@@ -685,7 +685,7 @@ static void benchmark_callback_dispatch()
         });
     }
 
-    printf("  [sink] %lld\n", (long long)g_benchCallSink);
+    printf("  [sink] %lld\n", (int64_t)g_benchCallSink);
     printf("-----------------------------------------------------\n\n");
 }
 

@@ -120,6 +120,11 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 }
 /* 手机专用控件: 桌面隐藏(只在 ≤720px 的媒体查询里露出来) */
 #btnSpaces, #spScrim { display: none; }
+/* 右栏入口: 宽屏右栏常驻(见 #layout 的 grid), 按钮只在窄屏/手机需要 ——
+   ≤1080px 时 #members 变浮层, 顶栏这两个按钮是它唯一的打开方式。 */
+.head-acts { display: none; flex: none; gap: var(--jz-sp-1); }
+@media (max-width: 1080px) { .head-acts { display: flex; } }
+.head-acts .jz-btn { min-width: var(--jz-tap, 44px); min-height: var(--jz-tap, 44px); padding: 0; }
 .head-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 #channelName { font-size: 14px; font-weight: 600; }
 .head-sub {
@@ -409,6 +414,11 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 .member .st {
   flex: 0 0 auto; font-size: 9.5px; line-height: 14px; padding: 0 4px;
   border-radius: 3px; background: var(--jz-ok-weak, #e8f5ec); color: var(--jz-ok, #1a7f37);
+}
+/* 路由标签(前台接待 / 转人做): 与任务状态标签同一尺寸, 但用中性色 —— 它不是"忙闲",
+   是这个 bot 的分工(前台只接待, 要动手的交给后台)。 */
+.member .st--route {
+  background: rgba(0, 0, 0, .07); color: var(--jz-muted);
 }
 
 /* bot 运行中(当前群有活跃 run): 橙色呼吸点 + 橙色"运行中" */

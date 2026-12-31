@@ -371,7 +371,7 @@ int main(int argc, char *argv[])
     // 之前 node 没接, 未捕获异常(如 vector::_M_default_append 的 std::length_error → abort)
     // 只在 out.log 留一句 "terminate called...", 拿不到栈, 定位不了崩溃点。
     // Linux 版 JZCrashReport 已捕获 SIGABRT, terminate 走的就是它。
-    JZCrashReportManager::instance()->init([](JZCrashReport rpt) {
+    JZCrashReportManager::instance()->init([](const JZCrashReport &rpt) {
         jzStdout("[crash] signal=%d msg=%s\n%s\n", rpt.signal, rpt.msg.c_str(), rpt.stack.c_str());
         fflush(stderr);
     });

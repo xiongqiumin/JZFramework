@@ -325,7 +325,7 @@ bool JZAgentNode::startLinkServer(std::string &error)
     // 文件传输与执行面共用同一条 TCP: 把 server 交给 FileTrans。
     // rootDir 仍是默认沙箱; 配了策略后以节点自己的区域权限为准 ——
     // 与 remote_ssh 共用 m_host.toolTerminalConfig(): 工作区读写执行, 区外只读(临时目录可写)。
-    m_fileTrans.setServer(m_linkServer);
+    m_fileTrans.setId(0, m_linkServer);   // 本节点全局 id 等 cli 的 hello 下发后设定
     m_fileTrans.setRootDir(m_config.rootDir);
     m_fileTrans.setPathPolicy([this](const string &input, int access,
                                      string &resolved, string &error)
@@ -449,8 +449,9 @@ JZVirtualTerminal *JZAgentNode::linkTerm(uint64_t conn, const std::string &sessi
 // 这正是 shell 的语义: 终端没了, 前台任务跟着死, 不做断线续跑。
 void JZAgentNode::dropLinkClient(uint64_t conn)
 {
-    // 这条连接在途的文件传输全部判失败(否则对端的 node_file 会一直等回包)
+    // 这条连接在途的文件传输全部判失败 + 清经它可达的路由(否则对端会一直等回包)
     m_fileTrans.closeConn(conn);
+    m_fileTrans.removeRoutesOfConn(conn);
 
     auto it = m_linkClients.find(conn);
     if (it == m_linkClients.end())
@@ -535,6 +536,9 @@ void JZAgentNode::onLinkPacket(uint64_t conn, JZNetPackPtr pack)
     if (type == NodePack_hello)
     {
         JZNodePackHello *hello = (JZNodePackHello *)pack.get();
+        // server 分配给本节点的全局路由 id, 随 cli 的 hello 下发; 绑定并重播 Hello
+        if (hello->nodeId > 0)
+            m_fileTrans.setId(hello->nodeId, m_linkServer);
         JZNodePackHelloAck ack;
         // 终端是懒创建的(session 由 cli 在 exec 里指定), 这里只报能力
         ack.ok = m_config.allowTerminal;
@@ -598,11 +602,13 @@ void JZAgentNode::runLinkExec(uint64_t conn, const std::string &session, const s
                               const std::string &command, const std::string &cwd, int timeoutMs,
                               bool background)
 {
+    // 命令被拒/终端不可用: 属于工具层失败(exitCode 留 -1 = "没有退出码")
     auto fail = [this, conn, &runId](const std::string &why)
     {
         JZNodePackExecResult res;
         res.runId = runId;
         res.ok = false;
+        res.exitCode = -1;
         res.error = why;
         sendLinkResult(conn, res);
     };
@@ -662,7 +668,7 @@ void JZAgentNode::runLinkExec(uint64_t conn, const std::string &session, const s
     // ⚠ 不捕获 term: 连接断开时终端会被销毁, 回调可能晚一步到, 拿指针就是野指针。
     //   需要 cwd 就从"连接/会话还在不在"里查。
     auto cb = [this, conn, session, runId, startMs, finished, background]
-              (bool ok, const std::string &output, const std::string &error)
+              (bool ok, const std::string &output, const std::string &error, int exitCode)
     {
         if (*finished)
             return;
@@ -695,6 +701,10 @@ void JZAgentNode::runLinkExec(uint64_t conn, const std::string &session, const s
         JZNodePackExecResult res;
         res.runId = runId;
         res.ok = ok;
+        // ⚠ 退出码要真填: 以前这里一直是 -1, cli 的 formatRun 于是永远打印
+        //   "失败"(没有 exit=…), 模型看不到 127/1/2 这些真实退出码。
+        //   命令层非 0 退出码**不算工具失败**(ok 仍为 true, 见 finishRun 的分层说明)。
+        res.exitCode = exitCode;
         res.durationMs = JZDateTime::currentMSecsSinceEpoch() - startMs;
         if (!background)
             res.output = cutExecOutput(output);
@@ -729,6 +739,7 @@ void JZAgentNode::runLinkExec(uint64_t conn, const std::string &session, const s
         JZNodePackExecResult res;
         res.runId = runId;
         res.ok = false;
+        res.exitCode = -1;
         res.error = ret.errorMessage();
         res.cwd = term->info().cwd;
         sendLinkResult(conn, res);

@@ -10,12 +10,13 @@
 #include "JZPlatform.h"          // getTickCountMs
 #include "JZServerContext.h"     // kChatPublicSpaceId
 #include "JZStd.h"               // str_toLower / str_trimmed
+#include "JZTaskService.h"       // JZChildSpec(setChildSubmitter 的回调参数)
 #include "JZNet/JZNetServer.h"
 
 #include <algorithm>
 #include <cstdio>        // remove/rename: ctx 整档重写
 #include <cstring>       // memcpy/memcmp: ctx 二进制头
-#include <ctime>         // localtime_s: 计费高峰系数
+
 #include <fstream>
 #include <sstream>
 
@@ -138,20 +139,14 @@ static string stateFromResult(const string &status)
     return kStateUnknown;      // lost / 未知: 结果不确定, 不能当成 completed
 }
 
-static string isoTime(long long ms)
+// ISO 8601("2026-12-30T14:05:33Z") —— A2A/任务快照给外部看的时间戳。
+// 走 JZDateTime 的 UTC 时区档, 不再自己写 gmtime_s/gmtime_r + strftime。
+static string isoTime(int64_t ms)
 {
     if (ms <= 0)
         return string();
-    time_t sec = (time_t)(ms / 1000);
-    tm tmv;
-#ifdef _WIN32
-    gmtime_s(&tmv, &sec);
-#else
-    gmtime_r(&sec, &tmv);
-#endif
-    char buf[32];
-    strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tmv);
-    return string(buf);
+    return JZDateTime::fromMSecsSinceEpoch(ms, JZTimeZone::utc())
+               .toString("yyyy-MM-ddTHH:mm:ss") + "Z";
 }
 
 // A2A SendMessage 的 Message -> cli /task 需要的纯文本指令(只在这里转换一次)
@@ -232,42 +227,40 @@ static vector<string> stringsFromJson(const Json::Value &arr)
     return out;
 }
 
+// 计费高峰系数: 周末 1.0, 工作日 9-12 / 14-18 点 2.0, 其余 1.0。
+// 走 JZDateTime 取"今天星期几 + 几点"(dayOfWeek 是 Qt 口径 1=周一…7=周日,
+// 所以周末 = 6|7), 不再自己 localtime_s/localtime_r。
 static double chatPeakFactor()
 {
-    time_t t = time(nullptr);
-    struct tm tmv;
-#ifdef _WIN32
-    localtime_s(&tmv, &t);
-#else
-    localtime_r(&t, &tmv);
-#endif
-    if (tmv.tm_wday == 0 || tmv.tm_wday == 6)
+    const JZDateTime now = JZDateTime::currentDateTime();
+    const int wday = now.dayOfWeek();                  // 1=周一 … 7=周日
+    if (wday == 6 || wday == 7)
         return 1.0;
-    const bool peak = (tmv.tm_hour >= 9 && tmv.tm_hour < 12) ||
-                      (tmv.tm_hour >= 14 && tmv.tm_hour < 18);
+    const int hour = now.hour();
+    const bool peak = (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18);
     return peak ? 2.0 : 1.0;
 }
 
 // deepseek 计价(每百万 token 元): 输入未命中 0.50 / 命中 0.01 / 输出 2.00, 再乘高峰系数。
-static double chatCostCny(long long prompt, long long cached, long long completion, double factor)
+static double chatCostCny(int64_t prompt, int64_t cached, int64_t completion, double factor)
 {
     const double kInputUncached = 0.50, kInputCached = 0.01, kOutput = 2.00;
     if (cached > prompt)
         cached = prompt;
-    const long long uncached = prompt - cached;
+    const int64_t uncached = prompt - cached;
     return ((uncached * kInputUncached + cached * kInputCached + completion * kOutput) / 1e6) * factor;
 }
 
 // 单任务 token 总量 = 终态 usage 快照 + 历次 context_compress 事件(与脚本 usage_totals 同口径)。
-static void chatUsageTotals(const JZAgentTaskRecord &rec, long long &prompt, long long &cached,
-                            long long &completion)
+static void chatUsageTotals(const JZAgentTaskRecord &rec, int64_t &prompt, int64_t &cached,
+                            int64_t &completion)
 {
     prompt = cached = completion = 0;
     if (rec.usage.isObject())
     {
-        prompt = (long long)rec.usage.get("prompt_tokens", 0).asInt64();
-        cached = (long long)rec.usage.get("cached_tokens", 0).asInt64();
-        completion = (long long)rec.usage.get("completion_tokens", 0).asInt64();
+        prompt = (int64_t)rec.usage.get("prompt_tokens", 0).asInt64();
+        cached = (int64_t)rec.usage.get("cached_tokens", 0).asInt64();
+        completion = (int64_t)rec.usage.get("completion_tokens", 0).asInt64();
     }
     for (size_t i = 0; i < rec.events.size(); ++i)
     {
@@ -284,9 +277,9 @@ static void chatUsageTotals(const JZAgentTaskRecord &rec, long long &prompt, lon
             continue;
         if (!data.isObject())
             continue;
-        prompt += (long long)data.get("prompt_tokens", 0).asInt64();
-        cached += (long long)data.get("cached_tokens", 0).asInt64();
-        completion += (long long)data.get("completion_tokens", 0).asInt64();
+        prompt += (int64_t)data.get("prompt_tokens", 0).asInt64();
+        cached += (int64_t)data.get("cached_tokens", 0).asInt64();
+        completion += (int64_t)data.get("completion_tokens", 0).asInt64();
     }
 }
 
@@ -326,8 +319,8 @@ bool JZAgentCliServer::startHub(const std::string &bind, int port, const std::st
     // "谁能上线"在应用层 hello 里按注册表核对(见 handlePacket 的 HubPack_hello 分支)。
     m_hub->setToken(token);
 
-    // 文件同步与任务控制面共用同一条 TCP: 把 server 交给 FileTrans 收/发文件包。
-    m_fileTrans.setServer(m_hub);
+    // 文件同步与任务控制面共用同一条 TCP: server 侧 FileTrans 代表群空间端点(kSpaceEndpointId)。
+    m_fileTrans.setId(JZNetFileTrans::kSpaceEndpointId, m_hub);
 
     connect(&m_hub->sigAccept, this, [](uint64_t conn)
     {
@@ -391,6 +384,18 @@ void JZAgentCliServer::closeConnection(uint64_t conn)
         m_hub->closeClient(conn);
 }
 
+// 子任务创建(见 JZAgentCliServer.h 的 setChildSubmitter): cli 域只转交, 怎么建在 http 域。
+int JZAgentCliServer::submitChild(const JZChildSpec &spec, const Json::Value &extraBody,
+                                  Json::Value &ack, string &error) const
+{
+    if (!m_childSubmitter)
+    {
+        error = "子任务入口未接线";
+        return 400;
+    }
+    return m_childSubmitter(spec, extraBody, ack, error);
+}
+
 void JZAgentCliServer::pushNodeConfig(const std::string &agentId)
 {
     if (!m_hub || !m_nodeConfigProvider || agentId.empty())
@@ -445,6 +450,13 @@ void JZAgentCliServer::pushBotConfig(const std::string &agentId)
     JZHubPackBotConfig pack;
     pack.bots = m_botConfigProvider(agentId);
     sendPack(conn, &pack);
+}
+
+std::string JZAgentCliServer::botRouteOf(const std::string &botKey) const
+{
+    if (botKey.empty() || !m_botRouteProvider)
+        return std::string();
+    return m_botRouteProvider(botKey);
 }
 
 void JZAgentCliServer::pushWorkspace(const string &userId, const string &agentId,
@@ -720,14 +732,25 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         if (!agent)
             return;
 
+        // 路由登记: 这台 cli(及其名下各 node)都经这条 hub 连接可达。
+        const int64_t cliEndpointId = m_endpointIdProvider ? m_endpointIdProvider(hello->agentId) : 0;
+        if (cliEndpointId > 0)
+        {
+            m_fileTrans.addRoute(cliEndpointId, m_hub, conn);
+            for (const jz_hub::NodeInfo &n : agent->nodes)
+                if (n.id > 0)
+                    m_fileTrans.addRoute(n.id, m_hub, conn);
+        }
+
         JZHubPackHelloAck ack;
         ack.ok = true;
         ack.acceptTasks = true;
         ack.serverTimeMs = now;
+        ack.endpointId = cliEndpointId;
         sendPack(conn, &ack);
 
         // 模型清单 / 节点清单 / bot 包都先于任何任务下发: cli 建好连接后才有模型可跑,
-        // 任务里才会有 remote_ssh/node_file, bot 目录也才会是"已部署"的那份
+        // 任务里才会有 remote_ssh, bot 目录也才会是"已部署"的那份
         pushLlmConfig(agent->agentId);
         pushSearchConfig(agent->agentId);
         pushNodeConfig(agent->agentId);
@@ -804,6 +827,13 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
         return;
     }
 
+    if (type == HubPack_contextMiss)
+    {
+        JZHubPackContextMiss *miss = (JZHubPackContextMiss *)pack.get();
+        { JZCliEvent e; e.kind = JZCliEvent::KindContextMiss; e.taskId = miss->taskId; sigEvent.emit(e); }
+        return;
+    }
+
     // 工作区文件变动(cli 的尽力而为提示): 不落任务记录, 转给 http 域按 userId 定向推网页
     if (type == HubPack_workspaceFiles)
     {
@@ -865,12 +895,108 @@ void JZAgentCliServer::handlePacket(uint64_t conn, JZNetPackPtr pack)
           sigEvent.emit(e); }
         return;
     }
+
+    if (type == HubPack_taskStatusReq)
+    {
+        // 查当前任务的进度(task_status): 任务记录在 cli 域, 但"子任务摘要/在跑的 run"在 http 域,
+        // 所以同样转给 http 域组回包(与 groupInfoReq / botCallReq 同一做法)。
+        JZHubPackTaskStatusReq *req = (JZHubPackTaskStatusReq *)pack.get();
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskStatusReq;
+          e.conn = conn; e.reqId = req->reqId; e.taskId = req->taskId;
+          sigEvent.emit(e); }
+        return;
+    }
+
+    if (type == HubPack_taskCancelReq)
+    {
+        // 中止当前这一轮(task_cancel): 找 run + 发包 + 群里留痕都在 http 域, 同样转发。
+        JZHubPackTaskCancelReq *req = (JZHubPackTaskCancelReq *)pack.get();
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskCancelReq;
+          e.conn = conn; e.reqId = req->reqId; e.taskId = req->taskId;
+          e.text = req->text;                 // steer 时插进这一轮的话
+          e.type = req->mode;                 // mode 借用 type 字段(与 botCallReq 的用法一致)
+          sigEvent.emit(e); }
+        return;
+    }
+
+    if (type == HubPack_chatHistoryReq)
+    {
+        // 聊天记录在 http 域的 chat.db, cli 域只转发; 回包同样由 http 域组好。
+        JZHubPackChatHistoryReq *req = (JZHubPackChatHistoryReq *)pack.get();
+        { JZCliEvent e; e.kind = JZCliEvent::KindChatHistoryReq;
+          e.conn = conn; e.reqId = req->reqId; e.channelId = req->channelId;
+          e.beforeMs = req->beforeMs; e.limit = req->limit;
+          e.keyword = req->keyword; e.excludeBotId = req->excludeBotId;
+          sigEvent.emit(e); }
+        return;
+    }
+
+    if (type == HubPack_knowledgeReq)
+    {
+        // 知识库在 http 域(data/knowledge.db), cli 域只转发; 回包由 http 域组好后 sendPack。
+        // 载荷整个交出去(KindFsResult 同一条做法): 请求字段有六七个, 不必拆成基本类型再拼回去。
+        { JZCliEvent e; e.kind = JZCliEvent::KindKnowledgeReq;
+          e.conn = conn; e.pack = pack;
+          sigEvent.emit(e); }
+        return;
+    }
+
+    if (type == HubPack_verifyTaskReq)
+    {
+        // Goal 验证申请独立子任务: 与 bot 互派同一条链路(JZTaskService::submitChild),
+        // 只差 origin="verify" + verifyMode="llm" —— 分配 taskId/contextId、建任务记录、
+        // 回 ack。之后 goal 的上下文以这个 taskId 上报(独立 ctx, 不污染主任务会话)。
+        JZHubPackVerifyTaskReq *req = (JZHubPackVerifyTaskReq *)pack.get();
+        JZHubPackVerifyTaskAck ack;
+        ack.reqId = req->reqId;
+        TaskRecord *parent = findTask(req->parentTaskId);
+        if (!parent || parent->agentId != agent->agentId || !isWorkingState(parent->state))
+        {
+            ack.ok = false;
+            ack.error = "父任务不存在或已结束";
+            sendPack(conn, &ack);
+            return;
+        }
+        JZChildSpec spec;
+        spec.parentTaskId = req->parentTaskId;
+        spec.agentId = agent->agentId;
+        spec.origin = "verify";
+        spec.prompt = req->prompt;
+        spec.verifyMode = "llm";   // 前端「验证中」据此识别 Goal 任务
+        spec.submitter = parent->submitterId;
+        if (!m_childSubmitter)
+        {
+            ack.ok = false;
+            ack.error = "子任务入口未接线";
+            sendPack(conn, &ack);
+            return;
+        }
+        Json::Value extra(Json::objectValue);
+        extra["modelName"] = parent->modelName;   // 评审用哪个模型: 记在任务记录里
+        Json::Value childAck;
+        string error;
+        const int code = m_childSubmitter(spec, extra, childAck, error);
+        const string childTaskId = childAck.get("id", "").asString();
+        if (code < 400 && !childTaskId.empty())
+        {
+            ack.ok = true;
+            ack.taskId = childTaskId;
+            ack.contextId = childAck.get("contextId", "").asString();
+        }
+        else if (!error.empty())
+            ack.error = error;
+        if (!ack.ok && ack.error.empty())
+            ack.error = "验证子任务创建失败";
+        sendPack(conn, &ack);
+        return;
+    }
 }
 
 void JZAgentCliServer::handleDisconnected(uint64_t conn)
 {
-    // 连接断开: 该连接在途的文件同步任务全部失败(FileTrans 会逐个发 sigTaskFinished)
+    // 连接断开: 该连接在途的文件同步任务全部失败 + 清掉经它可达的路由
     m_fileTrans.closeConn(conn);
+    m_fileTrans.removeRoutesOfConn(conn);
 
     const std::string agentId = eraseConnection(conn);
     if (!agentId.empty())
@@ -889,7 +1015,7 @@ void JZAgentCliServer::loadTaskStore(const std::string &dataDir)
     // 群文件空间根: <dataDir>/spaces。bot 推送的产物按 <channelId>/... 落在这里。
     const std::string spacesDir = dataDir + "/spaces";
     dir.mkpath(spacesDir);
-    // 公共空间先建好: 否则 server 刚起来时 file_sync list_dir(public, ".") 会因目录不存在而失败。
+    // 公共空间先建好: 否则 server 刚起来时 file_sync list_dir(remote=".") 会因目录不存在而失败。
     dir.mkpath(spacesDir + "/" + kChatPublicSpaceId);
     m_fileTrans.setRootDir(spacesDir);
     // 群空间就是根沙箱: 显式配策略(读 current rootDir), 不走"没配就回落 rootDir"的兼容路径。
@@ -984,8 +1110,9 @@ Json::Value JZAgentCliServer::eventsFromContext(const TaskRecord &r) const
     {
         if (m.taskId != r.taskId)
             continue;   // 别的任务的消息(同一条会话的上一轮)
-        if (m.kind == "summary" || m.kind == "hidden")
-            continue;   // 压缩摘要/内部注入消息不进界面(但仍存档+发模型)
+        if (m.kind == "summary" || m.kind == "hidden" ||
+            m.kind == "goal_summary" || m.kind == "goal_reply")
+            continue;   // 压缩摘要/内部注入/旧版 goal 上下文不进界面(但仍存档+发模型)
         const Json::Int64 at = m.at, mid = m.id;
 
         if (m.role == "thinking")
@@ -1070,7 +1197,8 @@ JZAgentCliServer::LastMessage JZAgentCliServer::lastHistory(const TaskRecord &r)
         const ContextMessage &m = ctx.history[i];
         if (m.taskId != r.taskId)
             continue;
-        if (m.kind == "summary" || m.kind == "hidden")
+        if (m.kind == "summary" || m.kind == "hidden" ||
+            m.kind == "goal_summary" || m.kind == "goal_reply")
             continue;
         out.role = m.role;
         out.error = m.error;
@@ -1108,7 +1236,7 @@ int JZAgentCliServer::deleteTask(const std::string &taskId)
     return 1;
 }
 
-int JZAgentCliServer::countSubmits(const string &userId, const string &origin, long long sinceMs) const
+int JZAgentCliServer::countSubmits(const string &userId, const string &origin, int64_t sinceMs) const
 {
     return m_taskStore.countSubmits(userId, origin, sinceMs);
 }
@@ -1309,6 +1437,55 @@ TaskContext JZAgentCliServer::loadContextFile(const string &contextId) const
         jzWarning() << "会话上下文跳过 " << to_string(badRecords).c_str()
                     << " 条无法识别的记录:" << path.c_str();
     return ctx;
+}
+
+string JZAgentCliServer::loadContextHash(const string &contextId) const
+{
+    // 增量提交优化: 只扫记录头找最后一条 CtxHash / CtxHashClear, 不反序列化历史消息。
+    if (m_ctxDir.empty() || contextId.empty())
+        return string();
+    const string path = contextFile(contextId);
+    ifstream ifs(path, ios::binary);
+    if (!ifs)
+        return string();
+    char magic[sizeof(kCtxMagic)];
+    uint32_t ver = 0;
+    ifs.read(magic, sizeof(magic));
+    ifs.read((char *)&ver, sizeof(ver));
+    if (!ifs || memcmp(magic, kCtxMagic, sizeof(kCtxMagic)) != 0 || ver != kCtxVersion)
+        return string();
+
+    string hash;
+    uint8_t type = 0;
+    uint32_t size = 0;
+    while (ifs.read((char *)&type, sizeof(type)) && ifs.read((char *)&size, sizeof(size)))
+    {
+        if (size > 1024 * 1024)
+            break;   // 单条记录异常大: 当作损坏尾记录, 停止扫描
+        if (type == CtxHash)
+        {
+            string payload(size, '\0');
+            ifs.read(&payload[0], size);
+            if (!ifs)
+                break;
+            JZByteArray ba(payload.data(), (int)payload.size());
+            JZDataStream s(&ba);
+            string h;
+            s >> h;
+            if (!s.isError())
+                hash = h;
+        }
+        else if (type == CtxHashClear)
+        {
+            hash.clear();
+            ifs.seekg(size, ios::cur);
+        }
+        else
+            ifs.seekg(size, ios::cur);
+        if (!ifs)
+            break;
+    }
+    return hash;
 }
 
 void JZAgentCliServer::applyContextMessage(const string &taskId, const ContextMessage &msg,
@@ -1521,7 +1698,7 @@ void JZAgentCliServer::recordCreate(const string &taskId, const string &agentId,
     if (r.modelName.empty() && m_llmConfigProvider)
         r.modelName = m_llmConfigProvider().selected;
 
-    r.startMs = r.statusMs = r.lastUserMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r.startMs = r.statusMs = r.lastUserMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
 
     // 请求里的 A2A Message 原样进 Task.history(补上 id / role / contextId)
     Json::Value msg = body.get("message", Json::Value(Json::objectValue));
@@ -1585,7 +1762,7 @@ void JZAgentCliServer::recordContinue(const string &taskId, const Json::Value &b
         return;
     ensureTaskDetail(*r);
     flushOpenSegment(r);        // 上一轮最后那段先落, 别和新一轮搅在一起
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
 
     r->prompt = messageText(body);            // 侧栏/日志显示最新一句
     if (body.isMember("lastMsgSeq"))
@@ -1669,7 +1846,7 @@ void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result
     r->usageTurn = taskUsageTurn(*r);
     // 计费: 任务完成算一次 —— token 总量(终态 usage + 历次 context_compress) + 用户请求数 + 成本。
     {
-        long long p = 0, c = 0, o = 0;
+        int64_t p = 0, c = 0, o = 0;
         chatUsageTotals(*r, p, c, o);
         int requests = 0;
         for (size_t i = 0; i < r->events.size(); ++i)
@@ -1691,7 +1868,7 @@ void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result
         b["requests"] = requests;
         r->billing = b;
     }
-    r->endMs = r->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r->endMs = r->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
 
     // A2A: 结果放 Artifact, 不要用 Message 传输出
     if (!reply.empty())
@@ -1727,7 +1904,33 @@ void JZAgentCliServer::recordEnd(const string &taskId, const Json::Value &result
     tail["artifacts"] = (int)r->artifacts.size();
     appendTaskEvent(r, "task_end", tail);
     saveTaskRecord(*r);
+    finishVerifyChild(taskId, r->state);
     // 终态 SSE 推送 / 群聊回帖 / 挂起请求回包由 http 收尾(sigTaskEnd)
+}
+
+void JZAgentCliServer::finishVerifyChild(const string &parentTaskId, const string &parentState)
+{
+    // 主任务终态时, 把它的验证子任务也收尾(否则子任务永远卡在「验证中」)。
+    for (const auto &kv : m_tasks)
+    {
+        const TaskRecord &child = kv.second;
+        if (child.origin != "verify" || child.parentTaskId != parentTaskId ||
+            !isWorkingState(child.state))
+            continue;
+        TaskRecord *c = findTask(kv.first);
+        if (!c)
+            continue;
+        c->state = parentState;
+        c->endMs = c->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+        Json::Value tail(Json::objectValue);
+        tail["state"] = c->state;
+        appendTaskEvent(c, "task_end", tail);
+        saveTaskRecord(*c);
+        { JZCliEvent e; e.kind = JZCliEvent::KindTaskEvent;
+          e.taskId = c->taskId; e.type = "task_end";
+          e.data = toJsonLine(tail); e.evData = tail;
+          sigEvent.emit(e); }   // SSE 推子任务终态
+    }
 }
 
 void JZAgentCliServer::recordFail(const string &taskId, const string &state, const string &error)
@@ -1739,12 +1942,13 @@ void JZAgentCliServer::recordFail(const string &taskId, const string &state, con
     flushOpenSegment(r);
     r->state = state;
     r->error = error;
-    r->endMs = r->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r->endMs = r->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     Json::Value tail(Json::objectValue);
     tail["state"] = state;
     tail["error"] = error;
     appendTaskEvent(r, "task_end", tail);
     saveTaskRecord(*r);
+    finishVerifyChild(taskId, state);
     { JZCliEvent e; e.kind = JZCliEvent::KindTaskFailed;
       e.taskId = taskId; e.state = state; e.reason = error;
       sigEvent.emit(e); }   // http: SSE 终态 + 插队补录
@@ -1763,7 +1967,7 @@ void JZAgentCliServer::flushOpenSegment(TaskRecord *r)
     e["data"] = d;
     r->events.push_back(toJsonLine(e));
     r->lastEventType = r->openKind;
-    r->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     r->openKind.clear();
     r->openText.clear();
     r->openAt = 0;
@@ -1807,7 +2011,7 @@ void JZAgentCliServer::appendTaskEvent(TaskRecord *r, const string &type, const 
     e["data"] = data;
     r->events.push_back(toJsonLine(e));
     r->lastEventType = type;
-    r->statusMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+    r->statusMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     // ⚠ payloadJson 是"落盘快照"的缓存; 事件一变就让快照失效, 否则 upsert() 会写旧快照
     r->payloadJson.clear();
 }
@@ -1987,6 +2191,10 @@ Json::Value JZAgentCliServer::taskJson(const TaskRecord &r, int evLimit, bool su
         meta["verifyMode"] = r.verifyMode;   // "llm" = Goal/LLM 验证任务
     meta["origin"] = r.origin.empty() ? string(kOriginUser) : r.origin;
     meta["parentTaskId"] = r.parentTaskId;
+    if (!r.verifyTaskId.empty())
+        meta["verifyTaskId"] = r.verifyTaskId;
+    if (!r.verifyContextId.empty())
+        meta["verifyContextId"] = r.verifyContextId;
     if (!r.modelName.empty())
         meta["modelName"] = r.modelName;   // 实际使用的模型(提交时解析)
     if (!r.accountName.empty())
@@ -2055,19 +2263,21 @@ Json::Value JZAgentCliServer::tasksJson(const string &agentId, const string &sta
         if (!origin.empty())
         {
             const string &o = ti->second.origin.empty() ? string(kOriginUser) : ti->second.origin;
-            // 群聊派活(origin=chat)也是"人下发的": 控制台按 origin=user 过滤时一并放行
+            // 群聊派活(origin=chat)与 Goal 验证子任务(origin=verify)都是"主任务的执行过程":
+            // 控制台按 origin=user 过滤时一并放行, 让验证子任务在侧栏可见、可点进去看 goal 上下文。
             const bool match = (o == origin) ||
-                               (origin == kOriginUser && o == "chat");
+                               (origin == kOriginUser && (o == "chat" || o == "verify"));
             if (!match)
                 continue;
         }
         TaskRecord &rec = const_cast<TaskRecord &>(ti->second);
-        // 列表与详情不再区分: 都回末尾 200 条事件 + eventsOffset(更早条数),
-        // 前端选中即用、上拉按条数再翻, 不再单独全量拉详情。
-        ensureTaskDetail(rec);
+        // 列表只回摘要(标题/状态/时间/用量): 仅解析 SQLite payload_json, 不读 ctx
+        // 重建事件, 也不回 history/artifacts/events。前端选中任务时按需拉
+        // /api/tasks/detail 取事件页(见 webui/app.js::loadChatDetail)。
+        m_taskStore.ensureDetail(rec);
         if (rec.history.empty())
             continue;
-        arr.append(taskJson(rec, 200, false));
+        arr.append(taskJson(rec, 0, true));
         ++count;
     }
     return arr;

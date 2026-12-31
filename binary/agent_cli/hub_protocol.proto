@@ -7,6 +7,7 @@ package jz_hub;
 // ---- 通用 / 节点 ----
 message NodeInfo
 {
+    int64 id;         // endpoints 表分配的全局路由 id
     string name;
     string target;
     bool online;
@@ -22,10 +23,12 @@ message NodeInfo
 // 配置文件读 nodes[] —— 只在 hello 之后/后台改动时经 nodeConfig 包收下。
 message CliNode
 {
-    string name;      // 节点名(= remote_ssh/node_file 的 host 参数)
-    string host;
+    int64 id;         // endpoints 表分配的全局路由 id(>0; 0 = 老版本未分配)
+    string name;      // 节点名(= remote_ssh 的 host 参数, 全局唯一)
+    string host;      // 节点地址(ip 或域名)
     int32 port;
     string token;     // 与 node 侧 JZNetServer::setToken 一致
+    string rootDir;   // 节点的工作目录(相对路径基准); 空 = 用 node 自己配置里的
 }
 
 // 一个可选模型 = 名字 + 完整端点 + token + 上下文窗口 + 能力(思考/图片)。
@@ -51,22 +54,24 @@ message LlmConfig
     string body;           // 请求体附加字段(JSON 对象文本), 可空
 }
 
-// 一个 web_search 源 = 名字 + 完整 GET URL 模板 + 鉴权。
+// 一个 web_search 源 = 名字 + 端点 + 鉴权。
 // 定义真源在 **server**(config.json 的 search.sources[]); cli 不自己配端点/凭据,
 // hello 之后经 searchConfig 包收下(与 llmConfig / nodeConfig 同一条控制面)。
 message SearchSource
 {
-    string name;      // 源名(如 "selfhosted"), search.selected 按它挑当前源
-    string url;       // 完整 GET 模板, 含 {q} 与可选 {n} 占位符
+    string name;      // 源名(如 "selfhosted"), 仅用于标识
+    string url;       // GET 后端=完整模板, 含 {q} 与可选 {n}; deepseek 后端=完整 /v1/tools/search 端点
     string user;      // HTTP Basic Auth 用户名; 空 = 不鉴权
     string password;  // HTTP Basic Auth 密码
     bool insecure;    // true = 跳过服务端证书校验(自建服务的自签名证书)
+    string type;      // 后端类型(必填): "selfhosted"(自建 GET 模板) / "deepseek" / "bing" / "baidu"
+    string token;     // deepseek 后端的 Bearer API Key; 其它后端忽略
+    string config;    // 该源完整配置 JSON 对象文本, **由对应后端策略自己解析**(支持各后端专属键)
 }
 
 message SearchConfig
 {
-    repeated SearchSource sources;
-    string selected;  // 当前源名; 空 = sources[0]
+    repeated SearchSource sources;   // 按序尝试: 前面的失败才回退到后面
 }
 
 // ---- 会话上下文快照(server -> cli, 随 TaskSubmit 下发) ----
@@ -149,6 +154,9 @@ message BotConfig
     bool memory;
     int32 memoryOverride;
     bool enabled;
+    // 前台 bot 只做路由: true = 这一轮由它自己"接待"(不挂终端/文件/联网工具),
+    // 能一句话答完就答, 要动手的活用 call_bot 交给后台。false = 它自己就是干活的。
+    bool routeOnly;
     string createdAt;
     string updatedAt;
     string createdBy;
@@ -203,6 +211,11 @@ message TaskSubmitBody
     optional BotConfig botConfig;
     optional TaskContext context;
     string contextHash;
+    // 增量上下文优化: server 续会话先只带 contextId + contextHash(不传全量 context),
+    // cli 按 contextId 查本地缓存, 重算 hash 命中就用缓存续跑; 未命中回 contextMiss,
+    // server 再全量推一次(contextIncremental=false + context 全量历史)。
+    string contextId;
+    bool contextIncremental;
     // 本次任务实际用的模型端点(server 从号池借号后填): 端点 + token + 上下文窗口 + 能力。
     // 有它就以它为准; 没有 = 回落到 cli 自己的模型清单(只有测试 / 独立运行才会这样)。
     optional LlmModel llm;
@@ -229,6 +242,7 @@ message EventVerifyData
     string output;
     bool passed;
     int32 max_rounds;
+    string verify_task_id;   // server 分配的独立验证子任务 id(网页据此跳转到验证上下文)
 }
 message EventRetryData
 {
@@ -289,6 +303,7 @@ message TaskEventData
     optional ContextCompressData context_compress;
     optional ContextMessage context_history;
     string contextHash;          // context_history 专用: 这条之后模型会看到的上下文指纹
+    string verify_task_id;       // verify_start / verify 等验证阶段事件: 独立验证子任务 id
     int32 killed;                // terminal_cleanup
     string raw;                  // 兜底: 解析不了的原始文本
 }
@@ -394,4 +409,67 @@ message GroupInfo
     repeated GroupMember members;
     repeated GroupMessage messages;
     GroupFileSpace fileSpace;
+}
+
+// ---- chat_history(聊天记录查询: cli 的 chat_history 工具 -> server 的 chat.db) ----
+// bot 的上下文只装"最近这一代"(隔太久会自动起新一代), 更早的对话由它按需回查。
+message ChatRecord
+{
+    int64 seq;                // 会话内单调序号(前端增量拉也用同一套 seq)
+    string senderKind;        // user / bot / system
+    string senderId;
+    string senderName;
+    string text;
+    string status;            // '' 完整回复 / interrupted 被打断 / timeout 超时总结
+    int64 createdAt;          // epoch ms
+}
+// 翻聊天记录的结果(升序): hasEarlier=true = 还有更早的, 模型可以再往前翻一次。
+message ChatHistoryResult
+{
+    repeated ChatRecord records;
+    bool hasEarlier;
+}
+
+// ---- knowledge(知识库: cli 的 knowledge_* 工具 -> server 的 knowledge.db) ----
+// 一次请求带 action 而不是分两个包: 检索与取全文共用 reqId 回包（两个工具都要走到这里,
+// 协议上不需要区分——是"知识库要回答什么"的差别, 不是链路的差别）。
+//   action=search : query 必填, limit 可选
+//   action=fetch  : docId 必填(可选 seq 取某一块; 不给 = 取全文)
+message KnowledgeReq
+{
+    string action;            // search / fetch
+    string query;             // search: 关键词(空格分隔, 全部命中)
+    int32 docId;              // fetch: 文档 id
+    int32 seq;                // fetch: 块序号; <0 = 取全文
+    int32 limit;              // search: 最多几条(<=0 走默认)
+    int32 maxBytes;           // fetch: 全文返回的**字节**上限(<=0 走默认; 中文 1 字 3 字节)
+}
+// 一条检索命中
+message KnowledgeHit
+{
+    int32 docId;
+    int32 seq;
+    string docTitle;
+    string kind;              // text / web
+    string source;            // web=URL; text=入库时的本地路径(可空)
+    string chunkTitle;
+    string snippet;
+    int32 score;
+}
+// 回包: **两个 action 共用同一个结构**(search 填 hits, fetch 填 doc/text)
+message KnowledgeResult
+{
+    string action;
+    bool found;               // fetch: 该文档/块是否存在; search: 有没有命中
+    string error;             // 非空 = 这次查询失败的原因(给模型看)
+    repeated KnowledgeHit hits;
+    // fetch 用
+    int32 docId;
+    int32 chunks;             // 总块数
+    string docTitle;
+    string kind;
+    string source;
+    string chunkTitle;        // 取的是某一块时的块标题
+    string text;              // 正文(全文, 已按 maxBytes 截断; 或某一块)
+    bool truncated;
 }

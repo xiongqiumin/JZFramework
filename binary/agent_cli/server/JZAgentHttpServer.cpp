@@ -3,6 +3,7 @@
 
 #include "JZAgentHubPacket.h"     // 控制面协议(cli <-> server)
 #include "JZDateTime.h"          // currentMSecsSinceEpoch
+#include "JZTaskService.h"        // JZChildSpec(setChildSubmitter 的回调参数)
 #include "JZCliConfigIO.h"        // jzCliContextWindow(内置 agent 的上下文窗口)
 #include "JZDir.h"                // mkpath(data 目录)
 #include "JZHttpServer.h"        // JZHttpServer / JZHttpHandler
@@ -11,8 +12,10 @@
 #include "JZPlatform.h"           // applicationDirPath
 #include "JZFileInfo.h"           // exists
 #include "JZTimer.h"
+#include "JZThreadPool.h"
 #include "JZDebug.h"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -195,6 +198,12 @@ JZ_ROUTE_HANDLER(ApiFsCreateHandler, onApiFsCreate)
 JZ_ROUTE_HANDLER(ApiFsRenameHandler, onApiFsRename)
 JZ_ROUTE_HANDLER(ApiFsDeleteHandler, onApiFsDelete)
 JZ_ROUTE_HANDLER(ApiFsOpHandler, onApiFsOp)
+// 知识库: 列表 / 检索 / 取全文 / 入库 / 删除
+JZ_ROUTE_HANDLER(ApiKnowledgeHandler, onApiKnowledge)
+JZ_ROUTE_HANDLER(ApiKnowledgeSearchHandler, onApiKnowledgeSearch)
+JZ_ROUTE_HANDLER(ApiKnowledgeFetchHandler, onApiKnowledgeFetch)
+JZ_ROUTE_HANDLER(ApiKnowledgeAddHandler, onApiKnowledgeAdd)
+JZ_ROUTE_HANDLER(ApiKnowledgeDeleteHandler, onApiKnowledgeDelete)
 // 主机视图: 一次拿全「每个 agent + 它用过的目录」
 JZ_ROUTE_HANDLER(ApiProjectsHandler, onApiProjects)
 // 当前用户的通用设置(GET 读 / POST 写)
@@ -290,6 +299,8 @@ JZAgentHttpServer::~JZAgentHttpServer()
     m_site = nullptr;
     delete m_fs;
     m_fs = nullptr;
+    delete m_knowledge;
+    m_knowledge = nullptr;
     delete m_agent;
     m_agent = nullptr;
     delete m_task;
@@ -413,8 +424,16 @@ void JZAgentHttpServer::wireModules()
     m_task = new JZTaskService(&m_sctx, this, this);
     m_agent = new JZAgentModule(&m_sctx, this, this);
     m_fs = new JZFsModule(&m_sctx, this, this);
+    m_knowledge = new JZKnowledgeModule(&m_sctx, this, this);
     m_site = new JZSiteModule(&m_sctx, this, this);
     m_chatMod = new JZChatModule(&m_sctx, this, this);
+
+    // 知识库(可选): <dataDir>/knowledge.db, 与 chat.db / tasks.db 同域。
+    // 打开失败只打 warning(内部已打), server 照常起 —— 知识库是可选的, 群聊/任务都不依赖它。
+    {
+        string kbError;
+        m_knowledge->openStore(kbError);
+    }
 
     m_sctx.cliLink = new JZAgentCliServer(this);
     m_sctx.cliLink = m_sctx.cliLink;
@@ -425,7 +444,13 @@ void JZAgentHttpServer::wireModules()
     {
         return m_agent->cliTokenFor(cliId);
     });
-    // 远端节点清单的唯一真源在注册表(agents.json / 后台「CLI」页): 控制面只问不存。
+    // endpoints 表分配的全局路由 id(真源在 chat.db endpoints, 由 loadAgentStore 载入 known)。
+    m_sctx.cliLink->setEndpointIdProvider([this](const std::string &agentId)
+    {
+        auto it = m_sctx.known.find(agentId);
+        return it != m_sctx.known.end() ? it->second.id : 0;
+    });
+    // 远端节点清单的唯一真源在注册表(endpoints 表 / 后台「CLI」页): 控制面只问不存。
     m_sctx.cliLink->setNodeConfigProvider([this](const std::string &agentId)
     {
         std::vector<jz_hub::CliNode> nodes;
@@ -442,6 +467,19 @@ void JZAgentHttpServer::wireModules()
     m_sctx.cliLink->setBotConfigProvider([this](const std::string &agentId)
     {
         return m_chatMod->botPackagesFor(agentId);
+    });
+    // 子任务(verify / call_bot)的创建入口在 TaskService, cli 域只是把请求转过来 ——
+    // 与 setBotRouteProvider 同一做法: cli 域不认识 http 域的子模块, 只存一个回调。
+    m_sctx.cliLink->setChildSubmitter([this](const JZChildSpec &spec,
+                                             const Json::Value &extraBody,
+                                             Json::Value &ack, std::string &error)
+    {
+        return m_task->submitChild(spec, extraBody, ack, error);
+    });
+    // bot 路由(前台只做路由 / 委托后台)同理: 真源在 bots.route, cli 域只调不查库。
+    m_sctx.cliLink->setBotRouteProvider([this](const std::string &botKey)
+    {
+        return m_chatMod->botRouteOf(botKey);
     });
 
     // ---- cli 域事件 -> 各子模块 ----
@@ -474,6 +512,9 @@ void JZAgentHttpServer::wireModules()
             case JZCliEvent::KindTaskInputMiss:
                 m_chatMod->onHubTaskInputMiss(ev.taskId, ev.text);
                 break;
+            case JZCliEvent::KindContextMiss:
+                m_task->onHubContextMiss(ev.taskId);
+                break;
             case JZCliEvent::KindWorkspaceFiles:
             {
                 Json::Value v(Json::objectValue);
@@ -494,6 +535,16 @@ void JZAgentHttpServer::wireModules()
             case JZCliEvent::KindGroupInfoReq:
                 m_fs->onCliGroupInfoReq(ev.conn, ev.reqId, ev.channelId);
                 break;
+            // 知识库查询(cli 的 knowledge_search / knowledge_fetch): 载荷整个包给出,
+            // 字段在 jz_hub::KnowledgeReq 里(六七个), 不必在这里拆成基本类型再拼回去。
+            case JZCliEvent::KindKnowledgeReq:
+            {
+                const JZHubPackKnowledgeReq *kb =
+                    static_cast<const JZHubPackKnowledgeReq *>(ev.pack.get());
+                if (kb)
+                    m_knowledge->onCliKnowledgeReq(ev.conn, kb->reqId, kb->body);
+                break;
+            }
             case JZCliEvent::KindBotCallReq:
             {
                 JZHubPackBotCallReq req;
@@ -504,6 +555,18 @@ void JZAgentHttpServer::wireModules()
                 m_chatMod->onCliBotCallReq(ev.conn, req);
                 break;
             }
+            // 查当前任务的进度(task_status) / 中止当前一轮(task_cancel): 都由聊天模块回包
+            // (子任务摘要、在跑的 run、群留痕都在它手上)。
+            case JZCliEvent::KindTaskStatusReq:
+                m_chatMod->onCliTaskStatusReq(ev.conn, ev.reqId, ev.taskId);
+                break;
+            case JZCliEvent::KindTaskCancelReq:
+                m_chatMod->onCliTaskCancelReq(ev.conn, ev.reqId, ev.taskId, ev.type, ev.text);
+                break;
+            case JZCliEvent::KindChatHistoryReq:
+                m_chatMod->onCliChatHistoryReq(ev.conn, ev.reqId, ev.channelId, ev.beforeMs,
+                                               ev.limit, ev.keyword, ev.excludeBotId);
+                break;
             default:
                 break;      // KindNone / 以后加的 kind: 没人认领就先忽略
         }
@@ -537,6 +600,7 @@ void JZAgentHttpServer::reapTick()
     m_task->reapStuckTasks();     // 群聊单轮超时提示
     m_chatMod->runDueSchedules(); // 定时任务到点触发(群聊 × bot, origin='schedule')
     m_fs->reapStuckFs();           // 远端文件操作卡住(agent 掉线/正在跑任务)不能把 HTTP 挂死
+    m_knowledge->reapStuckWebFetches();   // 网页入库的抓取上下文不能一直挂着(客户端已断开)
     m_auth->pruneAuthFails();      // 鉴权失败记录(过期就丢, 别被扫描器撑大)
     m_chatMod->flushUserOfflineStates();  // 常连断开宽限期到点: 确认离线并推送
     // 单聊过期文件清理: 要遍历磁盘目录, 不值当 5s 一趟 —— 每小时一次足够
@@ -547,6 +611,22 @@ void JZAgentHttpServer::reapTick()
         {
             m_sctx.lastDmReapTick = nowTick;
             m_chatMod->reapDmFiles();
+        }
+    }
+    // API 耗时统计(含分步)和最近 1000 条明细每天清零: 5s 巡检里比对日期, 跨天即清。
+    // 首次巡检记下当天日期(不清空), 之后只在跨天时清, 避免每次重启误清新的一天。
+    {
+        const JZDateTime now = JZDateTime::currentDateTime();
+        const int day = now.year() * 10000 + now.month() * 100 + now.day();
+        if (m_apiTimingDay == 0)
+            m_apiTimingDay = day;
+        else if (day != m_apiTimingDay)
+        {
+            m_apiTimingDay = day;
+            lock_guard<mutex> lock(m_apiTimingMutex);
+            m_apiTiming.clear();
+            m_recentRequests.clear();
+            jzInfo() << "API 耗时统计已按天清零";
         }
     }
     // 顺便当 SSE 心跳: 网页靠"20s 收不到任何帧"判断下行断了(前端 EVT_LAST)
@@ -618,12 +698,13 @@ void JZAgentHttpServer::handleAgentGone(const string &agentId, const string &rea
 // ---------------------------------------------------------------------------
 // API 耗时统计
 // ---------------------------------------------------------------------------
-void JZAgentHttpServer::noteApiTiming(const string &uri, long long ms)
+void JZAgentHttpServer::noteApiTiming(const JZHttpReqTimer &timer)
 {
     // query 不能进 key(带 taskId/token 会把同一接口拆成无数条, 还可能泄密)
-    const string path = uri.substr(0, uri.find('?'));
+    const string path = timer.uri().substr(0, timer.uri().find('?'));
     if (path.compare(0, 5, "/api/") != 0)
         return;
+    int64_t ms = timer.totalMs();
     if (ms < 0)
         ms = 0;
     lock_guard<mutex> lock(m_apiTimingMutex);
@@ -633,6 +714,26 @@ void JZAgentHttpServer::noteApiTiming(const string &uri, long long ms)
     s.lastMs = ms;
     if (ms > s.maxMs)
         s.maxMs = ms;
+    s.lastSteps = timer.stepsSummary();
+    for (const auto &st : timer.steps())
+    {
+        JZApiStepStat &ss = s.steps[st.name];
+        ++ss.count;
+        ss.totalMs += st.ms;
+        if (st.ms > ss.maxMs)
+            ss.maxMs = st.ms;
+    }
+
+    // 单次请求明细: 保留最近 1000 条(环形淘汰最老的), 供排障/耗时分析
+    JZApiRequestDetail d;
+    d.at = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    d.api = path;
+    d.totalMs = ms;
+    for (const auto &st : timer.steps())
+        d.steps.push_back({st.name, st.ms});
+    m_recentRequests.push_back(std::move(d));
+    if (m_recentRequests.size() > 1000)
+        m_recentRequests.pop_front();
 }
 
 void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -640,27 +741,19 @@ void JZAgentHttpServer::onApiAdminStats(JZHttpServerClient *client, const JZHttp
     if (!m_auth->adminGuard(client, req))
         return;
 
-    map<string, JZApiTimingStat> snap;
+    const bool wantDetails = req.queryParam("details") == "1";
+    int detailLimit = atoi(req.queryParam("limit").c_str());
+    if (detailLimit <= 0 || detailLimit > 1000)
+        detailLimit = 1000;
+    // 聚合/出参与 server_api_stats 工具同一份实现(唯一处写 JSON 形状, 免得两处漂移)
+    Json::Value out = snapshotApiStats(wantDetails, detailLimit);
+    // reset 是 HTTP 独有的副作用(管理台「清零」按钮): 工具侧不提供, 只读
+    if (req.queryParam("reset") == "1")
     {
         lock_guard<mutex> lock(m_apiTimingMutex);
-        snap = m_apiTiming;
-        if (req.queryParam("reset") == "1")
-            m_apiTiming.clear();
+        m_apiTiming.clear();
+        m_recentRequests.clear();
     }
-    Json::Value arr(Json::arrayValue);
-    for (const auto &kv : snap)
-    {
-        Json::Value one(Json::objectValue);
-        one["api"] = kv.first;
-        one["count"] = (Json::Int64)kv.second.count;
-        one["totalMs"] = (Json::Int64)kv.second.totalMs;
-        one["avgMs"] = kv.second.count ? (double)kv.second.totalMs / kv.second.count : 0.0;
-        one["maxMs"] = (Json::Int64)kv.second.maxMs;
-        one["lastMs"] = (Json::Int64)kv.second.lastMs;
-        arr.append(one);
-    }
-    Json::Value out(Json::objectValue);
-    out["apis"] = arr;
     respondJson(client, req, 200, out);
 }
 
@@ -682,6 +775,394 @@ Json::Value JZAgentHttpServer::snapshotTasks(const std::string &agentId,
 Json::Value JZAgentHttpServer::snapshotTask(const std::string &taskId) const
 {
     return m_task ? m_task->snapshotTask(taskId) : Json::Value(Json::nullValue);
+}
+
+// ---------------------------------------------------------------------------
+// 运维快照(server_* 工具读): 只读现成状态, 不改任何业务字段
+// ---------------------------------------------------------------------------
+
+// 任务状态是否还"在跑"(与 cli 域的 isWorkingState 同口径)
+static bool jzSnapshotIsWorking(const std::string &s)
+{
+    return s == "TASK_STATE_SUBMITTED" || s == "TASK_STATE_WORKING" ||
+           s == "TASK_STATE_INPUT_REQUIRED" || s == "TASK_STATE_AUTH_REQUIRED";
+}
+
+// 文本截断(UTF-8 安全): 只给运维摘要用, 不能把多字节字符切坏
+static std::string jzSnapshotClip(const std::string &s, size_t maxBytes)
+{
+    if (s.size() <= maxBytes)
+        return s;
+    std::string out = s.substr(0, maxBytes);
+    while (!out.empty() && ((unsigned char)out.back() & 0xC0) == 0x80)
+        out.pop_back();
+    return out + "…";
+}
+
+Json::Value JZAgentHttpServer::snapshotStatus() const
+{
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    Json::Value out(Json::objectValue);
+
+    out["uptimeMs"] = (Json::Int64)(now - m_sctx.startTime);
+    out["serverTimeMs"] = (Json::Int64)now;
+    out["dataDir"] = m_sctx.dataDir();
+
+    // ---- 端口 ----
+    Json::Value port(Json::objectValue);
+    port["httpBind"] = m_sctx.config.http.bind;
+    port["httpPort"] = m_sctx.config.http.port;
+    port["httpScheme"] = m_sctx.config.http.sslEnabled ? "https" : "http";
+    port["httpListening"] = (m_http != nullptr) && m_http->isListening();
+    port["hubBind"] = m_sctx.config.hub.bind;
+    port["hubPort"] = m_sctx.config.hub.port;
+    port["hubListening"] = m_sctx.cliLink && m_sctx.cliLink->isListening();
+    port["hubHasToken"] = !m_sctx.config.hub.token.empty();
+    out["listen"] = port;
+
+    // ---- agent: 本机实例 / 在线 / 档案 ----
+    out["inprocAgents"] = m_agent ? m_agent->agentInstancesJson() : Json::Value(Json::arrayValue);
+    const Json::Value online = snapshotAgents();
+    out["onlineAgents"] = (Json::Int)(online.isArray() ? online.size() : 0);
+    out["online"] = online;
+    if (m_agent)
+    {
+        const Json::Value known = m_agent->knownAgentsJson();
+        out["knownAgents"] = (Json::Int)(known.isArray() ? known.size() : 0);
+    }
+
+    // ---- 任务: 总数 / 非终态数 / 按状态分布 ----
+    Json::Value byState(Json::objectValue);
+    Json::Value byAgent(Json::objectValue);
+    int total = 0, running = 0;
+    if (m_sctx.cliLink)
+    {
+        for (const auto &kv : m_sctx.cliLink->tasks())
+        {
+            const JZAgentCliServer::TaskRecord &r = kv.second;
+            ++total;
+            const std::string st = r.state.empty() ? std::string("TASK_STATE_UNSPECIFIED") : r.state;
+            byState[st] = byState.get(st, 0).asInt() + 1;
+            const std::string ag = r.agentId.empty() ? std::string("(unknown)") : r.agentId;
+            byAgent[ag] = byAgent.get(ag, 0).asInt() + 1;
+            if (jzSnapshotIsWorking(r.state))
+                ++running;
+        }
+    }
+    Json::Value tasks(Json::objectValue);
+    tasks["total"] = total;
+    tasks["running"] = running;
+    tasks["byState"] = byState;
+    tasks["byAgent"] = byAgent;
+    out["tasks"] = tasks;
+
+    // ---- 号池(不输出 token) ----
+    {
+        const std::vector<JZPoolAccount> accs = m_sctx.pool.snapshot();
+        const std::map<std::string, int> inflight = m_sctx.pool.inflightSnapshot();
+        Json::Value pool(Json::objectValue);
+        pool["enabled"] = !accs.empty();
+        pool["defaultModel"] = m_sctx.pool.defaultModel();
+        pool["maxInflightPerAccount"] = m_sctx.config.poolMaxInflight;
+        Json::Value arr(Json::arrayValue);
+        int totalInflight = 0;
+        for (const JZPoolAccount &a : accs)
+        {
+            Json::Value one(Json::objectValue);
+            one["name"] = a.name;
+            one["provider"] = a.provider;
+            one["status"] = a.status.empty() ? std::string("active") : a.status;
+            one["priority"] = a.priority;
+            const std::map<std::string, int>::const_iterator ii = inflight.find(a.name);
+            const int iff = (ii == inflight.end()) ? 0 : ii->second;
+            one["inflight"] = iff;
+            totalInflight += iff;
+            one["coolingSeconds"] = a.coolUntilMs > now ? (Json::Int64)((a.coolUntilMs - now + 999) / 1000)
+                                                        : (Json::Int64)0;
+            one["usedDaily"] = a.usedDaily;
+            one["quotaDaily"] = a.quotaDaily;
+            one["usedMonthly"] = a.usedMonthly;
+            one["quotaMonthly"] = a.quotaMonthly;
+            one["totalRequests"] = a.totalRequests;
+            one["failedRequests"] = a.failedRequests;
+            one["totalCost"] = a.totalCost;
+            if (!a.lastError.empty())
+                one["lastError"] = jzSnapshotClip(a.lastError, 300);
+            Json::Value models(Json::arrayValue);
+            for (const JZPoolModel &pm : a.models)
+                models.append(pm.name);
+            one["models"] = models;
+            arr.append(one);
+        }
+        pool["accounts"] = arr;
+        pool["totalInflight"] = totalInflight;
+        out["pool"] = pool;
+    }
+
+    // ---- 下行常连(网页 SSE) / 同步等待方 ----
+    out["pageStreams"] = m_stream ? (Json::Int)m_stream->pageStreams().size() : (Json::Int)0;
+    out["taskWaiters"] = (Json::Int)m_sctx.taskWaiters.size();
+
+    // ---- 配置要点(排障先看这几项) ----
+    Json::Value cfg(Json::objectValue);
+    cfg["chatMemberDailyQuota"] = m_sctx.config.http.chatMemberDailyQuota;
+    cfg["chatTurnTimeoutMs"] = m_sctx.config.http.chatTurnTimeoutMs;
+    cfg["chatContextFreshHours"] = m_sctx.config.http.chatContextFreshHours;
+    cfg["trustProxy"] = m_sctx.config.http.trustProxy;
+    cfg["siteEnabled"] = m_sctx.config.site.enabled;
+    out["config"] = cfg;
+    return out;
+}
+
+Json::Value JZAgentHttpServer::snapshotRunningTasks(int limit) const
+{
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    Json::Value arr(Json::arrayValue);
+    if (!m_sctx.cliLink)
+        return arr;
+    if (limit <= 0 || limit > 200)
+        limit = 50;
+
+    // cli 的 m_taskOrder 是"创建顺序", 这里要在跑的: 全量扫(最多 500 条, 内存里很轻),
+    // 按"已跑时长"倒序 —— 最久的在最前面, 那才是运维要找的。
+    std::vector<std::pair<int64_t, Json::Value> > picked;
+    for (const auto &kv : m_sctx.cliLink->tasks())
+    {
+        const JZAgentCliServer::TaskRecord &r = kv.second;
+        if (!jzSnapshotIsWorking(r.state))
+            continue;
+        Json::Value one(Json::objectValue);
+        one["taskId"] = r.taskId;
+        one["agentId"] = r.agentId;
+        one["state"] = r.state;
+        one["origin"] = r.origin.empty() ? std::string("user") : r.origin;
+        one["contextId"] = r.contextId;
+        one["project"] = r.project;
+        one["round"] = r.round;
+        one["rounds"] = r.rounds;
+        one["eventSeq"] = r.eventSeq;
+        one["lastEventType"] = r.lastEventType;
+        one["startMs"] = (Json::Int64)r.startMs;
+        one["elapsedMs"] = r.startMs > 0 ? (Json::Int64)(now - r.startMs) : (Json::Int64)0;
+        const int64_t lastAct = r.statusMs ? r.statusMs : (r.openAt ? r.openAt : r.startMs);
+        one["idleMs"] = lastAct > 0 ? (Json::Int64)(now - lastAct) : (Json::Int64)0;
+        if (!r.parentTaskId.empty())
+            one["parentTaskId"] = r.parentTaskId;
+        if (!r.verifyMode.empty())
+            one["verifyMode"] = r.verifyMode;
+        if (!r.modelName.empty())
+            one["modelName"] = r.modelName;
+        if (!r.accountName.empty())
+            one["account"] = r.accountName;
+        if (!r.prompt.empty())
+            one["prompt"] = jzSnapshotClip(r.prompt, 200);
+        picked.push_back(std::make_pair(one["elapsedMs"].asInt64(), one));
+    }
+    std::sort(picked.begin(), picked.end(),
+              [](const std::pair<int64_t, Json::Value> &a,
+                 const std::pair<int64_t, Json::Value> &b) { return a.first > b.first; });
+    for (size_t i = 0; i < picked.size() && (int)i < limit; ++i)
+        arr.append(picked[i].second);
+    return arr;
+}
+
+Json::Value JZAgentHttpServer::snapshotTaskStats(const std::string &agentId,
+                                                 int64_t windowMs, int topN) const
+{
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    if (windowMs <= 0)
+        windowMs = 24LL * 3600 * 1000;
+    if (topN <= 0 || topN > 50)
+        topN = 10;
+
+    struct Agg
+    {
+        int count = 0;
+        int64_t totalMs = 0, maxMs = 0;
+        std::vector<int64_t> durs;   // 算 p50/p90(样本量小, 直接排序)
+        double cost = 0;
+        int64_t prompt = 0, cached = 0, completion = 0;
+        int failed = 0;
+    };
+    auto add = [](Agg &a, int64_t ms, const Json::Value &billing, bool failed)
+    {
+        ++a.count;
+        a.totalMs += ms;
+        if (ms > a.maxMs)
+            a.maxMs = ms;
+        a.durs.push_back(ms);
+        if (failed)
+            ++a.failed;
+        if (billing.isObject())
+        {
+            a.cost += billing.get("cost", 0.0).asDouble();
+            a.prompt += billing.get("prompt", (Json::Int64)0).asInt64();
+            a.cached += billing.get("cached", (Json::Int64)0).asInt64();
+            a.completion += billing.get("completion", (Json::Int64)0).asInt64();
+        }
+    };
+
+    Agg all;
+    std::map<std::string, Agg> byState, byAgent, byOrigin;
+    std::vector<std::pair<int64_t, Json::Value> > slowest;
+
+    if (m_sctx.cliLink)
+    {
+        for (const auto &kv : m_sctx.cliLink->tasks())
+        {
+            const JZAgentCliServer::TaskRecord &r = kv.second;
+            if (!agentId.empty() && r.agentId != agentId)
+                continue;
+            if (jzSnapshotIsWorking(r.state))
+                continue;                     // 在跑的不进耗时统计(还没定型)
+            if (r.startMs <= 0 || r.endMs < r.startMs)
+                continue;
+            if (now - r.startMs > windowMs)
+                continue;                     // 只看窗口内开始的
+            const int64_t ms = r.endMs - r.startMs;
+            const bool failed = (r.state == "TASK_STATE_FAILED" || r.state == "TASK_STATE_REJECTED" ||
+                                 r.state == "TASK_STATE_CANCELED" || r.state == "TASK_STATE_UNSPECIFIED");
+            add(all, ms, r.billing, failed);
+            add(byState[r.state.empty() ? std::string("TASK_STATE_UNSPECIFIED") : r.state], ms,
+                r.billing, failed);
+            add(byAgent[r.agentId.empty() ? std::string("(unknown)") : r.agentId], ms, r.billing, failed);
+            add(byOrigin[r.origin.empty() ? std::string("user") : r.origin], ms, r.billing, failed);
+
+            Json::Value one(Json::objectValue);
+            one["taskId"] = r.taskId;
+            one["agentId"] = r.agentId;
+            one["state"] = r.state;
+            one["origin"] = r.origin.empty() ? std::string("user") : r.origin;
+            one["costMs"] = (Json::Int64)ms;
+            one["startMs"] = (Json::Int64)r.startMs;
+            one["endMs"] = (Json::Int64)r.endMs;
+            one["rounds"] = r.rounds;
+            if (r.billing.isObject())
+                one["cost"] = r.billing.get("cost", 0.0).asDouble();
+            if (!r.prompt.empty())
+                one["prompt"] = jzSnapshotClip(r.prompt, 200);
+            slowest.push_back(std::make_pair(ms, one));
+        }
+    }
+
+    auto percentile = [](std::vector<int64_t> v, double p) -> int64_t
+    {
+        if (v.empty())
+            return 0;
+        std::sort(v.begin(), v.end());
+        size_t idx = (size_t)(p * (double)(v.size() - 1) + 0.5);
+        if (idx >= v.size())
+            idx = v.size() - 1;
+        return v[idx];
+    };
+    auto toJson = [&percentile](const Agg &a) -> Json::Value
+    {
+        Json::Value j(Json::objectValue);
+        j["count"] = a.count;
+        j["failed"] = a.failed;
+        j["avgMs"] = a.count ? (Json::Int64)(a.totalMs / a.count) : (Json::Int64)0;
+        j["maxMs"] = (Json::Int64)a.maxMs;
+        j["p50Ms"] = (Json::Int64)percentile(a.durs, 0.50);
+        j["p90Ms"] = (Json::Int64)percentile(a.durs, 0.90);
+        j["totalMs"] = (Json::Int64)a.totalMs;
+        j["cost"] = a.cost;
+        j["promptTokens"] = (Json::Int64)a.prompt;
+        j["cachedTokens"] = (Json::Int64)a.cached;
+        j["completionTokens"] = (Json::Int64)a.completion;
+        return j;
+    };
+    auto mapsToJson = [&toJson](const std::map<std::string, Agg> &m) -> Json::Value
+    {
+        Json::Value o(Json::objectValue);
+        for (const auto &kv : m)
+            o[kv.first] = toJson(kv.second);
+        return o;
+    };
+
+    Json::Value out(Json::objectValue);
+    out["windowMs"] = (Json::Int64)windowMs;
+    out["agentId"] = agentId;
+    out["summary"] = toJson(all);
+    out["byState"] = mapsToJson(byState);
+    out["byAgent"] = mapsToJson(byAgent);
+    out["byOrigin"] = mapsToJson(byOrigin);
+
+    std::sort(slowest.begin(), slowest.end(),
+              [](const std::pair<int64_t, Json::Value> &a,
+                 const std::pair<int64_t, Json::Value> &b) { return a.first > b.first; });
+    Json::Value slow(Json::arrayValue);
+    for (size_t i = 0; i < slowest.size() && (int)i < topN; ++i)
+        slow.append(slowest[i].second);
+    out["slowest"] = slow;
+    return out;
+}
+
+Json::Value JZAgentHttpServer::snapshotApiStats(bool wantDetails, int detailLimit) const
+{
+    if (detailLimit <= 0 || detailLimit > 1000)
+        detailLimit = 1000;
+
+    std::map<std::string, JZApiTimingStat> snap;
+    std::deque<JZApiRequestDetail> details;
+    {
+        std::lock_guard<std::mutex> lock(m_apiTimingMutex);
+        snap = m_apiTiming;
+        if (wantDetails)
+        {
+            const size_t n = std::min<size_t>((size_t)detailLimit, m_recentRequests.size());
+            details.assign(m_recentRequests.end() - n, m_recentRequests.end());
+        }
+    }
+
+    Json::Value arr(Json::arrayValue);
+    for (const auto &kv : snap)
+    {
+        Json::Value one(Json::objectValue);
+        one["api"] = kv.first;
+        one["count"] = (Json::Int64)kv.second.count;
+        one["totalMs"] = (Json::Int64)kv.second.totalMs;
+        one["avgMs"] = kv.second.count ? (double)kv.second.totalMs / kv.second.count : 0.0;
+        one["maxMs"] = (Json::Int64)kv.second.maxMs;
+        one["lastMs"] = (Json::Int64)kv.second.lastMs;
+        one["lastSteps"] = kv.second.lastSteps;
+        Json::Value steps(Json::arrayValue);
+        for (const auto &skv : kv.second.steps)
+        {
+            Json::Value so(Json::objectValue);
+            so["name"] = skv.first;
+            so["count"] = (Json::Int64)skv.second.count;
+            so["avgMs"] = skv.second.count ? (double)skv.second.totalMs / skv.second.count : 0.0;
+            so["maxMs"] = (Json::Int64)skv.second.maxMs;
+            steps.append(so);
+        }
+        one["steps"] = steps;
+        arr.append(one);
+    }
+    Json::Value out(Json::objectValue);
+    out["apis"] = arr;       // 统计跨天清零(见 reapTick)
+    if (wantDetails)
+    {
+        Json::Value darr(Json::arrayValue);
+        for (const auto &d : details)
+        {
+            Json::Value one(Json::objectValue);
+            one["at"] = (Json::Int64)d.at;
+            one["api"] = d.api;
+            one["totalMs"] = (Json::Int64)d.totalMs;
+            Json::Value steps(Json::arrayValue);
+            for (const auto &sp : d.steps)
+            {
+                Json::Value so(Json::objectValue);
+                so["name"] = sp.first;
+                so["ms"] = (Json::Int64)sp.second;
+                steps.append(so);
+            }
+            one["steps"] = steps;
+            darr.append(one);
+        }
+        out["details"] = darr;
+    }
+    return out;
 }
 
 int JZAgentHttpServer::submitTaskForTool(const Json::Value &body, Json::Value &ack, string &error)
@@ -709,10 +1190,14 @@ bool JZAgentHttpServer::restartAgent(const string &name)
 // ---------------------------------------------------------------------------
 bool JZAgentHttpServer::startHttp(string &error)
 {
+    // 工作线程池(框架级 Qt 风格): 回包序列化/压缩等纯 CPU 活丢给它, 不碰 server 共享状态。
+    m_sctx.threadPool = JZThreadPool::globalInstance();
+    jzInfo() << "工作线程池: " << m_sctx.threadPool->maxThreadCount() << " 线程(回包序列化/压缩)";
+
     m_http = new JZHttpServer(this);
     // 统一计时: 框架 hook 覆盖所有路由(含鉴权拦截/404), 这里只聚合 /api/*。
-    m_http->setRequestTimingHook([this](const std::string &uri, long long ms) {
-        noteApiTiming(uri, ms);
+    m_http->setRequestTimingHook([this](const JZHttpReqTimer &timer) {
+        noteApiTiming(timer);
     });
 
     // 页面级 server-side JS(体验页动态后端): site.enabled 时才建运行时。
@@ -771,6 +1256,13 @@ bool JZAgentHttpServer::startHttp(string &error)
     m_http->addRoute("/api/fs/rename", new ApiFsRenameHandler(this));
     m_http->addRoute("/api/fs/delete", new ApiFsDeleteHandler(this));
     m_http->addRoute("/api/fs/op", new ApiFsOpHandler(this));
+    // 知识库(全部 admin): 列表 / 检索 / 取全文 / 入库 / 删除。
+    // 入库/删除给 admin 是刻意的 —— 知识库是权威来源, 只有人能改它(模型只能检索)。
+    m_http->addRoute("/api/knowledge", new ApiKnowledgeHandler(this));
+    m_http->addRoute("/api/knowledge/search", new ApiKnowledgeSearchHandler(this));
+    m_http->addRoute("/api/knowledge/fetch", new ApiKnowledgeFetchHandler(this));
+    m_http->addRoute("/api/knowledge/add", new ApiKnowledgeAddHandler(this));
+    m_http->addRoute("/api/knowledge/delete", new ApiKnowledgeDeleteHandler(this));
     m_http->addRoute("/api/projects", new ApiProjectsHandler(this));
     m_http->addRoute("/api/agent/forget", new ApiAgentForgetHandler(this));
     m_http->addRoute("/api/agents", new ApiAgentsHandler(this));

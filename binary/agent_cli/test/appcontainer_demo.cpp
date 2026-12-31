@@ -54,7 +54,7 @@ static std::string toUtf8(const std::wstring &w)
 }
 
 // unsigned long -> "0x%08lx" 文本（保留原 printf 的十六进制格式）
-static std::string hex8(unsigned long v)
+static std::string hex8(uint32_t v)
 {
     char buf[16] = {0};
     snprintf(buf, sizeof(buf), "0x%08lx", v);
@@ -89,7 +89,7 @@ static bool fileExists(const std::wstring &p)
            !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static long long fileSize(const std::wstring &p)
+static int64_t fileSize(const std::wstring &p)
 {
     // host 侧读取，不受容器权限影响，用于验证容器内写入/删除的真实效果
     HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -499,11 +499,11 @@ int wmain(int argc, wchar_t **argv)
     // 2) 建容器、拿专属 SID（默认无任何 capability -> 无网络）
     PSID sid = nullptr;
     HRESULT hr = CreateAppContainerProfile(name, name, name, nullptr, 0, &sid);
-    jzDebug() << "[创建容器] CreateAppContainerProfile hr=" << hex8((unsigned long)hr)
+    jzDebug() << "[创建容器] CreateAppContainerProfile hr=" << hex8((uint32_t)hr)
               << " sid=" << (sid ? "ok" : "null");
     if (FAILED(hr))
     {
-        jzDebug() << "[fatal] CreateAppContainerProfile 失败 hr=" << hex8((unsigned long)hr);
+        jzDebug() << "[fatal] CreateAppContainerProfile 失败 hr=" << hex8((uint32_t)hr);
         jzDebug() << "        可能原因：OS 低于 Windows 8，或当前账户无权创建 AppContainer。";
         return 1;
     }
@@ -578,9 +578,9 @@ int wmain(int argc, wchar_t **argv)
     jzDebug() << "     type 退出码=" << ec << " 可读=" << (int)readTypeOk;
 
     jzDebug() << "  A2 容器内 echo >> 文件（预期：被拒，文件大小不变）";
-    long long beforeA2 = fileSize(readFile);   // host 侧读取，不受容器权限影响
+    int64_t beforeA2 = fileSize(readFile);   // host 侧读取，不受容器权限影响
     runInContainer(sid, buildAppendCmd(readFile), ec);
-    long long afterA2 = fileSize(readFile);
+    int64_t afterA2 = fileSize(readFile);
     readAppendDenied = (beforeA2 == afterA2);  // 没被追加 => 写被拒（cmd 退出码不可靠）
     jzDebug() << "     echo 退出码=" << ec << " 大小 " << beforeA2 << "->" << afterA2
               << " 写被拒=" << (int)readAppendDenied;

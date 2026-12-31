@@ -90,8 +90,8 @@ void JZHubLink::connectToServer()
         jzWarning().noquote().nospace() << m_lastError;
     }
 
-    // 文件同步与任务控制面共用同一条 TCP: 把 client 交给 FileTrans 发/收文件包。
-    m_fileTrans.setClient(m_client);
+    // 文件同步与任务控制面共用同一条 TCP: 绑定 client, id 等 helloAck 下发后再设。
+    m_fileTrans.setId(0, m_client);
 
     connect(&m_client->sigConnected, this, &JZHubLink::onConnected);
     connect(&m_client->sigDisconnected, this, &JZHubLink::onDisconnected);
@@ -186,6 +186,60 @@ void JZHubLink::onDisconnected()
         }
     }
 
+    // 知识库查询同理: 在途的 search/fetch 不会再有回包, 立刻失败让工具回包给模型。
+    {
+        std::map<std::string, KnowledgeHandler> waits;
+        waits.swap(m_knowledgeWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, jz_hub::KnowledgeResult(), "与 server 的连接已断开, 知识库查询失败");
+        }
+    }
+
+    // 验证子任务申请同理: 断线时不会收到 ack, 立刻失败让验证循环按错误处理。
+    {
+        std::map<std::string, VerifyTaskHandler> waits;
+        waits.swap(m_verifyTaskWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, string(), string(), "与 server 的连接已断开, 验证子任务申请失败");
+        }
+    }
+
+    // 任务进度/中止同理: 断线时不会收到 ack, 立刻失败让工具回包给模型。
+    {
+        std::map<std::string, TaskStatusHandler> waits;
+        waits.swap(m_taskStatusWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, JZHubPackTaskStatusAck(), "与 server 的连接已断开, 任务状态查询失败");
+        }
+    }
+    {
+        std::map<std::string, TaskCancelHandler> waits;
+        waits.swap(m_taskCancelWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, string(), "与 server 的连接已断开, 中止请求失败");
+        }
+    }
+
+    // 聊天记录查询同理: 断线时不会有回包, 立刻失败让工具回包给模型。
+    {
+        std::map<std::string, ChatHistoryHandler> waits;
+        waits.swap(m_chatHistoryWaits);
+        for (auto &kv : waits)
+        {
+            if (kv.second)
+                kv.second(false, jz_hub::ChatHistoryResult(),
+                          "与 server 的连接已断开, 聊天记录查询失败");
+        }
+    }
+
     notifyState();
     scheduleReconnect();
 }
@@ -230,6 +284,12 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
 
         if (ack->ok)
         {
+            // 本进程全部 FileTrans 实例设同一个全局 id, 并重播 Hello 让 server/全网学到路由
+            if (ack->endpointId > 0)
+            {
+                m_fileTrans.setLocalId(ack->endpointId);
+                m_fileTrans.addRoute(JZNetFileTrans::kSpaceEndpointId, m_client, 0);
+            }
             jzInfo().noquote().nospace() << "server 已接受: agentId=" << m_agentId
                                          << (ack->acceptTasks ? "" : "  (维护模式: 不接任务)");
             if (!m_heartbeat)
@@ -420,6 +480,92 @@ void JZHubLink::onPacket(JZNetPackPtr pack)
            ack->ok ? string() : (ack->error.empty() ? string("派活失败") : ack->error));
         return;
     }
+
+    // 知识库查询回包(cli -> server 的请求, server 查 knowledge.db 后回这里)。
+    if (type == HubPack_knowledgeAck)
+    {
+        JZHubPackKnowledgeAck *ack = (JZHubPackKnowledgeAck *)pack.get();
+        auto it = m_knowledgeWaits.find(ack->reqId);
+        if (it == m_knowledgeWaits.end())
+            return;
+        KnowledgeHandler cb = it->second;
+        m_knowledgeWaits.erase(it);
+        if (!cb)
+            return;
+        if (!ack->ok)
+            cb(false, jz_hub::KnowledgeResult(),
+               ack->error.empty() ? string("知识库查询失败") : ack->error);
+        else
+            cb(true, ack->result, string());
+        return;
+    }
+
+    // 验证子任务申请回包(server 分配 taskId/contextId)。
+    if (type == HubPack_verifyTaskAck)
+    {
+        JZHubPackVerifyTaskAck *ack = (JZHubPackVerifyTaskAck *)pack.get();
+        auto it = m_verifyTaskWaits.find(ack->reqId);
+        if (it == m_verifyTaskWaits.end())
+            return;
+        VerifyTaskHandler cb = it->second;
+        m_verifyTaskWaits.erase(it);
+        if (!cb)
+            return;
+        cb(ack->ok, ack->taskId, ack->contextId,
+           ack->ok ? string() : (ack->error.empty() ? string("验证子任务申请失败") : ack->error));
+        return;
+    }
+
+    // 任务进度回包(task_status): 状态 + 已产出正文 + 子任务摘要, 拼成一段文本给模型。
+    if (type == HubPack_taskStatusAck)
+    {
+        JZHubPackTaskStatusAck *ack = (JZHubPackTaskStatusAck *)pack.get();
+        auto it = m_taskStatusWaits.find(ack->reqId);
+        if (it == m_taskStatusWaits.end())
+            return;
+        TaskStatusHandler cb = it->second;
+        m_taskStatusWaits.erase(it);
+        if (!cb)
+            return;
+        cb(ack->ok, *ack, ack->ok ? string()
+                                  : (ack->error.empty() ? string("任务状态查询失败") : ack->error));
+        return;
+    }
+
+    // 聊天记录查询回包(chat_history)。
+    if (type == HubPack_chatHistoryAck)
+    {
+        JZHubPackChatHistoryAck *ack = (JZHubPackChatHistoryAck *)pack.get();
+        auto it = m_chatHistoryWaits.find(ack->reqId);
+        if (it == m_chatHistoryWaits.end())
+            return;
+        ChatHistoryHandler cb = it->second;
+        m_chatHistoryWaits.erase(it);
+        if (!cb)
+            return;
+        if (!ack->ok)
+            cb(false, jz_hub::ChatHistoryResult(),
+               ack->error.empty() ? string("聊天记录查询失败") : ack->error);
+        else
+            cb(true, ack->result, string());
+        return;
+    }
+
+    // 中止当前这一轮的回包(task_cancel)。
+    if (type == HubPack_taskCancelAck)
+    {
+        JZHubPackTaskCancelAck *ack = (JZHubPackTaskCancelAck *)pack.get();
+        auto it = m_taskCancelWaits.find(ack->reqId);
+        if (it == m_taskCancelWaits.end())
+            return;
+        TaskCancelHandler cb = it->second;
+        m_taskCancelWaits.erase(it);
+        if (!cb)
+            return;
+        cb(ack->ok, ack->mode,
+           ack->ok ? string() : (ack->error.empty() ? string("中止失败") : ack->error));
+        return;
+    }
 }
 
 bool JZHubLink::requestBotCall(const std::string &parentTaskId, const std::string &target,
@@ -484,6 +630,172 @@ bool JZHubLink::requestGroupInfo(const std::string &channelId, GroupInfoHandler 
         m_groupInfoWaits.erase(it);
         if (fail)
             fail(false, jz_hub::GroupInfo(), "群信息查询超时(server 没有回包)");
+    });
+    return true;
+}
+
+bool JZHubLink::requestKnowledge(const jz_hub::KnowledgeReq &req, KnowledgeHandler cb)
+{
+    if (!m_client || !m_online)
+        return false;
+
+    // 检索要扫全库(server 侧全量扫 + 打分), 比查群信息重, 给 20s。
+    // 同样必须有兜底: 等不到回包时工具层要回一句话给模型, 不能把整轮挂死。
+    static const int kKnowledgeTimeoutMs = 20000;
+
+    JZHubPackKnowledgeReq pack;
+    pack.reqId = "kb" + std::to_string(++m_knowledgeSeq);
+    pack.body = req;
+    const string reqId = pack.reqId;
+    m_knowledgeWaits[reqId] = std::move(cb);
+    if (!sendPack(&pack))
+    {
+        m_knowledgeWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kKnowledgeTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_knowledgeWaits.find(reqId);
+        if (it == m_knowledgeWaits.end())
+            return;
+        KnowledgeHandler fail = it->second;
+        m_knowledgeWaits.erase(it);
+        if (fail)
+            fail(false, jz_hub::KnowledgeResult(), "知识库查询超时(server 没有回包)");
+    });
+    return true;
+}
+
+bool JZHubLink::requestVerifyTask(const std::string &parentTaskId, const std::string &prompt,
+                                  VerifyTaskHandler cb)
+{
+    if (!m_client || !m_online || parentTaskId.empty())
+        return false;
+
+    static const int kVerifyTaskTimeoutMs = 20000;
+
+    JZHubPackVerifyTaskReq req;
+    req.reqId = "vt" + std::to_string(++m_verifyTaskSeq);
+    req.parentTaskId = parentTaskId;
+    req.prompt = prompt;
+    const string reqId = req.reqId;
+    m_verifyTaskWaits[reqId] = std::move(cb);
+    if (!sendPack(&req))
+    {
+        m_verifyTaskWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kVerifyTaskTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_verifyTaskWaits.find(reqId);
+        if (it == m_verifyTaskWaits.end())
+            return;
+        VerifyTaskHandler fail = it->second;
+        m_verifyTaskWaits.erase(it);
+        if (fail)
+            fail(false, string(), string(), "验证子任务申请超时(server 没有回包)");
+    });
+    return true;
+}
+
+bool JZHubLink::requestTaskStatus(const std::string &taskId, TaskStatusHandler cb)
+{
+    if (!m_client || !m_online || taskId.empty())
+        return false;
+
+    // 查一条任务的状态: 只是读记录, 与群信息同档给 15s。
+    static const int kTaskStatusTimeoutMs = 15000;
+
+    JZHubPackTaskStatusReq req;
+    req.reqId = "ts" + std::to_string(++m_taskStatusSeq);
+    req.taskId = taskId;
+    const string reqId = req.reqId;
+    m_taskStatusWaits[reqId] = std::move(cb);
+    if (!sendPack(&req))
+    {
+        m_taskStatusWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kTaskStatusTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_taskStatusWaits.find(reqId);
+        if (it == m_taskStatusWaits.end())
+            return;
+        TaskStatusHandler fail = it->second;
+        m_taskStatusWaits.erase(it);
+        if (fail)
+            fail(false, JZHubPackTaskStatusAck(), "任务状态查询超时(server 没有回包)");
+    });
+    return true;
+}
+
+bool JZHubLink::requestTaskCancel(const std::string &taskId, const std::string &mode,
+                                  const std::string &text, TaskCancelHandler cb)
+{
+    if (!m_client || !m_online || taskId.empty())
+        return false;
+
+    // 中止一轮: 与派活同档给 20s(它要在 server 侧找 run + 给 cli 发包 + 留痕)。
+    static const int kTaskCancelTimeoutMs = 20000;
+
+    JZHubPackTaskCancelReq req;
+    req.reqId = "tc" + std::to_string(++m_taskCancelSeq);
+    req.taskId = taskId;
+    req.mode = mode.empty() ? string("stop") : mode;
+    req.text = text;
+    const string reqId = req.reqId;
+    m_taskCancelWaits[reqId] = std::move(cb);
+    if (!sendPack(&req))
+    {
+        m_taskCancelWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kTaskCancelTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_taskCancelWaits.find(reqId);
+        if (it == m_taskCancelWaits.end())
+            return;
+        TaskCancelHandler fail = it->second;
+        m_taskCancelWaits.erase(it);
+        if (fail)
+            fail(false, string(), "中止请求超时(server 没有回包)");
+    });
+    return true;
+}
+
+bool JZHubLink::requestChatHistory(const std::string &channelId, int64_t beforeMs, int limit,
+                                   const std::string &keyword, const std::string &excludeBotId,
+                                   ChatHistoryHandler cb)
+{
+    if (!m_client || !m_online || channelId.empty())
+        return false;
+
+    // 一次 SQLite 查询, 与群信息同档给 15s(它还要序列化整段记录)。
+    static const int kChatHistoryTimeoutMs = 15000;
+
+    JZHubPackChatHistoryReq req;
+    req.reqId = "ch" + std::to_string(++m_chatHistorySeq);
+    req.channelId = channelId;
+    req.beforeMs = beforeMs;
+    req.limit = limit > 0 ? limit : 30;
+    req.keyword = keyword;
+    req.excludeBotId = excludeBotId;
+    const string reqId = req.reqId;
+    m_chatHistoryWaits[reqId] = std::move(cb);
+    if (!sendPack(&req))
+    {
+        m_chatHistoryWaits.erase(reqId);
+        return false;
+    }
+    JZTimer::singleShot(kChatHistoryTimeoutMs, this, [this, reqId]()
+    {
+        auto it = m_chatHistoryWaits.find(reqId);
+        if (it == m_chatHistoryWaits.end())
+            return;
+        ChatHistoryHandler fail = it->second;
+        m_chatHistoryWaits.erase(it);
+        if (fail)
+            fail(false, jz_hub::ChatHistoryResult(), "聊天记录查询超时(server 没有回包)");
     });
     return true;
 }
@@ -608,6 +920,15 @@ void JZHubLink::sendTaskInputMiss(const string &taskId, const string &text)
     JZHubPackTaskInputMiss miss;
     miss.taskId = taskId;
     miss.text = text;
+    sendPack(&miss);
+}
+
+void JZHubLink::sendContextMiss(const string &taskId)
+{
+    if (!m_client || !m_online || taskId.empty())
+        return;
+    JZHubPackContextMiss miss;
+    miss.taskId = taskId;
     sendPack(&miss);
 }
 

@@ -80,7 +80,7 @@ void JZTerminalRunTool::call(const ToolCall &params)
 
     // 命令被拒时 run() 会**同步**回调一次(ok=false), 用它记一下, 免得下面再回一次结果。
     auto fired = std::make_shared<bool>(false);
-    auto cb = [this, params, fired, paramNote, term](bool ok, const string &out, const string &err)
+    auto cb = [this, params, fired, paramNote, term](bool ok, const string &out, const string &err, int exitCode)
     {
         // 同步那次(命令被拒)已经回过包了: 再 finish 一次就是重复回包
         if (*fired)
@@ -99,7 +99,8 @@ void JZTerminalRunTool::call(const ToolCall &params)
             text = ok ? "(无输出)" : err;
         // 回包基本就是命令的原样输出(2026-10-14 定的"不加工"), 只保留失败原因 ——
         // isOk 不进模型上下文(见 JZAgent 只发 tool 消息的 content), 不写这行模型就
-        // 无从知道命令失败了。
+        // 无从知道命令失败了。命令层非 0 退出码由 finishRun 在输出末尾附 `[退出码 N]`,
+        // 不进 err、不报工具失败; 这里的 `[错误]` 只用于工具层失败(取消/超时/策略拒绝)。
         text += paramNote;
         finish(params, ok, text);
     };

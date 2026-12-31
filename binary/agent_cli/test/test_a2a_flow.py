@@ -20,22 +20,18 @@ GetTask(TaskState / history / artifacts / events) → ListTasks(contextId 过滤
 from __future__ import annotations
 
 import argparse
-import http.client
 import json
 import os
-import socket
 import sys
 import tempfile
 import threading
 import time
-import urllib.request
 import uuid
-from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fake_llm import DEFAULT_REPLY, start_fake_llm  # noqa: E402
 from test_remote_ssh_nodes import (  # noqa: E402
-    free_port, fwd, http_json, kill_all, log, start_proc, wait_tcp, write_json,
+    client_of, free_port, fwd, kill_all, log, start_proc, wait_tcp, write_json,
 )
 
 WORKING_STATES = {
@@ -45,12 +41,16 @@ WORKING_STATES = {
 
 
 def get_text(url: str, timeout: float = 3.0) -> str:
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", "replace")
+    """静态页/JS: 走模拟客户端的文本接口(与 /api/* 同一条连接池)。"""
+    import urllib.parse
+    u = urllib.parse.urlsplit(url)
+    c = client_of("http://%s:%d" % (u.hostname or "127.0.0.1", u.port or 80))
+    return c.call(c.async_client.request_text("GET", u.path or "/", timeout=timeout),
+                  timeout=timeout + 5)
 
 
 def detail(port: int, task_id: str) -> dict:
-    return http_json("http://127.0.0.1:%d/api/tasks/detail?id=%s" % (port, task_id), None, 3.0)
+    return client_of("http://127.0.0.1:%d" % port).task_detail(task_id)
 
 
 def wait_terminal(port: int, task_id: str, timeout: float = 20.0) -> dict:
@@ -65,58 +65,28 @@ def wait_terminal(port: int, task_id: str, timeout: float = 20.0) -> dict:
 
 
 def wait_online(port: int, agent_id: str, timeout: float = 20.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            st = http_json("http://127.0.0.1:%d/api/status" % port, None, 2.0)
-            if any(a.get("agentId") == agent_id for a in (st.get("online") or [])):
-                return
-        except Exception:  # noqa: BLE001
-            pass
-        time.sleep(0.1)
-    raise AssertionError("cli 未上线: " + agent_id)
+    a = client_of("http://127.0.0.1:%d" % port).wait_online(agent_id, timeout=timeout,
+                                                            poll=0.1)
+    if not a or "_last" in a:
+        raise AssertionError("cli 未上线: " + agent_id)
 
 
-def read_sse(url: str, timeout: float = 8.0) -> list:
-    """逐行读 SSE(chunked 由 http.client 解码)，收集完整帧。"""
-    u = urlparse(url)
-    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=2.0)
-    conn.request("GET", u.path + (("?" + u.query) if u.query else ""))
-    resp = conn.getresponse()
-    if resp.status != 200:
-        raise AssertionError("SSE HTTP %d" % resp.status)
-    frames, buf = [], []
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            line = resp.readline()
-        except socket.timeout:
+def read_sse(port: int, task_id: str, timeout: float = 8.0) -> list:
+    """订阅 A2A SubscribeToTask, 收到终态帧就停(后端随后关流)。
+
+    帧的读取/分块解码/SSE 解析都在模拟客户端里(sim_client.iter_task_subscribe),
+    这里只把 SseEvent 摊成旧用例用的 {event, data} 字典。
+    """
+    frames, deadline = [], time.time() + timeout
+    c = client_of("http://127.0.0.1:%d" % port)
+    for ev in c.iter_task_subscribe(task_id):
+        frames.append({"event": ev.event, "data": ev.data})
+        if ev.event == "task":
+            st = (ev.json or {}).get("status", {})
+            if isinstance(st, dict) and st.get("state") not in WORKING_STATES:
+                break
+        if time.time() > deadline:
             break
-        if not line:
-            break
-        s = line.decode("utf-8", "replace").rstrip("\r\n")
-        if s == "":
-            if buf:
-                ev = {}
-                for item in buf:
-                    if item.startswith("event: "):
-                        ev["event"] = item[7:]
-                    elif item.startswith("data: "):
-                        ev["data"] = item[6:]
-                frames.append(ev)
-                buf = []
-                if ev.get("event") == "task":
-                    try:
-                        st = json.loads(ev.get("data", "{}")).get("status", {})
-                        if isinstance(st, dict) and st.get("state") not in WORKING_STATES:
-                            break   # 终态帧: 后端随后关流
-                    except Exception:  # noqa: BLE001
-                        pass
-            continue
-        if s.startswith(":"):
-            continue        # keepalive 注释
-        buf.append(s)
-    conn.close()
     return frames
 
 
@@ -180,7 +150,7 @@ def main(argv=None) -> int:
         log("管理台 4 个页面 + app.js 已发布")
 
         # AgentCard
-        card = http_json(base + "/api/agent/card?id=a1", None, 3.0)
+        card = client_of(base).agent_card("a1")
         assert card["capabilities"]["streaming"] is True, card
         assert any(s["id"] == "task" for s in card["skills"]), card
         assert card["metadata"]["online"] is True, card
@@ -199,12 +169,8 @@ def main(argv=None) -> int:
         # contextId 每次唯一: server 的 data/tasks.jsonl 在 exe 目录里是跨运行累积的,
         # 用固定 ID 会让 ListTasks 的计数被上一次自检污染。
         context_id = "ctx-a2a-demo-" + uuid.uuid4().hex[:8]
-        ack = http_json(base + "/api/tasks", {
-            "agentId": "a1",
-            "message": {"role": "ROLE_USER", "parts": [{"text": "跑一遍假 LLM 链路"}]},
-            "returnImmediately": True,
-            "contextId": context_id,
-        }, 5.0)
+        ack = client_of(base).submit_task("a1", "跑一遍假 LLM 链路", return_immediately=True,
+                                          context_id=context_id, timeout=5.0)
         task_id = ack["id"]
         assert ack["status"]["state"] in WORKING_STATES, ack
         assert ack["contextId"] == context_id, ack
@@ -215,7 +181,7 @@ def main(argv=None) -> int:
         frames = []
         def subscribe():
             try:
-                frames.extend(read_sse(base + "/api/tasks/subscribe?id=" + task_id))
+                frames.extend(read_sse(port_http, task_id))
             except Exception as e:  # noqa: BLE001
                 frames.append({"event": "error", "data": str(e)})
         th = threading.Thread(target=subscribe, daemon=True)
@@ -239,7 +205,7 @@ def main(argv=None) -> int:
         assert "submitted" in types and "task_end" in types, types
         log("GetTask: state=COMPLETED, history/artifacts/metadata.events 齐全(%d 条事件)" % len(types))
 
-        by_ctx = http_json(base + "/api/tasks?contextId=" + context_id, None, 3.0)
+        by_ctx = client_of(base).list_tasks(context_id=context_id)
         assert len(by_ctx["tasks"]) == 1 and by_ctx["tasks"][0]["id"] == task_id, by_ctx
         assert by_ctx.get("totalSize", 0) > 0 and "nextPageToken" in by_ctx, by_ctx
         log("ListTasks: contextId 过滤生效")

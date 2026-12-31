@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "JZAgentCliTask.h"
+#include "JZContextCache.h"               // cli 侧会话上下文缓存(增量提交优化)
 #include "JZCore/JZFileSystemWatcher.h"  // 控制台当前工作区的尽力而为变动提示
 #include "JZHubLink.h"            // 控制面连接 + 文件操作结果结构
 #include "jz_hub_protocol_pb.h"   // 节点清单结构
@@ -78,6 +79,11 @@ public:
 
     // remote_ssh 的 host(节点名) -> 连接(名字为空或找不到返回 nullptr); 供工具与自检使用
     JZNodeLink *nodeLink(const std::string &name) const;
+
+    // 节点名 -> 它**实际上报的**工作目录(helloAck.rootDir)。节点没连上/还没回 ack 时返回空串。
+    // env 工具的"可用节点"用它: 相对路径以节点的工作目录为基准, 只有实际上报的值才靠得住
+    // (节点侧配置留空会回落到进程当前目录, 配置里那份可能与之不符)。
+    std::string nodeRootDir(const std::string &name) const;
 
     // 起 MCP 客户端: 按配置(mcp.servers)逐个**异步**连接外部 MCP 服务器, 连上后把
     // 远端工具登记进 agent(见 JZMcpClient / JZAgent::addMcp)。
@@ -209,6 +215,11 @@ protected:
 
     // 控制面: 到 server 的连接。未配置 server.host 时为空。
     JZHubLink *m_hub = nullptr;
+
+    // cli 侧会话上下文缓存: 落 <exeDir>/data/context_cache, 与 server ctx bin 同格式。
+    // 增量提交时先查它, 命中就省掉 server 全量读盘 + 大包下发; mtime 超 7 天清理。
+    JZContextCache m_contextCache;
+    JZTimer *m_ctxCacheTimer = nullptr;
 
     // ---- 任务队列(task.queues) ----
     std::vector<JZAgentCliTask *> m_tasks;       // [0] = this; 其余由 initWorkers() 建

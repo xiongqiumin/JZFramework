@@ -31,6 +31,9 @@
   const taskAgent = function (t) { return taskMeta(t).agentId || ''; };
   const taskId = function (t) { return (t && t.id) || ''; };
   function taskPrompt(t) {
+    // 列表只回摘要(无 history), 首句走 firstPrompt; 老数据兜底查 history。
+    const first = taskMeta(t).firstPrompt;
+    if (first) return String(first).trim();
     const history = (t && t.history) || [];
     for (let i = 0; i < history.length; i++) {
       const m = history[i];
@@ -42,9 +45,9 @@
   }
   function taskCost(t) {
     const ms = Number(taskMeta(t).costMs) || 0;
-    if (ms > 0) return (ms / 1000).toFixed(1) + 's';
+    if (ms > 0) return JZ.fmtDuration(ms);
     const st = Number(taskMeta(t).startMs) || 0;
-    if (st && taskState(t) === 'TASK_STATE_WORKING') return Math.max(0, (Date.now() - st) / 1000).toFixed(0) + 's';
+    if (st && taskState(t) === 'TASK_STATE_WORKING') return JZ.fmtDuration(Math.max(0, Date.now() - st), 0);
     return '—';
   }
   const S = { me: null, users: [], invites: [], bots: [], clis: [], schedules: [],
@@ -343,6 +346,23 @@
 
   // ---------------------------------------------------------------- bot
   // 定义在 server(bots 表), 管理台直接增删改; cli 只在派活时收下定义并执行。
+  // bot 表格里"这一轮由谁做"那一格: 前台接待 / 委托给某人 / 它自己干活。
+  function botRouteCell(b) {
+    const rt = b.route || '';
+    if (rt === 'bot')
+      return '<span class="jz-badge jz-badge--ok">前台接待</span>' +
+        '<div style="font-size:10.5px;color:var(--jz-muted)">只路由，要动手的交给后台</div>';
+    if (rt.indexOf('user:') === 0)
+    {
+      const uid = rt.slice(5);
+      const u = (S.users || []).find(function (x) { return x.id === uid; });
+      return '<span class="jz-badge jz-badge--warn">委托后台</span>' +
+        '<div style="font-size:10.5px;color:var(--jz-muted)">→ ' +
+        JZ.esc(u ? u.name : uid) + '</div>';
+    }
+    return '<span style="font-size:10.5px;color:var(--jz-muted)">它自己干活</span>';
+  }
+
   function renderBots() {
     const tb = $('botTable').querySelector('tbody');
     tb.innerHTML = S.bots.map(function (b, i) {
@@ -353,6 +373,7 @@
         '<td class="jz-table__mono">' + JZ.esc(b.dir || '—') + '</td>' +
         '<td class="jz-table__mono">' + JZ.esc(b.model || '—') + '</td>' +
         '<td class="jz-table__mono">' + JZ.esc((b.tools || []).join(', ') || '（无工具）') + '</td>' +
+        '<td>' + botRouteCell(b) + '</td>' +
         '<td>' + (!b.enabled
           ? '<span class="jz-badge jz-badge--warn">已停用</span>'
           : (b.online
@@ -363,7 +384,7 @@
           '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-bot-del="' + i + '">删除</button>' +
         '</td>' +
         '</tr>';
-    }).join('') || '<tr><td colspan="8" class="empty">还没有 bot，点右上「+ 新建 bot」创建</td></tr>';
+    }).join('') || '<tr><td colspan="9" class="empty">还没有 bot，点右上「+ 新建 bot」创建</td></tr>';
   }
 
   function loadBots() {
@@ -397,13 +418,24 @@
     // 模型没有默认值, 必须自己填(填 cli llm.models 里的名字)。
     const b = bot || {
       name: '', agentId: '', description: '', tools: [], memory: false, enabled: true,
-      dir: 'bots/bot-' + Date.now().toString(36), model: ''
+      dir: 'bots/bot-' + Date.now().toString(36), model: '', route: ''
     };
     const tools = (b.tools || []).join(', ');
     const mem = b.memory === true ? '1' : '0';
     // 已存 bot 用过的模型名做候选(手填也允许 —— cli 可能配了多个模型)
     const modelHint = (S.bots || []).map(function (x) { return x.model; })
       .filter(Boolean).filter(function (v, i, a) { return a.indexOf(v) === i; });
+    // 路由候选: 前台接待(只路由, 不挂工具) / 自己干活 / 委托给某个人。
+    // 「委托给…」的候选 = 企业内的**人**(不含 bot): 用户列表这时多半已加载(管理台先读用户)。
+    const route = b.route || '';
+    const routeSelf = (route === '' || route === 'bot') ? 'bot' : (route.indexOf('user:') === 0 ? 'user' : 'self');
+    const userOpts = (S.users || []).filter(function (u) { return u.role !== 'bot'; })
+      .map(function (u) {
+        return '<option value="user:' + JZ.esc(u.id) + '"' +
+          (route === 'user:' + u.id ? ' selected' : '') + '>' +
+          JZ.esc(u.name) + (u.role === 'admin' || u.role === 'superadmin' ? '（管理员）' : '') +
+          '</option>';
+      }).join('');
     const body =
       '<div class="jz-field"><label class="jz-label">名字</label>' +
       '<input class="jz-input" id="botName" value="' + JZ.esc(b.name) + '"></div>' +
@@ -414,10 +446,25 @@
       '<div class="jz-field"><label class="jz-label">产物目录（必填，相对 cli rootDir）</label>' +
       '<input class="jz-input" id="botDir" value="' + JZ.esc(b.dir) + '" placeholder="例: bots/mybot"></div>' +
       '<div class="jz-field"><label class="jz-label">固定模型（必填，不继承 cli）</label>' +
-      '<input class="jz-input" id="botModel" value="' + JZ.esc(b.model) + '" list="botModelList" placeholder="例: ugreen-ai-model">' +
+      '<input class="jz-input" id="botModel" value="' + JZ.esc(b.model) + '" list="botModelList" placeholder="例: jz-ai-model">' +
       '<datalist id="botModelList">' +
       modelHint.map(function (m) { return '<option value="' + JZ.esc(m) + '">'; }).join('') +
       '</datalist></div>' +
+      // 路由: bot 在群里被 @ 时这一轮由谁承接。前台 = 只路由不做任务(不挂终端/文件/联网工具)。
+      '<div class="jz-field"><label class="jz-label">这一轮由谁做</label>' +
+      '<select class="jz-input" id="botRouteMode">' +
+        '<option value="bot"' + (routeSelf === 'bot' ? ' selected' : '') + '>' +
+          '前台接待（只路由：能答就答，要动手的活交给后台的 bot）</option>' +
+        '<option value="self"' + (routeSelf === 'self' ? ' selected' : '') + '>' +
+          '它自己干活（挂全套工具，和以前一样）</option>' +
+        '<option value="user"' + (routeSelf === 'user' ? ' selected' : '') + '>' +
+          '委托给某个人（由那个人在那台 cli 上做）</option>' +
+      '</select>' +
+      '<select class="jz-input" id="botRouteUser" hidden style="margin-top:6px">' +
+        '<option value="">（选人）</option>' + userOpts +
+      '</select>' +
+      '<div class="jz-label" id="botRouteHint" ' +
+        'style="margin-top:4px;font-size:11.5px;color:var(--jz-muted)"></div></div>' +
       '<div class="jz-field"><label class="jz-label">工具白名单（逗号分隔，空 = 不给任何工具）</label>' +
       '<input class="jz-input" id="botTools" value="' + JZ.esc(tools) + '"></div>' +
       '<div class="jz-field"><label class="jz-label">记忆（1 = 开，0 / 空 = 关）</label>' +
@@ -425,6 +472,22 @@
     dialog(isNew ? '新建 bot' : '编辑 bot：' + b.name, body,
       '<button class="jz-btn jz-btn--primary" id="botOk">保存</button>' +
       '<button class="jz-btn jz-btn--ghost" data-close="1">取消</button>');
+    // 选「委托给某个人」时才露出选人下拉, 并把已存的那个人的名字显示出来。
+    const modeSel = $('botRouteMode');
+    const userSel = $('botRouteUser');
+    const syncRoute = function () {
+      const isUser = modeSel.value === 'user';
+      userSel.hidden = !isUser;
+      if (isUser && route.indexOf('user:') === 0) userSel.value = route;
+      $('botRouteHint').textContent =
+        modeSel.value === 'bot'
+          ? '前台 bot 不挂终端/文件/联网工具：一句话能答的直接答，要动手的用 call_bot 交给后台的 bot；还能查任务进度、中止当前这一轮。'
+          : (isUser
+             ? '群里显示的仍是 bot 的名字，实际由选中的那个人做（带全套工具）。'
+             : 'bot 自己做任务：按下面的工具白名单挂工具。');
+    };
+    modeSel.addEventListener('change', syncRoute);
+    syncRoute();
     $('botOk').addEventListener('click', function () {
       const payload = {
         action: isNew ? 'create' : 'update',
@@ -443,6 +506,15 @@
       payload.tools = $('botTools').value.split(',')
         .map(function (s) { return s.trim(); })
         .filter(function (s) { return s; });
+      // 路由: 前台 = 'bot'(cli 只给它挂路由类工具); 自己干活 = ''(不写这一项, 服务端按空处理);
+      //       委托 = 'user:<id>'(必须选人)。
+      if (modeSel.value === 'bot') payload.route = 'bot';
+      else if (modeSel.value === 'user')
+      {
+        if (!userSel.value) { JZ.toast('选一位承接这件事的人', 'warn'); return; }
+        payload.route = userSel.value;
+      }
+      else payload.route = '';
       JZ.api('/api/admin/bots', { method: 'POST', body: payload })
         .then(function () {
           $('dlg').hidden = true;
@@ -666,6 +738,8 @@
         '" placeholder="127.0.0.1" style="width:130px">' +
       '<input class="jz-input" data-f="port" value="' + (n.port || 7500) +
         '" placeholder="7500" style="width:74px">' +
+      '<input class="jz-input" data-f="rootDir" value="' + JZ.esc(n.rootDir || '') +
+        '" placeholder="节点工作目录(可空)" style="flex:1">' +
       '<input class="jz-input" data-f="token" value="" placeholder="' +
         (n.hasToken ? '已设置（留空不改）' : 'token') + '" style="flex:1">' +
       '<button class="jz-btn jz-btn--ghost jz-btn--sm" data-row-del="1">删</button></div>';
@@ -698,7 +772,8 @@
         };
         return {
           name: val('name'), host: val('host'),
-          port: parseInt(val('port'), 10) || 0, token: val('token')
+          port: parseInt(val('port'), 10) || 0,
+          rootDir: val('rootDir'), token: val('token')
         };
       }).filter(function (n) { return n.name || n.host; });
       JZ.api('/api/admin/clis', { method: 'POST', body: { agentId: c.agentId, nodes: out } })
@@ -719,7 +794,8 @@
   // ---------------------------------------------------------------- 定时任务
   // server 侧机制: chat.db.schedules + 5s 巡检; 到点以 origin='schedule' 向群里的 bot 派活,
   // 回复由 ChatRun 落回同一个群。网页只做增删改查 + 立即执行。
-  const SCHED_WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+  // weekday 用 Qt 口径(与 JZDateTime::dayOfWeek 一致): 1=周一 … 7=周日
+  const SCHED_WEEK = ['日', '一', '二', '三', '四', '五', '六'];   // 下标 = weekday - 1
   const SCHED_KIND = [['daily', '每天'], ['weekly', '每周'], ['interval', '固定间隔'], ['once', '一次性']];
 
   function specText(spec) {
@@ -728,7 +804,7 @@
     if (spec.kind === 'interval') return '每 ' + (spec.minutes || 1) + ' 分钟';
     if (spec.kind === 'daily') return '每天 ' + p(spec.hour || 0) + ':' + p(spec.minute || 0);
     if (spec.kind === 'weekly')
-      return '每周' + (SCHED_WEEK[spec.weekday || 0] || '一') + ' ' +
+      return '每周' + (SCHED_WEEK[(spec.weekday || 2) - 1] || '一') + ' ' +
         p(spec.hour || 0) + ':' + p(spec.minute || 0);
     if (spec.kind === 'once') return '一次性 ' + JZ.fmtTime(spec.atMs);
     return '—';
@@ -866,7 +942,8 @@
         '<div class="jz-field" id="schWeekRow"><label class="jz-label">星期</label>' +
         '<select class="jz-input" id="schWeek">' +
           SCHED_WEEK.map(function (w, i) {
-            return '<option value="' + i + '"' + ((spec.weekday == null ? 1 : spec.weekday) === i ? ' selected' : '') +
+            const v = i + 1;   // Qt 口径: 1=周一 … 7=周日
+            return '<option value="' + v + '"' + ((spec.weekday == null ? 2 : spec.weekday) === v ? ' selected' : '') +
               '>周' + w + '</option>';
           }).join('') + '</select></div>' +
         '<div class="jz-field" id="schIntervalRow"><label class="jz-label">间隔（分钟，1~10080）</label>' +
@@ -900,7 +977,7 @@
         if (kindSel === 'daily' || kindSel === 'weekly') {
           specOut.hour = parseInt($('schHour').value, 10) || 0;
           specOut.minute = parseInt($('schMin').value, 10) || 0;
-          if (kindSel === 'weekly') specOut.weekday = parseInt($('schWeek').value, 10) || 0;
+          if (kindSel === 'weekly') specOut.weekday = parseInt($('schWeek').value, 10) || 2;
         } else if (kindSel === 'interval') {
           specOut.minutes = parseInt($('schMinutes').value, 10) || 30;
         } else if (kindSel === 'once') {

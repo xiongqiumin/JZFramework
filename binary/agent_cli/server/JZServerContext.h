@@ -17,6 +17,7 @@
 #define JZ_SERVER_CONTEXT_H_
 
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -32,8 +33,10 @@ class JZAgentCliServer;
 class JZHttpServer;
 class JZHttpServerClient;
 class JZHttpRequest;
+class JZThreadPool;
 class JZSiteRuntime;
 class JZTimer;
+struct JZChildSpec;      // 子任务规格(定义在 JZTaskService.h); 见 ChildSubmitter
 
 // ---------------------------------------------------------------------------
 // 配置结构(与拆分前完全一致, 只是搬到这里): main.cpp / desktop 按这些结构填 server.json
@@ -76,6 +79,15 @@ struct JZCliServerHttpConfig
     // cli 收到后禁工具并注入"总结当前状态/困难/下一步"提示词(不取消任务, 只让 bot 收尾总结)。
     // <=0 = 不限。
     int chatTurnTimeoutMs = 0;
+
+    // bot 上下文的"新鲜度"窗口(小时): 距该群 × 该 bot 的**上一条群消息**超过这么久了,
+    // 下一次 @bot 就起一代**全新**上下文(旧代文件保留, 不折叠成摘要), 更早的对话由 bot
+    // 用 chat_history 工具按需去查。
+    //   为什么按"群消息时间"而不是"上一轮回复时间": 群里隔了一段时间才有人再说话, 那段对话
+    //   多半已经换了话题; 而同一轮里的连续对话本来就该连着(不受这个窗口影响)。
+    //   1 小时 = 只把"刚聊完的这一阵"当短期记忆; 再往前的一律交给 chat_history 现查。
+    //   <=0 = 不按时间换上下文(旧行为: 一直累到压缩/管理员手动重置)。
+    int chatContextFreshHours = 1;
 
     // 单聊文件留存天数: dm 空间目录最后一次改动超过这么多天就整目录删掉(见 reapDmFiles)。
     //   为什么单聊要过期、群聊不过期: 群空间是"群资产"(bot 产物要长期可下载), dm 里是
@@ -163,7 +175,7 @@ struct JZCliServerConfig
     jz_hub::LlmConfig llm;
 
     // 搜索源配置: **唯一真源**(cli 配置文件里不再有 searchUrl), hello 之后经
-    //   searchConfig 包下发。sources[] 按源组织(端点 + Basic Auth 鉴权), selected = 当前源名。
+    //   searchConfig 包下发。sources[] 按序组织(端点 + 各后端配置), 前面的失败才回退到后面。
     jz_hub::SearchConfig search;
 
     // 号池(config.json 的 pool 段): accounts 非空 = 启用。
@@ -186,13 +198,31 @@ struct JZCliServerConfig
 // 的 kCliPublicSpace, 改要一起改。
 extern const char *kChatPublicSpaceId;
 
-// API 耗时统计(按去掉 query 的路径聚合): 框架 hook 每次请求回调一次, 这里只存计数/总量/峰值。
+// API 耗时统计(按去掉 query 的路径聚合): 框架 hook 每次请求回到一次, 只存计数/总量/峰值。
+// steps 记录各分步(如 handler / serialize / wait_cli)的累计与峰值, 用来定位耗时到底花在哪一步。
+struct JZApiStepStat
+{
+    int64_t count = 0;
+    int64_t totalMs = 0;
+    int64_t maxMs = 0;
+};
 struct JZApiTimingStat
 {
-    long long count = 0;
-    long long totalMs = 0;
-    long long maxMs = 0;
-    long long lastMs = 0;
+    int64_t count = 0;
+    int64_t totalMs = 0;
+    int64_t maxMs = 0;
+    int64_t lastMs = 0;
+    std::string lastSteps;                     // 最近一次请求的分步摘要
+    std::map<std::string, JZApiStepStat> steps; // step 名 -> 累计/次数/峰值
+};
+
+// 单次请求明细(保留最近 N 条, 供排障/耗时分析)
+struct JZApiRequestDetail
+{
+    int64_t at = 0;                            // 请求结束时刻(ms epoch)
+    std::string api;                           // 去掉 query 的路径
+    int64_t totalMs = 0;
+    std::vector<std::pair<std::string, int64_t>> steps;  // 分步名 -> 耗时 ms
 };
 
 // 一个登录会话的视图(鉴权结果): userId/name/role 来自 users 表, token 只是缓存。
@@ -243,11 +273,12 @@ struct JZPageStream
 // 曾经连过的 agent(离线也留着, 列表要能回答"这台以前是什么")。注册表 agents.json 的一条。
 struct JZKnownAgent
 {
+    int64_t id = 0;              // endpoints 表分配的全局路由 id
     std::string agentId, name, version, rootDir, project, modelName;
     // 这台 cli 配的模型集合(名字 -> 上下文窗口), hello 时抄一份: 离线时控制台的
     // "切换模型"下拉也要能看到全部模型, 否则只剩默认那一个。
     std::map<std::string, int32_t> modelWindows;
-    long long firstSeen = 0, lastSeen = 0;
+    int64_t firstSeen = 0, lastSeen = 0;
     int connects = 0;
     // 远端节点清单(link 模式 agent_node): 定义真源就在这里(后台「CLI」页维护),
     // cli 配置文件里没有 nodes[] —— hello 之后/改动时经 nodeConfig 包下发。
@@ -258,6 +289,12 @@ struct JZKnownAgent
     std::string token;
     bool enabled = true;         // 停用 = 保留注册但拒绝接入
 };
+
+// 子任务的创建回调(见 JZAgentCliServer::setChildSubmitter): cli 域收到
+// HubPack_verifyTaskReq 时要建一条子任务, 但"怎么建"(组 body / 借号 / 落记录)
+// 在 http 域的 TaskService 里 —— 与其它 provider 同一做法: cli 域只存回调。
+typedef std::function<int(const JZChildSpec &, const Json::Value &, Json::Value &, std::string &)>
+        JZChildSubmitter;
 
 // ---------------------------------------------------------------------------
 // JZServerContext —— 子模块共享的状态包
@@ -277,6 +314,7 @@ struct JZServerContext
     JZAgentChatStore *chat = nullptr;        // 账号 / 协作空间 / 群聊(chat.db)
     JZHttpServer *http = nullptr;            // 后台网页 / 管理 API
     JZSiteRuntime *siteRuntime = nullptr;    // 页面级 server-side JS(懒创建, 仅 site.enabled)
+    JZThreadPool *threadPool = nullptr;      // 工作线程池(纯 CPU 序列化/压缩)
 
     // ---- 号池 ----
     // poolAccounts 为空时保持空池 = 不启用, 任务走 llm 清单的老路径。

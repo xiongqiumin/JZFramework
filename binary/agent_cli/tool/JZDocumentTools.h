@@ -16,7 +16,7 @@ class Document;
 // read_document: 结构化读取文档(docx / xlsx / pdf / txt / md / html)
 //
 //   outline  —— 先看目录: 每行 [id] 标题 (层级/字符数), 模型据此挑要读哪节
-//   section  —— 按 id 读一节(含子树), 受 max_chars 约束并回 nextIds
+//   section  —— 按 id 读一节(含子树), 受 max_bytes 约束并回 nextIds
 //   search   —— 关键词定位, 命中回 [id] + 片段, 可直接喂回 section
 //   full     —— 整篇兜底(大文件别用)
 //
@@ -33,16 +33,16 @@ private:
     struct CacheEntry
     {
         std::shared_ptr<jzdoc::Document> doc;
-        long long lastModified = 0;
+        int64_t lastModified = 0;
         int size = 0;
-        long long usedAt = 0;
+        int64_t usedAt = 0;
     };
 
     std::shared_ptr<jzdoc::Document> acquire(const std::string &abs, bool reload, std::string &error);
     void release(const std::string &abs, const std::shared_ptr<jzdoc::Document> &doc);
 
     std::map<std::string, CacheEntry> m_cache;
-    long long m_tick = 0;   // 简易 LRU 计数
+    int64_t m_tick = 0;   // 简易 LRU 计数
 };
 
 #endif // !JZ_DOCUMENT_TOOLS_H_

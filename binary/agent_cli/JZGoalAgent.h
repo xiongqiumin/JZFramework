@@ -102,6 +102,7 @@ private:
 
     JZAgent *m_agent = nullptr;
     std::string m_reply;
+    int64_t m_evidenceSeq = 0;               // 每轮材料的自增标记(见 cpp 的 tagEvidence)
     JZVerdictTool *m_verdictTool = nullptr;   // 交结论的工具(prepare 时挂, 见 cpp)
     std::string m_lastSystemPrompt;   // 上次设给内部 agent 的 system prompt, 避免每轮重复设置
     Done m_done;

@@ -333,7 +333,7 @@ void JZUiCppGen::genProps(const JZUiNode& node, const std::string& var)
         else if (key == "dateMsecs" && JZUiParser::isDateEdit(t) && (val.isInt() || val.isDouble()))
         {
             line(var + "->setDate(JZDateTime::fromMSecsSinceEpoch("
-                 + std::to_string((long long)val.asDouble()) + "LL));");
+                 + std::to_string((int64_t)val.asDouble()) + "LL));");
         }
         else if (key == "displayFormat" && JZUiParser::isDateEdit(t))
         {

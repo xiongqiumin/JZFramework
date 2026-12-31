@@ -53,7 +53,7 @@
 **md 要不要"页"？不要。**
 - 页是**排版产物**（纸张/打印），md 本身没有页边界；硬造伪页会让 id 随字号/渲染器变化，破坏稳定性；
 - md 的天然导航单位是**标题层级**；文本定位用"字符偏移 + 段落 id"足够；
-- 真需要"按长度切块"，那是 `max_chars` 截断 + `nextIds` 的职责，不是文档结构。
+- 真需要"按长度切块"，那是 `max_bytes` 截断 + `nextIds` 的职责，不是文档结构。
 
 **docx 同理没有页**：OOXML 不保存分页（那是 Word 打开时的排版结果），只有"分节符"（`w:sectPr`），语义是版面（纸张/页边距），不是内容分页；解析它没有意义。若以后真要"按纸页看"，只能用 Word 的渲染引擎，不做。
 
@@ -101,7 +101,7 @@ struct Outline
 
 struct SectionOptions
 {
-    int maxChars = 20000;     // 字符预算（与 read_file 的 max_chars 同口径）
+    int maxBytes = 20000;     // 字节预算（UTF-8 字节，与 read_file / web_fetch 的 max_bytes 同口径）
     bool includeChildren = true;
 };
 
@@ -187,9 +187,10 @@ id 的稳定性：同一份文件、同一次 open 内恒定；文件变更后�
 
 ### 4.2 截断
 
-- `section(id)` 渲染该节点及其子树，超过 `maxChars` 时**按块边界**截断（不切半句），
+- `section(id)` 渲染该节点及其子树，超过 `maxBytes`（字节）时**按块边界**截断（不切半句），
   `truncated=true`，`nextIds` 给出下一批可读的 id（兄弟或子节点）；
-- 单块本身超预算（一行几 MB 的压缩 HTML）→ 按字符切，尾部注明"本块被截断，offset 续读"。
+- 单块本身超预算（一行几 MB 的压缩 HTML）→ 按字节切（落点退回码点边界，不留半个汉字），
+  尾部注明"本块被截断，offset 续读"。
 
 ### 4.3 搜索
 
@@ -225,7 +226,7 @@ id 的稳定性：同一份文件、同一次 open 内恒定；文件变更后�
 ## 7. 工具层映射（后续 `read_document`）
 
 ```
-read_document(path, mode=outline|section|search|full, target, query, max_chars, regex)
+read_document(path, mode=outline|section|search|full, target, query, max_bytes, regex)
 outline -> doc->outline()      渲染成缩进树（每项带 id/chars/level）
 section -> doc->section(id)    渲染 + 截断提示（nextIds）
 search  -> doc->search(query)  每行：id + 片段；命中后可再 section(id)

@@ -31,7 +31,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    HUB_TOKEN, free_port, fwd, http_json, init_admin, kill_all, log, login_admin, register_cli,
+    HUB_TOKEN, client_of, free_port, fwd, init_admin, kill_all, log, login_admin, register_cli,
     set_cli_token, start_proc, wait_tcp, write_json,
 )
 
@@ -39,7 +39,7 @@ AGENT_ID = "reg-1"
 
 
 def clis_of(base: str) -> list:
-    return http_json(base + "/api/admin/clis", None, 5.0).get("clis") or []
+    return client_of(base).admin_clis().get("clis") or []
 
 
 def cli_row(base: str, agent_id: str) -> dict:
@@ -50,7 +50,7 @@ def cli_row(base: str, agent_id: str) -> dict:
 
 
 def online_of(base: str, agent_id: str) -> dict:
-    st = http_json(base + "/api/status", None, 5.0)
+    st = client_of(base).status()
     for a in st.get("online") or []:
         if a.get("agentId") == agent_id:
             return a
@@ -165,9 +165,7 @@ def run_case(agent_cli: str, agent_server: str, root: str) -> None:
 
         # ---- 3) 重置 token: 踢掉在线连接, 旧 token 连不回来 ----
         new_token = secrets.token_hex(32)          # 与页面「随机」同形状(token 由调用方给)
-        got = http_json(base + "/api/admin/clis",
-                        {"action": "reset", "agentId": AGENT_ID, "token": new_token},
-                        10.0).get("token") or ""
+        got = client_of(base).admin_cli_reset_token(AGENT_ID, new_token).get("token") or ""
         if got != new_token:
             raise AssertionError("重置没有采用调用方给的 token: " + got)
         if not wait_offline(base, AGENT_ID, 15):
@@ -184,7 +182,7 @@ def run_case(agent_cli: str, agent_server: str, root: str) -> None:
         if not wait_online(base, AGENT_ID, 25):
             raise AssertionError("新 token 上不了线")
 
-        http_json(base + "/api/admin/clis", {"action": "disable", "agentId": AGENT_ID}, 10.0)
+        client_of(base).admin_cli_disable(AGENT_ID)
         if not wait_offline(base, AGENT_ID, 15):
             raise AssertionError("停用后在线连接没被断开")
         stop_cli(cli)
@@ -193,7 +191,7 @@ def run_case(agent_cli: str, agent_server: str, root: str) -> None:
         if wait_online(base, AGENT_ID, 8):
             raise AssertionError("停用的 cli 仍然能上线")
 
-        http_json(base + "/api/admin/clis", {"action": "enable", "agentId": AGENT_ID}, 10.0)
+        client_of(base).admin_cli_enable(AGENT_ID)
         stop_cli(cli)
         cli = start_cli(agent_cli, cfg_cli, logs)
         procs.append(cli)
@@ -202,7 +200,7 @@ def run_case(agent_cli: str, agent_server: str, root: str) -> None:
         log("[OK] 停用被拒 / 启用恢复")
 
         # ---- 5) 注销: 记录消失, 原 token 也进不来 ----
-        http_json(base + "/api/admin/clis", {"action": "delete", "agentId": AGENT_ID}, 10.0)
+        client_of(base).admin_cli_delete(AGENT_ID)
         if cli_row(base, AGENT_ID):
             raise AssertionError("注销后注册表里还有这条")
         stop_cli(cli)

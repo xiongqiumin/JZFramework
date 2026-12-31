@@ -713,7 +713,7 @@ void JZPainter::drawVertices(const JZVertex* vertices, int vertexCount,
 {
     if (!vertices || vertexCount <= 0 || (vertexCount % 3) != 0)
         return;
-    const long long bytes = (long long)vertexCount * (long long)sizeof(JZVertex);
+    const int64_t bytes = (int64_t)vertexCount * (int64_t)sizeof(JZVertex);
     if (bytes <= 0 || bytes > 0x7fffffffLL)
         return;
 
@@ -731,8 +731,8 @@ void JZPainter::drawVertices(const JZByteArray& vertex, int vertexCount,
 {
     if (vertexCount <= 0 || vertex.isEmpty() || (vertexCount % 3) != 0)
         return;
-    const long long bytes = (long long)vertexCount * (long long)sizeof(JZVertex);
-    if (bytes <= 0 || bytes > 0x7fffffffLL || (long long)vertex.size() < bytes)
+    const int64_t bytes = (int64_t)vertexCount * (int64_t)sizeof(JZVertex);
+    if (bytes <= 0 || bytes > 0x7fffffffLL || (int64_t)vertex.size() < bytes)
         return;
 
     auto t = std::make_shared<JZVertexBatchTask>();

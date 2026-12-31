@@ -16,7 +16,7 @@
 //   1 - 有效单范围（start/end 已填充，[start,end] 闭区间，end 已夹紧到 fileSize-1）
 //   2 - 范围不满足（应返回 416）
 // 仅支持单范围；若请求多范围（bytes=a-b,c-d）取第一个，覆盖绝大多数浏览器/下载器场景。
-static int parseRange(const std::string& header, int fileSize, long long& start, long long& end)
+static int parseRange(const std::string& header, int fileSize, int64_t& start, int64_t& end)
 {
     if (header.size() < 6 || strncmp(header.c_str(), "bytes=", 6) != 0)
         return 0;
@@ -38,17 +38,17 @@ static int parseRange(const std::string& header, int fileSize, long long& start,
     if (s_start.empty())
     {
         // 后缀范围: bytes=-N 表示最后 N 字节
-        long long last = atoll(s_end.c_str());
+        int64_t last = atoll(s_end.c_str());
         if (last <= 0)
             return 2;
-        start = std::max(0LL, (long long)fileSize - last);
-        end = (long long)fileSize - 1;
+        start = std::max<int64_t>(0, (int64_t)fileSize - last);
+        end = (int64_t)fileSize - 1;
     }
     else
     {
         start = atoll(s_start.c_str());
         if (s_end.empty())
-            end = (long long)fileSize - 1;
+            end = (int64_t)fileSize - 1;
         else
             end = atoll(s_end.c_str());
     }
@@ -56,7 +56,7 @@ static int parseRange(const std::string& header, int fileSize, long long& start,
     if (start < 0 || end < start || start >= fileSize)
         return 2;
     if (end >= fileSize)
-        end = (long long)fileSize - 1;   // 容忍 end 超出，夹紧到末尾
+        end = (int64_t)fileSize - 1;   // 容忍 end 超出，夹紧到末尾
     return 1;
 }
 
@@ -210,12 +210,13 @@ void JZHttpStaticFiles::handle(JZHttpServerClient* client, const JZHttpRequest& 
 
         etag = "W/\"" + std::to_string(fileSize) + "-" + std::to_string(fileInfo.lastModified()) + "\"";
         JZDateTime dt = JZDateTime::fromMSecsSinceEpoch(fileInfo.lastModified());
-        static const char* kWeekDay[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+        // Qt 口径 1=Mon … 7=Sun, 所以索引 = dayOfWeek() - 1
+        static const char* kWeekDay[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
         static const char* kMonth[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
         char buf[48];
         snprintf(buf, sizeof(buf), "%s, %02d %s %04d %02d:%02d:%02d GMT",
-                 kWeekDay[dt.weekDay()], dt.day(), kMonth[dt.month() - 1],
+                 kWeekDay[dt.dayOfWeek() - 1], dt.day(), kMonth[dt.month() - 1],
                  dt.year(), dt.hour(), dt.minute(), dt.second());
         lastModified = buf;
 
@@ -299,7 +300,7 @@ void JZHttpStaticFiles::handle(JZHttpServerClient* client, const JZHttpRequest& 
     }
 
     // Range：预压缩变体的字节范围与原始文件不同，跳过 Range 直接整发（标准做法）
-    long long rstart = 0, rend = 0;
+    int64_t rstart = 0, rend = 0;
     int rc = 0;
     if (contentEncoding.empty())
     {

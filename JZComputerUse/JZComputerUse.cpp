@@ -1497,7 +1497,7 @@ namespace {
 // 对调用方是**不透明**的: 只用来原样带回来。
 std::string cuHandleStr(const void* p) {
     char buf[32];
-    snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)(uintptr_t)p);
+    snprintf(buf, sizeof(buf), "0x%llx", (uint64_t)(uintptr_t)p);
     return std::string(buf);
 }
 

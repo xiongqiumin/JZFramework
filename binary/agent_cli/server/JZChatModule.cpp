@@ -50,6 +50,23 @@ JZChatModule::~JZChatModule()
 {
 }
 
+// 开一个"在跑的 bot 回帖"记录(见 JZChatModule.h 的说明): 任务终态时 chatFinishRun
+// 按它把累积的 reply 落成一条群消息。子任务回收(TaskService::wakeParentOf)也要开。
+void JZChatModule::chatOpenRun(const string &taskId, const string &channelId,
+                               const string &spaceId, const string &botKey,
+                               const string &agentId, const string &botName)
+{
+    ChatRun run;
+    run.taskId = taskId;
+    run.channelId = channelId;
+    run.spaceId = spaceId;
+    run.botKey = botKey;
+    run.agentId = agentId;
+    run.botName = botName;
+    run.startedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    m_chatRuns[taskId] = run;
+}
+
 // ---------------------------------------------------------------------------
 // 小工具
 // ---------------------------------------------------------------------------
@@ -99,7 +116,7 @@ static string jsonQuoteUtf8(const string &s)
 // 群聊历史 -> 结构化文本: 时间相近的发言归为一段, 段头给时间范围,
 // 段内每条一行 JSON(带 user/content), 不同用户各自一条, 模型能按人/按时间读。
 // 相邻两条间隔 <= 1 小时算同一段; 超过就另起一段(纯时间空档不给标记, 空档本身没信息)。
-static const long long kChatHistoryGroupGapMs = 60 * 60 * 1000;
+static const int64_t kChatHistoryGroupGapMs = 60 * 60 * 1000;
 
 // 一条群消息最多挂几个音视频附件。与图片的 8 张同量级但不求一致:
 // 音视频是"大件", 一条消息挂太多既没意义(界面上一堆播放器)也无从一次说完。
@@ -165,8 +182,8 @@ static string formatChatHistory(const vector<JZChatMessage> &msgs,
                msgs[end].createdAt - msgs[end - 1].createdAt <= kChatHistoryGroupGapMs)
             ++end;
 
-        const long long from = msgs[begin].createdAt;
-        const long long to = msgs[end - 1].createdAt;
+        const int64_t from = msgs[begin].createdAt;
+        const int64_t to = msgs[end - 1].createdAt;
         // 段头到秒: 群聊里"我回复前后"常常落在同一分钟, 只给分钟就分不出先后。
         const string fromText = from > 0
             ? JZDateTime::fromMSecsSinceEpoch(from).toString("yyyy-MM-dd HH:mm:ss")
@@ -214,18 +231,9 @@ static string chatDayKey()
 }
 
 // 今天本地 0 点(epoch ms): 群聊配额按任务 start_ms >= 今天算。
-static long long chatDayStartMs()
+static int64_t chatDayStartMs()
 {
-    time_t t = time(nullptr);
-    struct tm tmv;
-#ifdef _WIN32
-    localtime_s(&tmv, &t);
-#else
-    localtime_r(&t, &tmv);
-#endif
-    tmv.tm_sec = tmv.tm_min = tmv.tm_hour = 0;
-    const time_t start = mktime(&tmv);
-    return (long long)start * 1000;
+    return JZDateTime::currentDateTime().startOfDay();
 }
 
 // ---- 与 JZAgentHttpServer.cpp 里同名的几个内部 helper ----
@@ -370,7 +378,7 @@ static string attachmentPromptSuffix(const string &attachmentsJson)
         if (dur > 0)
             snprintf(durBuf, sizeof(durBuf), ", 时长 %.1f 秒", dur);
         char sizeBuf[64] = {0};
-        const long long sz = a.get("size", (Json::Int64)0).asInt64();
+        const int64_t sz = a.get("size", (Json::Int64)0).asInt64();
         if (sz > 0)
             snprintf(sizeBuf, sizeof(sizeBuf), ", %.1f MB", (double)sz / (1024.0 * 1024.0));
         out += "\n  " + to_string((int)i + 1) + ". " + label + ": " + a.get("path", "").asString() +
@@ -420,6 +428,20 @@ string JZChatModule::botWorkspaceOf(const string &agentId, const string &botDir)
     return root + "/" + botDir;
 }
 
+// 群里 @ 到这个 bot 时, 这一轮由谁承接(见 JZChatModule.h 的说明):
+//   ""                = 它自己接待(前台: cli 不给它挂工具, 要动手就 call_bot)
+//   "user:<userId>"   = 委托后台(由那个人身份的任务来做, 带全套工具)
+// 真源 = bots.route 列; 没配 / bot 不存在 = 空(按它自己接待走)。
+string JZChatModule::botRouteOf(const string &botKey) const
+{
+    if (botKey.empty() || !m_ctx->chat)
+        return string();
+    JZChatBot b;
+    if (!m_ctx->chat->findBot(botKey, b))
+        return string();
+    return b.route;
+}
+
 // 这里把一行转成下发给 cli / 给网页用的 json:
 //   id/key = users.id, agentId 表示"指派到哪个 cli", tools 用数组, dir 由 userId 派生。
 static Json::Value botJsonOf(const JZChatBot &b)
@@ -444,6 +466,8 @@ static Json::Value botJsonOf(const JZChatBot &b)
     o["memory"] = (b.memoryOverride == 1);
     o["memoryOverride"] = (b.memoryOverride == 1) ? 1 : 0;
     o["enabled"] = b.enabled;
+    // 路由: '' = 它自己干活 / 'bot' = 前台接待(只路由不做任务) / 'user:<id>' = 委托后台
+    o["route"] = b.route;
     o["phase"] = b.phase.empty() ? string("edit") : b.phase;
     o["createdAt"] = (Json::Int64)b.createdAt;
     o["updatedAt"] = (Json::Int64)b.updatedAt;
@@ -498,6 +522,8 @@ std::vector<jz_hub::BotPackage> JZChatModule::botPackagesFor(const std::string &
         c.memoryOverride = b.memoryOverride;
         c.enabled = b.enabled;
         c.createdBy = b.createdBy;
+        // 前台接待 bot: cli 那边据此**不挂**终端/文件/联网工具(只做路由, 要动手就 call_bot)
+        c.routeOnly = (b.route == "bot");
 
         // bot.json = 下发给 cli 的定义快照(人/排查都能看; 内容跟网页看到的同一份 json)
         jz_hub::BotFile f;
@@ -757,7 +783,7 @@ void JZChatModule::onApiAdminInvites(JZHttpServerClient *client, const JZHttpReq
 
     if (req.methodString() == "GET")
     {
-        const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+        const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         Json::Value arr(Json::arrayValue);
         vector<JZChatInvite> invs = m_ctx->chat->listInvites(100);
         for (auto &inv : invs)
@@ -791,8 +817,8 @@ void JZChatModule::onApiAdminInvites(JZHttpServerClient *client, const JZHttpReq
     }
     // expiresDays: 0 = 永不过期; 默认 7 天。一次性使用, 用掉即作废。
     const int days = body.get("expiresDays", 7).asInt();
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
-    const long long expiresAt = days > 0 ? now + (long long)days * 86400000LL : 0;
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t expiresAt = days > 0 ? now + (int64_t)days * 86400000LL : 0;
 
     const string code = jzAuthRandomToken(16);   // 32 位十六进制
     if (m_ctx->chat->createInvite(code, m_srv->auth()->sessionOf(req).userId, expiresAt).empty())
@@ -862,7 +888,7 @@ void JZChatModule::onApiAuthRegister(JZHttpServerClient *client, const JZHttpReq
         respondJson(client, req, 400, Json::Value("邀请链接已被使用"));
         return;
     }
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     if (inv.expiresAt > 0 && now > inv.expiresAt)
     {
         respondJson(client, req, 400, Json::Value("邀请链接已过期"));
@@ -1325,7 +1351,7 @@ void JZChatModule::onApiAdminBots(JZHttpServerClient *client, const JZHttpReques
         static int s_seq = 0;
         b.userId = userId;
         if (b.userId.empty())
-            b.userId = "b" + std::to_string((long long)JZDateTime::currentMSecsSinceEpoch()) +
+            b.userId = "b" + std::to_string((int64_t)JZDateTime::currentMSecsSinceEpoch()) +
                        "-" + std::to_string(++s_seq);
         b.createdBy = req.header("X-JZ-User");
     }
@@ -1347,6 +1373,21 @@ void JZChatModule::onApiAdminBots(JZHttpServerClient *client, const JZHttpReques
         b.memoryOverride = (body["memory"].isBool() && body["memory"].asBool()) ? 1 : 0;
     if (body.isMember("tools") && body["tools"].isArray())
         b.toolsJson = Json::FastWriter().write(body["tools"]);
+    // 路由: ''(默认)=它自己干活 / 'bot'=前台接待(只路由, 要动手就 call_bot) /
+    //       'user:<userId>'=委托后台(由那个人身份的任务来做)。
+    // 只认 'bot' 与 'user:xxx' 两种写法, 其余(空串/"bot:xxx")一律归成空 = 自己干活。
+    // ⚠ 只在**请求里带了 route** 时才覆盖: 老页面/脚本不传这一项时不能把已存的路由清掉
+    //   (与上面 agentId/name/... 的"带了就改、没带就不动"同一口径)。
+    if (body.isMember("route") && body["route"].isString())
+    {
+        const string rt = str_trimmed(body["route"].asString());
+        if (rt == "bot")
+            b.route = "bot";
+        else if (rt.compare(0, 5, "user:") == 0 && rt.size() > 5)
+            b.route = rt;
+        else
+            b.route = string();     // 显式传了别的值 = 改回"它自己干活"
+    }
 
     if (b.name.empty())
     {
@@ -1442,6 +1483,7 @@ void JZChatModule::onApiAdminClis(JZHttpServerClient *client, const JZHttpReques
                 jn["name"] = n.name;
                 jn["host"] = n.host;
                 jn["port"] = n.port;
+                jn["rootDir"] = n.rootDir;
                 jn["hasToken"] = !n.token.empty();
                 nodes.append(jn);
             }
@@ -1564,8 +1606,16 @@ void JZChatModule::onApiAdminClis(JZHttpServerClient *client, const JZHttpReques
     if (oi != m_ctx->known.end())
         old = &oi->second;
 
-    std::vector<jz_hub::CliNode> nodes;
+    // node 名全局唯一(跨所有 cli): 收集"其它 cli"已占用的名字, 本机 cli 的旧节点会被整体替换故不算。
     std::set<std::string> names;
+    for (const auto &kv : m_ctx->known)
+    {
+        if (kv.first == agentId)
+            continue;
+        for (const jz_hub::CliNode &n : kv.second.nodes)
+            names.insert(n.name);
+    }
+    std::vector<jz_hub::CliNode> nodes;
     for (Json::ArrayIndex i = 0; i < in.size(); ++i)
     {
         const Json::Value &item = in[i];
@@ -1578,6 +1628,8 @@ void JZChatModule::onApiAdminClis(JZHttpServerClient *client, const JZHttpReques
         n.name = str_trimmed(item.get("name", "").asString());
         n.host = str_trimmed(item.get("host", "").asString());
         n.port = item.get("port", 7500).asInt();
+        // 节点工作目录(可空): 下发给 cli, env 工具的"可用节点"会把它打给模型看
+        n.rootDir = str_trimmed(item.get("rootDir", "").asString());
         if (n.name.empty() || n.host.empty())
         {
             respondJson(client, req, 400, Json::Value("节点的 name / host 都不能为空"));
@@ -1596,14 +1648,17 @@ void JZChatModule::onApiAdminClis(JZHttpServerClient *client, const JZHttpReques
         }
         // token 留空 = 沿用同名节点已存的(前端不回明文); 仍然空 = 拒绝
         // (node 侧 JZNetServer 也带 token, 不一致的表现只是"连不上、包解不开")
+        // 同时沿用同名旧节点的全局路由 id(改配置不换 id, 路由表才稳定)。
         n.token = str_trimmed(item.get("token", "").asString());
-        if (n.token.empty() && old)
+        if (old)
         {
             for (const jz_hub::CliNode &pv : old->nodes)
             {
                 if (pv.name == n.name)
                 {
-                    n.token = pv.token;
+                    n.id = pv.id;
+                    if (n.token.empty())
+                        n.token = pv.token;
                     break;
                 }
             }
@@ -1652,13 +1707,13 @@ void JZChatModule::onApiAdminBilling(JZHttpServerClient *client, const JZHttpReq
     vector<JZAgentTaskRecord> recs;
     m_ctx->cliLink->loadBillingRows(recs);
     const string dayKey = chatDayKey();
-    const long long dayStart = chatDayStartMs();
+    const int64_t dayStart = chatDayStartMs();
 
     struct UserAgg
     {
         std::string userId;
         int todayCount = 0, totalCount = 0, requests = 0;
-        long long prompt = 0, cached = 0, completion = 0;
+        int64_t prompt = 0, cached = 0, completion = 0;
         double cost = 0;
     };
     map<string, UserAgg> agg;
@@ -1677,9 +1732,9 @@ void JZChatModule::onApiAdminBilling(JZHttpServerClient *client, const JZHttpReq
         if (r.billing.isObject())
         {
             a.requests += (int)r.billing.get("requests", 0).asInt();
-            a.prompt += (long long)r.billing.get("prompt", 0).asInt64();
-            a.cached += (long long)r.billing.get("cached", 0).asInt64();
-            a.completion += (long long)r.billing.get("completion", 0).asInt64();
+            a.prompt += (int64_t)r.billing.get("prompt", 0).asInt64();
+            a.cached += (int64_t)r.billing.get("cached", 0).asInt64();
+            a.completion += (int64_t)r.billing.get("completion", 0).asInt64();
             a.cost += r.billing.get("cost", 0.0).asDouble();
         }
         else if (today)
@@ -1911,9 +1966,32 @@ void JZChatModule::chatLoadMembers(const string &spaceId)
     m_spaceUsers[spaceId] = ids;
 }
 
+// 这一代上下文是否已经"过期"(短期对话 vs 隔太久):
+//   窗口 = config.http.chat.contextFreshHours(默认 1 小时, <=0 = 不按时间换)。
+//   比较对象是 channel_meta.ctx_at —— 这一代最后一次派活时看到的群消息时刻。
+//   ctx_at<=0(老库没记过)一律按"没过期": 宁可沿用旧上下文, 也不要平白丢掉一整段记忆。
+bool JZChatModule::chatContextStale(const string &channelId, const string &userId) const
+{
+    const int hours = m_ctx->config.http.chatContextFreshHours;
+    if (hours <= 0)
+        return false;
+    if (!m_ctx->chat)
+        return false;
+    JZChatChannelState st;
+    if (!m_ctx->chat->getChannelState(channelId, userId, st) || st.ctxAt <= 0)
+        return false;
+    const int64_t ageMs = (int64_t)JZDateTime::currentMSecsSinceEpoch() - st.ctxAt;
+    return ageMs > (int64_t)hours * 60 * 60 * 1000;
+}
+
 // 群聊上下文当前代 ctxId: 同一代内所有 @bot 复用(连续会话)。
 // 权威在 chat.db.channel_meta(m_chatCtxCurrent 只是进程内缓存);
 // 库里没有(第一次派活)才从任务记录兜底, 再没有就从 e1 开始。
+//
+// ⚠ 这里还负责**换代**: 当前这一代已经"过期"(距上一条群消息超过 chat.contextFreshHours)
+//   时, 直接起一代全新的(等价于管理员手动重置, 但由时间自动触发) —— 隔了一整天才有人
+//   再说话, 那段对话多半已经换了话题, 带着它只会让模型基于旧事做判断、还越滚越大。
+//   旧代文件/任务记录都保留, 更早的对话由 bot 用 chat_history 工具按需回查。
 string JZChatModule::chatContextIdFor(const string &channelId, const string &userId)
 {
     if (channelId.empty() || userId.empty())
@@ -1921,20 +1999,35 @@ string JZChatModule::chatContextIdFor(const string &channelId, const string &use
     const string key = channelId + "\x1f" + userId;
     auto it = m_chatCtxCurrent.find(key);
     if (it != m_chatCtxCurrent.end())
-        return it->second;
+    {
+        if (!chatContextStale(channelId, userId))
+            return it->second;
+        // 过期: 起新一代(旧代文件保留)。走与手动重置同一条路, 口径才一致。
+        const string next = chatResetContextEpoch(channelId, userId, "stale");
+        jzInfo().noquote().nospace() << "群聊上下文过期, 起新一代: " << userId
+                                     << " (channel=" << channelId
+                                     << ", ctxId=" << next << ")";
+        return next;
+    }
 
     JZChatChannelState st;
     if (m_ctx->chat && m_ctx->chat->getChannelState(channelId, userId, st) && !st.ctxId.empty())
     {
         m_chatCtxCurrent[key] = st.ctxId;
         m_chatLastDispatchSeq[key] = st.lastMsgSeq;
-        return st.ctxId;
+        if (!chatContextStale(channelId, userId))
+            return st.ctxId;
+        const string next = chatResetContextEpoch(channelId, userId, "stale");
+        jzInfo().noquote().nospace() << "群聊上下文过期, 起新一代: " << userId
+                                     << " (channel=" << channelId
+                                     << ", ctxId=" << next << ")";
+        return next;
     }
 
     // 老数据兜底: 任务记录里该链最新一条 chat 任务的 contextId
     string latest;
-    long long lastMs = 0;
-    long long latestSeq = 0;
+    int64_t lastMs = 0;
+    int64_t latestSeq = 0;
     vector<JZAgentTaskRecord> recs;
     m_ctx->cliLink->loadBillingRows(recs);
     for (size_t i = 0; i < recs.size(); ++i)
@@ -1963,6 +2056,8 @@ string JZChatModule::chatContextIdFor(const string &channelId, const string &use
         m_chatLastDispatchSeq[key] = latestSeq;
 
     // 首次见到这条链: 落一条状态, 之后重启也能直接读出来。
+    // ⚠ 落库时**不写** ctx_at: 这一刻还没有任何派活(更没有任何群消息进上下文),
+    //   写进去就等于凭空给了一代"新鲜"的上下文。真正的时刻在派活成功后回填(见下)。
     JZChatChannelState ns;
     ns.channelId = channelId;
     ns.userId = userId;
@@ -1986,8 +2081,46 @@ string JZChatModule::chatContextIdFor(const string &channelId, const string &use
     return latest;
 }
 
+// 只读当前代(不判过期、不落库): 进程内缓存 -> channel_meta -> 任务记录兜底 -> e1。
+// chatResetContextEpoch 专用 —— 它被 chatContextIdFor 调用, 再走一遍带过期判定的入口会递归。
+string JZChatModule::chatCurrentCtxId(const string &channelId, const string &userId) const
+{
+    if (channelId.empty() || userId.empty())
+        return string();
+    const string key = channelId + "\x1f" + userId;
+    auto it = m_chatCtxCurrent.find(key);
+    if (it != m_chatCtxCurrent.end())
+        return it->second;
+
+    JZChatChannelState st;
+    if (m_ctx->chat && m_ctx->chat->getChannelState(channelId, userId, st) && !st.ctxId.empty())
+        return st.ctxId;
+
+    string latest;
+    int64_t lastMs = 0;
+    vector<JZAgentTaskRecord> recs;
+    m_ctx->cliLink->loadBillingRows(recs);
+    for (size_t i = 0; i < recs.size(); ++i)
+    {
+        const JZAgentTaskRecord &r = recs[i];
+        if ((r.origin != "chat" && r.origin != "schedule") || !r.billing.isObject())
+            continue;
+        if (r.billing.get("channelId", "").asString() != channelId ||
+            r.billing.get("botKey", "").asString() != userId)
+            continue;
+        if (latest.empty() || r.startMs >= lastMs)
+        {
+            latest = r.contextId;
+            lastMs = r.startMs;
+        }
+    }
+    if (!latest.empty())
+        return latest;
+    return "chat-" + channelId + "-" + userId + "-e1";
+}
+
 // 该链上次派活时已随提交带给 cli 的群消息 seq(0 = 还没派过, 从最早就开始补)。
-long long JZChatModule::chatLastDispatchSeq(const string &channelId, const string &userId) const
+int64_t JZChatModule::chatLastDispatchSeq(const string &channelId, const string &userId) const
 {
     const string key = channelId + "\x1f" + userId;
     auto it = m_chatLastDispatchSeq.find(key);
@@ -2020,7 +2153,7 @@ std::string JZChatModule::chatTaskIdFor(const string &channelId, const string &u
     }
 
     string latest;
-    long long lastMs = 0;
+    int64_t lastMs = 0;
     vector<JZAgentTaskRecord> recs;
     m_ctx->cliLink->loadBillingRows(recs);
     for (size_t i = 0; i < recs.size(); ++i)
@@ -2044,11 +2177,15 @@ std::string JZChatModule::chatTaskIdFor(const string &channelId, const string &u
 
 // 重置 = 递增出新一代 ctxId: 旧代文件保持原名不动(可从任务记录回溯), 新派活用新代。
 // 新代状态立刻落库, 并往 channel_epochs 追加一行。
-string JZChatModule::chatResetContextEpoch(const string &channelId, const string &userId)
+// reason: "manual" = 管理员在后台点的; "stale" = 上一条群消息离现在太久, 自动换的代。
+// ⚠ 会调 chatContextIdFor, 而后者遇到"过期"也会调它 —— 所以 stale 路径传进来的时候
+//   chatContextIdFor 已经判定过, 这里用 chatCurrentCtxId 直接读当前代, 不再绕回去。
+string JZChatModule::chatResetContextEpoch(const string &channelId, const string &userId,
+                                           const string &reason)
 {
     if (channelId.empty() || userId.empty())
         return string();
-    const string cur = chatContextIdFor(channelId, userId);
+    const string cur = chatCurrentCtxId(channelId, userId);
     string base;
     int epoch = 1;
     chatCtxParseEpoch(cur, base, epoch);
@@ -2058,7 +2195,7 @@ string JZChatModule::chatResetContextEpoch(const string &channelId, const string
     // 看到旧 prompt 反复嵌套。空串是"已重置, 别再从任务记录恢复旧链"的哨兵。
     m_chatTaskIdCurrent[channelId + "\x1f" + userId] = string();
     // 派活游标也要跟上: 否则新上下文会把它之前的群消息(含 bot 自己的旧回复)再当背景带一遍。
-    long long lastSeq = 0;
+    int64_t lastSeq = 0;
     if (m_ctx->chat)
     {
         vector<JZChatMessage> latest = m_ctx->chat->listMessages(channelId, -1, 0, 1);
@@ -2073,6 +2210,9 @@ string JZChatModule::chatResetContextEpoch(const string &channelId, const string
     ns.currentEpoch = epoch + 1;
     ns.ctxId = next;
     ns.lastMsgSeq = lastSeq;
+    // 新代还没跑过任何一轮: ctx_at 归零, 等派活成功时再回填(见 chatMarkContextUsed)。
+    // 不归零的话"过期"判定会拿旧时刻去比, 新代一出生就可能是过期的。
+    ns.ctxAt = 0;
     if (m_ctx->chat)
     {
         m_ctx->chat->upsertChannelState(ns);
@@ -2081,11 +2221,12 @@ string JZChatModule::chatResetContextEpoch(const string &channelId, const string
         e.userId = userId;
         e.epoch = epoch + 1;
         e.ctxId = next;
-        e.reason = "manual";
+        e.reason = reason.empty() ? string("manual") : reason;
         e.seqFrom = lastSeq;
         m_ctx->chat->appendEpoch(e);
     }
-    jzInfo() << "群聊上下文重置: " << userId.c_str() << " -> " << next.c_str() << " (任务链已断开)";
+    jzInfo().noquote().nospace() << "群聊上下文换代(" << (reason.empty() ? "manual" : reason)
+                                 << "): " << userId << " -> " << next << " (任务链已断开)";
     return next;
 }
 
@@ -2095,6 +2236,62 @@ string JZChatModule::chatSpaceOfChannel(const string &channelId) const
     if (!m_ctx->chat || !m_ctx->chat->findChannel(channelId, c))
         return string();
     return c.spaceId;
+}
+
+// 归属判定(给 cli 的 chat_history 用): 这个 agent 在这条链上有没有 bot。
+//   chatAgentInSpace: 群聊 —— 看 space_members;
+//   chatAgentInDm:    单聊 —— 看 channel_members(单聊没有 space, 群聊那套判定覆盖不到它)。
+// 两条分开是因为数据在两张表里; 合成一个函数只会让人以为"单聊也该走 space"。
+bool JZChatModule::chatAgentInSpace(const string &channelId, const string &agentId) const
+{
+    if (!m_ctx->chat || channelId.empty() || agentId.empty())
+        return false;
+    const string spaceId = chatSpaceOfChannel(channelId);
+    if (spaceId.empty())
+        return false;
+    vector<pair<string, string> > ms = m_ctx->chat->spaceMembers(spaceId);
+    for (size_t i = 0; i < ms.size(); ++i)
+    {
+        if (ms[i].first != "bot")
+            continue;
+        Json::Value bot;
+        string aid, bid;
+        if (findBot(ms[i].second, bot, aid, bid) && aid == agentId)
+            return true;
+        // 上报清单里没有(离线/新 agent 未 hello): 按 botKey = <agentId>#<botId> 兜底
+        if (ms[i].second.rfind(agentId + "#", 0) == 0)
+            return true;
+    }
+    return false;
+}
+
+bool JZChatModule::chatAgentInDm(const string &channelId, const string &agentId) const
+{
+    if (!m_ctx->chat || channelId.empty() || agentId.empty())
+        return false;
+    vector<pair<string, string> > ms = m_ctx->chat->channelMembers(channelId);
+    for (size_t i = 0; i < ms.size(); ++i)
+    {
+        if (ms[i].first != "bot")
+            continue;
+        Json::Value bot;
+        string aid, bid;
+        if (findBot(ms[i].second, bot, aid, bid) && aid == agentId)
+            return true;
+        if (ms[i].second.rfind(agentId + "#", 0) == 0)
+            return true;
+    }
+    return false;
+}
+
+// 刷新这一代上下文的"新鲜度": 记下本轮看到的最后一条群消息时刻。
+// 只更 ctx_at, 不碰 task_id / ctx_id / last_msg_seq —— 那几项由派活/重置各自维护。
+void JZChatModule::chatMarkContextUsed(const string &channelId, const string &userId,
+                                       int64_t atMs) const
+{
+    if (!m_ctx->chat || channelId.empty() || userId.empty())
+        return;
+    m_ctx->chat->setChannelCtxAt(channelId, userId, atMs);
 }
 
 // 单聊会话里"我的对端"是谁(另一端 users.id)。不是单聊 / 我不是成员 → 空。
@@ -2227,12 +2424,12 @@ Json::Value JZChatModule::chatConversationJson(const JZChatChannel &c,
                                                     const string &meId) const
 {
     Json::Value cj = channelJson(c);
-    long long lastSeq = 0, lastAt = 0;
+    int64_t lastSeq = 0, lastAt = 0;
     m_ctx->chat->lastMessageOf(c.id, lastSeq, lastAt);
-    const long long readSeq = m_ctx->chat->channelReadSeq(c.id, meId);
+    const int64_t readSeq = m_ctx->chat->channelReadSeq(c.id, meId);
     int unread = 0, mentions = 0;
     m_ctx->chat->unreadOf(c.id, readSeq, meId, unread, mentions);
-    const long long sortAt = lastAt > 0 ? lastAt : c.createdAt;
+    const int64_t sortAt = lastAt > 0 ? lastAt : c.createdAt;
     cj["messageCount"] = m_ctx->chat->messageCount(c.id);
     cj["lastSeq"] = (Json::Int64)lastSeq;
     cj["lastAt"] = (Json::Int64)sortAt;
@@ -2289,7 +2486,7 @@ void JZChatModule::onApiChannels(JZHttpServerClient *client, const JZHttpRequest
     if (req.methodString() == "GET")
     {
         // 侧栏顺序 = 最后一条消息倒序(活跃的会话浮上来); 没有消息的按创建时间往后排。
-        vector<pair<long long, Json::Value> > flat;
+        vector<pair<int64_t, Json::Value> > flat;
         Json::Value out(Json::arrayValue);
         vector<JZChatSpace> spaces = s.isAdmin() ? m_ctx->chat->listSpaces() : m_ctx->chat->spacesOfUser(s.userId);
         set<string> seen;      // 同一个会话只出一条(单聊不走 spaces 那一路, 这里只是兜底去重)
@@ -2298,7 +2495,7 @@ void JZChatModule::onApiChannels(JZHttpServerClient *client, const JZHttpRequest
             Json::Value o = spaceJson(sp);
             Json::Value chs(Json::arrayValue);
             vector<JZChatChannel> cs = m_ctx->chat->listChannels(sp.id);
-            vector<pair<long long, Json::Value> > items;
+            vector<pair<int64_t, Json::Value> > items;
             for (auto &c : cs)
             {
                 if (c.isDm())
@@ -2309,8 +2506,8 @@ void JZChatModule::onApiChannels(JZHttpServerClient *client, const JZHttpRequest
                     flat.push_back(make_pair(cj["lastAt"].asInt64(), cj));
             }
             std::stable_sort(items.begin(), items.end(),
-                             [](const pair<long long, Json::Value> &a,
-                                const pair<long long, Json::Value> &b) { return a.first > b.first; });
+                             [](const pair<int64_t, Json::Value> &a,
+                                const pair<int64_t, Json::Value> &b) { return a.first > b.first; });
             for (auto &it : items)
                 chs.append(it.second);
             o["channels"] = chs;
@@ -2330,8 +2527,8 @@ void JZChatModule::onApiChannels(JZHttpServerClient *client, const JZHttpRequest
             flat.push_back(make_pair(cj["lastAt"].asInt64(), cj));
         }
         std::stable_sort(flat.begin(), flat.end(),
-                         [](const pair<long long, Json::Value> &a,
-                            const pair<long long, Json::Value> &b) { return a.first > b.first; });
+                         [](const pair<int64_t, Json::Value> &a,
+                            const pair<int64_t, Json::Value> &b) { return a.first > b.first; });
         Json::Value convs(Json::arrayValue);
         for (auto &it : flat)
             convs.append(it.second);
@@ -2422,8 +2619,8 @@ void JZChatModule::onApiChannelsRead(JZHttpServerClient *client, const JZHttpReq
         respondJson(client, req, 403, Json::Value("无权查看该群聊"));
         return;
     }
-    long long seq = body.get("seq", 0).asInt64();
-    long long lastSeq = 0, lastAt = 0;
+    int64_t seq = body.get("seq", 0).asInt64();
+    int64_t lastSeq = 0, lastAt = 0;
     m_ctx->chat->lastMessageOf(cid, lastSeq, lastAt);
     if (seq > lastSeq)
         seq = lastSeq;
@@ -2647,9 +2844,9 @@ void JZChatModule::onApiMessages(JZHttpServerClient *client, const JZHttpRequest
             respondJson(client, req, 403, Json::Value("无权查看该群聊"));
             return;
         }
-        const long long after = req.queryParam("after").empty() ? -1
+        const int64_t after = req.queryParam("after").empty() ? -1
                               : atoll(req.queryParam("after").c_str());
-        const long long before = req.queryParam("before").empty() ? 0
+        const int64_t before = req.queryParam("before").empty() ? 0
                                : atoll(req.queryParam("before").c_str());
         int limit = atoi(req.queryParam("limit").c_str());
         if (limit <= 0)
@@ -2961,6 +3158,14 @@ Json::Value JZChatModule::chatBotStateOf(const string &spaceId, const string &bo
     {
         o["runningTaskId"] = busyTask;       // 供"停止执行"确认框显示 / 排查哪个任务在跑
         o["runningChannelId"] = busyChannel;
+    }
+    // 路由(前台接待 / 委托后台 / 它自己干活): 成员列表据此说明"这个 bot 是接待还是干活的",
+    // 也让前端能在 bot 名字旁标出来。真源 = bots.route(与 /api/admin/bots 同一份)。
+    {
+        Json::Value bot;
+        string aid2, bid2;
+        if (findBot(botKey, bot, aid2, bid2))
+            o["route"] = bot.get("route", "").asString();
     }
     for (auto &c : chans)
     {
@@ -3640,7 +3845,7 @@ int JZChatModule::chatInterruptBot(const string &channelId, const string &botKey
     if (!run.stopping)
     {
         run.stopping = true;
-        run.stopAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+        run.stopAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         const uint64_t conn = m_ctx->cliLink->connOf(run.agentId);
         if (conn != 0 && m_ctx->cliLink->hasHub())
         {
@@ -3751,16 +3956,21 @@ string JZChatModule::chatGroupPreamble(const string &channelId,
               "(无参数, 群由当前任务决定)。**每轮都重新查**: 群名/简介/文件随时可能被改, "
               "历史里上一次 group_info 的结果已经过期, 不要拿它当现值, 也不要去翻本机文件/数据库猜。\n";
     // 群文件: 只有 remote 前缀和"链接怎么拼"是固定的; 具体域名/挂载点从 group_info 拿。
-    prompt += "群文件: file_sync 的 remote 是群空间内相对路径（如 "
+    // bot 任务的工具是 bot_file(只作用于当前群空间), 没有 space 参数, 也够不到公共空间或节点。
+    prompt += "群文件: bot_file 的 remote 是群空间内相对路径（如 "
               + m_srv->fs()->chatSpaceRemoteBase() + "report.html）; 交付文件时下载链接 = group_info 返回的 "
               "fileSpace.downloadBase + <remote>, 要写成完整 http 地址（别写成站内相对路径）。\n";
-    // 公共空间: 不绑群、任何任务(含控制台/脚本)都能读写, 跨群/跨会话中转文件就靠它
-    prompt += "需要跨群/跨会话中转文件时用公共空间: file_sync 加 space=public"
-              "（不绑群, 任何任务都能读写; 下载链接同样按 group_info 的口径拼）。\n";
-    // 链接一律照抄工具返回: file_sync push_* 的成功回包末尾就带"下载链接",
+    // 链接一律照抄工具返回: bot_file push_* 的成功回包末尾就带"下载链接",
     // 域名/挂载点随部署变, 让模型自己拼就会拼出点不开的死链。
-    prompt += "file_sync push_* 成功后回包里带下载链接, **照抄它**写进答复"
+    prompt += "bot_file push_* 成功后回包里带下载链接, **照抄它**写进答复"
               "（前端会把它渲染成图片/播放器）。\n";
+    // 聊天记录: 上下文只装"最近这一代" —— 隔太久(超过 chat.contextFreshHours, 默认 1 小时)
+    // 再有人说话就起一代全新的, 更早的对话不再随上下文送进来。所以告诉它去哪找,
+    // 否则模型会拿"上下文里没有"当成"用户没说过的"。
+    prompt += "聊天记录: 你的上下文只有**最近这一代**(隔太久会自动换成全新的一代, 旧记忆就没了)。"
+              "用户提到\"上次/前几天/之前说的那个\"而上下文里没有时, 用 chat_history 翻这个会话的"
+              "记录(可按时间 before / 关键词 keyword 查, 默认取最近 30 条)—— 别凭印象猜, "
+              "也别去翻本机文件或数据库。\n";
     return prompt;
 }
 
@@ -3819,7 +4029,7 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
         const int quota = m_ctx->config.http.chatMemberDailyQuota;
         if (isMember && quota > 0)
         {
-            const long long dayStart = chatDayStartMs();
+            const int64_t dayStart = chatDayStartMs();
             if (m_ctx->cliLink->countSubmits(who.userId, "chat", dayStart) >= quota)
             {
                 Json::Value sys;
@@ -3839,7 +4049,7 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
         // (含历次压缩摘要), server 不改 ctx —— 这段随提交带给 cli, 由 cli 写进上下文。
         const string seqKey = channelId + "\x1f" + key;
         const bool cursorCached = m_chatLastDispatchSeq.find(seqKey) != m_chatLastDispatchSeq.end();
-        long long lastSeq = chatLastDispatchSeq(channelId, key);
+        int64_t lastSeq = chatLastDispatchSeq(channelId, key);
         // 服务重启后游标是空的(缓存/库都没有该链): 别把从 seq 1 开始的全部旧消息当背景回放。
         // 首次派活直接从"当前这条 @ 之前的最新 seq"起步。
         if (!cursorCached && lastSeq == 0 && m_ctx->chat)
@@ -3887,10 +4097,39 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
             if (!ws.empty())
                 body["project"] = ws;
         }
+        // ---- 路由: 这个 bot 是"前台接待"还是"委托后台" ----
+        // route == "user:<userId>" = 委托后台: 这一轮由**那个人**在那台 cli 上做, 带全套工具。
+        //   群里显示的仍是 bot 的名字(消息照旧以它的名义落库), 只是干活的人换了 ——
+        //   所以 submitter 记那个人(配额/计费按人算), 而 botKey 仍记 bot(上下文/状态聚合按它)。
+        //   project 也换成那个人的工作区(否则产物落进 bot 目录, 人在控制台里找不到)。
+        // 其余(空 / "bot")= 它自己接待: 前台不挂工具, 要动手的活由它 call_bot 交后台。
+        const string route = botRouteOf(key);
+        if (route.compare(0, 5, "user:") == 0 && route.size() > 5)
+        {
+            const string toUser = route.substr(5);
+            JZChatUser tu;
+            if (m_ctx->chat->findUser(toUser, tu))
+            {
+                body["submitter"] = toUser;
+                body["routeTo"] = toUser;      // 留痕/排查用: 这轮实际由谁做
+                if (toUser != who.userId)
+                {
+                    Json::Value sys0;
+                    sys0["channelId"] = channelId;
+                    sys0["text"] = "「" + bot.get("name", key).asString() +
+                                   "」把这件事交给了「" + tu.name + "」去做";
+                    chatBroadcastChannel(channelId, "chat_system", sys0);
+                }
+            }
+            else
+                jzWarning().noquote() << "bot 路由指向的用户不存在, 按它自己接待:" << route.c_str();
+        }
         body["channelId"] = channelId;
         // 群背景(群名/简介/文件空间约定) → cli 的 system prompt(不占对话历史, 每轮都在)
         body["groupContext"] = chatGroupPreamble(channelId, botId);
-        body["submitter"] = who.userId;   // 任务表记提交者, 计费/配额都靠它
+        // 任务表记提交者, 计费/配额都靠它; 上面路由成"委托后台"时已被换成那个人
+        if (!body.isMember("submitter") || body["submitter"].asString().empty())
+            body["submitter"] = who.userId;
         body["contextId"] = ctxId;
         body["origin"] = "chat";
         body["botKey"] = key;   // = bot 的 users.id: 计费/上下文聚合用它
@@ -3949,7 +4188,11 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
                 }
                 m_chatLastDispatchSeq[seqKey] = msg.seq;   // 插队消息已进群, 游标推进
                 if (m_ctx->chat)
+                {
                     m_ctx->chat->setChannelLastSeq(channelId, key, msg.seq);
+                    // 这条消息已经进了这一代上下文: 刷新它的新鲜度(见 chatContextStale)
+                    chatMarkContextUsed(channelId, key, msg.createdAt);
+                }
                 continue;
             }
             body["taskId"] = chainTaskId;   // 空闲: 同一 taskId 接着说
@@ -3979,7 +4222,12 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
             st.ctxId = ctxId;
             st.taskId = taskId;
             st.lastMsgSeq = msg.seq;
-            st.updatedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+            // 这条 @ 已经进了这一代上下文: 记下它的时刻, 新鲜度窗口(chat.contextFreshHours)
+            // 就是拿它算"这一代是不是已经太旧"。
+            st.ctxAt = msg.createdAt > 0
+                ? msg.createdAt
+                : (int64_t)JZDateTime::currentMSecsSinceEpoch();
+            st.updatedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
             string base;
             int ep = 1;
             chatCtxParseEpoch(ctxId, base, ep);
@@ -3996,7 +4244,7 @@ void JZChatModule::chatDispatchMentions(const JZChatMessage &msg, const Json::Va
         run.botKey = key;
         run.agentId = agentId;
         run.botName = bot.get("name", key).asString();
-        run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+        run.startedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         m_chatRuns[taskId] = run;
 
         chatTyping(spaceId, channelId, key, run.botName, true);
@@ -4028,7 +4276,7 @@ void JZChatModule::chatOnTaskEvent(const string &taskId, const string &type,
             return;
         run.text += text;
         // typing 心跳: 2s 一次, 让群里看到"还在写"
-        const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+        const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         if (now - run.lastTypingMs > 2000)
         {
             run.lastTypingMs = now;
@@ -4041,7 +4289,7 @@ void JZChatModule::chatOnTaskEvent(const string &taskId, const string &type,
         type == "task_start" || type == "round_start")
     {
         // 群里**不显示**思考与工具调用, 只把它当成"它在忙"的心跳
-        const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+        const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         if (now - run.lastTypingMs > 3000)
         {
             run.lastTypingMs = now;
@@ -4218,7 +4466,7 @@ void JZChatModule::chatFinishRun(const string &taskId)
     {
         JZAgentCliServer::TaskRecord *r2 = m_ctx->cliLink->findTask(taskId);
         if (r2 && r2->endMs == 0)
-            m_chatClosedTasks[taskId] = (long long)JZDateTime::currentMSecsSinceEpoch();
+            m_chatClosedTasks[taskId] = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     }
 }
 
@@ -4282,9 +4530,9 @@ std::string JZChatModule::chatContextualPrompt(const std::string &taskId, const 
         return string();
 
     // 只补"上次 @ 之后"的群聊消息(与 chatDispatchMentions 同一游标口径)
-    const long long lastSeq = r->billing.get("lastMsgSeq", (Json::Int64)0).asInt64();
+    const int64_t lastSeq = r->billing.get("lastMsgSeq", (Json::Int64)0).asInt64();
     vector<JZChatMessage> recent = (m_ctx->chat && lastSeq > 0)
-        ? m_ctx->chat->listMessages(channelId, lastSeq, (long long)0x7FFFFFFFFFFFFFFFLL, 2000)
+        ? m_ctx->chat->listMessages(channelId, lastSeq, (int64_t)0x7FFFFFFFFFFFFFFFLL, 2000)
         : vector<JZChatMessage>();
     const string history = formatChatHistory(recent, r->billing.get("botKey", "").asString());
     string prompt;
@@ -4298,7 +4546,7 @@ std::string JZChatModule::chatContextualPrompt(const std::string &taskId, const 
 // ---------------------------------------------------------------------------
 // bot 互派(sub-agent): 群里的 bot 把一件事交给同群另一个 bot。
 //   异步语义: cli 发 botCallReq → 这里校验 + 建子任务 + 群里留痕 → 立刻回 ack(子任务 id),
-//   父 bot 这一轮正常收尾; 子任务到终态后由 chatWakeParent 唤醒父 bot 再走一轮。
+//   父 bot 这一轮正常收尾; 子任务到终态后由 TaskService::wakeParentOf 唤醒父 bot 再走一轮。
 //   四道闸: 目标必须是本群成员里的 bot / 禁自调 / 目标不能正忙 / 只允许一层委派。
 // ---------------------------------------------------------------------------
 void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req)
@@ -4467,7 +4715,7 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
     note.channelId = channelId;
     note.senderKind = "system";
     note.text = "「" + fromName + "」把一件事交给了「" + targetName + "」：" + clip(text, 120);
-    long long noteSeq = 0;
+    int64_t noteSeq = 0;
     {
         string err;
         if (m_ctx->chat->addMessage(note, err))
@@ -4488,40 +4736,32 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
     prompt += "做完把结果直接写进回复（回复会显示在群聊里）；需要群内背景可以用 group_info：\n";
     prompt += text;
 
-    Json::Value body(Json::objectValue);
-    body["agentId"] = targetAgentId;
-    body["bot"] = targetBotKey;
-    body["botConfig"] = targetBot;
-    {
-        const string ws = botWorkspaceOf(targetAgentId, targetBot.get("dir", "").asString());
-        if (!ws.empty())
-            body["project"] = ws;
-    }
-    body["channelId"] = channelId;
-    body["groupContext"] = chatGroupPreamble(channelId, targetBotKey);
+    // 群专属字段(channelId / groupContext / bot 定义)从 extraBody 交给 submitChild ——
+    // 子任务链路本身不认识"群", 它只负责组 body + 借号 + 落记录 + 下发。
+    Json::Value extra(Json::objectValue);
+    extra["bot"] = targetBotKey;
+    extra["botConfig"] = targetBot;
+    extra["channelId"] = channelId;
+    extra["groupContext"] = chatGroupPreamble(channelId, targetBotKey);
+    extra["origin"] = "chat";
+
+    JZChildSpec spec;
+    spec.parentTaskId = req.parentTaskId;
+    spec.agentId = targetAgentId;
+    spec.origin = "chat";
+    spec.prompt = prompt;
+    spec.contextId = ctxId;
+    spec.rootDir = botWorkspaceOf(targetAgentId, targetBot.get("dir", "").asString());
     // 归属派活的 bot: 群聊日配额按"人"算, 子任务不该算到被 @ 的那个人头上
-    body["submitter"] = fromBotKey;
-    body["contextId"] = ctxId;
-    body["origin"] = "chat";
-    body["botKey"] = targetBotKey;
-    body["lastMsgSeq"] = (Json::Int64)noteSeq;
-    {
-        Json::Value part(Json::objectValue);
-        part["text"] = prompt;
-        body["message"]["parts"].append(part);
-    }
-    if (!chainTaskId.empty())
-        body["taskId"] = chainTaskId;   // 空闲链: 同一个 taskId 接着说
+    spec.submitter = fromBotKey;
+    spec.botKey = targetBotKey;
+    spec.lastMsgSeq = noteSeq;
+    // 空闲链: 同一个 taskId 接着说(链在但记录没了就退化成新任务, 见 submitChild)
+    spec.contTaskId = chainTaskId;
 
     Json::Value subAck;
     string error;
-    int code = m_srv->task()->submitTask(body, nullptr, subAck, error, "chat", req.parentTaskId);
-    if (code >= 400 && !chainTaskId.empty())
-    {
-        // 链在但 ctx 存档没了(清过 data/ctx): 退化成新任务, 别让派活卡死
-        body.removeMember("taskId");
-        code = m_srv->task()->submitTask(body, nullptr, subAck, error, "chat", req.parentTaskId);
-    }
+    const int code = m_srv->task()->submitChild(spec, extra, subAck, error);
     if (code >= 400)
     {
         fail("派活失败: " + (error.empty() ? string("未知原因") : error));
@@ -4542,7 +4782,7 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
         st.ctxId = ctxId;
         st.taskId = childTaskId;
         st.lastMsgSeq = noteSeq;
-        st.updatedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+        st.updatedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         string base;
         int ep = 1;
         chatCtxParseEpoch(ctxId, base, ep);
@@ -4558,7 +4798,7 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
     run.botKey = targetBotKey;
     run.agentId = targetAgentId;
     run.botName = targetName;
-    run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+    run.startedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     m_chatRuns[childTaskId] = run;
 
     chatTyping(spaceId, channelId, targetBotKey, targetName, true);
@@ -4570,6 +4810,244 @@ void JZChatModule::onCliBotCallReq(uint64_t conn, const JZHubPackBotCallReq &req
     m_ctx->cliLink->sendPack(conn, &ack);
     jzInfo().noquote().nospace() << "bot 派活: " << childTaskId << " " << fromBotKey << " -> "
                                  << targetBotKey << " (channel=" << channelId << ")";
+}
+
+// 状态词 -> 人话(模型要用它回答用户, 别把 TASK_STATE_WORKING 原样甩出去)。
+// server 侧也有一份同名的(cli 侧在 JZAgentCliTask.cpp): 两边各自编译单元内 static,
+// 口径必须一致 —— 改一处记得改另一处。
+static string taskStateText(const string &state)
+{
+    if (state == "TASK_STATE_SUBMITTED")     return "排队中(还没开始跑)";
+    if (state == "TASK_STATE_WORKING")       return "执行中";
+    if (state == "TASK_STATE_COMPLETED")     return "已完成";
+    if (state == "TASK_STATE_FAILED")        return "失败";
+    if (state == "TASK_STATE_CANCELED")      return "已取消";
+    if (state.empty())                       return "未知";
+    return state;
+}
+
+// ---------------------------------------------------------------------------
+// cli 的 task_status: 查当前这一轮任务的状态与进度。
+//
+// 为什么要在 server 侧做: 任务记录(TaskRecord)、它派出去的子任务、以及"这个 bot 在哪个群
+// 有 run"三样都在这里, cli 一样也看不到 —— 而前台 bot(只路由)恰恰要能回答
+// "那件事做到哪了"。与 group_info / call_bot 同一条路: cli 发请求, 这里组好回包。
+// ---------------------------------------------------------------------------
+void JZChatModule::onCliTaskStatusReq(uint64_t conn, const string &reqId, const string &taskId)
+{
+    JZHubPackTaskStatusAck ack;
+    ack.reqId = reqId;
+
+    JZAgentCliServer::TaskRecord *r = m_ctx->cliLink->findTask(taskId);
+    if (!r)
+    {
+        ack.ok = false;
+        ack.error = "没有这个任务(可能已过期或被清理): " + taskId;
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    ack.taskId = r->taskId;
+    ack.state = r->state;
+    ack.prompt = r->prompt;
+
+    // 已产出的正文: 优先 reply artifact(终态落的完整正文); 还在跑时从事件流的 reply 增量拼。
+    // 与 chatTaskReplyText 同一口径, 但那边只给终态用, 这里要在"跑着的时候"也给。
+    bool haveReply = false;
+    for (size_t i = 0; i < r->artifacts.size(); ++i)
+    {
+        Json::Value a;
+        if (!parseJsonText(r->artifacts[i], a) || !a.isObject())
+            continue;
+        if (a.get("artifactId", "").asString() != "reply")
+            continue;
+        const Json::Value &parts = a["parts"];
+        if (parts.isArray())
+        {
+            for (Json::ArrayIndex k = 0; k < parts.size(); ++k)
+                if (parts[k].isObject())
+                    ack.reply += parts[k].get("text", "").asString();
+        }
+        haveReply = true;
+        break;
+    }
+    if (!haveReply)
+    {
+        for (size_t i = 0; i < r->events.size(); ++i)
+        {
+            Json::Value ev;
+            if (!parseJsonText(r->events[i], ev) || !ev.isObject())
+                continue;
+            if (ev.get("type", "").asString() != "reply")
+                continue;
+            const Json::Value &d = ev["data"];
+            if (d.isObject())
+                ack.reply += d.get("text", "").asString();
+        }
+    }
+
+    // 子任务进度: 它用 call_bot 交出去的那些(父任务 = 本任务)各是什么状态。
+    // 一条一行: 子任务 id + 状态 + 首句, 让模型能对着讲"哪件交给谁、到哪一步了"。
+    Json::Value children(Json::arrayValue);
+    for (const auto &kv : m_ctx->cliLink->tasks())
+    {
+        const JZAgentCliServer::TaskRecord &c = kv.second;
+        if (c.parentTaskId != taskId)
+            continue;
+        Json::Value one(Json::objectValue);
+        one["taskId"] = c.taskId;
+        one["state"] = c.state;
+        // 子任务是哪个 bot 做的: billing.botKey -> bots 表里的名字(取不到就只给 id)
+        const string botKey = c.billing.isObject()
+                                  ? c.billing.get("botKey", "").asString() : string();
+        if (!botKey.empty())
+        {
+            Json::Value bot;
+            string aid, bid;
+            one["botName"] = findBot(botKey, bot, aid, bid)
+                                 ? bot.get("name", botKey).asString() : botKey;
+        }
+        one["prompt"] = c.prompt;
+        children.append(one);
+    }
+    if (!children.empty())
+    {
+        for (Json::ArrayIndex i = 0; i < children.size(); ++i)
+        {
+            const Json::Value &c = children[i];
+            if (i)
+                ack.childSummary += "\n";
+            ack.childSummary += "  · ";
+            if (c.isObject() && c["botName"].isString() && !c["botName"].asString().empty())
+                ack.childSummary += "「" + c["botName"].asString() + "」";
+            ack.childSummary += taskStateText(c.get("state", "").asString()) + " ("
+                                + c.get("taskId", "").asString() + ")  "
+                                + c.get("prompt", "").asString();
+        }
+    }
+
+    ack.ok = true;
+    m_ctx->cliLink->sendPack(conn, &ack);
+}
+
+// ---------------------------------------------------------------------------
+// cli 的 task_cancel: 中止当前这一轮。
+//
+// 与网页右栏「停止执行」(mode=stop) / 输入框 `@bot /stop`(mode=steer) 是同一条路 ——
+// 都走 chatInterruptBot, 只是"由谁发起"这里记成 bot 自己(按任务记录反查它所在的群)。
+// ---------------------------------------------------------------------------
+void JZChatModule::onCliTaskCancelReq(uint64_t conn, const string &reqId, const string &taskId,
+                                      const string &mode, const string &text)
+{
+    JZHubPackTaskCancelAck ack;
+    ack.reqId = reqId;
+    ack.mode = (mode == "steer") ? "steer" : "stop";
+
+    JZAgentCliServer::TaskRecord *r = m_ctx->cliLink->findTask(taskId);
+    if (!r)
+    {
+        ack.ok = false;
+        ack.error = "没有这个任务(可能已跑完或被清理): " + taskId;
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    const string channelId = r->billing.isObject()
+                                 ? r->billing.get("channelId", "").asString() : string();
+    const string botKey = r->billing.isObject()
+                              ? r->billing.get("botKey", "").asString() : string();
+    if (channelId.empty() || botKey.empty())
+    {
+        ack.ok = false;
+        ack.error = "这条任务不在群聊里(没有 bot/群), 没有\"这一轮\"可停";
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    // 发起方记成 bot 自己: 留痕写"它停掉了自己这一轮", 事后能对上是谁的决定。
+    string error;
+    const int code = chatInterruptBot(channelId, botKey, ack.mode, botKey, text, error);
+    if (code != 0)
+    {
+        ack.ok = false;
+        ack.error = error.empty() ? string("中止失败") : error;
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    ack.ok = true;
+    m_ctx->cliLink->sendPack(conn, &ack);
+    jzInfo().noquote().nospace() << "bot 中止当前轮: " << taskId << " mode=" << ack.mode
+                                 << " (channel=" << channelId << ")";
+}
+
+// ---------------------------------------------------------------------------
+// 聊天记录查询(cli 的 chat_history 工具): 查 chat.db 组回包。
+// 与 group_info 同一做法(cli 域只转发, 回包在 http 域组好):
+//   · 归属校验 —— 控制面口令是全局的, 但聊天记录是客户数据, 只允许"本 agent 有 bot 在
+//     这个会话里"的 cli 查, 免得一个 cli 拿别的 channelId 读到别的会话;
+//   · 多取一条判 hasEarlier —— 告诉模型"还有更早的", 它才能继续往前翻。
+// ---------------------------------------------------------------------------
+void JZChatModule::onCliChatHistoryReq(uint64_t conn, const string &reqId,
+                                       const string &channelId, int64_t beforeMs, int limit,
+                                       const string &keyword, const string &excludeBotId)
+{
+    JZHubPackChatHistoryAck ack;
+    ack.reqId = reqId;
+
+    const JZCliServerOnlineAgent *ag = m_ctx->cliLink->agentOf(conn);
+    if (!ag || ag->agentId.empty())
+    {
+        ack.ok = false;
+        ack.error = "无法识别发起查询的 agent";
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    if (!m_ctx->chat || !m_ctx->chat->isOpen())
+    {
+        ack.ok = false;
+        ack.error = "聊天库未就绪";
+        m_ctx->cliLink->sendPack(conn, &ack);
+        return;
+    }
+    // 归属: 群聊按 space_members 判, 单聊按 channel_members 判(单聊没有 space)。
+    {
+        bool allowed = false;
+        JZChatChannel ch;
+        if (m_ctx->chat->findChannel(channelId, ch) && ch.isDm())
+            allowed = chatAgentInDm(channelId, ag->agentId);
+        else
+            allowed = chatAgentInSpace(channelId, ag->agentId);
+        if (!allowed)
+        {
+            ack.ok = false;
+            ack.error = "本 agent 没有 bot 在这个会话里, 不能翻它的聊天记录";
+            m_ctx->cliLink->sendPack(conn, &ack);
+            return;
+        }
+    }
+
+    const int want = limit > 0 ? limit : 30;
+    // 多要一条: 真拿到 want+1 条说明前面还有, 截断后 hasEarlier=true。
+    vector<JZChatMessage> msgs = m_ctx->chat->messagesBefore(channelId, beforeMs, want + 1,
+                                                             keyword, excludeBotId);
+    bool hasEarlier = (int)msgs.size() > want;
+    if (hasEarlier)
+        msgs.resize(want);
+
+    jz_hub::ChatHistoryResult res;
+    for (size_t i = 0; i < msgs.size(); ++i)
+    {
+        jz_hub::ChatRecord r;
+        r.seq = msgs[i].seq;
+        r.senderKind = msgs[i].senderKind;
+        r.senderId = msgs[i].senderId;
+        r.senderName = msgs[i].senderName;
+        r.text = msgs[i].text;
+        r.status = msgs[i].status;
+        r.createdAt = msgs[i].createdAt;
+        res.records.push_back(r);
+    }
+    res.hasEarlier = hasEarlier;
+    ack.ok = true;
+    ack.result = res;
+    m_ctx->cliLink->sendPack(conn, &ack);
 }
 
 // 子任务最终回复: 优先 artifacts(终态落的完整正文); 兜底从事件流拼(reply 事件是增量分片)。
@@ -4611,161 +5089,6 @@ std::string JZChatModule::chatTaskReplyText(const string &taskId) const
     return text;
 }
 
-// 子任务到终态 -> 让父 bot 接着走一轮(recordContinue 追加到父任务, 消息回显到群聊)。
-// 幂等: 同一个子任务只唤醒一次(它可能先后收到 end/fail 两条终态)。
-void JZChatModule::chatWakeParent(const string &childTaskId)
-{
-    if (childTaskId.empty() || !m_ctx->chat)
-        return;
-    if (m_botCallWoken.count(childTaskId))
-    {
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-    JZAgentCliServer::TaskRecord *child = m_ctx->cliLink->findTask(childTaskId);
-    if (!child || child->parentTaskId.empty())
-        return;   // 不是派活产生的子任务
-    const bool working = (child->state == "TASK_STATE_SUBMITTED" ||
-                          child->state == "TASK_STATE_WORKING" ||
-                          child->state == "TASK_STATE_INPUT_REQUIRED" ||
-                          child->state == "TASK_STATE_AUTH_REQUIRED");
-    if (working)
-    {
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-
-    JZAgentCliServer::TaskRecord *parent = m_ctx->cliLink->findTask(child->parentTaskId);
-    if (!parent || !parent->billing.isObject())
-    {
-        m_botCallWoken.insert(childTaskId);
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-    if (parent->state != "TASK_STATE_COMPLETED")
-    {
-        // 父任务被取消/失败/超时: 没有"接着干"的人了, 回执丢掉(任务记录里仍能追溯到)。
-        m_botCallWoken.insert(childTaskId);
-        m_botCallWakes.erase(childTaskId);
-        jzInfo().noquote() << "子任务回执丢弃(父任务未正常完成):" << childTaskId;
-        return;
-    }
-    const string channelId = parent->billing.get("channelId", "").asString();
-    const string parentBotKey = parent->billing.get("botKey", "").asString();
-    const string spaceId = chatSpaceOfChannel(channelId);
-    if (channelId.empty() || parentBotKey.empty() || spaceId.empty())
-    {
-        m_botCallWoken.insert(childTaskId);
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-    Json::Value bot;
-    string aid, bid;
-    if (!findBot(parentBotKey, bot, aid, bid))
-    {
-        m_botCallWoken.insert(childTaskId);
-        m_botCallWakes.erase(childTaskId);
-        return;
-    }
-
-    const bool ok = (child->state == "TASK_STATE_COMPLETED");
-    string text = chatTaskReplyText(childTaskId);
-    if (text.empty())
-        text = ok ? "(它没有给出文字回复)"
-                  : ("失败: " + (child->error.empty() ? string("未知原因") : child->error));
-    if (text.size() > 8000)
-        text = text.substr(0, 8000) + "\n…(已截断)";
-    string childBotName = child->billing.isObject()
-                              ? child->billing.get("botKey", "").asString()
-                              : string();
-    {
-        Json::Value cbot;
-        string caid, cbid;
-        if (findBot(childBotName, cbot, caid, cbid))
-            childBotName = cbot.get("name", childBotName).asString();
-    }
-
-    string prompt;
-    prompt += "你交给「" + childBotName + "」的事已经结束（子任务 " + childTaskId + "，";
-    prompt += ok ? "成功）。\n" : "失败）。\n";
-    prompt += ok ? "它的回复是:\n" : "它的错误信息是:\n";
-    prompt += text + "\n";
-    prompt += "这是子任务的回执（不是用户在说话）。请据此继续：需要就在群里给用户一个交代，"
-              "不要在群里整段复述它的回复，摘要即可；已经完成就正常收尾。";
-
-    Json::Value body(Json::objectValue);
-    body["agentId"] = aid;
-    body["bot"] = bid;
-    body["botConfig"] = bot;
-    {
-        const string ws = botWorkspaceOf(aid, bot.get("dir", "").asString());
-        if (!ws.empty())
-            body["project"] = ws;
-    }
-    body["channelId"] = channelId;
-    // 父任务若是新建(而不是接着说), system prompt 也要带群背景; 接着说的轮次这个字段会被忽略
-    body["groupContext"] = chatGroupPreamble(channelId, bid);
-    body["submitter"] = parent->submitterId;
-    body["contextId"] = parent->contextId;
-    body["origin"] = "chat";
-    body["botKey"] = parentBotKey;
-    body["taskId"] = child->parentTaskId;
-    body["wakeup"] = true;
-    {
-        Json::Value part(Json::objectValue);
-        part["text"] = prompt;
-        body["message"]["parts"].append(part);
-    }
-
-    Json::Value ack;
-    string error;
-    const int code = m_srv->task()->submitTask(body, nullptr, ack, error, "chat");
-    if (code >= 400)
-    {
-        // 父 bot 可能还在收尾(子任务秒级完成): 5s 巡检重试, 最多约 1 分钟
-        BotWakeup &w = m_botCallWakes[childTaskId];
-        if (++w.tries <= 20)
-        {
-            w.nextMs = (long long)JZDateTime::currentMSecsSinceEpoch() + 3000;
-            return;
-        }
-        m_botCallWakes.erase(childTaskId);
-        m_botCallWoken.insert(childTaskId);
-        jzWarning().noquote() << "子任务回执送不回父 bot:" << childTaskId << " " << error.c_str();
-        return;
-    }
-    m_botCallWakes.erase(childTaskId);
-    m_botCallWoken.insert(childTaskId);
-
-    // 父 bot 这一轮回复同样要回显到群聊: 和派活时一样建 ChatRun
-    ChatRun run;
-    run.taskId = child->parentTaskId;
-    run.channelId = channelId;
-    run.spaceId = spaceId;
-    run.botKey = parentBotKey;
-    run.agentId = aid;
-    run.botName = bot.get("name", parentBotKey).asString();
-    run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
-    m_chatRuns[child->parentTaskId] = run;
-
-    chatTyping(spaceId, channelId, parentBotKey, run.botName, true);
-    chatPushBotStates(spaceId);
-    jzInfo().noquote().nospace() << "子任务回执 -> 父 bot: " << childTaskId << " -> "
-                                 << child->parentTaskId;
-}
-
-void JZChatModule::chatRetryBotWakes()
-{
-    if (m_botCallWakes.empty())
-        return;
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
-    vector<string> due;
-    for (auto &kv : m_botCallWakes)
-        if (kv.second.nextMs <= now)
-            due.push_back(kv.first);
-    for (size_t i = 0; i < due.size(); ++i)
-        chatWakeParent(due[i]);   // 内部再判状态/重建 body, 失败自己续期
-}
 
 // cli 回传的插队未命中: 该任务已不在跑(竞态窗口, 任务结束/未开始)。消息不丢弃 ——
 // 若 server 端任务还在跑(终态未到)先缓存, 任务终态后由 taskEnd/recordFail 补 recordContinue。
@@ -4846,7 +5169,7 @@ void JZChatModule::flushTaskMissInputs(const string &taskId, const string &onlyT
 //   同源静态, 响应头强制 CSP sandbox —— 页面跑在不透明源里, 读不到 cookie,
 //   也拿不到 /api/* 的响应(跨源且无 CORS)。这是不开独立端口的唯一理由。
 // ---------------------------------------------------------------------------
-long long JZChatModule::nextScheduleRunMs(const std::string &specJson, long long fromMs,
+int64_t JZChatModule::nextScheduleRunMs(const std::string &specJson, int64_t fromMs,
                                                std::string &error)
 {
     error.clear();
@@ -4866,7 +5189,7 @@ long long JZChatModule::nextScheduleRunMs(const std::string &specJson, long long
             mins = 1;
         if (mins > 7 * 24 * 60)
             mins = 7 * 24 * 60;      // 上限一周: 再长直接改用 daily/weekly
-        return fromMs + (long long)mins * 60 * 1000;
+        return fromMs + (int64_t)mins * 60 * 1000;
     }
 
     if (kind == "daily" || kind == "weekly")
@@ -4880,17 +5203,18 @@ long long JZChatModule::nextScheduleRunMs(const std::string &specJson, long long
         }
         // 今天的目标时刻; <= from 就往后挪(日任务 +1 天, 周任务找下一个同日)
         JZDateTime cand(from.year(), from.month(), from.day(), hour, minute, 0);
-        long long ms = cand.toMSecsSinceEpoch();
+        int64_t ms = cand.toMSecsSinceEpoch();
         if (kind == "daily")
             return ms > fromMs ? ms : cand.addDays(1).toMSecsSinceEpoch();
 
-        const int weekday = spec.get("weekday", 1).asInt();   // 0=周日 … 6=周六(tm_wday 同口径)
-        if (weekday < 0 || weekday > 6)
+        // weekday 用 Qt 口径: 1=周一 … 7=周日(与 JZDateTime::dayOfWeek 一致)。
+        const int weekday = spec.get("weekday", 2).asInt();
+        if (weekday < 1 || weekday > 7)
         {
-            error = "weekday 必须 0..6(0=周日)";
+            error = "weekday 必须 1..7(1=周一, 7=周日)";
             return 0;
         }
-        int days = (weekday - from.weekDay() + 7) % 7;
+        int days = (weekday - from.dayOfWeek() + 7) % 7;
         if (days == 0 && ms <= fromMs)
             days = 7;
         return days > 0 ? cand.addDays(days).toMSecsSinceEpoch() : ms;
@@ -4898,7 +5222,7 @@ long long JZChatModule::nextScheduleRunMs(const std::string &specJson, long long
 
     if (kind == "once")
     {
-        const long long atMs = (long long)spec.get("atMs", (Json::Int64)0).asInt64();
+        const int64_t atMs = (int64_t)spec.get("atMs", (Json::Int64)0).asInt64();
         if (atMs <= 0)
         {
             error = "once 缺少 atMs(epoch 毫秒)";
@@ -4957,14 +5281,14 @@ void JZChatModule::runDueSchedules()
 {
     if (!m_ctx->chat || !m_ctx->cliLink)
         return;
-    const long long now = (long long)JZDateTime::currentMSecsSinceEpoch();
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     // 一次最多 8 条: 服务停机一天后重启, 不能一口气把几十条计划全补跑一遍。
     vector<JZChatSchedule> due = m_ctx->chat->listDueSchedules(now, 8);
     for (size_t i = 0; i < due.size(); ++i)
         fireSchedule(due[i], now);
 }
 
-void JZChatModule::fireSchedule(JZChatSchedule &sch, long long nowMs)
+void JZChatModule::fireSchedule(JZChatSchedule &sch, int64_t nowMs)
 {
     Json::Value spec;
     if (!parseJsonText(sch.specJson, spec) || !spec.isObject())
@@ -4979,7 +5303,7 @@ void JZChatModule::fireSchedule(JZChatSchedule &sch, long long nowMs)
 
     // 先算下次触发(一次性任务跑完即 nextRun=0); 后面任何一次跳过都写这一份。
     string specError;
-    const long long nextRun = once ? 0 : JZChatModule::nextScheduleRunMs(sch.specJson, nowMs, specError);
+    const int64_t nextRun = once ? 0 : JZChatModule::nextScheduleRunMs(sch.specJson, nowMs, specError);
     if (!once && nextRun <= 0)
     {
         m_ctx->chat->setScheduleEnabled(sch.id, false);
@@ -5120,7 +5444,7 @@ void JZChatModule::fireSchedule(JZChatSchedule &sch, long long nowMs)
         st.ctxId = ctxId;
         st.taskId = taskId;
         st.lastMsgSeq = chatLastDispatchSeq(sch.channelId, sch.userId);
-        st.updatedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+        st.updatedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         string base;
         int ep = 1;
         chatCtxParseEpoch(ctxId, base, ep);
@@ -5136,7 +5460,7 @@ void JZChatModule::fireSchedule(JZChatSchedule &sch, long long nowMs)
     run.botKey = sch.userId;
     run.agentId = b.agentId;
     run.botName = b.name;
-    run.startedAt = (long long)JZDateTime::currentMSecsSinceEpoch();
+    run.startedAt = (int64_t)JZDateTime::currentMSecsSinceEpoch();
     m_chatRuns[taskId] = run;
 
     chatTyping(spaceId, sch.channelId, sch.userId, run.botName, true);
@@ -5207,10 +5531,10 @@ void JZChatModule::onApiAdminSchedules(JZHttpServerClient *client, const JZHttpR
         const bool enabled = body.get("enabled", !s.enabled).asBool();
         // 停用再启用: 到点时刻若已过去, 从"现在"重新算一次, 避免一启用就补跑旧时刻。
         if (enabled && s.nextRunMs > 0 &&
-            s.nextRunMs <= (long long)JZDateTime::currentMSecsSinceEpoch())
+            s.nextRunMs <= (int64_t)JZDateTime::currentMSecsSinceEpoch())
         {
             string err;
-            const long long next =
+            const int64_t next =
                 JZChatModule::nextScheduleRunMs(s.specJson, JZDateTime::currentMSecsSinceEpoch(), err);
             s.nextRunMs = next > 0 ? next : 0;
             m_ctx->chat->updateSchedule(s);
@@ -5234,7 +5558,7 @@ void JZChatModule::onApiAdminSchedules(JZHttpServerClient *client, const JZHttpR
         }
         // "立即执行" = 把下次触发时刻改成现在, 交给 5s 巡检走同一条触发路径
         // (不在这里直接派活: 校验/失败处理/留痕只有一份)。
-        s.nextRunMs = (long long)JZDateTime::currentMSecsSinceEpoch();
+        s.nextRunMs = (int64_t)JZDateTime::currentMSecsSinceEpoch();
         s.enabled = true;
         m_ctx->chat->updateSchedule(s);
         Json::Value j(Json::objectValue);
@@ -5314,8 +5638,8 @@ void JZChatModule::onApiAdminSchedules(JZHttpServerClient *client, const JZHttpR
         return;
     }
     string specError;
-    const long long next = JZChatModule::nextScheduleRunMs(toJsonLine(spec),
-                                             (long long)JZDateTime::currentMSecsSinceEpoch(),
+    const int64_t next = JZChatModule::nextScheduleRunMs(toJsonLine(spec),
+                                             (int64_t)JZDateTime::currentMSecsSinceEpoch(),
                                              specError);
     if (next <= 0)
     {

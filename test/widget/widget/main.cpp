@@ -13,7 +13,7 @@ extern int runSleepBench(int argc, char** argv);
 extern int runGestureCheck();     // gesture_check.cpp: 手势分发自检(不需要平台识别器)
 extern int runPixmapCheck();      // pixmap_check.cpp: JZPixmap 往返自检(只走公开 API)
 
-int app_main(int argc, char* argv[])
+int runGuiApp(int argc, char* argv[])
 {
     JZApplication app;
 
@@ -49,5 +49,5 @@ int main(int argc, char* argv[])
         if (std::strcmp(argv[i], "--pixmap-check") == 0)
             return runPixmapCheck();
     }
-    return app_main(argc, argv);
+    return runGuiApp(argc, argv);
 }

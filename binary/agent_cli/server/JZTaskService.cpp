@@ -45,20 +45,15 @@ static bool isWorkingState(const string &s)
            s == "TASK_STATE_INPUT_REQUIRED" || s == "TASK_STATE_AUTH_REQUIRED";
 }
 
-static string isoTime(long long ms)
+// ⚠ 这份 isoTime 与 JZAgentCliServer.cpp 里那份**逐字相同**, 但本文件里
+//   一处都没调用(死代码) —— 留着的唯一理由是"哪天 TaskService 要自己出时间戳
+//   就不用再写一遍"。收口时没删它, 只是把实现换成走 JZDateTime 的 UTC 档。
+static string isoTime(int64_t ms)
 {
     if (ms <= 0)
         return string();
-    time_t sec = (time_t)(ms / 1000);
-    tm tmv;
-#ifdef _WIN32
-    gmtime_s(&tmv, &sec);
-#else
-    gmtime_r(&sec, &tmv);
-#endif
-    char buf[32];
-    strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tmv);
-    return string(buf);
+    return JZDateTime::fromMSecsSinceEpoch(ms, JZTimeZone::utc())
+               .toString("yyyy-MM-ddTHH:mm:ss") + "Z";
 }
 
 // 一页事件的起点: 末端 limit 条, 不再往前对齐到 user_msg。
@@ -240,6 +235,8 @@ static bool buildTaskSubmitPack(const string &taskId, const Json::Value &cliBody
         js.readMemberDefault("groupContext", submit.body.groupContext, string());
         js.readMemberDefault("compress_only", submit.body.compress_only, false);
         js.readMemberDefault("contextHash", submit.body.contextHash, string());
+        js.readMemberDefault("contextId", submit.body.contextId, string());
+        js.readMemberDefault("contextIncremental", submit.body.contextIncremental, false);
         if (body["images"].isArray())
             for (Json::ArrayIndex i = 0; i < body["images"].size(); ++i)
                 submit.body.images.push_back(body["images"][i].asString());
@@ -608,14 +605,14 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
             if (dur > 0)
                 snprintf(durBuf, sizeof(durBuf), ", 时长 %.1f 秒", dur);
             char sizeBuf[64] = {0};
-            const long long sz = a.get("size", (Json::Int64)0).asInt64();
+            const int64_t sz = a.get("size", (Json::Int64)0).asInt64();
             if (sz > 0)
                 snprintf(sizeBuf, sizeof(sizeBuf), ", %.1f MB", (double)sz / (1024.0 * 1024.0));
             mediaBlock += "\n  " + to_string((int)i + 1) + ". " + label + ": " +
                           a.get("path", "").asString() +
                           " (" + a.get("mime", "").asString() + durBuf + sizeBuf + ")";
         }
-        mediaBlock += "\n需要内容时请自己用工具获取(公共空间 space=public, 例如 file_sync pull 下来再分析),"
+        mediaBlock += "\n需要内容时请自己用工具获取(公共空间: file_sync pull 下来再分析),"
                       " 不要凭空猜测里面有什么。";
         prompt += mediaBlock;
     }
@@ -819,12 +816,20 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
         }
     }
 
-    // 续会话: 这条会话的对话快照(没有 = 新会话)。cli 端一次性任务对象, 必须显式带过去。
+    // 续会话: 增量优先 —— 有 contextId 且有指纹时先只下发指纹, cli 查本地缓存,
+    // 命中就省掉 server 读全量 bin + 序列化 + 大包下发; 未命中/校验不过由 cli 回
+    // contextMiss, server 再全量推一次(onHubContextMiss)。
     // 读出来先过单包预算: 超限就在应用层裁历史, 不让 formatPacket 撞 FATAL。
     JZAgentCliServer::TaskRecord *recCtx = m_ctx->cliLink->findTask(taskId);
+    const string ctxId = recCtx ? recCtx->contextId : string();
+    const string expectedHash = ctxId.empty() ? string() : m_ctx->cliLink->loadContextHash(ctxId);
+    const bool incremental = !ctxId.empty() && !expectedHash.empty();
+    cliBody["contextId"] = ctxId;
+    cliBody["contextHash"] = expectedHash;
+    cliBody["contextIncremental"] = incremental;
     Json::Value submitCtx;
-    if (recCtx)
-        submitCtx = taskContextToJson(m_ctx->cliLink->loadContextFile(recCtx->contextId));
+    if (recCtx && !incremental)
+        submitCtx = taskContextToJson(m_ctx->cliLink->loadContextFile(ctxId));
     // 压缩只影响"发给模型的这一段": 取上下文时从最后一条 summary 开始截。
     trimHistoryToLastSummary(submitCtx);
     // 号池借号: 把这次任务要用的端点/token/能力塞进 cliBody["llm"]。
@@ -860,12 +865,29 @@ int JZTaskService::submitTask(const Json::Value &body, JZHttpServerClient *waite
         m_ctx->taskWaiters[taskId] = pending;
     }
 
+    // 评审子任务(origin=verify)**不派发**: 它的执行体是 cli 进程内的 goal agent
+    // (JZAgentCliTask::m_verifyAgent), server 这边只负责"给个 taskId + 落记录 + 回 ack"。
+    // 派下去会让 cli 把它当成一条普通任务(建任务对象 + setTaskId), 于是 m_taskId 变成子任务 id,
+    // 下一轮 requestVerifyTask 就把上一条子任务当父任务传上来 —— ctx 永远复用不上。
+    // 在线表的 busy/taskId 同理不能改(那台 cli 正在跑的是主任务, 不是这条子任务)。
+    if (origin == "verify")
+    {
+        ack = m_ctx->cliLink->taskJson(*m_ctx->cliLink->findTask(taskId));
+        return 202;
+    }
+
     agent->busy = true;
     agent->taskId = taskId;
     agent->round = 0;
 
+    // 增量提交暂存 cliBody(含借号结果): cli 回 contextMiss 时补齐全量 context 重发,
+    // 不重复借号/落记录。全量提交不需要暂存。
+    if (incremental)
+        m_pendingIncremental[taskId] = cliBody;
+
     m_ctx->cliLink->sendPack(conn, &submit);
-    jzInfo().noquote().nospace() << "任务下发: " << taskId << " -> " << agentId;
+    jzInfo().noquote().nospace() << "任务下发" << (incremental ? "(增量)" : "") << ": "
+                                 << taskId << " -> " << agentId;
 
     ack = m_ctx->cliLink->taskJson(*m_ctx->cliLink->findTask(taskId));   // SendMessage 的回包就是一个 Task
     return waiter ? 200 : 202;
@@ -875,6 +897,311 @@ int JZTaskService::submitTaskForTool(const Json::Value &body, Json::Value &ack, 
 {
     // server_* 工具派出去的活: 记成 agent 来源, 不等回包。
     return submitTask(body, nullptr, ack, error, kOriginAgent);
+}
+
+// ---------------------------------------------------------------------------
+// 子任务(唯一入口): 把一条任务交给**另一条任务链**去做, 结果异步回收。
+//
+// 两种子任务走同一条路(差别只在 spec 的几个字段):
+//   · 评审子任务(Goal/LLM 验证): origin="verify", reusable=true, verifyMode="llm"
+//       —— cli 的 goal agent 用它自己的上下文评测, 结论回喂主任务;
+//   · bot 互派(call_bot):       origin="chat",  wakeup=true, botKey=目标 bot
+//       —— 子任务终态后把回复回喂父 bot, 由它再走一轮。
+// 共同点: 独立工作区(project) + 独立上下文(contextId) + 独立任务记录 + 终态回收。
+// 这里只负责"组 body + 下发"; 群聊留痕 / typing / 健康状态这些**群专属**的收尾
+// 仍留在 JZChatModule(见 onCliBotCallReq), 它们不属于任务链路本身。
+// ---------------------------------------------------------------------------
+int JZTaskService::submitChild(const JZChildSpec &spec, const Json::Value &extraBody,
+                               Json::Value &ack, string &error)
+{
+    if (spec.parentTaskId.empty())
+    {
+        error = "缺少父任务";
+        return 400;
+    }
+    JZAgentCliServer::TaskRecord *parent = m_ctx->cliLink->findTask(spec.parentTaskId);
+    if (!parent)
+    {
+        error = "父任务不存在或已过期";
+        return 404;
+    }
+
+    // 目标 cli: 没指定就跟着父任务(跨 cli 本来就支持 —— agentId 不同而已)
+    string agentId = spec.agentId.empty() ? parent->agentId : spec.agentId;
+    if (agentId.empty())
+    {
+        error = "缺少 agentId(父任务也没登记)";
+        return 400;
+    }
+    const uint64_t conn = m_ctx->cliLink->connOf(agentId);
+    if (conn == 0)
+    {
+        error = "没有在线的 agent: " + agentId;
+        ack["online"] = Json::Value(Json::arrayValue);
+        return 404;
+    }
+
+    // "接着说": 调用方复用某条已有记录(群聊链: 同一个 bot 的 taskId 链接着说)时给
+    // contTaskId —— submitTask 会走 recordContinue 分支, 它自己校验状态/上下文。
+    const string contTaskId = spec.contTaskId;
+
+    // 组 submitTask 的 body(A2A 形状), 然后走同一个 submitTask。
+    Json::Value body(Json::objectValue);
+    body["agentId"] = agentId;
+    body["message"] = Json::Value(Json::objectValue);
+    body["message"]["parts"] = Json::Value(Json::arrayValue);
+    {
+        Json::Value part(Json::objectValue);
+        part["text"] = spec.prompt;
+        body["message"]["parts"].append(part);
+    }
+    // 上下文: 子任务有**自己**的上下文(不污染父任务的会话)。
+    //   · verify: 同一个父任务的评审子任务**复用同一个 ctx** —— goal agent 是跨轮保留的
+    //     (它的历史一轮一轮往上长), 每轮新建 ctx 会让上一轮的评测依据丢掉。
+    //     首次为空时先按 ctx-<子任务id> 占位, 真 id 在 submitTask 之后回填到父任务上
+    //     (见下面 verifyContextId 那段), 之后每轮都显式带它。
+    //   · 派活(call_bot): 上下文由调用方给(群聊链的 chatContextIdFor)。
+    //   · 都没给: 留空, submitTask 按 ctx-<taskId> 兜底(一条记录一个上下文)。
+    if (!spec.contextId.empty())
+        body["contextId"] = spec.contextId;
+    else if (spec.origin == "verify" && !parent->verifyContextId.empty())
+        body["contextId"] = parent->verifyContextId;
+    body["submitter"] = spec.submitter.empty() ? parent->submitterId : spec.submitter;
+    // 工作区: 子任务有**自己**的目录(spec.rootDir / bot.dir); 没给就用父任务那份。
+    body["project"] = spec.rootDir.empty() ? parent->project : spec.rootDir;
+    if (!spec.botKey.empty())
+        body["botKey"] = spec.botKey;
+    if (!spec.verifyMode.empty())
+        body["verifyMode"] = spec.verifyMode;
+    if (spec.lastMsgSeq > 0)
+        body["lastMsgSeq"] = (Json::Int64)spec.lastMsgSeq;
+    // 复用一条已有记录(群聊链: 同一个 bot 的 taskId 链接着说): 交给 submitTask 的
+    // "接着说"分支, 它自己校验状态/上下文。
+    if (!contTaskId.empty())
+        body["taskId"] = contTaskId;
+    // 群聊来源的子任务要带群位置/背景(channelId / groupContext)与 bot 定义(bot / botConfig):
+    // 这些由 chat 域塞进 extraBody —— 子任务链路本身不该认识"群"这个概念。
+    if (extraBody.isObject())
+    {
+        const Json::Value::Members keys = extraBody.getMemberNames();
+        for (size_t i = 0; i < keys.size(); ++i)
+            body[keys[i]] = extraBody[keys[i]];
+    }
+
+    // ---- 下发 ----
+    // 新建时 submitTask 自己分配 taskId(见它里面 m_taskSeq/m_childSeq 那段);
+    // 接着说(contTaskId 非空)时它走 recordContinue 分支。两种都由它负责。
+    const int code = submitTask(body, nullptr, ack, error,
+                                spec.origin.empty() ? string(kOriginAgent) : spec.origin,
+                                spec.parentTaskId);
+    if (code < 400 && spec.origin == "verify")
+    {
+        // 评审子任务: 主任务记下它, 前端「验证中」据此跳转到 goal 的独立上下文。
+        // taskId 由 ack 带回(submitTask 分配的那个); 直接进执行态(不经过 cli 派发)。
+        const string childTaskId = ack.get("id", "").asString();
+        // ⚠ 重新查一次父任务: submitTask 里 recordCreate 是 `m_tasks[id] = r` 整条赋值,
+        //   拿着旧指针写进去的字段可能已经被冲掉 —— 写之前重查一次更稳。
+        JZAgentCliServer::TaskRecord *p = m_ctx->cliLink->findTask(spec.parentTaskId);
+        if (JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(childTaskId))
+        {
+            rec->state = kStateWorking;   // 不经过 cli 派发, 直接进执行态
+            m_ctx->cliLink->saveTaskRecord(*rec);
+            // 首次评审: 把这条子任务的 ctx 记在父任务上, 之后每轮都用它 ——
+            // goal agent 跨轮保留历史, 换 ctx 就等于把上一轮的评测依据丢了。
+            if (p && p->verifyContextId.empty() && !rec->contextId.empty())
+            {
+                p->verifyContextId = rec->contextId;
+                m_ctx->cliLink->saveTaskRecord(*p);
+            }
+        }
+        if (p)
+        {
+            p->verifyTaskId = childTaskId;
+            m_ctx->cliLink->saveTaskRecord(*p);
+        }
+    }
+    return code;
+}
+
+// ---------------------------------------------------------------------------
+// 子任务终态回收(统一表): 把子任务的结果回喂父任务。
+//
+// 现在只有 bot 互派(origin=chat)会回喂 —— 评审子任务(origin=verify)的结论走
+// 另一条路(goal agent 的 evaluate 回调), 这里只处理"派出去的活"。
+// 幂等: 同一个子任务只回喂一次(它可能先后收到 end/fail 两条终态);
+// 父 bot 还在收尾(秒级子任务常见)时进重试队列, 5s 巡检再试(见 retryChildWakes)。
+// 原先这段在 JZChatModule::chatWakeParent —— 搬过来是因为"回收"属于任务链路,
+// 不该只认群聊; 群专属的收尾(ChatRun / typing)在这里照样做, 走 m_srv->chat()。
+// ---------------------------------------------------------------------------
+void JZTaskService::wakeParentOf(const string &childTaskId)
+{
+    if (childTaskId.empty())
+        return;
+    if (m_childWoken.count(childTaskId))
+    {
+        m_childWakes.erase(childTaskId);
+        return;
+    }
+    JZAgentCliServer::TaskRecord *child = m_ctx->cliLink->findTask(childTaskId);
+    if (!child || child->parentTaskId.empty())
+        return;   // 不是子任务
+    if (isWorkingState(child->state))
+    {
+        m_childWakes.erase(childTaskId);
+        return;   // 还没跑完
+    }
+
+    JZAgentCliServer::TaskRecord *parent = m_ctx->cliLink->findTask(child->parentTaskId);
+    if (!parent || !parent->billing.isObject())
+    {
+        m_childWoken.insert(childTaskId);
+        m_childWakes.erase(childTaskId);
+        return;
+    }
+    if (parent->state != kStateCompleted)
+    {
+        // 父任务被取消/失败/超时: 没有"接着干"的人了, 回执丢掉(任务记录里仍能追溯到)。
+        m_childWoken.insert(childTaskId);
+        m_childWakes.erase(childTaskId);
+        jzInfo().noquote() << "子任务回执丢弃(父任务未正常完成):" << childTaskId;
+        return;
+    }
+    const string channelId = parent->billing.get("channelId", "").asString();
+    const string parentBotKey = parent->billing.get("botKey", "").asString();
+    const string spaceId = m_srv->chat()->chatSpaceOfChannel(channelId);
+    if (channelId.empty() || parentBotKey.empty() || spaceId.empty())
+    {
+        m_childWoken.insert(childTaskId);
+        m_childWakes.erase(childTaskId);
+        return;
+    }
+    Json::Value bot;
+    string aid, bid;
+    if (!m_srv->chat()->findBot(parentBotKey, bot, aid, bid))
+    {
+        m_childWoken.insert(childTaskId);
+        m_childWakes.erase(childTaskId);
+        return;
+    }
+
+    const bool ok = (child->state == kStateCompleted);
+    string text = m_srv->chat()->chatTaskReplyText(childTaskId);
+    if (text.empty())
+        text = ok ? "(它没有给出文字回复)"
+                  : ("失败: " + (child->error.empty() ? string("未知原因") : child->error));
+    if (text.size() > 8000)
+        text = text.substr(0, 8000) + "\n…(已截断)";
+    string childBotName = child->billing.isObject()
+                              ? child->billing.get("botKey", "").asString()
+                              : string();
+    {
+        Json::Value cbot;
+        string caid, cbid;
+        if (m_srv->chat()->findBot(childBotName, cbot, caid, cbid))
+            childBotName = cbot.get("name", childBotName).asString();
+    }
+
+    string prompt;
+    prompt += "你交给「" + childBotName + "」的事已经结束（子任务 " + childTaskId + "，";
+    prompt += ok ? "成功）。\n" : "失败）。\n";
+    prompt += ok ? "它的回复是:\n" : "它的错误信息是:\n";
+    prompt += text + "\n";
+    prompt += "这是子任务的回执（不是用户在说话）。请据此继续：需要就在群里给用户一个交代，"
+              "不要在群里整段复述它的回复，摘要即可；已经完成就正常收尾。";
+
+    JZChildSpec spec;
+    spec.parentTaskId = child->parentTaskId;
+    spec.agentId = aid;
+    spec.origin = "chat";
+    spec.prompt = prompt;
+    spec.submitter = parent->submitterId;
+    spec.contextId = parent->contextId;
+    spec.rootDir = m_srv->chat()->botWorkspaceOf(aid, bot.get("dir", "").asString());
+    spec.botKey = parentBotKey;
+    spec.contTaskId = child->parentTaskId;   // 回喂 = 父任务那一轮(接着说)
+    Json::Value extra(Json::objectValue);
+    extra["channelId"] = channelId;
+    extra["groupContext"] = m_srv->chat()->chatGroupPreamble(channelId, bid);
+    extra["origin"] = "chat";
+    extra["wakeup"] = true;
+
+    Json::Value childAck;
+    string error;
+    const int code = submitChild(spec, extra, childAck, error);
+    if (code >= 400)
+    {
+        // 父 bot 可能还在收尾(子任务秒级完成): 5s 巡检重试, 最多约 1 分钟
+        ChildWakeup &w = m_childWakes[childTaskId];
+        if (++w.tries <= 20)
+        {
+            w.nextMs = (int64_t)JZDateTime::currentMSecsSinceEpoch() + 3000;
+            return;
+        }
+        m_childWakes.erase(childTaskId);
+        m_childWoken.insert(childTaskId);
+        jzWarning().noquote() << "子任务回执送不回父 bot:" << childTaskId
+                              << " " << error.c_str();
+        return;
+    }
+    m_childWakes.erase(childTaskId);
+    m_childWoken.insert(childTaskId);
+
+    // 父 bot 这一轮回复同样要回显到群聊: 和派活时一样开一个 ChatRun
+    m_srv->chat()->chatOpenRun(child->parentTaskId, channelId, spaceId, parentBotKey,
+                               aid, bot.get("name", parentBotKey).asString());
+
+    m_srv->chat()->chatTyping(spaceId, channelId, parentBotKey,
+                              bot.get("name", parentBotKey).asString(), true);
+    m_srv->chat()->chatPushBotStates(spaceId);
+    jzInfo().noquote().nospace() << "子任务回执 -> 父 bot: " << childTaskId << " -> "
+                                 << child->parentTaskId;
+}
+
+void JZTaskService::retryChildWakes()
+{
+    if (m_childWakes.empty())
+        return;
+    const int64_t now = (int64_t)JZDateTime::currentMSecsSinceEpoch();
+    vector<string> due;
+    for (auto &kv : m_childWakes)
+        if (kv.second.nextMs <= now)
+            due.push_back(kv.first);
+    for (size_t i = 0; i < due.size(); ++i)
+        wakeParentOf(due[i]);   // 内部再判状态/重建 body, 失败自己续期
+}
+
+void JZTaskService::onHubContextMiss(const std::string &taskId)
+{
+    // cli 增量上下文未命中(本地缓存缺失/指纹不符): 用暂存的 cliBody 补齐全量 context 重发一次。
+    // 不重复借号、不重复落记录、不动 taskWaiters —— 这些在首次增量提交时已就绪。
+    auto it = m_pendingIncremental.find(taskId);
+    if (it == m_pendingIncremental.end())
+        return;   // 没有暂存(非增量提交 / 已重发过 / 任务已结束)
+    Json::Value cliBody = it->second;
+    m_pendingIncremental.erase(it);
+
+    JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(taskId);
+    if (!rec)
+        return;
+    const uint64_t conn = m_ctx->cliLink->connOf(rec->agentId);
+    if (!conn)
+        return;   // agent 已掉线: 任务会由掉线收尾判死
+
+    Json::Value submitCtx = taskContextToJson(m_ctx->cliLink->loadContextFile(rec->contextId));
+    trimHistoryToLastSummary(submitCtx);
+    cliBody["contextIncremental"] = false;
+    string error;
+    JZHubPackTaskSubmit submit;
+    if (!fitTaskSubmitContext(submitCtx, cliBody, taskId, submit, error))
+    {
+        error = "任务 " + taskId + ": " + error;
+        m_ctx->cliLink->recordFail(taskId, kStateFailed, error);
+        releaseTaskAccount(taskId);
+        jzWarning().noquote() << "增量回退全量失败: " << error.c_str();
+        return;
+    }
+    m_ctx->cliLink->sendPack(conn, &submit);
+    jzInfo().noquote().nospace() << "增量未命中, 全量重发: " << taskId << " -> " << rec->agentId;
 }
 
 Json::Value JZTaskService::snapshotTask(const string &taskId) const
@@ -891,6 +1218,7 @@ Json::Value JZTaskService::snapshotTask(const string &taskId) const
 void JZTaskService::onCliTaskEnd(const std::string &taskId, const Json::Value &result)
 {
     // 记录/计费/终态已由 cli 通信类落好; 这里做 SSE 终态 + 群聊回帖 + 挂起请求回包。
+    m_pendingIncremental.erase(taskId);
     settleTaskAccount(taskId);   // 号池: 成本/成败回填(要在 billing 算完之后)
     JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(taskId);
     if (rec)
@@ -907,8 +1235,8 @@ void JZTaskService::onCliTaskEnd(const std::string &taskId, const Json::Value &r
     }
     // 群聊派出去的活: 把累积的 reply 落成一条 bot 消息(不在这里就永远只在 typing)
     m_srv->chat()->chatFinishRun(taskId);
-    // 这条是 bot 互派的子任务 -> 让父 bot 接着走一轮(异步回收端)
-    m_srv->chat()->chatWakeParent(taskId);
+    // 子任务(评审 / bot 互派)到终态 -> 把结果回喂父任务(统一回收端)
+    wakeParentOf(taskId);
 
     // 先把同步等待方摘下来, 并抓一份"这一轮终态"的快照 —— 下面的补录会把同一个 taskId
     // 接着开成新一轮(recordContinue), 再拿 rec 现算就把回包状态写成 SUBMITTED 了。
@@ -931,6 +1259,8 @@ void JZTaskService::onCliTaskEnd(const std::string &taskId, const Json::Value &r
     }
 
     // 同步等待方拿到的也是 A2A Task, 与 GetTask / SubscribeToTask 同一形状
+    if (pt.client && pt.client->reqTimer())
+        pt.client->reqTimer()->mark("wait_cli");
     respondJsonAsync(pt.client, 200, doneJson, pt.acceptEncoding);
     jzInfo().noquote().nospace() << "任务完成: " << taskId << "  agent=" << pt.agentId
                                  << "  state=" << (rec ? rec->state : string(kStateUnknown));
@@ -940,6 +1270,7 @@ void JZTaskService::onCliTaskFailed(const std::string &taskId, const std::string
                                     const std::string &error)
 {
     // 失败记录已由 cli 通信类落好; 这里只推 SSE 终态 + 补竞态窗口漏掉的插队消息。
+    m_pendingIncremental.erase(taskId);
     settleTaskAccount(taskId);   // 号池: 失败/超时也要结算(该冷却的冷却)
     JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(taskId);
     if (rec)
@@ -952,7 +1283,7 @@ void JZTaskService::onCliTaskFailed(const std::string &taskId, const std::string
     }
     m_srv->chat()->flushTaskMissInputs(taskId);
     // 子任务失败/超时同样要回执给父 bot(否则父 bot 会永远等一个它不知道的死活)
-    m_srv->chat()->chatWakeParent(taskId);
+    wakeParentOf(taskId);
 }
 
 void JZTaskService::onCliTaskEvent(const std::string &taskId, const std::string &type,
@@ -979,6 +1310,15 @@ void JZTaskService::onCliTaskEvent(const std::string &taskId, const std::string 
 
 void JZTaskService::failPendingTasksOf(const std::string &agentId, const std::string &error)
 {
+    // 掉线 agent 名下暂存的增量提交一并清掉, 避免泄漏
+    for (auto it = m_pendingIncremental.begin(); it != m_pendingIncremental.end(); )
+    {
+        JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(it->first);
+        if (!rec || rec->agentId == agentId)
+            it = m_pendingIncremental.erase(it);
+        else
+            ++it;
+    }
     for (auto it = m_ctx->taskWaiters.begin(); it != m_ctx->taskWaiters.end(); )
     {
         if (it->second.agentId != agentId)
@@ -992,6 +1332,8 @@ void JZTaskService::failPendingTasksOf(const std::string &agentId, const std::st
         // 对提交方是 502; 历史必须保留"结果未知"
         m_ctx->cliLink->recordFail(pt.taskId, kStateUnknown, error);
         JZAgentCliServer::TaskRecord *rec = m_ctx->cliLink->findTask(pt.taskId);
+        if (pt.client && pt.client->reqTimer())
+            pt.client->reqTimer()->mark("wait_cli");
         respondJsonAsync(pt.client, 502,
                          rec ? m_ctx->cliLink->taskJson(*rec) : Json::Value(Json::objectValue),
                          pt.acceptEncoding);
@@ -1029,7 +1371,7 @@ void JZTaskService::reapStuckTasks()
     }
 
     // bot 互派: 子任务结束时父 bot 还在收尾(常见于秒级子任务)的重试队列
-    m_srv->chat()->chatRetryBotWakes();
+    retryChildWakes();
 }
 
 // ---------------------------------------------------------------------------
@@ -1043,7 +1385,7 @@ Json::Value JZTaskService::agentCardJson(const string &id) const
     Json::Value card(Json::objectValue);
     string name = id, version = "?", rootDir, modelName, description = "JZAgent 远端执行体";
     bool online = false, builtin = false, busy = false;
-    long long firstSeen = 0, lastSeen = 0;
+    int64_t firstSeen = 0, lastSeen = 0;
     int connects = 0, round = 0;
     string taskId;
     std::vector<jz_hub::NodeInfo> onlineNodes;
@@ -1482,7 +1824,9 @@ void JZTaskService::onApiTaskDetail(JZHttpServerClient *client, const JZHttpRequ
         return;
     }
     SlowReqGuard slow("api/tasks/detail");
+    JZHttpReqTimer *tm = client->reqTimer();
     m_ctx->cliLink->ensureTaskDetail(*r);
+    if (tm) tm->mark("ensureDetail");
     // 历史结束在 error 的任务不能显示"已完成"(老记录在这里一次性纠正并落盘)。
     if (r->state == kStateCompleted)
     {
@@ -1498,7 +1842,9 @@ void JZTaskService::onApiTaskDetail(JZHttpServerClient *client, const JZHttpRequ
     }
     // 不落段: 正在攒的 thinking/reply 以 metadata.open 的形式带给网页(它按实时缓冲接着显示),
     // 落成事件会让同一段内容出现两个 id, 收尾时反而覆盖。
-    respondJson(client, req, 200, m_ctx->cliLink->taskJson(*r));
+    const Json::Value j = m_ctx->cliLink->taskJson(*r);
+    if (tm) tm->mark("taskJson");
+    respondJsonPooled(m_ctx->threadPool, client, req.header("Accept-Encoding"), 200, j);
 }
 
 void JZTaskService::onApiTaskCancel(JZHttpServerClient *client, const JZHttpRequest &req)
@@ -1706,7 +2052,7 @@ void JZTaskService::onApiTaskEvents(JZHttpServerClient *client, const JZHttpRequ
         out["end"] = lastSeq;
         out["total"] = (int)total;
         out["hasMore"] = lastSeq < (r->eventSeq ? r->eventSeq : lastSeq);
-        respondJson(client, req, 200, out);
+        respondJsonPooled(m_ctx->threadPool, client, req.header("Accept-Encoding"), 200, out);
         return;
     }
 
@@ -1721,7 +2067,7 @@ void JZTaskService::onApiTaskEvents(JZHttpServerClient *client, const JZHttpRequ
     out["end"] = (int)end;
     out["total"] = (int)total;
     out["hasMore"] = begin > 0;
-    respondJson(client, req, 200, out);
+    respondJsonPooled(m_ctx->threadPool, client, req.header("Accept-Encoding"), 200, out);
 }
 
 // A2A SubscribeToTask: 首帧必发当前 Task 快照, 之后逐帧推状态/产物事件, 终态关流。

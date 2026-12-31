@@ -167,13 +167,13 @@ JZByteArray audioTrans(const JZByteArrayView &input,
     };
 
     // ---- 3) 重采样(线性插值) + 声道映射 ----
-    const long long outFramesLL = llround(static_cast<double>(inFrames) * outRate / inRate);
-    const int outFrames = static_cast<int>(std::max(0LL, outFramesLL));
+    const int64_t outFramesLL = llround(static_cast<double>(inFrames) * outRate / inRate);
+    const int outFrames = static_cast<int>(std::max<int64_t>(0, outFramesLL));
     if (outFrames <= 0)
         return JZByteArray();
 
     // 输出字节数上限保护 (JZByteArray 的长度是 int)
-    const long long outBytesLL = static_cast<long long>(outFrames) * outBps * outCh;
+    const int64_t outBytesLL = static_cast<int64_t>(outFrames) * outBps * outCh;
     if (outBytesLL > INT_MAX)
         return JZByteArray();
 

@@ -276,6 +276,8 @@ void operator>>(JZJsonStream &s, JZCliBotConfig &v)
         if (!s.isError())
             v.memoryOverride = on ? 1 : 0;
     }
+    // 前台接待 bot: 只做路由(不挂终端/文件/联网工具), 要动手的活交给 call_bot
+    s.readMemberDefault("routeOnly", v.routeOnly, false);
 }
 
 // 数组里的一项(如 mcp.servers[2]): 出错时把下标前缀拼进中文错误
@@ -564,7 +566,17 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         cfg.flag("network.enabled", config.allowNetworkTools);
         config.hasNetworkTools = true;
     }
+    // web_search 额度: 一次用户请求(一次 runTask)最多搜几次。默认 10; 写 0 或负数 = 不限流。
+    //   计数在 JZWebSearchTool 里(每次 call 计 1, 多源回退算一次), 每次 runTask 复位。
+    if (cfg.has("network.maxSearchUses"))
+        cfg.i32("network.maxSearchUses", config.webSearchMaxUses);
     cfg.str("network.searchUrl", config.webSearchUrl);
+    cfg.str("network.searchType", config.webSearchType);
+    cfg.str("network.searchToken", config.webSearchToken);
+    // 独立运行(非 managed)的老配置只写了 network.searchUrl 时补默认 type,
+    // 保证策略工厂 type 必填的约束下仍能启动。
+    if (!config.webSearchUrl.empty() && config.webSearchType.empty())
+        config.webSearchType = "selfhosted";
     cfg.str("network.proxyUrl", config.proxyUrl);
 
     // mcp(连外部 MCP 服务器: 远端工具挂进本 agent; 字段说明见 JZAgentCli.h 的 JZCliMcpServer)
@@ -758,7 +770,7 @@ static const char *kDefaultConfigJson = R"json({
     "llm": {
         "models":           [],
         "netTimeoutMs":     120000,
-        "maxRounds":        100,
+        "maxRounds":        200,
         "maxTokens":        8192,
         "maxRetries":       10,
         "maxFixRetries":    2,
@@ -817,6 +829,7 @@ static const char *kDefaultConfigJson = R"json({
 
     "network": {
         "enabled":          true,
+        "maxSearchUses":    10,
         "searchUrl":        "",
         "proxyUrl":         ""
     },

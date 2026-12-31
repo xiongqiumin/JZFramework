@@ -208,7 +208,7 @@ install(TARGETS JZFramework
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib)
 
-# JZAppMain: Windows GUI 入口适配库 (WinMain -> app_main), 消费方 WIN32 exe 需要链接。
+# JZAppMain: Windows GUI 入口适配库 (WinMain -> main), 消费方 WIN32 exe 需要链接。
 # 该 target 无 DEBUG_POSTFIX, Debug/Release 同名, 按配置分子目录避免覆盖。
 if(WIN32 AND TARGET JZAppMain)
     install(TARGETS JZAppMain ARCHIVE DESTINATION "lib/$<CONFIG>")

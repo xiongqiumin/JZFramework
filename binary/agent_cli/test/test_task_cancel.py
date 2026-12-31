@@ -19,11 +19,11 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sim_client  # noqa: E402
 from test_remote_ssh_nodes import (  # noqa: E402
-    HUB_TOKEN, MockLlm, free_port, fwd, http_json, init_admin, kill_all, log, login_admin,
+    HUB_TOKEN, MockLlm, client_of, free_port, fwd, init_admin, kill_all, log, login_admin,
     register_cli, set_cli_nodes, set_cli_token, start_proc, wait_server_agent,
     wait_server_nodes_online, wait_tcp, write_json,
 )
@@ -48,8 +48,9 @@ class QuietMockLlm(MockLlm):
 
 
 def submit(url: str, prompt: str, out: dict, key: str) -> None:
+    """提交一条任务(阻塞到终态) —— url 形如 http://127.0.0.1:PORT/task。"""
     try:
-        out[key] = http_json(url, {"prompt": prompt, "use_memory": False}, 15.0)
+        out[key] = sim_client.http_json(url, {"prompt": prompt, "use_memory": False}, 15.0)
     except Exception as e:                    # noqa: BLE001
         out[key] = {"error": repr(e)}
 
@@ -57,23 +58,27 @@ def submit(url: str, prompt: str, out: dict, key: str) -> None:
 def submit_server(base: str, agent_id: str, prompt: str, out: dict) -> None:
     """经 server 同步提交(A2A SendMessage): 回包在终态/取消时到达。"""
     try:
-        out["task"] = http_json(base + "/api/tasks", {
-            "agentId": agent_id,
-            "message": {"role": "ROLE_USER", "parts": [{"text": prompt}]},
-        }, 30.0)
+        out["task"] = client_of(base).submit_task(agent_id, prompt, timeout=30.0)
     except Exception as e:                    # noqa: BLE001
         out["task"] = {"error": repr(e)}
 
 
 def read_sse(port: int, events: list, holder: dict) -> None:
+    """收 cli standalone /events(旧本地 SSE)的 data 帧 —— Q1/Q2 用例只关心 reply 文本。
+
+    ⚠ /events 不是 /api/*, 客户端这里只借用它的 SSE 解析(GET /events); 由 holder['stop']
+       置位或对端关流时结束。
+    """
+    c = client_of("http://127.0.0.1:%d" % port)
     try:
-        resp = urllib.request.urlopen("http://127.0.0.1:%d/events" % port, timeout=10)
-        holder["resp"] = resp
-        for raw in resp:
-            if not raw.startswith(b"data: "):
+        for ev in c.iter_stream("/events"):
+            try:
+                events.append(json.loads(ev.data))
+            except Exception:                 # noqa: BLE001
                 continue
-            events.append(json.loads(raw[6:].decode("utf-8")))
-    except Exception:                         # 主线程关闭响应即结束
+            if holder.get("stop"):
+                break
+    except Exception:                             # noqa: BLE001
         pass
 
 
@@ -81,7 +86,7 @@ def wait_pending(port: int, pending: int, timeout: float = 5.0) -> dict:
     deadline = time.time() + timeout
     last = {}
     while time.time() < deadline:
-        last = http_json("http://127.0.0.1:%d/info" % port, None, 2.0)
+        last = client_of("http://127.0.0.1:%d" % port).request("GET", "/info", timeout=2.0)
         if last.get("pendingTasks", 0) >= pending:
             return last
         time.sleep(0.05)
@@ -135,12 +140,12 @@ def run_case(agent_cli: str, queues: int, root: str) -> None:
             for th in threads:
                 th.start()
 
-            info_url = "http://127.0.0.1:%d/info" % port
+            cli_c = client_of("http://127.0.0.1:%d" % port)   # 本地 cli 的 /info
             running: dict = {}
             busy, prompts = 0, set()
             deadline = time.time() + 5
             while time.time() < deadline:
-                running = http_json(info_url, None, 2.0)
+                running = cli_c.request("GET", "/info", timeout=2.0)
                 busy = sum(1 for q in (running.get("queues") or []) if q.get("busy"))
                 prompts = {x.get("prompt") for x in (running.get("recent") or [])}
                 if busy >= 2 and {"TASK-A", "TASK-B"} <= prompts:
@@ -173,7 +178,8 @@ def run_case(agent_cli: str, queues: int, root: str) -> None:
             th.start()
             time.sleep(0.12)
         wait_pending(port, 1)
-        reset = http_json("http://127.0.0.1:%d/reset" % port, {"scope": "task"}, 5.0)
+        reset = client_of("http://127.0.0.1:%d" % port).request(
+            "POST", "/reset", json_body={"scope": "task"}, timeout=5.0)
         assert reset.get("cancelled") is True, reset
         for th in threads:
             th.join(timeout=8)
@@ -181,7 +187,7 @@ def run_case(agent_cli: str, queues: int, root: str) -> None:
         for key in keys:
             assert out.get(key, {}).get("status") == "cancelled", out
 
-        info = http_json("http://127.0.0.1:%d/info" % port, None, 2.0)
+        info = client_of("http://127.0.0.1:%d" % port).request("GET", "/info", timeout=2.0)
         assert info.get("pendingTasks") == 0, info
         assert not any(q.get("busy") for q in (info.get("queues") or [])), info
         time.sleep(1.8)  # 大于 mock 延迟: 排队任务不得在 reset 后又被悄悄派发
@@ -189,6 +195,7 @@ def run_case(agent_cli: str, queues: int, root: str) -> None:
             assert out[key].get("status") == "cancelled", out
         log("queues=%d: 在跑 + 排队任务 reset 均回 cancelled, 无重入派发" % queues)
     finally:
+        sse_holder["stop"] = True
         if "resp" in sse_holder:
             sse_holder["resp"].close()
         kill_all(procs)
@@ -289,7 +296,7 @@ def run_remote_case(agent_cli: str, agent_node: str, agent_server: str, root: st
         task_id = ""
         deadline = time.time() + 8
         while time.time() < deadline and not task_id:
-            st = http_json(base + "/api/status", None, 2.0)
+            st = client_of(base).status()
             for a in st.get("online") or []:
                 if a.get("agentId") == agent_id:
                     task_id = a.get("taskId") or ""
@@ -297,7 +304,7 @@ def run_remote_case(agent_cli: str, agent_node: str, agent_server: str, root: st
                 time.sleep(0.1)
         assert task_id, "拿不到在跑任务的 id"
 
-        http_json(base + "/api/tasks/cancel", {"id": task_id}, 5.0)
+        client_of(base).task_cancel(task_id)
         th.join(timeout=15)
         state = ((out.get("task") or {}).get("status") or {}).get("state")
         assert not th.is_alive() and state == "TASK_STATE_CANCELED", out

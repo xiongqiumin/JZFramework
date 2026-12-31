@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_remote_ssh_nodes import (  # noqa: E402
-    HUB_TOKEN, free_port, fwd, http_json, init_admin, kill_all, log, login_admin, register_cli,
+    HUB_TOKEN, client_of, free_port, fwd, init_admin, kill_all, log, login_admin, register_cli,
     set_cli_token, start_proc, wait_tcp, write_json,
 )
 from test_server_tasks import (  # noqa: E402
@@ -121,8 +121,8 @@ def new_sig(t: dict) -> tuple:
 
 
 def get_task(port: int, task_id: str) -> dict:
-    all_tasks = http_json(
-        "http://127.0.0.1:%d/api/tasks?agentId=a1&origin=user&limit=50" % port, None, 2.0)
+    all_tasks = client_of("http://127.0.0.1:%d" % port).list_tasks(
+        agent_id="a1", origin="user", limit=50)
     for t in all_tasks.get("tasks") or []:
         if t.get("id") == task_id:
             return t
@@ -229,8 +229,7 @@ def main(argv=None) -> int:
             (old_sig(first), new_sig(first), new_sig(second)))
 
         # /api/tasks/events?after=<seq> 必须只回新事件, 供聊天区增量刷新。
-        inc = http_json("http://127.0.0.1:%d/api/tasks/events?id=%s&after=%s&limit=500" %
-                        (port_http, task_id, m1.get("eventSeq")), None, 3.0)
+        inc = client_of(base).task_events(task_id, after=m1.get("eventSeq"), limit=500)
         seqs = [int(e.get("seq") or 0) for e in inc.get("events") or []]
         assert seqs and min(seqs) > int(m1.get("eventSeq") or 0), seqs
         log("after 增量接口: %d 条, seq %s..%s" % (len(seqs), min(seqs), max(seqs)))
@@ -275,13 +274,9 @@ def main(argv=None) -> int:
                 f.write(json.dumps({"t": "msg", "m": m}, ensure_ascii=False) + "\n")
             f.write(json.dumps({"t": "usage", "u": {}}, ensure_ascii=False) + "\n")
         ManyEventsLlm.saw_big_ctx = False
-        cont = http_json("http://127.0.0.1:%d/api/tasks" % port_http, {
-            "agentId": "a1",
-            "taskId": task_id,
-            "message": {"role": "ROLE_USER", "parts": [{"text": "CONTINUE-BIG-CTX"}]},
-            "returnImmediately": True,
-            "taskTimeoutMs": 30000,
-        }, 3.0)
+        cont = client_of(base).submit_task("a1", "CONTINUE-BIG-CTX", task_id=task_id,
+                                           return_immediately=True, timeout_ms=30000,
+                                           timeout=3.0)
         assert cont.get("id") == task_id and state(cont) in WORKING, cont
         wait_status(port_http, task_id, {"TASK_STATE_COMPLETED", "TASK_STATE_FAILED"}, 20.0)
         assert ManyEventsLlm.saw_big_ctx, "大 ctx 没有完整送达模型(压缩/续聊断链)"

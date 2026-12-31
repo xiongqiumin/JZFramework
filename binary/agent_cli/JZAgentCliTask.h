@@ -75,7 +75,7 @@ struct JZCliServerLinkConfig
 // 任务池: queues = 同时最多活动的任务数(上限); maxPending = 全忙时最多排队数;
 //   keepAlive = 空闲任务保留几个(不回收); idleRecycleSec = 超出 keepAlive 的空闲任务
 //   空闲超过这个秒数就回收(0 = 立即回收)。动态创建在 HTTP / hub 提交时进行。
-struct JZCliTaskConfig
+struct JZCliTaskPoolConfig
 {
     int queues = 4;
     int maxPending = 32;
@@ -160,7 +160,15 @@ struct JZCliBotConfig
     bool routeOnly = false;
 };
 
-struct JZCliConfig
+// ---------------------------------------------------------------------------
+// 运行时配置: JZAgentCli / JZAgentCliTask / JZCliToolHost 统一消费这一份(纯数据结构)。
+//   **不做 JSON 序列化** —— 它只是运行期形态:
+//     * agent_cli     由 JZCliConfig(配置文件) 解析转换而来;
+//     * agent_cli_console 由 JZConsoleConfig(配置文件) 解析转换而来;
+//     * managed 模式下的模型/搜索源/节点/bot 由 server 经控制面下发(applyLlmConfig 等)。
+//   远期 cli 配置文件只剩连接参数, 其余全由 server 下发后再填进这份结构。
+// ---------------------------------------------------------------------------
+struct JZCliTaskConfig
 {
     std::string agentName = "agent_cli";
 
@@ -281,7 +289,7 @@ struct JZCliConfig
     int httpPort = 8080;
     std::string httpToken;
 
-    JZCliTaskConfig task;
+    JZCliTaskPoolConfig task;
     JZCliServerLinkConfig server;
 
     bool managed() const { return !server.host.empty(); }
@@ -331,7 +339,7 @@ struct JZCliHistoryItem
 class JZCliToolHost : public ICodeToolHost
 {
 public:
-    explicit JZCliToolHost(const JZCliConfig *config);
+    explicit JZCliToolHost(const JZCliTaskConfig *config);
 
     void refresh();
 
@@ -339,7 +347,7 @@ public:
     bool toolReadFile(const std::string &absPath, std::string &text, std::string &error) override;
 
 private:
-    const JZCliConfig *m_config = nullptr;
+    const JZCliTaskConfig *m_config = nullptr;
     JZVirtualTerminalConfig m_terminalConfig;
 };
 
@@ -521,7 +529,7 @@ public:
     explicit JZAgentCliTask(JZAgentCli *cli, JZObject *parent = nullptr);
     ~JZAgentCliTask() override;
 
-    bool init(const JZCliConfig &config, std::string &error);
+    bool init(const JZCliTaskConfig &config, std::string &error);
 
     // 引擎入口: 一次"提交 → 验证 → 重试"循环; 结束时 respond 回调一次。
     // 请求/回包都是控制面的强类型结构(jz_hub) —— cli 内部不再有 JSON。
@@ -647,7 +655,7 @@ protected:
     void onPublishFinished(JZNetFileTrans *ft, const JZNetFileTaskResult &r);
 
     JZAgentCli *m_cli = nullptr;      // 宿主(通信出口; 不拥有)
-    JZCliConfig m_config;             // 进程配置的副本, 任务自足
+    JZCliTaskConfig m_config;             // 进程配置的副本, 任务自足
     JZCliToolHost m_host;
     JZAgent *m_agent = nullptr;
     // 终端池: 每次 terminal_run 借一台、跑完归还, 并发调用各占一台
@@ -660,7 +668,7 @@ protected:
     JZMemoryTool *m_memory = nullptr;
     int m_systemPromptBytes = 0;
 
-    // ---- 任务上下文(全部运行时从任务请求取, 不进 JZCliConfig) ----
+    // ---- 任务上下文(全部运行时从任务请求取, 不进 JZCliTaskConfig) ----
     // 当前任务的群 channelId(空 = 控制台/脚本, 只能走公共空间); runTask 里从 req.channelId 填。
     std::string m_publishChannelId;
     // bot 人格(server bots 行的 description, 随 req.botConfig 下发); runTask 里填,

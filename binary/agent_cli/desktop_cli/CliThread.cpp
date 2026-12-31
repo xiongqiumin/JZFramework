@@ -12,7 +12,7 @@
 //   logFile 非空 -> Agent 模块写文件(目录口径见 jzLogDirOf, 文件名固定 Agent.log)
 //   logFile 为空 -> 不落盘; 桌面壳的日志一律进窗口里的日志框(见 DesktopCliWindow 的观察者)
 // ⚠ 模块必须先 addModule —— setModuleConfig 对不存在的模块是 assert。
-static void applyLogConfig(const JZCliConfig &config)
+static void applyLogConfig(const JZCliTaskConfig &config)
 {
     JZLogManager *logs = JZLogManager::instance();
 
@@ -60,9 +60,10 @@ bool CliThread::start(const std::string &configPath, std::string &error)
     }
 
     // 配置解析放在调用线程: 只是读文件 + 填结构体, 不碰 JZ 对象, 出错能同步报出来
-    JZCliConfig config;
-    if (!jzCliLoadConfig(configPath, config, error))
+    JZCliConfig fileConfig;
+    if (!JZCliConfig::load(configPath, fileConfig, error))
         return false;
+    JZCliTaskConfig config = fileConfig.taskConfig;
     if (config.server.host.empty())
     {
         // 没有 server.host 就没有任务来源, 起来也是空转

@@ -1,8 +1,8 @@
 #include "JZInprocCli.h"
 
 #include "JZAgentCli.h"
-#include "JZAgentCliTask.h"    // JZCliConfig
-#include "JZCliConfigIO.h"     // jzCliLoadConfig(与独立 exe 同一份解析)
+#include "JZAgentCliTask.h"    // JZCliTaskConfig
+#include "JZCliConfigIO.h"     // JZCliConfig::load(与独立 exe 同一份解析)
 #include "JZDebug.h"
 
 JZInprocCli::JZInprocCli()
@@ -22,9 +22,10 @@ bool JZInprocCli::startCli(const std::string &configPath, const std::string &age
 {
     // 配置解析放在调用线程: 这里只是读文件 + 填结构体, 不碰任何 JZ 对象,
     // 出错能同步报给调用方(放进线程里就只能靠日志猜)。
-    JZCliConfig config;
-    if (!jzCliLoadConfig(configPath, config, error))
+    JZCliConfig fileConfig;
+    if (!JZCliConfig::load(configPath, fileConfig, error))
         return false;
+    JZCliTaskConfig config = fileConfig.taskConfig;
 
     // inproc 的 cli 必须连**本机**这台 server: 配置里写的 server.* 一律覆盖掉,
     // 否则会出现"进程内跑着, 却连到别的服务器"这种事故。
@@ -84,14 +85,15 @@ void JZInprocCli::setLastError(const std::string &error)
 void JZInprocCli::run()
 {
     // ===== 已经在本线程上: 从这里开始建的 JZ 对象都归属这个线程 =====
-    JZCliConfig config;
+    JZCliConfig fileConfig;
     std::string error;
-    if (!jzCliLoadConfig(m_configPath, config, error))
+    if (!JZCliConfig::load(m_configPath, fileConfig, error))
     {
         setLastError("读配置失败: " + error);
         jzError() << "inproc cli 读配置失败:" << error.c_str();
         return;   // 直接返回: 线程函数随后会置 finished, 事件循环根本没起来
     }
+    JZCliTaskConfig config = fileConfig.taskConfig;
     config.server.host = m_hubHost;
     config.server.port = m_hubPort;
     config.server.hubToken = m_hubToken;

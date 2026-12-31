@@ -45,7 +45,7 @@ public:
     ~JZAgentCli() override;
 
     // 建 JZAgent、注册工具、设 system prompt。必须在事件循环起来前调用。
-    bool init(const JZCliConfig &config, std::string &error);
+    bool init(const JZCliTaskConfig &config, std::string &error);
 
     // 远端节点清单(server 下发; 定义真源在 server, cli 配置文件里没有 nodes[])。
     // 整体替换语义: 参数全同的连接复用, 变了/没了的断开, 新的异步连上(断线自动重连)。
@@ -187,7 +187,7 @@ protected:
                  const JZByteArray &data, JZHubLink::FsResult &out);
     std::vector<jz_hub::NodeInfo> nodesStruct() const;
 
-    JZCliConfig m_config;
+    JZCliTaskConfig m_config;
 
     std::vector<JZNodeLink *> m_nodeLinks;    // 按 nodes[] 顺序(启动时建; 本对象所有)
     std::vector<JZCliMcpState> m_mcpStates;   // 每个 MCP server 的连接/挂载状态(见 startMcp)

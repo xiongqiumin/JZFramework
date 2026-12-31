@@ -17,7 +17,7 @@
 //       (BenchCase.check + tsc 编译 + runCodeRuntime)搬成的脚本;
 //     - 两者都没有 -> 不挂验证, status 以 agent 自身成败为准(烟雾测试)。
 //
-// 程序映射(动态): JZCliConfig::programPaths = 程序名 -> 可执行文件全路径,
+// 程序映射(动态): JZCliTaskConfig::programPaths = 程序名 -> 可执行文件全路径,
 //   登记后由 JZVirtualTerminal 做两件事: 进命令白名单(短名字能过审) + 执行时把命令里
 //   这个短名换成全路径(`tsc xxx` 这种短命令名能找到程序, 不往子进程 PATH 里塞东西)。⚠ 只认短名字 —— 写全路径走路径审核(区外拒),
 //   映射不会顺带授信那个目录。每个用例的 JZAgentCli 都按这套配置重建, 所以换一份配置就是
@@ -67,7 +67,7 @@
 #include "JZStd.h"
 
 #include "JZAgentCli.h"
-#include "JZCliConfigIO.h"   // jzCliParseConfig: 用例 config 顶层 JSON 片段按既有规则合并
+#include "JZCliConfigIO.h"   // jzCliParseTaskConfig: 用例 config 顶层 JSON 片段按既有规则合并
 
 // ---------------------------------------------------------------------------
 // 控制台 ANSI 颜色(同 benchmark, 不 include <windows.h>)
@@ -184,7 +184,7 @@ struct BenchmarkCase
 
     // 本用例自己的 cli 配置(模型端点 / verify.mode+prompt 等从用例下发给 cli)。
     // 不再有 CliTest 全局 cfg —— 每个任务自带一份, 由宿主在装载用例时用基础配置播种。
-    JZCliConfig cliConfig;
+    JZCliTaskConfig cliConfig;
 
     // 用例级配置覆盖: config 是与 config.json 同形状的顶层 JSON 片段, 播种基础配置后
     // 按顶层 key 逐个覆盖(与 test_llm.json 同一套 applyCliConfigJson 规则)。
@@ -608,7 +608,7 @@ protected:
 
         // 用本用例自带的配置(装载时由基础配置播种, 验证字段来自用例 JSON 的 "verify" 对象)。
         // 不再有 CliTest 全局 cfg —— 每个任务下发自己那份。
-        JZCliConfig cfg = m_case.cliConfig;
+        JZCliTaskConfig cfg = m_case.cliConfig;
         cfg.rootDir = root;
         // 输入文件(在工程外的输入目录)路径交给运行时: 见 net_harness/main.ts 与用例 prompt
         if (!m_inputDir.empty())
@@ -1083,7 +1083,7 @@ protected:
     // 最后跑 code_runtime 比对 stdout。退出码 0=通过 / 1=未通过(输出喂回模型重试)。
     // 解释器(哪个 python)与 tsc 全路径在这里定死(都是外部探测到的), ${data}/${runtime}/${root}
     // 留给 expandVerifyCmd 展开。
-    std::string buildStdoutVerifyCmd(const JZCliConfig &cfg, const std::string &root,
+    std::string buildStdoutVerifyCmd(const JZCliTaskConfig &cfg, const std::string &root,
                                      const BenchmarkCase &c)
     {
         std::string tsc;
@@ -1459,7 +1459,7 @@ static std::string llmConfigPath()
 
 // 把一份 JSON 配置的顶层键逐个读进 cfg (分组优先, 回落顶层)。
 // test_llm.json 与用例级 config 覆盖共用这一套 "按顶层合并" 的规则。
-static void applyCliConfigJson(JZCliConfig &cfg, const Json::Value &root)
+static void applyCliConfigJson(JZCliTaskConfig &cfg, const Json::Value &root)
 {
     const Json::Value &g = (root["llm"].isObject() ? root["llm"] : root);
     auto str = [&g, &root](const char *key) -> std::string {
@@ -1491,7 +1491,7 @@ static void applyCliConfigJson(JZCliConfig &cfg, const Json::Value &root)
         cfg.selectedModel = first->name;
     cfg.model.netTimeout = num("netTimeoutMs", cfg.model.netTimeout);
     cfg.maxRounds = num("maxRounds", cfg.maxRounds);
-    // verify 模式(脚本 / LLM sub-agent): agent_cli_test 不经过 jzCliParseConfig, 这里自己读。
+    // verify 模式(脚本 / LLM sub-agent): agent_cli_test 不经过 jzCliParseTaskConfig, 这里自己读。
     const std::string vm = str_toLower(str("verifyMode"));
     if (vm == "llm" || vm == "model" || vm == "agent")
         cfg.verifyMode = JZVerifyMode::Llm;
@@ -1500,7 +1500,7 @@ static void applyCliConfigJson(JZCliConfig &cfg, const Json::Value &root)
     cfg.verifyTimeoutMs = num("verifyTimeoutMs", cfg.verifyTimeoutMs);
 }
 
-static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &found)
+static void loadLlmConfigFile(JZCliTaskConfig &cfg, const std::string &path, bool &found)
 {
     found = false;
     std::ifstream in(path, std::ios::binary);
@@ -1526,7 +1526,7 @@ static void loadLlmConfigFile(JZCliConfig &cfg, const std::string &path, bool &f
 }
 
 // ⚠ 命令行选项要写到调用方活着的字符串里, parse() 之后再由 applyCliModelOverrides 落进配置。
-static void loadCliConfig(JZCommandLineParser &parser, JZCliConfig &cfg,
+static void loadCliConfig(JZCommandLineParser &parser, JZCliTaskConfig &cfg,
                           std::string &optUrl, std::string &optName, std::string &optToken)
 {
     cfg.maxRounds = 100;
@@ -1544,7 +1544,7 @@ static void loadCliConfig(JZCommandLineParser &parser, JZCliConfig &cfg,
     parser.addOption("--modelToken", &optToken);
 }
 
-static void applyCliModelOverrides(JZCliConfig &cfg, const std::string &url,
+static void applyCliModelOverrides(JZCliTaskConfig &cfg, const std::string &url,
                                    const std::string &name, const std::string &token)
 {
     if (url.empty() && name.empty() && token.empty())
@@ -1574,7 +1574,7 @@ int main(int argc, char *argv[])
 
     JZCommandLineParser parser;
     parser.setDescription("agent_cli 用例评测(复用 code_agent/benchmark 用例)");
-    JZCliConfig cfg;
+    JZCliTaskConfig cfg;
     std::string optModelUrl, optModelName, optModelToken;  // 生命周期覆盖 parse()
     loadCliConfig(parser, cfg, optModelUrl, optModelName, optModelToken);
     parser.addOption("--data", &dataDir);
@@ -1703,10 +1703,10 @@ int main(int argc, char *argv[])
         c.cliConfig = cfg;
         if (!c.configOverride.empty())
         {
-            // 用例 config 是与 config.json 同形状的顶层片段: 走既有的 jzCliParseConfig
+            // 用例 config 是与 config.json 同形状的顶层片段: 走既有的 jzCliParseTaskConfig
             // "按顶层逐个 key 覆盖, 缺键保持现值" 规则, 不在测试 harness 里另写一份映射。
             std::string cfgErr;
-            if (!jzCliParseConfig(c.configOverride, c.cliConfig, cfgErr))
+            if (!jzCliParseTaskConfig(c.configOverride, c.cliConfig, cfgErr))
                 jzWarning().nospace() << "[评测集] 用例 config 解析失败, 按默认执行: "
                                       << c.name << ": " << cfgErr;
         }

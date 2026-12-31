@@ -260,7 +260,7 @@ JZAgentCliTask::~JZAgentCliTask()
     m_termPool = nullptr;
 }
 
-bool JZAgentCliTask::init(const JZCliConfig &config, std::string &error)
+bool JZAgentCliTask::init(const JZCliTaskConfig &config, std::string &error)
 {
     m_config = config;
     m_host.refresh();

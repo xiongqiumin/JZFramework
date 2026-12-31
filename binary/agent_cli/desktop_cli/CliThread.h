@@ -4,7 +4,7 @@
 #include <atomic>
 #include <string>
 
-#include "JZAgentCliTask.h"   // JZCliConfig
+#include "JZAgentCliTask.h"   // JZCliTaskConfig
 #include "JZMutex.h"
 #include "JZThread.h"
 
@@ -56,7 +56,7 @@ private:
     void setLastError(const std::string &error);
 
     std::string m_configPath;
-    JZCliConfig m_config;          // start() 里解析好, run() 直接用(纯数据, 无 JZ 对象)
+    JZCliTaskConfig m_config;          // start() 里解析好, run() 直接用(纯数据, 无 JZ 对象)
     std::atomic<bool> m_online{ false };
 
     JZAgentCli *m_cli = nullptr;   // 只在 cli 线程上创建 / 析构

@@ -18,7 +18,7 @@
 using namespace std;
 
 // 记忆根目录: 统一放在 <rootDir>/.jzagent/memory/ 下面。
-string jzCliMemoryDir(const JZCliConfig &config)
+string jzCliMemoryDir(const JZCliTaskConfig &config)
 {
     string root = codeNormalizePath(config.rootDir.empty() ? JZDir::currentPath() : config.rootDir);
     return codeNormalizePath(root + "/.jzagent/memory");
@@ -27,7 +27,7 @@ string jzCliMemoryDir(const JZCliConfig &config)
 // 全局记忆文件全路径。
 //   memory.file 只取末段文件名(相对路径也一样), 空 = .agent_memory.md;
 //   绝对路径同样只取末段 —— 配到工作区外的路径不再生效, 免得记忆写散。
-string jzCliMemoryFilePath(const JZCliConfig &config)
+string jzCliMemoryFilePath(const JZCliTaskConfig &config)
 {
     string name = config.memoryFile.empty()
         ? string(".agent_memory.md")
@@ -39,7 +39,7 @@ string jzCliMemoryFilePath(const JZCliConfig &config)
 
 // 全局 skills 根: 归一到 <...>/.jzagent(配置给父目录就补 .jzagent)。
 //   空 = %USERPROFILE%; 最终读的是这个目录下的 skills/ 子目录。
-string jzCliGlobalSkillsDir(const JZCliConfig &config)
+string jzCliGlobalSkillsDir(const JZCliTaskConfig &config)
 {
     string dir = config.skillsDir;
     if (dir.empty())
@@ -57,7 +57,7 @@ string jzCliGlobalSkillsDir(const JZCliConfig &config)
 }
 
 // 模型上下文窗口: 只取 llm.models 同名项的 contextWindow(每个模型必填)。
-int jzCliContextWindow(const JZCliConfig &config, const string &modelName)
+int jzCliContextWindow(const JZCliTaskConfig &config, const string &modelName)
 {
     return config.model.windowFor(modelName);
 }
@@ -83,7 +83,7 @@ static bool parseTrusted(const string &text, TrustedDir &out)
 // ---------------------------------------------------------------------------
 // 配置读取(严格): 点号路径 + 类型检查全部交给 JZJsonStream(框架只有这一套 JSON 读取)。
 //   - 缺项 / 缺分组: 保持结构体里的默认值(没配就不动)
-//   - 类型不对: **立刻记错并停止**, 由 jzCliParseConfig 报出去
+//   - 类型不对: **立刻记错并停止**, 由 jzCliParseTaskConfig 报出去
 //     (一个写错类型的端口号就是配置错误, 不能吞掉继续用默认值启动 —— 那种"看起来
 //      正常"的启动最难查)
 // ⚠ 不能直接 readMemberDefault("llm.netTimeoutMs"): 它对**中间分组缺失**会报
@@ -297,7 +297,7 @@ static bool cfgParseItem(const Json::Value &item, const std::string &pathPrefix,
     return false;
 }
 
-bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &error)
+bool jzCliParseTaskConfig(const Json::Value &root, JZCliTaskConfig &config, string &error)
 {
     if (!root.isObject())
     {
@@ -721,7 +721,7 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
     return true;
 }
 
-static bool loadConfig(const string &path, JZCliConfig &config, string &error)
+static bool loadConfigFile(const string &path, Json::Value &root, string &error)
 {
     ifstream ifs(path, ios::binary);
     if (!ifs)
@@ -731,24 +731,66 @@ static bool loadConfig(const string &path, JZCliConfig &config, string &error)
     }
     stringstream ss;
     ss << ifs.rdbuf();
-    Json::Value root;
     Json::Reader reader;
     if (!reader.parse(ss.str(), root))
     {
         error = "配置文件 JSON 解析失败: " + reader.getFormattedErrorMessages();
         return false;
     }
-    return jzCliParseConfig(root, config, error);
+    return true;
 }
 
-bool jzCliLoadConfig(const std::string &path, JZCliConfig &config, std::string &error)
+// ---- 配置文件类型(JZCliConfig / JZConsoleConfig): 现阶段都解析同一套字段到 taskConfig;
+//      远期 cli 配置文件只留连接参数时, 这里只改 JZCliConfig 的解析。 ----
+bool JZCliConfig::load(const std::string &path, JZCliConfig &out, std::string &error)
 {
-    return loadConfig(path, config, error);
+    Json::Value root;
+    if (!loadConfigFile(path, root, error))
+        return false;
+    return parse(root, out, error);
+}
+
+bool JZCliConfig::parse(const Json::Value &root, JZCliConfig &out, std::string &error)
+{
+    return jzCliParseTaskConfig(root, out.taskConfig, error);
+}
+
+const char *JZCliConfig::defaultText()
+{
+    return jzCliDefaultConfigText();
+}
+
+bool JZCliConfig::writeDefault(const std::string &path, std::string &error)
+{
+    return jzCliWriteDefaultConfig(path, error);
+}
+
+bool JZConsoleConfig::load(const std::string &path, JZConsoleConfig &out, std::string &error)
+{
+    Json::Value root;
+    if (!loadConfigFile(path, root, error))
+        return false;
+    return parse(root, out, error);
+}
+
+bool JZConsoleConfig::parse(const Json::Value &root, JZConsoleConfig &out, std::string &error)
+{
+    return jzCliParseTaskConfig(root, out.taskConfig, error);
+}
+
+const char *JZConsoleConfig::defaultText()
+{
+    return jzCliDefaultConfigText();
+}
+
+bool JZConsoleConfig::writeDefault(const std::string &path, std::string &error)
+{
+    return jzCliWriteDefaultConfig(path, error);
 }
 
 // ===========================================================================
 // 默认配置(--init 写出的文本)
-//   层次化: 顶层只放标识, 其余按 JZCliConfig 的主题归入子对象 —— llm / workspace /
+//   层次化: 顶层只放标识, 其余按 JZCliTaskConfig 的主题归入子对象 —— llm / workspace /
 //   tools / runtime / http。子对象内省掉前缀(如 http.bind, 而不是 http.httpBind)。
 //   旧配置(全部平铺在顶层, 如 "httpBind")依然可读: 见上面的回落查找。
 //   mcp.servers[] 一条 = 一个外部 MCP 服务器(见 JZAgentCli.h 的 JZCliMcpServer):

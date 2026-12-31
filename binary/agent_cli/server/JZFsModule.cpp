@@ -1661,7 +1661,7 @@ void JZFsModule::onSpaceFile(JZHttpServerClient *client, const JZHttpRequest &re
                         }
                         else
                         {
-                            rstart = (int64_t)max(0LL, total - last);
+                            rstart = max<int64_t>(0, total - last);
                             rend = total - 1;
                             rc = 1;
                         }

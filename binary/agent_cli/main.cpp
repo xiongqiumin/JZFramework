@@ -51,7 +51,7 @@ static string pathJoin(const string &dir, const string &name)
 }
 
 
-static void printConfig(const string &configPath, const JZCliConfig &config)
+static void printConfig(const string &configPath, const JZCliTaskConfig &config)
 {
     string trusted;
     for (size_t i = 0; i < config.trustedDirs.size(); i++)
@@ -256,7 +256,7 @@ int main(int argc, char *argv[])
     if (cmdInit)
     {
         string err;
-        if (!jzCliWriteDefaultConfig(configPath, err))
+        if (!JZCliConfig::writeDefault(configPath, err))
         {
             jzStdout("%s\n", err.c_str());
             return 1;
@@ -265,13 +265,15 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    JZCliConfig config;
+    // agent_cli 的配置文件(cli.json / agent.json) → 运行时统一配置
+    JZCliConfig fileConfig;
     string err;
-    if (!jzCliLoadConfig(configPath, config, err))
+    if (!JZCliConfig::load(configPath, fileConfig, err))
     {
         jzStdout("%s\n", err.c_str());
         return 1;
     }
+    const JZCliTaskConfig &config = fileConfig.taskConfig;
 
     if (cmdCheck)
     {

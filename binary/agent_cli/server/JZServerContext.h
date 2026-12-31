@@ -25,7 +25,7 @@
 
 #include "JZAccountPool.h"       // 号池: 按模型借号(端点/token/能力随任务下发)
 #include "JZAgentChatStore.h"    // 账号/协作空间/群聊: SQLite(chat.db)
-#include "JZAgentCliTask.h"      // JZCliConfig: 内置 agent 与 cli 共用配置
+#include "JZAgentCliTask.h"      // JZCliTaskConfig: 内置 agent 与 cli 共用配置
 #include "JZJson.h"
 #include "JZObject.h"            // JZObject / JZSignal(子模块是 JZObject 子类)
 

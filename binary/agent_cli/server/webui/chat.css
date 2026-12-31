@@ -120,6 +120,11 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 }
 /* 手机专用控件: 桌面隐藏(只在 ≤720px 的媒体查询里露出来) */
 #btnSpaces, #spScrim { display: none; }
+/* 右栏入口: 宽屏右栏常驻(见 #layout 的 grid), 按钮只在窄屏/手机需要 ——
+   ≤1080px 时 #members 变浮层, 顶栏这两个按钮是它唯一的打开方式。 */
+.head-acts { display: none; flex: none; gap: var(--jz-sp-1); }
+@media (max-width: 1080px) { .head-acts { display: flex; } }
+.head-acts .jz-btn { min-width: var(--jz-tap, 44px); min-height: var(--jz-tap, 44px); padding: 0; }
 .head-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 #channelName { font-size: 14px; font-weight: 600; }
 .head-sub {

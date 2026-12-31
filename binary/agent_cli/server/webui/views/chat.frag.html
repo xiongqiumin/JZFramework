@@ -23,6 +23,15 @@
         <span id="channelName">选择一个对话</span>
         <span class="head-sub" id="channelSub"></span>
       </div>
+      <!-- 右栏(成员/群文件)的入口。⚠ 窄屏/手机时 #members 是浮层(transform: translateX(100%)),
+           而它的 tab 头在浮层里面 —— 没有这两个按钮就永远打不开(抽屉关着点不到自己的 tab)。
+           宽屏(>1080px)右栏常驻, 按钮由 chat.css 隐藏。两套都走 chat.js::setPane。 -->
+      <div class="head-acts">
+        <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnMembers" type="button"
+          title="成员" aria-label="成员">👥</button>
+        <button class="jz-btn jz-btn--ghost jz-btn--sm" id="btnFiles" type="button"
+          title="群文件" aria-label="群文件">📁</button>
+      </div>
     </header>
 
     <div id="thread"></div>

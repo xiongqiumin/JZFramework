@@ -184,6 +184,7 @@
   }
 
   // 标题栏提示: 其它群里有 @ 我 的未读时, 前面挂 "(N)"; 正在看的群不算。
+  // 底部 tab 的未读角标也在这里更新 —— 站在「控制台」时也能看到"消息"上有几条。
   function updateTitle() {
     if (location.pathname !== '/chat') return;      // 切到别的视图时别抢标题
     let men = 0;
@@ -192,6 +193,23 @@
       men += (ch.unreadMentions | 0);
     });
     document.title = (men ? '(' + (men > 99 ? '99+' : men) + ') ' : '') + '聊天 · JZ Agent';
+    updateTabBadge(men);
+  }
+
+  /* 底部 tab「消息」的未读角标: 有 @ 我就显示数字, 只有普通未读就显示一个点。
+     ⚠ 与 updateTitle 同一个入口, 所以只在 /chat 上算 —— 切到 /agent 时保留上次的值
+     (那正是它的用处: 在控制台看见"消息有未读")。 */
+  function updateTabBadge(men) {
+    const el = document.getElementById('mTabUnread');
+    if (!el) return;
+    let unread = 0;
+    allConversations().forEach(function (ch) {
+      if (S.channel && ch.id === S.channel.id) return;
+      unread += (ch.unread | 0);
+    });
+    if (men) { el.textContent = men > 99 ? '99+' : String(men); el.classList.remove('hidden'); }
+    else if (unread) { el.textContent = ''; el.classList.remove('hidden'); el.classList.add('is-dot'); }
+    else { el.textContent = ''; el.classList.add('hidden'); el.classList.remove('is-dot'); }
   }
 
   // ---------------------------------------------------------------- 联系人(弹窗)
@@ -1726,9 +1744,15 @@
       .catch(function (err) { JZ.toast('删除失败: ' + err.message, 'fail'); });
   });
 
-  // 右栏切换只走右栏 tab 头(顶栏按钮已删), tab 与顶栏按钮同一套 setPane
+  // 右栏切换: 顶栏按钮(手机/窄屏唯一的入口) + 右栏 tab 头(宽屏), 两套都调 setPane。
+  // ⚠ 顶栏按钮不是可选优化: ≤1080px 时 #members 是 translateX(100%) 的浮层, 它的 tab 头
+  //   在浮层里面 —— 没有顶栏按钮就永远打不开(抽屉关着点不到自己的 tab)。
   Array.prototype.forEach.call(VIEW.querySelectorAll('.side-tab'), function (b) {
     b.addEventListener('click', function () { setPane(b.dataset.tab); });
+  });
+  ['btnMembers', 'btnFiles'].forEach(function (id) {
+    const b = $(id);
+    if (b) b.addEventListener('click', function () { setPane(id === 'btnFiles' ? 'files' : 'members'); });
   });
 
   // 群文件头部图标组(外观与顺序都和控制台侧栏标题栏一致):
@@ -1866,6 +1890,15 @@
       setSideOpen(!lay.classList.contains('is-side'));
     });
     scrim.addEventListener('click', function () { setSideOpen(false); });
+    // 右栏浮层(成员/群文件)也吃同一个遮罩: 点空白处收起, 别只靠再点一次顶栏按钮。
+    const mem = $('members');
+    if (mem) {
+      mem.addEventListener('click', function (e) {
+        const el = e.target && e.target.closest ? e.target.closest('.side-tab, .side-acts, .side-icon, .fs-row, button') : null;
+        if (el) return;                          // 点的是内容: 让它自己处理
+        if (window.matchMedia('(max-width: 1080px)').matches) mem.classList.remove('is-open');
+      });
+    }
     // 拖宽到桌面宽度时清掉抽屉态(桌面用不着遮罩, 免得残留挡住点击)。
     // 老 WebView 的 MediaQueryList 只有 addListener, 没有 addEventListener。
     const mq = window.matchMedia('(max-width: 720px)');

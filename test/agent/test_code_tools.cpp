@@ -33,6 +33,7 @@
 #include "JZNetworkAccessManager.h"
 #include "JZShell/JZShellAudit.h"
 #include "JZShell/JZShellPolicy.h"
+#include "JZThread.h"
 #include "JZTimer.h"
 #include "JZVirtualTerminalConfig.h"
 #include "json/json.h"
@@ -1141,10 +1142,10 @@ private:
               "baidu 解析 HTML 标题/链接/摘要");
     }
 
-    // web_search 额度限流: 一次用户请求最多搜 N 次, 用尽即拒; resetUsed 归零后可再用。
+    // web_search 按时间恢复的额度限流: 初始 N 次, 每 recoverMs 恢复 1 次; 提示/描述不报次数。
     void testWebSearchQuota()
     {
-        printf("\n--- web_search 额度限流(每次用户请求最多 N 次) ---\n");
+        printf("\n--- web_search 按时间恢复的额度限流 ---\n");
         const int port = 18780;
         JZHttpServer server;
         CountingSearchHandler handler;
@@ -1158,21 +1159,21 @@ private:
         JZNetworkAccessManager net;
         const string url = "http://127.0.0.1:" + std::to_string(port) + "/search?q={q}";
 
-        // 额度在**构造时**定死(没有 setter): 额度是配置项, 运行期没有调节场景。
-        JZWebSearchTool tool(2);
+        // 容量 2, 每 200ms 恢复 1 次(测试用短间隔)
+        JZWebSearchTool tool(2, 200);
         tool.setSearchUrlTemplate(url);
         tool.setNetworkAccessManager(&net);
 
-        // 额度写进工具描述(模型看得见上限, 不必撞墙才知道)
-        check(tool.maxUses() == 2, "maxUses 由构造函数传入");
-        check(contains(tool.toolDefine().description, "最多搜 2 次"),
-              "额度进工具描述(模型知道上限)");
+        check(tool.maxUses() == 2, "maxUses 即初始容量, 由构造函数传入");
+        check(!contains(tool.toolDefine().description, "最多搜") &&
+              !contains(tool.toolDefine().description, "次"),
+              "工具描述不写额度/剩余次数");
 
-        // 不限流(<=0): 描述里不写额度句 —— 不给模型一个不存在的约束
+        // 不限流(<=0): 描述里同样不写额度句
         {
             JZWebSearchTool unlimited(0);
             check(!contains(unlimited.toolDefine().description, "最多搜"),
-                  "maxUses<=0 时描述里不写额度(不给模型一个不存在的约束)");
+                  "maxUses<=0 时描述里不写额度");
         }
 
         JZEventLoop loop;
@@ -1202,13 +1203,44 @@ private:
               "额度内第 1 次正常返回");
         check(col.got.count("q2") && col.got["q2"].ok && contains(col.got["q2"].text, "Q-TITLE"),
               "额度内第 2 次正常返回");
-        check(col.got.count("q3") && !col.got["q3"].ok && contains(col.got["q3"].text, "额度已用尽"),
-              "超出额度时回\"额度已用尽\"错误");
-        check(tool.usedCount() == 2, "被拒那次不计数(used=2, 只算真发出去的两条)");
+        check(col.got.count("q3") && !col.got["q3"].ok &&
+              contains(col.got["q3"].text, "请约") &&
+              !contains(col.got["q3"].text, "已搜") && !contains(col.got["q3"].text, "2/2"),
+              "用尽时只给等待秒数, 不报已用/剩余次数");
 
-        // resetUsed: 新任务(池化复用同一个工具对象)从 0 开始, 又能搜
-        tool.resetUsed();
-        check(tool.usedCount() == 0, "resetUsed 归零(任务对象复用时不会带上个任务的额度)");
+        // 按时间恢复: 等过恢复间隔后同一个工具对象又能搜(不靠任务复位)
+        JZThread::msleep(250);
+        {
+            JZEventLoop loop2;
+            Collector col2;
+            col2.want = 1;
+            col2.loop = &loop2;
+            connect(&tool.sigResult, [&col2](const ToolCallResult &r) { col2.onResult(r); });
+            JZTimer guard2;
+            guard2.setSingleShot(true);
+            connect(&guard2.sigTimeout, [&loop2]() { loop2.quit(); });
+            guard2.start(8000);
+
+            ToolCall d = makeCall("{\"query\":\"four\"}");
+            d.id = "q4";
+            tool.call(d);
+            if (col2.got.size() < 1)
+                loop2.exec();
+            check(handler.hits == 3 && col2.got.count("q4") && col2.got["q4"].ok,
+                  "按时间恢复 1 次额度后, 下一次请求正常发出");
+        }
+
+        // 令牌桶本身: 初始满额度, 用尽按时间恢复且不超过容量
+        {
+            JZWebSearchQuota quota(2, 200);
+            int retry = 0;
+            check(quota.available() == 2 && quota.tryTake(retry) && quota.tryTake(retry) &&
+                  !quota.tryTake(retry) && retry >= 1,
+                  "桶初始满额度, 用尽后返回等待秒数");
+            JZThread::msleep(250);
+            check(quota.available() == 1 && quota.tryTake(retry) && !quota.tryTake(retry),
+                  "桶按时间恢复 1 次, 不会超过容量");
+        }
 
         server.close();
     }

@@ -566,8 +566,8 @@ bool jzCliParseConfig(const Json::Value &root, JZCliConfig &config, string &erro
         cfg.flag("network.enabled", config.allowNetworkTools);
         config.hasNetworkTools = true;
     }
-    // web_search 额度: 一次用户请求(一次 runTask)最多搜几次。默认 10; 写 0 或负数 = 不限流。
-    //   计数在 JZWebSearchTool 里(每次 call 计 1, 多源回退算一次), 每次 runTask 复位。
+    // web_search 额度: 初始几次(默认 10), 每 60 秒恢复 1 次; 写 0 或负数 = 不限流。
+    //   桶由 JZWebSearchTool 自己持有, 每次 call 计 1(多源回退算一次)。
     if (cfg.has("network.maxSearchUses"))
         cfg.i32("network.maxSearchUses", config.webSearchMaxUses);
     cfg.str("network.searchUrl", config.webSearchUrl);

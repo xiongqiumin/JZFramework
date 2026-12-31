@@ -196,7 +196,13 @@ public:
 
     // 一个逻辑端点(进程里可能同时有 server 群空间 + inproc cli)持有一份共享路由表,
     // 该端点的多条连接(hub + 各 nodeLink)共享它; 收到 dstId 非本端的包时按表转发, 不建本地 task。
-    struct Route { JZNetObject *node = nullptr; uint64_t conn = 0; };
+    struct Route
+    {
+        Route() = default;
+        Route(JZNetObject *n, uint64_t c) : node(n), conn(c) {}
+        JZNetObject *node = nullptr;
+        uint64_t conn = 0;
+    };
     struct RouteStore {
         int64_t localId = 0;                 // 本端全局端点 id
         std::map<int64_t, Route> routes;     // dstId -> 下一跳连接

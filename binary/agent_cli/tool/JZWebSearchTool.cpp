@@ -7,9 +7,64 @@
 #include "JZDebug.h"
 #include "JZNetworkAccessManager.h"
 #include "JZNetworkRequest.h"
+#include "JZPlatform.h"
 #include "JZStd.h"
 
 using namespace std;
+
+// ==================== JZWebSearchQuota ====================
+JZWebSearchQuota::JZWebSearchQuota(int maxUses, int64_t recoverMs)
+    : m_capacity(maxUses > 0 ? maxUses : 0),
+      m_recoverMs(recoverMs > 0 ? recoverMs : 60000),
+      m_tokens(m_capacity),
+      m_lastMs(JZPlatform::getTickCountMs())
+{
+}
+
+void JZWebSearchQuota::refill(int64_t now)
+{
+    if (m_capacity <= 0 || now <= m_lastMs)
+        return;
+    const int64_t gain = (now - m_lastMs) / m_recoverMs;
+    if (gain <= 0)
+        return;
+    if (gain >= m_capacity - m_tokens)
+    {
+        m_tokens = m_capacity;
+        m_lastMs = now;    // 已满: 不攒超出容量的时间 credit
+    }
+    else
+    {
+        m_tokens += (int)gain;
+        m_lastMs += gain * m_recoverMs;   // 保留不足一个恢复间隔的余数
+    }
+}
+
+bool JZWebSearchQuota::tryTake(int &retryAfterSec)
+{
+    retryAfterSec = 0;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_capacity <= 0)
+        return true;                     // <=0 = 不限流
+    refill(JZPlatform::getTickCountMs());
+    if (m_tokens > 0)
+    {
+        --m_tokens;
+        return true;
+    }
+    const int64_t leftMs = m_recoverMs - (JZPlatform::getTickCountMs() - m_lastMs);
+    retryAfterSec = (int)((leftMs > 0 ? leftMs : 0) + 999) / 1000;
+    if (retryAfterSec < 1)
+        retryAfterSec = 1;
+    return false;
+}
+
+int JZWebSearchQuota::available()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    refill(JZPlatform::getTickCountMs());
+    return m_tokens;
+}
 
 // ==================== JZWebSearchTool ====================
 // 把收集到的条目拼成最终返回文本（0 条时给出友好提示）
@@ -41,18 +96,14 @@ static string searchErrorText(const string &body)
     return string();
 }
 
-JZWebSearchTool::JZWebSearchTool(int maxUses)
-    : m_maxUses(maxUses)
+JZWebSearchTool::JZWebSearchTool(int maxUses, int64_t recoverMs)
+    : m_quota(maxUses, recoverMs)
 {
     ToolDefine def;
     def.name = "web_search";
     def.description = "联网搜索，返回若干条结果（标题、链接、摘要）。" \
                       "query 用**短关键词**，不要写完整问句（搜索引擎只按第一个实体返回）。";
-    // 额度写进描述: 模型看得见"这次能搜几次"，才会一次把关键词想好、少撞墙。
-    //   <=0(不限流) 不写这句 —— 免得凭空给它一个不存在的约束。
-    if (m_maxUses > 0)
-        def.description += "每次用户请求最多搜 " + to_string(m_maxUses) +
-                           " 次；额度用尽后要换关键词重搜，就改用 web_fetch 抓已找到的链接。";
+    // 描述里不写额度/剩余次数: 额度按时间恢复, 写死次数只会误导模型(见 call 的用尽提示)。
     def.parameters.push_back(makeParam("query", ParamType::String, "搜索关键词"));
     def.parameters.push_back(makeParam("num_results", ParamType::Number, "返回几条结果，默认 5，最多 20"));
     def.required_parameters.push_back("query");
@@ -134,18 +185,16 @@ void JZWebSearchTool::call(const ToolCall &params)
                "（独立运行时配 cli 的 network.searchUrl）");
         return;
     }
-    // 额度限流: 一次用户请求最多 m_maxUses 次搜索(<=0 = 不限)。用尽后**不再发请求**,
-    // 直接回文案告诉模型还剩什么路(换词重搜 / web_fetch 已有链接 / 凭已有信息作答)。
-    // ⚠ 被拒那次**不计数** —— 它没发出请求, 扣了就是白扣额度(而且模型再试还是被拒,
-    //   used 会一直涨, 日志里看不出"真正搜了几次")。
-    if (m_maxUses > 0 && m_used >= m_maxUses)
+    // 按时间恢复的额度(令牌桶): 每次调用前按当前时刻补 token, 取 1 次; 用尽则**不再发请求**。
+    // 提示里不报剩余/已用次数, 只给等待时间与替代路径(换词重搜 / web_fetch / 凭已有信息作答)。
+    // ⚠ 被拒那次不扣 token —— 没发出请求, 扣了就是白扣额度。
+    int retryAfterSec = 0;
+    if (!m_quota.tryTake(retryAfterSec))
     {
-        finish(params, false, "本次请求的搜索额度已用尽（已搜 " + to_string(m_used) + "/" +
-               to_string(m_maxUses) + " 次）。请改用别的关键词继续，或直接 web_fetch 已找到的链接，"
-               "也可以基于现有结果作答。");
+        finish(params, false, "搜索请求过于频繁，请约 " + to_string(retryAfterSec) +
+               " 秒后再试；也可改用 web_fetch 抓已找到的链接，或直接基于已有信息作答。");
         return;
     }
-    ++m_used;   // 计一次调用: 多源回退算**一次**(回退是额度内的重试, 不该多扣)
     // ⚠ 这些状态放在**本次调用的 ctx** 里，不放成员变量 —— 同一工具会被并行调用
     auto ctx = std::make_shared<SearchCall>();
     ctx->ctxId = ++m_ctxIdGen;

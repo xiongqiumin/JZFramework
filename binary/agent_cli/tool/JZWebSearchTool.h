@@ -1,8 +1,10 @@
 #ifndef JZ_WEB_SEARCH_TOOL_H_
 #define JZ_WEB_SEARCH_TOOL_H_
 
+#include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -12,6 +14,29 @@
 
 class JZNetworkAccessManager;
 class JZNetworkReply;
+
+// 按时间恢复的搜索额度(令牌桶): 容量 = maxUses, 每 recoverMs 补 1 次, 上限不超过容量。
+//   不跑定时器: 每次 tryTake() 按当前时刻惰性补 token(下次请求时计算时间差)。
+//   maxUses <= 0 = 不限流。桶由 JZWebSearchTool 自己持有。
+class JZWebSearchQuota
+{
+public:
+    JZWebSearchQuota(int maxUses, int64_t recoverMs);
+
+    // 取 1 次额度; 成功返回 true。用尽时返回 false, retryAfterSec 填还需等多少秒。
+    bool tryTake(int &retryAfterSec);
+    int capacity() const { return m_capacity; }
+    int available();     // 按当前时刻补完后的可用数(诊断/测试用)
+
+private:
+    void refill(int64_t now);   // 调用方已持锁
+
+    std::mutex m_mutex;
+    int m_capacity = 0;
+    int64_t m_recoverMs = 60000;
+    int m_tokens = 0;
+    int64_t m_lastMs = 0;       // 补 token 的基准时刻(单调时钟)
+};
 
 // ------------------------------------------------------------------
 // web_search: 联网搜索（按序多源回退的异步调度器）
@@ -26,9 +51,8 @@ class JZNetworkReply;
 class JZWebSearchTool : public JZCodeTool
 {
 public:
-    // maxUses: **一次用户请求(runTask)** 最多允许多少次 web_search, 建工具时定死、之后不可改
-    //   (额度是配置项, 运行期没有调节场景 —— 留 setter 只会让人以为能中途改)。<=0 = 不限流。
-    explicit JZWebSearchTool(int maxUses = 0);
+    // maxUses: 令牌桶容量(初始次数); recoverMs: 每恢复 1 次需要的毫秒数。
+    explicit JZWebSearchTool(int maxUses = 0, int64_t recoverMs = 60000);
 
     // 按序注入多个候选源配置（每份为完整源 JSON，由各自策略解析；前面的失败才回退到后面）
     void setConfigs(const std::vector<Json::Value> &configs);
@@ -41,15 +65,11 @@ public:
     // 注入共享的网络访问管理器（非拥有）；代理由调用方在管理器上统一设置
     void setNetworkAccessManager(JZNetworkAccessManager *net);
 
-    // ---- 额度计数 ----
+    // ---- 额度 ----
     //   计数单位 = 一次工具调用(一个 query), **不是**底层 HTTP 请求数: 多源回退时一个
     //   query 可能连打 N 个源, 按 HTTP 计数会让"模型换词重搜"这种正常行为白吃额度。
-    int maxUses() const { return m_maxUses; }
-    int usedCount() const { return m_used; }
-    // ⚠ 调用方必须在每次 runTask 开头复位 —— 任务对象是池化复用的, 不复位就会把
-    //   上一个任务用掉的额度带过来(表现是"第二个任务一次都搜不了"), 与 enableToolCall()
-    //   复位同一条教训。
-    void resetUsed() { m_used = 0; }
+    //   额度按时间恢复, 不随任务复位。
+    int maxUses() const { return m_quota.capacity(); }
 
     virtual void call(const ToolCall &params) override;
     // 取消某次调用：只关掉**它自己**在途的请求，不碰别的调用
@@ -85,8 +105,7 @@ private:
     std::vector<std::shared_ptr<JZSearchStrategy>> m_strategies;   // 候选策略队列（按序），空 = 未配置搜索源
     Json::Value m_singleCfg;                   // 单源便捷接口累计的配置（见 setSearchUrlTemplate/setBasicAuth）
 
-    int m_maxUses = 0;                         // 本次用户请求的搜索额度上限; <=0 = 不限流
-    int m_used = 0;                            // 已用掉的额度(每次 call 计 1, resetUsed 归零)
+    JZWebSearchQuota m_quota;                  // 本工具自己的额度桶
 
     std::map<int, std::shared_ptr<SearchCall>> m_calls;   // 在途调用：ctxId -> ctx
     int m_ctxIdGen = 0;                                   // ctxId 自增（并行调用靠它区分）

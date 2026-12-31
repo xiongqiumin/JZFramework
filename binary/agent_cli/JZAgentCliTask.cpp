@@ -1833,13 +1833,11 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         }
         if (!searchConfigs.empty())
         {
-            // 额度: 一次用户请求最多搜几次(network.maxSearchUses / server 的 search.maxUses;
-            //   <=0 = 不限)。建工具时传进去、之后不可改 —— 额度是配置项, 运行期没有调节场景。
-            //   额度写进工具描述, 模型才看得见上限, 不必撞墙才知道。
+            // 额度: 初始 network.maxSearchUses 次, 每 60 秒恢复 1 次(<=0 = 不限)。
+            //   计数在工具自己身上, 任务内按时间恢复; 描述里不报剩余次数。
             auto *searchTool = new JZWebSearchTool(m_config.webSearchMaxUses);
             searchTool->setConfigs(searchConfigs);
             searchTool->setNetworkAccessManager(m_netMan);
-            m_webSearch = searchTool;   // 留一份: runTask 复位额度要用(见 m_webSearch->resetUsed)
             addTool("web_search", searchTool);
         }
 
@@ -2356,11 +2354,6 @@ void JZAgentCliTask::runTask(const jz_hub::TaskSubmitBody &req,
     m_interrupted = false;
     if (m_agent)
         m_agent->enableToolCall();
-    // web_search 额度: 一次用户请求 = 一份额度, 新任务从 0 开始算。
-    // 不复位就会把上一个任务用掉的次数带过来 —— 表现是"第二个任务一次都搜不了"。
-    // 用 m_webSearch 而不是 m_agent->tool("web_search"): 后者返回 const 指针, 复位得 const_cast。
-    if (m_webSearch)
-        m_webSearch->resetUsed();
     m_lastError.clear();
     m_lastErrorCode = JZAgent::None;
     m_errorRetries = 0;

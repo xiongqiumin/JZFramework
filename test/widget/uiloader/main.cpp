@@ -112,7 +112,7 @@ static void check(const char* what, bool ok)
         ++g_fail;
 }
 
-int app_main(int argc, char* argv[])
+int main(int argc, char* argv[])
 {
     JZApplication app;
 
@@ -281,7 +281,3 @@ int app_main(int argc, char* argv[])
     return g_fail == 0 ? 0 : 1;
 }
 
-int main(int argc, char* argv[])
-{
-    return app_main(argc, argv);
-}

@@ -288,7 +288,7 @@ private:
 
 JZ_OBJECT_IMPL(MainWin, JZWindow)
 
-int app_main(int argc, char *argv[])
+int main(int argc, char *argv[])
 {
     (void)argc;
     (void)argv;
@@ -299,7 +299,3 @@ int app_main(int argc, char *argv[])
     return app.exec();
 }
 
-int main(int argc, char *argv[])
-{
-    return app_main(argc, argv);
-}

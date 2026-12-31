@@ -21,7 +21,7 @@
 #include "JZStd.h"
 
 #ifdef HAS_JZMcpServer
-#include "JZUiMcpTools.h"   // AI-Native: MCP 桥(ui_screenshot/ui_invoke 等), 见 app_main 末尾
+#include "JZUiMcpTools.h"   // AI-Native: MCP 桥(ui_screenshot/ui_invoke 等), 见 main 末尾
 #include "JZMcpCore.h"
 #endif
 
@@ -30,7 +30,7 @@
 #include <stdlib.h>
 #include <string>
 
-int app_main(int argc, char* argv[])
+int main(int argc, char* argv[])
 {
     JZApplication app;
 
@@ -78,7 +78,3 @@ int app_main(int argc, char* argv[])
     return rc;
 }
 
-int main(int argc, char* argv[])
-{
-    return app_main(argc, argv);
-}

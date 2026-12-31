@@ -10,6 +10,7 @@
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFileInfo.h"
+#include "JZHtmlText.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -848,6 +849,61 @@ bool jzdoc_char_budget()
     return true;
 }
 
+// HTML 正文清洗: 链接密集的整页容器不能连正文一起杀(web_fetch 报"未解析出可读文本"的根因)
+bool jzhtml_link_dense_wrapper()
+{
+    // 门户型结构: 整页 div 里既有导航链接, 也有正文文字
+    // 整页链接占比 > 50%(实测 www.gov.cn 0.74 / csdn 0.62 / qq 0.75 / 企微帮助页 0.82),
+    // 旧实现按"链接密度"整块 continue ⇒ 正文全丢; 现在要求"非链接文本 < 40 字"才算样板块
+    std::string html = "<html><body><div id=\"app\">";
+    for (int i = 0; i < 40; i++)
+        html += "<a href=\"/nav" + std::to_string(i) + "\">导航条目名称" + std::to_string(i) + "</a>";
+    html += "<div class=\"content\"><p>正文第一段，说明长连接是开发者服务器主动发起的持久化通道。</p>"
+            "<p>正文第二段，凭证订阅需要携带 BotID 与 Secret 完成身份校验。</p></div>";
+    html += "</div></body></html>";
+
+    const std::string text = JZHtmlText::toText(html);
+    JZ_TEST_TRUE(text.find("长连接是开发者服务器主动发起") != std::string::npos);
+    JZ_TEST_TRUE(text.find("凭证订阅需要携带") != std::string::npos);
+    return true;
+}
+
+// 噪声词表(class/id/role)仍然要生效 —— 宽松重跑只关掉链接密度那一条规则
+bool jzhtml_noise_still_filtered()
+{
+    std::string html = "<html><body><div id=\"app\">"
+                       "<div class=\"ad-banner\">AD </div>"
+                       "<div class=\"sidebar\">侧栏推广位文字</div>"
+                       "<div class=\"content\"><p>正文段落，用来说明侧栏和广告位必须继续被丢掉。</p></div>"
+                       "</div></body></html>";
+    const std::string text = JZHtmlText::toText(html);
+    JZ_TEST_TRUE(text.find("正文段落") != std::string::npos);
+    JZ_TEST_TRUE(text.find("AD") == std::string::npos);
+    JZ_TEST_TRUE(text.find("侧栏推广位文字") == std::string::npos);
+    return true;
+}
+
+// 正常文章页(链接不密集)行为不变: 严格路径直接返回, 不走宽松重跑
+bool jzhtml_article_unchanged()
+{
+    std::string html = "<html><body><article><h1>标题</h1>"
+                       "<p>第一段是一个很长的正文段落，里面没有链接，应当原样保留下来给模型阅读。</p>"
+                       "<p>第二段也是一个很长的正文段落，内容足够长，让严格路径的结果超过宽松重跑阈值。</p>"
+                       "<p>第三段同样是正文，重复若干文字以凑够字数，确保这里走的是严格路径而不是宽松重跑。</p>"
+                       "<p>第四段继续补充正文内容，说明结构化的文章页面提取行为没有发生变化。</p>"
+                       "</article><nav><a href=\"/x\">导航</a></nav></body></html>";
+    const std::string text = JZHtmlText::toText(html);
+    JZ_TEST_TRUE(text.find("第一段是一个很长的正文段落") != std::string::npos);
+    JZ_TEST_TRUE(text.find("标题") != std::string::npos);
+    // 跳出率高的样板块照旧被丢(链接密度与 prose 都不足)
+    JZ_TEST_TRUE(text.find("导航") == std::string::npos);
+
+    // 结构化接口同样不能因为整页容器被杀空
+    const std::vector<JZHtmlText::Block> blocks = JZHtmlText::toBlocks(html);
+    JZ_TEST_TRUE(!blocks.empty());
+    return true;
+}
+
 // CSV: 严格 RFC 4180(跨行字段 / 引号规则 / 列数一致 / 报错而非猜测)
 bool jzcsv_rfc4180()
 {
@@ -970,6 +1026,9 @@ int main(int argc, char *argv[])
     suite->addTestCase("csv_document", jzdoc_csv_document);
     suite->addTestCase("char_budget", jzdoc_char_budget);
     suite->addTestCase("csv_rfc4180", jzcsv_rfc4180);
+    suite->addTestCase("html_link_dense_wrapper", jzhtml_link_dense_wrapper);
+    suite->addTestCase("html_noise_still_filtered", jzhtml_noise_still_filtered);
+    suite->addTestCase("html_article_unchanged", jzhtml_article_unchanged);
     test.addSuite(suite);
 
     return test.run(argc, argv);

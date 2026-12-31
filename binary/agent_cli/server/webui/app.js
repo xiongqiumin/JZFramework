@@ -629,7 +629,7 @@ function sealLiveText(tid, anchorSeq) {
 function groupEvents(t) {
   // 过程事件不是对话内容: 每次"继续"都会追加一条 system_prompt,
   // 之前没过滤, 直接在历史里铺出几大段系统提示词, 看起来就是历史错乱。
-  const HIDDEN_EVENTS = ['submitted', 'start', 'task_start', 'task_end', 'system_prompt'];
+  const HIDDEN_EVENTS = ['submitted', 'start', 'task_start', 'task_end', 'system_prompt', 'context_compress'];
   const evs = taskEvents(t).filter(e => e && HIDDEN_EVENTS.indexOf(e.type) < 0);
   const out = [];
   for (let i = 0; i < evs.length; i++) {

@@ -18,6 +18,7 @@
 #include "test_rwlock.h"
 
 void test_JZProcess(JZTest* test);
+void test_JZDateTime(JZTest* test);
 #include <cstdio>
 #include <cstring>
 #include "JZDebug.h"
@@ -1161,6 +1162,7 @@ int main(int argc,char *argv[])
     jzDebug() << jzVersion();
     smoke_debug_optional_result();
     test_JZCore(&test);
+    test_JZDateTime(&test);
     test_JZThread(&test);
     test_JZSenderRepro(&test);
     test_JZMutexPointer(&test);

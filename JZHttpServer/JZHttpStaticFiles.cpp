@@ -210,12 +210,13 @@ void JZHttpStaticFiles::handle(JZHttpServerClient* client, const JZHttpRequest& 
 
         etag = "W/\"" + std::to_string(fileSize) + "-" + std::to_string(fileInfo.lastModified()) + "\"";
         JZDateTime dt = JZDateTime::fromMSecsSinceEpoch(fileInfo.lastModified());
-        static const char* kWeekDay[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+        // Qt 口径 1=Mon … 7=Sun, 所以索引 = dayOfWeek() - 1
+        static const char* kWeekDay[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
         static const char* kMonth[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
         char buf[48];
         snprintf(buf, sizeof(buf), "%s, %02d %s %04d %02d:%02d:%02d GMT",
-                 kWeekDay[dt.weekDay()], dt.day(), kMonth[dt.month() - 1],
+                 kWeekDay[dt.dayOfWeek() - 1], dt.day(), kMonth[dt.month() - 1],
                  dt.year(), dt.hour(), dt.minute(), dt.second());
         lastModified = buf;
 

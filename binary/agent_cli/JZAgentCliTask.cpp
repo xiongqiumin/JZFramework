@@ -182,7 +182,6 @@ static std::string logTextLine(const char *tag, const std::string &text)
 #include <sstream>
 #include <thread>
 #include <chrono>             // 历史记录的起止时间戳(nowMs)
-#include <ctime>              // 评审 evidence 的本地时间/时区
 
 using namespace std;
 
@@ -1060,29 +1059,13 @@ void JZAgentCliTask::onLoopFinished()
 // 评审拿到与主 agent 相同的工具/工作区, 可自行读文件/跑检查核验, 最后调 verdict 工具交结论;
 // 结论 {passed, comment} 转成与脚本同形: passed -> exit_code 0; 未通过 -> 1, 交给 onVerifyDone 续跑。
 // ---------------------------------------------------------------------------
+// "2026-12-30 14:05:33 +08:00" —— 走 JZDateTime(yyyy-MM-dd HH:mm:ss zz),
+// 不再手算时区偏移(原来这里自己比本地/UTC 的时分差, 跨日要靠 ±12h 环绕修正)。
 static std::string fmtLocalTimeMs(int64_t ms)
 {
     if (ms <= 0)
         return "-";
-    time_t sec = (time_t)(ms / 1000);
-    tm lt{}, gt{};
-#ifdef _WIN32
-    localtime_s(&lt, &sec);
-    gmtime_s(&gt, &sec);
-#else
-    localtime_r(&sec, &lt);
-    gmtime_r(&sec, &gt);
-#endif
-    int offMin = (lt.tm_hour * 60 + lt.tm_min) - (gt.tm_hour * 60 + gt.tm_min);
-    if (offMin > 12 * 60) offMin -= 24 * 60;
-    if (offMin < -12 * 60) offMin += 24 * 60;
-    const int offAbs = offMin < 0 ? -offMin : offMin;
-    char msg[64];
-    snprintf(msg, sizeof(msg), "%04d-%02d-%02d %02d:%02d:%02d %c%02d%02d",
-             lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
-             lt.tm_hour, lt.tm_min, lt.tm_sec,
-             offMin < 0 ? '-' : '+', offAbs / 60, offAbs % 60);
-    return msg;
+    return JZDateTime::fromMSecsSinceEpoch(ms).toString("yyyy-MM-dd HH:mm:ss zz");
 }
 
 static std::string fmtDurationMs(int64_t ms)

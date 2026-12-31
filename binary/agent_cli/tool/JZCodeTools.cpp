@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "JZByteArray.h"
+#include "JZDateTime.h"
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFileInfo.h"
@@ -1717,31 +1718,40 @@ JZGetDateTimeTool::JZGetDateTimeTool()
 
 void JZGetDateTimeTool::call(const ToolCall &params)
 {
-    bool utc = params.params.get("utc", false).asBool();
-    string fmt = str_trimmed(params.params.get("format", "").asString());
+    const bool utc = params.params.get("utc", false).asBool();
+    const string fmt = str_trimmed(params.params.get("format", "").asString());
 
-    time_t t = time(nullptr);
-    struct tm tm_buf;
-    if (utc)
-    {
-#ifdef _WIN32
-        gmtime_s(&tm_buf, &t);
-#else
-        gmtime_r(&t, &tm_buf);
-#endif
-    }
-    else
-    {
-#ifdef _WIN32
-        localtime_s(&tm_buf, &t);
-#else
-        localtime_r(&t, &tm_buf);
-#endif
-    }
+    // 一律走 JZDateTime: utc=true 给 JZTimeZone::utc(), 否则本地档。
+    // 原来这里是 time(nullptr) + gmtime_s/localtime_s 双分支 + strftime,
+    // 现在平台差异都收在 JZDateTime 里了。
+    const int64_t nowMs = JZDateTime::currentMSecsSinceEpoch();
+    const JZDateTime now = JZDateTime::fromMSecsSinceEpoch(
+        nowMs, utc ? JZTimeZone::utc() : JZTimeZone::local());
 
-    // 自定义格式：直接返回 strftime 结果（单行）
+    // 自定义格式：对外契约是 strftime 风格("%Y-%m-%d %H:%M:%S"), 所以这里
+    // 保留 strftime —— 它是**工具参数**, 不是框架内部的格式串。
+    // tm 从 toString 的中间产物拿不到, 所以直接用 C 的 localtime/gmtime
+    // (JZDateTime 没暴露 tm, 要暴露就等于把平台差异又撒出来了)。
     if (!fmt.empty())
     {
+        const time_t t = (time_t)(nowMs / 1000);
+        struct tm tm_buf;
+        if (utc)
+        {
+#ifdef _WIN32
+            gmtime_s(&tm_buf, &t);
+#else
+            gmtime_r(&t, &tm_buf);
+#endif
+        }
+        else
+        {
+#ifdef _WIN32
+            localtime_s(&tm_buf, &t);
+#else
+            localtime_r(&t, &tm_buf);
+#endif
+        }
         char buf[256] = {0};
         strftime(buf, sizeof(buf), fmt.c_str(), &tm_buf);
         finish(params, true, string(buf));
@@ -1749,20 +1759,16 @@ void JZGetDateTimeTool::call(const ToolCall &params)
     }
 
     // 默认：结构化 JSON
-    char dateBuf[32] = {0}, timeBuf[32] = {0}, isoBuf[64] = {0};
-    strftime(dateBuf, sizeof(dateBuf), "%Y-%m-%d", &tm_buf);
-    strftime(timeBuf, sizeof(timeBuf), "%H:%M:%S", &tm_buf);
-    strftime(isoBuf, sizeof(isoBuf), "%Y-%m-%dT%H:%M:%S", &tm_buf);
-    // 星期：本地化中文（tm_wday 0=周日）
-    static const char *kWeekday[] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
-    int wd = tm_buf.tm_wday % 7;
-
     Json::Value root;
-    root["date"] = dateBuf;
-    root["time"] = timeBuf;
-    root["weekday"] = kWeekday[wd];
-    root["timestamp"] = (Json::Int64)t;
-    root["datetime"] = isoBuf;
+    root["date"]     = now.toString("yyyy-MM-dd");
+    root["time"]     = now.toString("HH:mm:ss");
+    root["datetime"] = now.toString("yyyy-MM-ddTHH:mm:ss");
+    // 星期：本地化中文。dayOfWeek() 是 Qt 口径(1=周一…7=周日), 所以周日=7。
+    static const char *kWeekday[] = {"星期一", "星期二", "星期三", "星期四",
+                                     "星期五", "星期六", "星期日"};
+    const int wday = now.dayOfWeek();                  // 1..7
+    root["weekday"] = kWeekday[(wday >= 1 && wday <= 7) ? wday - 1 : 0];
+    root["timestamp"] = (Json::Int64)(nowMs / 1000);
     Json::FastWriter writer;
     finish(params, true, writer.write(root));
 }

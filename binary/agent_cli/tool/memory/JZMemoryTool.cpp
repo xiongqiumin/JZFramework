@@ -1,11 +1,11 @@
 #include "JZMemoryTool.h"
 
-#include <ctime>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "JZByteArray.h"
+#include "JZDateTime.h"
 #include "JZDir.h"
 #include "JZFile.h"
 #include "JZFileInfo.h"
@@ -16,35 +16,18 @@ using namespace std;
 namespace {
 
 // 记忆条目时间戳(本地时间)。每日文件按天分, 片内只写时分; 全局文件写完整日期。
+// 走 JZDateTime::toString(Qt 风格格式串), 不再自己 localtime_s/strftime。
 string memoryStamp(bool withDate)
 {
-    time_t t = time(nullptr);
-    struct tm tm_buf;
-#ifdef _WIN32
-    localtime_s(&tm_buf, &t);
-#else
-    localtime_r(&t, &tm_buf);
-#endif
-    char buf[64] = {0};
-    strftime(buf, sizeof(buf), withDate ? "%Y-%m-%d %H:%M" : "%H:%M", &tm_buf);
-    return string(buf);
+    const JZDateTime now = JZDateTime::currentDateTime();
+    return now.toString(withDate ? "yyyy-MM-dd HH:mm" : "HH:mm");
 }
 
 } // namespace
 
 string JZMemoryTool::dateText(int dayOffset)
 {
-    time_t t = time(nullptr);
-    t += (time_t)dayOffset * 86400;
-    struct tm tm_buf;
-#ifdef _WIN32
-    localtime_s(&tm_buf, &t);
-#else
-    localtime_r(&t, &tm_buf);
-#endif
-    char buf[32] = {0};
-    strftime(buf, sizeof(buf), "%Y-%m-%d", &tm_buf);
-    return string(buf);
+    return JZDateTime::currentDateTime().addDays(dayOffset).toString("yyyy-MM-dd");
 }
 
 JZMemoryTool::JZMemoryTool()

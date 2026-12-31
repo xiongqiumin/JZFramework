@@ -20,6 +20,7 @@ endif()
 
 add_executable(test_core
     test_core.cpp
+    test_datetime.cpp
     test_process.cpp
     test_thread.cpp
     test_mutexpointer.cpp

@@ -45,20 +45,15 @@ static bool isWorkingState(const string &s)
            s == "TASK_STATE_INPUT_REQUIRED" || s == "TASK_STATE_AUTH_REQUIRED";
 }
 
+// ⚠ 这份 isoTime 与 JZAgentCliServer.cpp 里那份**逐字相同**, 但本文件里
+//   一处都没调用(死代码) —— 留着的唯一理由是"哪天 TaskService 要自己出时间戳
+//   就不用再写一遍"。收口时没删它, 只是把实现换成走 JZDateTime 的 UTC 档。
 static string isoTime(int64_t ms)
 {
     if (ms <= 0)
         return string();
-    time_t sec = (time_t)(ms / 1000);
-    tm tmv;
-#ifdef _WIN32
-    gmtime_s(&tmv, &sec);
-#else
-    gmtime_r(&sec, &tmv);
-#endif
-    char buf[32];
-    strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tmv);
-    return string(buf);
+    return JZDateTime::fromMSecsSinceEpoch(ms, JZTimeZone::utc())
+               .toString("yyyy-MM-ddTHH:mm:ss") + "Z";
 }
 
 // 一页事件的起点: 末端 limit 条, 不再往前对齐到 user_msg。

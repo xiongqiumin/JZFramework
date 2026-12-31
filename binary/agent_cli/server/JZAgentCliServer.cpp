@@ -16,7 +16,7 @@
 #include <algorithm>
 #include <cstdio>        // remove/rename: ctx 整档重写
 #include <cstring>       // memcpy/memcmp: ctx 二进制头
-#include <ctime>         // localtime_s: 计费高峰系数
+
 #include <fstream>
 #include <sstream>
 
@@ -139,20 +139,14 @@ static string stateFromResult(const string &status)
     return kStateUnknown;      // lost / 未知: 结果不确定, 不能当成 completed
 }
 
+// ISO 8601("2026-12-30T14:05:33Z") —— A2A/任务快照给外部看的时间戳。
+// 走 JZDateTime 的 UTC 时区档, 不再自己写 gmtime_s/gmtime_r + strftime。
 static string isoTime(int64_t ms)
 {
     if (ms <= 0)
         return string();
-    time_t sec = (time_t)(ms / 1000);
-    tm tmv;
-#ifdef _WIN32
-    gmtime_s(&tmv, &sec);
-#else
-    gmtime_r(&sec, &tmv);
-#endif
-    char buf[32];
-    strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tmv);
-    return string(buf);
+    return JZDateTime::fromMSecsSinceEpoch(ms, JZTimeZone::utc())
+               .toString("yyyy-MM-ddTHH:mm:ss") + "Z";
 }
 
 // A2A SendMessage 的 Message -> cli /task 需要的纯文本指令(只在这里转换一次)
@@ -233,19 +227,17 @@ static vector<string> stringsFromJson(const Json::Value &arr)
     return out;
 }
 
+// 计费高峰系数: 周末 1.0, 工作日 9-12 / 14-18 点 2.0, 其余 1.0。
+// 走 JZDateTime 取"今天星期几 + 几点"(dayOfWeek 是 Qt 口径 1=周一…7=周日,
+// 所以周末 = 6|7), 不再自己 localtime_s/localtime_r。
 static double chatPeakFactor()
 {
-    time_t t = time(nullptr);
-    struct tm tmv;
-#ifdef _WIN32
-    localtime_s(&tmv, &t);
-#else
-    localtime_r(&t, &tmv);
-#endif
-    if (tmv.tm_wday == 0 || tmv.tm_wday == 6)
+    const JZDateTime now = JZDateTime::currentDateTime();
+    const int wday = now.dayOfWeek();                  // 1=周一 … 7=周日
+    if (wday == 6 || wday == 7)
         return 1.0;
-    const bool peak = (tmv.tm_hour >= 9 && tmv.tm_hour < 12) ||
-                      (tmv.tm_hour >= 14 && tmv.tm_hour < 18);
+    const int hour = now.hour();
+    const bool peak = (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18);
     return peak ? 2.0 : 1.0;
 }
 

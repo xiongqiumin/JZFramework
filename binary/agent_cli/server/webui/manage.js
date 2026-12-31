@@ -791,7 +791,8 @@
   // ---------------------------------------------------------------- 定时任务
   // server 侧机制: chat.db.schedules + 5s 巡检; 到点以 origin='schedule' 向群里的 bot 派活,
   // 回复由 ChatRun 落回同一个群。网页只做增删改查 + 立即执行。
-  const SCHED_WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+  // weekday 用 Qt 口径(与 JZDateTime::dayOfWeek 一致): 1=周一 … 7=周日
+  const SCHED_WEEK = ['日', '一', '二', '三', '四', '五', '六'];   // 下标 = weekday - 1
   const SCHED_KIND = [['daily', '每天'], ['weekly', '每周'], ['interval', '固定间隔'], ['once', '一次性']];
 
   function specText(spec) {
@@ -800,7 +801,7 @@
     if (spec.kind === 'interval') return '每 ' + (spec.minutes || 1) + ' 分钟';
     if (spec.kind === 'daily') return '每天 ' + p(spec.hour || 0) + ':' + p(spec.minute || 0);
     if (spec.kind === 'weekly')
-      return '每周' + (SCHED_WEEK[spec.weekday || 0] || '一') + ' ' +
+      return '每周' + (SCHED_WEEK[(spec.weekday || 2) - 1] || '一') + ' ' +
         p(spec.hour || 0) + ':' + p(spec.minute || 0);
     if (spec.kind === 'once') return '一次性 ' + JZ.fmtTime(spec.atMs);
     return '—';
@@ -938,7 +939,8 @@
         '<div class="jz-field" id="schWeekRow"><label class="jz-label">星期</label>' +
         '<select class="jz-input" id="schWeek">' +
           SCHED_WEEK.map(function (w, i) {
-            return '<option value="' + i + '"' + ((spec.weekday == null ? 1 : spec.weekday) === i ? ' selected' : '') +
+            const v = i + 1;   // Qt 口径: 1=周一 … 7=周日
+            return '<option value="' + v + '"' + ((spec.weekday == null ? 2 : spec.weekday) === v ? ' selected' : '') +
               '>周' + w + '</option>';
           }).join('') + '</select></div>' +
         '<div class="jz-field" id="schIntervalRow"><label class="jz-label">间隔（分钟，1~10080）</label>' +
@@ -972,7 +974,7 @@
         if (kindSel === 'daily' || kindSel === 'weekly') {
           specOut.hour = parseInt($('schHour').value, 10) || 0;
           specOut.minute = parseInt($('schMin').value, 10) || 0;
-          if (kindSel === 'weekly') specOut.weekday = parseInt($('schWeek').value, 10) || 0;
+          if (kindSel === 'weekly') specOut.weekday = parseInt($('schWeek').value, 10) || 2;
         } else if (kindSel === 'interval') {
           specOut.minutes = parseInt($('schMinutes').value, 10) || 30;
         } else if (kindSel === 'once') {

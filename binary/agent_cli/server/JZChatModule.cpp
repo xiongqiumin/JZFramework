@@ -233,16 +233,7 @@ static string chatDayKey()
 // 今天本地 0 点(epoch ms): 群聊配额按任务 start_ms >= 今天算。
 static int64_t chatDayStartMs()
 {
-    time_t t = time(nullptr);
-    struct tm tmv;
-#ifdef _WIN32
-    localtime_s(&tmv, &t);
-#else
-    localtime_r(&t, &tmv);
-#endif
-    tmv.tm_sec = tmv.tm_min = tmv.tm_hour = 0;
-    const time_t start = mktime(&tmv);
-    return (int64_t)start * 1000;
+    return JZDateTime::currentDateTime().startOfDay();
 }
 
 // ---- 与 JZAgentHttpServer.cpp 里同名的几个内部 helper ----
@@ -5213,13 +5204,14 @@ int64_t JZChatModule::nextScheduleRunMs(const std::string &specJson, int64_t fro
         if (kind == "daily")
             return ms > fromMs ? ms : cand.addDays(1).toMSecsSinceEpoch();
 
-        const int weekday = spec.get("weekday", 1).asInt();   // 0=周日 … 6=周六(tm_wday 同口径)
-        if (weekday < 0 || weekday > 6)
+        // weekday 用 Qt 口径: 1=周一 … 7=周日(与 JZDateTime::dayOfWeek 一致)。
+        const int weekday = spec.get("weekday", 2).asInt();
+        if (weekday < 1 || weekday > 7)
         {
-            error = "weekday 必须 0..6(0=周日)";
+            error = "weekday 必须 1..7(1=周一, 7=周日)";
             return 0;
         }
-        int days = (weekday - from.weekDay() + 7) % 7;
+        int days = (weekday - from.dayOfWeek() + 7) % 7;
         if (days == 0 && ms <= fromMs)
             days = 7;
         return days > 0 ? cand.addDays(days).toMSecsSinceEpoch() : ms;

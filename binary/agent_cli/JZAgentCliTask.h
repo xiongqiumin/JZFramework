@@ -603,7 +603,9 @@ protected:
                         const std::function<void(int, const std::string &)> &cb);
     void killVerify();
     void finishVerify(int exitCode);
-    void onVerifyDone(int exitCode, const std::string &out);
+    // customFeedback 非空 = 用自定义的续跑提示词替代默认的"独立评测未通过..."文案
+    void onVerifyDone(int exitCode, const std::string &out,
+                      const std::string &customFeedback = std::string());
     // LLM 验证(verify.mode=llm): 用 JZGoalAgent 按提示词评测, 结论经 onVerifyDone 复用同一循环。
     void runLlmVerifyAsync();
     std::string buildVerifyEvidence() const;

@@ -589,6 +589,13 @@ protected:
     // 往历史里记一条 error(只发 sigLLMHistory)。一轮只记一条, 重复调用忽略。
     void pushErrorHistory(AgentError code, const std::string &reason);
 
+    // ---- 网络抖动重试(只针对连接失败/超时) ----
+    // 抖动时提交一条"继续完成任务"的提示(按原 cliTask 的自动重试逻辑: 可能已经调过工具/改过
+    // 文件, 不能原样重发请求体), 多次仍失败才上报 ConnectError/TimeOutError。
+    // 业务级错误重试(继续/改一版、预算/窗口)仍由调用方(JZAgentCliTask)负责。
+    bool scheduleNetJitterRetry(AgentError code, const std::string &err);
+    void cancelNetJitterRetry();
+
     std::string m_systemPrompt;
     // 最近一次真实请求的上下文指纹(见 contextHash), 仅诊断/事件回传用
     std::string m_lastContextHash;
@@ -627,6 +634,14 @@ protected:
     JZAgentConfig m_config;
     std::string m_error;
     AgentError m_errorCode = AgentError::None;  // 未设置错误时为 None
+
+    // 网络抖动重试状态: 已重试次数 + 作废在途延时 + 当前请求是否由抖动重试内部发起
+    //   (内部重试走"继续完成任务"的新请求, 不能把重试计数清零)
+    static const int kNetJitterRetries = 2;      // 最多重试 2 次(共 3 次尝试)
+    static const int kNetJitterDelayMs = 1000;   // 每次重试前等待(ms)
+    int m_netJitterAttempt = 0;
+    int m_netJitterGen = 0;
+    bool m_netJitterInRetry = false;
 
     // 单次请求内累积的回复（流式与非流式统一使用）。
     // 单次 LLM 回复对应一条 assistant 历史，流式过程中工具调用可能被分片，

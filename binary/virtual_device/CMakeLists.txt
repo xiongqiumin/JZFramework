@@ -36,7 +36,11 @@ target_include_directories(jz_virtual_device PUBLIC
 # (与 binary/code_agent/runtime 同一套依赖): 抓屏/OCR 桥/computer-use 模块。
 # 那几个源文件不在 JZFramework.lib 里 ⇒ 在这里编进本库 (谁需要谁编, 见根 README 的约定)。
 #   方向: jz_virtual_process -> jz_virtual_device (单向; 桌面库不认识引擎)
+# ⚠ 这套源文件里 JZComputerUse.h / JZExeResource.cpp 引 <windows.h> (CU 目前只有 Win32 实现)
+#   ⇒ 整个 jz_virtual_process 只在 Windows 编。非 Windows 建一个空 STATIC 库占位
+#   (名字不变, test_virtual_device / code_runtime 的 target_link_libraries 照常解析)。
 # ---------------------------------------------------------------------------
+if(WIN32)
 set(JZVirtualProcess_SOURCES
     JZVirtualProcess.h
     JZVirtualProcess.cpp
@@ -88,3 +92,11 @@ jz_onnx_enable(virtual_device)
 #   js_wrapper 会互相拆台(package.py 每次整棵删掉再重铺)。整个 binary/ 只留一处 ——
 #   见 binary/CMakeLists.txt 的 copy_jz_js(含 "dist 要先 tsc -b js_wrapper" 等注意事项)。
 add_dependencies(virtual_device copy_jz_js)
+else()
+    # 非 Windows: jz_virtual_process 的源文件要 <windows.h> (CU/JZExeResource), 编不了 ——
+    # 建一个**空** STATIC 库占位, 让 test_virtual_device 等 target_link_libraries(jz_virtual_process)
+    # 照常解析(链接到一个空库)。virtual_device exe 同理跳过(main.cpp 也引 JZComputerUse.h)。
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/jz_virtual_process_empty.cpp"
+         "// 占位: 非 Windows 下 jz_virtual_process 不编真实源(要 <windows.h>), 空库即可。\n")
+    add_library(jz_virtual_process STATIC "${CMAKE_CURRENT_BINARY_DIR}/jz_virtual_process_empty.cpp")
+endif()

@@ -44,7 +44,7 @@
 #include "JZPushButton.h"
 #include "JZLineEdit.h"
 #include "JZDateEdit.h"
-#include "JZCheckBox.h"
+#include "JZCheckbox.h"
 #include "JZRadioButton.h"
 #include "JZSlider.h"
 #include "JZProgressBar.h"

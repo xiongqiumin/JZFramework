@@ -34,6 +34,10 @@ set(CODE_RUNTIME_SOURCES
     ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSAudioModule.h
 )
 
+# ⚠ code_runtime 的源文件里 JZEngineRuntime.cpp 经 JZJSComputerUseModule.h 引到
+#   JZComputerUse.h (<windows.h>), JZExeResource.cpp 也直接引 <windows.h> —— CU 目前只有
+#   Win32 实现 ⇒ 整个 exe 只在 Windows 编。非 Windows 跳过(发布清单里 if(TARGET) 会兜住)。
+if(WIN32)
 add_executable(code_runtime ${CODE_RUNTIME_SOURCES})
 target_include_directories(code_runtime PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -51,6 +55,7 @@ jz_onnx_enable(code_runtime)
 
 # ASan 构建: 把 ASan 运行库拷到 exe 边上(见根 CMakeLists 的 JZ_ENABLE_ASAN)
 jz_copy_asan_runtime(code_runtime)
+endif()
 
 # ---------------------------------------------------------------------------
 # jsapi_example: 一份脚本一个主题 的 JS API 例子(读者=模型/初学者)

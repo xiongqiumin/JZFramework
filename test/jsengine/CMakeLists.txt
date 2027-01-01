@@ -23,15 +23,11 @@ if(HAS_JZWidget)
     target_sources(test_jsengine PRIVATE
         test_jsui.cpp
         test_load_ui.cpp
-        test_jscu.cpp
-        ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSComputerUseModule.cpp
-        ${JZFRAMEWORK_ROOT_DIR}/JZComputerUse/JZComputerUse.cpp
         ${JZFRAMEWORK_ROOT_DIR}/binary/agent_cli/desktop/JZScreenShot.cpp)
     target_include_directories(test_jsengine PRIVATE ${JZFRAMEWORK_ROOT_DIR}/binary/agent_cli/desktop)
     target_link_libraries(test_jsengine jz_virtual_device)
     target_compile_definitions(test_jsengine PRIVATE
         JZ_TEST_HAS_WIDGET=1
-        JZ_TEST_HAS_CU=1
         JZ_TEST_LOAD_UI_BASIC="${CMAKE_CURRENT_BINARY_DIR}/data/basic_window.xml"
         JZ_TEST_LOAD_UI_MENUBAR="${CMAKE_CURRENT_BINARY_DIR}/data/main_menubar.xml"
         JZ_TEST_LOAD_UI_CONTAINERS="${CMAKE_CURRENT_BINARY_DIR}/data/containers.xml")
@@ -39,6 +35,15 @@ if(HAS_JZWidget)
     configure_file(${CMAKE_CURRENT_SOURCE_DIR}/timer_ui.xml
                    ${CMAKE_CURRENT_BINARY_DIR}/timer_ui.xml COPYONLY)
     file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/data DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+    # computer-use (JZComputerUse.h 引 <windows.h>, 目前只有 Win32 实现):
+    # 非 Windows 跳过 jscu 用例 (JZ_TEST_HAS_CU 不定义 -> main.cpp 的 kCases 不含它)。
+    if(WIN32)
+        target_sources(test_jsengine PRIVATE
+            test_jscu.cpp
+            ${JZFRAMEWORK_ROOT_DIR}/JZJSEngine/JZJSComputerUseModule.cpp
+            ${JZFRAMEWORK_ROOT_DIR}/JZComputerUse/JZComputerUse.cpp)
+        target_compile_definitions(test_jsengine PRIVATE JZ_TEST_HAS_CU=1)
+    endif()
 endif()
 
 # ---- ctest: 一个区域一条, 进程内跑全部用例 ----

@@ -43,7 +43,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>   // 剪贴板
+#if defined(_WIN32)
+#include <windows.h>   // 剪贴板 (仅 Windows; 其它平台 copySelection 走 #else 空实现)
+#endif
 
 namespace {
 
@@ -545,6 +547,7 @@ public:
         const std::string s = selectedText();
         if (s.empty())
             return;
+#if defined(_WIN32)
         if (!OpenClipboard(nullptr))
             return;
         EmptyClipboard();
@@ -560,6 +563,10 @@ public:
             }
         }
         CloseClipboard();
+#else
+        // 非 Windows (Linux/headless): 剪贴板暂未接入 (与 JZAbstractTextEdit 同口径)。
+        (void)s;
+#endif
     }
 
 private:

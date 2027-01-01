@@ -1,7 +1,9 @@
 #pragma once
 // ⚠ Win32 的类型(DWORD/HWND…)要在**本头文件内**可见, 且 NOMINMAX 必须早于第一处 <windows.h> ——
 //   否则 min/max 宏会漏进后面所有框架头(JZStyleSet.h 那种 `std::min` 会被宏撕碎, 实测爆 C2589)。
-//   本类只在 Windows 构建里出现(JZWidget.cmake 在非 Win32 直接 return), 故这里直接引。
+//   本类只在 Windows 构建里出现(JZComputerUse 目前只有 Win32 实现: 抓屏/OCR/虚拟桌面都走 Win32),
+//   非 Windows 的宿主(JZWidget.cmake 的 LINUX 分支 / code_runtime / jz_virtual_process /
+//   test_jscu / virtual_cu)在 CMake 侧按 if(WIN32) 跳过含本头的源文件 —— 所以这里直接引。
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif

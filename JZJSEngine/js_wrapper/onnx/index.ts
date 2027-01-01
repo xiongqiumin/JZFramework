@@ -11,7 +11,7 @@
 // 典型用法（跑一个 1x3x32x32 输入的模型）：
 //     import { load, available } from 'onnx';
 //     if (!available()) { /* 这个 exe 没编 ONNX Runtime */ }
-//     const s = load('E:/models/m.onnx');
+//     const s = load('models/m.onnx');  // 相对当前工作目录
 //     console.log(s.inputs, s.outputs);              // 先看模型要什么、给什么
 //     const out = s.run({ x: { shape: [1, 3, 32, 32], data: floats } });
 //     const best = argmax(out[0]);

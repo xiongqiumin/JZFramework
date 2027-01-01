@@ -34,6 +34,11 @@ public:
     // 注册平台实现 (不取得所有权)
     static void setEngine(JZFontEngine* engine);
 
+    // 当前注册的度量引擎 (未注册为 nullptr)。
+    // 用途: 平台后端在析构时判断"注册的就是我"再撤销 (JZSoftwareFontEngine),
+    // 否则会把后来者的注册误清掉 / 留下悬垂指针。
+    static JZFontEngine* currentEngine();
+
     static int textWidth(const std::string& text, const JZFont& font);
 
     // 原始字形测宽 (引擎或估算), 不做 emoji 分段。供 emoji 分段内部测量纯文本段使用,
@@ -62,8 +67,12 @@ public:
     // 字形"可视矩形"高度 = textHeight - internalLeading, 用于画选区/下划线底色
     static int visualHeight(const JZFont& font);
 
-private:
+    // 无引擎时的兜底估算: 按码点判宽 (CJK >= U+2E80 记 1em, 其它记 0.55em)。
+    // ⚠ 公开: 平台后端的字体引擎在"一个字体都没扫到"时要用同一口径估宽
+    //   (见 JZSoftwareBackend.cpp 的 textWidth), 否则"测得到宽"与"画得出字"会分叉。
     static int estimateWidth(const std::string& text, int pixelSize);
+
+private:
 };
 
 #endif

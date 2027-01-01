@@ -114,7 +114,11 @@
 #endif
 
 #ifdef HAS_JZWidget
+#if defined(_WIN32)
 #include "windows/JZD2DBackend.h"
+#elif defined(__linux__) && !defined(__ANDROID__)
+#include "JZSoftwareBackend.h"       // Linux: JZSoftwareFontEngine (stb_truetype)
+#endif
 #endif
 
 #if defined(HAS_JZWidget) && defined(HAS_JZMcpServer) && defined(_WIN32)
@@ -306,6 +310,10 @@ static void jzDriverInitWidget()
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
     // 浏览器/Android 的后端(Canvas2D)没有 D2D 字体引擎: 字形度量由浏览器或 Java Canvas
     // 在绘制时做, JZD2DBackend 整个不在这些构建里, 这里什么都不申请。
+#elif defined(__linux__)
+    // Linux: 同 Windows 的理由, 但引擎是 JZSoftwareFontEngine (stb_truetype 扫
+    // /usr/share/fonts), 见 JZSoftwareBackend.h。
+    JZSoftwareFontEngine::acquireFontEngine();
 #else
     // 字体度量引擎必须早于任何 UI 构造/布局注册到 JZFontMetrics。
     // 窗口是惰性创建的 (首次 show() 才建 HWND -> JZD2DBackend::init -> setEngine),
@@ -346,7 +354,11 @@ static void jzDriverDeinitWidget()
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
     // 与 jzDriverInitWidget 对称 (引用计数, 窗口仍存活时不会提前注销)。
     // 浏览器/Android 没有 D2D 字体引擎, 相应地在 init 里也没申请。
+#if defined(__linux__)
+    JZSoftwareFontEngine::releaseFontEngine();
+#else
     JZD2DBackend::releaseFontEngine();
+#endif
 #endif
 #endif
 }

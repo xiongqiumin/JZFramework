@@ -330,6 +330,10 @@ protected:
     // (与 win32 / wasm 后端同一口径), 否则"先 moveScreen 再 show"的弹层会落在 (0,0)。
     friend class JZAndroidWindowBackend;
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Linux/headless 后端同理: create 时读 m_hasScreenPos/m_screenX/Y 让窗口"一次就位"。
+    friend class JZLinuxWindowBackend;
+#endif
 
     JZDisplayDevice* m_device = nullptr;
     JZWindowBackend* m_backend = nullptr;   // 平台后端 (所有权在本窗口)

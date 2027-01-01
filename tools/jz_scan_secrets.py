@@ -74,21 +74,31 @@ SUSPICIOUS_FILENAMES = [
 # 本机绝对路径: 不是凭据, 但会把机器用户名/目录结构带进仓库, 按 LOW 报。
 # 只抓 Windows 盘符路径和 /Users|/home 下的家目录路径, 避免把 /test/、/docs/ 这类文档路径全报出来。
 LOCAL_ABSOLUTE_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/]|/(?:Users|home)/)[^\r\n\"'<>|]+",
+    r"(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/]|/(?:Users|home)/)[^\r\n\"'<>|`]+",
     re.IGNORECASE)
 # 固定示例/夹具路径不算隐私, 按"形态"放行:
 #   * 盘符根(c:\ 、c:/ 、c:/(...) —— 不涉及用户名与目录结构)
 #   * c:/temp* 这类临时目录兜底路径(含测试里当临时目录用的 c:/TempForTest)
 #   * c:/a/b[/c] 这类纯占位路径
+#   * c:/windows/... 系统目录(如 c:/windows/fonts/arialbd.ttf、c:/windows/temp):
+#     第三方头文件/系统兜底路径里出现, 同样不含用户名与目录结构
 ALLOWED_ABSOLUTE_PATH_RE = re.compile(
     r"(?i)^[A-Za-z]:[\\/]+(?:(?:temp|tmp)[a-z0-9_]*"
     r"|a[\\/]+b(?:[\\/]+c)?"
+    r"|windows(?=[\\/]|$)"
     r")?(?=[\\/\"'\s(]|$)")
+# C/C++ 格式串里的转义序列误报: printf("...%d:\n", ...) 会被识别成盘符路径 `d:\n`
+# (quickjs.c:2937)。盘符后只有单个转义字符的不是路径。
+C_ESCAPE_AFTER_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/][nrtvfb0\\'\"]$")
 # 形态规则盖不住的夹具字面量: 整段相等才算, 不做前缀放行。
 #   c:/x     —— 测试里"已经是 Windows 路径 / 相对路径"的单字母占位
 #   c:/...   —— 注释里的写法 `/c/... -> C:/...`
 #   d:/work  —— bash 路径翻译断言里的另一个盘符
-ALLOWED_ABSOLUTE_PATHS = {"c:/x", "c:/...", "d:/work"}
+#   c:/a、c:/a/b.txt、c:/../x、c:/c/tmp/x —— path 包装文档里的占位示例
+ALLOWED_ABSOLUTE_PATHS = {
+    "c:/x", "c:/...", "d:/work",
+    "c:/a", "c:/a/b.txt", "c:/../x", "c:/c/tmp/x",
+}
 
 # 高置信规则: 命中即说明是某种凭据/密钥材料, 不依赖熵判断。
 PATTERNS = [
@@ -181,7 +191,7 @@ def looks_placeholder(value):
 def is_allowed_absolute_path(value):
     """夹具/占位路径: 先按形态(盘符根、临时目录、a/b/c), 再按显式字面量表。"""
     v = (value or "").strip()
-    if ALLOWED_ABSOLUTE_PATH_RE.match(v):
+    if ALLOWED_ABSOLUTE_PATH_RE.match(v) or C_ESCAPE_AFTER_DRIVE_RE.match(v):
         return True
     return v.lower().rstrip("/\\") in ALLOWED_ABSOLUTE_PATHS
 

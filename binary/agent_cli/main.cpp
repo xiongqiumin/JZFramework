@@ -8,10 +8,10 @@
 // 配置全部放 cli.json(默认 exe 同目录, 可用 -c 指定); 命令行只负责:
 //   -c 指定配置文件 / --init 生成默认配置 / --check 校验并打印生效配置 / -h 帮助。
 //
-// "多轮"由外部驱动: 谁想反复跑就往 server 反复提交任务(每轮一次), 跑几轮 / 什么时候停由
+// "多轮"由外部驱动: 谁想反复跑就逐轮拉起 agent_cli_console(每轮一次), 跑几轮 / 什么时候停由
 // 提交方决定 —— 比如验证程序在自己输出里打 [loop-stop], 提交方看见后不再提交即可。
-// 落地见 binary/agent_cli/tools/agent_loop.py(拉起 + 逐轮提交 + 外部复验), 不在 CLI 里另搞
-// 一套循环模式。
+// 落地见 binary/agent_cli/tools/agent_loop.py(拉起 agent_cli_console + 逐轮提交 + 外部复验),
+// 不在 CLI 里另搞一套循环模式。
 //
 // 日志默认不打印到控制台(避免污染), 可配置 logFile 落盘排查。
 

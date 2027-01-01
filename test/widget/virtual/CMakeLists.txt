@@ -1,3 +1,8 @@
+# 不创建真实窗口; 目前不从 ctest 跑(exe 仍保留供手动运行)。
+# ⚠ main.cpp 用 JZVirtualProcess (在 jz_virtual_process 里, 其源文件要 <windows.h>) 且
+#   POST_BUILD 要拷 widget/dist —— 非 Windows 下 jz_virtual_process 是空库(缺 JZVirtualProcess
+#   符号)且 dist 未必生成 ⇒ 整个测试只在 Windows 编。
+if(WIN32)
 add_executable(test_virtual_device main.cpp)
 target_link_libraries(test_virtual_device JZFramework)
 # 虚拟桌面 (虚拟显示器 + 窗口管理器) 在 binary/virtual_device, 是应用侧的库;
@@ -24,4 +29,5 @@ add_custom_command(TARGET test_virtual_device POST_BUILD
     COMMENT "Deploy widget JS class layer next to test_virtual_device.exe (js_wrapper/widget/dist)")
 
 # 不创建真实窗口; 目前不从 ctest 跑(exe 仍保留供手动运行)
+endif()
 

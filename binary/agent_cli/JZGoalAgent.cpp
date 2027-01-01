@@ -156,6 +156,11 @@ void JZGoalAgent::reset()
         m_verdictTool->clear();
     if (m_agent)
     {
+        // ⚠ 先 abortRun 把在途请求落到结束态(WaitReply -> Idle):
+        //   若本次 reset 是在内部 agent 的 sigError 回调链里被调用的(评审出错 -> finish ->
+        //   调用方收尾 -> killVerify -> reset), 此时内部 agent 还停在 WaitingReply,
+        //   直接 reset() 会撞 JZAgent::reset 的 JZ_ASSERT(abort 后不再发信号, 无副作用)。
+        m_agent->abortRun();
         // stop() 触发 sigError/sigFinished -> finish(), 但 m_done 已摘空不回调,
         // 也不会 deleteLater: 内部 JZAgent 与工具/工作区跨任务保留。
         m_agent->stop(JZAgent::CustomError, "verify_reset");

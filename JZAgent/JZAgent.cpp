@@ -217,6 +217,8 @@ void JZAgent::reset()
 
     m_error.clear();
     m_errorCode = AgentError::None;  // 未设置错误时为 None
+    cancelNetJitterRetry();
+    m_netJitterAttempt = 0;
     m_replyHistory = std::shared_ptr<LLMHistory>();
     m_thinkingHistory.reset();
 
@@ -628,6 +630,7 @@ void JZAgent::pushErrorHistory(AgentError code, const std::string &reason)
 void JZAgent::abortRun()
 {
     // 硬中止: 关掉在途请求, 不记历史、不发信号。
+    cancelNetJitterRetry();
     llmEnd(false);
 }
 
@@ -635,6 +638,7 @@ void JZAgent::stop(AgentError code, const std::string &reason)
 {
     // 外部停止和内部错误走同一条路: 记历史 + sigError + llmEnd(sigFinished)。
     // 不想被通知的调用方(如验证阶段)自己屏蔽回调。
+    cancelNetJitterRetry();
     llmError(code, reason);
 }
 
@@ -864,6 +868,9 @@ void JZAgent::llmRequest()
 {
     m_errorCode = AgentError::None;
     m_error.clear();
+    cancelNetJitterRetry();
+    if (!m_netJitterInRetry)
+        m_netJitterAttempt = 0;   // 内部"继续完成任务"重试请求不清零重试计数
     m_currentRound++;
     if (m_config.maxRounds != -1 && m_currentRound > m_config.maxRounds)
     {
@@ -968,6 +975,53 @@ void JZAgent::llmRequest()
     m_llmReply->setTimeOut(m_config.netTimeout);
     m_llmReqInfo = LLMRequstInfo();   // 每轮请求独立打点(出错/中止路径未必走到 onLLMRequest 的清零)
     m_llmReqInfo.requestTime = JZPlatform::getTickCountMs();
+}
+
+// 网络抖动重试(原 cliTask 自动重试逻辑的 agent 内版本):
+//   连接失败/超时不能原样重发请求体(期间可能已调过工具/改过文件/上下文变了),
+//   而是按旧文案提交一条"继续完成任务"的新提示, 让模型从中断处接着干;
+//   多次仍失败才返回 false, 由 onLLMRequest 按原错误上报给调用方(cliTask 还有自己的重试预算)。
+bool JZAgent::scheduleNetJitterRetry(AgentError code, const std::string &err)
+{
+    if (m_netJitterAttempt >= kNetJitterRetries)
+        return false;
+
+    ++m_netJitterAttempt;
+    // 与旧 llmError 一致: 记一条 error 历史 + 裁掉不完整尾部, 但不发 sigError(不算最终失败);
+    // 半截内容本来就没进历史, 直接发"继续完成任务"即可。
+    pushErrorHistory(code, err);
+    m_pendingToolRound.reset();
+    trimIncompleteHistory(m_context);
+    llmEnd(false);
+
+    std::string e = err.empty() ? std::string("(无错误信息)") : err;
+    if (e.size() > 300)
+        e = e.substr(0, 300) + "…";
+    const std::string prompt = "上一次请求因错误中断: " + e + "\n"
+        "这是一次自动重试, 请从中断处继续完成当前任务: 已经完成的部分不要重复做, "
+        "已经确认的结论直接沿用; 若任务其实已经完成, 直接给出最终结论即可。";
+
+    const int gen = ++m_netJitterGen;
+    jzWarning().noquote() << "JZAgent: 网络抖动(" << agentErrorName(code) << "), " << kNetJitterDelayMs
+        << "ms 后发送继续任务提示(第 " << m_netJitterAttempt << "/" << kNetJitterRetries << " 次重试)";
+    auto fire = [this, gen, prompt]()
+    {
+        if (gen != m_netJitterGen)
+            return;
+        m_netJitterInRetry = true;
+        request(prompt);   // 走正常请求路径: 新消息 + 当前上下文(含已发生的工具结果)
+        m_netJitterInRetry = false;
+    };
+    if (kNetJitterDelayMs > 0)
+        JZTimer::singleShot(kNetJitterDelayMs, this, fire);
+    else
+        fire();
+    return true;
+}
+
+void JZAgent::cancelNetJitterRetry()
+{
+    ++m_netJitterGen;   // 作废已排上的延时重试
 }
 
 JZAgentTool* JZAgent::getTool(const std::string &name)
@@ -2330,6 +2384,11 @@ void JZAgent::onLLMRequest()
             case JZNetworkReply::UserCancelError: errCode = UserCancelError; break;
             default:                              errCode = ConnectError; break;
         }
+        // 网络抖动: 连接失败/超时先按"继续完成任务"重试(见 scheduleNetJitterRetry),
+        // 多次仍失败才走下面的 llmError 上报给调用方
+        if ((errCode == ConnectError || errCode == TimeOutError) &&
+            scheduleNetJitterRetry(errCode, net_reply->errorString()))
+            return;
         // HTTP 层错误(4xx/5xx 等) 才有有效状态码，body 里常藏着真正原因（如阿里云欠费 Arrearage）；
         // 连接失败/超时/取消等“非 HTTP 错误”没有有效 HTTP 状态码，不应再打印 "(HTTP x)" 造成混淆。
         bool is_http_error = (net_reply->error() == JZNetworkReply::HttpError);

@@ -22,6 +22,10 @@ const JZColor kTextOff(0x66, 0x66, 0x66);
 const int kLabelPadding = 12;   // 标签文本两端留白
 }
 
+// 类内 static const int 的类外定义 (被 ODR-use 时 GCC 需要, 否则 undefined reference)
+const int JZTabWidget::kTabBarThickness = 28;   // 标签条厚度(原kTabBarH: North/South 时是高度)
+const int JZTabWidget::kTabMinLength = 48;      // 单个标签的最小长度
+
 JZTabWidget::JZTabWidget(JZWidget* parent)
     : JZWidget(parent)
     , currentChanged(this)

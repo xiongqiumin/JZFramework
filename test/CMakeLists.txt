@@ -26,7 +26,7 @@ add_subdirectory(agent)
 add_subdirectory(xml)
 add_subdirectory(document)
 
-if(WIN32)
+if(WIN32 OR (UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND NOT ANDROID))
 add_subdirectory(widget)
 endif()
 

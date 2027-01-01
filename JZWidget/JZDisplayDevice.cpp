@@ -9,6 +9,8 @@
 #include "browser/JZCanvas2DBackend.h"   // 浏览器: 窗口与离屏都是 Canvas2D
 #elif defined(__ANDROID__)
 #include "android/JZAndroidRenderBackend.h"   // Android: UI 线程经 JNI 回放
+#elif defined(__linux__)
+#include "JZSoftwareBackend.h"           // Linux/headless: 纯软件 CPU 光栅后端
 #else
 #include "windows/JZD2DBackend.h"
 #endif
@@ -35,6 +37,9 @@ JZRenderBackend* jzCreateRenderBackend()
     // Android: UI 线程经 JNI 调 Java Canvas2D; 业务线程侧由
     // JZAndroidWindowBackend::create() 替换成 JZAndroidMainThreadRenderBackend(proxy)。
     return new JZAndroidRenderBackend();
+#elif defined(__linux__)
+    // Linux/headless: 纯软件 CPU 光栅 (无 DISPLAY 也能跑; 见 JZSoftwareBackend.h)
+    return new JZSoftwareBackend();
 #else
     return new JZD2DBackend();
 #endif
@@ -136,6 +141,9 @@ void JZDisplayDevice::setVSyncEnabled(bool enabled)
 {
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
     // 浏览器: 出帧时机由 rAF 决定; Android: 由 Choreographer 驱动 —— 都没有显式 vsync 开关
+    (void)enabled;
+#elif defined(__linux__)
+    // Linux/headless: CPU 帧缓冲, 没有 vsync 概念
     (void)enabled;
 #else
     if (auto* d2d = dynamic_cast<JZD2DBackend*>(m_backend))

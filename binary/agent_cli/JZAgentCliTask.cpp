@@ -260,7 +260,7 @@ JZAgentCliTask::~JZAgentCliTask()
     m_termPool = nullptr;
 }
 
-bool JZAgentCliTask::init(const JZCliConfig &config, std::string &error)
+bool JZAgentCliTask::init(const JZCliTaskConfig &config, std::string &error)
 {
     m_config = config;
     m_host.refresh();
@@ -648,11 +648,11 @@ void JZAgentCliTask::scheduleErrorRetry(RetryMode mode, bool netSelfRecovery)
 
 // ---------------------------------------------------------------------------
 // "多轮"由**外部驱动**, 不在这里再搞一个 --loop 模式:
-//   一轮 = 一次 POST /task(prompt + verify_cmd), 走的就是上面 submitTask 那一套(同一会话、
-//   同一"验证脚本门控"循环)。跑几轮 / 什么时候停, 是**提交方**的事 —— 验证程序在自己输出里
-//   打 [loop-stop], 提交方看见后不再提交下一轮即可; CLI 不需要认识任何标记, 也不需要
-//   第二个循环模式(它俩本来就是同一条链路的两种驱动方式, 分成两套只会各修一遍)。
-//   落地见 binary/agent_cli/tools/agent_loop.py: 拉起 agent_cli(HTTP) + 逐轮提交 + 外部复验。
+//   一轮 = 一次 agent_cli_console -c <cli_console.json> -p <prompt> [--verify/--goal],
+//   走的就是上面 submitTask 那一套(同一"验证脚本门控"循环)。跑几轮 / 什么时候停, 是**提交方**的事
+//   —— 验证程序在自己输出里打 [loop-stop], 提交方看见后不再提交下一轮即可; CLI 不需要认识任何
+//   标记, 也不需要第二个循环模式(它俩本来就是同一条链路的两种驱动方式, 分成两套只会各修一遍)。
+//   落地见 binary/agent_cli/tools/agent_loop.py: 拉起 agent_cli_console(不连 server) + 逐轮提交 + 外部复验。
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -984,67 +984,9 @@ void JZAgentCliTask::onLoopFinished()
         return;
     }
 
-    // 2) agent 这一轮自身报错(错误重试预算已用完 / 这条错误不值得重试): 验证循环救不了它 ——
-    //    模型这会儿连请求都发不出去, 再喂回只是重复空转(白烧轮次)。但先给它一次机会:
-    //    agent 之前几轮的改动可能已经让验证脚本通过了, 只是最后一条消息没取到 ——
-    //    所以跑一次验证: 通过就算成功; 不通过就按 agent 错误收尾。
-    //    (验证循环负责的是另一类失败: 模型能干活, 但结果不对。)
-    if (m_failed)
-    {
-        // 最后一次验证机会: 通过=成功, 不通过=按 agent 错误收尾(不进续跑循环)。
-        // LLM 模式用 sub-agent 评测, 脚本模式跑命令; 两条路都走"只看一次结果"的回调。
-        auto last = [this](int code, const std::string& out)
-        {
-            if (!m_loopActive)
-                return;   // 验证途中任务被重置了
-            if (code == 0)
-                respondTask("success", m_loopRound, m_accumReply, out, "");
-            else
-                respondTask("failed", m_loopRound, m_accumReply, out,
-                    m_lastError.empty() ? std::string("agent 执行失败")
-                    : m_lastError);
-            endLoop();
-        };
-        if (m_verifyMode == JZVerifyMode::Llm)
-        {
-            // 临时借 runLlmVerifyAsync 的线路, 但把 onVerifyDone 的续跑换成"只看一次"。
-            // goal agent 随 task 已就绪, 这里只求值, 不再每轮 new/prepare/addTool。
-            if (!m_verifyAgent)
-            {
-                last(-1, "LLM 验证模型未配置或启动失败: " + m_verifyModel);
-                return;
-            }
-            requestVerifyTask();
-            if (!m_goalSeeded)
-            {
-                const std::string seed = buildGoalSeed(m_currentPrompt, m_accumReply);
-                if (!seed.empty())
-                    m_verifyAgent->appendContext(seed);
-                m_goalSeeded = true;
-            }
-            {
-                jz_hub::TaskEventData d;
-                d.verify_task_id = m_verifyTaskId;
-                pushEvent("verify_start", d);
-            }
-            if (!m_verifyAgent->evaluate(buildVerifyEvidence(),
-                    [this, last](bool ok, const JZGoalResult &r, const std::string &err)
-                    {
-                        if (!ok) { last(-1, "LLM 验证未给出结论: " + err); return; }
-                        std::string out = "[LLM 验证] passed=" + std::string(r.passed ? "true" : "false")
-                            + "\n意见: " + r.comment;
-                        last(r.passed ? 0 : 1, out);
-                    }))
-            {
-                m_verifyAgent->reset();
-                last(-1, "LLM 验证启动失败");
-            }
-            return;
-        }
-        runVerifyAsync(m_verifyCmd, m_verifyTimeoutMs, m_config.rootDir, last);
-        return;
-    }
-
+    // 2) agent 这一轮自身报错(错误重试预算已用完 / 执行轮数达上限等): 同样交给验证循环 ——
+    //    通过就算成功; 不通过则把评审/脚本输出喂回主 agent 续跑(受 verify.maxRounds 限制)。
+    //    (真正连请求都发不出去时, 续跑会被错误重试预算/verify 轮数自然截停。)
     // 3) 验证: enum 二选一 —— llm = 独立 sub-agent 按提示词评测; script = 跑命令看退出码。
     //    两者都**异步**, 结果经 onVerifyDone 回到主线程 —— 事件循环照常转。
     if (m_verifyMode == JZVerifyMode::Llm)
@@ -1264,6 +1206,8 @@ std::string JZAgentCliTask::buildVerifyEvidence() const
     ev += "\n【任务要求】\n" + m_currentPrompt + "\n\n";
     ev += "【执行结果(agent 本轮回复)】\n";
     ev += m_accumReply.empty() ? std::string("(本轮没有文字回复)") : m_accumReply;
+    if (m_failed && !m_lastError.empty())
+        ev += "\n\n【本轮执行错误】\n" + m_lastError;
     if (!m_lastVerifyOutput.empty())
         ev += "\n\n【上一次验证输出(若有)】\n" + m_lastVerifyOutput;
     // 与 clipForModel 同口径: 别把 judge 的上下文撑爆(运行信息在最前面, 截断只切后面长回复)
@@ -1362,28 +1306,19 @@ void JZAgentCliTask::onLlmVerifyDone(bool ok, const JZGoalResult &r, const std::
         return;
     if (!ok)
     {
-        // 评测没给出结论(请求本身失败 / 评审没调 verdict 工具就收尾): 当**主 agent 的错误**
-        // 处理 —— 与 onError 同一条路: 记 m_lastError + 推一条 error 事件, 任务按 failed 收尾。
-        // 不喂回续跑(评审连结论都没给, 喂回去也不知道该改什么)。
-        // 评审的文字回复只作排查材料附上, 不当判定依据。
-        m_failed = true;
-        m_lastErrorCode = JZAgent::CustomError;
-        m_lastError = "LLM 验证未给出结论: " + err
+        // 评审模型没给出结论(连接失败/超时/评审没调 verdict 工具等): 不再直接判任务失败,
+        // 而是把"自行验证是否完成任务目标"的提示喂回主 agent, 让主模型自己核对目标;
+        // 之后仍走正常验证循环再评(受 verify.maxRounds 限制, 轮次用尽才失败)。
+        std::string out = "[LLM 验证] 评审未能给出结论: " + err
             + (r.raw.empty() ? std::string() : "\n评审原始回复: " + r.raw);
-        agentLog("error: " + logSummary(m_lastError, kToolResultBytes));
-
-        jz_hub::EventErrorData ed;
-        ed.text = m_lastError;
-        ed.round = m_loopRound;
-        ed.loop_active = m_loopActive;
-        ed.code = (int)m_lastErrorCode;
-        ed.retryable = false;
-        jz_hub::TaskEventData d;
-        d.error = JZOptional<jz_hub::EventErrorData>::Some(ed);
-        pushEvent("error", d);
-
-        respondTask("failed", m_loopRound, m_accumReply, m_lastError, m_lastError);
-        endLoop();
+        const std::string goal = m_verifyPrompt.empty() ? m_currentPrompt : m_verifyPrompt;
+        std::string feedback =
+            "评审模型未能给出结论（" + err + "）。\n"
+            "请你自行验证任务目标是否已完成：对照下面的目标/验收标准检查工作区里的实际产物，"
+            "必要时自己运行验证；\n"
+            "【目标/验收标准】\n" + clipForModel(goal) + "\n"
+            "确认已完成请给出明确结论（说明依据）；未完成则继续修复，做完再给出结论。";
+        onVerifyDone(-1, out, feedback);
         return;
     }
     std::string out = "[LLM 验证] passed=" + std::string(r.passed ? "true" : "false")
@@ -1393,7 +1328,8 @@ void JZAgentCliTask::onLlmVerifyDone(bool ok, const JZGoalResult &r, const std::
 
 // 验证结果的分发(正常路径): SSE 事件 -> 通过/失败 -> 超过轮次 -> 把输出喂回 agent 续跑
 
-void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
+void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out,
+                                  const std::string& customFeedback)
 {
     if (!m_loopActive)
         return;   // 验证途中任务被重置/取消了
@@ -1450,7 +1386,9 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out)
     }
 
     std::string feedback;
-    if (m_verifyMode == JZVerifyMode::Llm)
+    if (!customFeedback.empty())
+        feedback = customFeedback;
+    else if (m_verifyMode == JZVerifyMode::Llm)
         feedback = "独立评测未通过。评审意见如下:\n```\n" + clipForModel(out) + "\n```\n"
             "请按其中的意见修正工作区里的产物, 然后我会重新评测。只做必要的修改。";
     else

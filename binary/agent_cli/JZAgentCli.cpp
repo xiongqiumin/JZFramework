@@ -222,7 +222,7 @@ static std::string tempDirPath()
 // JZCliToolHost
 // ==========================================================================
 
-JZCliToolHost::JZCliToolHost(const JZCliConfig *config)
+JZCliToolHost::JZCliToolHost(const JZCliTaskConfig *config)
     : m_config(config)
 {
 }
@@ -230,7 +230,7 @@ JZCliToolHost::JZCliToolHost(const JZCliConfig *config)
 
 // ==========================================================================
 
-bool JZAgentCli::init(const JZCliConfig &config, std::string &error)
+bool JZAgentCli::init(const JZCliTaskConfig &config, std::string &error)
 {
     m_config = config;
     if (m_config.rootDir.empty())
@@ -404,7 +404,7 @@ JZAgentCliTask *JZAgentCli::acquireTask(const std::string &wantRoot, const std::
     if ((int)m_tasks.size() >= m_config.task.queues)
         return nullptr;
     JZAgentCliTask *t = new JZAgentCliTask(this, this);
-    JZCliConfig cfg = m_config;
+    JZCliTaskConfig cfg = m_config;
     cfg.rootDir = root;
     if (!wantModel.empty())
         cfg.selectedModel = wantModel;   // 一次性的任务对象, 改这里不会串到别的任务

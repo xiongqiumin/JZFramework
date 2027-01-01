@@ -15,6 +15,11 @@ void JZFontMetrics::setEngine(JZFontEngine* engine)
     s_engine = engine;
 }
 
+JZFontEngine* JZFontMetrics::currentEngine()
+{
+    return s_engine;
+}
+
 int JZFontMetrics::textWidth(const std::string& text, const JZFont& font)
 {
     if (text.empty())

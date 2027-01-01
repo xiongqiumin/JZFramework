@@ -65,6 +65,20 @@ target_include_directories(agent_cli_packet PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(agent_cli PRIVATE agent_cli_core agent_cli_packet agent_tool)
 
+# ---------------------------------------------------------------------------
+# agent_cli_console —— 本地命令行控制台(不连 server)
+#
+# agent_cli 本身是"由 server 调度、只从控制面收任务"的执行代理; 想在本机直接跑一条
+# 任务或交互式试一下时不该起 server。本 exe 复用同一套 agent_cli_core: 走 jzCliLoadConfig
+# + JZAgentCli::submitTaskForHost, 进程内跑任务并把思考/回复/工具调用打到终端。
+# 配置里的 server.* 被忽略; 模型用配置的 llm.models[] 或 --model* 指定。
+# ---------------------------------------------------------------------------
+add_executable(agent_cli_console
+    console/main.cpp
+    console/JZConsoleConfig.cpp
+)
+target_link_libraries(agent_cli_console PRIVATE agent_cli_core agent_cli_packet agent_tool)
+
 # 测试用的大模型接入配置: 测试脚本**不写死**任何端点, 一律读 exe 同目录的 test_llm.json。
 # 这里只是"没有就铺一份样例"(见 cmake/copy_if_absent.cmake); 已存在的不覆盖 ——
 # 换端点改的是 exe 目录那份, 不是仓库里的模板(test/test_llm.json)。

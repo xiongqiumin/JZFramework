@@ -100,8 +100,9 @@ private:
     int m_current = -1;
 
     TabPosition m_tabPosition = North;
-    static const int kTabBarThickness = 28;   // 标签条厚度(原kTabBarH: North/South 时是高度)
-    static const int kTabMinLength = 48;      // 单个标签的最小长度
+    // ⚠ 定义在 .cpp (类内 static const int 被 ODR-use 时, GCC 仍需外部定义)
+    static const int kTabBarThickness;
+    static const int kTabMinLength;
 };
 
 #endif // JZ_TAB_WIDGET_H_

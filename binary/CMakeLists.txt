@@ -73,7 +73,14 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E touch "${JZ_JS_STAMP}"
     DEPENDS ${JZ_JS_DEPS}
     COMMENT "Package JZ JS engine (js_wrapper/ tree) into the shared binary bin dir (per-config)")
-add_custom_target(copy_jz_js ALL DEPENDS "${JZ_JS_STAMP}")
+# ⚠ Linux/非 Windows: tsc (node_modules) 通常不在 —— package.py 会因"有 index.ts 却没 dist"
+#   报错退出(码 3), 把整棵 ALL 构建打断。这里只在 Windows 上真打包; 其它平台建一个
+#   **空 target** 占位(名字不变, add_dependencies(copy_jz_js) 照常解析, 只是什么都不做)。
+if(WIN32)
+    add_custom_target(copy_jz_js ALL DEPENDS "${JZ_JS_STAMP}")
+else()
+    add_custom_target(copy_jz_js)
+endif()
 
 # ---------------------------------------------------------------------------
 # 示例工程：随发布铺到 <exe>/example/ —— 拿到发布目录的人有能直接读、也能直接编译运行的
@@ -130,7 +137,7 @@ endif()
 # ⚠ agent_cli_server 列在这张表里是因为它默认到**自己 exe 同目录**去找 agent_cli 拉起
 #   （见 JZAgentHttpServer::resolveProgram），两者必须同目录。
 # ---------------------------------------------------------------------------
-foreach(t code_runtime virtual_device agent_cli agent_cli_desktop agent_cli_server agent_node
+foreach(t code_runtime virtual_device agent_cli agent_cli_console agent_cli_desktop agent_cli_server agent_node
           jzfrpc jzfrps jzupdater jzpdf)
     if(TARGET ${t})
         set_target_properties(${t} PROPERTIES

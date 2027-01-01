@@ -3,6 +3,8 @@
 #
 # 注: JZComputerUse 目前只在 code_agent 的 runtime 里编 (它依赖 JZScreenShot 抓屏/编码),
 #     这里显式带上这两个源文件 —— 与 binary/code_agent/runtime/CMakeLists.txt 同一套依赖。
+# ⚠ JZComputerUse.h / main.cpp 引 <windows.h> (CU 只有 Win32 实现) ⇒ 只在 Windows 编。
+if(WIN32)
 add_executable(test_cu_virtual
     main.cpp
     ${JZFRAMEWORK_ROOT_DIR}/JZComputerUse/JZComputerUse.cpp
@@ -12,4 +14,5 @@ target_include_directories(test_cu_virtual PRIVATE ${JZFRAMEWORK_ROOT_DIR}/binar
 target_link_libraries(test_cu_virtual JZFramework)
 # 虚拟桌面 (JZComputerUse::setVirtualDesktop 用的就是它)
 target_link_libraries(test_cu_virtual jz_virtual_device)
+endif()
 

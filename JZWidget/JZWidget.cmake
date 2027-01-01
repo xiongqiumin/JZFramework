@@ -211,6 +211,169 @@ if(EMSCRIPTEN OR ANDROID)
     return()
 endif()
 
+# ---------------------------------------------------------------------------
+# Linux / headless 分支 (本机 g++/clang 直接构建; 交叉/安卓/wasm 都在上面 return)
+#
+# 与 Windows 主列表同一套公共源 (控件树/绘制任务/事件/布局/动画一份), 平台差异:
+#   · 渲染后端   = JZSoftwareBackend (纯软件 CPU 光栅 + stb_truetype 字体, 见根目录文件头注释);
+#   · 窗口后端   = linux/JZLinuxWindowBackend (headless: 离屏帧缓冲, show=doPaint);
+#   · JZPixmap   = linux/JZPixmapSoftware.cpp (32bppPARGB, 与 JZPixmapWin32 同构);
+#   · JZScreen   = linux/JZScreenLinux.cpp (虚拟屏, 尺寸/DPI 可经环境变量配置);
+#   · 字体度量   = JZSoftwareFontEngine (扫 /usr/share/fonts, 注册进 JZFontMetrics)。
+# 没有 X11/Wayland 依赖: 无 DISPLAY 也能完整跑窗口链路 (AI 截图/虚拟设备同款形态)。
+if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND NOT ANDROID)
+    # ---- 公共源 (与 Windows 主列表逐项对应; 排除 windows/ 平台实现) ----
+    set(JZ_LINUX_CORE_SOURCES
+        JZColor.h           JZColor.cpp
+        JZDrawTask.h        JZDrawTask.cpp
+        JZLayer.h           JZLayer.cpp
+        JZSize.h            JZSize.cpp
+        JZPoint.h           JZPoint.cpp
+        JZPointF.h          JZPointF.cpp
+        JZRect.h            JZRect.cpp
+        JZRectF.h           JZRectF.cpp
+        JZKeyEvent.h        JZKeyEvent.cpp
+        JZKeySequence.h     JZKeySequence.cpp
+        JZImeEvent.h        JZImeEvent.cpp
+        JZMouseEvent.h      JZMouseEvent.cpp
+        JZGestureEvent.h    JZGestureEvent.cpp
+        JZPainterEvent.h    JZPainterEvent.cpp
+        JZResizeEvent.h     JZResizeEvent.cpp
+        JZShowEvent.h       JZShowEvent.cpp
+        JZHideEvent.h       JZHideEvent.cpp
+        JZCloseEvent.h      JZCloseEvent.cpp
+        JZDragEvent.h       JZDragEvent.cpp
+        JZMimeData.h        JZMimeData.cpp
+        JZRenderBackend.h
+        JZPainter.h         JZPainter.cpp
+        JZStylePainter.h    JZStylePainter.cpp
+        JZLayout.h          JZLayout.cpp
+        JZWidget.h          JZWidget.cpp
+        JZWindow.h          JZWindow.cpp
+        JZWindowBackend.h
+        JZAction.h              JZAction.cpp
+        JZStyleSheetParser.h    JZStyleSheetParser.cpp
+        JZDisplayDevice.h       JZDisplayDevice.cpp
+        JZRenderDevice.h        JZRenderDevice.cpp
+        # 图像: stb 实现(跨平台), 绘制/纹理/抓图都要它
+        JZImage.h               JZImage.cpp
+        JZStbImage.cpp
+        # 笔/刷/字体/样式表/像素图: 纯数据对象
+        JZPen.h                 JZPen.cpp
+        JZBrush.h               JZBrush.cpp
+        JZFont.h                JZFont.cpp
+        JZStyleSet.h            JZStyleSet.cpp
+        # JZPixmap: 对外只读的显示位图; Linux 实现 = linux/JZPixmapSoftware.cpp
+        JZPixmap.h              JZPixmap.cpp
+        JZPixmapInternal.h      JZPixmapInternal.cpp
+        # 窗口宿主开关 + 表情切分
+        JZWindowHost.h          JZWindowHost.cpp
+        JZEmoji.h               JZEmoji.cpp
+        JZEmojiImageMap.h       JZEmojiImageMap.cpp
+        JZTextEmoji.h           JZTextEmoji.cpp
+        JZMenu.h                JZMenu.cpp
+        # 字体度量门面(估算兜底) + 图片解码(stb) + SVG
+        JZFontMetrics.h         JZFontMetrics.cpp
+        JZImageReader.h         JZImageReader.cpp
+        JZSvg.h                 JZSvg.cpp
+    )
+
+    set(JZ_LINUX_WIDGET_SOURCES
+        JZAbstractAnimation.h   JZAbstractAnimation.cpp
+        JZPropertyAnimation.h   JZPropertyAnimation.cpp
+        JZAnimationGroup.h      JZAnimationGroup.cpp
+        JZPushButton.h          JZPushButton.cpp
+        JZLabel.h               JZLabel.cpp
+        JZImageLabel.h          JZImageLabel.cpp
+        JZImageWriter.h         JZImageWriter.cpp
+        JZMainWindow.h          JZMainWindow.cpp
+        JZChart.h               JZChart.cpp
+        JZDialog.h              JZDialog.cpp
+        JZMessageBox.h          JZMessageBox.cpp
+        JZStackedWidget.h       JZStackedWidget.cpp
+        JZTabWidget.h           JZTabWidget.cpp
+        JZAiDriver.h            JZAiDriver.cpp
+        JZScrollArea.h          JZScrollArea.cpp
+        JZAbstractViewWidget.h  JZAbstractViewWidget.cpp
+        JZListWidget.h          JZListWidget.cpp
+        JZSlider.h              JZSlider.cpp
+        JZSpinBox.h             JZSpinBox.cpp
+        JZScrollBar.h           JZScrollBar.cpp
+        JZGroupBox.h            JZGroupBox.cpp
+        JZSplitter.h            JZSplitter.cpp
+        JZProgressBar.h         JZProgressBar.cpp
+        JZSwitch.h              JZSwitch.cpp
+        JZCheckbox.h            JZCheckbox.cpp
+        JZRadioButton.h         JZRadioButton.cpp
+        JZButtonGroup.h         JZButtonGroup.cpp
+        JZComboBox.h            JZComboBox.cpp
+        JZUndoStack.h           JZUndoStack.cpp
+        JZTextImageMap.h        JZTextImageMap.cpp
+        JZAbstractTextEdit.h    JZAbstractTextEdit.cpp
+        JZLineEdit.h            JZLineEdit.cpp
+        JZTextEdit.h            JZTextEdit.cpp
+        JZTableWidget.h         JZTableWidget.cpp
+        JZTreeWidget.h          JZTreeWidget.cpp
+        JZMenuBar.h             JZMenuBar.cpp
+        # 系统集成 (Linux 版多为空实现/文件内分支, 见各 .cpp)
+        JZDesktopServices.h     JZDesktopServices.cpp
+        JZPrinter.h             JZPrinter.cpp
+        JZFileDialog.h          JZFileDialog.cpp
+        JZDateEdit.h            JZDateEdit.cpp
+        JZDoubleSpinBox.h       JZDoubleSpinBox.cpp
+        # .ui 的解析/方言 + C++ 建控件 (与 Windows 分支同一套)
+        JZUiParser.h            JZUiParser.cpp
+        JZUiLoader.h            JZUiLoader.cpp
+        JZUiCppGen.h            JZUiCppGen.cpp
+    )
+
+    # ---- Linux 平台后端 (linux/ 子目录 = 一个平台一份实现) ----
+    set(JZ_LINUX_PLATFORM_SOURCES
+        # 纯软件渲染后端 + vendored stb_truetype (见 JZSoftwareBackend.h)
+        JZSoftwareBackend.h
+        JZSoftwareBackend.cpp
+        stb/stb_truetype.h
+        # headless 窗口后端
+        linux/JZLinuxWindowBackend.h
+        linux/JZLinuxWindowBackend.cpp
+        # JZPixmap 的 Linux 实现 (像素载体/格式只在这个文件里)
+        linux/JZPixmapSoftware.cpp
+        # 屏幕: 虚拟屏 (尺寸/DPI 可经 JZ_SCREEN_* 环境变量配置)
+        linux/JZScreenLinux.cpp
+    )
+
+    convert_to_abs_paths(JZ_LINUX_CORE_SOURCES)
+    convert_to_abs_paths(JZ_LINUX_WIDGET_SOURCES)
+    convert_to_abs_paths(JZ_LINUX_PLATFORM_SOURCES)
+    target_sources(${JZ_MODULE_TARGET} PRIVATE
+        ${JZ_LINUX_CORE_SOURCES}
+        ${JZ_LINUX_WIDGET_SOURCES}
+        ${JZ_LINUX_PLATFORM_SOURCES})
+
+    # stb_truetype.h 在 JZWidget/stb/ 下, JZSoftwareBackend.cpp 用 "stb/stb_truetype.h"
+    # 引用 => include 目录要含 JZWidget/ 本身 (上面 target_include_directories 已加)。
+    target_include_directories(${JZ_MODULE_TARGET} PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
+
+    # 内置 emoji 位图资源 (与 Windows 分支同一份; JZEmojiImageMap 非 __EMSCRIPTEN__
+    # 都要它 —— Linux 的 JZSoftwareBackend 画不了彩色 emoji 字形, 走图集位图)。
+    jz_add_resources(JZWidget_emoji_resources ${CMAKE_CURRENT_LIST_DIR}/assets/emoji/emoji.qrc)
+    target_link_libraries(${JZ_MODULE_TARGET} PUBLIC JZWidget_emoji_resources)
+
+    # AI/MCP 工具桥 (与 Windows 分支同条件)
+    if(HAS_JZMcpServer)
+        set(JZ_AI_SOURCES
+            JZUiMcpTools.h
+            JZUiMcpTools.cpp
+        )
+        convert_to_abs_paths(JZ_AI_SOURCES)
+        target_sources(${JZ_MODULE_TARGET} PRIVATE ${JZ_AI_SOURCES})
+        message(STATUS "[JZWidget] JZMcpServer enabled -> AI MCP tools (JZUiMcpBridge) added")
+    endif()
+
+    message(STATUS "[JZWidget] LINUX -> JZSoftwareBackend (CPU raster + stb_truetype) + headless window backend")
+    return()
+endif()
+
 if(NOT WIN32)
     return()
 endif()

@@ -636,6 +636,7 @@ void JZAgentCliTask::scheduleErrorRetry(RetryMode mode, bool netSelfRecovery)
 
         std::string retryPrompt = buildRetryPrompt(mode, code, err);
         agentLog(logTextLine(("input(retry/" + std::string(mode == RetryFix ? "fix" : "transient") + ")").c_str(), retryPrompt));
+        m_agent->enableToolCall();   // 续跑按新的一轮计数, 达上限触发的工具禁用也要复位
         m_agent->request(retryPrompt);
         };
 
@@ -1125,7 +1126,7 @@ bool JZAgentCliTask::buildVerifyAgentConfig(const std::string &model, JZAgentCon
         "先说结论(通过 / 不通过), 再给判定理由(引用你核验到的证据); "
         "不通过时说清缺什么、下一步该怎么改。证据不足就判不通过。";
     cfg.reuseConnection = false;
-    cfg.tokenStrategy = JZAgentConfig::TokenError;
+    cfg.tokenStrategy = JZAgentConfig::TokenCompress;   // 评审跨轮复用上下文, 超预算时自动压缩, 避免 token out of limit
     return true;
 }
 
@@ -1412,6 +1413,7 @@ void JZAgentCliTask::onVerifyDone(int exitCode, const std::string& out,
     m_lastError.clear();
     beginVerifyRound();
     agentLog(logTextLine("input(continue)", feedback));
+    m_agent->enableToolCall();    // 新的一轮续跑: 轮次计数会清零, 工具禁用状态同样要复位
     m_agent->request(feedback);   // 重新驱动 agent; 结束后再次进入 onLoopFinished
 }
 

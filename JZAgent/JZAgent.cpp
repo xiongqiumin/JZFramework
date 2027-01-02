@@ -510,6 +510,8 @@ void JZAgent::request(std::string user_prompt)
     {
         m_isActive = true;
         m_currentRound = 0;
+        m_errorCode = AgentError::None;   // 新一轮请求: 清掉上一轮残留错误态, 否则 llmError 会静默 return
+        m_error.clear();
     }
 
     JZAgentRequestPtr req = makeAgentParam(JZAgentRequest::UserPrompt);
@@ -541,6 +543,8 @@ void JZAgent::requestWithImages(const std::string &text, const std::vector<std::
     {
         m_isActive = true;
         m_currentRound = 0;
+        m_errorCode = AgentError::None;   // 新一轮请求: 清掉上一轮残留错误态, 否则 llmError 会静默 return
+        m_error.clear();
     }
 
     JZAgentRequestPtr req = makeAgentParam(JZAgentRequest::UserPrompt);

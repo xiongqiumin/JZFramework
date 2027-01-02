@@ -570,7 +570,8 @@ public:
 protected:
     void setupAgent();
     // 把任务工具注册到指定 agent(主 agent 与 LLM 评审 sub-agent 共用同一套工具/工作区, 各自持有工具对象)
-    void registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *> *outTools);
+    void registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *> *outTools,
+                           const std::string &modelName = std::string());
     // env 的"可用节点"段(节点名 / ip:端口 / **连接状态** / 工作目录)。单独成函数: env 工具用
     // provider 在模型 read 的那一刻现算, 拿到的才是当下状态, 而不是建任务时的快照
     // (节点是异步连的, 注册工具时多半还没连上)。

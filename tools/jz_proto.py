@@ -575,7 +575,10 @@ def _message_code(m, type_qname):
         cpp_type = _qualify(f["cpp_type"], type_qname)
         # 基础数值/布尔标量默认初始化为 0 (proto3 标量零值语义), 其余类型不加默认初始化
         # (string/bytes/message/enum/容器类型默认构造即可, 如 std::string 空串、vector 空等)。
-        init = " = 0" if f["elem_type"] in _SCALAR_DEFAULT_ZERO else ""
+        # optional 字段类型是 JZOptional<T>, 必须保持默认构造(None); 若写成 = 0 会被隐式
+        # 转成 Some(0), 导致"缺省 = 不覆盖"的语义失效。
+        init = "" if f["qualifier"] == "optional" else (
+            " = 0" if f["elem_type"] in _SCALAR_DEFAULT_ZERO else "")
         members.append(f"    {cpp_type} {f['name']}{init};")
 
     member_block = "\n".join(members) if members else "    // (无字段)"

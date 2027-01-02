@@ -1039,7 +1039,8 @@ void JZAgentCliTask::prepareVerifyAgent(JZAgent *agent)
 {
     if (!agent)
         return;
-    registerTaskTools(agent, nullptr);   // 工具/工作区与主 agent 一致(工具对象各自持有, 宿主/池共享)
+    registerTaskTools(agent, nullptr,
+        m_config.verifyModel.empty() ? m_config.selectedModel : m_config.verifyModel);   // 工具/工作区与主 agent 一致, 但 vision 能力按验收模型判断
     connect(&agent->sigToolCall, this, [](const ToolCall &call)
     {
         agentLog("verify tool: " + call.function_name + " args=" +
@@ -1540,7 +1541,8 @@ void JZAgentCliTask::setupAgent()
 // 把任务工具注册给指定 agent: 主 agent 与 LLM 评审 sub-agent 共用同一套工具与工作区。
 // 工具对象不能同时挂两个 agent, 所以每次按 agent 各建一份(parent 归各自 agent);
 // host / 终端池 / 网络管理器 / 白名单是同一个任务的, 直接共享。
-void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *> *outTools)
+void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *> *outTools,
+                                       const std::string &modelName)
 {
     // 工具白名单(bot 的 tools[]): 只有 gated 才过滤; bot 任务 gated 恒 true,
     // 列表为空 = 一个工具都不给(不继承 cli 的工具集)。按**注册名**过滤, 不是按能力组 ——
@@ -1683,8 +1685,9 @@ void JZAgentCliTask::registerTaskTools(JZAgent *agent, std::vector<JZAgentTool *
         addTool("read_file", new JZReadFileTool());     // 优先用它而不是 cat; 局部改动用 modify_file
 
         // read_image: 仅当前模型声明支持 vision 时开放。图片经特殊 user 消息进历史,
-        // 不走 tool result(见 JZReadImageTool)。
-        const JZCliModelEntry *selectedModel = m_config.model.find(m_config.selectedModel);
+        // 不走 tool result(见 JZReadImageTool)。按实际使用该工具集的模型判断(验收 sub-agent 按验收模型)。
+        const std::string visionModelName = modelName.empty() ? m_config.selectedModel : modelName;
+        const JZCliModelEntry *selectedModel = m_config.model.find(visionModelName);
         if (selectedModel && selectedModel->vision)
             addTool("read_image", new JZReadImageTool());
         // 结构化文档: 大纲 -> 按节读 -> 关键词定位。读 .docx/.pdf/.xlsx/.md 优先用它,
